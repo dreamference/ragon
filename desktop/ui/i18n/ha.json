@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "Mafi yawan zaman da mai amfani ɗaya zai iya gudanarwa a lokaci guda, a dukkan nodes tare. Babu komai: babu iyaka, saboda cluster ba shi da node.",
   "admin.nodes.tableText.saved": "An ajiye.",
   "admin.nodes.tableText.notSaved": "Ba a ajiye canjin ba.",
-  "admin.nodes.tableText.secretsLeft": "An cire {node}, amma sirrukan cluster har yanzu suna kansa. Kunna shi ka haɗa shi, don babban node ya iya goge su."
+  "admin.nodes.tableText.secretsLeft": "An cire {node}, amma har yanzu bai tabbatar da cewa ya goge sirrukan cluster ba. Kunna shi ka haɗa shi, don babban node ya iya sake tambayarsa.",
+  "admin.shell.catalogueText.fields.installed": "Sigar da aka shigar",
+  "admin.shell.catalogueText.fields.previous": "Sigar da ta gabata",
+  "admin.updates.updatesText.offer": "{node} tana aiki da {installed}. Tana ajiye da {previous} kuma tana iya komawa gare ta.",
+  "admin.updates.updatesText.button": "Mayar da baya",
+  "admin.updates.updatesText.effect": "{node} tana komawa daga {installed} zuwa {previous}.",
+  "admin.updates.updatesText.stops": "Za su tsaya: {services}.",
+  "admin.updates.updatesText.stopsNothing": "Babu sabis da zai tsaya.",
+  "admin.updates.updatesText.modelLoads": "Za a sake loda samfurin. Kafin nan node ɗin ba ya ba da amsa.",
+  "admin.updates.updatesText.dataStays": "Ba a mayar da bayananka da asusunka baya.",
+  "admin.updates.updatesText.command": "Don komawa, rubuta wannan umarni a tashar {node}. Yana tambaya kafin ya canza komai.",
+  "admin.updates.updatesText.noPrevious": "Wannan node bai ajiye sigar da ta gabata ba tukuna. Sabuntawa na gaba zai ajiye wadda ya maye gurbinta.",
+  "admin.updates.updatesText.unfinished": "Sabuntawa ko mayarwa baya na wannan node bai ƙare ba.",
+  "admin.updates.updatesText.unknown": "Wannan node ba zai iya faɗin sigogin da yake ajiyewa ba.",
+  "admin.updates.updatesText.stale": "Sigogin da ke kan wannan node sun canza. Ba a mayar da komai baya ba. Duba sigogin biyu ka sake gwadawa.",
+  "admin.updates.updatesText.disabled": "An kashe mayar da sabuntawa baya a wannan node. Ba a canza komai ba.",
+  "admin.updates.updatesText.conflict": "Sabuntawa ko mayarwa baya na wannan node bai ƙare ba. Ba a canza komai ba.",
+  "admin.updates.updatesText.failed": "Mayarwa baya ba ta fara ba."
 }

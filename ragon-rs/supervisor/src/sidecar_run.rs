@@ -397,6 +397,7 @@ pub use win::account_sid;
 #[cfg(windows)]
 mod win {
     use windows_sys::Win32::Foundation::{CloseHandle, FALSE, FILETIME};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
     };
@@ -612,6 +613,17 @@ mod win {
     /// Who owns a file or folder, its DACL's entries as [`aces_of`] gives them, which file it is and
     /// what is in it, all through one handle; of a link, the link's own.
     pub fn access(path: &std::path::Path) -> Result<super::Access, String> {
+        access_beside(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+    }
+
+    /// [`access`], refused while any handle to it may write or delete: the access list was asked
+    /// when that one was opened, and is not asked again.
+    pub fn access_alone(path: &std::path::Path) -> Result<super::Access, String> {
+        access_beside(path, FILE_SHARE_READ)
+    }
+
+    /// [`access`] beside such other handles as `share` admits.
+    fn access_beside(path: &std::path::Path, share: u32) -> Result<super::Access, String> {
         use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::{LocalFree, PSID};
@@ -621,12 +633,20 @@ mod win {
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_DATA,
             GetFileInformationByHandle, READ_CONTROL,
         };
+        const ERROR_SHARING_VIOLATION: i32 = 32;
         let told = |why: String| format!("{}: it or its access list cannot be read: {why}", path.display());
         let file = std::fs::OpenOptions::new()
             .access_mode(READ_CONTROL | FILE_READ_DATA)
+            .share_mode(share)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
-            .map_err(|e| told(e.to_string()))?;
+            .map_err(|e| match e.raw_os_error() {
+                Some(ERROR_SHARING_VIOLATION) => format!(
+                    "{}: another program has it open and could still change or delete it, so it does not say which primary this node follows. Close that program, or restart the computer, then install again",
+                    path.display()
+                ),
+                _ => told(e.to_string()),
+            })?;
         let mut sid: PSID = std::ptr::null_mut();
         let mut acl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
@@ -1034,7 +1054,8 @@ pub fn state_dir_args(state_dir: &Path, account: &str, installer: &str) -> Vec<S
 ///
 /// # Errors
 /// It is a link, it could not be closed, something in it is another account's to change or could
-/// not be looked at, or it was taken away, replaced or written to meanwhile.
+/// not be looked at, it was taken away, replaced or written to meanwhile, or another program holds
+/// it open to do so.
 #[cfg(windows)]
 pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
     let told = |why: String| format!("{}: {why}", state_dir.display());
@@ -1049,7 +1070,7 @@ pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
     // Refused before anything is changed.
     no_link_in(state_dir)?;
     std::fs::create_dir_all(state_dir).map_err(|e| told(e.to_string()))?;
-    close_between_looks(state_dir, &trusted, win::access, || {
+    close_and_look_alone(state_dir, &trusted, || {
         let dir = state_dir.display().to_string();
         icacls(&[dir.clone(), "/grant".into(), format!("{account}:(OI)(CI)M")])?;
         if only_the_service_writes(&win::access(state_dir)?.aces, &service).is_err() {
@@ -1058,6 +1079,18 @@ pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
             icacls(&state_dir_args(state_dir, account, &installer))?;
             only_the_service_writes(&win::access(state_dir)?.aces, &service).map_err(told)?;
         }
+        Ok(())
+    })
+}
+
+/// [`close_between_looks`] with what Windows says of each place. Closing a folder ends no handle, so
+/// the second look also refuses a place that somebody still holds open to write or delete it.
+#[cfg(windows)]
+fn close_and_look_alone(state_dir: &Path, trusted: &[&str], close: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let closed = std::cell::Cell::new(false);
+    close_between_looks(state_dir, trusted, |place| if closed.get() { win::access_alone(place) } else { win::access(place) }, || {
+        close()?;
+        closed.set(true);
         Ok(())
     })
 }
@@ -1433,7 +1466,7 @@ pub fn prepare_step(
     let plans = plans.map_err(|e| one_line(&format!("sidecar descriptors: {e}")))?;
     let account = match account(name) {
         Ok(Some(account)) => service_account_name(&account),
-        Ok(None) => return Err(format!("service {name} is not installed: run `ragon server install` first")),
+        Ok(None) => return Err(format!("service {name} is not installed: run {} first", crate::cli::install_advice(name))),
         Err(e) => return Err(one_line(&format!("service {name}: its account cannot be read: {e}"))),
     };
     let mut lines = Vec::new();
@@ -2005,6 +2038,48 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Tracker #1804. Closing a folder ends no handle: one opened before with the right to delete or
+    /// to write still does so after the install, so the install refuses while there is one.
+    #[cfg(windows)]
+    #[test]
+    fn a_handle_from_before_that_deletes_or_writes_is_refused_until_it_is_closed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        const WRITE_DATA: u32 = 0x0002; // of a folder: to add a file
+        const FOLDERS_TOO: u32 = 0x0200_0000; // FILE_FLAG_BACKUP_SEMANTICS
+        let dir = std::env::temp_dir().join(format!("pin-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let settings = dir.join(".config").join("dreamference");
+        let tls = dir.join(".local").join("share").join("dreamference").join("cluster-tls");
+        let (pin, certificate) = (settings.join("primary-jwt.pub.pem"), tls.join("node.pem"));
+        let me = crate::windows_service::current_user_sid().unwrap();
+        // The temporary folder may admit other accounts; the access lists are not what is tested here.
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = std::process::Command::new("icacls").arg(&dir).args(["/inheritance:r", "/grant:r", &format!("*{me}:(OI)(CI)F")]).output().unwrap();
+        assert!(own.status.success());
+        for file in [&pin, &certificate] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "ours").unwrap();
+        }
+        let install = || close_and_look_alone(&dir, &[SID_SYSTEM, SID_ADMINISTRATORS, &me], || Ok(()));
+        // As another program opens it: sharing everything, so nothing else shows that it is there.
+        let hold = |place: &Path, right: u32| std::fs::OpenOptions::new().access_mode(right).custom_flags(FOLDERS_TOO).open(place).unwrap();
+        assert_eq!(install(), Ok(()), "nobody holds anything");
+        for place in [&pin, &certificate, &settings, &tls, &dir] {
+            for right in [DELETE, WRITE_DATA] {
+                let held = hold(place, right);
+                let why = install().expect_err(&format!("{} held with {right:#x}", place.display()));
+                assert!(why.starts_with(&format!("{}: ", place.display())) && why.contains("another program"), "{why}");
+                drop(held);
+                assert_eq!(install(), Ok(()), "{} closed again", place.display());
+            }
+            let reads = hold(place, 0x0001); // FILE_READ_DATA
+            assert_eq!(install(), Ok(()), "{} held by a reader", place.display());
+            drop(reads);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_state_folder_or_a_pin_behind_a_link_is_refused() {
@@ -2222,7 +2297,9 @@ mod tests {
         // Not installed: nothing is made.
         asked.borrow_mut().clear();
         let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(None), dirs, no_apply).unwrap_err();
-        assert_eq!(err, "service ragon-node is not installed: run `ragon server install` first");
+        assert!(err.starts_with("service ragon-node is not installed: ") && err.contains("-Role node`"), "{err}");
+        let named = prepare_step("my-node", state, Ok(plans.clone()), |_| Ok(None), dirs, no_apply).unwrap_err();
+        assert!(named.contains("`ragon server install --name my-node -- <engine> [args...]`"), "{named}");
         assert!(asked.borrow().is_empty());
         let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Err("OpenService ragon-node:\r\n Access is denied.".into()), dirs, no_apply).unwrap_err();
         assert_eq!(err, "service ragon-node: its account cannot be read: OpenService ragon-node: Access is denied.");

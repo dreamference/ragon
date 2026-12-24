@@ -5,6 +5,7 @@
 use ragon_update_rollback::machine::{Machine, Place};
 use ragon_update_rollback::units::{Runs, UnitFolder, account_of};
 use ragon_update_rollback::*;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -16,6 +17,32 @@ const WEB: &str = "ragon-web.service";
 const CHECK: &str = "ragon-check.service";
 const NIGHT: &str = "ragon-night.service";
 const JOB: &str = "ragon-rescue.service";
+const CONTAINERS: &str = "ragon-containers.service";
+const WATCH: &str = "ragon-containers.path";
+
+thread_local! {
+    /// Docker's own folder, for the stand-in of `docker`.
+    static DOCKER: RefCell<PathBuf> = RefCell::default();
+    /// Whether Docker runs and answers.
+    static DOCKER_RUNS: Cell<bool> = const { Cell::new(true) };
+    /// How often it started something: every start has a time of its own.
+    static STARTS: Cell<u32> = const { Cell::new(0) };
+    /// After how many steps the power fails: commands to Docker or systemd, and files that get their name or
+    /// lose it. From then on no step changes anything.
+    static CRASH: Cell<Option<u32>> = const { Cell::new(None) };
+    /// The program is killed at the next policy that Docker changes: before it or after it.
+    static KILLED: Cell<Option<Kill>> = const { Cell::new(None) };
+    /// What was started, by name.
+    static STARTED: RefCell<Vec<String>> = RefCell::default();
+    /// What another program does before the first check of a file.
+    static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::default();
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kill {
+    Before,
+    After,
+}
 
 struct Linux {
     root: tempfile::TempDir,
@@ -101,7 +128,11 @@ impl Linux {
             ),
         );
         linux.define("other.service", "ExecStart=/usr/bin/true ragon\n");
-        linux.machine().prepare_rescue(&linux.layout()).unwrap();
+        let mut machine = Machine {
+            docker: None,
+            ..linux.machine()
+        };
+        machine.prepare_rescue(&linux.layout()).unwrap();
         linux
     }
 
@@ -117,35 +148,7 @@ impl Linux {
     }
 
     fn machine(&self) -> Machine<'_> {
-        let base = self.base();
-        let mut account = account_of(&base).unwrap();
-        account.home = base.join("home");
-        let own = account.home.join(".config/systemd/user");
-        let system = UnitFolder {
-            units: base.join("system"),
-            drop_ins: base.join("system"),
-            home: "/root".into(),
-            runs: Runs::System,
-        };
-        Machine {
-            trusted: |_| Ok(()),
-            units: vec![
-                system.clone(),
-                UnitFolder {
-                    units: base.join("packages"),
-                    ..system
-                },
-                UnitFolder {
-                    units: own.clone(),
-                    drop_ins: own,
-                    home: account.home.clone(),
-                    runs: Runs::Account(account),
-                },
-            ],
-            tool: systemctl,
-            docker: Some(base.join("docker")),
-            ..Machine::new(&self.folders, &self.place)
-        }
+        replaced(&self.base(), Machine::new(&self.folders, &self.place))
     }
 
     fn unit(&self, name: &str) -> PathBuf {
@@ -160,12 +163,78 @@ impl Linux {
     fn container(&self, id: &str, name: &str, policy: &str) -> PathBuf {
         let folder = self.base().join("docker/containers").join(id);
         fs::create_dir_all(&folder).unwrap();
-        let config = serde_json::json!({"ID": id, "Name": format!("/{name}"), "RestartCount": 0});
-        let retries = i32::from(policy == "on-failure");
+        let config = serde_json::json!({"ID": id, "Name": format!("/{name}"), "RestartCount": 0,
+            "HasBeenStartedBefore": true, "HasBeenManuallyStopped": false, "Config": {"Labels": null},
+            "State": {"Running": false, "ExitCode": 1, "StartedAt": "2026-12-24T01:00:00.123456789Z"}});
+        let (policy, retries) = policy.split_once(':').unwrap_or((policy, "1"));
+        let retries = if policy == "on-failure" {
+            retries.parse().unwrap()
+        } else {
+            0
+        };
+        DOCKER.set(self.base().join("docker"));
         let host = serde_json::json!({"NetworkMode": "host", "RestartPolicy": {"Name": policy, "MaximumRetryCount": retries}});
         fs::write(folder.join("config.v2.json"), config.to_string()).unwrap();
         fs::write(folder.join("hostconfig.json"), host.to_string()).unwrap();
         folder
+    }
+
+    /// The restart policy that Docker has written down.
+    fn policy(&self, id: &str) -> String {
+        let host = json(
+            &self.base().join("docker/containers").join(id),
+            "hostconfig.json",
+        );
+        host["RestartPolicy"].to_string()
+    }
+
+    /// What the containers' service starts now, and what it says. It is the public command, so it finds the
+    /// installation by its files.
+    fn started(&self) -> (Vec<String>, Result<()>) {
+        STARTED.take();
+        let mut out = Vec::new();
+        let mut io = cli::Io {
+            input: &mut std::io::empty(),
+            out: &mut out,
+            terminal: false,
+        };
+        let base = self.base();
+        let code = rescue::run_on(
+            &self.folders,
+            |_| Ok(()),
+            &|machine| replaced(&base, machine),
+            &["--containers"],
+            &mut io,
+        );
+        let said = String::from_utf8(out).unwrap();
+        (STARTED.take(), if code == 0 { Ok(()) } else { Err(said) })
+    }
+
+    /// The set-up is undone, as `ragon-rescue` does it.
+    fn leave(&self) -> Result<()> {
+        self.machine().guard_starts(false)?;
+        let _ = fs::remove_file(self.layout().record());
+        self.machine().left()
+    }
+
+    fn leaves_nothing(&self) {
+        for item in fs::read_dir(self.layout().state).unwrap() {
+            let name = item.unwrap().file_name().into_string().unwrap();
+            let is_lock = name == "containers.lock";
+            assert!(is_lock || !name.starts_with("containers."), "{name}");
+        }
+    }
+
+    /// The next start of the machine, for what is written down.
+    fn boots(&self) {
+        let undone = self.layout().state.join("containers.undone");
+        if !undone.exists() {
+            return;
+        }
+        let mut text: serde_json::Value =
+            serde_json::from_slice(&fs::read(&undone).unwrap()).unwrap();
+        text["boot"] = "the one before".into();
+        fs::write(undone, text.to_string()).unwrap();
     }
 
     fn define(&self, name: &str, service: &str) {
@@ -282,12 +351,150 @@ impl Linux {
     }
 }
 
+/// The machine with the services and the Docker of the test.
+fn replaced<'a>(base: &Path, machine: Machine<'a>) -> Machine<'a> {
+    let mut account = account_of(base).unwrap();
+    account.home = base.join("home");
+    let own = account.home.join(".config/systemd/user");
+    let system = UnitFolder {
+        units: base.join("system"),
+        drop_ins: base.join("system"),
+        home: "/root".into(),
+        runs: Runs::System,
+    };
+    Machine {
+        trusted: |_| Ok(()),
+        units: vec![
+            system.clone(),
+            UnitFolder {
+                units: base.join("packages"),
+                ..system
+            },
+            UnitFolder {
+                units: own.clone(),
+                drop_ins: own,
+                home: account.home.clone(),
+                runs: Runs::Account(account),
+            },
+        ],
+        tool: systemctl,
+        docker: Some(base.join("docker")),
+        docker_tool: docker,
+        ..machine
+    }
+}
+
+/// Whether there is still power for one more step.
+fn step() -> bool {
+    match CRASH.get() {
+        Some(0) => false,
+        left => {
+            CRASH.set(left.map(|left| left - 1));
+            true
+        }
+    }
+}
+
+fn may_crash() {
+    assert!(step(), "power lost");
+}
+
+/// In the place of the function of the C library, which `std` calls: fails when the power has failed.
+/// A file that is not there does not count.
+///
+/// # Safety
+/// As `unlink` of the C library.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn unlink(path: *const libc::c_char) -> libc::c_int {
+    unsafe {
+        let there = libc::faccessat(libc::AT_FDCWD, path, libc::F_OK, libc::AT_SYMLINK_NOFOLLOW);
+        if there == 0 && !step() {
+            *libc::__errno_location() = libc::EIO;
+            return -1;
+        }
+        libc::unlinkat(libc::AT_FDCWD, path, 0)
+    }
+}
+
+/// The same.
+///
+/// # Safety
+/// As `rename` of the C library.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rename(from: *const libc::c_char, to: *const libc::c_char) -> libc::c_int {
+    unsafe {
+        if !step() {
+            *libc::__errno_location() = libc::EIO;
+            return -1;
+        }
+        libc::renameat(libc::AT_FDCWD, from, libc::AT_FDCWD, to)
+    }
+}
+
 fn systemctl(args: &[&str]) -> Result<String> {
+    may_crash();
     match args {
-        ["enable" | "disable", JOB] => Ok(String::new()),
-        ["is-enabled", JOB] => Ok("enabled\n".into()),
+        ["enable" | "disable", JOB | CONTAINERS] | ["enable" | "disable", WATCH, "--now"] => {
+            Ok(String::new())
+        }
+        ["is-enabled", JOB | CONTAINERS | WATCH] => Ok("enabled\n".into()),
+        ["is-active", "docker.service"] if DOCKER_RUNS.get() => Ok("active\n".into()),
         _ => Err(format!("systemctl {args:?}")),
     }
+}
+
+fn json(folder: &Path, name: &str) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(folder.join(name)).unwrap()).unwrap()
+}
+
+fn change(folder: &Path, name: &str, change: impl FnOnce(&mut serde_json::Value)) {
+    let mut text = json(folder, name);
+    change(&mut text);
+    fs::write(folder.join(name), text.to_string()).unwrap();
+}
+
+/// Docker, as far as its own folder shows it.
+fn docker(args: &[&str]) -> Result<String> {
+    may_crash();
+    if !DOCKER_RUNS.get() {
+        return Err("Cannot connect to the Docker daemon".into());
+    }
+    let folder = |id: &str| DOCKER.with_borrow(|docker| docker.join("containers").join(id));
+    match args {
+        ["version"] => {}
+        ["update", restart, id] => {
+            let restart = restart.strip_prefix("--restart=").unwrap();
+            let kill = KILLED.take();
+            assert!(kill != Some(Kill::Before), "killed");
+            let (name, count) = restart.split_once(':').unwrap_or((restart, "0"));
+            change(&folder(id), "hostconfig.json", |host| {
+                host["RestartPolicy"] = serde_json::json!({"Name": name, "MaximumRetryCount": count.parse::<u32>().unwrap()});
+            });
+            assert!(kill.is_none(), "killed");
+        }
+        ["stop", id] => change(&folder(id), "config.v2.json", |config| {
+            config["HasBeenManuallyStopped"] = true.into();
+            config["State"]["Running"] = false.into();
+        }),
+        ["start", id] => {
+            let config = json(&folder(id), "config.v2.json");
+            if config["Image"] == "gone" {
+                return Err("No such image".into());
+            }
+            let count = STARTS.replace(STARTS.get() + 1);
+            change(&folder(id), "config.v2.json", |config| {
+                config["HasBeenStartedBefore"] = true.into();
+                config["HasBeenManuallyStopped"] = false.into();
+                config["RestartCount"] = 0.into();
+                config["State"] = serde_json::json!({"Running": true, "ExitCode": 0,
+                    "StartedAt": format!("2026-12-24T09:{:02}:{:02}.5Z", count / 60, count % 60)});
+            });
+            let name = config["Name"].to_string();
+            STARTED.with_borrow_mut(|started| started.push(name.trim_matches(['"', '/']).into()));
+        }
+        _ => return Err(format!("docker {args:?}")),
+    }
+    Ok(String::new())
 }
 
 /// Prints which version it is and its arguments; with `HOLD` it then runs until it is killed.
@@ -412,13 +619,17 @@ fn the_undo_leaves_the_units_as_they_were() {
         assert!(now.len() > before.len());
     }
     for _ in 0..2 {
-        linux.machine().guard_starts(false).unwrap();
+        linux.leave().unwrap();
+        linux.boots();
+        assert_eq!(linux.started(), (vec![], Ok(())));
         assert_eq!(linux.files(), before);
     }
     // One that was uninstalled meanwhile does not come back.
     linux.machine().guard_starts(true).unwrap();
     fs::remove_file(linux.unit(WEB)).unwrap();
-    linux.machine().guard_starts(false).unwrap();
+    linux.leave().unwrap();
+    linux.boots();
+    assert_eq!(linux.started(), (vec![], Ok(())));
     let mut left = before;
     left.remove(&linux.unit(WEB));
     assert_eq!(linux.files(), left);
@@ -644,6 +855,1250 @@ fn a_container_that_docker_starts_by_itself_refuses() {
         ..linux.machine()
     };
     without.guards().unwrap();
+}
+
+/// The set-up takes the policy, the undo gives it back, and both can be repeated.
+#[test]
+fn a_container_keeps_its_policy_in_the_record_and_gets_it_back() {
+    let linux = Linux::new();
+    linux.record(State::Adopting);
+    linux.container("a1", "somebody-elses", "always");
+    linux.container("b1", "dreamference-vllm-8000", "unless-stopped");
+    linux.container("b2", "ragon-forge", "on-failure");
+    linux.container("b3", "dreamference-matrix", "no");
+    let policies = || ["a1", "b1", "b2", "b3"].map(|id| linux.policy(id));
+    let (before, files) = (policies(), linux.files());
+
+    // Docker does not answer: nothing lost, and the next try goes on.
+    DOCKER_RUNS.set(false);
+    linux.machine().guard_starts(true).unwrap_err();
+    DOCKER_RUNS.set(true);
+    for _ in 0..2 {
+        linux.machine().guard_starts(true).unwrap();
+        linux.machine().guards().unwrap();
+    }
+    let none = r#"{"MaximumRetryCount":0,"Name":"no"}"#;
+    assert_eq!(policies(), [&before[0], none, none, &before[3]]);
+
+    let system = linux.base().join("system");
+    let unit = |name: &str| fs::read_to_string(system.join(name)).unwrap();
+    let service = unit(CONTAINERS);
+    for line in [
+        format!(
+            "ExecStart=\"{}\" --containers",
+            linux.folders.rescue().display()
+        ),
+        "After=docker.service ragon-rescue.service".into(),
+        "WantedBy=multi-user.target docker.service".into(),
+    ] {
+        assert!(service.lines().any(|found| found == line), "{service}");
+    }
+    let ask = linux.layout().state.join("containers.ask");
+    assert!(unit(WATCH).contains(&format!(
+        "PathModified={}\nUnit={CONTAINERS}\n",
+        ask.display()
+    )));
+    for name in ["containers.ask", "containers.stopped"] {
+        let mode = fs::metadata(linux.layout().state.join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // Without its service nothing would start them, so nothing goes on.
+    let text = unit(WATCH);
+    fs::remove_file(system.join(WATCH)).unwrap();
+    assert!(linux.machine().guards().unwrap_err().contains(WATCH));
+    fs::write(system.join(WATCH), text).unwrap();
+
+    for _ in 0..2 {
+        linux.leave().unwrap();
+        assert_eq!(policies(), before);
+    }
+    // Set up and undone again, all in one boot.
+    linux.record(State::Adopting);
+    linux.machine().guard_starts(true).unwrap();
+    assert_eq!(policies(), [&before[0], none, none, &before[3]]);
+    linux.leave().unwrap();
+    assert_eq!(policies(), before);
+    linux.boots();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    assert_eq!((policies(), linux.files()), (before, files));
+    linux.leaves_nothing();
+}
+
+/// Somebody asked for a container while the record was there, and Docker makes it when the undo is over.
+/// The service finds it at the latest after the next boot, and only then it goes.
+#[test]
+fn a_container_that_is_made_during_the_undo_gets_its_policy_too() {
+    for guarded in [true, false] {
+        let linux = Linux::new();
+        linux.record(State::Adopting);
+        linux.container("b1", "dreamference-matrix", "always");
+        let files = linux.files();
+        if guarded {
+            linux.machine().guard_starts(true).unwrap();
+        } else {
+            linux.machine().prepare_rescue(&linux.layout()).unwrap();
+        }
+        linux.leave().unwrap();
+        linux.container("b1", "dreamference-matrix", "no");
+        let made = linux.container("c1", "dreamference-searxng", "no");
+        change(&made, "config.v2.json", |config| {
+            config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+        });
+        assert!(linux.base().join("system").join(CONTAINERS).exists());
+        // By this file the service finds the installation.
+        assert!(linux.layout().state.join("containers.json").exists());
+        linux.boots();
+        assert_eq!(
+            linux.started(),
+            (vec!["dreamference-searxng".into()], Ok(()))
+        );
+        assert!(linux.policy("c1").contains("unless-stopped"));
+        // A person has changed this one since the undo.
+        assert!(linux.policy("b1").contains("\"no\""));
+        assert_eq!(linux.files(), files);
+        linux.leaves_nothing();
+    }
+}
+
+/// The guard against a full memory stops a model behind Docker's back. The undo does not load it again.
+#[test]
+fn the_undo_keeps_a_container_down_that_the_memory_guard_stopped() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    linux.container("b1", "dreamference-vllm-8000", "unless-stopped");
+    linux.container("b2", "dreamference-matrix", "unless-stopped");
+    linux.machine().guard_starts(true).unwrap();
+    fs::write(
+        linux.layout().state.join("containers.stopped"),
+        "dreamference-vllm-8000 2026-12-24T01:30:00Z\n",
+    )
+    .unwrap();
+    linux.leave().unwrap();
+    assert_eq!(STARTED.take(), ["dreamference-matrix"]);
+    linux.boots();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    // Docker starts nothing with this policy.
+    assert!(linux.policy("b1").contains("\"no\""));
+    assert!(linux.policy("b2").contains("unless-stopped"));
+}
+
+/// The same in the next set-up, also in the same boot: it stays down until somebody starts it.
+#[test]
+fn a_container_that_the_memory_guard_stopped_stays_down_in_the_next_set_up() {
+    for boots in [false, true] {
+        let linux = Linux::new();
+        linux.record(State::Adopting);
+        let killed = linux.container("b1", "dreamference-vllm-8000", "unless-stopped");
+        let labelled = linux.container("b2", "dreamference-gate-8000", "no");
+        change(&labelled, "config.v2.json", |config| {
+            config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+        });
+        linux.container("b3", "dreamference-matrix", "always");
+        linux.machine().guard_starts(true).unwrap();
+        fs::write(
+            linux.layout().state.join("containers.stopped"),
+            "dreamference-vllm-8000 2026-12-24T01:30:00Z\ndreamference-gate-8000 2026-12-24T01:30:00Z\n",
+        )
+        .unwrap();
+        linux.leave().unwrap();
+        // Since the undo this one belongs to the person again, who wants no policy.
+        docker(&["update", "--restart=no", "b3"]).unwrap();
+        if boots {
+            linux.boots();
+            linux.started().1.unwrap();
+        }
+        linux.record(State::Adopting);
+        linux.machine().guard_starts(true).unwrap();
+        assert_eq!(linux.started(), (vec![], Ok(())));
+        // A person starts one, and from then on it is as any other.
+        let name = if boots { "b2" } else { "b1" };
+        docker(&["start", name]).unwrap();
+        assert_eq!(linux.started().0.len(), 1);
+        linux.leave().unwrap();
+        let folders = [&killed, &labelled];
+        let back = folders.map(|folder| {
+            json(folder, "hostconfig.json")["RestartPolicy"]["Name"] == "unless-stopped"
+        });
+        assert_eq!(back, [!boots, boots]);
+        assert!(linux.policy("b3").contains("\"no\""));
+    }
+}
+
+/// One that does not start is not done. The next try starts it, in the same boot.
+#[test]
+fn the_undo_tries_again_to_start_a_container_that_did_not_start() {
+    let linux = Linux::new();
+    linux.record(State::Leaving);
+    let folder = linux.container("b1", "dreamference-searxng", "unless-stopped");
+    linux.container("b2", "dreamference-matrix", "unless-stopped");
+    linux.machine().guard_starts(true).unwrap();
+    // Its port is taken.
+    let image = |now: &'static str| {
+        change(&folder, "config.v2.json", |config| {
+            config["Image"] = now.into()
+        });
+    };
+    image("gone");
+    let why = linux.leave().unwrap_err();
+    assert!(why.starts_with("dreamference-searxng "), "{why}");
+    assert_eq!(STARTED.take(), ["dreamference-matrix"]);
+    // The node monitor still asks for it.
+    assert!(linux.layout().state.join("containers.ask").exists());
+    image("there");
+    assert_eq!(
+        linux.started(),
+        (vec!["dreamference-searxng".into()], Ok(()))
+    );
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    linux.boots();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    linux.leaves_nothing();
+}
+
+/// After the undo the policy is Docker's and a person's again, also of a container whose start failed: the
+/// next try goes by what it has now.
+#[test]
+fn a_policy_that_somebody_changes_after_a_failed_start_counts() {
+    for (now, is_started) in [("no", false), ("always", true)] {
+        let linux = Linux::new();
+        linux.record(State::Leaving);
+        let folder = linux.container("b1", "dreamference-searxng", "unless-stopped");
+        linux.machine().guard_starts(true).unwrap();
+        let image = |now: &'static str| {
+            change(&folder, "config.v2.json", |config| {
+                config["Image"] = now.into()
+            });
+        };
+        image("gone");
+        linux.leave().unwrap_err();
+        assert!(linux.policy("b1").contains("unless-stopped"));
+        // A try that fails once more changes nothing.
+        assert!(linux.started().1.is_err());
+        docker(&["update", &format!("--restart={now}"), "b1"]).unwrap();
+        assert_eq!(linux.started().1.is_err(), is_started);
+        image("there");
+        let (started, said) = linux.started();
+        assert_eq!((!started.is_empty(), said), (is_started, Ok(())));
+        assert!(linux.policy("b1").contains(&format!("\"{now}\"")));
+        linux.boots();
+        assert_eq!(linux.started(), (vec![], Ok(())));
+        assert!(linux.policy("b1").contains(&format!("\"{now}\"")));
+        linux.leaves_nothing();
+    }
+}
+
+/// The undo is killed between Docker's change of the policy and its own note of it. If the policy is `no`
+/// later, that can be a person's: nothing is started or changed, and the way back is named.
+#[test]
+fn an_undo_that_is_killed_while_it_gives_a_policy_back_leaves_the_choice_to_the_person() {
+    for (taken, starts, set_up) in [
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+        (false, false, false),
+        (false, true, false),
+    ] {
+        let at = format!("{taken} {starts} {set_up}");
+        let linux = Linux::new();
+        linux.record(State::Leaving);
+        let folder = linux.container("b1", "dreamference-searxng", "on-failure:3");
+        linux.container("b2", "dreamference-vllm-8000", "always");
+        linux.machine().guard_starts(true).unwrap();
+        let image = |now: &'static str| {
+            change(&folder, "config.v2.json", |config| {
+                config["Image"] = now.into()
+            });
+        };
+        // The port is taken, or it started.
+        image(if starts { "there" } else { "gone" });
+        KILLED.set(Some(Kill::After));
+        let run = std::panic::AssertUnwindSafe(|| linux.leave());
+        assert!(std::panic::catch_unwind(run).is_err());
+        assert!(KILLED.get().is_none() && linux.policy("b1").contains("on-failure"));
+        image("there");
+        if !taken {
+            // The policy is there, so it has come back. What did not start is started.
+            let (started, said) = linux.started();
+            assert_eq!(
+                started.contains(&"dreamference-searxng".into()),
+                !starts,
+                "{at}"
+            );
+            assert_eq!(said, Ok(()));
+            assert!(linux.policy("b1").contains("on-failure"));
+            continue;
+        }
+        docker(&["update", "--restart=no", "b1"]).unwrap();
+        docker(&["stop", "b1"]).unwrap();
+        change(&folder, "config.v2.json", |config| {
+            config["HasBeenManuallyStopped"] = false.into();
+        });
+        if set_up {
+            linux.machine().prepare_rescue(&linux.layout()).unwrap();
+            linux.record(State::Adopting);
+            linux.machine().guard_starts(true).unwrap();
+            assert_eq!(
+                linux.started(),
+                (vec!["dreamference-vllm-8000".into()], Ok(()))
+            );
+            linux.leave().unwrap();
+            assert!(linux.policy("b1").contains("\"no\""));
+            continue;
+        }
+        // Now, once more, and in the next boot, where everything else is given back and the service goes.
+        for round in 0..3 {
+            let (started, said) = linux.started();
+            assert!(!started.contains(&"dreamference-searxng".into()), "{at}");
+            assert_eq!(started.len(), usize::from(round == 0), "{at}");
+            let why = said.unwrap_err();
+            for part in [
+                "docker update --restart=on-failure:3 dreamference-searxng",
+                "docker start dreamference-searxng",
+            ] {
+                assert!(why.contains(part), "{why}");
+            }
+            assert!(linux.policy("b1").contains("\"no\""), "{at}");
+            assert!(linux.policy("b2").contains("always"), "{at}");
+            if round == 1 {
+                linux.boots();
+            }
+        }
+        assert!(!linux.base().join("system").join(CONTAINERS).exists());
+        linux.leaves_nothing();
+    }
+}
+
+/// The undo can stop at any step of its end, also between two files, and be tried again by hand: a container
+/// whose policy a person took away stays down and keeps `no`, and so it does in the next set-up.
+#[test]
+fn a_policy_that_a_person_took_away_stays_away_wherever_the_undo_stops() {
+    let mut points = 0;
+    for (killed, made) in [(true, false), (true, true), (false, false), (false, true)] {
+        for point in 0.. {
+            let linux = Linux::new();
+            linux.machine().prepare_rescue(&linux.layout()).unwrap();
+            linux.record(State::Adopting);
+            let policy = if made { "no" } else { "unless-stopped" };
+            let folder = linux.container("b1", "dreamference-searxng", policy);
+            if made {
+                change(&folder, "config.v2.json", |config| {
+                    config["Config"]["Labels"] =
+                        serde_json::json!({"ragon.restart": "unless-stopped"});
+                });
+            }
+            linux.container("b2", "dreamference-vllm-8000", "always");
+            linux.machine().guard_starts(true).unwrap();
+            KILLED.set(killed.then_some(Kill::After));
+            let run = std::panic::AssertUnwindSafe(|| linux.leave());
+            assert_eq!(std::panic::catch_unwind(run).is_err(), killed);
+            docker(&["update", "--restart=no", "b1"]).unwrap();
+            change(&folder, "config.v2.json", |config| {
+                config["State"]["Running"] = false.into();
+            });
+            let stays = |at: &str| {
+                let at = format!("{killed} {made} {point} {at}");
+                assert!(linux.policy("b1").contains("\"no\""), "{at}");
+                let config = json(&folder, "config.v2.json");
+                assert!(config["State"]["Running"] != true, "{at}");
+            };
+
+            CRASH.set(Some(point));
+            let run = std::panic::AssertUnwindSafe(|| {
+                for _ in 0..2 {
+                    let said = linux.started().1;
+                    assert_eq!(said.is_err(), killed, "{said:?}");
+                    stays("before");
+                    linux.boots();
+                }
+            });
+            let _ = std::panic::catch_unwind(run);
+            // An error can also be the container that is named.
+            let finished = CRASH.take() != Some(0);
+            stays("stopped");
+            for _ in 0..3 {
+                let _ = linux.started();
+                stays("again");
+                linux.boots();
+            }
+            // The note of the undo can be left, and then nothing finds it.
+            assert!(!linux.layout().state.join("containers.json").exists());
+
+            linux.machine().prepare_rescue(&linux.layout()).unwrap();
+            linux.record(State::Adopting);
+            linux.machine().guard_starts(true).unwrap();
+            linux.started().1.unwrap();
+            stays("next set-up");
+            linux.leave().unwrap();
+            stays("next undo");
+            linux.boots();
+            linux.started().1.unwrap();
+            linux.leaves_nothing();
+            stays("end");
+            points += 1;
+            if finished {
+                break;
+            }
+        }
+    }
+    assert!(points > 40, "{points}");
+}
+
+/// A labelled container of an undo that is almost done: only the last run of the service is missing. A person
+/// has taken its policy away.
+fn before_the_last_run() -> Linux {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Adopting);
+    let folder = linux.container("b1", "dreamference-searxng", "no");
+    change(&folder, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+    });
+    linux.machine().guard_starts(true).unwrap();
+    linux.leave().unwrap();
+    docker(&["update", "--restart=no", "b1"]).unwrap();
+    change(&folder, "config.v2.json", |config| {
+        config["State"]["Running"] = false.into();
+    });
+    linux.boots();
+    linux
+}
+
+/// As the real check does for a file that is gone. Before the first one, [`MEANWHILE`] happens.
+fn there(path: &Path) -> Result<()> {
+    if let Some(run) = MEANWHILE.take() {
+        run();
+    }
+    let found = fs::symlink_metadata(path);
+    found.map_or_else(
+        |error| Err(format!("{}: {error}", path.display())),
+        |_| Ok(()),
+    )
+}
+
+/// `ragon-rescue --containers` with this check of the files: its exit code and what it says.
+fn by_hand(
+    linux: &Linux,
+    trusted: fn(&Path) -> Result<()>,
+    replace: &dyn for<'a> Fn(Machine<'a>) -> Machine<'a>,
+) -> (i32, String) {
+    STARTED.take();
+    let mut out = Vec::new();
+    let mut io = cli::Io {
+        input: &mut std::io::empty(),
+        out: &mut out,
+        terminal: false,
+    };
+    let code = rescue::run_on(&linux.folders, trusted, replace, &["--containers"], &mut io);
+    (code, String::from_utf8(out).unwrap())
+}
+
+/// A run by hand has found the installation, and then the service finishes the undo before it goes on.
+#[test]
+fn a_run_that_another_one_overtakes_changes_nothing() {
+    let linux = std::rc::Rc::new(before_the_last_run());
+    let base = linux.base();
+    let service = linux.clone();
+    MEANWHILE.set(Some(Box::new(move || {
+        assert_eq!(service.started(), (vec![], Ok(())));
+        service.leaves_nothing();
+    })));
+    let said = by_hand(&linux, there, &|machine| replaced(&base, machine));
+    assert!(MEANWHILE.take().is_none());
+    assert_eq!((said, STARTED.take()), ((0, String::new()), vec![]));
+    assert!(linux.policy("b1").contains("\"no\""));
+    linux.leaves_nothing();
+    // The end of the undo itself does the same without the search.
+    linux.machine().start_containers().unwrap();
+    assert_eq!(STARTED.take(), Vec::<String>::new());
+    assert!(linux.policy("b1").contains("\"no\""));
+    linux.leaves_nothing();
+}
+
+/// Only a list that is gone means that the undo is over.
+#[test]
+fn a_list_that_is_there_and_not_trusted_is_an_error() {
+    fn not_the_list(path: &Path) -> Result<()> {
+        if path.ends_with("containers.json") {
+            return Err(format!("{} is open", path.display()));
+        }
+        there(path)
+    }
+    let linux = before_the_last_run();
+    let base = linux.base();
+    let undone = linux.layout().state.join("containers.undone");
+    let before = fs::read(&undone).unwrap();
+    // Not even the lock is written.
+    let lock = linux.layout().state.join("containers.lock");
+    fs::write(&lock, "as it was").unwrap();
+    let (code, said) = by_hand(&linux, not_the_list, &|machine| replaced(&base, machine));
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "as it was");
+    assert!(
+        code == 1 && said.contains("containers.json is open"),
+        "{said}"
+    );
+    assert_eq!(STARTED.take(), Vec::<String>::new());
+    assert!(linux.policy("b1").contains("\"no\""));
+    assert_eq!(fs::read(&undone).unwrap(), before);
+}
+
+/// Somebody can have put anything at the name of the lock before the folder was closed. It is refused before a
+/// byte is written, by each of the runs that take the lock.
+#[test]
+fn a_lock_that_leads_to_another_file_is_refused_and_that_file_is_kept() {
+    fn not_the_list(path: &Path) -> Result<()> {
+        if path.ends_with("containers.json") {
+            return Err(format!("{} is open", path.display()));
+        }
+        there(path)
+    }
+    type Put = fn(&Path, &Path);
+    let puts: [Put; 2] = [
+        |other, lock| symlink(other, lock).unwrap(),
+        |other, lock| fs::hard_link(other, lock).unwrap(),
+    ];
+    for (which, put) in puts.into_iter().enumerate() {
+        let linux = before_the_last_run();
+        let (base, layout) = (linux.base(), linux.layout());
+        let undone = layout.state.join("containers.undone");
+        let before = fs::read(&undone).unwrap();
+        let (other, lock) = (base.join("other"), layout.state.join("containers.lock"));
+        fs::write(&other, "somebody's work").unwrap();
+        fs::remove_file(&lock).unwrap();
+        put(&other, &lock);
+        let kept = |run: &str| {
+            let now = fs::read_to_string(&other).unwrap();
+            assert_eq!(now, "somebody's work", "{which} {run}");
+            assert_eq!(fs::read(&undone).unwrap(), before, "{which} {run}");
+        };
+        // The list is somebody's too, or it is ours.
+        for trusted in [not_the_list, there] {
+            let (code, said) = by_hand(&linux, trusted, &|machine| replaced(&base, machine));
+            kept("by hand");
+            assert!(
+                code == 1 && said.contains("containers.lock"),
+                "{which} {said}"
+            );
+            assert_eq!(STARTED.take(), Vec::<String>::new());
+        }
+        for (run, said) in [
+            ("undo", linux.machine().start_containers()),
+            ("prepare", linux.machine().prepare_rescue(&layout)),
+            ("guard", linux.machine().guard_starts(true)),
+            ("restore", linux.machine().guard_starts(false)),
+        ] {
+            kept(run);
+            let why = said.unwrap_err();
+            assert!(why.contains("containers.lock"), "{which} {run}: {why}");
+        }
+        assert!(linux.policy("b1").contains("\"no\""));
+    }
+}
+
+/// From the look at the list until the end nobody else gets the lock.
+#[test]
+fn the_containers_are_locked_from_the_first_look_at_the_list() {
+    fn is_held(state: &Path) {
+        let lock = fs::File::open(state.join("containers.lock")).unwrap();
+        assert!(lock.try_lock().is_err());
+    }
+    fn held(path: &Path) -> Result<()> {
+        if path.is_file() {
+            is_held(path.parent().unwrap());
+        }
+        there(path)
+    }
+    let linux = before_the_last_run();
+    let (base, state) = (linux.base(), linux.layout().state);
+    let asked = Cell::new(false);
+    fs::write(state.join("containers.lock"), "another run").unwrap();
+    let said = by_hand(&linux, held, &|machine| {
+        is_held(&state);
+        // Whoever waits can name this run.
+        let who = fs::read_to_string(state.join("containers.lock")).unwrap();
+        assert_eq!(who, std::process::id().to_string());
+        asked.set(true);
+        replaced(&base, machine)
+    });
+    assert_eq!((said, asked.get()), ((0, String::new()), true));
+    linux.leaves_nothing();
+}
+
+/// The service, a try by hand and a set-up wait for each other.
+#[test]
+fn nothing_touches_the_containers_while_another_run_does() {
+    type Run = fn(&Linux);
+    let runs: [Run; 4] = [
+        |linux| assert_eq!(linux.started(), (vec![], Ok(()))),
+        |linux| linux.machine().prepare_rescue(&linux.layout()).unwrap(),
+        |linux| linux.machine().guard_starts(true).unwrap(),
+        |linux| linux.machine().guard_starts(false).unwrap(),
+    ];
+    for (which, run) in runs.into_iter().enumerate() {
+        let linux = before_the_last_run();
+        let state = linux.layout().state;
+        let lock = fs::File::open(state.join("containers.lock")).unwrap();
+        lock.lock().unwrap();
+        let undone = state.join("containers.undone");
+        let before = fs::read(&undone).unwrap();
+        let (say, done) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            // Here, so that a failure on one side ends the other too.
+            let lock = lock;
+            let linux = &linux;
+            scope.spawn(move || {
+                DOCKER.set(linux.base().join("docker"));
+                run(linux);
+                say.send(()).unwrap();
+            });
+            let wait = std::time::Duration::from_millis(300);
+            assert!(done.recv_timeout(wait).is_err(), "{which}");
+            assert_eq!(fs::read(&undone).unwrap(), before, "{which}");
+            // The other run ends the undo.
+            fs::remove_file(state.join("containers.json")).unwrap();
+            fs::remove_file(&undone).unwrap();
+            lock.unlock().unwrap();
+            done.recv().unwrap();
+        });
+        assert!(linux.policy("b1").contains("\"no\""), "{which}");
+        // A set-up has made again what the other run took away.
+        assert_eq!(state.join("containers.json").exists(), which > 0, "{which}");
+    }
+}
+
+/// The wait has an end. Then the run says who is at work, and nothing goes on without the lock.
+#[test]
+fn a_run_that_waited_long_enough_names_the_one_at_work() {
+    let linux = before_the_last_run();
+    let path = linux.layout().state.join("containers.lock");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        std::process::id().to_string()
+    );
+    let lock = fs::File::open(&path).unwrap();
+    lock.lock().unwrap();
+    let undone = linux.layout().state.join("containers.undone");
+    let before = fs::read(&undone).unwrap();
+    let machine = || Machine {
+        lock_patience: std::time::Duration::from_millis(100),
+        ..linux.machine()
+    };
+    let layout = linux.layout();
+    for said in [
+        machine().start_containers(),
+        machine().prepare_rescue(&layout),
+        machine().guard_starts(true),
+        machine().guard_starts(false),
+    ] {
+        let why = said.unwrap_err();
+        assert!(
+            why.contains(&format!("(process {})", std::process::id())),
+            "{why}"
+        );
+    }
+    assert_eq!(fs::read(&undone).unwrap(), before);
+    assert!(linux.policy("b1").contains("\"no\""));
+    drop(lock);
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    linux.leaves_nothing();
+}
+
+/// The same for a set-up that comes in the boot of the undo, and stops at any step.
+#[test]
+fn a_policy_that_a_person_took_away_stays_away_wherever_the_next_set_up_stops() {
+    for killed in [false, true] {
+        for point in 0.. {
+            let linux = Linux::new();
+            linux.machine().prepare_rescue(&linux.layout()).unwrap();
+            linux.record(State::Adopting);
+            linux.container("b1", "dreamference-searxng", "unless-stopped");
+            linux.container("b2", "dreamference-vllm-8000", "always");
+            linux.machine().guard_starts(true).unwrap();
+            KILLED.set(killed.then_some(Kill::After));
+            let run = std::panic::AssertUnwindSafe(|| linux.leave());
+            assert_eq!(std::panic::catch_unwind(run).is_err(), killed);
+            docker(&["update", "--restart=no", "b1"]).unwrap();
+
+            CRASH.set(Some(point));
+            let run = std::panic::AssertUnwindSafe(|| {
+                linux.machine().prepare_rescue(&linux.layout()).unwrap();
+                linux.record(State::Adopting);
+                linux.machine().guard_starts(true).unwrap();
+            });
+            let _ = std::panic::catch_unwind(run);
+            let finished = CRASH.take() != Some(0);
+            for _ in 0..3 {
+                docker_boots(&linux);
+                if linux.layout().record().exists() {
+                    linux.record(State::Leaving);
+                    let _ = linux.leave();
+                }
+                let _ = linux.started();
+                let at = format!("{killed} {point}");
+                assert!(linux.policy("b1").contains("\"no\""), "{at}");
+                let folder = linux.base().join("docker/containers/b1");
+                assert!(
+                    json(&folder, "config.v2.json")["State"]["Running"] != true,
+                    "{at}"
+                );
+            }
+            assert!(linux.policy("b2").contains("always"), "{killed} {point}");
+            if finished {
+                assert!(point > 9, "{point}");
+                break;
+            }
+        }
+    }
+}
+
+/// `no` is not a person's wish for a container that the guard against a full memory stopped, also when that
+/// was under a set-up of long ago. Once a person starts it, it is as any other.
+#[test]
+fn a_stop_by_the_memory_guard_is_no_wish_in_a_later_set_up() {
+    let linux = Linux::new();
+    linux.record(State::Adopting);
+    let folder = linux.container("b1", "dreamference-vllm-8000", "no");
+    change(&folder, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+    });
+    linux.machine().guard_starts(true).unwrap();
+    let stops = linux.layout().state.join("containers.stopped");
+    fs::write(stops, "dreamference-vllm-8000 2026-12-24T01:30:00Z\n").unwrap();
+    linux.leave().unwrap();
+    linux.boots();
+    linux.started().1.unwrap();
+    assert!(!linux.layout().state.join("containers.json").exists());
+
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Adopting);
+    linux.machine().guard_starts(true).unwrap();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    docker(&["start", "b1"]).unwrap();
+    linux.leave().unwrap();
+    assert!(linux.policy("b1").contains("unless-stopped"));
+}
+
+/// The person takes the way back that was named, and all is fine again.
+#[test]
+fn a_policy_that_is_given_back_by_hand_settles_the_undo() {
+    let linux = Linux::new();
+    linux.record(State::Leaving);
+    linux.container("b1", "dreamference-searxng", "unless-stopped");
+    linux.machine().guard_starts(true).unwrap();
+    KILLED.set(Some(Kill::After));
+    let run = std::panic::AssertUnwindSafe(|| linux.leave());
+    assert!(std::panic::catch_unwind(run).is_err());
+    docker(&["update", "--restart=no", "b1"]).unwrap();
+    assert!(linux.started().1.is_err());
+    // It is named beside a container that does not start.
+    let other = linux.container("b2", "dreamference-vllm-8000", "always");
+    let image = |now: &'static str| {
+        change(&other, "config.v2.json", |config| {
+            config["Image"] = now.into()
+        });
+    };
+    image("gone");
+    let why = linux.started().1.unwrap_err();
+    for part in [
+        "dreamference-vllm-8000 was not started",
+        "dreamference-searxng was left alone",
+    ] {
+        assert!(why.contains(part), "{why}");
+    }
+    image("there");
+    docker(&["update", "--restart=unless-stopped", "b1"]).unwrap();
+    assert_eq!(linux.started().1, Ok(()));
+    // From here on it is the person's, as any other.
+    docker(&["update", "--restart=no", "b1"]).unwrap();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    assert!(linux.policy("b1").contains("\"no\""));
+}
+
+/// The start that is still owed is not lost when the set-up comes back in the same boot.
+#[test]
+fn a_failed_start_of_the_undo_is_tried_by_the_next_set_up_too() {
+    let linux = Linux::new();
+    linux.record(State::Leaving);
+    let folder = linux.container("b1", "dreamference-searxng", "unless-stopped");
+    linux.machine().guard_starts(true).unwrap();
+    let image = |now: &'static str| {
+        change(&folder, "config.v2.json", |config| {
+            config["Image"] = now.into()
+        });
+    };
+    image("gone");
+    linux.leave().unwrap_err();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Adopting);
+    linux.machine().guard_starts(true).unwrap();
+    image("there");
+    assert_eq!(
+        linux.started(),
+        (vec!["dreamference-searxng".into()], Ok(()))
+    );
+    linux.leave().unwrap();
+    assert!(linux.policy("b1").contains("unless-stopped"));
+}
+
+/// Docker's own start: everything had ended with the machine, and it goes by the policies.
+fn docker_boots(linux: &Linux) {
+    for item in fs::read_dir(linux.base().join("docker/containers")).unwrap() {
+        let folder = item.unwrap().path();
+        let policy = json(&folder, "hostconfig.json")["RestartPolicy"]["Name"].clone();
+        let mut starts = false;
+        change(&folder, "config.v2.json", |config| {
+            if config["State"]["Running"] == true {
+                config["State"]["Running"] = false.into();
+                config["State"]["ExitCode"] = 255.into();
+            }
+            starts = policy != "no" && config["HasBeenManuallyStopped"] == false;
+        });
+        if starts {
+            docker(&["start", folder.file_name().unwrap().to_str().unwrap()]).unwrap();
+        }
+    }
+    linux.boots();
+}
+
+/// Power fails, or the program is killed, before any command to Docker or systemd: of a set-up, its undo,
+/// and both once more in the same boot. A container is made meanwhile each time, as soon as there is a
+/// record. In the first boot after that the right ones run, whether Docker or the undo comes first.
+#[test]
+fn a_set_up_and_its_undo_can_stop_anywhere_and_lose_no_container() {
+    let (mut points, mut named) = (0, 0);
+    for (docker_first, power) in [(true, true), (false, true), (true, false)] {
+        for point in 0.. {
+            let linux = Linux::new();
+            let folder = |id: &str| linux.base().join("docker/containers").join(id);
+            let runs = |id: &str| json(&folder(id), "config.v2.json")["State"]["Running"] == true;
+            let make = |id: &str, name: &str, policy: &str| {
+                let folder = linux.container(id, name, policy);
+                change(&folder, "config.v2.json", |config| {
+                    config["State"]["Running"] = true.into();
+                    config["State"]["ExitCode"] = 0.into();
+                    config["Config"]["Labels"] = if policy == "no" {
+                        serde_json::json!({"ragon.restart": "unless-stopped"})
+                    } else {
+                        serde_json::Value::Null
+                    };
+                });
+            };
+            make("b1", "dreamference-matrix", "always");
+            make("b2", "dreamference-vllm-8000", "unless-stopped");
+            make("b3", "dreamference-searxng", "unless-stopped");
+            docker(&["stop", "b3"]).unwrap();
+            let (killed, made) = (Cell::new(false), Cell::new(0));
+            CRASH.set(Some(point));
+            let run = std::panic::AssertUnwindSafe(|| {
+                for (id, name) in [("c1", "dreamference-stt"), ("c2", "dreamference-gate-1")] {
+                    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+                    linux.record(State::Adopting);
+                    make(id, name, "no");
+                    made.set(made.get() + 1);
+                    linux.machine().guard_starts(true).unwrap();
+                    if !killed.replace(true) {
+                        let stops = linux.layout().state.join("containers.stopped");
+                        let line = "dreamference-vllm-8000 2026-12-24T01:30:00Z\n";
+                        fs::write(stops, line).unwrap();
+                        change(&folder("b2"), "config.v2.json", |config| {
+                            config["State"]["Running"] = false.into();
+                            config["State"]["ExitCode"] = 137.into();
+                        });
+                    }
+                    linux.record(State::Leaving);
+                    linux.leave().unwrap();
+                }
+            });
+            let finished = std::panic::catch_unwind(run).is_ok();
+            CRASH.set(None);
+
+            // Stopped between the note and the policy: this one keeps `no` and is named each time.
+            let state = linux.layout().state;
+            let undone = fs::read(state.join("containers.undone")).unwrap_or("{}".into());
+            let undone: serde_json::Value = serde_json::from_slice(&undone).unwrap();
+            let policy =
+                |id: &str| json(&folder(id), "hostconfig.json")["RestartPolicy"]["Name"].clone();
+            let left: Vec<String> = undone["begun"].as_object().map_or(vec![], |begun| {
+                let ids = begun.keys().filter(|id| policy(id) == "no");
+                ids.cloned().collect()
+            });
+            named += left.len();
+            let left = |id: &str| left.iter().any(|left| left == id);
+            let is_named = ["b1", "b2", "b3", "c1", "c2"].into_iter().any(left);
+            let ends = |found: bool, said: Result<()>| match is_named && found {
+                true => assert!(said.unwrap_err().contains("docker update --restart=")),
+                false => said.unwrap(),
+            };
+
+            for round in 0..4 {
+                if power || round > 0 {
+                    docker_boots(&linux);
+                }
+                if linux.layout().record().exists() {
+                    linux.record(State::Leaving);
+                    DOCKER_RUNS.set(docker_first);
+                    ends(docker_first, linux.leave());
+                    DOCKER_RUNS.set(true);
+                }
+                // Also by hand, when the service is gone.
+                if power || round > 0 {
+                    ends(state.join("containers.json").exists(), linux.started().1);
+                }
+                let at = format!("point {point}, round {round}, {docker_first} {power}");
+                assert!(left("b1") || runs("b1"), "{at}");
+                assert_eq!(runs("b2"), !killed.get(), "{at}");
+                assert!(!runs("b3"), "{at}");
+                for id in &["c1", "c2"][..made.get()] {
+                    assert!(left(id) || runs(id), "{at} {id}");
+                }
+            }
+            let policy = |id: &str, or: &str| {
+                let expected = if left(id) { "no" } else { or };
+                assert_eq!(policy(id), expected, "point {point} {id}");
+            };
+            policy("b1", "always");
+            let model = if killed.get() { "no" } else { "unless-stopped" };
+            policy("b2", model);
+            for id in &["b3", "c1", "c2"][..=made.get()] {
+                policy(id, "unless-stopped");
+            }
+            for unit in [CONTAINERS, WATCH] {
+                assert!(
+                    !linux.base().join("system").join(unit).exists(),
+                    "point {point}"
+                );
+            }
+            points += 1;
+            if finished {
+                break;
+            }
+        }
+    }
+    assert!(points > 90 && named > 9, "{points} {named}");
+}
+
+/// The stops that lie between two files, where no command is: what the later step would have removed or
+/// written is as before it.
+#[test]
+fn a_stop_between_two_files_loses_no_container_either() {
+    // How far the first undo came, and which of its files are still there.
+    let ends = [
+        (false, &["ask", "tries"][..]),
+        (false, &["tries"]),
+        (true, &["stopped", "undone", "json"]),
+        (true, &["undone", "json"]),
+        (true, &["json"]),
+    ];
+    // The next set-up stops behind the first file, or not at all.
+    for (later, left) in ends {
+        for stops in [false, true] {
+            let linux = Linux::new();
+            linux.record(State::Adopting);
+            linux.container("b1", "dreamference-matrix", "on-failure:3");
+            linux.container("b2", "dreamference-vllm-8000", "unless-stopped");
+            let made = linux.container("c1", "dreamference-stt", "no");
+            change(&made, "config.v2.json", |config| {
+                config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+            });
+            linux.machine().guard_starts(true).unwrap();
+            let file = |name: &str| linux.layout().state.join(format!("containers.{name}"));
+            let line = "dreamference-vllm-8000 2026-12-24T01:30:00Z\n";
+            fs::write(file("stopped"), line).unwrap();
+            assert_eq!(
+                linux.started().0,
+                ["dreamference-matrix", "dreamference-stt"]
+            );
+            let read = || {
+                ["ask", "tries", "stopped", "undone", "json"].map(|name| fs::read(file(name)).ok())
+            };
+            let put = |files: [Option<Vec<u8>>; 5], names: &[&str]| {
+                for (name, bytes) in ["ask", "tries", "stopped", "undone", "json"]
+                    .iter()
+                    .zip(files)
+                {
+                    if let Some(bytes) = bytes.filter(|_| names.contains(name)) {
+                        fs::write(file(name), bytes).unwrap();
+                    }
+                }
+            };
+            let mut before = read();
+            linux.leave().unwrap();
+            if later {
+                before = read();
+                linux.boots();
+                linux.started().1.unwrap();
+            }
+            put(before, left);
+
+            linux.record(State::Adopting);
+            if stops {
+                // Behind the file of the policies, with the one of the undo still there.
+                let undone = read();
+                KILLED.set(Some(Kill::Before));
+                let run = std::panic::AssertUnwindSafe(|| linux.machine().guard_starts(true));
+                assert!(std::panic::catch_unwind(run).is_err());
+                // Before the first change of a policy, and behind the file.
+                assert!(linux.policy("b1").contains("on-failure"));
+                assert!(!file("undone").exists());
+                put(undone, &["undone"]);
+            } else {
+                linux.machine().guard_starts(true).unwrap();
+                assert!(linux.started().1.is_ok());
+            }
+            linux.leave().unwrap();
+            for _ in 0..2 {
+                docker_boots(&linux);
+                if linux.base().join("system").join(CONTAINERS).exists() {
+                    linux.started().1.unwrap();
+                }
+            }
+            let policy = |id: &str| linux.policy(id);
+            let at = format!("{later} {left:?} {stops}");
+            assert!(
+                policy("b1").contains(":3,\"Name\":\"on-failure\""),
+                "{at} {}",
+                policy("b1")
+            );
+            assert!(policy("b2").contains("\"no\""), "{at}");
+            assert!(policy("c1").contains("unless-stopped"), "{at}");
+            let runs = ["b1", "b2", "c1"].map(|id| {
+                let folder = linux.base().join("docker/containers").join(id);
+                json(&folder, "config.v2.json")["State"]["Running"] == true
+            });
+            assert_eq!(runs, [true, false, true], "{at}");
+        }
+    }
+}
+
+/// The record can be there and the service not, as an earlier version wrote the record first.
+#[test]
+fn the_undo_makes_the_service_that_an_earlier_version_did_not_reach() {
+    let linux = Linux::new();
+    linux.record(State::Leaving);
+    let made = linux.container("c1", "dreamference-stt", "no");
+    change(&made, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+    });
+    DOCKER_RUNS.set(false);
+    linux.leave().unwrap();
+    DOCKER_RUNS.set(true);
+    assert!(linux.base().join("system").join(CONTAINERS).exists());
+    assert_eq!(linux.started(), (vec!["dreamference-stt".into()], Ok(())));
+    assert!(linux.policy("c1").contains("unless-stopped"));
+}
+
+/// A second undo in a later boot, before Docker has run in it: the boot of the first undo says nothing
+/// about a container that was asked for since.
+#[test]
+fn a_second_undo_waits_for_a_boot_of_its_own() {
+    let linux = Linux::new();
+    linux.record(State::Adopting);
+    linux.machine().guard_starts(true).unwrap();
+    linux.leave().unwrap();
+    linux.boots();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Adopting);
+    linux.leave().unwrap();
+    assert!(linux.base().join("system").join(CONTAINERS).exists());
+
+    let made = linux.container("c1", "dreamference-stt", "no");
+    change(&made, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+    });
+    linux.boots();
+    assert_eq!(linux.started(), (vec!["dreamference-stt".into()], Ok(())));
+    assert!(linux.policy("c1").contains("unless-stopped"));
+}
+
+/// Step 1 and the last one: the service is there before the first record, and whatever stops the end of
+/// the undo, the next boot finishes it.
+#[test]
+fn the_service_comes_before_the_record_and_goes_after_everything_else() {
+    for point in 0.. {
+        let linux = Linux::new();
+        let exists = |unit: &str| linux.base().join("system").join(unit).exists();
+        linux.container("b1", "dreamference-matrix", "unless-stopped");
+        linux.machine().prepare_rescue(&linux.layout()).unwrap();
+        for name in ["ask", "stopped", "json"] {
+            let file = linux.layout().state.join(format!("containers.{name}"));
+            assert!(file.exists(), "{name}");
+        }
+        assert!(exists(CONTAINERS) && exists(WATCH));
+        linux.record(State::Adopting);
+        linux.machine().guard_starts(true).unwrap();
+        linux.leave().unwrap();
+        linux.boots();
+        CRASH.set(Some(point));
+        let run = std::panic::AssertUnwindSafe(|| linux.started().1.unwrap());
+        let finished = std::panic::catch_unwind(run).is_ok();
+        CRASH.set(None);
+        if exists(CONTAINERS) {
+            linux.boots();
+            linux.started().1.unwrap();
+        }
+        assert!(!exists(CONTAINERS) && !exists(WATCH), "point {point}");
+        assert!(linux.policy("b1").contains("unless-stopped"));
+        if finished {
+            assert!(point > 1, "{point}");
+            linux.leaves_nothing();
+            break;
+        }
+    }
+}
+
+/// `on-failure:2` means two more attempts, as Docker counts them, until somebody starts it.
+#[test]
+fn a_container_that_keeps_failing_is_started_only_as_often_as_its_policy_says() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    let folder = linux.container("b1", "dreamference-matrix", "on-failure:2");
+    let tried = linux.container("b2", "dreamference-stt", "on-failure:2");
+    change(&tried, "config.v2.json", |config| {
+        config["RestartCount"] = 1.into();
+    });
+    linux.machine().guard_starts(true).unwrap();
+    let fails = |folder: &Path| {
+        change(folder, "config.v2.json", |config| {
+            config["State"]["ExitCode"] = 1.into();
+        });
+    };
+    let mut rounds = Vec::new();
+    for _ in 0..4 {
+        rounds.push(linux.started().0.len());
+        fails(&folder);
+        fails(&tried);
+    }
+    // The second one had failed once before the set-up.
+    assert_eq!(rounds, [2, 1, 0, 0]);
+    docker(&["start", "b1"]).unwrap();
+    fails(&folder);
+    assert_eq!(
+        linux.started(),
+        (vec!["dreamference-matrix".into()], Ok(()))
+    );
+    // Without a number there is no end.
+    linux.container("b1", "dreamference-matrix", "on-failure:0");
+    linux.machine().guard_starts(true).unwrap();
+    for _ in 0..4 {
+        assert_eq!(linux.started().0, ["dreamference-matrix"]);
+        fails(&folder);
+    }
+}
+
+/// At boot and after a crash alike: what Docker would have started, and nothing that a person stopped.
+#[test]
+fn the_containers_start_by_the_record_but_none_that_a_person_stopped() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    linux.container("a1", "somebody-elses", "always");
+    linux.container("b1", "dreamference-vllm-8000", "unless-stopped");
+    let stopped = linux.container("b2", "dreamference-matrix", "unless-stopped");
+    let killed = linux.container("b3", "dreamference-gate-8000", "always");
+    let done = linux.container("b4", "ragon-forge", "on-failure");
+    linux.machine().guard_starts(true).unwrap();
+    // Made while the record exists, and one that no policy was ever meant for.
+    let made = linux.container("c1", "dreamference-searxng", "no");
+    change(&made, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+    });
+    linux.container("c2", "dreamference-once", "no");
+    let never = linux.container("c3", "dreamference-stt", "no");
+    change(&never, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+        config["HasBeenStartedBefore"] = false.into();
+    });
+    // `docker stop`, a kill behind Docker's back, and an end without a fault.
+    change(&stopped, "config.v2.json", |config| {
+        config["HasBeenManuallyStopped"] = true.into();
+    });
+    let stops = linux.layout().state.join("containers.stopped");
+    fs::write(
+        &stops,
+        "torn\ndreamference-gate-8000 2026-12-24T01:30:00Z\ndreamference-gate-8000 2026-12-23T01:30:00Z\n",
+    )
+    .unwrap();
+    change(&done, "config.v2.json", |config| {
+        config["State"]["ExitCode"] = 0.into();
+    });
+    let two = ["dreamference-searxng", "dreamference-vllm-8000"];
+    for _ in 0..2 {
+        assert_eq!(linux.started(), (two.map(String::from).into(), Ok(())));
+    }
+    // A person started it again after the kill.
+    change(&killed, "config.v2.json", |config| {
+        config["State"]["StartedAt"] = "2026-12-24T02:00:00.5Z".into();
+    });
+    let (started, said) = linux.started();
+    assert_eq!(said, Ok(()));
+    assert_eq!(started, ["dreamference-gate-8000", two[0], two[1]]);
+    // One that does not start keeps no other down, and is named.
+    change(&killed, "config.v2.json", |config| {
+        config["Image"] = "gone".into();
+    });
+    let (started, said) = linux.started();
+    assert_eq!(started, two);
+    assert!(said.unwrap_err().starts_with("dreamference-gate-8000 "));
+
+    for state in [State::Held, State::Checking, State::Repair] {
+        linux.record(state);
+        let (started, said) = linux.started();
+        assert!(started.is_empty() && said.is_err(), "{started:?}");
+    }
+    linux.record(State::Stable);
+    // An unreadable stop is not taken for none.
+    fs::remove_file(&stops).unwrap();
+    symlink("/etc/hostname", &stops).unwrap();
+    let (started, said) = linux.started();
+    assert!(started.is_empty() && said.is_err());
+}
+
+/// The boot job undoes a set-up before Docker runs. The containers' service then does the rest.
+#[test]
+fn an_undo_before_docker_runs_is_finished_with_docker() {
+    let linux = Linux::new();
+    linux.record(State::Leaving);
+    linux.container("b1", "dreamference-vllm-8000", "unless-stopped");
+    let stopped = linux.container("b2", "ragon-forge", "on-failure");
+    let (before, files) = (["b1", "b2"].map(|id| linux.policy(id)), linux.files());
+    linux.machine().guard_starts(true).unwrap();
+    change(&stopped, "config.v2.json", |config| {
+        config["HasBeenManuallyStopped"] = true.into();
+    });
+    DOCKER_RUNS.set(false);
+    linux.leave().unwrap();
+    assert!(linux.base().join("system").join(CONTAINERS).exists());
+    let (started, said) = linux.started();
+    assert!(started.is_empty() && said.is_err());
+
+    DOCKER_RUNS.set(true);
+    assert_eq!(
+        linux.started(),
+        (vec!["dreamference-vllm-8000".into()], Ok(()))
+    );
+    assert_eq!(["b1", "b2"].map(|id| linux.policy(id)), before);
+    // The service goes after one more boot. Docker starts them now.
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    linux.boots();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    assert_eq!(linux.files(), files);
+    linux.leaves_nothing();
+}
+
+/// The boot job undoes a set-up that was cut off, and Docker was first: it has seen the policy `no`.
+#[test]
+fn an_undo_after_docker_has_started_starts_the_containers_itself() {
+    let linux = Linux::new();
+    linux.record(State::Leaving);
+    linux.container("b1", "dreamference-vllm-8000", "unless-stopped");
+    let stopped = linux.container("b2", "dreamference-matrix", "unless-stopped");
+    linux.machine().guard_starts(true).unwrap();
+    change(&stopped, "config.v2.json", |config| {
+        config["HasBeenManuallyStopped"] = true.into();
+    });
+    linux.leave().unwrap();
+    assert_eq!(STARTED.take(), ["dreamference-vllm-8000"]);
 }
 
 #[test]

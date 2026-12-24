@@ -19,6 +19,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from threading import Thread
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -76,6 +77,8 @@ FAKE_RAGON = textwrap.dedent("""\
                         exe = cand
             sys.exit(subprocess.call([exe, *command[1:]]))
         os.execvp(command[0], command)
+    if delay := os.environ.get("FAKE_RAGON_STARTUP_DELAY"):
+        time.sleep(float(delay))
     append_record(calls_path, args)
     env_names = ("DREAMFERENCE_RAGON_PROMPT", "DREAMFERENCE_RAGON_REFINE",
                  "DREAMFERENCE_RAGON_WORKLOAD", "DREAMFERENCE_RAGON_ADAPTER", "NO_PROXY", "no_proxy",
@@ -3633,6 +3636,34 @@ def test_a_task_from_another_machine_runs_in_the_job_sandbox_with_its_own_home(s
     assert run.last_message_path.parent == home
 
 
+def test_a_node_that_cannot_be_asked_for_its_way_holds_back_its_own_task_only(
+    two_nodes, monkeypatch
+):
+    from dreamference.night_shift import NightShiftRemote
+    from dreamference.node.node_job_sender import NodeJobSender
+    from dreamference.node.node_pairing import NodePairing
+
+    night_dir = two_nodes["night"]
+    queue(night_dir, two_nodes["repo"], task_id="20151001-0200-a02")
+    task = {**NightShiftQueue.read(night_dir, "20151001-0200-a02"), "on": "spark-2"}
+    record = {"node": "2222-bbbb", "name": "spark-2", "user": "owner"}
+
+    def no_way(cls, rec, slug):
+        raise LookupError("spark-2 does not answer the check")
+
+    monkeypatch.setattr(NodePairing, "find", classmethod(lambda cls, name, browse=True: record))
+    monkeypatch.setattr(NodeJobSender, "git_url", classmethod(no_way))
+    notes = []
+    assert NightShiftRemote.hand_off(night_dir, [task], notes) == []
+    assert NightShiftQueue.read(night_dir, task["id"])["status"] == "queued"
+    assert any("does not answer the check" in note for note in notes)
+    done = {"status": "done", "result": {"branch": "night/a02"}}
+    NightShiftRemote._bring_back(night_dir, task, record, done)
+    held = NightShiftQueue.read(night_dir, task["id"])
+    assert held["status"] == "sent"
+    assert "does not answer the check" in held["result"]["last_message"]
+
+
 def test_remote_hand_off_collect_and_bring_back_error_branches(two_nodes, monkeypatch):
     from dreamference.night_shift import NightShiftRemote
     from dreamference.node import NodeJobSender, NodePairing
@@ -3927,19 +3958,33 @@ def test_refine_a_task_cut_off_in_its_study_has_no_session_and_is_studied_again(
     # specs/DREAMFERENCE_RAGON_REFINE.md §5.3 point 5: the window ends the study step, so the
     # task is interrupted with no session, and the next night studies it again from the start.
     monkeypatch.setenv("FAKE_RAGON_MODE", "hang")
+    monkeypatch.setenv("FAKE_RAGON_STARTUP_DELAY", "2.2")
     record = queue(setup["night"], setup["repo"])
+    started = time.time()
+    end = started + 60
     run = NightShiftTaskRun(
         setup["night"],
         record,
         NightShiftSettings({"refine": True}),
         setup["ragon"],
-        deadline=time.time() + 1,
-        window_end=time.time() + 1,
+        deadline=end,
+        window_end=end,
     )
-    assert run.run() == "interrupted"
+
+    def now():
+        return end if NightShiftTaskRun.thread_id_in(run.log_path, 0) else started
+
+    with monkeypatch.context() as clock:
+        clock.setattr(
+            "dreamference.night_shift.night_shift_task_run.time",
+            SimpleNamespace(time=now),
+        )
+        assert run.run() == "interrupted"
+    monkeypatch.delenv("FAKE_RAGON_STARTUP_DELAY")
     record = NightShiftQueue.read(setup["night"], record["id"])
     assert record["session"] is None
     assert record["result"]["refine"]["study_exit"] == "interrupted"
+    assert record["result"]["refine"]["study_session"]
     (only,) = calls(setup)
     assert only[-1].startswith("This is the first of two steps")
     monkeypatch.setenv("FAKE_RAGON_MODE", "refine")

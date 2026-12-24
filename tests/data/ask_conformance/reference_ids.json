@@ -337,6 +337,8 @@
   "fact.traces.scope",
   "traces.days",
   "traces.refresh",
+  "updates.rollback",
+  "updates.rollback-check",
   "node.user.usage",
   "node.user.usage.by",
   "node.user.usage.from",

@@ -1537,3 +1537,125 @@ def test_a_second_edit_to_an_already_changed_file_makes_a_new_bundle_of_this_che
     before = FleetBundle._digest([binary])
     edit["text"] = "+second edit\n"
     assert FleetBundle._digest([binary]) != before
+
+
+def test_bundle_expected_version_hashes_utf8_checkout_diff(tmp_path, monkeypatch):
+    from dreamference.node.fleet_bundle import FleetBundle
+    from dreamference.runner import codex_branded_builder as builder_module
+
+    repo = tmp_path / "repo"
+    (repo / "dreamference").mkdir(parents=True)
+    (repo / "scripts" / "fit").mkdir(parents=True)
+    (repo / "dreamference" / "mod.py").write_text(
+        "value = 'plain'\n", encoding="utf-8", newline="\n"
+    )
+    (repo / "install.sh").write_text("#!/bin/sh\n", encoding="utf-8", newline="\n")
+    (repo / "scripts" / "fit" / "fit.sh").write_text("#!/bin/sh\n", encoding="utf-8", newline="\n")
+    git_env = dict(
+        os.environ,
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_TERMINAL_PROMPT="0",
+    )
+    for args in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"],
+    ):
+        subprocess.run(
+            ["git", "-C", str(repo), *args], check=True, capture_output=True, env=git_env
+        )
+
+    install_dir = tmp_path / "install"
+    (install_dir / "bin").mkdir(parents=True)
+    ragon_bin = install_dir / "bin" / "ragon"
+    ragon_bin.write_bytes(b"ragon-bin")
+    monkeypatch.setattr(builder_module, "REPO_ROOT", str(repo))
+    monkeypatch.setattr(builder_module, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(
+        builder_module.CodexBrandedBuilder, "has_source", classmethod(lambda cls: True)
+    )
+
+    clean = FleetBundle.expected_version("this")
+    assert clean is not None and clean.startswith("this-") and len(clean) == 17
+
+    # UTF-8 byte 0x8D in 🔍 breaks cp1252 reader threads on Windows (stdout=None -> TypeError),
+    # and 🚀 would decode to mojibake under cp1252 and change the bundle digest from Linux's.
+    (repo / "dreamference" / "mod.py").write_text(
+        "value = '🔍 rocket 🚀'\n", encoding="utf-8", newline="\n"
+    )
+    first = FleetBundle.expected_version("this")
+    assert first is not None and first.startswith("this-") and first != clean
+
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        env=git_env,
+    ).stdout.strip()
+    dirty_bytes = (
+        subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain", "dreamference"],
+            check=True,
+            capture_output=True,
+            env=git_env,
+        ).stdout
+        + subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "diff",
+                "HEAD",
+                "--binary",
+                "--",
+                "dreamference",
+                "install.sh",
+                "scripts/fit/fit.sh",
+            ],
+            check=True,
+            capture_output=True,
+            env=git_env,
+        ).stdout
+    ).replace(b"\r\n", b"\n")
+    stat_info = ragon_bin.stat()
+    expected = hashlib.sha256()
+    expected.update(f"ragon:{stat_info.st_size}:{int(stat_info.st_mtime)}".encode())
+    expected.update(head + b":" + hashlib.sha256(dirty_bytes).hexdigest().encode())
+    assert first == f"this-{expected.hexdigest()[:12]}"
+
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "from dreamference.node.fleet_bundle import FleetBundle; "
+                "from dreamference.runner import codex_branded_builder as b; "
+                "b.REPO_ROOT, b.INSTALL_DIR = sys.argv[1], sys.argv[2]; "
+                "b.CodexBrandedBuilder.has_source = classmethod(lambda cls: True); "
+                "print(FleetBundle.expected_version('this'))"
+            ),
+            str(repo),
+            str(install_dir),
+        ],
+        env=dict(
+            os.environ,
+            LC_ALL="C",
+            LANG="C",
+            PYTHONCOERCECLOCALE="0",
+            PYTHONUTF8="0",
+            PYTHONPATH=str(ROOT),
+        ),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert probe.returncode == 0 and probe.stdout.strip() == first, probe.stderr
+
+    (repo / "dreamference" / "mod.py").write_text(
+        "value = '🔍🔍 rocket 🚀'\n", encoding="utf-8", newline="\n"
+    )
+    second = FleetBundle.expected_version("this")
+    assert second is not None and second not in (clean, first)

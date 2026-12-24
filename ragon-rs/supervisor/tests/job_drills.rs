@@ -180,7 +180,7 @@ fn a_supervisor_outside_the_service_refuses_jobs() {
         let stopped = server("stop").status().unwrap();
         supervisor.wait().unwrap();
         assert_eq!(text(&rec, "status"), "refused", "{start}: {}", rec.to_json());
-        assert!(text(&rec, "note").contains("`ragon server install` from an elevated shell"), "{start}: {}", rec.to_json());
+        assert!(text(&rec, "note").contains(&format!("`ragon server install --name {name} -- <engine> [args...]`")), "{start}: {}", rec.to_json());
         assert!(!said.contains("it ran"), "{start}: {said}");
         assert!(stopped.success(), "{start}: stop");
         let _ = std::fs::remove_dir_all(&root);

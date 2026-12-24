@@ -412,13 +412,24 @@ fn run_sampler(args: Vec<String>) -> i32 {
     let mut repair_worker = health_worker
         .is_some()
         .then(|| std::thread::spawn(|| repair_run::run(&RealHost::new(PathBuf::from("/")))));
+    #[cfg(target_os = "linux")]
+    let mut container_worker = health_worker
+        .is_some()
+        .then(|| std::thread::spawn(ragon_node_monitor::containers::run));
+    #[cfg(not(target_os = "linux"))]
+    let mut container_worker = None;
     let repairs = repair_ledger(&host).filter(|_| repair_worker.is_some());
     let mut reporter = db
         .parent()
         .filter(|_| health_worker.is_some())
         .map(|dir| Reporter::new(dir, format!("{}-{}", now(), std::process::id())));
     loop {
-        for worker in [&mut fleet_worker, &mut health_worker, &mut repair_worker] {
+        for worker in [
+            &mut fleet_worker,
+            &mut health_worker,
+            &mut repair_worker,
+            &mut container_worker,
+        ] {
             if let Some(code) = check_fleet_worker(worker) {
                 return code;
             }

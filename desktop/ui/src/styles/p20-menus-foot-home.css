@@ -8,7 +8,7 @@
 .palette-option { display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; min-height: 31px; padding: 5px 10px; font-weight: 400; line-height: 20px; }
 .palette-option:hover { background: var(--hover); }
 .palette-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette-option kbd { color: var(--faint); font: inherit; font-size: 12px; }
+.palette-option kbd { height: 18px; padding: 0 6px; border-radius: 10px; background: var(--selected); color: var(--text); font: inherit; font-size: 12px; }
 .first-steps { display: flex; flex-direction: column; margin: 8px -4px 0; padding: 12px; border-radius: 20px; background: var(--raised); box-shadow: var(--shadow-card); }
 .first-steps header { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .first-steps header strong { flex: 1; color: var(--text); font-size: 13px; font-weight: 500; }
@@ -19,7 +19,7 @@
 .first-step-mark { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 16px; height: 16px; border: 1px solid var(--faint); border-radius: 50%; }
 .meter { display: block; width: 100%; height: 6px; overflow: hidden; border-radius: 3px; background: var(--hover); }
 .meter > span { display: block; height: 100%; border-radius: 3px; background: var(--text); }
-.sidebar-foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 6px 0; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.sidebar-foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 9px 6px 0; font-size: 12px; color: var(--muted); }
 .sidebar-foot .node-status { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-dot-inline { width: 7px; height: 7px; border-radius: 50%; background: var(--ok, #3c9d6a); flex: none; }
 .node-status.warn .status-dot-inline { background: var(--warn, #d9922e); }

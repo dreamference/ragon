@@ -232,6 +232,19 @@ def services(monkeypatch):
     return seen
 
 
+def test_the_page_that_runs_opens_the_door_when_its_node_becomes_the_primary(services):
+    """#1360: it opens the door and the public page at its start, and only on a primary."""
+    NodeSettings.set_pinned_primary(PRIMARY)
+    assert services["web"] == 0  # its pages send people to the primary already, at each request
+    NodeSettings.set_pinned_primary("2" * 32)
+    NodeSettings.save(advertise=True)
+    assert services["web"] == 0  # it still follows
+    NodeSettings.set_self_primary()
+    assert services["web"] == 1
+    NodeSettings.set_self_primary()
+    assert services["web"] == 1
+
+
 def test_the_page_and_the_search_that_run_follow_the_waiting_both_ways(services, capsys):
     assert admin("node", "wait") == 0
     assert services["web"] == 1 and services["started"] == 0  # not advertised: loopback already
@@ -242,8 +255,8 @@ def test_the_page_and_the_search_that_run_follow_the_waiting_both_ways(services,
     assert services["address"] == LOOPBACK and services["web"] == 3
     NodeSettings.set_pinned_primary(PRIMARY)
     assert services["address"] == EVERY_INTERFACE and services["web"] == 4
-    NodeSettings.set_self_primary()  # no waiting before or after: nothing is touched
-    assert services["web"] == 4 and services["started"] == 2
+    NodeSettings.set_self_primary()  # its page opens the door; the search is where it was (#1360)
+    assert services["web"] == 5 and services["started"] == 2
 
     services.update(running="false", code=1)
     capsys.readouterr()

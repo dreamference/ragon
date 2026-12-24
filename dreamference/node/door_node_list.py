@@ -175,7 +175,7 @@ class DoorNodeList:
 
         def change(found: dict[str, Any]) -> None:
             for node_id in list(found["nodes"]):
-                if not NodePairing.record_path(node_id).is_file():
+                if not NodePairing.is_member(node_id):
                     del found["nodes"][node_id]
 
         if cls.path().exists():

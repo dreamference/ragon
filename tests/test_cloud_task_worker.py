@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -25,7 +26,9 @@ from dreamference.remote.cloud_task_sandbox import (
 )
 from dreamference.remote.cloud_task_space import Space
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the worker runs on Linux")
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the worker runs on Linux"
+)
 TOKEN = "ragon-task-" + "a" * 43
 
 
@@ -219,6 +222,48 @@ def test_a_step_that_runs_out_of_time_takes_its_children_with_it(tmp_path):
             return
         time.sleep(0.05)
     raise AssertionError("the step's child still runs")
+
+
+# -- other systems -------------------------------------------------------------------------------
+
+# This suite again as macOS shows it: its name, and no /proc to bind a socket under.
+AS_ON_MACOS = """
+import http.server
+import socket
+import sys
+import sysconfig
+import urllib.request
+
+import pytest
+
+# Load the platform-specific modules before changing the platform seen by pytest.
+sysconfig.get_config_vars()
+bind = socket.socket.bind
+def bind_without_proc(self, address):
+    if str(address).startswith("/proc/"):
+        raise FileNotFoundError(2, "No such file or directory")
+    return bind(self, address)
+socket.socket.bind = bind_without_proc
+sys.platform = "darwin"
+raise SystemExit(pytest.main(sys.argv[1:]))
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="it stands in for macOS on Linux")
+@pytest.mark.parametrize("file", ["test_cloud_task_worker.py", "test_cloud_task_check.py"])
+def test_linux_worker_suite_is_skipped_on_macos(file, tmp_path):
+    tests = Path(__file__).parent
+    args = ["-q", "-rs", "--basetemp", str(tmp_path / "macos"), str(tests / file)]
+    run = subprocess.run(
+        [sys.executable, "-c", AS_ON_MACOS, "-p", "no:cacheprovider", *args],
+        cwd=tests.parent,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-1000:]
+    assert "the worker runs on Linux" in run.stdout, run.stdout
 
 
 # -- the image -----------------------------------------------------------------------------------

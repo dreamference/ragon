@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "ఒక వినియోగదారు అన్ని నోడ్లలో కలిపి ఒకేసారి నడపగల గరిష్ఠ సెషన్లు. ఖాళీ: పరిమితి లేదు, ఎందుకంటే క్లస్టర్‌లో నోడ్‌లు లేవు.",
   "admin.nodes.tableText.saved": "సేవ్ అయింది.",
   "admin.nodes.tableText.notSaved": "మార్పు సేవ్ కాలేదు.",
-  "admin.nodes.tableText.secretsLeft": "{node} తొలగించబడింది, కానీ క్లస్టర్ రహస్యాలు ఇంకా దానిపై ఉన్నాయి. ప్రైమరీ వాటిని తొలగించేందుకు దాన్ని ఆన్ చేసి కనెక్ట్ చేయండి."
+  "admin.nodes.tableText.secretsLeft": "{node} తొలగించబడింది, కానీ క్లస్టర్ రహస్యాలను తొలగించినట్లు అది ఇంకా నిర్ధారించలేదు. ప్రైమరీ దాన్ని మళ్లీ అడగగలిగేలా దాన్ని ఆన్ చేసి కనెక్ట్ చేయండి.",
+  "admin.shell.catalogueText.fields.installed": "ఇన్‌స్టాల్ చేసిన వెర్షన్",
+  "admin.shell.catalogueText.fields.previous": "మునుపటి వెర్షన్",
+  "admin.updates.updatesText.offer": "{node}లో {installed} నడుస్తోంది. ఇది {previous}ను ఉంచుకుంది, దానికి తిరిగి వెళ్లగలదు.",
+  "admin.updates.updatesText.button": "రోల్ బ్యాక్ చేయి",
+  "admin.updates.updatesText.effect": "{node} {installed} నుండి {previous}కు తిరిగి వెళ్తుంది.",
+  "admin.updates.updatesText.stops": "ఆగేవి: {services}.",
+  "admin.updates.updatesText.stopsNothing": "ఏ సర్వీసూ ఆగదు.",
+  "admin.updates.updatesText.modelLoads": "మోడల్ మళ్లీ లోడ్ అవుతుంది. అప్పటి వరకు నోడ్ సమాధానం ఇవ్వదు.",
+  "admin.updates.updatesText.dataStays": "మీ డేటా మరియు ఖాతాలు రోల్ బ్యాక్ కావు.",
+  "admin.updates.updatesText.command": "తిరిగి వెళ్లడానికి {node}లోని టెర్మినల్‌లో ఈ ఆదేశాన్ని టైప్ చేయండి. ఏదైనా మార్చే ముందు ఇది అడుగుతుంది.",
+  "admin.updates.updatesText.noPrevious": "ఈ నోడ్ ఇంకా మునుపటి వెర్షన్‌ను ఉంచుకోలేదు. తదుపరి అప్‌డేట్ తాను భర్తీ చేసే వెర్షన్‌ను ఉంచుతుంది.",
+  "admin.updates.updatesText.unfinished": "ఈ నోడ్ అప్‌డేట్ లేదా రోల్‌బ్యాక్ పూర్తి కాలేదు.",
+  "admin.updates.updatesText.unknown": "ఈ నోడ్ ఏ వెర్షన్‌లను ఉంచుకుందో చెప్పలేకపోతోంది.",
+  "admin.updates.updatesText.stale": "ఈ నోడ్‌లోని వెర్షన్‌లు మారాయి. ఏదీ రోల్ బ్యాక్ కాలేదు. రెండు వెర్షన్‌లను తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.",
+  "admin.updates.updatesText.disabled": "ఈ నోడ్‌లో అప్‌డేట్ రోల్‌బ్యాక్ ఆఫ్ చేయబడింది. ఏదీ మారలేదు.",
+  "admin.updates.updatesText.conflict": "ఈ నోడ్ అప్‌డేట్ లేదా రోల్‌బ్యాక్ పూర్తి కాలేదు. ఏదీ మారలేదు.",
+  "admin.updates.updatesText.failed": "రోల్‌బ్యాక్ ప్రారంభం కాలేదు."
 }

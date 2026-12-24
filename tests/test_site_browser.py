@@ -91,6 +91,44 @@ def test_a_chrome_that_cannot_be_used_fails_and_is_not_skipped(
         site_browser.site_browser()
 
 
+LACKS_A_LIBRARY = """#!/bin/sh
+echo "$0: error while loading shared libraries: libatk-1.0.so.0: cannot open shared object file" >&2
+exit 127
+"""
+
+
+def test_a_browser_that_does_not_start_is_passed_over(machine: Path) -> None:
+    _program(machine / "browsers" / "chromium-1243" / "chrome-linux" / "chrome", LACKS_A_LIBRARY)
+    plain = _program(machine / "bin" / "chromium")
+    assert site_browser.site_browser() == plain
+
+
+@pytest.mark.parametrize("where", ["browsers/chromium-1243/chrome-linux64/chrome", "bin/chromium"])
+def test_a_machine_whose_browser_does_not_start_says_why_in_one_line(
+    machine: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    program = _program(machine / where, LACKS_A_LIBRARY)
+    with pytest.raises(SKIPPED) as said:
+        site_browser.site_browser()
+    line = str(said.value)
+    assert line.startswith(f"{program} does not start") and "\n" not in line
+    assert "libatk-1.0.so.0" in line and "npx playwright install-deps chromium" in line
+
+
+def test_a_browser_that_does_not_start_is_a_failure_in_ci_and_when_named(
+    machine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = _program(machine / "bin" / "chromium", LACKS_A_LIBRARY)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    with pytest.raises(FAILED, match=r"does not start.*libatk"):
+        site_browser.site_browser()
+    monkeypatch.delenv("GITHUB_ACTIONS")
+    monkeypatch.setenv("CHROME", program)
+    with pytest.raises(FAILED, match=r"does not start.*libatk"):
+        site_browser.site_browser()
+
+
 def test_every_site_test_that_starts_a_browser_takes_it_from_here() -> None:
     own = {"test_site_browser.py", "test_site_quality.py"}
     for path in Path(__file__).parent.glob("test_site_*.py"):

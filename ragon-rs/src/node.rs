@@ -503,7 +503,7 @@ fn primary_of(who: &str, id: &str, inputs: &Inputs, browser: &dyn Browser) -> Re
 fn own_primary(id: &str, inputs: &Inputs, browser: &dyn Browser) -> Resolution {
     if id.is_empty() {
         return Resolution::Refused(format!(
-            "This machine is a node of a cluster, but the file that names its primary is damaged or cannot be read. Pair this machine again on the primary, or name the primary for one command with {PIN_ENV}."
+            "This machine is a node, and it cannot be told which primary it follows: the file that says so is missing, damaged or cannot be read. After an update of Ragon, restart the node's service (`ragon server stop`, then `ragon server start`). If that does not help: pair this machine again on the primary, or name the primary for one command with {PIN_ENV}."
         ));
     }
     primary_of("This machine", id, inputs, browser)
@@ -624,7 +624,8 @@ const USAGE: &str = "Usage: ragon node [list [--json]] | ragon node use <name|ad
                      ragon node peers [--json]   (node peers NetBird lists; none is used by itself)\n       \
                      ragon node use <overlay name> [--yes]   (adopt one, after checking it is the node)\n       \
                      ragon node remote join --code <pairing code>   (remote access, on the node's LAN)\n       \
-                     ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)";
+                     ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)\n       \
+                     ragon node unpair <node> [--local-only]   (end such a pairing; --local-only does not ask the node)";
 
 /// What a node advertises: where it is, and the records that are not kept in `node.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -1135,8 +1136,7 @@ pub fn inputs() -> Inputs {
     let configured = crate::configured_vllm_host();
     let typed = std::env::var("DREAMFERENCE_VLLM_HOST").ok();
     let saved = configured.is_some() && is_saved(typed.as_deref(), std::env::var(SAVED_HOST_ENV).ok().as_deref());
-    let is_node = locator::is_node();
-    let primary = locator::own_primary();
+    let locator::OwnRole { is_node, primary } = locator::own_role();
     let remembered = locator::remembered();
     let session = locator::session_node_from(std::env::var(locator::SESSION_ENV).ok().as_deref());
     let own_id = locator::node_id_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|id| id.trim().to_string());
@@ -1980,13 +1980,30 @@ fn advertised_by(host: &str, own_id: Option<&str>, browser: &dyn Browser) -> Opt
 
 /// How long each node took to list its model on `/v1/models`, asked of all at once; `None` for
 /// one that did not answer within two seconds. A node busy with other sessions answers later, so
-/// this is the load the client can see: nothing that changes minute to minute is advertised.
-async fn answer_times(adverts: &[Advert]) -> Vec<Option<Duration>> {
+/// this is the load the client can see: nothing that changes minute to minute is advertised. With
+/// each comes whether the node refuses turns now ([`refuses_turns`]).
+async fn answer_times(adverts: &[Advert]) -> Vec<(Option<Duration>, bool)> {
     let asks = adverts.iter().map(|advert| async move {
-        let started = Instant::now();
-        served(&advert.node.model_url()).await.map(|_| started.elapsed())
+        let host = advert.node.model_url();
+        let timed = async {
+            let started = Instant::now();
+            served(&host).await.map(|_| started.elapsed())
+        };
+        futures::join!(timed, refuses_turns(&host))
     });
     futures::future::join_all(asks).await
+}
+
+/// Whether the node's gate says that it refuses turns (`closed`: a benchmark holds the model),
+/// though it still lists its model. No clear answer, as from a node without a gate, is no refusal.
+async fn refuses_turns(host: &str) -> bool {
+    let ask = async {
+        let route = crate::destination::require_direct(host, &locator::codex_home()?).ok()?;
+        let client = route.apply(crate::proxy::direct_client_builder(Duration::from_secs(2))).build().ok()?;
+        let answer = client.get(format!("{}/ragon-gate", host.trim_end_matches('/'))).send().await.ok()?;
+        answer.json::<serde_json::Value>().await.ok()
+    };
+    ask.await.is_some_and(|gate| gate["state"] == "closed")
 }
 
 /// The least loaded of `adverts`, given how long each took to answer ([`answer_times`]): the
@@ -2002,9 +2019,12 @@ pub fn pick_least_loaded(adverts: &[Advert], timings: &[Option<Duration>]) -> Op
 }
 
 /// What the session uses of `adverts` given their answer times: the least loaded, for this
-/// session only (never remembered), with the line that says so; `None` when none answered.
-fn session_pick(adverts: &[Advert], timings: &[Option<Duration>]) -> Option<Resolution> {
-    let advert = pick_least_loaded(adverts, timings)?;
+/// session only (never remembered), with the line that says so; `None` when none answered. One that
+/// refuses turns is used only when every other one does too: its answer says until when.
+fn session_pick(adverts: &[Advert], answers: &[(Option<Duration>, bool)]) -> Option<Resolution> {
+    let taking: Vec<_> = answers.iter().map(|(took, refuses)| took.filter(|_| !refuses)).collect();
+    let all: Vec<_> = answers.iter().map(|(took, _)| *took).collect();
+    let advert = pick_least_loaded(adverts, &taking).or_else(|| pick_least_loaded(adverts, &all))?;
     let note = least_loaded_note(&advert.node, adverts.len());
     Some(Resolution::Found { advert, remember: false, note: Some(note) })
 }
@@ -2182,7 +2202,7 @@ pub enum Request {
     /// `ragon node remote …` (remote_join.rs).
     Remote(Vec<String>),
     /// `ragon node authorize | unauthorize <tag> | id | serve-job --key <tag>` (the node's half of a
-    /// pairing and its forced command) and `pair <user@host> [port]`.
+    /// pairing and its forced command), `pair <user@host> [port]` and `unpair <node> [--local-only]`.
     Pairing(Vec<String>),
     Usage,
 }
@@ -2207,18 +2227,18 @@ impl Request {
             ["remote", ..] => Request::Remote(args[1..].to_vec()),
             // Pairing and serving jobs through the forced command are the Windows and the Mac node's
             // own (Rust, no Python); a Linux node does the same through `ragon-admin node`. The sender's half,
-            // `pair`, is also every Linux client's without ragon-admin.
+            // `pair` and `unpair`, is also every Linux client's without ragon-admin.
             _ if no_python && is_pairing_words(&words) => Request::Pairing(args.to_vec()),
-            ["pair", _] | ["pair", _, _] if client => Request::Pairing(args.to_vec()),
+            ["pair", _] | ["pair", _, _] | ["unpair", _] | ["unpair", _, "--local-only"] if client => Request::Pairing(args.to_vec()),
             _ => Request::Usage,
         }
     }
 }
 
 /// Whether `args` (after `node`) are one of the pairing commands: `authorize`, `unauthorize <tag>`,
-/// `pair <user@host> [port]`, `id`, `request` (ask a primary to pair, node_request.rs) and the forced command's `serve-job ...`.
+/// `pair <user@host> [port]`, `unpair <node> [--local-only]`, `id`, `request` (ask a primary to pair, node_request.rs) and the forced command's `serve-job ...`.
 pub fn is_pairing_words(args: &[&str]) -> bool {
-    matches!(args, ["authorize"] | ["unauthorize", _] | ["pair", _] | ["pair", _, _] | ["id"] | ["request", ..] | ["serve-job", ..])
+    matches!(args, ["authorize"] | ["unauthorize", _] | ["pair", _] | ["pair", _, _] | ["unpair", _] | ["unpair", _, "--local-only"] | ["id"] | ["request", ..] | ["serve-job", ..])
 }
 
 /// Runs `ragon node …` and returns the exit code.
@@ -2226,11 +2246,16 @@ pub async fn run_cli(args: &[String]) -> i32 {
     if let Some(result) = crate::node_model_transfer::command(args) { return result; }
     if let Request::Pairing(rest) = Request::from_args(args) {
         return match rest.as_slice() {
-            [cmd, target] if cmd == "pair" => crate::node_pairing::run_pair(target, 22),
-            [cmd, target, port] if cmd == "pair" => match port.parse() {
-                Ok(port) => crate::node_pairing::run_pair(target, port),
-                Err(_) => 2,
-            },
+            [cmd, target, port @ ..] if cmd == "pair" => {
+                let Ok(port) = port.first().map_or(Ok(22), |port| port.parse()) else { return 2 };
+                let target = target.clone();
+                crate::node_pair_ends::run(move || crate::node_pairing::run_pair(&target, port)).await
+            }
+            [cmd, node, flags @ ..] if cmd == "unpair" => {
+                let Some(home) = crate::node_pairing::home() else { return 1 };
+                let (node, local_only) = (node.clone(), !flags.is_empty());
+                crate::node_pair_ends::run(move || crate::node_pair_ends::unpair(&home, &node, local_only)).await
+            }
             // Switched off it is no command here, as on Linux.
             [cmd, flags @ ..] if cmd == "request" => crate::node_request::run(flags).unwrap_or_else(|| {
                 println!("{USAGE}");
@@ -2327,9 +2352,10 @@ pub async fn run_cli(args: &[String]) -> i32 {
             if !reachable {
                 println!("Its model server does not answer right now; ragon will wait for it.");
             }
-            if locator::own_primary().is_some() {
+            let own = locator::own_role();
+            if own.primary.is_some() {
                 println!("Note: this machine is a node of a cluster, so ragon uses the cluster's primary; set {PIN_ENV} to use another for one command.");
-            } else if locator::is_node() {
+            } else if own.is_node {
                 println!("Note: this machine is a node, so ragon uses its own model server; set {PIN_ENV} to use another for one command.");
             }
             0
@@ -3546,12 +3572,44 @@ mod tests {
         ));
         // The pick is used for the session only, never remembered, and says so.
         let ms = |n| Some(Duration::from_millis(n));
-        let Some(Resolution::Found { advert, remember, note: Some(note) }) = session_pick(&[spark1(), spark2()], &[ms(30), ms(5)]) else {
+        let Some(Resolution::Found { advert, remember, note: Some(note) }) = session_pick(&[spark1(), spark2()], &[(ms(30), false), (ms(5), false)]) else {
             panic!("no pick")
         };
         assert_eq!((advert, remember), (spark2(), false));
         assert!(note.contains("spark-2") && note.contains("for this session") && note.contains("ragon node use"));
-        assert_eq!(session_pick(&[spark1(), spark2()], &[None, None]), None);
+        assert_eq!(session_pick(&[spark1(), spark2()], &[(None, false), (None, true)]), None);
+    }
+
+    #[test]
+    async fn a_node_that_refuses_turns_is_not_picked_while_another_takes_them() {
+        // tracker #1679: it lists its model all the same, and the first turn ended with a 503.
+        let gate = |state: &str| serde_json::json!({ "gate": { "gate": "ragon", "state": state } });
+        let (closed, asked) = machine(gate("closed")).await;
+        let (open, _) = machine(gate("open")).await;
+        let (paused, _) = machine(gate("paused")).await; // a paused run lets the others in
+        let (gateless, _) = machine(serde_json::Value::Null).await;
+        let at = |advert: Advert, on: &Node| up_and_off(&advert, on).0;
+        let picked = |adverts: &[Advert], answers: &[(Option<Duration>, bool)]| match session_pick(adverts, answers) {
+            Some(Resolution::Found { advert, .. }) => advert.node.model_port,
+            other => panic!("{other:?}"),
+        };
+        for takes in [&open, &paused, &gateless] {
+            // Either of the two may answer first, and either has the smaller id.
+            for adverts in [[at(spark1(), &closed), at(spark2(), takes)], [at(spark1(), takes), at(spark2(), &closed)]] {
+                let mut answers = answer_times(&adverts).await;
+                assert!(answers.iter().all(|(took, _)| took.is_some()), "{answers:?}");
+                assert_eq!(picked(&adverts, &answers), takes.model_port);
+                // Also when the one that refuses is by far the quickest.
+                for (answer, advert) in answers.iter_mut().zip(&adverts) {
+                    answer.0 = Some(Duration::from_millis(if advert.node.model_port == closed.model_port { 1 } else { 900 }));
+                }
+                assert_eq!(picked(&adverts, &answers), takes.model_port);
+            }
+        }
+        assert!(asked.lock().unwrap().iter().any(|path| path == "/ragon-gate"));
+        // Every one refuses: one is used all the same, and its refusal names the benchmark.
+        let both = [at(spark1(), &closed), at(spark2(), &closed)];
+        assert_eq!(picked(&both, &answer_times(&both).await), closed.model_port);
     }
 
     #[test]
@@ -3715,15 +3773,15 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["use", "spark-2"])), Request::Use("spark-2".into()));
         assert_eq!(Request::from_args(&args(&["forget"])), Request::Forget);
         assert_eq!(Request::from_args(&args(&["use"])), Request::Usage);
-        for words in [&["id"][..], &["authorize"], &["unauthorize", "0123456789abcdef"], &["pair", "u@h"], &["pair", "u@h", "22"], &["request"], &["request", "--installer"], &["serve-job", "--key", "0123456789abcdef"]] {
+        for words in [&["id"][..], &["authorize"], &["unauthorize", "0123456789abcdef"], &["pair", "u@h"], &["pair", "u@h", "22"], &["unpair", "spark"], &["unpair", "spark", "--local-only"], &["request"], &["request", "--installer"], &["serve-job", "--key", "0123456789abcdef"]] {
             assert!(is_pairing_words(words), "{words:?}");
             assert_eq!(Request::from_args_on(&args(words), true, false), Request::Pairing(args(words)), "{words:?}");
             assert_eq!(Request::from_args_on(&args(words), false, false), Request::Usage, "{words:?}");
             // A Linux client (no ragon-admin) pairs; the node's own words stay the Windows and Mac node's.
-            let client = if words[0] == "pair" { Request::Pairing(args(words)) } else { Request::Usage };
+            let client = if words[0].ends_with("pair") { Request::Pairing(args(words)) } else { Request::Usage };
             assert_eq!(Request::from_args_on(&args(words), false, true), client, "{words:?}");
         }
-        assert!(!is_pairing_words(&["pair"]) && !is_pairing_words(&["list"]));
+        assert!(!is_pairing_words(&["pair"]) && !is_pairing_words(&["list"]) && !is_pairing_words(&["unpair", "spark", "--wipe"]));
         assert_eq!(Request::from_args(&args(&["enable"])), Request::Usage);
     }
 
@@ -3927,6 +3985,7 @@ mod tests {
     }
 
     /// A machine that says who it is and serves a model; it records the path of every request.
+    /// `info["gate"]` is what its gate says of itself; without it there is none.
     async fn machine(info: serde_json::Value) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         machine_at(0, info)
     }
@@ -3952,6 +4011,7 @@ mod tests {
                     "/ragon/v1/info" if info == "refused" => ("403 Forbidden", "{}".to_string()),
                     "/ragon/v1/info" if !info.is_null() => ("200 OK", info.to_string()),
                     "/v1/models" => ("200 OK", r#"{"data":[{"id":"m","max_model_len":32768}]}"#.to_string()),
+                    "/ragon-gate" if info["gate"].is_object() => ("200 OK", info["gate"].to_string()),
                     _ => ("404 Not Found", "{}".to_string()),
                 };
                 let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -3968,7 +4028,7 @@ mod tests {
         for remembered in [None, Some(by_address)] {
             let inputs = Inputs { is_node: true, primary: Some(String::new()), remembered, ..Inputs::default() };
             let why = refusal(resolve(&inputs, &Fixed::new(Vec::new())));
-            assert!(why.contains("damaged") && why.contains("Pair this machine again") && why.contains(PIN_ENV), "{why}");
+            assert!(why.contains("damaged") && why.contains("pair this machine again") && why.contains(PIN_ENV), "{why}");
             assert!(!why.contains("node use"), "a remembered node does not count here: {why}");
             assert_eq!(followed(inputs, &[]).remembered, None);
         }
@@ -3987,6 +4047,69 @@ mod tests {
         // A saved address that leads somewhere else, and a primary that is known, stay as they were.
         let elsewhere = Inputs { configured: Some("http://192.0.2.50:8000".into()), ..named.clone() };
         assert!(matches!(resolve(&elsewhere, &Fixed::new(vec![spark1()])), Resolution::Host(host) if host == "http://192.0.2.50:8000"));
+    }
+
+    /// Tracker #1744: a shell of another account than the installed node's service, which keeps the pin.
+    #[test]
+    fn a_shell_of_another_account_does_not_take_this_machine_for_its_primary() {
+        use ragon_remote_node::primary_only::{FACT_FILE, Places, publish};
+        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let places = Places::only(state.path());
+        let inputs = || {
+            let service = || ragon_web_server::primary_only::service_primary_in(Ok(Some(places.clone())), &places);
+            // This account does not have the machine's id either, and used another machine before (#2004).
+            let locator::OwnRole { is_node, primary } = locator::own_role_beside(false, Some(home.path()), service);
+            Inputs { is_node, primary, remembered: Some(two_clusters()[2].node.clone()), ..Inputs::default() }
+        };
+        let goes = || resolve(&inputs(), &Fixed::new(two_clusters()));
+        let own = Resolution::Host(crate::DEFAULT_VLLM_HOST.into());
+        let silent = refusal(goes());
+        assert!(silent.contains(PIN_ENV) && silent.contains("restart the node's service"), "an older service may hold a pin: {silent}");
+        publish(&places, Some(&Ok(OFFICE.into()))).unwrap();
+        assert_eq!(used(goes()), OFFICE);
+        // The pin names nobody, or the file itself is damaged.
+        publish(&places, Some(&Ok(String::new()))).unwrap();
+        assert!(refusal(goes()).contains(PIN_ENV));
+        std::fs::write(state.path().join(FACT_FILE), "{").unwrap();
+        assert!(refusal(goes()).contains(PIN_ENV));
+        publish(&places, None).unwrap();
+        assert_eq!(goes(), own, "not paired");
+    }
+
+    /// Tracker #1744: only a service that says so follows nobody.
+    #[test]
+    fn a_node_service_that_has_not_said_whom_it_follows_is_not_known_to_follow_nobody() {
+        use ragon_remote_node::primary_only::{Places, publish};
+        use ragon_remote_node::node_account::Unsure;
+        use ragon_web_server::primary_only::service_primary_in;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, common) = (dir.path().join("node"), dir.path().join("common"));
+        let places = Places { state: state.clone(), common: Some(common.clone()), program: None };
+        let (not_known, nobody, installed) = (Some(Some(String::new())), Some(None), || Ok(Some(places.clone())));
+        let unsure = || service_primary_in(Err(Unsure::Unread("closed".into())), &places);
+        assert_eq!(service_primary_in(installed(), &places), not_known, "installed a moment ago, without a folder yet");
+        assert_eq!(service_primary_in(Ok(None), &places), None, "no service");
+        assert_eq!(unsure(), None, "nothing says that there is one");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&common).unwrap();
+        assert_eq!(service_primary_in(installed(), &places), not_known, "not started yet");
+        assert_eq!(unsure(), not_known, "it left its folder");
+        assert_eq!(service_primary_in(Ok(None), &places), None, "a folder is no service");
+        publish(&places, None).unwrap();
+        assert_eq!((service_primary_in(installed(), &places), unsure()), (nobody.clone(), nobody.clone()), "not paired");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let open = |mode| std::fs::set_permissions(&state, std::fs::Permissions::from_mode(mode)).unwrap();
+            open(0o000);
+            // An administrator may read everything.
+            if std::fs::read_dir(&state).is_err() {
+                assert_eq!(service_primary_in(installed(), &places), nobody, "the common folder says it");
+                std::fs::remove_file(common.join(ragon_remote_node::primary_only::FACT_FILE)).unwrap();
+                assert_eq!(service_primary_in(installed(), &places), not_known, "nothing that this account reaches says it");
+            }
+            open(0o700);
+        }
     }
 
     #[test]

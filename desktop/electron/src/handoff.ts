@@ -106,6 +106,33 @@ async function result<T>(request: Request, method: string, params: unknown): Pro
   return reply.result;
 }
 
+/** In a handoff's own folder while it runs: what to tell the person if the app ends before the handoff does. */
+const INTERRUPTED = "interrupted.txt";
+
+let closing = false;
+
+/** The app is quitting: a handoff that fails from now on fails by that, so the next start still tells of it. */
+export function appCloses(): void {
+  closing = true;
+}
+
+/**
+ * What to say about the handoffs the closing app cut off, each told once. Every other end of a handoff
+ * removes its folder. Not to be called while a handoff runs.
+ */
+export async function interrupted(home: string): Promise<string[]> {
+  const told: string[] = [];
+  for (const name of await fs.readdir(home).catch(() => [] as string[])) {
+    if (!name.startsWith("handoff-")) continue;
+    const folder = path.join(home, name);
+    const message = await fs.readFile(path.join(folder, INTERRUPTED), "utf8").catch(() => "");
+    if (!message) continue;
+    told.push(message);
+    await fs.rm(folder, { recursive: true, force: true }).catch(() => undefined);
+  }
+  return told;
+}
+
 type Thread = {
   id: string;
   path: string | null;
@@ -258,10 +285,15 @@ export async function send(home: string, request: Request, threadId: string, cwd
   }
   const temp = await fs.mkdtemp(path.join(home, "handoff-"));
   const before = await commit(root, "refs/stash");
+  const label = "Ragon handoff " + randomUUID();
   let stash: string | null = null;
+  let failed = false;
   try {
+    await fs.writeFile(path.join(temp, INTERRUPTED), `Ragon closed while it saved a chat handoff from ${root}. ` +
+      (dirty ? `If your pending changes are missing there, they are in its Git stash "${label}". ` : "") +
+      `If ${file} is missing, hand the chat off again.`);
     if (dirty) {
-      await git(root, ["stash", "push", "--include-untracked", "--message", "Ragon handoff " + randomUUID()]);
+      await git(root, ["stash", "push", "--include-untracked", "--message", label]);
       stash = await commit(root, "refs/stash");
       if (!stash || stash === before) throw new Error("Git could not save the pending changes.");
     }
@@ -273,6 +305,7 @@ export async function send(home: string, request: Request, threadId: string, cwd
     await atomicSave(file, { version: 1, repository: source.repository, folder: source.folder,
       head, branch: name, stash, bundle, rollout: history });
   } catch (error) {
+    failed = true;
     if (stash && stash !== before) {
       try {
         await git(root, ["stash", "apply", "--index", stash]);
@@ -282,7 +315,7 @@ export async function send(home: string, request: Request, threadId: string, cwd
     }
     throw error;
   } finally {
-    await fs.rm(temp, { recursive: true, force: true });
+    if (!failed || !closing) await fs.rm(temp, { recursive: true, force: true });
   }
   // The file is already complete. An archive error must not invite the user to overwrite it.
   try {
@@ -397,7 +430,11 @@ export async function receive(home: string, request: Request, cwd: string, file:
   let applying = false;
   let applied = false;
   let installed: string | null = null;
+  let failed = false;
   try {
+    await fs.writeFile(path.join(temp, INTERRUPTED), `Ragon closed in the middle of a chat handoff to ${root}. ` +
+      `Your own work there was at commit ${previous.slice(0, 12)} (${previousBranch ?? "no branch"}), and what you saved since is still in that folder. ` +
+      `Some of the incoming changes may be there too; all of them are in ${file}.`);
     if (transfer.bundle) {
       const bundleFile = path.join(temp, "project.bundle");
       await fs.writeFile(bundleFile, Buffer.from(transfer.bundle, "base64"), { mode: 0o600 });
@@ -437,6 +474,7 @@ export async function receive(home: string, request: Request, cwd: string, file:
     });
     return opened.thread.id;
   } catch (error) {
+    failed = true;
     if (installed) await fs.rm(installed, { force: true });
     if (switched) {
       try {
@@ -456,6 +494,6 @@ export async function receive(home: string, request: Request, cwd: string, file:
     }
     throw error;
   } finally {
-    await fs.rm(temp, { recursive: true, force: true });
+    if (!failed || !closing) await fs.rm(temp, { recursive: true, force: true });
   }
 }

@@ -103,6 +103,7 @@ export type FromView =
   | { type: "worktree/branch"; checkout: string; name: string }
   | { type: "worktree/handoff"; direction: "toLocal" | "toWorktree"; worktree: string; local: string; root: string | null; thread: string }
   | { type: "handoff/enabled" }
+  | { type: "handoff/interrupted" }
   | { type: "handoff/send"; thread: string; cwd: string }
   | { type: "handoff/receive" }
   | { type: "git/branches"; root: string }

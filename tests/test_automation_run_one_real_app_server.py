@@ -22,6 +22,7 @@ from typing import ClassVar
 import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 MODEL = "stand-in/automation-model"
@@ -31,6 +32,7 @@ PROMPT = "Check the repository and say pong."
 # setup (pwd, getuid) lives inside the test, so collection works on every platform.
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(RAGON),
     pytest.mark.skipif(
         sys.platform != "linux", reason="the runner scopes the app-server with systemd-run"
     ),

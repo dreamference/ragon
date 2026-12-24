@@ -597,7 +597,8 @@ def test_t9_production_resolver_uses_paired_node_id_and_strict_ssh(monkeypatch):
     path = NodePairing.record_path(NODE)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps({"node": NODE, "user": "sample", "address": "stale.example"}), encoding="utf-8"
+        json.dumps({"node": NODE, "user": "sample", "address": "stale.example", "old_way": False}),
+        encoding="utf-8",
     )
     calls = []
 

@@ -90,16 +90,51 @@ jobs:
             "::endgroup::"
           }
           if ($failed) { throw "cargo test failed in: $($failed -join ', ')" }
+      # What the voice build takes beside the box's toolchain (MSVC, CMake, git, the Vulkan SDK):
+      # the pinned model and a vcpkg checkout at the manifest's baseline, fetched once into the
+      # runner's folder, outside the checkout. A runner that has its own names them in
+      # RAGON_VOICE_MODEL_FILE and RAGON_VCPKG_ROOT. A failed fetch fails the job, never skips it.
+      - name: Voice inputs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $cache = Join-Path $env:RUNNER_WORKSPACE '..\voice-inputs'
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          $model = $env:RAGON_VOICE_MODEL_FILE
+          if (-not $model) {
+            $model = Join-Path $cache 'ggml-small.bin'
+            $want = '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
+            if (-not (Test-Path -LiteralPath $model) -or (Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash -ne $want) {
+              $url = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin'
+              Invoke-WebRequest $url -OutFile "$model.part" -UseBasicParsing
+              if ((Get-FileHash -LiteralPath "$model.part" -Algorithm SHA256).Hash -ne $want) { throw "ggml-small.bin SHA-256 mismatch" }
+              Move-Item -LiteralPath "$model.part" -Destination $model -Force
+            }
+          }
+          $vcpkg = $env:RAGON_VCPKG_ROOT
+          if (-not $vcpkg) {
+            $vcpkg = Join-Path $cache 'vcpkg'
+            $baseline = (Get-Content sidecars/voice/vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+            if (-not (Test-Path (Join-Path $vcpkg '.git'))) {
+              git clone --quiet https://github.com/microsoft/vcpkg.git $vcpkg
+              if ($LASTEXITCODE -ne 0) { throw "git clone of vcpkg failed with exit $LASTEXITCODE" }
+            }
+            # A cached checkout may predate a baseline that moved.
+            git -C $vcpkg fetch --quiet origin
+            if ($LASTEXITCODE -ne 0) { throw "git fetch of vcpkg failed with exit $LASTEXITCODE" }
+            git -C $vcpkg checkout --quiet --detach $baseline
+            if ($LASTEXITCODE -ne 0) { throw "git checkout of vcpkg $baseline failed with exit $LASTEXITCODE" }
+            & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
+            if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap failed with exit $LASTEXITCODE" }
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Encoding UTF8 -Value "RAGON_VOICE_MODEL_FILE=$model"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Encoding UTF8 -Value "RAGON_VCPKG_ROOT=$vcpkg"
       # The voice sidecar (audit row 152): built from sidecars/voice and run for real, then the SC11
-      # speech cases (check.wav, check.webm, the multipart upload) go to the live process. The
-      # runner account's environment names the pinned model file and a vcpkg checkout; a missing
-      # one fails the job, it is never skipped.
+      # speech cases (check.wav, check.webm, the multipart upload) go to the live process.
       - name: Voice sidecar, built and run
         shell: powershell
         run: |
-          foreach ($name in 'RAGON_VOICE_MODEL_FILE', 'RAGON_VCPKG_ROOT') {
-            if (-not [Environment]::GetEnvironmentVariable($name)) { throw "$name is not set on the runner" }
-          }
           $work = Join-Path $env:RUNNER_TEMP "voice-$env:GITHUB_RUN_ID"
           & sidecars/voice/build.ps1 -ModelFile $env:RAGON_VOICE_MODEL_FILE -Stage "$work\stage" -VcpkgRoot $env:RAGON_VCPKG_ROOT -Build "$work\build"
           if ($LASTEXITCODE -ne 0) { throw "voice build failed" }

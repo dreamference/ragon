@@ -457,6 +457,8 @@ export const worktrees = {
 
 export const chatHandoff = {
   enabled: () => send<boolean>({ type: "handoff/enabled" }).catch(() => false),
+  /** What to say about handoffs the app's last run did not finish; each is told once. */
+  interrupted: () => send<string[] | null>({ type: "handoff/interrupted" }),
   send: (thread: string, cwd: string) => send<{ archived: boolean } | null>({ type: "handoff/send", thread, cwd }),
   receive: () => send<string | null>({ type: "handoff/receive" }),
 };

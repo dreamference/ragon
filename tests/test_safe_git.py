@@ -436,3 +436,53 @@ def test_a_config_git_cannot_list_blanks_no_driver(tmp_path, monkeypatch):
         lambda command, **kwargs: subprocess.CompletedProcess(command, 0, listed, b""),
     )
     assert SafeGit.driver_overrides(tmp_path) == ["filter.lfs.clean="]
+
+
+def test_git_text_output_is_decoded_as_utf8_and_replaces_invalid_bytes(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _plain(repo, "init", "-q")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    _plain(repo, "add", "-A")
+    _plain(repo, "commit", "-q", "-m", "init")
+
+    # U+1F50D (🔍) carries UTF-8 byte 0x8D, which Windows cp1252 cannot decode at all;
+    # U+1F680 (🚀) decodes under cp1252 to the wrong characters instead of the emoji.
+    (repo / "a.txt").write_text("🔍 rocket 🚀\n", encoding="utf-8")
+    diff = SafeGit.run(["diff"], repo)
+    assert diff.returncode == 0
+    assert diff.stdout is not None and "+🔍 rocket 🚀" in diff.stdout
+
+    non_utf8_env = dict(
+        os.environ,
+        LC_ALL="C",
+        LANG="C",
+        PYTHONCOERCECLOCALE="0",
+        PYTHONUTF8="0",
+        PYTHONPATH=str(Path(__file__).resolve().parent.parent),
+    )
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; from dreamference.runner.safe_git import SafeGit; "
+                "r = SafeGit.run(['diff'], sys.argv[1]); "
+                "assert r.stdout is not None and '+\\U0001f50d rocket \\U0001f680' in r.stdout, r"
+            ),
+            str(repo),
+        ],
+        env=non_utf8_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+    (repo / "a.txt").write_bytes(b"bad \x8d byte\n")
+    replaced = SafeGit.run(["diff"], repo)
+    assert replaced.returncode == 0
+    assert replaced.stdout is not None and "+bad \ufffd byte" in replaced.stdout
+    raw = SafeGit.run(["diff"], repo, text=False)
+    assert isinstance(raw.stdout, bytes) and b"+bad \x8d byte" in raw.stdout

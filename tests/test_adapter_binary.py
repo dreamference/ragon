@@ -17,6 +17,7 @@ import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
+from tests.built_ragon import built_here
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 BASE = "stand-in/adapter-base"
@@ -26,6 +27,7 @@ EXEC = "Reply with one word: pong"
 
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(RAGON),
     pytest.mark.skipif(
         not SweBenchRunner.ragon_reads(RAGON, "DREAMFERENCE_RAGON_ADAPTER"),
         reason=f"{RAGON} has no adapters",

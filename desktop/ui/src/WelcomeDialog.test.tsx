@@ -47,6 +47,17 @@ describe("WelcomeDialog", () => {
     expect(html).not.toContain("Back");
   });
 
+  it("says that all runs on this machine only where that is known (#1691)", () => {
+    const html = (model?: { node: string | null; here: boolean }) => renderToStaticMarkup(<WelcomeDialog quickShortcut="Ctrl+Space" model={model} onChoose={vi.fn()} />);
+    const here = "Everything runs on this machine";
+    expect(html({ node: "spark-1", here: true })).toContain(here);
+    expect(html({ node: "spark-1", here: false })).toContain("The model runs on spark-1");
+    for (const unsure of [undefined, { node: null, here: false }, { node: "spark-1", here: false }]) {
+      expect(html(unsure)).not.toContain(here);
+    }
+    expect(html()).toContain("The model runs on your node");
+  });
+
   it("calls onChoose with later from Not now", () => {
     const onChoose = vi.fn();
     const tree = WelcomeDialog({ quickShortcut: "Ctrl+Space", onChoose }) as ReactElement<Record<string, unknown>>;

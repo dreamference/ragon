@@ -988,6 +988,16 @@ def test_reinstalling_replaces_the_binaries_in_place(tmp_path, release_server):
     assert not [path.name for path in bin_dir.iterdir() if path.name.startswith(".")]
 
 
+def test_installing_again_ends_an_admin_update_that_could_not_be_undone(tmp_path, release_server):
+    """#1305: Admin names this as the way out, so nothing may hold up the next update after it."""
+    state = tmp_path / ".local/share/dreamference/admin"
+    state.mkdir(parents=True)
+    (state / "update-pending.json").write_text('{"installing": true}', encoding="utf-8")
+    (state / "update-status.json").write_text("{}", encoding="utf-8")
+    assert run_install(tmp_path, release_server(binaries()), "--role", "client").returncode == 0
+    assert [path.name for path in state.iterdir()] == ["update-status.json"]
+
+
 def test_an_unknown_role_is_refused_before_anything_is_downloaded(tmp_path, release_server):
     server = release_server(binaries())
     result = run_install(tmp_path, server, "--role", "server")

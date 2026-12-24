@@ -213,6 +213,38 @@ fn hook_sends_both_ends_of_a_large_git_diff() {
     assert!(!packet.contains(&"é".repeat(40_001)));
 }
 
+/// Bug #1479: the commit the first hook of a session sees stays the session's start, so the first consult's
+/// diff holds what the agent has committed meanwhile. At the verdict level the hook after a tool asks nothing
+/// and still keeps the start.
+#[test]
+fn the_first_hook_keeps_the_commit_the_session_started_at() {
+    use ragon_advise::hook::Level;
+    let verdict = vec![user("change the file"), patch("tracked.txt"), assistant("Done.")];
+    for (level, event, lines) in [(Level::Auto, Event::PostToolUse, failing_rollout(3)), (Level::Verdict, Event::Stop, verdict)] {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let mut b = session_box(&stub);
+        b.env.level = level;
+        let commit = |text: &str| {
+            std::fs::write(b.dir.join("tracked.txt"), text).unwrap();
+            git(&b.dir, &["add", "--", "tracked.txt"]);
+            git(&b.dir, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "x"]);
+        };
+        git(&b.dir, &["init", "--quiet"]);
+        commit("original\n");
+        assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(1), false), None);
+        commit("committed by the agent\n");
+        assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(1), false), None);
+        assert_eq!(stub.completions(), 0);
+
+        hook(&b, event, &lines, false);
+        let requests = stub.requests();
+        let request = requests.iter().find(|r| r.path == "/v1/chat/completions").unwrap_or_else(|| panic!("{event:?}: no consult"));
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let packet = body["messages"][1]["content"].as_str().unwrap();
+        assert!(packet.contains("+committed by the agent"), "{event:?}: {packet}");
+    }
+}
+
 /// The agent can write `.git/config` and `.gitattributes`, and the hooks run outside the sandbox:
 /// neither hook may start a program the checkout names, and the packet still carries git's own diff.
 #[cfg(unix)]
@@ -659,7 +691,9 @@ fn a_search_that_finds_no_node_records_no_consult_and_the_next_failure_asks() {
     let input = |failures: usize| json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": format!("c{}", failures - 1)}).to_string();
     let none = |_: &mut Env| {};
     assert_eq!(run_hook_finding(Event::PostToolUse, &input(3), &unknown, &none, &|_, _| String::new()), None);
-    assert!(!b.dir.join("advisor").exists());
+    assert!(calls(&b).is_empty() && session_log(&b).is_empty());
+    let saved: Value = serde_json::from_str(&read(&b.dir, "s1.state.json")).unwrap();
+    assert_eq!((&saved["consult_at"], &saved["commands"]), (&json!(0), &json!({})), "only the session's start is saved");
     std::fs::write(&path, failing_rollout(4).join("\n")).unwrap();
     let find = |env: &mut Env| env.url = Some(stub.url());
     assert!(run_hook_finding(Event::PostToolUse, &input(4), &unknown, &find, &|_, _| String::new()).is_some());
@@ -1331,6 +1365,61 @@ fn short_context_on_retains_the_current_task_last_steps_and_question_on_retry() 
 }
 
 #[test]
+fn a_streamed_question_keeps_the_effort_rule_and_the_short_context() {
+    // The stub answers with a whole completion, so the consult fails; the request is what counts.
+    for (short_context, effort_rule, effort) in [(false, false, "high"), (true, true, "low")] {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let mut b = session_box(&stub);
+        b.env.stream = true;
+        b.env.short_context = short_context;
+        let settings = format!("[features]\nadvisor_effort_rule = {effort_rule}");
+        b.env.set_effort_rule(&settings.parse().unwrap());
+        ragon_advise::ask(&b.env, "Where is the retry limit defined?", &b.dir).unwrap_err();
+        let sent = stub.requests().into_iter().find(|r| r.path == "/v1/chat/completions").unwrap();
+        let body: Value = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!((&body["stream"], &body["reasoning_effort"]), (&json!(true), &json!(effort)));
+        assert_eq!(packets(&stub)[0].1.contains("## Diff"), !short_context);
+
+        // A long task fills the short packet up to its cap, whichever system prompt goes with it.
+        let mut lines = vec![user(&"Fix the parser. ".repeat(1_000))];
+        lines.extend(failing_rollout(3).split_off(1));
+        hook(&b, Event::PostToolUse, &lines, false);
+        let (system, packet) = packets(&stub).pop().unwrap();
+        assert_eq!(system.len() + packet.len() <= ragon_advise::packet::SHORT_CAP_BYTES, short_context);
+
+        if short_context {
+            // The budget is that of the prompt sent: the longest question that fits goes out, no longer one.
+            use ragon_advise::packet::{SHORT_CAP_BYTES, SHORT_RETRY};
+            let room = SHORT_CAP_BYTES - system.len() - SHORT_RETRY.len() - "## Question\n\n".len();
+            let asked = packets(&stub).len();
+            ragon_advise::ask(&b.env, &"q".repeat(room), &b.dir).unwrap_err();
+            assert_eq!(packets(&stub).len(), asked + 1);
+            let refused = ragon_advise::ask(&b.env, &"q".repeat(room + 1), &b.dir).unwrap_err();
+            assert_eq!(refused, "question exceeds short advisor packet budget");
+            assert_eq!(packets(&stub).len(), asked + 1);
+        }
+    }
+}
+
+#[test]
+fn a_streamed_hook_opens_its_preview_after_the_packets_commands() {
+    // A child started while the preview is open would hold its locks.
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.stream = true;
+    let rollout = b.dir.join("rollout.jsonl");
+    std::fs::write(&rollout, failing_rollout(3).join("\n")).unwrap();
+    let input = json!({"session_id": "s", "cwd": b.dir, "transcript_path": rollout, "tool_use_id": "c2"}).to_string();
+    let store = ragon_advise::store::Store::new(&b.env.home);
+    let free = std::cell::Cell::new(None);
+    run_hook(Event::PostToolUse, &input, &b.env, &|_, _| {
+        free.set(Some(store.preview("s").is_some()));
+        String::new()
+    });
+    assert_eq!(free.get(), Some(true));
+}
+
+#[test]
 fn short_context_manual_question_is_verbatim_or_explicitly_too_large() {
     let stub = Stub::start(Mode::Normal, vec![]);
     let mut b = session_box(&stub);
@@ -1400,9 +1489,9 @@ fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
     use ragon_advise::rollout::parse;
 
     let items = parse(&[user("界"), assistant("Read."), call("t", "test"), output("t", 0, "ok")].join("\n")).items;
-    let empty = short(&items, "").unwrap();
+    let empty = short(SHORT_SYSTEM_PROMPT, &items, "").unwrap();
     let question = "q".repeat(4096 - SHORT_SYSTEM_PROMPT.len() - SHORT_RETRY.len() - empty.len());
-    let exact = short(&items, &question).unwrap();
+    let exact = short(SHORT_SYSTEM_PROMPT, &items, &question).unwrap();
     assert!(
         exact.contains("## Task\n界")
             && exact.contains("assistant: Read.")
@@ -1412,7 +1501,7 @@ fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
     assert!(exact.ends_with(&format!("## Question\n{question}\n")));
     assert_eq!(4096, SHORT_SYSTEM_PROMPT.len() + exact.len() + SHORT_RETRY.len());
     assert!(
-        short(&items, &(question + "x"))
+        short(SHORT_SYSTEM_PROMPT, &items, &(question + "x"))
             .unwrap_err()
             .contains("too little room")
     );

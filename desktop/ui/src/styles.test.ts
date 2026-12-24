@@ -169,7 +169,7 @@ describe("the look", () => {
     expect(rules).toMatch(/\.setting-card:has\(> \.setting-card-title, > \.card-head\) \{ margin-top: 36px; \}/);
     expect(rules).toMatch(/\.setting-text \{[^}]*max-width: 510px;/);
     expect(rules).toMatch(/\.setting-row \+ \.setting-row,[^{]*\{ background: linear-gradient\(var\(--line\), var\(--line\)\) center top \/ calc\(100% - 32px\) 1px no-repeat; \}/);
-    expect(rules).toMatch(/\.settings-page h3:first-child \+ p \{ margin: -12px 0 24px; font-size: 14px; line-height: 24px; color: var\(--muted\); \}/);
+    expect(rules).toMatch(/\.settings-page h3:first-child \+ p \{ margin: -36px 0 40px; font-size: 14px; line-height: 24px; color: var\(--muted\); \}/);
     expect(rules).toMatch(/\.switch \{[^}]*width: 32px; height: 20px;[^}]*transition: background var\(--motion-fast\) cubic-bezier\(0, 0, 0\.2, 1\); \}/);
     expect(rules).toMatch(/\.switch:checked::after \{ inset-inline-start: 14px; \}/);
   });
@@ -283,7 +283,7 @@ describe("the look", () => {
     expect(rules).toMatch(/\.scheduled-page \.night-archive h3 \{ font-size: 16px;/);
     expect(rules).toMatch(/\.markdown code\.file-chip \{[^}]*background: none; padding: 0; font: 500 14px var\(--font-ui\);/);
     // After ".rail .menu", which is as specific, so that it wins; logical sides, so right to left stays inside the window.
-    expect(rules).toMatch(/\.rail \.menu \{[\s\S]*\.rail \.avatar-menu \{ bottom: calc\(100% \+ 8px\); inset-inline: 8px auto; \}/);
+    expect(rules).toMatch(/\.rail \.menu \{[\s\S]*\.rail \.avatar-menu \{ bottom: calc\(100% \+ 8px\); inset-inline: 41px auto; \}/);
     expect(rules).toMatch(/\.mode-switch \.menu \{ top: calc\(100% \+ 8px\);/);
     expect(rules).toMatch(/\.bell-button\[aria-pressed="true"\] \{ color: var\(--focus-ring\);/);
   });
@@ -294,8 +294,10 @@ describe("the look", () => {
     expect(rules).toMatch(/@media \(max-width: 760px\) \{ \.scheduled-page > \.page-close \{ display: inline-flex; \} \}/);
   });
 
-  it("keeps the model chip within 152px and cuts the model's name, never its effort (tracker #976)", () => {
-    expect(rules).toMatch(/\.model-chip \{ min-width: 0; max-width: min\(100%, 152px\); \}/);
+  it("keeps the model chip within 240px and cuts the model's name, never its effort (tracker #976)", () => {
+    expect(rules).toMatch(/\.model-chip \{ min-width: 0; max-width: min\(100%, 240px\); \}/);
+    // The browser's blue clear mark of a search field is drawn in the text's grey.
+    expect(rules).toMatch(/input\[type="search"\]::-webkit-search-cancel-button \{ appearance: none;[^}]*background: var\(--muted\);/);
     expect(rules).toMatch(/\.model-chip \.model-name \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; \}/);
     expect(rules).toMatch(/\.import-history \{ list-style: none;/);
   });

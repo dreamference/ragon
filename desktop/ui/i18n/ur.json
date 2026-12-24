@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "ایک صارف تمام نوڈز پر ملا کر ایک وقت میں زیادہ سے زیادہ اتنے سیشن چلا سکتا ہے۔ خالی: کوئی حد نہیں، کیونکہ کلسٹر میں کوئی نوڈ نہیں۔",
   "admin.nodes.tableText.saved": "محفوظ ہو گیا۔",
   "admin.nodes.tableText.notSaved": "تبدیلی محفوظ نہیں ہوئی۔",
-  "admin.nodes.tableText.secretsLeft": "{node} ہٹا دیا گیا، لیکن کلسٹر کے راز اب بھی اس پر ہیں۔ اسے چلا کر نیٹ ورک سے جوڑیں تاکہ پرائمری انہیں حذف کر سکے۔"
+  "admin.nodes.tableText.secretsLeft": "{node} ہٹا دیا گیا، لیکن اس نے ابھی تک تصدیق نہیں کی کہ اس نے کلسٹر کے راز حذف کر دیے ہیں۔ اسے چلا کر نیٹ ورک سے جوڑیں تاکہ پرائمری اس سے دوبارہ کہہ سکے۔",
+  "admin.shell.catalogueText.fields.installed": "انسٹال شدہ ورژن",
+  "admin.shell.catalogueText.fields.previous": "پچھلا ورژن",
+  "admin.updates.updatesText.offer": "{node} پر {installed} چل رہا ہے۔ اس کے پاس {previous} محفوظ ہے اور یہ اس پر واپس جا سکتا ہے۔",
+  "admin.updates.updatesText.button": "واپس لیں",
+  "admin.updates.updatesText.effect": "{node} {installed} سے {previous} پر واپس جاتا ہے۔",
+  "admin.updates.updatesText.stops": "رک جائیں گی: {services}۔",
+  "admin.updates.updatesText.stopsNothing": "کوئی سروس نہیں رکتی۔",
+  "admin.updates.updatesText.modelLoads": "ماڈل دوبارہ لوڈ ہوتا ہے۔ تب تک نوڈ جواب نہیں دیتا۔",
+  "admin.updates.updatesText.dataStays": "آپ کا ڈیٹا اور اکاؤنٹس واپس نہیں لیے جاتے۔",
+  "admin.updates.updatesText.command": "واپس جانے کے لیے {node} کے ٹرمینل میں یہ کمانڈ لکھیں۔ یہ کچھ بھی بدلنے سے پہلے پوچھتی ہے۔",
+  "admin.updates.updatesText.noPrevious": "اس نوڈ کے پاس ابھی کوئی پچھلا ورژن نہیں۔ اگلی اپ ڈیٹ اس ورژن کو محفوظ رکھے گی جس کی جگہ وہ لے گی۔",
+  "admin.updates.updatesText.unfinished": "اس نوڈ کی کوئی اپ ڈیٹ یا واپسی مکمل نہیں ہوئی۔",
+  "admin.updates.updatesText.unknown": "یہ نوڈ نہیں بتا سکتا کہ اس کے پاس کون سے ورژن محفوظ ہیں۔",
+  "admin.updates.updatesText.stale": "اس نوڈ پر ورژن بدل گئے ہیں۔ کچھ واپس نہیں لیا گیا۔ دونوں ورژن دیکھیں اور دوبارہ کوشش کریں۔",
+  "admin.updates.updatesText.disabled": "اس نوڈ پر اپ ڈیٹ کی واپسی بند کر دی گئی تھی۔ کچھ تبدیل نہیں ہوا۔",
+  "admin.updates.updatesText.conflict": "اس نوڈ کی کوئی اپ ڈیٹ یا واپسی مکمل نہیں ہوئی۔ کچھ تبدیل نہیں ہوا۔",
+  "admin.updates.updatesText.failed": "واپسی شروع نہیں ہوئی۔"
 }

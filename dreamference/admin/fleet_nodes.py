@@ -38,7 +38,7 @@ NODE_UNDRAIN: Final[str] = "node.undrain"
 NODE_UPGRADE: Final[str] = "node.upgrade"
 # The gate says nothing about the node: it is stopped, or it has no nodes to look after.
 UNKNOWN: Final[str] = "unknown"
-# The node is removed, but the cluster's secrets are still on it.
+# The node is removed, but has not confirmed that it deleted the cluster's secrets.
 UNPAIRED: Final[str] = "unpaired"
 # An older release paired the node, and it works as it did there until the admin pairs it (R57).
 OLD_WAY: Final[str] = "old-way"
@@ -165,7 +165,7 @@ class FleetNodes:
 
     @classmethod
     def _removed_rows(cls, paired: set[str]) -> list[Row]:
-        """The removed nodes that still have the cluster's secrets (R44)."""
+        """The removed nodes that did not confirm that they deleted the cluster's secrets (R44)."""
         rows = []
         for removal in RemovedNodes.all():
             asked = NODE in removal[STEPS]  # every minute, until it confirms that it deleted them

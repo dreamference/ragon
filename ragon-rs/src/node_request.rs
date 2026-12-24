@@ -81,6 +81,7 @@ pub fn run(flags: &[String]) -> Option<i32> {
         account,
         found: Cell::new(false),
         files: OnceCell::new(),
+        look_up: node_pairing::node_files,
         joined: Cell::new(false),
         stop: Arc::new(AtomicBool::new(false)),
     };
@@ -125,6 +126,8 @@ struct Machine {
     found: Cell<bool>,
     /// What the request found; asking again could wait for the service again.
     files: OnceCell<NodeFiles>,
+    /// Finds the files of the node on this machine, through its service where there is one.
+    look_up: fn() -> Result<NodeFiles, String>,
     /// Whether the primary's key was let in by this command.
     joined: Cell<bool>,
     stop: Arc<AtomicBool>,
@@ -163,7 +166,10 @@ impl ThisNode for Machine {
     }
 
     fn files(&self) -> Result<NodeFiles, String> {
-        let files = node_pairing::node_files()?;
+        if let Some(files) = self.files.get() {
+            return Ok(files.clone());
+        }
+        let files = (self.look_up)()?;
         Ok(self.files.get_or_init(|| files).clone())
     }
 
@@ -307,6 +313,34 @@ mod tests {
         Advert { node, auth_primary, ..Default::default() }
     }
 
+    /// The files of a node in `home`, never those of a node that is installed on this machine (#1748).
+    fn own_files(home: &Path) -> OnceCell<NodeFiles> {
+        OnceCell::from(NodeFiles::Own(home.into(), None))
+    }
+
+    fn never_here() -> Result<NodeFiles, String> {
+        panic!("a test asked for the node that is installed on this machine")
+    }
+
+    #[test]
+    fn the_files_of_the_node_are_looked_up_once() {
+        let home = tempfile::tempdir().unwrap();
+        let machine = Machine {
+            home: home.path().into(),
+            account: "someone".into(),
+            node_id: None,
+            terminal: true,
+            browse: Vec::new,
+            only_looks: false,
+            found: Cell::new(false),
+            files: own_files(home.path()),
+            look_up: never_here,
+            joined: Cell::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(matches!(machine.files(), Ok(NodeFiles::Own(found, None)) if found == home.path()));
+    }
+
     #[test]
     fn only_other_primaries_with_accounts_are_offered() {
         let adverts = [advert("primary-a", true), advert("member-b", false), advert("this-node", true), advert("no id", true)];
@@ -355,7 +389,8 @@ mod tests {
                 browse,
                 only_looks: true,
                 found: Cell::new(false),
-                files: OnceCell::new(),
+                files: own_files(home.path()),
+                look_up: never_here,
                 joined: Cell::new(false),
                 stop: Arc::new(AtomicBool::new(false)),
             };
@@ -387,7 +422,8 @@ mod tests {
                 browse: Vec::new,
                 only_looks: false,
                 found: Cell::new(false),
-                files: OnceCell::new(),
+                files: own_files(home.path()),
+                look_up: never_here,
                 joined: Cell::new(false),
                 stop: Arc::new(AtomicBool::new(false)),
             };

@@ -8,6 +8,7 @@ the worker finds itself, a Linux `ragon` in RAGON_BIN and the task image built f
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import pytest
 import yaml
 from conftest import profile_home
 
+from dreamference.remote.cloud_task_image import DIGEST_RE
 from dreamference.remote.cloud_task_rules import PLACEHOLDER
 from dreamference.remote.cloud_task_worker import RUNTIMES
 
@@ -59,23 +61,77 @@ def real_task():
     return said
 
 
-def test_release_build_requires_the_real_cloud_task():
+@pytest.fixture
+def release_cloud_task_gate():
     workflow = PROBE.parents[1] / ".github" / "workflows" / "release-build.yml"
     steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["ragon"]["steps"]
     names = [step.get("name") for step in steps]
     name = "Run a real cloud task with the built ragon"
     assert names.count(name) == 1, "The release build must run the real cloud task test."
     assert names.index("Build ragon") < names.index(name) < names.index("Package")
+    return steps[names.index(name)]
 
-    gate = steps[names.index(name)]
+
+def _command_words(script):
+    """Read the gate's simple commands, allowing shell quoting and line continuations."""
+    return [shlex.split(line, comments=True) for line in script.replace("\\\n", "").splitlines()]
+
+
+def test_release_cloud_task_base_uses_digest(release_cloud_task_gate):
+    image_commands = [
+        words[3:]
+        for words in _command_words(release_cloud_task_gate["run"])
+        if words[:3] == ["ragon-admin", "cloud", "image"]
+    ]
+    assert len(image_commands) == 1, "The gate must build the cloud task image once."
+    args = [arg for arg in image_commands[0] if arg != "--json"]
+    if len(args) == 1 and args[0].startswith("--base="):
+        args = ["--base", args[0].removeprefix("--base=")]
+    assert len(args) == 2 and args[0] == "--base" and DIGEST_RE.fullmatch(args[1]), (
+        "Pin the cloud task base by digest."
+    )
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["as-written", "harmless-rewrite"])
+def test_release_build_requires_the_real_cloud_task(release_cloud_task_gate, rewrite):
+    gate = release_cloud_task_gate
     assert "if" not in gate and "continue-on-error" not in gate
     assert gate["env"]["RAGON_REQUIRE_CLOUD_TASK"] == "1"
-    commands = gate["run"].splitlines()
-    assert any(line.startswith("export RAGON_BIN=") for line in commands)
-    assert commands.index('test -x "$RAGON_BIN"') < commands.index("ragon-admin cloud image")
-    assert commands.index("ragon-admin cloud image") < commands.index(
-        "python -m pytest -q -rs tests/test_cloud_task_real.py"
-    )
+    script = gate["run"]
+    if rewrite:
+        script = script.replace("export RAGON_BIN=", "export  RAGON_BIN=")
+        script = script.replace(
+            'test -x "$RAGON_BIN"', 'test  -x "${RAGON_BIN}" # check the binary'
+        )
+        script = script.replace("ragon-admin cloud image", "ragon-admin \\\n  cloud 'image'")
+        script = script.replace("python -m pytest", "python  -m pytest")
+        assert script != gate["run"]
+
+    commands = _command_words(script)
+    exports = [
+        index
+        for index, words in enumerate(commands)
+        if words[:1] == ["export"] and any(word.startswith("RAGON_BIN=") for word in words[1:])
+    ]
+    binary_checks = [
+        index
+        for index, line in enumerate(script.replace("\\\n", "").splitlines())
+        if shlex.split(line, comments=True, posix=False)
+        in (["test", "-x", '"$RAGON_BIN"'], ["test", "-x", '"${RAGON_BIN}"'])
+    ]
+    images = [
+        index
+        for index, words in enumerate(commands)
+        if words[:3] == ["ragon-admin", "cloud", "image"]
+    ]
+    tests = [
+        index
+        for index, words in enumerate(commands)
+        if words[:3] == ["python", "-m", "pytest"]
+        and sorted(words[3:]) == ["-q", "-rs", "tests/test_cloud_task_real.py"]
+    ]
+    assert len(exports) == len(binary_checks) == len(images) == len(tests) == 1
+    assert exports[0] < binary_checks[0] < images[0] < tests[0]
 
 
 def test_a_task_completes_and_its_diff_comes_back(real_task):

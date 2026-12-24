@@ -17,6 +17,7 @@ from typing import Final
 from dreamference.chat.searxng_settings import OWN, UNWRITTEN, WRITTEN, SearxngSettings
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
 
 # The name other sidecars (image search) resolve SearXNG by on the sidecar network. SearXNG publishes
@@ -66,8 +67,7 @@ class SearxngSidecar:
             *ContainerLogOptions.args("searxng"),
             "--name",
             SEARXNG_CONTAINER_NAME,
-            "--restart",
-            "unless-stopped",
+            *ContainerRestart.args(),
             "--network",
             SIDECAR_NETWORK,
             "-p",

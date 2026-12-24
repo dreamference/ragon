@@ -1,7 +1,7 @@
 use super::*;
 use ragon_remote_node::setup::Processes;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
@@ -79,6 +79,10 @@ struct FakeSupervisor {
     stop: Arc<AtomicBool>,
     members: Members,
     events: Arc<std::sync::Mutex<Vec<String>>>,
+    /// State files written so far.
+    ticks: Arc<AtomicU64>,
+    /// While set, no process moves to its next phase; requests are still taken.
+    frozen: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -97,6 +101,9 @@ impl FakeSupervisor {
         ));
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (flag, shared, log) = (stop.clone(), members.clone(), events.clone());
+        let ticks = Arc::new(AtomicU64::new(0));
+        let frozen = Arc::new(AtomicBool::new(false));
+        let (written, held_still) = (ticks.clone(), frozen.clone());
         let thread = std::thread::spawn(move || {
             while !flag.load(Ordering::SeqCst) {
                 let mut all = shared.lock().unwrap();
@@ -134,7 +141,8 @@ impl FakeSupervisor {
                         _ => {}
                     }
                 }
-                for (id, m) in all.iter_mut() {
+                let still = held_still.load(Ordering::SeqCst);
+                for (id, m) in all.iter_mut().filter(|_| !still) {
                     m.phase = match m.phase {
                         Phase::Starting(0) => Phase::Healthy,
                         Phase::Starting(n) => Phase::Starting(n - 1),
@@ -171,15 +179,31 @@ impl FakeSupervisor {
                 let temporary = state.join(".state.tmp");
                 std::fs::write(&temporary, format!("[{}]", cards.join(","))).unwrap();
                 std::fs::rename(&temporary, &file).unwrap();
+                written.fetch_add(1, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(50));
             }
         });
-        FakeSupervisor { stop, members, events, thread: Some(thread) }
+        FakeSupervisor { stop, members, events, ticks, frozen, thread: Some(thread) }
     }
 
     /// Puts `id`'s process in `phase` (a crash, a slow start), as if it got there by itself.
     fn set(&self, id: &str, phase: Phase) {
         self.members.lock().unwrap().get_mut(id).unwrap().phase = phase;
+    }
+
+    fn freeze(&self, on: bool) {
+        self.frozen.store(on, Ordering::SeqCst);
+    }
+
+    /// Waits for `n` more state files. With two or more, the last one was made wholly after the
+    /// call, so it shows what was set before it, however slowly the supervisor's thread runs.
+    fn wait_ticks(&self, n: u64) {
+        let target = self.ticks.load(Ordering::SeqCst) + n;
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while self.ticks.load(Ordering::SeqCst) < target {
+            assert!(std::time::Instant::now() < deadline, "the fake supervisor stopped writing");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn events(&self) -> Vec<String> {
@@ -231,12 +255,15 @@ fn a_tunnel_starting_or_waiting_to_restart_is_stopped_and_stays_stopped() {
     start_sidecar(&state, TUNNEL_SIDECAR).unwrap();
     let mut processes = Supervised { state: state.clone(), log: root.path().join("first.log"), first: None };
     for phase in [Phase::Starting(200), Phase::Waiting(20)] {
+        // Frozen until the stop is in: a slow test would otherwise find the restart already over.
+        supervisor.freeze(true);
         supervisor.set(TUNNEL_SIDECAR, phase);
-        std::thread::sleep(Duration::from_millis(150));
+        supervisor.wait_ticks(2);
         assert_ne!(switch::state_of(&state, TUNNEL_SIDECAR), "running", "{phase:?} is not healthy");
         processes.stop_tunnel().unwrap();
-        // Longer than the restart's back-off: a sidecar left waiting would be back by now.
-        std::thread::sleep(Duration::from_millis(1500));
+        supervisor.freeze(false);
+        // More ticks than the restart's back-off: a sidecar left waiting would be back by now.
+        supervisor.wait_ticks(30);
         let card = switch::card_of(&state, TUNNEL_SIDECAR).unwrap();
         assert!(!card.running && !card.enabled, "{phase:?}: {card:?}");
         start_sidecar(&state, TUNNEL_SIDECAR).unwrap();
