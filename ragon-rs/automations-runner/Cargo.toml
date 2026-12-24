@@ -24,6 +24,7 @@ ragon-airgapped = { path = "../airgapped", features = ["automation-reader"] }
 ragon-automations = { package = "ragon-automations-contract", path = "../../contracts/ragon-rs-automations/v1" }
 ragon-desk = { path = "../desk" }
 ragon-safegit = { path = "../safegit" }
+ragon-supervisor = { path = "../supervisor" }
 serde_json = "1"
 toml = "0.9.5"
 
