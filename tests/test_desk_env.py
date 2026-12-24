@@ -7,6 +7,7 @@ try:  # POSIX only; the tests that lock a file are skipped on Windows (tests/con
     import fcntl
 except ImportError:
     fcntl = None
+import io
 import json
 import os
 import runpy
@@ -20,6 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -1454,3 +1456,51 @@ def test_a_relative_windows_install_folder_is_never_used(tmp_path, monkeypatch, 
         monkeypatch.delenv(folder, raising=False)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local") if absolute else "local")
     assert office_command() == (soffice if found else None)
+
+
+@pytest.mark.parametrize(("console", "expected"), [(True, "soffice.com"), (False, "soffice.exe")])
+def test_windows_office_prefers_the_console_launcher(tmp_path, monkeypatch, console, expected):
+    # soffice.exe shows --version in a dialog that hangs a headless session on Windows;
+    # soffice.com beside it answers on the console, so the shim runs it when it is there.
+    monkeypatch.syspath_prepend(str(BIN))
+    desk_tool = runpy.run_path(str(BIN / "desk_tool.py"))
+    office = tmp_path / "office"
+    _executable(office / "soffice.exe", "")
+    if console:
+        _executable(office / "soffice.com", "")
+    office_command = desk_tool["office_command"]
+    monkeypatch.setitem(office_command.__globals__, "ROOT", tmp_path)
+    monkeypatch.setitem(office_command.__globals__, "WINDOWS", True)
+    monkeypatch.setitem(office_command.__globals__, "native_command", lambda *_: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+    for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        monkeypatch.delenv(folder, raising=False)
+    assert office_command() == office / expected
+
+
+def test_the_check_report_is_utf8_whatever_the_code_page(monkeypatch):
+    # Windows runs the checker under -I, which ignores PYTHONUTF8, so a pipe gets cp1252
+    # and an en dash in a text excerpt reached the eval as byte 0x96; main("check") pins UTF-8.
+    monkeypatch.syspath_prepend(str(BIN))
+    desk_tool = runpy.run_path(str(BIN / "desk_tool.py"))
+    excerpt = f"Lease Renewal {chr(0x2013)} Suite 4B"
+    fake_check = ModuleType("desk_check")
+
+    def emit_report(_args, **_kwargs):
+        print(excerpt)
+        print(excerpt, file=sys.stderr)
+        return 0
+
+    monkeypatch.setattr(fake_check, "check", emit_report, raising=False)
+    monkeypatch.setitem(sys.modules, "desk_check", fake_check)
+    raw_out = io.BytesIO()
+    raw_err = io.BytesIO()
+    stdout = io.TextIOWrapper(raw_out, encoding="cp1252")
+    stderr = io.TextIOWrapper(raw_err, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stderr", stderr)
+    assert desk_tool["main"]("check", ["report.docx"]) == 0
+    stdout.flush()
+    stderr.flush()
+    assert raw_out.getvalue().decode("utf-8").strip() == excerpt
+    assert raw_err.getvalue().decode("utf-8").strip() == excerpt
