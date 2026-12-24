@@ -549,8 +549,16 @@ def foreground(monkeypatch, host):
 
 
 def _main_in_a_thread():
+    """Runs main() where a test can give up on it; gives its exit code or its error."""
     codes = []
-    thread = threading.Thread(target=lambda: codes.append(psi_watchdog.main(["m"])), daemon=True)
+
+    def run():
+        try:
+            codes.append(psi_watchdog.main(["m"]))
+        except MemoryError as error:
+            codes.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
     thread.start()
     return thread, codes
 
@@ -626,9 +634,10 @@ def test_an_error_in_the_foreground_guard_lets_a_trip_finish(monkeypatch, host, 
     monkeypatch.setattr(psi_watchdog, "SimpleQueue", Broken)
     killing = host.hang("signal")
     host.pressure.set()
-    with pytest.raises(MemoryError):
-        psi_watchdog.main(["model"])
+    thread, codes = _main_in_a_thread()
+    thread.join(timeout=10)
 
+    assert [type(code) for code in codes] == [MemoryError]
     assert host.guard.killed and host.record() == ONCE
 
 
