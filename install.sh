@@ -1271,7 +1271,7 @@ say "$SIGNATURE_NOTE"
 REQUIRED="ragon codex-code-mode-host"
 # ragon-rescue is the update rollback's program, which `ragon update --set-up-rollback` copies to its
 # fixed path.
-OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue ragon-primary-watchdog"
+OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue ragon-primary-watchdog ragon-name"
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
@@ -1444,7 +1444,7 @@ for name in $INSTALLED; do
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-name|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"

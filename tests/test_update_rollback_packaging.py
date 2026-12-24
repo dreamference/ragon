@@ -64,6 +64,7 @@ def test_it_is_built_in_the_run_of_the_client_and_installed_beside_it(monkeypatc
         "AUTOMATIONS_RUNNER",
         "AUTOMATIONS_CLI",
         "WATCHDOG",
+        "NAME",
     ):
         monkeypatch.setattr(cbb, f"BUILDS_{name}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)
@@ -127,7 +128,7 @@ def test_a_windows_client_is_not_packaged_without_it(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["package_ragon.py", str(tmp_path / "out")])
     with pytest.raises(SystemExit, match=RESCUE):
         package.main()
-    _bin(tmp_path, [RESCUE, "ragon-primary-watchdog"], ".exe")
+    _bin(tmp_path, [RESCUE, "ragon-primary-watchdog", "ragon-name"], ".exe")
     package.main()
     assert f"{RESCUE}-{target}.gz" in (tmp_path / "out" / f"ragon-{target}.sha256sums").read_text()
 

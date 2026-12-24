@@ -131,9 +131,13 @@ pub const RESCUE_COMMAND: &str = "ragon-rescue";
 /// for its service; run again after an update, it copies the new one. Never linked onto PATH.
 pub const WATCHDOG_COMMAND: &str = "ragon-primary-watchdog";
 
+/// The node's name-service client (`ragon-rs/names/`, every system). `ragon-admin web public name`
+/// invokes it beside `ragon`; never linked onto PATH.
+pub const NAME_COMMAND: &str = "ragon-name";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 10] {
+pub fn optional_commands() -> [&'static str; 11] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
@@ -145,6 +149,7 @@ pub fn optional_commands() -> [&'static str; 10] {
         AUTOMATIONS_CLI_COMMAND,
         RESCUE_COMMAND,
         WATCHDOG_COMMAND,
+        NAME_COMMAND,
     ]
 }
 
@@ -173,6 +178,7 @@ pub fn linked_onto_path(name: &str) -> bool {
             | AUTOMATIONS_CLI_COMMAND
             | RESCUE_COMMAND
             | WATCHDOG_COMMAND
+            | NAME_COMMAND
     )
 }
 
@@ -462,7 +468,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 10] {
+pub fn optional_asset_names(target: &str) -> [String; 11] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -2917,7 +2923,8 @@ mod tests {
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-name-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
         // `ragon signal setup` and the automations scheduler/CLI find their sibling binaries beside
@@ -2929,6 +2936,7 @@ mod tests {
         assert!(!linked_onto_path("ragon-automation-run-one"));
         assert!(!linked_onto_path("ragon-rescue"));
         assert!(!linked_onto_path("ragon-primary-watchdog"));
+        assert!(!linked_onto_path("ragon-name"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
         assert!(!linked_onto_path("ragon-automations"));

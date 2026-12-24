@@ -1233,7 +1233,7 @@ jobs:
       - name: Test the leaf ragon-rs crates
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
-          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",|' Cargo.toml
+          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/profile",\n    "ragon/search-service",|' Cargo.toml
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service --features ragon-image-search/onnx
@@ -1468,6 +1468,8 @@ jobs:
           gzip -9 -c "$bin/ragon-rescue" > "dist/ragon-rescue-$target.gz"
           # The primary's watchdog, off until its own `install` (specs/DREAMFERENCE_PRIMARY_WATCHDOG.md).
           gzip -9 -c "$bin/ragon-primary-watchdog" > "dist/ragon-primary-watchdog-$target.gz"
+          # The node's name-service client, off by default (`[features] public_names`, specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §13).
+          gzip -9 -c "$bin/ragon-name" > "dist/ragon-name-$target.gz"
           # Ragon began as a fork of the Codex CLI (Apache 2.0), whose licence and notice must
           # travel with the binaries (Apache 2.0 section 4); the names say what they belong to.
           cp codex/LICENSE dist/THIRD-PARTY-LICENSE-codex-cli.txt
@@ -1477,7 +1479,7 @@ jobs:
             "ragon-search-$target.gz" "ragon-fetch-$target.gz" "ragon-code-$target.gz" \
             "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" \
             "ragon-node-monitor-$target.gz" "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" \
-            "ragon-rescue-$target.gz" "ragon-primary-watchdog-$target.gz" > "ragon-$target.sha256sums")
+            "ragon-rescue-$target.gz" "ragon-primary-watchdog-$target.gz" "ragon-name-$target.gz" > "ragon-$target.sha256sums")
           ls -l dist
       - name: Build plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
