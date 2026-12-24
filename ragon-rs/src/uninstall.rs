@@ -1918,6 +1918,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// The record that an update began in an older install names the update's programs only: the others and
+    /// `VERSION` go as they do without a record.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_client_whose_record_an_update_began_goes_whole() {
+        use crate::install_record;
+        if this_machine_trusts_a_primary() {
+            return;
+        }
+        for changed in [false, true] {
+            let (home, bin) = client_home("older-record");
+            std::fs::write(bin.join("ragon-search"), "search").unwrap();
+            let dir = bin.parent().unwrap();
+            let sum = install_record::sha256(&bin.join("ragon")).unwrap();
+            std::fs::write(dir.join(install_record::NAME), format!("{}\nolder\t-\tbin\nfile\t{sum}\tbin/ragon\n", install_record::HEADER)).unwrap();
+            if changed {
+                std::fs::write(bin.join("ragon"), "built here").unwrap();
+            }
+            let options = Options { yes: true, ..Options::default() };
+            assert_eq!(run_at(Some(&home), &options, &bin, None), 0);
+            let left: &[&str] = if changed { &["bin/ragon"] } else { &[] };
+            assert_eq!(tree(dir), left);
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn with_nobody_to_ask_and_no_yes_nothing_is_removed() {

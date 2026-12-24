@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,7 @@ MIRROR = "plugins-mirror.tar.zst"
 STATE = Path("fixture-state")
 INSTALL = Path(".local/share/dreamference/ragon")
 NODE_ID = "00000000-0000-4000-8000-000000000001"
+HAND = "To remove the rest by hand, look at it first, then: "
 INSTALL_CALLS = ["node id", "docs setup", "model download", "server start"]
 UNINSTALL_CALLS = [
     "node door --remove --yes",
@@ -573,11 +575,36 @@ def test_mac_node_uninstall_keeps_what_a_person_put_under_the_nodes_names(mac_no
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("a person's")
 
+    # A program of the client that is not the installed one any more.
+    (home / INSTALL / "install-record").write_text(
+        f"ragon-install-record\t1\nolder\t-\tbin\nfile\t{'0' * 64}\tbin/ragon-search\n"
+    )
+    (home / INSTALL / "bin/ragon-search").write_text("built here")
+
     result = uninstall_mac(home, mac, "--purge")
 
     assert result.returncode == 0, result.stdout + result.stderr
     for path in mine:
         assert path.is_file() and path.read_text() == "a person's", path
+    # One line for each owner says how to remove the rest, and a shell reads it as it is.
+    by_hand = [
+        shlex.split(line.partition(HAND)[2]) for line in result.stdout.splitlines() if HAND in line
+    ]
+    kept = {str(mac / "lib/ragon/notes.txt"), *map(str, mine)}
+    assert len(by_hand) == 2, result.stdout
+    assert by_hand[0][:3] == ["sudo", "rm", "-rf"] and set(by_hand[0][3:]) == kept
+    assert by_hand[1] == ["rm", "-f", str(home / INSTALL / "bin/ragon-search")]
+
+
+def test_a_mac_node_uninstall_that_keeps_nothing_says_nothing_of_the_rest(mac_node):
+    """No line without a rest; what `--purge` or a second run takes is not one to remove by hand."""
+    home, mac = mac_node
+    (mac / "lib/ragon/notes.txt").unlink()
+
+    result = uninstall_mac(home, mac)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "--purge removes" in result.stdout and HAND not in result.stdout
 
 
 def test_mac_node_uninstall_leaves_a_search_sidecar_with_another_state_folder(mac_node):
