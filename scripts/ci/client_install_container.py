@@ -1,4 +1,4 @@
-"""Install the built Linux arm64 client with install.sh in a clean container (#1998)."""
+"""Install the built Linux client with install.sh in a clean container (#1998)."""
 
 from __future__ import annotations
 
@@ -202,7 +202,7 @@ def _container_script(version: str, target: str) -> str:
 
 
 def run_check(*, installer: Path, dist: Path, version: str, target: str) -> None:
-    """Verify `dist`, build a clean arm64 container, and install the client with `install.sh`."""
+    """Verify `dist`, build a clean container, and install the client with `install.sh`."""
     if not installer.is_file():
         raise RuntimeError(f"Installer not found: {installer}")
     if not dist.is_dir():

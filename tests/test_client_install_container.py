@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,6 +22,7 @@ TARGET: Final[str] = "aarch64-unknown-linux-gnu"
 STEP_NAME: Final[str] = "Install the client with install.sh in a clean container"
 STEP_COMMAND: Final[str] = (
     'python scripts/ci/client_install_container.py --installer install.sh --dist dist --version "$VERSION"'
+    ' --target "$(uname -m)-unknown-linux-gnu"'
 )
 
 
@@ -52,6 +55,39 @@ def test_release_build_installs_the_linux_arm64_client_with_install_sh_in_a_clea
     step_idx = steps.index(step)
     upload_idx = next(i for i, s in enumerate(steps) if s.get("id") == "binaries")
     assert package_idx < mirror_idx < step_idx < upload_idx
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the workflow step is a bash script")
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_the_workflow_step_checks_the_target_of_its_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arch: str
+) -> None:
+    """Run the step's own text on a stand-in runner and check which manifest it asks for (#2399)."""
+    steps = _workflow("release-build.yml")["jobs"]["ragon"]["steps"]
+    script = next(s["run"] for s in steps if s.get("name") == STEP_NAME)
+    log = tmp_path / "argv"
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    for name, body in (
+        ("uname", f"echo {arch}"),
+        ("python", f'printf "%s\\n" "$@" > {shlex.quote(str(log))}'),
+    ):
+        stub = stubs / name
+        stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "VERSION": "0.9.12"}
+    subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=ROOT, env=env, check=True)
+
+    spec = importlib.util.spec_from_file_location("client_install_container_2399", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    asked: list[str] = []
+    monkeypatch.setattr(module, "run_check", lambda **kwargs: asked.append(kwargs["target"]))
+    argv = log.read_text(encoding="utf-8").splitlines()
+    assert argv[0] == "scripts/ci/client_install_container.py"
+    assert module.main(argv[1:]) == 0
+    assert asked == [f"{arch}-unknown-linux-gnu"]
 
 
 def _build_dist(
