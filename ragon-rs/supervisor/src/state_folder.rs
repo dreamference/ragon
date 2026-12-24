@@ -11,6 +11,10 @@ use crate::sidecar_run::{Access, close_between_looks, content_of, no_link_in, no
 
 /// Write and append, in the masks `nobody_else_writes` reads.
 const WRITES: u32 = 0x0002 | 0x0004;
+/// The rights in an access list of a folder above the state folder with which an account deletes, renames or replaces
+/// the next folder on the way or that folder itself, or gives itself the right to: delete child,
+/// delete, writesecurity, chown. Who may only add to it cannot touch what is there.
+const MOVES: u32 = 0x0040 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000;
 /// The kind of an entry that is not understood: `nobody_else_writes` refuses every kind above 1.
 const UNREAD: u8 = 9;
 
@@ -32,8 +36,10 @@ fn mode_entries(mode: u32, gid: u32) -> Vec<(u8, String, u32)> {
 }
 
 /// The entries of a Mac access list as `acl_to_text` writes it, one a line:
-/// `user:<UUID>:<name>:<uid>:allow,<flags>:read,write`. What is not known here is [`UNREAD`].
-pub fn acl_entries(text: &str) -> Vec<(u8, String, u32)> {
+/// `user:<UUID>:<name>:<uid>:allow,<flags>:read,write`. What is not known here is [`UNREAD`]. Of a
+/// folder above the state folder (`above`) only the rights in [`MOVES`] are told, and not those an
+/// entry only hands down (`only_inherit`): what is made in there is looked at itself.
+pub fn acl_entries(text: &str, above: bool) -> Vec<(u8, String, u32)> {
     let entry = |line: &str| {
         let fields: Vec<&str> = line.split(':').collect();
         let [who, uuid, _, id, kind, rights @ ..] = fields.as_slice() else {
@@ -59,7 +65,12 @@ pub fn acl_entries(text: &str) -> Vec<(u8, String, u32)> {
                 _ => return (UNREAD, account, 0),
             };
         }
-        match kind.split(',').next() {
+        let mut flags = kind.split(',');
+        let kind = flags.next();
+        if above {
+            mask = if flags.any(|flag| flag == "only_inherit") { 0 } else { mask & MOVES };
+        }
+        match kind {
             Some("allow") => (0, account, mask),
             Some("deny") => (1, account, mask),
             _ => (UNREAD, account, 0),
@@ -97,7 +108,7 @@ mod mac {
         fn fstatfs(fd: i32, into: *mut StatFs) -> i32;
     }
 
-    pub fn entries(file: &std::fs::File) -> std::io::Result<Vec<(u8, String, u32)>> {
+    pub fn entries(file: &std::fs::File, above: bool) -> std::io::Result<Vec<(u8, String, u32)>> {
         let mut volume = StatFs { before: [0; 64], flags: 0, after: [0; 2100] };
         // SAFETY: an open descriptor and a structure of the size the call fills.
         if unsafe { fstatfs(file.as_raw_fd(), &mut volume) } != 0 {
@@ -119,7 +130,7 @@ mod mac {
                 if text.is_null() {
                     return Err(error);
                 }
-                let entries = super::acl_entries(&CStr::from_ptr(text).to_string_lossy());
+                let entries = super::acl_entries(&CStr::from_ptr(text).to_string_lossy(), above);
                 acl_free(text.cast());
                 entries
             }
@@ -138,8 +149,9 @@ pub fn access(path: &Path) -> Result<Access, String> {
     look(path, false)
 }
 
-/// As [`access`]. In a folder above the state folder (`above`) with the sticky bit, as `/tmp` has
-/// it, the mode lets others add to it but not move what is not theirs.
+/// As [`access`], but of a folder above the state folder (`above`) only who may move what is in it:
+/// see [`MOVES`]. With the sticky bit, as `/tmp` has it, the mode lets others add to it but not move
+/// what is not theirs.
 fn look(path: &Path, above: bool) -> Result<Access, String> {
     let told = |why: String| format!("{}: it or its access list cannot be read: {why}", path.display());
     let there = path.symlink_metadata().map_err(|e| told(e.to_string()))?;
@@ -157,7 +169,7 @@ fn look(path: &Path, above: bool) -> Result<Access, String> {
     }
     let mut aces = if above && data.mode() & 0o1000 != 0 { Vec::new() } else { mode_entries(data.mode(), data.gid()) };
     #[cfg(target_os = "macos")]
-    aces.extend(mac::entries(&file).map_err(|e| told(e.to_string()))?);
+    aces.extend(mac::entries(&file, above).map_err(|e| told(e.to_string()))?);
     Ok(Access {
         owner: account(data.uid()),
         aces,
@@ -167,6 +179,7 @@ fn look(path: &Path, above: bool) -> Result<Access, String> {
 }
 
 /// Refuses a state folder below one in which another account may move it away and put its own there.
+/// One in which others may only add files or folders is good.
 fn nobody_else_moves(state_dir: &Path, trusted: &[&str], access: impl Fn(&Path) -> Result<Access, String>) -> Result<(), String> {
     for folder in state_dir.ancestors().skip(1).filter(|folder| folder.symlink_metadata().is_ok()) {
         let Access { owner, aces, .. } = access(folder)?;
