@@ -1136,8 +1136,7 @@ pub fn inputs() -> Inputs {
     let configured = crate::configured_vllm_host();
     let typed = std::env::var("DREAMFERENCE_VLLM_HOST").ok();
     let saved = configured.is_some() && is_saved(typed.as_deref(), std::env::var(SAVED_HOST_ENV).ok().as_deref());
-    let is_node = locator::is_node();
-    let primary = locator::own_primary();
+    let locator::OwnRole { is_node, primary } = locator::own_role();
     let remembered = locator::remembered();
     let session = locator::session_node_from(std::env::var(locator::SESSION_ENV).ok().as_deref());
     let own_id = locator::node_id_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|id| id.trim().to_string());
@@ -2333,9 +2332,10 @@ pub async fn run_cli(args: &[String]) -> i32 {
             if !reachable {
                 println!("Its model server does not answer right now; ragon will wait for it.");
             }
-            if locator::own_primary().is_some() {
+            let own = locator::own_role();
+            if own.primary.is_some() {
                 println!("Note: this machine is a node of a cluster, so ragon uses the cluster's primary; set {PIN_ENV} to use another for one command.");
-            } else if locator::is_node() {
+            } else if own.is_node {
                 println!("Note: this machine is a node, so ragon uses its own model server; set {PIN_ENV} to use another for one command.");
             }
             0
@@ -4003,7 +4003,9 @@ mod tests {
         let places = Places::only(state.path());
         let inputs = || {
             let service = || ragon_web_server::primary_only::service_primary_in(Ok(Some(places.clone())), &places);
-            Inputs { is_node: true, primary: locator::own_primary_beside(Some(home.path()), service), ..Inputs::default() }
+            // This account does not have the machine's id either, and used another machine before (#2004).
+            let locator::OwnRole { is_node, primary } = locator::own_role_beside(false, Some(home.path()), service);
+            Inputs { is_node, primary, remembered: Some(two_clusters()[2].node.clone()), ..Inputs::default() }
         };
         let goes = || resolve(&inputs(), &Fixed::new(two_clusters()));
         let own = Resolution::Host(crate::DEFAULT_VLLM_HOST.into());
@@ -4029,7 +4031,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (state, common) = (dir.path().join("node"), dir.path().join("common"));
         let places = Places { state: state.clone(), common: Some(common.clone()), program: None };
-        let (not_known, installed) = (Some(String::new()), || Ok(Some(places.clone())));
+        let (not_known, nobody, installed) = (Some(Some(String::new())), Some(None), || Ok(Some(places.clone())));
         let unsure = || service_primary_in(Err(Unsure::Unread("closed".into())), &places);
         assert_eq!(service_primary_in(installed(), &places), not_known, "installed a moment ago, without a folder yet");
         assert_eq!(service_primary_in(Ok(None), &places), None, "no service");
@@ -4040,7 +4042,7 @@ mod tests {
         assert_eq!(unsure(), not_known, "it left its folder");
         assert_eq!(service_primary_in(Ok(None), &places), None, "a folder is no service");
         publish(&places, None).unwrap();
-        assert_eq!((service_primary_in(installed(), &places), unsure()), (None, None), "not paired");
+        assert_eq!((service_primary_in(installed(), &places), unsure()), (nobody.clone(), nobody.clone()), "not paired");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -4048,7 +4050,7 @@ mod tests {
             open(0o000);
             // An administrator may read everything.
             if std::fs::read_dir(&state).is_err() {
-                assert_eq!(service_primary_in(installed(), &places), None, "the common folder says it");
+                assert_eq!(service_primary_in(installed(), &places), nobody, "the common folder says it");
                 std::fs::remove_file(common.join(ragon_remote_node::primary_only::FACT_FILE)).unwrap();
                 assert_eq!(service_primary_in(installed(), &places), not_known, "nothing that this account reaches says it");
             }

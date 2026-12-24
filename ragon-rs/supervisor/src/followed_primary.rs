@@ -201,16 +201,18 @@ pub fn usual_places() -> Places {
     Places::installed(&crate::cli::default_state_dir())
 }
 
-/// The id of the primary that this machine's installed node follows, as its service tells every
-/// account; empty when it cannot be told, also by a service that has not said it yet, for it may hold a
-/// pin. None when it follows nobody, and without such a service.
-pub fn service_primary() -> Option<String> {
+/// Whom this machine's installed node follows, as its service tells every account. None without such a
+/// service. With one this machine is a node: `Some(None)` when it follows nobody, else its primary's id,
+/// which is empty when it cannot be told, also by a service that has not said it yet, for it may hold a pin.
+/// These are the locator's `ServiceSays`, which has two copies: hence a type of the standard library.
+pub fn service_primary() -> Option<Option<String>> {
     service_primary_in(installed_now(), &usual_places())
 }
 
 /// [`service_primary`] of the node that is `installed`, with the `usual` places as in
 /// [`usual_places`]. What the service says is read once, and that answer alone decides.
-pub fn service_primary_in(installed: Installed, usual: &Places) -> Option<String> {
+pub fn service_primary_in(installed: Installed, usual: &Places) -> Option<Option<String>> {
+    let not_known = || Some(Some(String::new()));
     let certain = installed.is_ok();
     let places = match installed {
         Ok(places) => places?,
@@ -218,16 +220,16 @@ pub fn service_primary_in(installed: Installed, usual: &Places) -> Option<String
         // This machine follows nobody only when each of them says so. Whom it follows is not known otherwise,
         // also when one names a primary: nothing says which of them is this machine's node.
         Err(Unsure::Several { nodes, .. }) => {
-            return (!each_says(nodes.as_deref(), |said| *said == Said::Nobody)).then(String::new);
+            return if each_says(nodes.as_deref(), |said| *said == Said::Nobody) { Some(None) } else { not_known() };
         }
     };
     match said(&places) {
-        Said::Primary(id) => Some(id),
-        Said::Nobody => None,
+        Said::Primary(id) => Some(Some(id)),
+        Said::Nobody => Some(None),
         // When it cannot be found out whether there is a service, only the folder it left behind says so. This look
         // comes after the answer: a service that starts in between is not known, never one that follows nobody.
-        Said::Nothing => (certain || places.state.exists()).then(String::new),
-        Said::Unreadable(_) => Some(String::new()),
+        Said::Nothing => (certain || places.state.exists()).then(|| Some(String::new())),
+        Said::Unreadable(_) => not_known(),
     }
 }
 

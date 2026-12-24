@@ -22,7 +22,7 @@ const PRIMARY: &str = "http://192.0.2.10:8000";
 const SERVICE_FOLDER: &str = "TEST_NODE_SERVICE";
 
 /// The question of `ask_the_nodes_service`, to a service of the test's own.
-fn installed_service() -> Option<String> {
+fn installed_service() -> Option<Option<String>> {
     let places = std::env::var_os(SERVICE_FOLDER).map(|folder| Places::only(Path::new(&folder)));
     service_primary_in(Ok(places), &Places::only(Path::new("/nonexistent")))
 }
@@ -142,6 +142,36 @@ fn a_scheduler_learns_the_primary_from_the_nodes_service() {
     std::fs::write(service.join(FACT_FILE), r#"{"primary": "primary-id"}"#).unwrap();
     assert_eq!(calls(&installed), PRIMARY);
     assert_eq!(calls(&[installed[0], ("DREAMFERENCE_VLLM_HOST", OWN)]), OWN, "typed");
+}
+
+/// Tracker #2004: a second login of a Mac node. The id that marks the machine as a node is in the home of the
+/// service, and this account remembers another machine from before.
+#[test]
+fn a_scheduler_of_a_second_login_uses_the_unpaired_nodes_own_server() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (home, service) = (dir.path().join("second"), dir.path().join("service"));
+    for folder in [home.join(".ragon"), service.join(".config/dreamference")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(service.join(".config/dreamference/node-id"), "this-node\n").unwrap();
+    std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000}"#).unwrap();
+    ragon_node_locator::set_service_primary(installed_service);
+    let calls = |more: &[(&str, &str)]| {
+        environment(&home, more);
+        the_window_calls(&home)
+    };
+    let installed = (SERVICE_FOLDER, service.to_str().unwrap());
+    let says = |text: &str| std::fs::write(service.join(FACT_FILE), text).unwrap();
+    assert_eq!(calls(&[]), PRIMARY, "a client, without a service");
+    assert!(calls(&[installed]).contains("primary-not-known.invalid"), "a service that has not said it yet");
+    says(r#"{"primary": null}"#);
+    let own = calls(&[installed]);
+    assert!(own.starts_with("http://127.0.0.1:"), "it follows nobody: {own}");
+    assert_eq!(calls(&[installed, ("DREAMFERENCE_VLLM_HOST", "http://192.0.2.7:9000")]), "http://192.0.2.7:9000", "typed");
+    assert_eq!(calls(&[installed, ("RAGON_NODE", "192.0.2.8")]), "http://192.0.2.8:8000", "named");
+    says(r#"{"primary": "primary-id"}"#);
+    assert_eq!(calls(&[installed]), PRIMARY);
 }
 
 /// Tracker #1822: the scheduler of a paired machine whose person has not started `ragon` yet.
