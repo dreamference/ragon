@@ -945,6 +945,56 @@ def test_a_reinstalled_machine_pairs_again_after_the_command_the_refusal_names(
     assert NodePairing.pin_host_keys(NODE_ID, [new])
 
 
+def _host_keys(count: int) -> list[str]:
+    head = b"\0\0\0\x0bssh-ed25519\0\0\0 "
+    keys = (base64.b64encode(head + bytes([n]) * 32).decode() for n in range(1, count + 1))
+    return [f"ssh-ed25519 {key}" for key in keys]
+
+
+@pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
+@pytest.mark.parametrize("primary", [True, False])
+@pytest.mark.parametrize("options", [[], ["--local-only"]])
+def test_a_host_pin_without_a_record_goes_with_the_command_the_refusal_names(
+    store, monkeypatch, capsys, primary, options
+):
+    """#1962: the refusal named `node remove <id> --local-only`, which did not know the node."""
+    from dreamference.accounts import accounts_enterprise_admin, accounts_store  # noqa: F401
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    monkeypatch.setattr(accounts_store, "AccountsStore", lambda: store)
+    monkeypatch.setattr(NodeCertificate, "is_primary", lambda: primary)
+    old, new, others = _host_keys(3)
+    other = "0a1b2c3d-0000-4000-8000-00000000abce"
+    assert NodePairing.pin_host_keys(NODE_ID, [old]) and NodePairing.pin_host_keys(other, [others])
+    assert not NodePairing.pin_host_keys(NODE_ID, [new])
+    named = re.search(r"`ragon-admin (node remove [^`]+)`", capsys.readouterr().out)
+    assert named is not None and named[1].endswith(f"{NODE_ID} --local-only")
+    command = ["node", "remove", NODE_ID, *options]
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(command)
+    assert exited.value.code == 0
+    assert "The host key that was saved for" in capsys.readouterr().out
+    assert NodePairing.pin_host_keys(NODE_ID, [new])
+    assert not NodePairing.pin_host_keys(other, [new]), "the pin of another node stays"
+
+
+@pytest.mark.parametrize("kept_by", ["a damaged record", "an open removal", "a wipe"])
+def test_a_host_pin_that_something_may_need_stays(store, monkeypatch, kept_by):
+    monkeypatch.setattr(NodeCertificate, "is_primary", lambda: False)
+    old, new = _host_keys(2)
+    assert NodePairing.pin_host_keys(NODE_ID, [old])
+    paths = {
+        "a damaged record": NodePairing.record_path(NODE_ID),
+        "an open removal": NodePairing.removal_path(NODE_ID),
+    }
+    if path := paths.get(kept_by):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[]" if "record" in kept_by else "{}", encoding="utf-8")
+    result = NodeRemove.remove(NODE_ID, store, wipe=kept_by == "a wipe")
+    assert not result["removed"] and result["revoked"] == []
+    assert not NodePairing.pin_host_keys(NODE_ID, [new])
+
+
 def test_local_only_cannot_be_combined_with_wipe(paired, store, monkeypatch, capsys):
     from dreamference.accounts import accounts_store
     from dreamference.admin.runner import AdminRunner

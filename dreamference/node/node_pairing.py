@@ -1096,6 +1096,9 @@ class NodePairing:
     ) -> None:
         """Ends a pairing the node did not confirm: its own record goes, an earlier pairing's stays.
 
+        The host pin goes with the record: without one no command would name the node any more, and
+        the pin would refuse the machine once it has another host key (#1962).
+
         The attempt's record stays too while another account that it names may have the key.
         Where the attempt's record is the only one, an advisor stage may still be set up with the
         node: that ends too. If it does not, the record stays, and `node remove` can end both. An
@@ -1123,8 +1126,7 @@ class NodePairing:
             cls._check_same(record)
 
         try:
-            with cls.stage_ended(record, still_open):
-                cls.record_path(record["node"]).unlink(missing_ok=True)
+            cls._drop_pairing(record, still_open)
         except OSError as error:
             _say(f"⚠️  {error}")
 
@@ -1219,6 +1221,7 @@ class NodePairing:
         login: tuple["FleetSession", str, str] | None = None,
         *,
         refused: bool,
+        keep_pin: bool = False,
     ) -> None:
         """Ends an attempt for which `node authorize` did not report success.
 
@@ -1227,16 +1230,24 @@ class NodePairing:
             earlier: The record that was there before it.
             login: As in `_end_unconfirmed`.
             refused: The node certainly did not take the key (`_not_taken`).
+            keep_pin: The host key was pinned before this attempt. It may be what refused the
+                machine, and only a person may say that another one is right.
         """
         if not refused:
             there = dict(record, address=login[0].host, address_fixed=True) if login else None
             cls._end_unconfirmed(record, earlier, there, login)
             return
-        with cls.node_lock(record["node"]):
+        with cls._pins_locked() as known_hosts, cls.node_lock(record["node"]):
             cls._note_not_taken(record, earlier)
             kept = cls.stored(record["node"])
-            if kept and cls.same_pairing(kept, record) and not KeyAccounts.may_have(kept):
+            if not kept or not cls.same_pairing(kept, record) or KeyAccounts.may_have(kept):
+                return
+            try:
+                if not keep_pin:
+                    cls._drop_host_pin(known_hosts, record["node"])
                 cls.record_path(record["node"]).unlink()
+            except OSError as error:
+                _say(f"⚠️  {error}")
 
     @classmethod
     def _note_not_taken(cls, record: dict[str, Any], earlier: dict[str, Any] | None) -> None:
@@ -1499,8 +1510,11 @@ class NodePairing:
         """The part of `add` under the node's `member_lock`; returns what the node said of itself."""
         cls._hold_pin(str(record["node"]))
         earlier = cls.stored(str(record["node"]))
+        pinned = bool(cls._pinned_host_keys(cls.known_hosts(), str(record["node"])))
         with cls._provisional(record):
-            return cls._authorize_provisional(record, public_key, identity, earlier)
+            return cls._authorize_provisional(
+                record, public_key, identity, earlier, keep_pin=pinned
+            )
 
     @classmethod
     def _authorize_provisional(
@@ -1509,6 +1523,8 @@ class NodePairing:
         public_key: str,
         identity: Path | None,
         earlier: dict[str, Any] | None,
+        *,
+        keep_pin: bool,
     ) -> dict[str, Any] | None:
         authorized = cls.authorize_on_node(record, public_key, identity)
         cls._keep_new_token(record, earlier or record)
@@ -1518,7 +1534,8 @@ class NodePairing:
                 if authorized is None
                 else "❌ The node did not authorise the key."
             )
-            cls._end_unauthorized(record, earlier, refused=authorized is not None)
+            refused = authorized is not None
+            cls._end_unauthorized(record, earlier, refused=refused, keep_pin=keep_pin)
             return None
         cls._prepare_certificate(record)
         answer = cls.run(record, INFO_OPERATION, timeout=STEP_TIMEOUT)
@@ -1974,17 +1991,12 @@ class NodePairing:
         public_key: str,
         follow: str,
     ) -> bool:
-        from dreamference.config.file_lock import FileLock
-
         node = record["node"]
         keys = session.host_key_lines()
         probe = session.run_dir / "verify_known_hosts"
         if not cls._append_host_keys(probe, node, keys):
             return False
-        hosts = cls.known_hosts()
-        hosts.parent.mkdir(parents=True, exist_ok=True)
-        with hosts.with_suffix(".lock").open("a+b") as lock:
-            FileLock.lock(lock)
+        with cls._pins_locked() as hosts:
             earlier = cls.stored(node)
             if cls._removal_is_open(earlier):
                 return False
@@ -2152,13 +2164,8 @@ class NodePairing:
         A request-approved pairing requires the existing pin to match exactly. Legacy
         provisioning may report a different subset of the same host's keys.
         """
-        from dreamference.config.file_lock import FileLock
-
         cls._hold_pin(node_id)
-        path = cls.known_hosts()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.with_suffix(".lock").open("a+b") as lock:
-            FileLock.lock(lock)
+        with cls._pins_locked() as path:
             return cls._append_host_keys(path, node_id, keys, exact=exact)
 
     @classmethod
@@ -2562,21 +2569,79 @@ class NodePairing:
         return ""
 
     @classmethod
-    def _drop_pairing(cls, record: dict[str, Any]) -> None:
+    def _drop_pairing(cls, record: dict[str, Any], check: Callable[[], None] | None = None) -> None:
         """Ends the advisor stage set up with the node, then deletes the record and the host pin.
 
-        All that only while the record is of this pairing.
+        All that only while the record is of this pairing. The record goes last, so what stops half
+        way can be done again.
+
+        Args:
+            record: The node's record.
+            check: Raises OSError when nothing may be deleted; by default when the node was paired
+                again.
+        """
+        node_id = record["node"]
+        with (
+            cls._pins_locked() as known_hosts,
+            cls.stage_ended(record, check or (lambda: cls._check_same(record))),
+        ):
+            (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
+            cls._drop_host_pin(known_hosts, node_id)
+            cls.record_path(node_id).unlink(missing_ok=True)
+
+    @classmethod
+    def drop_left_pin(cls, name: str) -> bool:
+        """Removes the host pin of a node that has no record here and whose removal has ended.
+
+        Args:
+            name: What the user typed; only a whole node id names such a node.
+
+        Returns:
+            bool: Whether there was such a pin.
+
+        Raises:
+            OSError: The pin could not be removed.
+        """
+        node_id = name.strip()
+        if not NODE_ID.fullmatch(node_id) or not cls._pinned_host_keys(cls.known_hosts(), node_id):
+            return False
+        with (
+            cls.member_lock(node_id),
+            cls._pins_locked() as known_hosts,
+            cls.node_lock(node_id),
+        ):
+            # A record that cannot be read may be of a pairing; an open removal needs the pin.
+            if cls.record_path(node_id).exists() or cls.removal_path(node_id).exists():
+                return False
+            if not cls._pinned_host_keys(known_hosts, node_id):
+                return False
+            cls._drop_host_pin(known_hosts, node_id)
+        return True
+
+    @classmethod
+    @contextlib.contextmanager
+    def _pins_locked(cls) -> Iterator[Path]:
+        """Yields the host-key file, locked. The lock is taken before a node's `node_lock`.
+
+        A push holds it from the first look to the end of its attempt, which may drop the pin: a
+        thread that holds it passes it again.
         """
         from dreamference.config.file_lock import FileLock
 
-        node_id, known_hosts = record["node"], cls.known_hosts()
-        known_hosts.parent.mkdir(parents=True, exist_ok=True)
-        with known_hosts.with_suffix(".lock").open("a+b") as lock:
+        known_hosts = cls.known_hosts()
+        path = known_hosts.with_suffix(".lock")
+        held: set[Path] = cls._node_locks.__dict__.setdefault("held", set())
+        if path in held:
+            yield known_hosts
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+b") as lock:
             FileLock.lock(lock)
-            with cls.stage_ended(record, lambda: cls._check_same(record)):
-                (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
-                cls._drop_host_pin(known_hosts, node_id)
-                cls.record_path(node_id).unlink(missing_ok=True)
+            held.add(path)
+            try:
+                yield known_hosts
+            finally:
+                held.discard(path)
 
     @classmethod
     def _drop_host_pin(cls, known_hosts: Path, node_id: str) -> None:
