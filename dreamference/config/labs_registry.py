@@ -62,7 +62,7 @@ class LabsRegistry:
                 switch is not None
                 and cls._table_of(cls._settings(path), switch.table).get(name) is True
             )
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
 
     @classmethod
