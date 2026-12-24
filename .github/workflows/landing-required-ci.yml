@@ -19,9 +19,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          sparse-checkout: scripts/required_ci_jobs.py
+          # The merge with its parents: which files the pull request changes decides whether a
+          # workflow with a path filter has to run.
+          fetch-depth: 2
+          sparse-checkout: |
+            /scripts/required_ci_jobs.py
+            /.github/workflows/
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - run: python3 -m pip install --quiet --break-system-packages pyyaml
       - name: Require every landing job on this head
         env:
           GH_TOKEN: ${{ github.token }}

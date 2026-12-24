@@ -65,6 +65,8 @@ def test_required_engine_check_receives_release_pushes_and_all_pull_requests() -
     config = workflow()
     assert config[True]["pull_request"] is None
     assert config[True]["push"] == {"branches": ["main", "next/**"]}
+    base = config["jobs"]["select"]["steps"][-1]["env"]["BASE"]
+    assert "github.event.merge_group.base_sha" in base
     gate = config["jobs"]["engine-ctest"]
     assert gate["needs"] == "select"
     assert "needs.select.result != 'success'" in gate["if"]
@@ -83,7 +85,7 @@ def test_required_engine_check_receives_release_pushes_and_all_pull_requests() -
         ("docs/example.md", False),
     ],
 )
-@pytest.mark.parametrize("event", ["push", "pull_request"])
+@pytest.mark.parametrize("event", ["push", "pull_request", "merge_group"])
 def test_selector_uses_changed_paths(tmp_path: Path, path: str, expected: bool, event: str) -> None:
     git(tmp_path, "init", "-q")
     base = commit(tmp_path, "base")
