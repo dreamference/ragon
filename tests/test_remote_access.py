@@ -432,8 +432,8 @@ def test_a_failed_openssl_run_is_a_failure_not_a_ca_or_a_date(monkeypatch):
     )
     assert not RemoteCertificateAuthority.ensure(BOX) and calls[0][:3] == [
         "openssl",
-        "req",
-        "-x509",
+        "ecparam",
+        "-name",
     ]
 
 
@@ -1848,24 +1848,27 @@ def test_a_handshake_tells_the_node_from_a_stranger_and_from_nothing(tmp_path):
         == "verified"
     )
     stranger_certificate, stranger_key = tmp_path / "s.crt", tmp_path / "s.key"
+    stranger = tmp_path / "s.cnf"
+    stranger.write_text(
+        "[req]\ndistinguished_name = name\nx509_extensions = leaf\n[name]\n[leaf]\n"
+        f"subjectAltName = DNS:{BOX}\n",
+        encoding="utf-8",
+    )
+    assert RemoteCertificateAuthority.make_key(stranger_key).returncode == 0
     subprocess.run(
         [
             "openssl",
             "req",
             "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:P-256",
-            "-nodes",
+            "-new",
+            "-config",
+            str(stranger),
+            "-key",
+            str(stranger_key),
             "-subj",
             f"/CN={BOX}",
-            "-addext",
-            f"subjectAltName=DNS:{BOX}",
             "-days",
             "1",
-            "-keyout",
-            str(stranger_key),
             "-out",
             str(stranger_certificate),
         ],

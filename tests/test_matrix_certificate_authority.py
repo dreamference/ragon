@@ -205,7 +205,7 @@ def test_a_name_change_protects_the_existing_key_before_openssl_runs(monkeypatch
     seen: list[bool] = []
 
     def spy(cls, argv, input_text=None):
-        if argv[:2] == ["openssl", "req"]:
+        if argv[0] == "openssl":
             seen.append((key, True) in calls)
             if openssl_fails:
                 return subprocess.CompletedProcess(argv, 1, "", "no")
@@ -213,4 +213,4 @@ def test_a_name_change_protects_the_existing_key_before_openssl_runs(monkeypatch
 
     monkeypatch.setattr(MatrixCertificateAuthority, "_run", classmethod(spy))
     assert MatrixCertificateAuthority.ensure_ca([OTHER]) is (not openssl_fails)
-    assert seen == [True]
+    assert seen and all(seen)
