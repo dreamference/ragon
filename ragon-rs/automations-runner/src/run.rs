@@ -1543,7 +1543,8 @@ fn wait_for_turn<T: Transport>(
                 return if late {
                     end(RunState::TimedOut, Some("time limit reached".to_owned()), final_message, file_changed)
                 } else {
-                    end(RunState::Failed, Some("app-server exited".to_owned()), final_message, file_changed)
+                    let why = client.transport_mut().ended_by().unwrap_or_else(|| "app-server exited".to_owned());
+                    end(RunState::Failed, Some(why), final_message, file_changed)
                 };
             }
             Err(e) => return end(RunState::Failed, Some(e.to_string()), final_message, file_changed),
