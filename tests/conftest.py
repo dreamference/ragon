@@ -2697,6 +2697,45 @@ def vllm_recipes(monkeypatch):
 # any other platform they are skipped with the reason. A test that fails on macOS for another
 # reason is NOT listed here: it stays red so a real Mac failure stands out.
 LINUX_ONLY_TESTS = {
+    "test_cloud_task_token.py": (
+        "cloud tasks run on a Linux node (O_DIRECTORY, flock)",
+        (
+            "test_a_running_tasks_token_asks_the_model_for_its_sender",
+            "test_a_task_that_does_not_run_here_has_no_token",
+            "test_a_token_ends_at_the_time_limit_though_nobody_has_looked_at_the_task",
+            "test_a_token_ends_with_its_task",
+            "test_a_token_is_no_good_from_another_machine_or_at_another_gate",
+            "test_a_token_opens_nothing_but_the_model_calls",
+            "test_each_attempt_of_a_task_has_a_token_that_ends_with_that_attempt",
+            "test_one_tasks_end_leaves_the_others_token_and_no_token_opens_another",
+            "test_the_plain_token_is_handed_over_once_and_is_in_no_record_or_answer",
+        ),
+        "darwin",
+    ),
+    "test_node_primary_only.py": (
+        "the gate runs in a Linux container and is reached through its Unix socket",
+        (
+            "test_a_browser_behind_a_relay_on_the_node_is_not_a_program_of_the_node",
+            "test_a_container_on_the_node_is_served_and_no_other_private_address",
+            "test_a_program_on_the_node_itself_is_served",
+            "test_a_third_machine_is_refused_everywhere_and_told_who_the_primary_is",
+            "test_an_old_client_gets_the_message_also_when_it_sends_a_body",
+            "test_other_machines_stay_as_they_are",
+            "test_the_container_gets_the_folder_that_says_so",
+            "test_the_message_names_the_primary_by_its_id_when_no_name_is_known",
+            "test_the_port_closes_at_the_next_request_once_the_node_is_paired",
+            "test_who_the_node_is_stays_readable_so_that_a_client_finds_the_primary",
+        ),
+        "darwin",
+    ),
+    "test_remote_tunnel_real_ssh.py": (
+        "the tunnel is a systemd or launchd unit; sshd runs from a config of its own only there",
+        (
+            "test_ssh_rejects_an_option_it_does_not_know_so_the_check_above_can_fail",
+            "test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd",
+        ),
+        "darwin",
+    ),
     "test_docs_egress_audit_runs.py": (
         "the release step runs on the Linux builder (systemd, bwrap, strace)",
         ("test_the_release_step_hands_the_built_binary_to_the_audit_and_takes_its_verdict",),

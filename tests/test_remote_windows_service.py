@@ -645,10 +645,16 @@ def _is_windows_admin() -> bool:
 @pytest.mark.skipif(not _is_windows_admin(), reason="needs Windows and an administrator")
 @pytest.mark.parametrize("found", ["nothing", "closed", "open"])
 def test_the_install_script_makes_a_key_only_in_a_closed_directory(
-    tmp_path: Path, found: str
+    tmp_path: Path, found: str, request: pytest.FixtureRequest
 ) -> None:
     """The real script up to the service, with the rights Windows keeps."""
-    state = Path(os.path.realpath(tmp_path)) / "state"
+    # Not under the temp folder: that is the user's own, which the script refuses as a parent.
+    parent = Path(os.environ["PROGRAMDATA"]) / f"ragon-test-{uuid.uuid4().hex}"
+    parent.mkdir()
+    request.addfinalizer(lambda: shutil.rmtree(parent, ignore_errors=True))
+    administrators = "*S-1-5-32-544"
+    subprocess.run(["icacls", str(parent), "/setowner", administrators], check=True)
+    state = parent / "state"
     script = Service.install_script(BOX, "tunnel", state_dir=str(state))
     program = tmp_path / "install.ps1"
     cut = script[: script.index("# The service: automatic start")]
