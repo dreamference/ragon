@@ -250,3 +250,42 @@ fn send(shared: &Shared, component: &str, id: String, dir: &Path) {
         shared.changed.notify_all();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::io::Read;
+
+    /// The writer, the Python producer and the desktop app read the same file.
+    #[test]
+    fn a_connection_is_told_the_shared_drop_reports() {
+        let vectors: Value =
+            serde_json::from_str(include_str!("../../../vectors/logging/drop-reports.json"))
+                .unwrap();
+        let totals = vectors["totals"].as_array().unwrap();
+        assert!(!totals.is_empty());
+        for wanted in totals {
+            let count = |reason: &'static str| Some((reason, wanted["dropped"][reason].as_u64()?));
+            let shared = Shared::default();
+            shared.state().dropped = reason::PRODUCER.into_iter().filter_map(count).collect();
+            shared.state().untold = true;
+            let (mut told, wire) = io::pipe().unwrap();
+            let mut line = Line {
+                shared: &shared,
+                component: "gate",
+                id: wanted["producer"].as_str().unwrap().to_owned(),
+                dir: Path::new(""),
+                wire: Some(Box::new(wire)),
+                retry_at: Instant::now(),
+            };
+            assert!(line.deliver(None));
+            drop(line);
+            let mut bytes = Vec::new();
+            told.read_to_end(&mut bytes).unwrap();
+            let (length, payload) = bytes.split_first_chunk().unwrap();
+            assert_eq!(u32::from_be_bytes(*length) as usize, payload.len());
+            assert_eq!(serde_json::from_slice::<Value>(payload).unwrap(), *wanted);
+        }
+    }
+}
