@@ -64,7 +64,9 @@ def _docker(*args: str) -> str:
     return subprocess.check_output(["docker", *args], text=True, timeout=STARTUP_TIMEOUT).strip()
 
 
-def _verify_kill(module, name: str, container: subprocess.Popen, direct: bool) -> None:
+def _verify_kill(
+    module, name: str, container_id: str, container: subprocess.Popen, direct: bool
+) -> None:
     assert container.stdin is not None and container.stdout is not None
     ready, _, _ = select.select([container.stdout], [], [], STARTUP_TIMEOUT)
     assert ready and container.stdout.readline() == "ready\n", "memory hog did not start"
@@ -82,6 +84,7 @@ def _verify_kill(module, name: str, container: subprocess.Popen, direct: bool) -
     watchdog._ensure_cgroup_resolved()
     assert watchdog._cgroup_procs is not None, "watchdog could not resolve the container cgroup"
     assert watchdog._direct_kill_ok is direct, "unexpected signal permissions"
+    assert watchdog._container_id == container_id
     cgroup = Path(watchdog._cgroup_procs).parent
     pids = {int(pid) for pid in (cgroup / "cgroup.procs").read_text().split()}
     assert len(pids) == 2, pids
@@ -108,7 +111,8 @@ def _verify_kill(module, name: str, container: subprocess.Popen, direct: bool) -
     )
     assert signals == (pids if direct else set()), signals
     # After direct SIGKILLs, the watchdog may use the CLI to clear the restart policy.
-    allowed_updates = [(["docker", "update", "--restart=no", name], frozenset(pids))]
+    update = ["docker", "update", "--restart=no", watchdog._container_id]
+    allowed_updates = [(update, frozenset(pids))]
     assert not spawns or (direct and spawns == allowed_updates), spawns
     # Docker may already have removed the empty scope.
     with contextlib.suppress(FileNotFoundError):
@@ -198,7 +202,7 @@ def _run(module, direct: bool) -> None:
         text=True,
     ) as container:
         try:
-            _verify_kill(module, name, container, direct)
+            _verify_kill(module, name, container_id, container, direct)
         finally:
             # Remove our container before Popen waits, even when the proof fails.
             _docker("rm", "-f", container_id)

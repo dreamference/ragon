@@ -146,7 +146,6 @@ def _limit_threads(monkeypatch, refuse):
 # Start
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1683: optional report threads are left waiting")
 def test_a_sampler_that_cannot_start_leaves_nothing_waiting(monkeypatch, host):
     before = set(_waiting_reports())
     _limit_threads(monkeypatch, lambda thread: thread.name == "psi-watchdog")
@@ -157,6 +156,27 @@ def test_a_sampler_that_cannot_start_leaves_nothing_waiting(monkeypatch, host):
     assert set(_waiting_reports()) <= before
     host.guard.stop()  # The caller's cleanup still works.
     assert not host.guard.tripped
+
+
+@pytest.mark.parametrize("refusals", [1, 3, 1000], ids=["once", "until the kill", "always"])
+@pytest.mark.parametrize("host", ["direct", "socket", "fallback"], indirect=True)
+def test_report_threads_that_cannot_start_cost_neither_kill_nor_report(monkeypatch, host, refusals):
+    left = [refusals]
+
+    def refuse(thread):
+        if thread.name != "psi-report" or not left[0]:
+            return False
+        left[0] -= 1
+        return True
+
+    _limit_threads(monkeypatch, refuse)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert host.guard.killed
+    assert host.actions[0][2] == NOTHING
+    assert host.record() == ONCE
+    assert len(host.outcomes) == 1
 
 
 SMALL_PROCESS = """
@@ -178,7 +198,6 @@ guard.stop()
 """
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1683: can't start new thread")
 @linux_only
 def test_the_last_free_thread_goes_to_the_sampler(tmp_path):
     # 7 MiB of address space and 4 MiB per stack: room for one thread, in that process alone.
@@ -193,13 +212,71 @@ def test_the_last_free_thread_goes_to_the_sampler(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
+def test_a_trip_before_the_report_threads_exist_is_reported_once(monkeypatch, host):
+    # start() is held at its first report thread until the first sample has tripped and ended.
+    start = threading.Thread.start
+    caller = threading.current_thread()
+    held = []
+
+    def late(thread):
+        if thread.name == "psi-report" and threading.current_thread() is caller and not held:
+            held.append(thread)
+            host.guard._thread.join(timeout=10)
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", late)
+    host.pressure.set()
+    assert host.guard.start()
+    held[0].join(timeout=5)
+
+    assert host.guard.killed
+    assert host.record() == ONCE
+    assert len(host.outcomes) == 1
+
+
 # Stop without a trip
+
+
+def test_the_guard_stopped_without_a_trip_ends_every_thread(monkeypatch, host):
+    handlers = {}
+    monkeypatch.setattr(psi_watchdog.signal, "signal", handlers.__setitem__)
+    monkeypatch.setattr(psi_watchdog, "MemoryPressureWatchdog", lambda *args, **kwargs: host.guard)
+    start = host.guard.start
+    # The first sample may trip, so a stop must find its handler from then on.
+    monkeypatch.setattr(host.guard, "start", lambda: signal.SIGTERM in handlers and start())
+    before = set(threading.enumerate())
+    stopper = threading.Timer(0.2, lambda: handlers[signal.SIGTERM]())
+    stopper.start()
+
+    assert psi_watchdog.main(["model"]) == 0
+
+    stopper.join()
+    assert _within(5, lambda: set(threading.enumerate()) <= before)
+    assert host.actions == [] and host.record() == NOTHING
 
 
 # Kill, then reports, then outcome
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1686: no report while docker update is silent")
+@pytest.mark.parametrize(
+    ("host", "kill"),
+    [
+        ("direct", ["signal", "signal"]),
+        ("socket", ["api kill"]),
+        ("fallback", ["api kill", "kill"]),
+    ],
+    indirect=["host"],
+)
+def test_nothing_is_reported_before_the_kill_is_out(host, kill):
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert host.did()[: len(kill)] == kill
+    assert [record for _, _, record in host.actions[: len(kill)]] == [NOTHING] * len(kill)
+    assert host.record() == ONCE
+    assert len(host.outcomes) == 1
+
+
 @pytest.mark.parametrize("step", ["api update", "update"])
 def test_the_record_does_not_wait_for_the_restart_policy(host, step):
     updating = host.hang(step)
@@ -215,10 +292,67 @@ def test_the_record_does_not_wait_for_the_restart_policy(host, step):
     assert host.record() == ONCE
 
 
+def test_report_threads_that_fit_only_after_the_kill_do_not_wait_for_the_update(monkeypatch, host):
+    left = [3]
+
+    def refuse(thread):
+        left[0] -= thread.name == "psi-report"
+        return thread.name == "psi-report" and left[0] >= 0 and not host.actions
+
+    _limit_threads(monkeypatch, refuse)
+    updating = host.hang("update")
+    host.trip()
+    assert updating.wait(SOON_S)
+    assert _within(SOON_S, lambda: host.record() == ONCE), host.record()
+
+
+@pytest.mark.parametrize("host", ["fallback"], indirect=True)
+def test_an_unanswered_request_holds_every_report(host):
+    asked = host.hang("api kill")
+    host.trip()
+    assert asked.wait(SOON_S)
+    time.sleep(0.3)
+    assert host.record() == NOTHING
+
+    host.end()
+    assert host.did() == ["api kill", "kill"]
+    assert host.actions[1][2] == NOTHING
+    assert host.record() == ONCE
+
+
+@pytest.mark.parametrize("host", ["fallback"], indirect=True)
+def test_a_hanging_fallback_holds_the_record_for_a_moment_only(monkeypatch, host):
+    monkeypatch.setattr(psi_watchdog, "REPORT_HOLD_S", 0.5)
+    killing = host.hang("kill")
+    host.trip()
+    assert killing.wait(SOON_S)
+    assert host.record() == NOTHING
+
+    assert _within(SOON_S, lambda: host.record() == ONCE), host.record()
+    assert host.outcomes == []
+    host.end()
+    assert len(host.outcomes) == 1
+
+
+@pytest.mark.parametrize("stalled", ["journal", "file", "inbox"])
+def test_a_stalled_destination_costs_only_its_own_report(monkeypatch, host, stalled):
+    # During the silent update, and at a stop then.
+    monkeypatch.setattr(psi_watchdog, "STOP_WAIT_S", 0.5)
+    updating = host.hang("update")
+    monkeypatch.setitem(host.guard._unclaimed, stalled, lambda line: host.release.wait(30))
+    host.trip()
+    assert updating.wait(SOON_S)
+
+    others = {**ONCE, stalled: 0}
+    assert _within(SOON_S, lambda: host.record() == others), host.record()
+    began = time.monotonic()
+    host.guard.stop()
+    assert time.monotonic() - began < SOON_S
+
+
 # The container that is named
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1685: the replacement container is stopped")
 def test_a_fallback_after_a_lost_reply_spares_a_new_container_with_the_name(monkeypatch):
     # The request stopped the guarded container and only the answer was lost; it is still there
     # under its ID, and another container has the name.
@@ -265,7 +399,31 @@ def test_a_fallback_after_a_lost_reply_spares_a_new_container_with_the_name(monk
     assert running == {"original-id": False, "new-id": True}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1685: the guard moves to the replacement container")
+@pytest.mark.parametrize(
+    ("resolved", "target"), [("original-id", "original-id"), (None, "model")], ids=["id", "name"]
+)
+@pytest.mark.parametrize("host", ["direct", "fallback"], indirect=True)
+def test_every_call_names_the_id_and_the_name_only_without_one(host, resolved, target):
+    host.guard._container_id = resolved
+    host.answers["api kill"] = None  # Sent, no answer: the last step asks whether it stopped.
+    run = psi_watchdog.subprocess.run
+
+    def failing(argv, **kwargs):
+        run(argv, **kwargs)
+        return SimpleNamespace(returncode=1, stdout="")
+
+    psi_watchdog.subprocess.run = failing  # The fixture's monkeypatch puts the real one back.
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    calls = [(what, named) for what, named, _ in host.actions if what != "signal"]
+    if host.guard._direct_kill_ok:
+        assert calls == [("api update", target), ("update", target)]
+    else:
+        assert calls == [("api kill", target), ("kill", target), ("inspect", target)]
+        assert f"docker kill {target}\n" in host.out.getvalue()
+
+
 def test_a_resolved_id_is_kept_while_its_cgroup_is_not_found(monkeypatch, tmp_path):
     # The name moves to a new container in between; the guard stays with the one it resolved.
     owner, asked = ["original-id"], []
@@ -291,7 +449,6 @@ def test_a_resolved_id_is_kept_while_its_cgroup_is_not_found(monkeypatch, tmp_pa
 # Stop during a trip
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1686: no trip record after a stop")
 def test_a_stop_during_the_restart_policy_update_returns_with_the_record(host):
     updating = host.hang("update")
     host.trip()
@@ -304,7 +461,6 @@ def test_a_stop_during_the_restart_policy_update_returns_with_the_record(host):
     assert host.outcomes == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1686: no trip record after a stop")
 @pytest.mark.parametrize("host", ["fallback"], indirect=True)
 def test_a_stop_during_an_unanswered_request_waits_for_the_fallback(host):
     asked = host.hang("api kill")
@@ -315,6 +471,25 @@ def test_a_stop_during_an_unanswered_request_waits_for_the_fallback(host):
     host.guard.stop()
 
     assert host.did() == ["api kill", "kill"]
+    assert host.record() == ONCE
+
+
+def test_a_stop_without_any_report_thread_is_bounded(monkeypatch, host):
+    # The one case without a record: no room for a thread even after the kill, and stopped before
+    # the update ended, after which the sampler itself writes the reports.
+    monkeypatch.setattr(psi_watchdog, "STOP_WAIT_S", 0.3)
+    _limit_threads(monkeypatch, lambda thread: thread.name == "psi-report")
+    updating = host.hang("update")
+    host.trip()
+    assert updating.wait(SOON_S)
+
+    began = time.monotonic()
+    host.guard.stop()
+    assert time.monotonic() - began < SOON_S
+    assert host.did()[:2] == ["signal", "signal"]
+    assert host.record() == NOTHING
+
+    host.end()
     assert host.record() == ONCE
 
 
@@ -336,7 +511,6 @@ raise SystemExit(psi_watchdog.main(["model"]))
 """
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1686: no trip record after a stop")
 @linux_only
 @pytest.mark.parametrize(
     ("at", "stalled"),

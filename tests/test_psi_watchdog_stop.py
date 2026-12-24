@@ -132,7 +132,7 @@ def test_a_lost_reply_is_checked_only_after_the_fallback_kill(monkeypatch, runni
     assert watchdog._kill() is (not running)
     assert requests[0].startswith(b"POST /containers/container-id/kill?")
     assert commands == [
-        ["docker", "kill", "test-container"],
+        ["docker", "kill", "container-id"],
         [
             "docker",
             "--host",
@@ -402,7 +402,7 @@ def test_the_report_threads_end_with_a_watchdog_that_never_fired(monkeypatch):
     watchdog = MemoryPressureWatchdog("test-container", sample_interval_s=0.01)
     monkeypatch.setattr(watchdog, "_ensure_cgroup_resolved", lambda: None)
     assert watchdog.start()
-    threads = list(watchdog._report_threads)
+    threads = list(watchdog._report_threads.values())
     assert len(threads) == 3
 
     watchdog.stop()

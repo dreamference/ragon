@@ -21,6 +21,9 @@ class PsiGuardUnit:
     The unit is a file in the user's systemd folder and is enabled, so it comes back at boot
     (the node's user lingers) beside the model container, which docker restarts by policy. A
     transient `systemd-run` unit did not survive a reboot.
+
+    `KillMode=mixed`: a stop signals the watchdog alone, not the `docker kill` or the inbox command
+    it may have running; those end with it, once the trip is recorded.
     """
 
     @staticmethod
@@ -61,6 +64,7 @@ class PsiGuardUnit:
             "StartLimitIntervalSec=0\n\n"
             "[Service]\n"
             f"ExecStart={command}\n"
+            "KillMode=mixed\n"
             "Restart=on-failure\n"
             "RestartSec=30\n\n"
             "[Install]\n"

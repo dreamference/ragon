@@ -32,6 +32,7 @@ def test_start_writes_and_enables_a_boot_unit(monkeypatch, tmp_path):
     assert "WantedBy=default.target" in text
     assert " -u -m dreamference.vllm_server.psi_watchdog c1" in text
     assert "Restart=on-failure" in text
+    assert "\nKillMode=mixed\n" in text  # A stop leaves a running `docker kill` alone.
     assert calls[0] == ["systemctl", "--user", "stop", PSI_GUARD_UNIT]
     assert ["systemctl", "--user", "enable", PSI_GUARD_UNIT] in calls
     assert calls[-1] == ["systemctl", "--user", "start", PSI_GUARD_UNIT]
