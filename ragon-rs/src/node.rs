@@ -6227,6 +6227,161 @@ mod tests {
         assert!(passed.is_empty(), "a former primary passed for:\n{}", passed.join("\n"));
     }
 
+    /// Tracker #2508: a primary answers under its own id at the name of another one of the same cluster, a
+    /// restored one or a former one that is switched on again. It proves all that it says, and it is one
+    /// question nevertheless, before anything is sent.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    async fn another_primary_of_the_same_cluster_at_a_known_name_is_one_question() {
+        use crate::auth::pin;
+        if std::env::var_os("RAGON_TEST_DOOR_CASE").is_none() {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
+            let mut run = std::process::Command::new("python3");
+            run.arg(&fixture).arg("another").arg(std::env::current_exe().unwrap());
+            let end = run.args(["--exact", "node::tests::another_primary_of_the_same_cluster_at_a_known_name_is_one_question", "--nocapture"]).output().unwrap();
+            assert!(end.status.success(), "{}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
+            return;
+        }
+        const DOOR: &str = "https://fixture.local";
+        crate::destination::without_vpn();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let model_port: u16 = std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap();
+        let port = format!("{DOOR}:{model_port}");
+        let nodes = home.join("nodes");
+        let mark = |name: &str, text: &str| std::fs::write(home.join(name), text).unwrap();
+        let unmark = |name: &str| drop(std::fs::remove_file(home.join(name)));
+        let record = || pin::trusted_at(&home, "fixture.local").unwrap();
+        // What is held of the primary trusted at the name, and of the one that answers there now.
+        let trusted: [&[(&str, &str)]; 2] = [&[("ca.pem", "cluster.pem")], &[("ca.pem", "machine.pem"), ("door-ca.pem", "cluster.pem")]];
+        let own_alone: &[(&str, &str)] = &[("ca.pem", "another-machine.pem")];
+        let met_before: [&[(&str, &str)]; 5] = [
+            &[],
+            &[("ca.pem", "cluster.pem")],
+            own_alone,
+            &[("ca.pem", "another-machine.pem"), ("door-ca.pem", "cluster.pem")],
+            &[("ca.pem", "cluster.pem"), ("machine-ca.pem", "another-machine.pem")],
+        ];
+        let hold = |first: &[(&str, &str)], other: &[(&str, &str)]| {
+            let _ = std::fs::remove_dir_all(&nodes);
+            for (id, files) in [("fixture-id", first), ("another-id", other)] {
+                for (file, authority) in files {
+                    std::fs::create_dir_all(nodes.join(id)).unwrap();
+                    std::fs::copy(home.join(authority), nodes.join(id).join(file)).unwrap();
+                }
+            }
+            std::fs::create_dir_all(nodes.join(".names")).unwrap();
+            std::fs::write(nodes.join(".names/fixture.local.id"), "fixture-id").unwrap();
+        };
+        let kept = |folder: &str| {
+            let mut files = Vec::new();
+            for dir in std::fs::read_dir(&nodes).unwrap().map(|dir| dir.unwrap().path()).filter(|dir| folder.is_empty() || dir.ends_with(folder)) {
+                let inside = std::fs::read_dir(dir).unwrap().map(|file| file.unwrap().path()).filter(|file| !file.ends_with(".pins.lock"));
+                files.extend(inside.map(|file| (file.clone(), std::fs::read(file).unwrap())));
+            }
+            files.sort();
+            files
+        };
+        let met = async |entry: &str, gate: &str| match entry {
+            "wait" => crate::auth::trust_pinned_ca(gate, &home).await.map(|_| ()),
+            "start" => crate::auth::start(gate, &home, false).await.map(|_| ()),
+            _ => crate::auth::commands::connect(gate, &home).await.map(|_| ()),
+        };
+        let node = Node { node: "another-id".into(), name: "fixture".into(), address: "::ffff:127.0.0.1".into(), model_port, ..Node::default() };
+        let advert = || Advert { node: node.clone(), addresses: vec![node.address.clone()], state: "ready".into(), auth_primary: true, ..spark1() };
+        let search = async || reach(&Inputs::default(), &Fixed::new(vec![advert()]), NOTHING, false, Some(None), &mut Told::default()).await;
+        let mut passed = Vec::new();
+        for (a, first) in trusted.into_iter().enumerate() {
+            for (b, other) in met_before.into_iter().enumerate() {
+                for gate in [DOOR, &port] {
+                    if other == own_alone && gate != DOOR {
+                        // Nothing that is held says that the two are of one cluster: two clusters of one name.
+                        continue;
+                    }
+                    let case = format!("trusted {a}, met before {b}, at {gate}");
+                    hold(first, other);
+                    let before = kept("");
+                    mark("another", "another-id");
+                    let mut question = None;
+                    for entry in ["wait", "start", "login"] {
+                        match met(entry, gate).await.map_err(|refused| refused.downcast::<pin::Replaced>()) {
+                            Err(Ok(asked)) => {
+                                assert_eq!((asked.node_id.as_str(), asked.former.as_deref()), ("another-id", Some("fixture-id")), "{case}: {entry}");
+                                assert!(asked.to_string().contains("ragon login --reset-pin"), "{asked}");
+                                question = Some(asked);
+                            }
+                            Err(Err(refused)) => passed.push(format!("{case}: {entry}: no question: {refused}")),
+                            Ok(()) => passed.push(format!("{case}: {entry}")),
+                        }
+                    }
+                    match search().await {
+                        Ok(gate) => passed.push(format!("{case}: the search, at {gate}")),
+                        Err(refused) => assert!(refused.is::<pin::Replaced>(), "{case}: the search: {refused}"),
+                    }
+                    if listed(&node).await.0.is_some() {
+                        passed.push(format!("{case}: a list"));
+                    }
+                    if kept("") != before {
+                        passed.push(format!("{case}: something was remembered"));
+                    }
+                    // After a yes nobody asks again, at the door or at the model port.
+                    if let Some(question) = question.filter(|_| kept("") == before) {
+                        write_node_file(&home.join(locator::NODE_FILE), &Node { node: "fixture-id".into(), ..node.clone() }).unwrap();
+                        let own = kept("another-id");
+                        crate::auth::trust_replaced(&home, &question).unwrap();
+                        mark("trusted", "");
+                        let followed = std::fs::read_to_string(home.join(locator::NODE_FILE)).unwrap();
+                        assert!(followed.contains("another-id") && !followed.contains("fixture-id"), "{case}: {followed}");
+                        unmark(locator::NODE_FILE);
+                        assert_eq!(record().as_deref(), Some("another-id"), "{case}");
+                        if other.len() == 2 {
+                            assert!(kept("another-id") == own, "{case}: what was known of it stays");
+                        }
+                        for gate in [gate, DOOR, &port] {
+                            for entry in ["wait", "start", "login"] {
+                                met(entry, gate).await.unwrap_or_else(|asked| panic!("{case}: {entry} at {gate} after a yes: {asked}"));
+                            }
+                        }
+                        search().await.unwrap_or_else(|asked| panic!("{case}: the search after a yes: {asked}"));
+                        assert_eq!(record().as_deref(), Some("another-id"), "{case}");
+                    }
+                    unmark("trusted");
+                }
+            }
+            // One that does not prove to be the machine it says it is: no question, whose yes would trust it.
+            hold(first, &[]);
+            let before = kept("");
+            mark("another", "third-id");
+            for entry in ["wait", "start", "login"] {
+                let refused = met(entry, DOOR).await.unwrap_err();
+                if refused.is::<pin::Replaced>() {
+                    passed.push(format!("trusted {a}, unproven: {entry} asks"));
+                }
+                assert!(kept("") == before, "{entry}: {refused}");
+            }
+        }
+        // One that does not show its authority is not taken by the pin it was once given.
+        hold(trusted[0], met_before[1]);
+        let before = kept("");
+        mark("another", "another-id");
+        mark("no-ca", "");
+        for entry in ["wait", "start", "login"] {
+            if met(entry, DOOR).await.is_ok() {
+                passed.push(format!("{entry}, without its authority"));
+            }
+        }
+        unmark("no-ca");
+        assert!(kept("") == before);
+        // A name without a record is a first contact, also for a primary known by another name.
+        mark("trusted", "");
+        hold(trusted[0], met_before[3]);
+        std::fs::remove_file(nodes.join(".names/fixture.local.id")).unwrap();
+        met("wait", DOOR).await.unwrap();
+        if record().as_deref() != Some("another-id") {
+            passed.push("a name at which nobody is remembered".to_string());
+        }
+        assert!(passed.is_empty(), "another primary passed for:\n{}", passed.join("\n"));
+    }
+
     /// Tracker #2507: nor do the clients that a session, the relay and the desktop installer make for
     /// themselves take a former primary for the one whose authority they hold.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

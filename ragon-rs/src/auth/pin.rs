@@ -834,15 +834,47 @@ mod name_tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         meet(home, "ragon.local", "id", OLD).unwrap();
-        // Another address, another cluster name, and the authority restored on another box.
+        // Another address and another cluster name.
         assert!(matches!(meet(home, "192.0.2.7", "id", OLD).unwrap(), Outcome::Known(_)));
         assert!(matches!(meet(home, "office.local", "id", OLD).unwrap(), Outcome::Known(_)));
-        assert!(matches!(meet(home, "ragon.local", "restored", OLD).unwrap(), Outcome::Pinned(_)));
+        // The authority restored on another box is one question (tracker #2508).
+        assert_eq!(meet(home, "ragon.local", "restored", OLD).unwrap(), Outcome::Changed);
         // Another cluster at a name never met is a first contact.
         assert!(matches!(meet(home, "other.local", "third", NEW).unwrap(), Outcome::Pinned(_)));
         // A pin the user dropped is met again as at first.
         assert!(reset(home, "third"));
         assert!(matches!(meet(home, "other.local", "fourth", OLD).unwrap(), Outcome::Pinned(_)));
+    }
+
+    /// Tracker #2508: another node at a known name is one question under the same authority too,
+    /// whether it was never met or is a former primary that is switched on again.
+    #[test]
+    fn another_node_of_the_same_authority_at_a_known_name_is_a_change_until_it_is_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let record = |host: &str| trusted_at(home, host).unwrap();
+        for known in [false, true] {
+            let _ = std::fs::remove_dir_all(home.join("nodes"));
+            if known {
+                meet(home, "ragon.local", "b", OLD).unwrap();
+                std::fs::remove_file(name_file(home, "ragon.local")).unwrap();
+            }
+            meet(home, "ragon.local", "a", OLD).unwrap();
+            for _ in 0..2 {
+                assert_eq!(meet(home, "ragon.local", "b", OLD).unwrap(), Outcome::Changed, "met before: {known}");
+                assert!(path(home, "b").exists() == known && record("ragon.local").as_deref() == Some("a"));
+            }
+            // A name of its own is a first contact, and a yes there is none here.
+            meet(home, "b.local", "b", OLD).unwrap();
+            assert_eq!(meet(home, "ragon.local", "b", OLD).unwrap(), Outcome::Changed);
+            Replaced { presented: OLD.into(), ..replaced("ragon.local", "b", Some("a")) }.trust(home).unwrap();
+            assert_eq!(record("ragon.local").as_deref(), Some("b"));
+            for host in ["ragon.local", "b.local", "192.0.2.7"] {
+                assert!(matches!(meet(home, host, "b", OLD).unwrap(), Outcome::Known(_)), "{host}");
+            }
+            // The one it replaced is another node there from now on.
+            assert_eq!(meet(home, "ragon.local", "a", OLD).unwrap(), Outcome::Changed);
+        }
     }
 
     #[test]
