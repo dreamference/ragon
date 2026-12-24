@@ -851,9 +851,12 @@ mod windows {
         }
     }
 
-    /// A new file has the rights of its folder.
-    #[expect(clippy::unnecessary_wraps, reason = "the Unix version can fail")]
-    pub(crate) fn publish(_path: &Path) -> io::Result<()> {
+    /// A new file has the rights of its folder. But its owner may be the account of the administrator who
+    /// made it, and only the administrators as a group are trusted at the next start.
+    pub(crate) fn publish(path: &Path) -> io::Result<()> {
+        if is_administrator() {
+            set_rights(path, "O:BA", OWNER_SECURITY_INFORMATION)?;
+        }
         Ok(())
     }
 
