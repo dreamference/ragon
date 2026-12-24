@@ -424,7 +424,7 @@ pub(crate) fn answer_unpair(path: &Path, tag: &str, out: &mut dyn std::io::Write
 /// [`answer_unpair`], where `files` finds the node's pin. When the primary it names is removing this
 /// node, the pin goes first: after the key nothing could be asked for again. A staged key pinned
 /// nothing. A service that is not running keeps the pin, and holds up nobody else's key.
-fn unpair(path: &Path, tag: &str, files: impl FnOnce() -> Result<NodeFiles, String>, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
+pub(crate) fn unpair(path: &Path, tag: &str, files: impl FnOnce() -> Result<NodeFiles, String>, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
     if !tag.starts_with(PROBE_PREFIX)
         && let Err(reason) = files().and_then(|files| files.leave())
     {
@@ -1727,15 +1727,17 @@ mod tests {
         authorize(&path, KEY, &command).unwrap();
         authorize(&path, "ssh-ed25519 AAAAsecond b", &command).unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
+        let own = || Ok(NodeFiles::Own(home.clone(), None)); // never a node that is installed here (#1748)
+        let answered = || unpair(&path, &tag, own, &mut Vec::new(), &mut Vec::new());
         let staging = path.with_file_name(format!(".authorized_keys.{}.tmp", std::process::id()));
         std::fs::create_dir(&staging).unwrap();
 
         assert!(unauthorize(&path, &tag).is_err());
-        assert_eq!(report_unpair(&path, &tag), 1);
+        assert_eq!(answered(), 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         std::fs::remove_dir(&staging).unwrap();
 
-        assert_eq!(report_unpair(&path, &tag), 0);
+        assert_eq!(answered(), 0);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             without_tag(&before, &tag).unwrap()
