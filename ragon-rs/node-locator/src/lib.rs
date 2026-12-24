@@ -2407,7 +2407,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(said().as_deref(), Some("node-a"));
-        for broken in ["", "Primary-Node: a/b\n", "-----BEGIN PUBLIC KEY-----\n"] {
+        for broken in [
+            "",
+            "Primary-Node: a/b\n",
+            "Primary-Node: abc", // cut off inside the id: whose it was cannot be told
+            "-----BEGIN PUBLIC KEY-----\n",
+        ] {
             std::fs::write(&pin, broken).unwrap();
             assert_eq!(said().as_deref(), Some(""), "{broken}");
         }
