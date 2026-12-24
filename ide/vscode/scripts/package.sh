@@ -2,9 +2,9 @@
 # Packs the extension into one .vsix in ide/vscode and gates it with the T4 bundle test
 # (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11). `npm run package` runs this.
 #
-# RAGON_VERSION, when set, is the version written into the package (the release workflow sets it
-# to the release's version); package.json is not rewritten. Without it the manifest's version is
-# used. The result is ragon-vscode-<version>.vsix, the only .vsix left in the folder: the bundle
+# RAGON_VERSION supplies the Ragon release for the asset filename and session checks. The store
+# needs a separate three-part version, calculated below without rewriting package.json. Without
+# RAGON_VERSION the manifest's version is used. Only one .vsix is left in the folder: the bundle
 # test refuses to pick one of several.
 #
 # The package has no runtime dependencies (the bundle test holds it to that), no repository field
@@ -24,12 +24,28 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z]+(\.[0-9A-Z
   echo "❌ not a release version: $version" >&2
   exit 1
 fi
-# VS Code, vsce and Open VSX require three-part semver in extension/package.json; a four-part Ragon
-# patch release (0.9.9.2, 0.9.9.2-rc.1) keeps its full version in the release asset filename while
-# writing X.Y.Z(-prerelease) into the packed manifest.
-package_version="$version"
-if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
-  package_version="${BASH_REMATCH[1]}${BASH_REMATCH[2]:-}"
+package_version="$manifest_version"
+if [[ -n "${RAGON_VERSION:-}" ]]; then
+  # Each X.Y.Z release gets 1,000 ordered store versions. Slot 0 is the three-part release;
+  # X.Y.Z.P uses slot P+1 (including an explicit .0). Start at (Z+1)*1000 to upgrade existing
+  # installs whose store version used Z directly. Keep the prerelease suffix for sideloads.
+  if [[ ! "$version" =~ ^([0-9]+\.[0-9]+)\.(0|[1-9][0-9]{0,11})(\.(0|[1-9][0-9]{0,2}))?(-.*)?$ ]]; then
+    echo "❌ cannot map release $version to a store version: expected a canonical release with a third component of at most 12 digits and a revision of 0–998" >&2
+    exit 1
+  fi
+  series="${BASH_REMATCH[1]}"
+  train="${BASH_REMATCH[2]}"
+  revision="${BASH_REMATCH[4]}"
+  suffix="${BASH_REMATCH[5]}"
+  store_patch=$(( (train + 1) * 1000 ))
+  if [[ -n "$revision" ]]; then
+    if (( revision > 998 )); then
+      echo "❌ cannot map release $version to a store version: revision must be 0–998" >&2
+      exit 1
+    fi
+    store_patch=$(( store_patch + revision + 1 ))
+  fi
+  package_version="$series.$store_patch$suffix"
 fi
 out="ragon-vscode-$version.vsix"
 

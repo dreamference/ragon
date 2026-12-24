@@ -932,12 +932,13 @@ test.skipIf(packagedRelease === undefined)("the packaged release drives the sess
     if (metadata) writeFileSync(join(unpacked, "dist", "release-version.txt"), metadata.text);
     const own = extensionReleaseVersion(unpacked, manifestVersion);
     expect(own).toBe(packagedRelease);
-    const hotfix = /^(\d+\.\d+\.\d+)\.\d+(-.*)?$/.exec(packagedRelease ?? "");
+    const hotfix = /^(\d+\.\d+\.\d+)\.(\d+)(-.*)?$/.exec(packagedRelease ?? "");
     if (hotfix) {
-      expect(manifestVersion).toBe(hotfix[1] + (hotfix[2] ?? ""));
       const range = { ...PROTOCOL, own: own! };
       expect(checkCompat(`ragon ${packagedRelease}`, range)).toEqual({ level: "ok", message: null });
-      expect(checkCompat(`ragon ${manifestVersion}`, range).level).toBe("warn");
+      const unpatchedRelease = hotfix[1] + (hotfix[3] ?? "");
+      const level = Number(hotfix[2]) === 0 ? "ok" : "warn";
+      expect(checkCompat(`ragon ${unpatchedRelease}`, range).level).toBe(level);
     }
   } finally {
     rmSync(unpacked, { recursive: true, force: true });
