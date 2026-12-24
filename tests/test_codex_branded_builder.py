@@ -650,6 +650,9 @@ def test_the_patches_stay_small():
     # Tracker #2009: 0068 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
     # ignored settings. Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0068-ragon-home-settings.patch") <= 360
+    # Tracker #2147: 0069 lets a damaged value of an opt-in switch in [features] count as off.
+    # Its allowance is its own size (1,674 bytes) and gives the rest no extra room.
+    assert sizes.pop("0069-feature-switch-values.patch") <= 1_674
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
