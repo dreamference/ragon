@@ -663,7 +663,7 @@ def test_node_push_only_requests_installer_elevation_on_a_terminal(
     assert len(installer) == int(terminal)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the pushed installer runs on Linux (flock)")
+@pytest.mark.skipif(sys.platform != "linux", reason="the pushed installer runs on Linux (flock)")
 def test_node_push_installer_retries_failure_and_skips_a_completed_install(tmp_path):
     from dreamference.node.node_push_session import INSTALL
 
