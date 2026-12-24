@@ -93,9 +93,10 @@ FIT_FAMILY_NAMES: Final[dict[str, str]] = {
     "amd-gfx1151": "AMD Ryzen AI Max+ 395",
 }
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
-# 290 KB (was 200 KB, 230 KB, 250 KB, 270 KB): the picture of the desktop app takes 25 KB, and the fit-check table
-# and 0.9.10 four-platform sections ~10 KB in Devanagari, Bengali and Telugu, whose letters take three UTF-8 bytes each.
-SIZE_BUDGET_BYTES: Final[int] = 290 * 1024
+# 300 KB (was 200 KB, 230 KB, 250 KB, 270 KB, 290 KB): the picture of the desktop app takes 25 KB, the fit-check table
+# and 0.9.10 four-platform sections ~10 KB in Devanagari, Bengali and Telugu, whose letters take three UTF-8 bytes each,
+# and the logos of all the platform makers with the companies band the last 10 KB.
+SIZE_BUDGET_BYTES: Final[int] = 300 * 1024
 ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/copy\.js\b|/(?:assets|demo)/[^\s\"'<>()]+")
 # The share image: the PNG rendered from ``assets/og/main.svg`` (committed, so the build writes no extra file
 # beside the old pages); the old ``/assets/og.png`` stays the link while that PNG is missing.
@@ -861,8 +862,9 @@ class WebsiteBuilder:
                 )
             height = int(mark["render_height_px"])
             width = round(height * mark["width"] / mark["height"])
+            logo_class = "maker-logo maker-logo-dark" if mark.get("ground") == "dark" else "maker-logo"
             items.append(
-                f'<li class="maker"><img class="maker-logo" src="/{mark["file"]}" alt="{html.escape(mark["name"])}" '
+                f'<li class="maker"><img class="{logo_class}" src="/{mark["file"]}" alt="{html.escape(mark["name"])}" '
                 f'width="{width}" height="{height}"></li>'
             )
         return "\n".join(items)
