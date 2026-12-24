@@ -470,7 +470,44 @@ def test_another_account_with_the_key_is_asked_and_named_when_it_stays(
     said = capsys.readouterr().out
     assert asked == ["unpair"]
     assert ("its account guest may still have this machine's key" in said) is not gone
-    assert ("the cluster's secrets on it are deleted" in said) is gone
+    assert "the cluster's secrets on it are deleted" in said
+    if gone:
+        assert RemovedNodes.all() == []
+        return
+    [line] = RemovedNodes.lines()
+    assert "its account guest may still have" in line and NOT_CONFIRMED not in line
+    NodePoolCheck.tell_removed()
+    assert asked == ["unpair"] * 2 and RemovedNodes.all(), "it stays until the account confirms"
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: answer(out="unpaired\n"))
+    NodePoolCheck.tell_removed()
+    assert RemovedNodes.all() == []
+    assert NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
+
+
+def test_a_removal_asks_the_other_accounts_of_a_node_whose_first_one_is_silent(
+    paired, monkeypatch, capsys
+):
+    """#1756: they were asked only once the first account had confirmed."""
+    asked = []
+    NodePairing._save({**NodePairing.stored(NODE), "other_accounts": {"guest": "", "x": ""}})
+
+    def run_there(given, request, **_):
+        asked.append((given["user"], request))
+        gone = given["user"] == "guest"
+        return answer(out="unpaired\n") if gone else answer(255, err="no route to host")
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(run_there))
+    assert remove(NAME, "--yes") == 0
+    said = capsys.readouterr().out
+    assert {("guest", "unpair"), ("x", "unpair")} < set(asked)
+    assert NOT_CONFIRMED in said and "its account x may still have this machine's key" in said
+    assert "its account guest does not have this machine's key any more" in said
+    [entry] = RemovedNodes.all()
+    assert entry["other_accounts"].keys() == {"x"} and "node" in entry["open"]
+    assert remove(NAME, "--local-only") == 0
+    said = capsys.readouterr().out
+    assert "its account x may still have" in said and "authorized_keys" in said
+    assert RemovedNodes.all() == []
 
 
 @pytest.mark.parametrize("timer", [True, False])

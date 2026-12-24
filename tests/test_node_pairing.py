@@ -22,6 +22,7 @@ import pytest
 from conftest import A_RAGON_ADMIN
 
 from dreamference.node import node_pairing
+from dreamference.node.key_accounts import KeyAccounts
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
@@ -3984,8 +3985,12 @@ def test_an_attempt_that_was_not_confirmed_is_no_paired_node(monkeypatch):
     asked = []
     monkeypatch.setattr(NodePairing, "run", lambda *given, **_: asked.append(given) or answer())
     assert AdminRunner.node_jobs_report({})["summary"] == "No node is paired."
+    for name in ("spark-1", NODE):
+        for report in (AdminRunner.node_jobs_report, AdminRunner.node_status_report):
+            assert report({"name": name})["summary"] == f"{name} is not a paired node."
     assert NodePairing.paired() == [] and asked == []
-    assert NodePairing.find("spark-1", browse=False)["node"] == NODE, "`node remove` finds it"
+    for name in ("spark-1", NODE):
+        assert NodePairing.find_on_record(name)["node"] == NODE, "`node remove` finds it"
 
 
 def test_a_pairing_that_was_kept_is_finished_by_the_next_attempt(advertised, pairing, monkeypatch):
@@ -4124,6 +4129,73 @@ def test_a_push_without_the_nodes_word_leaves_no_key_without_a_record(
     assert ("the pairing is kept" in capsys.readouterr().out) is not revoked
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert NodePairing.is_member(NODE) and "unconfirmed" not in NodePairing.stored(NODE)
+
+
+def test_a_push_that_ends_leaves_the_record_of_another_account_with_the_key(
+    push_recording, monkeypatch, capsys
+):
+    """#1756: the retry took back the first account's key, and the only trace of the second went."""
+    noted = {"guest": "its attempt"}
+    first = {"node": NODE, "name": "n", "user": PUSH_USER, "ssh_port": PUSH_PORT}
+    first |= {"other_accounts": noted, "unconfirmed": True}
+    NodePairing.publish(first, confirmed=False)
+    _push_without_the_word(push_recording, monkeypatch, revoked=True)
+    kept = NodePairing.stored(NODE)
+    assert KeyAccounts.may_have(kept) == noted
+    assert "The account guest on" in capsys.readouterr().out
+    _push_without_the_word(push_recording, monkeypatch, revoked=False)
+    assert KeyAccounts.may_have(NodePairing.stored(NODE)).keys() == {PUSH_USER, "guest"}, (
+        "the first account has the key again"
+    )
+    assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert NodePairing.is_member(NODE) and NodePairing.stored(NODE)["other_accounts"] == noted
+
+
+@pytest.mark.parametrize("silent", [{"owner"}, {"guest"}, {"owner", "guest"}, set()])
+@pytest.mark.usefixtures("pairing")
+def test_a_removal_asks_each_account_and_says_what_each_confirmed(monkeypatch, silent):
+    """#1756: it stopped at the first account that did not answer, and never asked the others."""
+    asked, left = [], set(silent)
+    NodePairing.publish(
+        {"node": NODE, "name": "spark-1", "user": "owner", "other_accounts": {"guest": "", "x": ""}}
+    )
+
+    def run(record, request, **_):
+        asked.append((record["user"], request))
+        lost = record["user"] in left
+        return answer(255, "", "No route to host") if lost else answer(0, "unpaired\n")
+
+    monkeypatch.setattr(NodePairing, "run", run)
+    said = NodePairing.forget(NodePairing.stored(NODE))
+    assert sorted(asked) == [(user, "unpair") for user in ("guest", "owner", "x")]
+    kept = NodePairing.stored(NODE)
+    assert set(KeyAccounts.may_have(kept) if kept else ()) == silent
+    if not silent:
+        assert said == "" and kept is None
+        return
+    assert "ts account x does not have this machine's key any more" in said
+    assert ("account guest may still have" in said) is ("guest" in silent)
+    assert ("confirm removal of the locked SSH key" in said) is ("owner" in silent)
+    asked.clear()
+    left.clear()
+    assert NodePairing.forget(kept) == "" and NodePairing.stored(NODE) is None
+    assert {user for user, _ in asked} == silent, "who confirmed takes no request any more"
+
+
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_a_key_sent_again_to_an_account_that_gave_it_back_is_on_record(monkeypatch):
+    """#1756: the record went on saying that the account does not have the key."""
+    node = KeyHolder(monkeypatch, "no answer", ())
+    owner = {"node": NODE, "name": "spark-1", "user": "owner", "unpair_confirmed": True}
+    NodePairing.publish({**owner, "other_accounts": {"guest": ""}})
+    earlier = NodePairing.stored(NODE)
+    monkeypatch.setattr(NodePairing, "authorize_on_node", lambda *_: False)
+    assert not node.pair("by name")
+    assert NodePairing.stored(NODE) == earlier, "it was certainly not taken"
+    monkeypatch.setattr(NodePairing, "authorize_on_node", node.by_name)
+    assert not node.pair("by name")
+    assert "owner" in KeyAccounts.may_have(node.known), "before the node can have it"
+    assert KeyAccounts.may_have(NodePairing.stored(NODE)).keys() == {"owner", "guest"}
 
 
 def test_a_push_leaves_the_unconfirmed_record_of_another_account(push_recording, capsys):
