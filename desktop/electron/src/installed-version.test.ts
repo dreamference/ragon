@@ -1,4 +1,4 @@
-// The app at its old path on a Linux machine that keeps two versions (tracker #216): real child
+// The app at its old path on a machine that keeps two versions (trackers #216 and #1253): real child
 // processes, with a `ragon-rescue` that gives one answer.
 
 import fs from "node:fs";
@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { installedVersion, type Machine, startInstead } from "./installed-version";
+import { installedVersion, type Machine, machineOf, startInstead } from "./installed-version";
 
 let root: string;
 let machine: Machine;
@@ -32,10 +32,33 @@ beforeEach(() => {
 
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
+describe("the folders of the set-up", () => {
+  /** What `Folders` of update rollback says for one system. */
+  function folders(system: string): string[] {
+    const source = fs.readFileSync(path.join(__dirname, "../../../ragon-rs/update-rollback/src/platform.rs"), "utf8");
+    const body = source.slice(source.indexOf(`pub fn ${system}(`)).split("\n    }\n")[0];
+    return [...body.matchAll(/"([^"]+)"/g)].map((found) => found[1]);
+  }
+
+  it.each([["linux", "linux"], ["darwin", "mac"]])("are the same on %s as in ragon-rescue", (platform, system) => {
+    const [generations, state] = folders(system);
+    expect(machineOf(platform, {})).toEqual({ platform, state, rescue: `${generations}/ragon-rescue` });
+  });
+
+  it("are the same on Windows as in ragon-rescue", () => {
+    const [generations, state] = folders("windows");
+    expect(machineOf("win32", { ProgramFiles: "D:\\Programs", ProgramData: "D:\\Data" })).toEqual({
+      platform: "win32", state: `D:\\Data\\${state}`, rescue: `D:\\Programs\\${generations}\\ragon-rescue.exe`,
+    });
+    expect(machineOf("win32", { ProgramFiles: "D:\\Programs" })).toBeNull();
+    expect(machineOf("freebsd", {})).toBeNull();
+  });
+});
+
 describe.skipIf(process.platform === "win32")("the installed version", () => {
-  it("is the answer of ragon-rescue to the program that was started", () => {
+  it.each(["linux", "darwin", "win32"])("is the answer of ragon-rescue to the program that was started, on %s", (platform) => {
     rescue('["/versions/0.9.13/app/Ragon"]');
-    expect(installedVersion(OWN, machine)).toEqual(["/versions/0.9.13/app/Ragon"]);
+    expect(installedVersion(OWN, { ...machine, platform })).toEqual(["/versions/0.9.13/app/Ragon"]);
     expect(fs.readFileSync(path.join(root, "asked"), "utf8").trim().split("\n")).toEqual(["--which", "--", OWN]);
   });
 
@@ -46,7 +69,7 @@ describe.skipIf(process.platform === "win32")("the installed version", () => {
 
   it("is not asked for where rollback was never set up, and on another system", () => {
     rescue('["/versions/0.9.13/app/Ragon"]');
-    expect(installedVersion(OWN, { ...machine, platform: "darwin" })).toBeNull();
+    expect(installedVersion(OWN, null)).toBeNull();
     fs.rmSync(machine.state, { recursive: true });
     expect(installedVersion(OWN, machine)).toBeNull();
     expect(fs.existsSync(path.join(root, "asked"))).toBe(false);
@@ -66,6 +89,8 @@ describe.skipIf(process.platform === "win32")("the installed version", () => {
 
   it("refuses without ragon-rescue only where a record is", () => {
     expect(() => installedVersion(OWN, machine)).toThrow("Ragon was not started");
+    // Every user of Windows may write such a record; ragon-rescue is the administrator's.
+    expect(installedVersion(OWN, { ...machine, platform: "win32" })).toBeNull();
     fs.mkdirSync(path.join(machine.state, "1000"));
     fs.renameSync(path.join(machine.state, "record.json"), path.join(machine.state, "1000", "record.json"));
     expect(() => installedVersion(OWN, machine)).toThrow("Ragon was not started");
