@@ -39,8 +39,8 @@ case "$key" in ssh-ed25519\ *) ;; *) echo "Unexpected key file."; exit 1 ;; esac
 (
   umask 077
   exec 9>>~/.ssh/.ragon-keys.lock
-  if command -v flock >/dev/null 2>&1; then flock -w 60 9
-  else perl -e 'use Fcntl ":flock"; alarm 60; open(my $lock, ">&=9") or exit 1; flock($lock, LOCK_EX) or exit 1'; fi
+  if command -v flock >/dev/null 2>&1; then flock -w 60 9 || exit 1
+  else perl -e 'use Fcntl ":flock"; alarm 60; open(my $lock, ">&=9") or exit 1; flock($lock, LOCK_EX) or exit 1' || exit 1; fi
   grep -qsxF "$key" ~/.ssh/authorized_keys || printf '%s\n' "$key" >> ~/.ssh/authorized_keys
   chmod 600 ~/.ssh/authorized_keys
 ) || { echo "Could not add the coordinator's key. Run this again."; exit 1; }
