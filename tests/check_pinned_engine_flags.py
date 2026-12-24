@@ -1,4 +1,4 @@
-"""CI contract between the launch command and the parser shipped in the engine image."""
+"""CI contract between the launch command and the parser shipped in each pinned engine image."""
 
 import re
 import subprocess
@@ -8,13 +8,19 @@ from unittest.mock import Mock
 import pytest
 
 from dreamference.hardware import get_model_launch_overrides
+from dreamference.hardware.gpu_platform import (
+    PLATFORM_ENV,
+    PLATFORM_GB10,
+    PLATFORM_STRIX_HALO_LINUX,
+)
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_MODEL_ALIAS,
-    ENGINE_FEATURE_TELEMETRY,
     ENGINE_RAGON,
     QWEN38_RAGON_ENGINE_COMMIT,
-    QWEN38_RAGON_ENGINE_FEATURES,
+    QWEN38_RAGON_HIP_ENGINE_COMMIT,
+    QWEN38_RAGON_HIP_IMAGE,
     QWEN38_RAGON_IMAGE,
+    QWEN38_RAGON_IMAGE_TAKES_TELEMETRY,
 )
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.ragon_serve_launch_builder import (
@@ -23,12 +29,22 @@ from dreamference.vllm_server.ragon_serve_launch_builder import (
 )
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
+PINS = {
+    PLATFORM_GB10: (QWEN38_RAGON_ENGINE_COMMIT, QWEN38_RAGON_IMAGE),
+    PLATFORM_STRIX_HALO_LINUX: (QWEN38_RAGON_HIP_ENGINE_COMMIT, QWEN38_RAGON_HIP_IMAGE),
+}
+
+
+@pytest.fixture(scope="module", params=PINS)
+def platform(request) -> str:
+    return request.param
+
 
 @pytest.fixture(scope="module")
-def parsed_flags() -> set[str]:
+def parsed_flags(platform) -> set[str]:
     engine = Path(__file__).resolve().parents[1] / "ragon-engine"
     source = subprocess.check_output(
-        ["git", "-C", str(engine), "show", f"{QWEN38_RAGON_ENGINE_COMMIT}:src/serve/main.cpp"],
+        ["git", "-C", str(engine), "show", f"{PINS[platform][0]}:src/serve/main.cpp"],
         text=True,
     )
     # Only the argv dispatch counts. The usage string can still advertise a removed flag.
@@ -47,30 +63,37 @@ def assert_flags_parsed(args: list[str], parsed_flags: set[str]) -> None:
 
 @pytest.mark.parametrize("paging", ["0", "1"])
 @pytest.mark.parametrize("gate", [False, True])
-def test_launch_flags(parsed_flags, paging, gate, monkeypatch):
+def test_launch_flags(platform, parsed_flags, paging, gate, monkeypatch):
+    monkeypatch.setenv(PLATFORM_ENV, platform)
     monkeypatch.setenv("DREAMFERENCE_RAGON_PAGING", paging)
     monkeypatch.setattr(AdapterServing, "launch_adapters", lambda model: [{"name": "example"}])
     cmd = VLLMServerManager().build_launch_command(
         model=DEFAULT_MODEL_ALIAS, engine=ENGINE_RAGON, gate=gate
     )
+    assert PINS[platform][1] in cmd
     args = RagonServeLaunchBuilder.server_args_of(cmd)
     assert args
     assert_flags_parsed(args, parsed_flags)
 
 
-def test_the_features_name_telemetry_when_the_pin_takes_its_flag(parsed_flags):
-    assert (ENGINE_FEATURE_TELEMETRY in QWEN38_RAGON_ENGINE_FEATURES) == (
-        TELEMETRY_FLAG in parsed_flags
+def test_each_pin_says_for_itself_whether_it_takes_the_telemetry_flag(platform, parsed_flags):
+    takes = TELEMETRY_FLAG in parsed_flags
+    assert QWEN38_RAGON_IMAGE_TAKES_TELEMETRY[PINS[platform][1]] == takes, (
+        f"the engine of the {platform} pin {'takes' if takes else 'does not take'} {TELEMETRY_FLAG} and "
+        "the registry says otherwise. An image may list telemetry only after tracker #1800: until then "
+        "the writer refuses the spans of an engine that runs as root"
     )
 
 
-def test_plan_only_flags(parsed_flags, monkeypatch):
+def test_plan_only_flags(platform, parsed_flags, monkeypatch):
+    monkeypatch.setenv(PLATFORM_ENV, platform)
+    image = PINS[platform][1]
     recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
     run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=""))
     monkeypatch.setattr(subprocess, "run", run)
-    VLLMServerManager.ragon_serve_plan(QWEN38_RAGON_IMAGE, DEFAULT_MODEL_ALIAS, recipe)
+    VLLMServerManager.ragon_serve_plan(image, DEFAULT_MODEL_ALIAS, recipe)
     run.assert_called_once()
     cmd = run.call_args.args[0]
-    args = cmd[cmd.index(QWEN38_RAGON_IMAGE) + 1 :]
+    args = cmd[cmd.index(image) + 1 :]
     assert "--plan-only" in args
     assert_flags_parsed(args, parsed_flags)

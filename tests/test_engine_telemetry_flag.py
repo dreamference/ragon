@@ -1,16 +1,24 @@
-"""`[features] telemetry` reaches ragon-serve's command line, and only an engine that takes the flag."""
+"""`[features] telemetry` reaches ragon-serve's command line, and only an image whose engine takes the flag."""
 
 import json
 import subprocess
 
 import pytest
 
+from dreamference.hardware.gpu_platform import (
+    PLATFORM_ENV,
+    PLATFORM_GB10,
+    PLATFORM_STRIX_HALO_LINUX,
+)
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_MODEL_ALIAS,
     ENGINE_FEATURE_TELEMETRY,
     ENGINE_RAGON,
     ENGINE_SGLANG,
     QWEN38_RAGON_ENGINE_FEATURES,
+    QWEN38_RAGON_HIP_IMAGE,
+    QWEN38_RAGON_IMAGE,
+    QWEN38_RAGON_IMAGE_TAKES_TELEMETRY,
     QWEN38_RAGON_RECIPE,
 )
 from dreamference.vllm_server.model_gate import ModelGate
@@ -27,7 +35,8 @@ CONFIGS = {
 
 @pytest.fixture
 def node(tmp_path, monkeypatch):
-    """switch(text, features): the user's config and what the pinned engine build can do."""
+    """switch(text, features): the user's config and what the GB10's pinned engine build can do."""
+    monkeypatch.setenv(PLATFORM_ENV, PLATFORM_GB10)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "s"))
     monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
@@ -38,6 +47,8 @@ def node(tmp_path, monkeypatch):
         if text is not None:
             config.write_text(text)
         monkeypatch.setitem(QWEN38_RAGON_RECIPE, "engine_features", features)
+        takes = ENGINE_FEATURE_TELEMETRY in features
+        monkeypatch.setitem(QWEN38_RAGON_IMAGE_TAKES_TELEMETRY, QWEN38_RAGON_IMAGE, takes)
 
     return switch
 
@@ -86,28 +97,60 @@ def test_an_engine_without_the_flag_is_started_as_before(node, engine):
     assert command(engine) == today
 
 
+OLD_IMAGE = QWEN38_RAGON_IMAGE.split("@")[0] + "@sha256:" + "0123" * 16
+IMAGES = {
+    "the other platform's pin": (PLATFORM_STRIX_HALO_LINUX, None),
+    "an older image by name": (PLATFORM_GB10, OLD_IMAGE),
+    "a tag": (PLATFORM_GB10, "ragon-serve:mine"),
+    "the other pin by name": (PLATFORM_GB10, QWEN38_RAGON_HIP_IMAGE),
+}
+
+
+@pytest.mark.parametrize(("platform", "image"), IMAGES.values(), ids=IMAGES)
+def test_only_the_image_that_takes_the_flag_gets_it(node, monkeypatch, platform, image):
+    """The GB10 pin has moved to an engine that takes the flag, the image that starts has not."""
+    monkeypatch.setenv(PLATFORM_ENV, platform)
+    node(None, KNOWS)
+    today = command(docker_image=image)
+    assert (image or QWEN38_RAGON_HIP_IMAGE) in today
+    node(ON, KNOWS)
+    monkeypatch.setenv(PLATFORM_ENV, platform)
+    assert command(docker_image=image) == today
+
+
+def test_the_pins_move_apart(node, monkeypatch):
+    """The HIP pin alone takes the flag: its command has it, the GB10's has not."""
+    node(ON, OLDER)
+    monkeypatch.setitem(QWEN38_RAGON_IMAGE_TAKES_TELEMETRY, QWEN38_RAGON_HIP_IMAGE, True)
+    assert "--telemetry" not in command()
+    monkeypatch.setenv(PLATFORM_ENV, PLATFORM_STRIX_HALO_LINUX)
+    assert command()[-2:] == ["--telemetry", "/ragon-telemetry/engine.sock"]
+
+
 class LaunchedError(Exception):
     """The engine's container would start now."""
 
 
 @pytest.mark.parametrize(
-    ("text", "features", "flag_and_lines"),
+    ("text", "build", "flag_and_lines"),
     [
-        (ON, KNOWS, (True, 0)),
-        (ON, OLDER, (False, 1)),
-        (None, OLDER, (False, 0)),
-        (None, KNOWS, (False, 0)),
+        (ON, (KNOWS, None), (True, 0)),
+        (ON, (OLDER, None), (False, 1)),
+        (ON, (KNOWS, OLD_IMAGE), (False, 1)),
+        (None, (OLDER, None), (False, 0)),
+        (None, (KNOWS, None), (False, 0)),
     ],
-    ids=["on", "on, older engine", "off, older engine", "off"],
+    ids=["on", "on, older engine", "on, older image by name", "off, older engine", "off"],
 )
 def test_the_start_says_once_that_an_engine_does_not_take_the_flag(
-    node, monkeypatch, capsys, text, features, flag_and_lines
+    node, monkeypatch, capsys, text, build, flag_and_lines
 ):
     from test_ragon_serve_engine import _stub_start
 
-    mgr, build = VLLMServerManager(), VLLMServerManager.build_launch_command
+    features, image = build
+    mgr, launch = VLLMServerManager(), VLLMServerManager.build_launch_command
     _stub_start(monkeypatch, mgr, {})
-    monkeypatch.setattr(mgr, "build_launch_command", lambda **kw: build(mgr, **kw))
+    monkeypatch.setattr(mgr, "build_launch_command", lambda **kw: launch(mgr, **kw))
     monkeypatch.setattr(ModelGate, "start", classmethod(lambda cls, *a: True))
     monkeypatch.setattr(ModelGate, "write_served", classmethod(lambda cls, *a: None))
     started: list = []
@@ -125,7 +168,9 @@ def test_the_start_says_once_that_an_engine_does_not_take_the_flag(
     )
     node(text, features)
     with pytest.raises(LaunchedError):
-        mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
+        mgr.start_server(
+            model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON, docker_image=image
+        )
     out = capsys.readouterr().out
     line = next(row for row in out.splitlines() if "Starting GB10 vLLM Server" in row)
     assert started and ("--telemetry" in line, out.count(SAID)) == flag_and_lines

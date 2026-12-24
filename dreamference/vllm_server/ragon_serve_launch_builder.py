@@ -11,8 +11,8 @@ import os
 from typing import Any, Final
 
 from dreamference.hardware.model_matrix_registry import (
-    ENGINE_FEATURE_TELEMETRY,
     ENGINE_RAGON,
+    QWEN38_RAGON_IMAGE_TAKES_TELEMETRY,
     ModelMatrixRegistry,
 )
 from dreamference.vllm_server.sglang_launch_builder import SGLangLaunchBuilder
@@ -85,16 +85,16 @@ class RagonServeLaunchBuilder:
         return ModelMatrixRegistry.engine_of(recipe) == ENGINE_RAGON
 
     @classmethod
-    def takes_telemetry(cls, recipe: dict[str, Any]) -> bool:
-        """Tells whether the recipe's engine build knows `--telemetry`; an older one exits 2 on it.
+    def takes_telemetry(cls, image: str) -> bool:
+        """Tells whether the image's engine knows `--telemetry`; an older one exits 2 on it.
 
         Args:
-            recipe: The model's launch recipe (`engine: ragon`).
+            image: The image that is started, the pinned one or the user's.
 
         Returns:
-            bool: True when `engine_features` names "telemetry".
+            bool: What the registry says of a pinned image; False for any other.
         """
-        return ENGINE_FEATURE_TELEMETRY in (recipe.get("engine_features") or [])
+        return QWEN38_RAGON_IMAGE_TAKES_TELEMETRY.get(image, False)
 
     @classmethod
     def switch(cls, recipe: dict[str, Any], key: str, env_name: str, default: bool) -> bool:
