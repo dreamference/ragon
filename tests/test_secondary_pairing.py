@@ -41,6 +41,7 @@ from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_requests import PENDING_TTL_S, PairingRequests
 from dreamference.node.primary_link import PrimaryLink
 from dreamference.node.secondary_pairing import (
+    AT_THE_PRIMARY,
     FIRST_MACHINE,
     FOUND,
     KEY_GONE,
@@ -562,10 +563,12 @@ def test_a_forgotten_request_makes_a_member_only_with_the_primarys_key(
     assert asked[-1] == ("POST", PAIRING_REQUESTS_PATH) and not NodeAdminRuntime.followed()
 
 
-def test_both_clients_say_the_same_of_a_key_that_is_gone():
+def test_both_clients_say_the_same_of_a_key_that_is_gone_and_of_a_primary_not_reached():
     source = Path(__file__).resolve().parents[1] / "ragon-rs/remote-node/src/pairing_request.rs"
+    text = source.read_text(encoding="utf-8")
     words = KEY_GONE.format(command="ragon node request --switched-on")
-    assert f'const KEY_GONE: &str = "{words}";' in source.read_text(encoding="utf-8")
+    assert f'const KEY_GONE: &str = "{words}";' in text
+    assert f'const AT_THE_PRIMARY: &str = "{AT_THE_PRIMARY.partition(" Then ")[0]}";' in text
 
 
 class Ports:
