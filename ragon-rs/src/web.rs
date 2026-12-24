@@ -398,6 +398,27 @@ mod tests {
         .unwrap();
     }
 
+    /// Tracker #2535: a primary first met at its door has the cluster's authority as the pin, and what
+    /// its web port shows is signed by the machine's own, kept beside it.
+    #[test]
+    async fn the_page_of_a_primary_first_met_at_its_door_is_found() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (tls, own) = tls_fixture(&fixture.path().join("own"));
+        let (_, cluster) = tls_fixture(&fixture.path().join("cluster"));
+        let port = web_fixture(&fixture.path().join("web"), tls, true).await;
+        let codex_home = fixture.path().join(".ragon");
+        let pin = crate::auth::pin::path(&codex_home, PRIMARY_ID);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, cluster).unwrap();
+        std::fs::write(pin.with_file_name("machine-ca.pem"), own).unwrap();
+        tokio::task::spawn_blocking(move || {
+            let page = primary_page_for(PRIMARY_ID, &codex_home, || vec![web_advert(port)]).map(|page| page.url);
+            assert_eq!(page, Some(format!("https://{PRIMARY_NAME}:{port}")));
+        })
+        .await
+        .unwrap();
+    }
+
     /// Tracker #2507: a former primary of the cluster still has a certificate with the cluster's names.
     #[test]
     async fn the_primary_page_is_not_a_former_primarys() {
