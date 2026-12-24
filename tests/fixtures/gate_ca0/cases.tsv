@@ -3573,7 +3573,7 @@ claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source
 claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	partly	570,575
 claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	partly	570,575
 claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	partly	570,575
-claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	partly	570,575
+claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	partly	570,575
 claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	partly	570,575
 claude	body	messages.<AssistantMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	partly	570,575
@@ -3656,7 +3656,7 @@ claude	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source	pa
 claude	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>	partly	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	partly	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	partly	570,575
-claude	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	partly	570,575
+claude	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	not supported	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	partly	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	partly	570,575
 claude	body	messages.<AssistantMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	partly	570,575
@@ -5116,7 +5116,7 @@ claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.s
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>	partly	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.data	partly	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/gif	partly	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/gif	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/jpeg	partly	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/png	partly	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/webp	partly	570,575,576,577
@@ -5179,7 +5179,7 @@ claude	body	messages.<BetaAssistantMessageParam>.content.<BetaRequestDocumentBlo
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>	partly	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.data	partly	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type	partly	570,575,576,577
-claude	body	messages.<BetaAssistantMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/gif	partly	570,575,576,577
+claude	body	messages.<BetaAssistantMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/gif	not supported	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/jpeg	partly	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/png	partly	570,575,576,577
 claude	body	messages.<BetaAssistantMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/webp	partly	570,575,576,577
@@ -7589,7 +7589,7 @@ claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.source
 claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>	partly	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.data	partly	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/gif	partly	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/gif	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/jpeg	partly	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/png	partly	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/webp	partly	570,575,576,577
@@ -7652,7 +7652,7 @@ claude	body	messages.<BetaUserMessageParam>.content.<BetaRequestDocumentBlock>.s
 claude	body	messages.<BetaUserMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>	partly	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.data	partly	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type	partly	570,575,576,577
-claude	body	messages.<BetaUserMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/gif	partly	570,575,576,577
+claude	body	messages.<BetaUserMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/gif	not supported	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/jpeg	partly	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/png	partly	570,575,576,577
 claude	body	messages.<BetaUserMessageParam>.content.<BetaRequestDocumentBlock>.source.<BetaContentBlockSource>.content.<BetaImageBlockParam>.source.<BetaBase64ImageSource>.media_type.=image/webp	partly	570,575,576,577
@@ -9209,7 +9209,7 @@ claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<Con
 claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	partly	570,575
 claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	partly	570,575
 claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	partly	570,575
-claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	partly	570,575
+claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	partly	570,575
 claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	partly	570,575
 claude	body	messages.<UserMessageParam>.content.<DocumentBlockParam>.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	partly	570,575
@@ -9292,7 +9292,7 @@ claude	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source	partly	
 claude	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>	partly	570,575
 claude	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	partly	570,575
 claude	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	partly	570,575
-claude	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	partly	570,575
+claude	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	not supported	570,575
 claude	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	partly	570,575
 claude	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	partly	570,575
 claude	body	messages.<UserMessageParam>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	partly	570,575

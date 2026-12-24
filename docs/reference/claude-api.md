@@ -44,6 +44,9 @@ with a real model, with the official SDKs or on each node platform.
 A field marked **Partly** or **Not supported** does not make a request fail by itself in most
 cases: the node ignores or maps it and names it in the `ragon-compat` response header.
 
+An image can be a JPEG, a PNG or a WebP. A GIF is refused with HTTP 400 (`invalid_request_error`),
+sent as data or by URL: send the frame you mean as a PNG.
+
 Every endpoint and field, nested fields included, is in
 [the full list](claude-api-fields.tsv) (tab-separated).
 

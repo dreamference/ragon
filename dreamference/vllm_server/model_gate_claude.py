@@ -140,7 +140,9 @@ CUSTOM_TOOL: Final[str] = "custom"
 BASE64: Final[str] = "base64"
 JSON_SCHEMA: Final[str] = "json_schema"
 PDF_TYPE: Final[str] = "application/pdf"
-IMAGE_TYPES: Final[tuple[str, ...]] = ("image/jpeg", "image/png", "image/gif", "image/webp")
+# What the engine reads. A GIF is refused once the engine is known to take images.
+IMAGE_TYPES: Final[tuple[str, ...]] = ("image/jpeg", "image/png", "image/webp")
+GIF_TYPE: Final[str] = "image/gif"
 IMAGE_URL: Final[str] = "image_url"
 BY_FILE: Final[str] = "file"
 BY_URL: Final[str] = "url"
@@ -936,7 +938,7 @@ class ModelGateClaude:
         if kind != BASE64:
             raise ClaudeError(INVALID, f"{at}.type: Input should be 'base64', 'url' or 'file'")
         media, data = source.get("media_type"), source.get("data")
-        if media not in IMAGE_TYPES:
+        if media not in (*IMAGE_TYPES, GIF_TYPE):
             named = ", ".join(f"'{name}'" for name in IMAGE_TYPES[:-1])
             raise ClaudeError(
                 INVALID, f"{at}.base64.media_type: Input should be {named} or '{IMAGE_TYPES[-1]}'"
