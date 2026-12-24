@@ -29,7 +29,7 @@ Set the theme under **Settings › Appearance**. Use **Settings › Keyboard sho
 ## Other tools
 
 - **Scheduled** opens [Night Shift](../../night-shift/overview.md) and its results, and [automations](automations.md) once you switch them on.
-  Scheduled automations run on Linux only for now: on Mac and Windows the app saves an automation, but it does not run.
+  Scheduled automations run on Linux and, once you [started the web server](../../night-shift/scheduled-tasks.md#on-a-mac), on a Mac. Not on Windows yet: the desktop app does not save a new one there.
 - **Skills and tools** is where you manage [extensions to the agent](../../extend/overview.md).
 - **Admin** opens node controls for accounts with the administrator role. See [Admin mode](../admin.md).
 - Use the Files view to [work with documents](desk.md), or [open a web page](browser.md) from Work.

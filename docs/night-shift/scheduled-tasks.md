@@ -1,9 +1,9 @@
 # Scheduled tasks
 
 Run a prompt on a calendar, such as a dependency check every Monday, and read the results in one
-**Scheduled** inbox. Automations created in Codex run in Ragon too. Scheduled tasks run on Linux
-only: on a Mac or on Windows the desktop app does not save a new one, and marks those already saved
-as not running.
+**Scheduled** inbox. Automations created in Codex run in Ragon too. Scheduled tasks run on Linux and
+[on a Mac](#on-a-mac). On Windows the desktop app does not save a new one, and marks those already
+saved as not running.
 
 ## Create one
 
@@ -58,6 +58,24 @@ Tasks fire while `ragon web` is running. Without it, run `ragon automations serv
 On Linux, `ragon automations enable` keeps that loop running as a user service; `--dry-run` shows
 what it would write and run. It is off until `config.toml` has `automations_wave2 = true` under
 `[features]`.
+
+## On a Mac
+
+Start the web server once; macOS then starts it again each time you log in:
+
+```bash
+ragon web start
+```
+
+Then make the task in the desktop app. While the web server does not run, the app does not save a new
+task and says why. On a Mac that is a node, the node's own page may hold the port: the command then
+names another one to use. The `ragon automations` commands are on Linux only.
+
+- Tasks run as you, never as an administrator, and only while you are logged in.
+- A task that came due while the Mac slept runs once after it wakes, unless it is too late by then.
+- A run has the limits it has on Linux: 8 GB of memory, a number of processes and its minutes. macOS
+  has no fixed share of the processor for a program, so a run gets a low priority instead. The limits
+  are checked once a second, and a program that detached itself from the run in between can stay behind.
 
 ## What a run may do
 
