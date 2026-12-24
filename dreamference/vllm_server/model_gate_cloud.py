@@ -30,6 +30,7 @@ import re
 import secrets
 import stat
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from itertools import islice
@@ -95,6 +96,8 @@ CREATE_LIMIT: Final[int] = 1 << 20
 JOB_LIMIT_S: Final[float] = 3600.0
 # How long a task may wait for its place among the primary's agent runs before it ends as an error.
 WAIT_LIMIT_S: Final[float] = 86400.0
+STORE_WAIT_S: Final[float] = 2.0  # a request waits so long for another process to leave the store
+STORE_RETRY_S: Final[float] = 0.01
 STATUS_STEP_S: Final[float] = 5.0
 LIST_MAX: Final[int] = 100
 LIST_DEFAULT: Final[int] = 20
@@ -231,6 +234,7 @@ class CloudTasks:
         """
         self.state_dir = Path(state_dir)
         self.clock = clock
+        self._turn = threading.local()  # its `held`: this thread has the lock of `_starts`
 
     # -- the file ---------------------------------------------------------------------------
 
@@ -317,7 +321,27 @@ class CloudTasks:
         return state
 
     def save(self, state: dict[str, Any]) -> None:
-        """Write the state atomically with owner-only permissions."""
+        """Write the state atomically with owner-only permissions.
+
+        How a task ended stands: where another process stored an end since `state` was read, `state`
+        takes it over.
+
+        Raises:
+            OSError: It cannot be written now, or another process holds the store.
+            ValueError: It is over the limit, or the stored one is not usable.
+        """
+        with self._starts(wait=STORE_WAIT_S) as held:
+            if not held:
+                raise BlockingIOError("the cloud store is in use")
+            for identifier, stored in self.load()["tasks"].items():
+                task = state["tasks"].get(identifier)
+                if not (isinstance(task, dict) and isinstance(stored, dict)):
+                    continue
+                if stored.get("status") in FINAL and stored["status"] != task.get("status"):
+                    state["tasks"][identifier] = stored
+            self._write(state)
+
+    def _write(self, state: dict[str, Any]) -> None:
         path = self.store_dir() / STATE_FILE
         temp = path.with_name(f"{STATE_FILE}.{secrets.token_hex(4)}")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
@@ -995,7 +1019,8 @@ class CloudTasks:
             OSError: When that cannot be told now.
         """
         name = f"{identifier}.json"
-        folders = {self.store_dir(), self.state_dir}
+        # In the order in which a result moves; its old place goes only when it is in the next one.
+        folders = dict.fromkeys((self.state_dir, self.store_dir()))
         held = self.state_dir / LOCAL_CLAIMS_DIR / (identifier + HELD_RESULT)
         return self._is_file(held) or any(
             self._is_file(folder / LOCAL_REPORTS_DIR / name) for folder in folders
@@ -1006,25 +1031,39 @@ class CloudTasks:
 
         The time a job waits for its place on this machine is not its running time. One that finished
         in time and whose result waits, as on a full disk, is not ended, nor is one of which that
-        cannot be told now. While the runner decides whether a job starts, nothing ends here; the
-        next look does it.
+        cannot be told now. What ends is decided under the lock, by the state that is stored then:
+        another gate may have stored a result meanwhile. While somebody else has the lock, nothing
+        ends here; the next look does it.
         """
-        if not any(self._open(task) for task in state["tasks"].values()):
-            return
-        with self._starts(wait=False) as held:
-            if held:
-                self._end_overdue(state)
-
-    def _end_overdue(self, state: dict[str, Any]) -> None:
         now = self.clock()
+        if not any(
+            self._ends(identifier, task, now) for identifier, task in state["tasks"].items()
+        ):
+            return
+        current = self._has_turn()
+        with contextlib.suppress(OSError, ValueError), self._starts(wait=0) as held:
+            if held:
+                if not current:
+                    state["tasks"].update(self.load()["tasks"])
+                self._end_overdue(state, now)
+
+    def _ends(self, identifier: str, task: dict[str, Any], now: float) -> str | None:
+        """Why a task has to end now; None while it may go on or that cannot be told."""
+        if not self._open(task):
+            return None
+        try:
+            error = self._overdue(identifier, task, now)
+            return None if error is None or self._result_waits(identifier) else error
+        except OSError:
+            return None  # the next look can tell
+
+    def _end_overdue(self, state: dict[str, Any], now: float) -> None:
         changed = False
         for identifier, task in state["tasks"].items():
-            try:
-                error = self._overdue(identifier, task, now) if self._open(task) else None
-                ends = error is not None and not self._result_waits(identifier)
-            except OSError:
-                continue  # the next look can tell
-            if ends and (error not in (NO_WORKER, NO_PLACE) or self._ends_wait(identifier, task)):
+            error = self._ends(identifier, task, now)
+            if error is None:
+                continue
+            if error not in (NO_WORKER, NO_PLACE) or self._ends_wait(identifier, task):
                 task.update(status=FAILED, error=error, updated_at=now, secret=None)
                 task.pop(STARTING_DIFF, None)
                 task.pop(MODEL_TOKEN, None)
@@ -1081,21 +1120,25 @@ class CloudTasks:
         return isinstance(task, dict) and task.get("status") in (PENDING, RUNNING)
 
     @contextlib.contextmanager
-    def _starts(self, *, wait: bool) -> Iterator[bool]:
-        """Hold the lock under which a job's start and the end of its wait are decided.
+    def _starts(self, *, wait: float) -> Iterator[bool]:
+        """Hold the lock under which a job's start and every task's end are decided and stored.
 
         Args:
-            wait: Whether to wait for it; the answer is False when another process holds it, or
-                when the folder cannot be opened now.
+            wait: How many seconds to wait for it; the answer is False when another process holds it
+                still, or, without a wait, when the folder cannot be opened now. A thread that has
+                the lock gets it again.
 
         Raises:
             OSError: When the folder cannot be opened now and the caller waits for the lock.
         """
+        if self._has_turn():
+            yield True
+            return
         with contextlib.ExitStack() as stack:
             held, failed = True, None
             # Where the folder cannot be locked there is no start to agree with (no `fcntl`, no spool).
             with contextlib.suppress(ImportError, OSError):
-                import fcntl
+                import fcntl  # noqa: F401
 
                 try:
                     folder = os.open(self.store_dir(), os.O_RDONLY | os.O_DIRECTORY)
@@ -1105,13 +1148,35 @@ class CloudTasks:
                     held, failed = False, error
                     raise
                 stack.callback(os.close, folder)
-                try:
-                    fcntl.flock(folder, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-                except BlockingIOError:
-                    held = False
+                held = self._lock(folder, wait)
             if wait and failed is not None:
                 raise failed
+            self._turn.held = held
+            stack.callback(setattr, self._turn, "held", False)
             yield held
+
+    @staticmethod
+    def _lock(folder: int, wait: float) -> bool:
+        """Lock an open folder; False when another process has it for longer than `wait` seconds."""
+        import fcntl
+
+        if wait == math.inf:
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            return True
+        end = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    return False
+                time.sleep(STORE_RETRY_S)
+            else:
+                return True
+
+    def _has_turn(self) -> bool:
+        """Whether this thread holds the lock of `_starts`."""
+        return getattr(self._turn, "held", False)
 
     def _overdue(self, identifier: str, task: dict[str, Any], now: float) -> str | None:
         """Why an open task has to end now, None while it may go on: the one rule for its limits.
@@ -1199,7 +1264,7 @@ class CloudTasks:
             OSError: The store cannot be read, or the start cannot be noted.
             ValueError: The store is not usable.
         """
-        with self._starts(wait=True):
+        with self._starts(wait=math.inf):
             task, now = self.job_task(identifier), self.clock()
             if task is None:
                 may = now - came < WAIT_LIMIT_S
@@ -1216,7 +1281,7 @@ class CloudTasks:
         For a task that another machine keeps, the note only says that the unit was seen: that machine
         counts the hour.
         """
-        with contextlib.suppress(OSError, ValueError), self._starts(wait=True):
+        with contextlib.suppress(OSError, ValueError), self._starts(wait=math.inf):
             if not self._start_of(identifier, {})[2]:
                 task = self.job_task(identifier)
                 self._write_start(directory, identifier, self.clock(), task, up=True)
@@ -1253,7 +1318,7 @@ class CloudTasks:
 
     def forget_start(self, directory: int, identifier: str) -> None:
         """Take back the claim of a start that did not happen: the job waits again."""
-        with contextlib.suppress(OSError), self._starts(wait=True):
+        with contextlib.suppress(OSError), self._starts(wait=math.inf):
             self._write_private_text(directory, identifier + SEEN, "")
 
     @classmethod
@@ -1392,11 +1457,20 @@ class CloudTasks:
         ):
             return self.not_found("report")
         try:
-            state = self.load()
+            # From the read to the write: neither another gate nor the end of the hour comes between.
+            with self._starts(wait=STORE_WAIT_S) as held:
+                if held:
+                    return self._take_report(self.load(), node_id, identifier, secret, document)
         except (OSError, ValueError):
-            return 503, {
-                "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
-            }
+            pass
+        return HTTP_UNAVAILABLE, {
+            "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
+        }
+
+    def _take_report(
+        self, state: dict[str, Any], node_id: str, identifier: str, secret: str, document: object
+    ) -> tuple[int, dict[str, Any]]:
+        """`report`, once nobody else can change the store."""
         candidate = state["tasks"].get(identifier)
         if (
             isinstance(candidate, dict)
