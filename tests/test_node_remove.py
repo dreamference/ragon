@@ -461,6 +461,26 @@ def test_authorize_prints_a_token_the_pairing_keeps(capsys):
     assert NodeServe.consume_wipe_token(NodeServe.key_tag(key), record["wipe_token"], spend=False)
 
 
+@pytest.mark.parametrize("local_only", [True, False])
+def test_a_pairing_that_was_not_confirmed_is_removed_on_a_machine_that_is_no_primary(
+    paired, store, monkeypatch, local_only
+):
+    """#1756: it said "No paired node named", and the key stayed there."""
+    NodePairing._save({**NodePairing.stored(NODE_ID), "unconfirmed": True})
+    requests = []
+
+    def run(_cls, _record, request, **_):
+        requests.append(request)
+        return subprocess.CompletedProcess([], 0, "unpaired\n", "")
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    assert NodeRemove.question("spark-2", wipe=False)
+    result = NodeRemove.remove(NODE_ID, store, local_only=local_only)
+    assert result["removed"] and NodePairing.stored(NODE_ID) is None
+    assert ("unpair" in requests) is not local_only
+    assert ("node-key" in result["unconfirmed"]) is local_only
+
+
 def test_r2_blocking_detach_the_node_did_not_confirm_is_not_reported_revoked(
     paired, store, monkeypatch
 ):
