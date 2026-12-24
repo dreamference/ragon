@@ -103,6 +103,8 @@ FIT_FAMILY_NAMES: Final[dict[str, str]] = {
 # 270 KB (was 200 KB, 230 KB, 250 KB): the fit-check table and 0.9.10 four-platform sections added ~10 KB in
 # Devanagari, Bengali and Telugu, whose letters take three UTF-8 bytes each.
 SIZE_BUDGET_BYTES: Final[int] = 270 * 1024
+# The one place the company support address is written; the band's mail link and visible text take it.
+COMPANIES_EMAIL: Final[str] = "enterprise@dreamference.ai"
 ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/copy\.js\b|/(?:assets|demo)/[^\s\"'<>()]+")
 # The share image: the PNG rendered from ``assets/og/main.svg`` (committed, so the build writes no extra file
 # beside the old pages); the old ``/assets/og.png`` stays the link while that PNG is missing.
@@ -775,6 +777,7 @@ class WebsiteBuilder:
         }
         values["[[machines_logos]]"] = cls.brand_strip() if "[[machines_logos]]" in text else ""
         values["[[editor_marks]]"] = cls.editor_marks() if "[[editor_marks]]" in text else ""
+        values["[[companies_email]]"] = COMPANIES_EMAIL
         values["[[release]]"] = cls.latest_release()
         values["[[stars]]"] = cls.star_badge()
         if "[[fit:rows]]" in text:
