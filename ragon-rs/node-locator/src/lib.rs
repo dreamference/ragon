@@ -193,6 +193,12 @@ impl Node {
             && self.overlay_name_is_its_own()
     }
 
+    /// Whether this stands for a node that cannot be named or reached from here: its name then says
+    /// why, and its address leads nowhere, so that a request fails and goes to no other machine.
+    pub fn leads_nowhere(&self) -> bool {
+        self.address.ends_with(".invalid")
+    }
+
     /// This node at its overlay name instead of its LAN address.
     pub fn via_overlay(&self) -> Node {
         Node {
@@ -426,11 +432,10 @@ pub fn remembered_at(path: &Path) -> Option<Node> {
 }
 
 /// What a program that is not the launcher should use for a service that defaults to loopback:
-/// `None` on a node that follows no primary, or on a client that remembers no node (loopback, as
-/// before the split), its cluster's primary on any other node once `ragon` has remembered it, and
-/// the session's node ([`SESSION_ENV`]) or else the remembered node otherwise: at its LAN address,
-/// or at its overlay name when the LAN address does not accept a connection, the node has one and
-/// the overlay is up.
+/// in a session, the node that session went to ([`SESSION_ENV`]), or `None` when that is this
+/// machine. Elsewhere `None` on a node that follows no primary, or on a client that remembers no node
+/// (loopback, as before the split), its cluster's primary on any other node once `ragon` has
+/// remembered it, and the remembered node otherwise. A node is used as [`reachable`] says.
 pub fn remote_node() -> Option<Node> {
     remote_node_beside(remembered())
 }
@@ -547,22 +552,31 @@ pub fn as_client(
     }
 }
 
-/// [`remote_node_pinned`] with the session's node given as [`SESSION_ENV`]'s text: it stands in
-/// for the remembered node, so a pin still beats it and a node still uses loopback.
+/// [`remote_node_pinned`] with the session's node given as [`SESSION_ENV`]'s text. The launcher went
+/// there, so it stands in for the remembered node and for this machine's own services, also on a
+/// node; [`SESSION_OWN`] is this machine, whatever is remembered. A pin still beats both.
 pub fn remote_node_in_session(
     pin: Option<&str>,
     is_node: bool,
     session: Option<&str>,
     remembered: Option<Node>,
 ) -> Option<Node> {
-    remote_node_pinned(pin, is_node, session_node_from(session).or(remembered))
+    if session == Some(SESSION_OWN) {
+        return remote_node_pinned(pin, true, remembered);
+    }
+    match session_node_from(session) {
+        Some(node) => remote_node_pinned(pin, false, Some(node)),
+        None => remote_node_pinned(pin, is_node, remembered),
+    }
 }
 
-/// The node the launcher picked for its session when several answered a browse and none was
-/// remembered: the least loaded ([`least_loaded`]). It is not written to `node.json`, so the next
-/// session picks again; the launcher hands it to the session's commands as `node.json`'s text on
-/// one line, and they use it in place of the remembered node.
+/// The node the launcher's session went to, for the commands of that session, as `node.json`'s text
+/// on one line: at the address it was reached at, which is its overlay name over the VPN. They use it
+/// in place of the remembered node, which another window may change at any time.
 pub const SESSION_ENV: &str = "RAGON_SESSION_NODE";
+
+/// [`SESSION_ENV`] in a session that uses this machine's own server.
+pub const SESSION_OWN: &str = "this-machine";
 
 /// The session's node from [`SESSION_ENV`]'s text; `None` when unset or not a node's text.
 pub fn session_node_from(text: Option<&str>) -> Option<Node> {
@@ -625,15 +639,39 @@ pub fn remote_node_pinned(
 
 /// [`remote_node`]'s choice of address, with the LAN probe and NetBird's state given.
 pub fn reachable(node: Node, lan_answers: fn(&Node) -> bool, overlay_up: fn() -> bool) -> Node {
-    // A node adopted from the overlay (`ragon node use <overlay name>`) has no LAN address: its
-    // name is not probed as one, which would hand it to the system's resolver.
+    // A node that a session reached over the overlay, or that was adopted from it (`ragon node use
+    // <overlay name>`), has no LAN address here. Its name is not probed as one and is used only while
+    // the overlay is up, or it would be handed to the system's resolver. Whoever has the address it
+    // has at home is not asked: nothing here can prove that machine.
     if node.overlay_only() {
-        return node;
+        return if overlay_up() {
+            node
+        } else {
+            not_over_the_vpn(node)
+        };
     }
     if !node.overlay_name_is_its_own() || lan_answers(&node) || !overlay_up() {
         node
     } else {
         node.via_overlay()
+    }
+}
+
+/// `node`, known here by its overlay name, while the overlay is down: it leads nowhere and says why.
+/// Its ports stay, so that a program does not take this machine's own service instead.
+fn not_over_the_vpn(node: Node) -> Node {
+    let who = if node.name.is_empty() {
+        short_node_id(&node.node)
+    } else {
+        node.name.clone()
+    };
+    Node {
+        name: format!(
+            "{who}, reached over the VPN, which is not connected here: see `netbird status`"
+        ),
+        address: "vpn-not-connected.invalid".to_string(),
+        remote: String::new(),
+        ..node
     }
 }
 
@@ -1664,8 +1702,12 @@ mod tests {
         let peer =
             node_peer("ragon-7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001.netbird.selfhosted").unwrap();
         // The LAN probe would panic: it must not run for an overlay-only node.
-        let kept = reachable(peer.clone(), |_| panic!("probed"), || panic!("asked"));
+        let kept = reachable(peer.clone(), |_| panic!("probed"), || true);
         assert_eq!(kept, peer);
+        // With the overlay down its name is not resolved, and the program says why.
+        let down = reachable(peer.clone(), |_| panic!("probed"), || false);
+        assert!(down.leads_nowhere() && !peer.leads_nowhere());
+        assert!(down.name.contains("VPN") && down.search_port == peer.search_port);
         assert!(
             !enrolled().overlay_only(),
             "a node with a LAN address is not overlay-only"
@@ -2009,7 +2051,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_node_stands_in_for_the_remembered_one_below_a_pin_and_never_on_a_node() {
+    fn the_sessions_node_stands_in_for_the_remembered_one_and_for_this_machine_below_a_pin() {
         let picked = Node {
             node: "2222bbbb".to_string(),
             name: "spark-2".to_string(),
@@ -2029,7 +2071,23 @@ mod tests {
             remote_node_in_session(None, false, Some(&line), None),
             Some(picked.clone())
         );
-        assert_eq!(remote_node_in_session(None, true, Some(&line), None), None);
+        // A node that serves itself, whose session was pointed at another (tracker #1593).
+        assert_eq!(
+            remote_node_in_session(None, true, Some(&line), Some(node())),
+            Some(picked.clone())
+        );
+        assert_eq!(remote_node_in_session(None, true, None, Some(node())), None);
+        // A session with this machine's own server, whatever is remembered.
+        for is_node in [true, false] {
+            assert_eq!(
+                remote_node_in_session(None, is_node, Some(SESSION_OWN), Some(node())),
+                None
+            );
+        }
+        assert_eq!(
+            remote_node_in_session(Some("gx10-1a2b"), true, Some(SESSION_OWN), Some(node())),
+            Some(node())
+        );
         // A pin names a node for one command, the session's included.
         assert_eq!(
             remote_node_in_session(Some("spark-2"), false, Some(&line), Some(node())),
