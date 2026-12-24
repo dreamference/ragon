@@ -327,6 +327,7 @@ The primary enforces step-up (§3.5) before starting a job or running an inline 
 | `overlay-client install` | installs the overlay client (from the fixed package list) and the remote-access CA, read on standard input and accepted only when its SHA-256 equals the one the ticket names; the CA goes into the overlay client's own trust file, never the system trust store (answer 23) | `remote.setup` |
 | `emergency-check` | compares a code on standard input with the emergency code file and uses it up; five wrong codes delete the file (§12.2, RQ-25.3) | the emergency page |
 | `primary-key set` | replaces the pinned ticket key (rule 2), accepted only with a ticket signed by the key it replaces | `node.primary`, the move-primary wizard |
+| `update-rollback <generation>` | starts `ragon-rescue --rollback --yes --to=<generation>` in a unit of its own; `ragon-rescue` goes back only when that generation is the kept previous version of a confirmed update | `update.rollback` |
 
 3. **The UI path.** An action marked `root` first runs `sudo -n ragon-node-root probe`. If that works, the dialog says "This step runs as root through the node's root helper: <exact verb and arguments>." and the step runs after the admin confirms. If it does not, the page shows the manual step.
 4. **Rules of the helper.** The sudoers drop-in lets *any* process of the Ragon user run the helper without a password, and every file the Ragon user can write (the release folder, the Python package, the state dir) can be changed by code that runs as that user. So the helper trusts none of them:

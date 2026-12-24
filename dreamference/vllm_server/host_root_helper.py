@@ -75,6 +75,7 @@ VERBS: Final[tuple[str, ...]] = (
     "overlay-client",
     "emergency-check",
     "primary-key",
+    "update-rollback",
 )
 # The verbs of spec §6.2 that need a primary-signed ticket (`emergency-check` needs none).
 TICKET_FREE_VERB: Final[str] = "emergency-check"
@@ -94,7 +95,12 @@ VERB_USAGE: Final[dict[str, str]] = {
     "power": "power reboot-or-poweroff [--force]",
     "overlay-client": "overlay-client install CA_SHA256",
     "primary-key": "primary-key set KEY",
+    "update-rollback": "update-rollback GENERATION",
 }
+# The one program that goes back to the kept version, at the path that no update moves, and the unit
+# it runs in: it stops the services of the node, the one that asked among them.
+RESCUE_PATH: Final[str] = "/usr/local/lib/ragon-generations/ragon-rescue"
+RESCUE_UNIT: Final[str] = "ragon-update-rollback"
 # What the §6.2 verbs write and read; root's alone (the state folder is 0700, the marker is in
 # /run so a reboot clears it). Rendered into the helper, so a test points them at its own folder
 # by replacing the prefix in the rendered text.
@@ -655,6 +661,11 @@ case "$verb" in
         [ "$(printf '%s\n' "$2" | wc -l)" -eq 1 ] || usage
         printf '%s\n' "$2" | grep -Eqx @KEY_PATTERN@ || usage
         ;;
+    update-rollback)
+        [ $# -eq 1 ] || usage
+        case "$1" in "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) usage ;; esac
+        [ ${#1} -le 128 ] || usage
+        ;;
     sysctl)
         [ $# -eq 1 ] || usage
         case "$1" in
@@ -919,6 +930,12 @@ case "$verb" in
         install -m 0755 -o root -g root "$work/helper" "$staged"
         mv -f "$staged" @HELPER_PATH@
         ;;
+    update-rollback)
+        work=$(mktemp -d)
+        need_ticket update-rollback "$@"
+        [ -x @RESCUE_PATH@ ] || die "this node keeps no previous version"
+        systemd-run --quiet --collect --unit=@RESCUE_UNIT@ @RESCUE_PATH@ --rollback --yes "--to=$1"
+        ;;
 esac
 """
 
@@ -1003,6 +1020,8 @@ class HostRootHelper:
             "FSTAB": shlex.quote(FSTAB),
             "SYSCTL_FILE": shlex.quote(SYSCTL_FILE),
             "BWRAP": BWRAP,
+            "RESCUE_PATH": shlex.quote(RESCUE_PATH),
+            "RESCUE_UNIT": RESCUE_UNIT,
             "APPARMOR_DIR": shlex.quote(APPARMOR_DIR),
             "PROFILE_PATH": shlex.quote(PROFILE_PATH),
             "PROFILE": SandboxPrerequisite.profile_text(BWRAP),

@@ -46,6 +46,7 @@ TICKET_VERB_ARGS = {
     "power": ["reboot"],
     "overlay-client": ["install", hashlib.sha256(CA.encode()).hexdigest()],
     "primary-key": ["set", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest"],
+    "update-rollback": ["0.9.12-a"],
 }
 FAKES = {
     "id": 'if [ "${1:-}" = -u ]; then echo 0; else echo "id $*" >> "$LOG"; fi',
@@ -56,6 +57,7 @@ FAKES = {
     '*) echo "systemctl $*" >> "$LOG";; esac',
     "apt-get": 'echo "apt-get $*" >> "$LOG"',
     "apparmor_parser": 'echo "apparmor_parser $*" >> "$LOG"',
+    "systemd-run": 'echo "systemd-run $*" >> "$LOG"',
     "getent": 'echo "ragon:x:1000:1000::$HOME_DIR:/bin/sh"',
 }
 INSTALL = """#!/bin/bash
@@ -188,7 +190,9 @@ class Box:
 
     def system_calls(self) -> list[str]:
         return [
-            x for x in self.logged() if x.split()[0] in ("systemctl", "apt-get", "apparmor_parser")
+            x
+            for x in self.logged()
+            if x.split()[0] in ("systemctl", "systemd-run", "apt-get", "apparmor_parser")
         ]
 
     def pinned(self, name: str) -> str:
@@ -754,3 +758,26 @@ def test_no_user_side_code_writes_the_marker():
     import dreamference.admin.jobs as jobs
 
     assert "ragon-node-root/job" not in Path(jobs.__file__).read_text(encoding="utf-8")
+
+
+def test_the_rollback_verb_starts_the_named_version_in_a_unit_of_its_own(box):
+    """Tracker #218: only the version of the ticket, and only where versions are kept."""
+    missing = box.verb("update-rollback")
+    assert missing.returncode == 1 and "keeps no previous version" in missing.stderr
+    assert box.system_calls() == []
+
+    rescue = box.path("usr/local/lib/ragon-generations/ragon-rescue")
+    rescue.parent.mkdir(parents=True)
+    rescue.write_text("#!/bin/sh\n", encoding="utf-8")
+    rescue.chmod(0o755)
+    other = box.ticket("update-rollback", ["0.9.11-z"], job="job-2")
+    refused = box.run("update-rollback", "0.9.12-a", stdin=other)
+    assert refused.returncode == 1 and "other arguments" in refused.stderr
+    assert box.system_calls() == []
+
+    started = box.verb("update-rollback", job="job-3")
+    assert started.returncode == 0, started.stderr
+    assert box.system_calls() == [
+        f"systemd-run --quiet --collect --unit=ragon-update-rollback {rescue}"
+        " --rollback --yes --to=0.9.12-a"
+    ]
