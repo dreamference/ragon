@@ -1,5 +1,7 @@
 """Images on the Messages route (specs/DREAMFERENCE_RAGON_CLAUDE_API.md §4.2, row CA6)."""
 
+import base64
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +11,13 @@ sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from test_model_gate_claude import NEW, OLD, Gate
 
 DATA = "aGVsbG8="
+# Pictures as the engine tells them: by their first bytes.
+PICTURES = {
+    "image/jpeg": b"\xff\xd8\xff\xe0 jpeg",
+    "image/png": b"\x89PNG\r\n\x1a\n png",
+    "image/gif": b"GIF89a\x01\0\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;",
+    "image/webp": b"RIFF\x10\0\0\0WEBPVP8 ",
+}
 CALL = {"type": "tool_use", "id": "t1", "name": "look", "input": {}}
 
 
@@ -43,6 +52,23 @@ def test_an_image_in_a_turn_reaches_the_engine(gate, media):
     chat, compat = gate.sent(messages=[user(image(media))])
     assert chat["messages"] == [{"role": "user", "content": [seen(media)]}]
     assert compat == ""
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #1389: GIF images are not accepted (PNG, JPEG and WebP are)"
+)
+def test_every_type_the_node_says_it_takes_is_answered(gate):
+    gate.engine.server.reads_pictures = True
+    said = gate.refused(messages=[user(image("image/tiff"))])
+    named = re.findall(r"image/\w+", said)
+    assert "image/png" in named
+    refused = {}
+    for media in named:
+        data = base64.b64encode(PICTURES[media]).decode()
+        status, _, body = gate.ask(messages=[user(image(media, data=data))])
+        if status != 200:
+            refused[media] = body["error"]["message"]
+    assert refused == {}
 
 
 def test_text_and_images_keep_their_order(gate):
