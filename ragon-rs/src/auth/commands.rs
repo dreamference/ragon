@@ -248,7 +248,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         let lenient = base().danger_accept_invalid_certs(true).build().context("could not build the HTTP client")?;
         if let Some(found) = get_text(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info) {
             if let Some(pem) = get_text(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
-                super::meet(codex_home, &gate, &found, &pem)?;
+                super::meet_at(codex_home, &gate, &found, &pem).await?;
                 ca_pem = Some(pem.into_bytes());
             }
             info = Some(found);
