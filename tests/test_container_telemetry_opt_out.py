@@ -167,7 +167,20 @@ def _openhands_command(monkeypatch, tmp_path) -> list[str]:
     argv = run.call.call_args.args[0]
     image = openhands_runner.OPENHANDS_IMAGE
     assert re.search(r"@sha256:[0-9a-f]{64}$", image), "the switch is proven for one image only"
-    _assert_opted_out(argv, image, "OPENHANDS_CONFIG_CLS=ragon_openhands_config.NoStatistics")
+    # browser_use, a library in the image, has a PostHog client of its own and reads its own name.
+    # The new conversations' sandboxes take no variables from here, so those are off.
+    _assert_opted_out(
+        argv,
+        image,
+        "OPENHANDS_CONFIG_CLS=ragon_openhands_config.NoStatistics",
+        "ANONYMIZED_TELEMETRY=false",
+        "ENABLE_V1=0",
+    )
+    # The sandboxes it starts itself get theirs through its settings, read with literal_eval.
+    name = "SANDBOX_RUNTIME_STARTUP_ENV_VARS="
+    sandbox = next(word for word in argv if word.startswith(name)).removeprefix(name)
+    passed_on = {**CONTAINER_TELEMETRY_OPT_OUT, "ANONYMIZED_TELEMETRY": "false"}
+    assert ast.literal_eval(sandbox) == passed_on
     return argv[argv.index(image) + 1 :]
 
 
