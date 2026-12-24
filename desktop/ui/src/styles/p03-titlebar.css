@@ -31,6 +31,7 @@ html[data-host="electron"] :is(.title-row ~ *) { --window-controls: 0px; }
   .title-row ~ .work .settings-view > .settings-page { background: var(--canvas); }
   /* A pane open beside the chat joins its right edge. */
   .title-row + .work:is(.review-open, .plain-work) > :is(.thread-pane, .page) { border-radius: 10px 0 0 10px; }
+  .title-row + .work.review-open > .review-pane { box-sizing: border-box; border: 1px solid light-dark(var(--line), #1d1d1d); border-left: none; border-radius: 0 10px 10px 0; }
 }
 .title-menus { display: flex; gap: 2px; margin-left: 4px; }
 .title-menus button { height: 24px; padding: 0 10px; border: none; border-radius: 10px; background: none; color: var(--muted); font-size: 14px; font-weight: 400; }
