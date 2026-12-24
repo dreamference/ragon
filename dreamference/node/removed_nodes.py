@@ -30,6 +30,7 @@ from dreamference.node.node_leave import LEAVE_PURPOSE, OTHER_PAIRING
 from dreamference.node.node_pairing import (
     FORCED_COMMAND_REFUSAL_EXIT,
     PIN_IN_USE,
+    SSH_FAILED,
     UNPAIRED,
     NodePairing,
 )
@@ -53,14 +54,18 @@ REMOVED_AT: Final[str] = "removed_at"
 MAX_REASON: Final[int] = 200
 LEFT: Final[str] = "left"  # what a node prints once it has left (`NodeLeave.serve`)
 NOT_REACHED: Final[str] = "it did not answer"
+NO_REASON: Final[str] = "it did not say why"
+PAIRED_NOW: Final[str] = "a pairing with it has begun, so it was not asked"
+NOT_CONFIRMED: Final[str] = "has not confirmed that it deleted the cluster's secrets"
 PIN_LATER: Final[str] = "this machine still has its host key, and tries every minute to forget it"
 PIN_HELD: Final[str] = (
     "a pairing with it has begun and may need its host key; try again in 10 minutes"
 )
 KEY_REFUSED: Final[str] = (
-    "it takes no request from this primary any more: it has left already, or was set up again"
+    "it takes no request from this primary any more: it may have left already, and its answer "
+    "was lost, or it was set up again; this machine cannot check which"
 )
-STILL_CERTIFIED: Final[str] = "it did not delete its certificate"
+STILL_CERTIFIED: Final[str] = "it did not confirm that its certificate is deleted"
 CANNOT: Final[str] = (
     "its release cannot delete the cluster's secrets by itself. On it, delete node.pem, node.key and "
     "trust.pem in ~/.local/share/dreamference/cluster-tls and ~/.config/dreamference/service-key. On a "
@@ -354,7 +359,7 @@ class RemovedNodes:
     @classmethod
     def _ask(cls, removal: dict[str, Any]) -> tuple[bool, str]:
         if cls._pairing_again(removal):
-            return False, NOT_REACHED
+            return False, PAIRED_NOW
         answer = cls._ask_to_leave(removal)
         if OTHER_PAIRING in (answer.stderr or "") and cls._take_pairing(
             removal, NodeCertificate.pairing_there(removal)
@@ -368,12 +373,13 @@ class RemovedNodes:
             if not NodeCertificate.withdraw(removal):
                 return False, STILL_CERTIFIED
             if cls._pairing_again(removal):
-                return False, NOT_REACHED
+                return False, PAIRED_NOW
             answer = NodePairing.run(removal, UNPAIR_OPERATION, timeout=NODE_TIMEOUT_S)
             if NodePairing.confirmed(answer, UNPAIRED):
                 return True, "; ".join(filter(None, [CANNOT, cls._left_there(removal, answer)]))
         said = " ".join((answer.stderr or "").split())[-MAX_REASON:]
-        return False, KEY_REFUSED if NodePairing.key_refused(answer) else said or NOT_REACHED
+        why = said or (NOT_REACHED if answer.returncode == SSH_FAILED else NO_REASON)
+        return False, KEY_REFUSED if NodePairing.key_refused(answer) else why
 
     @staticmethod
     def _left_there(removal: dict[str, Any], answer: subprocess.CompletedProcess[str]) -> str:
@@ -432,8 +438,8 @@ class RemovedNodes:
             return f"its removal was cut off. To finish it: {command}"
         if NODE in removal[STEPS]:
             return (
-                "removed, but the cluster's secrets are still on it "
-                f"({removal[REASON] or NOT_REACHED}). It is asked every minute to delete them. "
+                f"removed, but it {NOT_CONFIRMED} ({removal[REASON] or NOT_REACHED}). "
+                "It is asked every minute to delete them. "
                 f"If it is gone for good: {cls.give_up_command(removal)}"
             )
         if removal[REASON] and not removal.get(READ):
