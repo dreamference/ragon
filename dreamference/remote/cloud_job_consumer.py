@@ -214,7 +214,10 @@ def default_report_sender(state_dir: Path, envelope: dict[str, Any]) -> int:
     """
     role, config = _placement(state_dir)
     if role == PRIMARY:
-        store = CloudTasks(str(state_dir)).store_dir()
+        try:
+            store = CloudTasks(str(state_dir)).store_dir()
+        except OSError:
+            return 0  # the next pass tries again
         # Without a store folder the envelope already is where the gate looks.
         kept = store != state_dir and persist_report(
             store,
@@ -1067,12 +1070,18 @@ class CloudJobConsumer:
         """A job whose start was claimed but did not happen waits again, with its whole hour."""
         for task_id, came in waiting:
             if (
-                self.gate.start_noted(task_id)
+                self._start_noted(task_id)
                 and not self.claims.has_claim(task_id)  # its worker may be about to note its hour
                 and live.used(AgentRun(task_id, CLOUD, RUN_MEMORY, came or 0.0)) is None
                 and not self._ran(task_id)
             ):
                 self.gate.forget_start(dfd, task_id)
+
+    def _start_noted(self, task_id: str) -> bool:
+        """Whether a job's start is known to be claimed; one that cannot be read now is left alone."""
+        with contextlib.suppress(OSError):
+            return self.gate.start_noted(task_id)
+        return False
 
     @staticmethod
     def _job(dfd: int, task_id: str, suffix: str = JSON_SUFFIX) -> dict[str, Any] | None:
