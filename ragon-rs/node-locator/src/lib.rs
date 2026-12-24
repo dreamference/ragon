@@ -662,14 +662,28 @@ fn node_beside(
             ),
         ));
     }
+    let seen = [session_node_from(session), remembered.clone()];
     let (is_node, remembered) = as_client(is_node, primary, remembered);
     let known = session_node_from(session).or_else(|| remembered.clone());
     let node = remote_node_in_session(pin, is_node, session, remembered)?;
     Some(if named {
-        its_primary(node, known, follows)
+        its_primary(with_overlay_name(node, seen), known, follows)
     } else {
         node
     })
+}
+
+/// A pinned `node` that is named by the overlay name of one `seen` before knows that name for one:
+/// nothing is asked of it before it proved itself ([`follows`]). Its address stays as it was typed.
+fn with_overlay_name(node: Node, seen: [Option<Node>; 2]) -> Node {
+    let its_own = |seen: &Node| !seen.remote.is_empty() && same_host(&seen.remote, &node.address);
+    match seen.into_iter().flatten().find(its_own) {
+        Some(seen) if node.remote.is_empty() => Node {
+            remote: seen.remote,
+            ..node
+        },
+        _ => node,
+    }
 }
 
 /// The machine a pinned `node` stands for, as in the launcher: a node of a cluster, which
@@ -2334,6 +2348,42 @@ mod tests {
         }
         assert!(!is_overlay_name("box.vpn.example", None));
         assert!(!is_overlay_name("", Some(&Node::default())), "it has none");
+    }
+
+    /// Tracker #1927: named by [`PIN_ENV`], as for the same saved name.
+    #[test]
+    fn a_machine_named_by_a_remembered_overlay_name_is_known_by_it_before_it_is_asked() {
+        let node = |id: &str, remote: &str| Node {
+            node: id.to_string(),
+            address: "192.0.2.7".to_string(),
+            remote: remote.to_string(),
+            ..node()
+        };
+        let remembered = node("7c1e0c7a-aaaa", "box.vpn.example");
+        let session = node("0c7a7c1e-bbbb", "desk.vpn.example").render_line();
+        // Whether it counts as this machine's primary or not, and also in a session that went elsewhere.
+        for primary in [None, Some("7c1e0c7a-aaaa"), Some("0c7a7c1e-bbbb"), Some("")] {
+            for (pin, session) in [
+                ("box.vpn.example", None),
+                ("Box.VPN.example.", None),
+                ("box.vpn.example", Some(session.as_str())),
+                ("desk.vpn.example", Some(session.as_str())),
+                ("box.vpn.example", Some(SESSION_OWN)),
+            ] {
+                let mut asked = None;
+                let used = node_beside(Some(pin), session, true, primary, Some(remembered.clone()), |node| {
+                    asked = Some(is_overlay_name(&node.address, Some(node)));
+                    None
+                });
+                assert_eq!(asked, Some(true), "{pin} {primary:?} {session:?}");
+                assert_eq!(used.unwrap().address, pin, "as it was typed");
+            }
+        }
+        // Any other name is asked as before.
+        node_beside(Some("other.example"), None, false, None, Some(remembered), |node| {
+            assert!(node.remote.is_empty() && !is_overlay_name(&node.address, Some(node)));
+            None
+        });
     }
 
     #[test]
