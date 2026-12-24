@@ -43,6 +43,13 @@ from dreamference.vllm_server.vllm_server_manager import (
 
 SERVED_ID = "RadixArk/Qwen3.8-27B-NVFP4"
 DOCKERFILE = Path(__file__).resolve().parent.parent / "docker" / "ragon-serve" / "Dockerfile"
+REAL_IS_DOCKER_AVAILABLE = VLLMServerManager.is_docker_available
+
+
+@pytest.fixture(autouse=True)
+def _docker_stand_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand in for Docker on every host: nothing in this module talks to a Docker daemon."""
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
 
 
 def split_at_image(cmd: list[str], image: str) -> tuple[list[str], list[str]]:
@@ -1414,3 +1421,53 @@ def test_plan_only_other_failure_falls_back_and_logs_the_stderr_tail(monkeypatch
         mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
     out = capsys.readouterr().out
     assert "gave no plan" in out and "boom happened" in out
+
+
+@pytest.mark.parametrize("docker_present", [False, True])
+def test_launch_commands_build_when_the_machine_has_no_docker(
+    monkeypatch: pytest.MonkeyPatch, docker_present: bool
+) -> None:
+    """All ten command-building cases succeed without a Docker binary or running daemon."""
+    import shutil
+    import subprocess
+
+    real_which = shutil.which
+    real_run = subprocess.run
+
+    def fake_docker_which(cmd: str, *args, **kwargs):
+        if cmd == "docker":
+            return "/usr/bin/docker" if docker_present else None
+        return real_which(cmd, *args, **kwargs)
+
+    def fake_docker_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and cmd and cmd[0] == "docker":
+            if not docker_present:
+                raise FileNotFoundError("docker is not installed")
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout=b"", stderr=b"Cannot connect to the Docker daemon"
+            )
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "dreamference.vllm_server.vllm_server_manager.shutil.which", fake_docker_which
+    )
+    monkeypatch.setattr(
+        "dreamference.vllm_server.vllm_server_manager.subprocess.run", fake_docker_run
+    )
+    assert REAL_IS_DOCKER_AVAILABLE(VLLMServerManager()) is False
+
+    for case in (
+        test_ragon_serve_runs_inside_the_same_guarded_container_with_the_nights_flags,
+        test_behind_the_gate_ragon_serve_listens_on_loopback_and_the_gate_runs_in_its_image,
+        test_an_api_key_is_refused_on_ragon_serve_and_names_the_fallback,
+        test_server_args_of_finds_ragon_serves_own_arguments,
+        test_the_drift_check_compares_ragon_serve_with_its_own_recipe,
+        test_the_drift_check_reads_a_flag_given_as_one_token_with_its_value,
+        test_the_drafter_is_one_pinned_constant_away_from_the_scalesearch_one,
+        test_the_recipe_asks_for_ten_paged_sessions_but_an_engine_without_the_pool_does_not_get_them,
+    ):
+        case()
+    test_paging_off_per_launch_gives_the_default_recipe_its_flat_layout_without_the_pool(
+        monkeypatch
+    )
+    test_with_ragon_serve_as_the_default_sglang_is_still_one_flag_away(monkeypatch)
