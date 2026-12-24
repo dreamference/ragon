@@ -566,3 +566,160 @@ def test_both_clients_say_the_same_of_a_key_that_is_gone():
     source = Path(__file__).resolve().parents[1] / "ragon-rs/remote-node/src/pairing_request.rs"
     words = KEY_GONE.format(command="ragon node request --switched-on")
     assert f'const KEY_GONE: &str = "{words}";' in source.read_text(encoding="utf-8")
+
+
+class Ports:
+    """A primary's ports below `_send`: what answers on each, and every call that came."""
+
+    def __init__(self, folder, monkeypatch, *, door=True, model=()):
+        self.asked = []
+        self.pems = {}
+        for port in ([443] if door else []) + list(model):
+            tls = ModelGateTls.ensure(folder / f"tls-{port}", [PRIMARY["address"]])
+            self.pems[port] = (tls / CA_CERT).read_bytes()
+        self.other = {}  # what a port answers that belongs to something else
+        monkeypatch.setattr(SecondaryPairing, "_send", self.send)
+        monkeypatch.setattr(SecondaryPairing, "_decide", self.decide)
+        self.records = []
+
+    def send(self, address, port, context, method, path, _fields=None):
+        self.asked.append((address, port, method, path))
+        if port in self.other:
+            return self.other[port]
+        if port not in self.pems:
+            raise ConnectionRefusedError(111, "Connection refused")
+        pem = self.pems[port]
+        if path == CA_PATH:
+            return HTTPStatus.OK, pem
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        if context.get_ca_certs(binary_form=True) != [ssl.PEM_cert_to_DER_cert(pem.decode())]:
+            raise ssl.SSLCertVerificationError(1, "certificate verify failed")
+        if path == INFO_PATH:
+            info = {
+                "node_id": PRIMARY["node"],
+                "primary_id": PRIMARY["node"],
+                "ca_fingerprint_sha256": ModelGateTls.fingerprint(pem),
+            }
+            return HTTPStatus.OK, json.dumps(info).encode()
+        assert (method, path) == ("POST", PAIRING_REQUESTS_PATH)
+        answer = {"status": "pending", "id": "c" * 32, "code": "ABCD-EFGH-JKMN-PQRS"}
+        return HTTPStatus.CREATED, json.dumps(answer).encode()
+
+    def decide(self, _call, record, _code):
+        self.records.append(record)
+        return 0
+
+    def tried(self):
+        return list(dict.fromkeys(port for _, port, *_ in self.asked))
+
+    def requested(self):
+        return [port for _, port, _, path in self.asked if path == PAIRING_REQUESTS_PATH]
+
+
+COMMANDS = pytest.mark.parametrize("command", [SecondaryPairing.run, ClusterJoin.join])
+
+
+def _ask(command, choice, monkeypatch):
+    """Runs a command that finds `PRIMARY` advertised: `choice` is typed, or its argument."""
+    _at_a_terminal(monkeypatch)
+    monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [PRIMARY])
+    if choice.startswith("typed "):
+        answers = iter([choice.removeprefix("typed ")])
+        monkeypatch.setattr("builtins.input", lambda _: next(answers, ""))
+        return command()
+    return command(address=choice)
+
+
+@COMMANDS
+@pytest.mark.parametrize(
+    "choice", ["primary.example", "ragon.local", "192.0.2.41", "typed 1", "typed ragon.local"]
+)
+def test_a_primary_whose_model_port_is_closed_is_asked_at_its_door(
+    command, choice, secondary, tmp_path, monkeypatch, capsys
+):
+    """#2049: joining and asking knew port 8000 only, which `node door --close-model-port` closes."""
+    ports = Ports(tmp_path, monkeypatch)
+    assert _ask(command, choice, monkeypatch) == 0, capsys.readouterr().out
+    assert ports.tried() == [443] == ports.requested()
+    (record,) = ports.records
+    assert record.port == 443, "a stopped command goes on at the door"
+    assert record.ca_fingerprint == ModelGateTls.fingerprint(ports.pems[443])
+
+
+@COMMANDS
+@pytest.mark.usefixtures("secondary")
+@pytest.mark.parametrize(("choice", "port"), [("primary.example", 8000), ("typed 1", 8080)])
+@pytest.mark.parametrize("on_443", ["nothing", "another web server"])
+def test_a_primary_without_a_door_is_asked_at_its_model_port(
+    command, choice, port, on_443, tmp_path, monkeypatch
+):
+    ports = Ports(tmp_path, monkeypatch, door=False, model=[port])
+    if on_443 != "nothing":
+        ports.other[443] = HTTPStatus.OK, b"<html>"
+    assert _ask(command, choice, monkeypatch) == 0
+    assert ports.tried() == [443, port] and ports.requested() == [port]
+    assert ports.records[0].port == port
+
+
+@COMMANDS
+@pytest.mark.usefixtures("secondary")
+@pytest.mark.parametrize(
+    ("choice", "target"),
+    [
+        ("primary.example:9000", ("primary.example", 9000)),
+        ("192.0.2.41:8000", ("192.0.2.41", 8000)),
+        ("typed [2001:db8::41]:9000", ("2001:db8::41", 9000)),
+    ],
+)
+def test_an_address_typed_with_a_port_is_taken_as_typed(
+    command, choice, target, tmp_path, monkeypatch
+):
+    ports = Ports(tmp_path, monkeypatch, model=[target[1]])
+    assert _ask(command, choice, monkeypatch) == 0
+    assert {asked[:2] for asked in ports.asked} == {target}
+
+
+@COMMANDS
+def test_a_certificate_kept_from_before_counts_at_the_door_too(
+    command, secondary, tmp_path, monkeypatch, capsys
+):
+    """The door shows the cluster's authority, the model port the machine's own: one is pinned."""
+    ports = Ports(tmp_path, monkeypatch, model=[8000])
+    pin = AccountsSecondary.ca_path(PRIMARY["node"])
+    pin.parent.mkdir(parents=True)
+    pin.write_bytes(ports.pems[8000])
+    assert _ask(command, "primary.example", monkeypatch) == 0, capsys.readouterr().out
+    assert ports.requested() == [8000], "the door got no request"
+    SecondaryPairingRecord.clear()
+    del ports.pems[8000]
+    ports.asked.clear()
+    for choice in ("primary.example", "typed 1"):
+        assert _ask(command, choice, monkeypatch) == 1
+        assert f"delete {pin}" in capsys.readouterr().out
+    assert ports.requested() == []
+
+
+@COMMANDS
+def test_a_primary_that_answers_nowhere_is_named_with_what_to_do(
+    command, secondary, tmp_path, monkeypatch, capsys
+):
+    Ports(tmp_path, monkeypatch, door=False)
+    assert _ask(command, "primary.example", monkeypatch) == 1
+    said = capsys.readouterr().out
+    assert "Could not verify the primary at primary.example." in said
+    assert "port 443 (its door): Connection refused" in said
+    assert "port 8000: Connection refused" in said
+    assert "ragon-admin node door" in said
+    assert SecondaryPairingRecord.read(secondary[0]) is None
+
+
+@COMMANDS
+def test_a_key_that_cannot_be_made_is_not_called_the_primarys_fault(
+    command, secondary, tmp_path, monkeypatch, capsys
+):
+    ports = Ports(tmp_path, monkeypatch)
+    monkeypatch.setattr(NodePairing, "ensure_key", lambda: None)
+    assert _ask(command, "primary.example", monkeypatch) == 1
+    said = capsys.readouterr().out
+    assert "pairing key" in said and "Could not verify" not in said
+    assert ports.requested() == []
