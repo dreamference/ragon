@@ -9144,7 +9144,20 @@
     "authority": "Admin"
    },
    "risk": "risky",
-   "when": [],
+   "when": [
+    {
+     "field": "installed",
+     "present": true,
+     "risk": "danger",
+     "keyRefused": true
+    },
+    {
+     "field": "previous",
+     "present": true,
+     "risk": "danger",
+     "keyRefused": true
+    }
+   ],
    "inputs": {
     "nodes": {
      "kind": "list:pick:node.list",
@@ -9181,7 +9194,26 @@
     "kind": "click",
     "effect": "page",
     "cancel": true,
-    "destructive": false
+    "destructive": false,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    },
+    "typedWhen": [
+     {
+      "field": "installed",
+      "present": true,
+      "risk": "danger",
+      "keyRefused": true
+     },
+     {
+      "field": "previous",
+      "present": true,
+      "risk": "danger",
+      "keyRefused": true
+     }
+    ]
    },
    "undo": null,
    "proposable": false,

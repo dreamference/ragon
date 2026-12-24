@@ -1898,7 +1898,21 @@
       "root": "none",
       "network": true,
       "cuts": true,
-      "wave": 1
+      "wave": 1,
+      "when": [
+        {
+          "field": "installed",
+          "present": true,
+          "risk": "danger",
+          "keyRefused": true
+        },
+        {
+          "field": "previous",
+          "present": true,
+          "risk": "danger",
+          "keyRefused": true
+        }
+      ]
     },
     "update.full": {
       "inputs": {
