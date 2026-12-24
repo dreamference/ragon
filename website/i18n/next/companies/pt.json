@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "Não prometemos correções.",
   "companies.page_life_lts": "1.0, suporte a longo prazo",
   "companies.page_life_lts_text": "Somente correções. Cada linha de longo prazo tem suporte por 15 meses. Uma nova linha começa a cada 12 meses, com 3 meses de sobreposição. Não informamos data para a 1.0.",
-  "companies.page_close_title": "Comece grátis ou fale conosco"
+  "companies.page_close_title": "Comece grátis ou fale conosco",
+  "companies.paper_support_terms": "Condições de suporte",
+  "companies.paper_data_processing": "Tratamento de dados",
+  "companies.paper_licences": "Licenças",
+  "companies.paper_lifecycle": "Ciclo de vida"
 }

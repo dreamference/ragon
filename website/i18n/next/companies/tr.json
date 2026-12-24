@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "Düzeltme sözü vermiyoruz.",
   "companies.page_life_lts": "1.0, uzun süreli destek",
   "companies.page_life_lts_text": "Yalnızca düzeltmeler. Her uzun süreli destek hattı 15 ay desteklenir. Her 12 ayda bir yeni hat başlar, 3 ay örtüşmeyle. 1.0 için tarih vermiyoruz.",
-  "companies.page_close_title": "Ücretsiz başlayın veya bizimle görüşün"
+  "companies.page_close_title": "Ücretsiz başlayın veya bizimle görüşün",
+  "companies.paper_support_terms": "Destek koşulları",
+  "companies.paper_data_processing": "Veri işleme",
+  "companies.paper_licences": "Lisanslar",
+  "companies.paper_lifecycle": "Yaşam döngüsü"
 }

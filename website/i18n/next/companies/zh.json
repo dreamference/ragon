@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "我们不承诺提供修复。",
   "companies.page_life_lts": "1.0，长期支持",
   "companies.page_life_lts_text": "仅提供修复。每条长期支持版本线支持 15 个月。每 12 个月开始一条新的版本线，重叠期为 3 个月。我们不给出 1.0 的日期。",
-  "companies.page_close_title": "免费开始，或与我们联系"
+  "companies.page_close_title": "免费开始，或与我们联系",
+  "companies.paper_support_terms": "支持条款",
+  "companies.paper_data_processing": "数据处理",
+  "companies.paper_licences": "许可证",
+  "companies.paper_lifecycle": "生命周期"
 }

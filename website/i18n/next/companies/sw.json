@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "Hatuahidi marekebisho.",
   "companies.page_life_lts": "1.0, msaada wa muda mrefu",
   "companies.page_life_lts_text": "Marekebisho tu. Kila mkondo wa muda mrefu unasaidiwa kwa miezi 15. Mkondo mpya huanza kila miezi 12, ukipishana kwa miezi 3. Hatutoi tarehe ya 1.0.",
-  "companies.page_close_title": "Anza bure, au zungumza nasi"
+  "companies.page_close_title": "Anza bure, au zungumza nasi",
+  "companies.paper_support_terms": "Masharti ya usaidizi",
+  "companies.paper_data_processing": "Uchakataji wa data",
+  "companies.paper_licences": "Leseni",
+  "companies.paper_lifecycle": "Muda wa matoleo"
 }

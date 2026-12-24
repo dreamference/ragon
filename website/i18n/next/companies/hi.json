@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "हम सुधार का वादा नहीं करते।",
   "companies.page_life_lts": "1.0, लंबे समय तक समर्थन",
   "companies.page_life_lts_text": "केवल सुधार। हर लंबी अवधि वाली शाखा को 15 महीने तक समर्थन मिलता है। हर 12 महीने में एक नई शाखा शुरू होती है, 3 महीने के ओवरलैप के साथ। हम 1.0 की कोई तारीख नहीं देते।",
-  "companies.page_close_title": "मुफ़्त शुरू करें, या हमसे बात करें"
+  "companies.page_close_title": "मुफ़्त शुरू करें, या हमसे बात करें",
+  "companies.paper_support_terms": "सहायता की शर्तें",
+  "companies.paper_data_processing": "डेटा प्रोसेसिंग",
+  "companies.paper_licences": "लाइसेंस",
+  "companies.paper_lifecycle": "समर्थन अवधि"
 }

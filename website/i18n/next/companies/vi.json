@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "Chúng tôi không cam kết sửa lỗi.",
   "companies.page_life_lts": "1.0, hỗ trợ dài hạn",
   "companies.page_life_lts_text": "Chỉ có bản sửa lỗi. Mỗi nhánh dài hạn được hỗ trợ 15 tháng. Cứ 12 tháng lại có một nhánh mới, với 3 tháng gối nhau. Chúng tôi không đưa ra ngày cho 1.0.",
-  "companies.page_close_title": "Bắt đầu miễn phí, hoặc trao đổi với chúng tôi"
+  "companies.page_close_title": "Bắt đầu miễn phí, hoặc trao đổi với chúng tôi",
+  "companies.paper_support_terms": "Điều khoản hỗ trợ",
+  "companies.paper_data_processing": "Xử lý dữ liệu",
+  "companies.paper_licences": "Giấy phép",
+  "companies.paper_lifecycle": "Vòng đời phiên bản"
 }

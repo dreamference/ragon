@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "لا نعد بإصلاحات.",
   "companies.page_life_lts": "1.0، دعم طويل الأمد",
   "companies.page_life_lts_text": "إصلاحات فقط. يُدعم كل خط طويل الأمد لمدة 15 شهرا. يبدأ خط جديد كل 12 شهرا، مع تداخل مدته 3 أشهر. لا نعطي موعدا للإصدار 1.0.",
-  "companies.page_close_title": "ابدأ مجاناً، أو تحدث إلينا"
+  "companies.page_close_title": "ابدأ مجاناً، أو تحدث إلينا",
+  "companies.paper_support_terms": "شروط الدعم",
+  "companies.paper_data_processing": "معالجة البيانات",
+  "companies.paper_licences": "التراخيص",
+  "companies.paper_lifecycle": "دورة حياة الإصدارات"
 }
