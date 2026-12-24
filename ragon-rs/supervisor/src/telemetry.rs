@@ -317,8 +317,17 @@ mod tests {
         let settings = b.home.join("telemetry-export");
         std::fs::create_dir(&settings).unwrap();
         std::fs::write(settings.join("settings.json"), "{}").unwrap();
-        std::fs::write(settings.join("air-gap-not-confirmed"), "an environment value").unwrap();
+        // #1692: confirmed while nothing could export. The exporter started now answers that itself.
+        std::fs::write(settings.join("air-gap-unanswered"), "").unwrap();
         b.config("[features]\ntelemetry = true\ntelemetry_export = true\n");
+        b.tick();
+        wait_for(|| pid.exists());
+
+        // It reads the air gap as off, and says so before it is started again.
+        std::fs::write(settings.join("air-gap-not-confirmed"), "an environment value").unwrap();
+        b.tick();
+        assert!(b.lifecycle.exporter.is_none());
+        std::fs::remove_file(&pid).unwrap();
         b.tick();
         b.tick();
         assert!(b.lifecycle.exporter.is_none() && !pid.exists());

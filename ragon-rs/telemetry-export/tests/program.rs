@@ -469,6 +469,32 @@ fn an_air_gap_confirmed_with_the_switch_off_is_settled_by_an_export_that_reads_i
     assert_eq!(run.says(), "ready");
 }
 
+/// A request that is ended while it waits, as when the web service restarts, leaves the question behind.
+#[test]
+fn an_air_gap_whose_request_was_ended_holds_the_export_too() {
+    let home = Home::new();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.policy("ragon_airgapped = \"on\"\n");
+    let mut ended = home.command("ended").spawn().unwrap();
+    let end = Instant::now() + SOON;
+    while find(home.0.path(), "air-gap-asked").is_none() {
+        assert!(Instant::now() < end, "it never asked");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    ended.kill().unwrap();
+    ended.wait().unwrap();
+    assert_eq!(
+        home.status()["not_confirmed"],
+        "no telemetry export has answered yet"
+    );
+    let run = Running::of(&mut home.overridden());
+    let said = run.says();
+    assert!(
+        said.starts_with("held: the air gap is not confirmed: an environment value"),
+        "{said}"
+    );
+}
+
 /// Ruling 3 of #185: "off" is said after the export that ran has let go.
 #[test]
 fn disable_returns_only_when_no_export_runs() {
