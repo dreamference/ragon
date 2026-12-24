@@ -1095,6 +1095,14 @@ def test_the_web_crates_locator_is_a_byte_identical_copy():
     assert f"pub const PROTO: u32 = {PROTO};" in text
     assert NodeIdentity.path().as_posix().endswith(".config/dreamference/node-id")
     assert 'join(".config").join("dreamference").join("node-id")' in text
+    # ...and with the service of a Mac or Windows node about the file that names the primary (#1404).
+    launchd = repo / "ragon-rs" / "supervisor" / "src" / "macos_launchd.rs"
+    said = dict(re.findall(r'pub const (\w+): &str = "(.*)";', launchd.read_text(encoding="utf-8")))
+    assert f'pub const FOLLOWS_FILE: &str = "{said["FACT_FILE"]}";' in text
+    assert f'"macos" => PathBuf::from("{said["COMMON_DIR"]}")' in text
+    supervisor = (repo / "ragon-rs" / "supervisor" / "src" / "cli.rs").read_text(encoding="utf-8")
+    assert 'return base.join("Ragon").join("node");' in supervisor
+    assert '"windows" => windows_state_dir(program_data)?.join("node")' in text
 
 
 # -- the command line ------------------------------------------------------------------------------
