@@ -288,3 +288,21 @@ async fn a_code_never_reaches_a_former_primary() {
     }
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Tracker #2507: the pairing step leaves the bridge the id of the primary beside its authority.
+#[test]
+fn the_primary_written_for_the_bridge_is_the_one_it_reads() {
+    use ragon_chat::bindings::{Authority, Primary};
+
+    let dir = std::env::temp_dir().join(format!("ragon-pairing-id-{}", std::process::id()));
+    let read = |authority| {
+        let _ = std::fs::remove_dir_all(&dir);
+        write_primary(&dir, "https://box.local:8000", "node-one", authority).unwrap();
+        let primary = Primary::load(&dir, &dir).unwrap();
+        (primary.ca_pem, primary.node_id)
+    };
+    assert_eq!(read(Some(Authority { pem: b"pem", node_id: Some("one") })), (Some(b"pem".to_vec()), Some("one".into())));
+    assert_eq!(read(Some(Authority { pem: b"pem", node_id: None })), (Some(b"pem".to_vec()), None));
+    assert_eq!(read(None), (None, None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
