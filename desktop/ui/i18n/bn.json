@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "একজন ব্যবহারকারী সব নোড মিলিয়ে একসঙ্গে সর্বোচ্চ যতগুলো সেশন চালাতে পারেন। খালি: কোনো সীমা নেই, কারণ ক্লাস্টারে কোনো নোড নেই।",
   "admin.nodes.tableText.saved": "সংরক্ষিত হয়েছে।",
   "admin.nodes.tableText.notSaved": "পরিবর্তনটি সংরক্ষিত হয়নি।",
-  "admin.nodes.tableText.secretsLeft": "{node} সরানো হয়েছে, কিন্তু ক্লাস্টারের গোপন তথ্য এখনও তাতে আছে। প্রাইমারি যাতে সেগুলো মুছতে পারে, সেজন্য এটি চালু করে সংযুক্ত করুন।"
+  "admin.nodes.tableText.secretsLeft": "{node} সরানো হয়েছে, কিন্তু ক্লাস্টারের গোপন তথ্য এখনও তাতে আছে। প্রাইমারি যাতে সেগুলো মুছতে পারে, সেজন্য এটি চালু করে সংযুক্ত করুন।",
+  "admin.shell.catalogueText.fields.installed": "ইনস্টল করা সংস্করণ",
+  "admin.shell.catalogueText.fields.previous": "আগের সংস্করণ",
+  "admin.updates.updatesText.offer": "{node}-এ {installed} চলছে। এটি {previous} রেখে দিয়েছে এবং তাতে ফিরে যেতে পারে।",
+  "admin.updates.updatesText.button": "রোল ব্যাক করুন",
+  "admin.updates.updatesText.effect": "{node} {installed} থেকে {previous}-এ ফিরে যায়।",
+  "admin.updates.updatesText.stops": "থামবে: {services}।",
+  "admin.updates.updatesText.stopsNothing": "কোনো সার্ভিস থামে না।",
+  "admin.updates.updatesText.modelLoads": "মডেলটি আবার লোড হয়। ততক্ষণ নোডটি উত্তর দেয় না।",
+  "admin.updates.updatesText.dataStays": "আপনার ডেটা ও অ্যাকাউন্ট আগের অবস্থায় ফেরে না।",
+  "admin.updates.updatesText.command": "ফিরে যেতে {node}-এর টার্মিনালে এই কমান্ডটি লিখুন। কিছু বদলানোর আগে এটি জিজ্ঞাসা করে।",
+  "admin.updates.updatesText.noPrevious": "এই নোডে এখনো আগের কোনো সংস্করণ রাখা নেই। পরের আপডেট যে সংস্করণটি বদলাবে সেটি রেখে দেবে।",
+  "admin.updates.updatesText.unfinished": "এই নোডের একটি আপডেট বা রোলব্যাক শেষ হয়নি।",
+  "admin.updates.updatesText.unknown": "এই নোড বলতে পারছে না কোন কোন সংস্করণ রাখা আছে।",
+  "admin.updates.updatesText.stale": "এই নোডের সংস্করণগুলো বদলে গেছে। কিছুই রোল ব্যাক করা হয়নি। দুটি সংস্করণ দেখে আবার চেষ্টা করুন।",
+  "admin.updates.updatesText.disabled": "এই নোডে আপডেট রোলব্যাক বন্ধ করা হয়েছে। কিছুই বদলানো হয়নি।",
+  "admin.updates.updatesText.conflict": "এই নোডের একটি আপডেট বা রোলব্যাক শেষ হয়নি। কিছুই বদলানো হয়নি।",
+  "admin.updates.updatesText.failed": "রোলব্যাক শুরু হয়নি।"
 }

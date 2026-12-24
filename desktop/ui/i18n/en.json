@@ -2092,5 +2092,22 @@
   "admin.nodes.tableText.addAgain": "Add again",
   "admin.nodes.tableText.addAgainNode": "Add {node} again",
   "admin.nodes.tableText.addAgainHow": "Run this command in a terminal on {primary}. It asks for the password of the account on {node}.",
-  "admin.nodes.tableText.addAgainCommand": "Command"
+  "admin.nodes.tableText.addAgainCommand": "Command",
+  "admin.shell.catalogueText.fields.installed": "Installed version",
+  "admin.shell.catalogueText.fields.previous": "Previous version",
+  "admin.updates.updatesText.offer": "{node} runs {installed}. It keeps {previous} and can go back to it.",
+  "admin.updates.updatesText.button": "Roll back",
+  "admin.updates.updatesText.effect": "{node} goes back from {installed} to {previous}.",
+  "admin.updates.updatesText.stops": "Stops: {services}.",
+  "admin.updates.updatesText.stopsNothing": "No service stops.",
+  "admin.updates.updatesText.modelLoads": "The model loads again. Until then the node gives no answers.",
+  "admin.updates.updatesText.dataStays": "Your data and accounts are not rolled back.",
+  "admin.updates.updatesText.command": "To go back, type this command in a terminal on {node}. It asks before it changes anything.",
+  "admin.updates.updatesText.noPrevious": "This node keeps no previous version yet. The next update keeps the one it replaces.",
+  "admin.updates.updatesText.unfinished": "An update or a rollback of this node is not finished.",
+  "admin.updates.updatesText.unknown": "This node cannot tell which versions it keeps.",
+  "admin.updates.updatesText.stale": "The versions on this node changed. Nothing was rolled back. Check the two versions and try again.",
+  "admin.updates.updatesText.disabled": "Update rollback was switched off on this node. Nothing was changed.",
+  "admin.updates.updatesText.conflict": "An update or a rollback of this node is not finished. Nothing was changed.",
+  "admin.updates.updatesText.failed": "The rollback did not start."
 }

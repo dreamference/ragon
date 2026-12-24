@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "The highest sessions wey one user fit run the same time, for all the nodes together. Empty: no cap, because di cluster no get any node.",
   "admin.nodes.tableText.saved": "E don save.",
   "admin.nodes.tableText.notSaved": "The change no save.",
-  "admin.nodes.tableText.secretsLeft": "Dem don remove {node}, but the cluster secrets still dey inside. On am and connect am, make the primary fit delete them."
+  "admin.nodes.tableText.secretsLeft": "Dem don remove {node}, but the cluster secrets still dey inside. On am and connect am, make the primary fit delete them.",
+  "admin.shell.catalogueText.fields.installed": "Version wey dey inside",
+  "admin.shell.catalogueText.fields.previous": "Version wey dey before",
+  "admin.updates.updatesText.offer": "{node} dey run {installed}. E keep {previous} and e fit go back to am.",
+  "admin.updates.updatesText.button": "Carry am go back",
+  "admin.updates.updatesText.effect": "{node} dey go back from {installed} to {previous}.",
+  "admin.updates.updatesText.stops": "Wetin go stop: {services}.",
+  "admin.updates.updatesText.stopsNothing": "No service go stop.",
+  "admin.updates.updatesText.modelLoads": "The model go load again. Before then the node no go answer.",
+  "admin.updates.updatesText.dataStays": "Your data and accounts no go go back.",
+  "admin.updates.updatesText.command": "To go back, type this command for terminal for {node}. E go ask before e change anything.",
+  "admin.updates.updatesText.noPrevious": "This node never keep any version wey dey before. The next update go keep the one wey e replace.",
+  "admin.updates.updatesText.unfinished": "One update or rollback for this node never finish.",
+  "admin.updates.updatesText.unknown": "This node no fit talk which versions e keep.",
+  "admin.updates.updatesText.stale": "The versions for this node don change. Nothing go back. Check the two versions and try again.",
+  "admin.updates.updatesText.disabled": "Dem don off update rollback for this node. Nothing change.",
+  "admin.updates.updatesText.conflict": "One update or rollback for this node never finish. Nothing change.",
+  "admin.updates.updatesText.failed": "The rollback no start."
 }
