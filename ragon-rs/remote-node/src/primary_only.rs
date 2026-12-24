@@ -126,7 +126,7 @@ pub(crate) fn tell(home: &Path, places: &Places) -> Result<(), String> {
     let primary = primary(home);
     publish(places, primary.as_ref()).inspect_err(|_| {
         if primary.is_some() {
-            places.files().filter(|file| published_in(file) == Ok(None)).for_each(|file| drop(fs::File::create(file)));
+            places.files().filter(|file| matches!(said_in(file), Said::Nobody | Said::Nothing)).for_each(|file| drop(fs::File::create(file)));
         }
     })
 }
@@ -153,46 +153,63 @@ pub fn publish(places: &Places, primary: Option<&Result<String, String>>) -> Res
     if every_account_reaches(&places.state) { Ok(()) } else { common }
 }
 
-/// [`primary`] of the node whose service says it in `places`, as it said it last ([`publish`]):
+/// What a node's service says of its pairing ([`publish`]), as one read of its file finds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// The id of its primary; empty when the service itself cannot tell it.
+    Primary(String),
+    /// The node is not paired.
+    Nobody,
+    /// Nothing yet: the service is older than the file, or was not started since it was installed or updated.
+    Nothing,
+    /// The file is damaged or out of this account's reach, for this reason.
+    Unreadable(String),
+}
+
+/// What the service says in `places`, as it said it last:
 ///
-/// - The state folder is reached: its file decides. A missing one, or one that says so, means a node
-///   that is not paired; one that is damaged or may not be read is no answer, and closes.
+/// - The state folder is reached: its file decides.
 /// - The state folder is not reached, which says nothing about the node: the common folder's file
-///   decides. When that one is missing too it is not known, and that closes: the service writes it
-///   whether the node is paired or not.
-pub fn published(places: &Places) -> Option<Result<String, String>> {
+///   decides. When that one is missing too it is not known: the service writes it whether the node is
+///   paired or not.
+///
+/// Who asks decides from this answer alone, for a second look at the disk may find what the service
+/// said in between.
+pub fn said(places: &Places) -> Said {
     let file = places.state.join(FACT_FILE);
     let unreached = fs::symlink_metadata(&file).is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
-    let said = match places.common.as_ref().filter(|_| unreached) {
-        None => published_in(&file),
-        Some(common) => {
-            let common = common.join(FACT_FILE);
-            let known = published_in(&common).and_then(|said| if said.is_none() && !common.exists() { Err(format!("{} is missing", common.display())) } else { Ok(said) });
-            known.map_err(|reason| format!("this account cannot reach {}, and {reason}; `sudo ragon server install` makes a folder for it that every account reaches", file.display()))
-        }
+    let Some(common) = places.common.as_ref().filter(|_| unreached) else { return said_in(&file) };
+    let common = common.join(FACT_FILE);
+    let reason = match said_in(&common) {
+        Said::Nothing => format!("{} is missing", common.display()),
+        Said::Unreadable(reason) => reason,
+        known => return known,
     };
-    said.transpose()
+    Said::Unreadable(format!("this account cannot reach {}, and {reason}; `sudo ragon server install` makes a folder for it that every account reaches", file.display()))
 }
 
-/// Whether the service has said nothing yet in the folder of `places` that decides: it is older than the
-/// file, or was not started since it was installed or updated. [`published`] takes that for a node that
-/// is not paired; who may not guess asks this too.
-pub fn silent(places: &Places) -> bool {
-    fs::symlink_metadata(places.state.join(FACT_FILE)).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+/// [`primary`] of the node whose service says it in `places` ([`said`]). A service that has said nothing
+/// is taken for one of a node that is not paired; who may not guess asks [`said`].
+pub fn published(places: &Places) -> Option<Result<String, String>> {
+    match said(places) {
+        Said::Primary(id) => Some(Ok(id)),
+        Said::Nobody | Said::Nothing => None,
+        Said::Unreadable(reason) => Some(Err(reason)),
+    }
 }
 
-/// What one file says; None: not paired, or no such file.
-fn published_in(file: &Path) -> Result<Option<String>, String> {
+/// What one file says.
+fn said_in(file: &Path) -> Said {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}, which names its primary, cannot be read: {error}", file.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Said::Nothing,
+        Err(error) => return Said::Unreadable(format!("{}, which names its primary, cannot be read: {error}", file.display())),
     };
     let said = json::parse(&text).ok().and_then(|said| said.get(FACT_KEY).cloned());
     match said {
-        Some(Value::Null) => Ok(None),
-        Some(Value::String(id)) if id.is_empty() || is_node_id(&id) => Ok(Some(id)),
-        _ => Err(format!("{}, which names its primary, is damaged", file.display())),
+        Some(Value::Null) => Said::Nobody,
+        Some(Value::String(id)) if id.is_empty() || is_node_id(&id) => Said::Primary(id),
+        _ => Said::Unreadable(format!("{}, which names its primary, is damaged", file.display())),
     }
 }
 
