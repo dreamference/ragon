@@ -6,6 +6,8 @@
 pub mod alerts;
 pub mod backup;
 pub mod child_probe;
+#[cfg(target_os = "linux")]
+pub mod containers;
 pub mod disk;
 pub mod fleet;
 pub mod fleet_alerts;
