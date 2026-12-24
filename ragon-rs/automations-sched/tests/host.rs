@@ -57,7 +57,7 @@ fn the_model_probe_uses_the_port_in_the_configured_url() {
             assert_eq!(request.trim_end(), "GET /health HTTP/1.1");
             socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n").unwrap();
         });
-        assert!(host::model_answers(&format!("http://{address}"), 1));
+        assert!(host::model_answers(&format!("http://{address}"), 1, &[]));
         server.join().unwrap();
     });
 }
