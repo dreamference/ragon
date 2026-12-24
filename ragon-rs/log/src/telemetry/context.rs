@@ -43,6 +43,11 @@ fn random<const N: usize>() -> io::Result<[u8; N]> {
     Ok(out)
 }
 
+/// Whether `text` is a producer's 16-digit lowercase hexadecimal ID.
+pub(super) fn is_producer_id(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl TraceContext {
     /// Reads one `traceparent` value: 55 characters, version 00, nonzero IDs, nothing after them.
     pub fn parse(header: &str) -> Option<TraceContext> {
