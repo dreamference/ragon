@@ -4,21 +4,24 @@
 //!
 //! On a Mac node the new program restarts them when the updater starts the node with it, and once more
 //! at the end of `ragon update` ([`restart_replaced`]). Some cannot be restarted, so a pairing also
-//! asks every server whether it is closed and names each one that is not ([`open_here`]).
+//! asks every server whether it is closed and names each one that is not, or that cannot be asked
+//! ([`open_here`]).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant, SystemTime};
 
-use crate::cli::{LAUNCHD_LABEL, probe, running_port, server_pid};
+use crate::cli::{LAUNCHD_LABEL, running_port, server_pid};
 use crate::primary_only::PRIMARY_ONLY_CODE;
 use crate::server::DEFAULT_PORT;
 
 const CONNECT: Duration = Duration::from_secs(1);
-/// A closed server looks for its primary on the network before it answers.
-const ANSWER: Duration = Duration::from_secs(10);
+/// For everything a pairing asks here, together: the certificate is installed by then, and the primary
+/// gives the whole command 60 s. A closed server looks for its primary on the network before it answers.
+const LOOK: Duration = Duration::from_secs(12);
 /// What `ps` prints of a process, the command last.
 const COLUMNS: &str = "uid=,pid=,ppid=,etime=,user=,command=";
 
@@ -36,10 +39,11 @@ pub struct WebServer {
     pub port: u16,
 }
 
-/// Those of every account, on a system whose `ps` shows them.
-pub fn running() -> Vec<WebServer> {
-    let listing = Command::new("ps").args(["-axww", "-o", COLUMNS]).stdin(Stdio::null()).stderr(Stdio::null()).output();
-    listing.map(|listing| String::from_utf8_lossy(&listing.stdout).lines().filter_map(server_in).collect()).unwrap_or_default()
+/// Those of every account, on a system whose `ps` shows them; None when it cannot be asked.
+fn running() -> Option<Vec<WebServer>> {
+    let listing = Command::new("ps").args(["-axww", "-o", COLUMNS]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let servers = String::from_utf8_lossy(&listing.stdout).lines().filter_map(server_in).collect();
+    listing.status.success().then_some(servers)
 }
 
 /// The server in one line of `ps`; None for any other program.
@@ -83,26 +87,54 @@ impl WebServer {
         std::fs::metadata(&self.program).and_then(|file| file.modified()).is_ok_and(|written| written > began)
     }
 
-    /// Whether it answers other than a server that is closed to all but the node's primary. One that
-    /// takes the request and says nothing is not known to be closed.
-    fn open(&self) -> bool {
+    /// Whether it answers other than a server that is closed to all but the node's primary; None when
+    /// it runs and that cannot be found out. One without a listener may be about to open it.
+    fn open(&self, until: Instant) -> Option<bool> {
         let address = SocketAddr::from(([127, 0, 0, 1], self.port));
-        let Ok(mut stream) = TcpStream::connect_timeout(&address, CONNECT) else { return false };
-        let _ = stream.set_read_timeout(Some(ANSWER));
+        let mut stream = loop {
+            match TcpStream::connect_timeout(&address, CONNECT) {
+                Ok(stream) => break stream,
+                Err(_) if !alive(self.pid) => return Some(false),
+                // With 0 the system picks a port, which the command line does not say.
+                Err(_) if self.port == 0 || Instant::now() >= until => return None,
+                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            }
+        };
+        let _ = stream.set_read_timeout(Some(LOOK));
         let _ = write!(stream, "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", self.port);
         let mut answer = Vec::new();
         let _ = stream.take(1 << 16).read_to_end(&mut answer);
         let answer = String::from_utf8_lossy(&answer);
-        !(answer.starts_with("HTTP/1.1 403") && answer.contains(&format!("\"{PRIMARY_ONLY_CODE}\"")))
+        let closed = answer.starts_with("HTTP/1.1 403") && answer.contains(&format!("\"{PRIMARY_ONLY_CODE}\""));
+        answer.starts_with("HTTP/1.1 ").then_some(!closed)
     }
 
     /// How an administrator starts it again.
     fn again(&self) -> String {
-        if self.agent {
+        if cfg!(windows) {
+            "ragon web stop, then ragon web start with the options it had".into()
+        } else if self.agent {
             format!("sudo launchctl kickstart -k {}", target(self.uid))
         } else {
             format!("end process {} and start it again", self.pid)
         }
+    }
+}
+
+/// Whether the process is still there. Windows: not known, and a server there says its process and port
+/// only once it listens, so one that takes no connection has ended.
+fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+        // SAFETY: signal 0 is sent to nobody; the call only says whether it could be.
+        let there = unsafe { libc::kill(pid, 0) } == 0;
+        there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
     }
 }
 
@@ -113,7 +145,7 @@ fn target(uid: u32) -> String {
 /// Starts each server again whose program was replaced since it began: this account's, and with root
 /// everybody's. Returns a line for the person about each.
 pub fn restart_replaced() -> Vec<String> {
-    restarted(&running(), |uid| {
+    restarted(&running().unwrap_or_default(), |uid| {
         let done = Command::new("launchctl").args(["kickstart", "-k", &target(uid)]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
         done.is_ok_and(|status| status.success())
     })
@@ -132,33 +164,63 @@ fn restarted(servers: &[WebServer], restart: impl Fn(u32) -> bool) -> Vec<String
     .collect()
 }
 
-/// A line for each web server of this machine that still answers after the node was paired: which one
-/// it is, and how to start it again. The first character is one the primary passes on to the person
-/// (`NODE_SAYS`, dreamference/node/node_certificate.py). `state` is the folder of this account's own
-/// server, the only one that can be asked about on Windows.
+/// A line for each web server of this machine that is not closed after the node was paired, or may not
+/// be: which one it is, and how to start it again. The first character is one the primary passes on to
+/// the person (`NODE_SAYS`, dreamference/node/node_certificate.py). `state` is the folder of this
+/// account's own server, the only one that can be asked about on Windows. It ends within [`LOOK`].
 pub fn open_here(state: &Path) -> Vec<String> {
-    if cfg!(windows) {
-        let ours = probe(state, running_port(state)).and(server_pid(state));
-        return ours.map(|pid| still_open("this account", pid, running_port(state), "ragon web stop, then ragon web start with the options it had")).into_iter().collect();
-    }
-    named(&running())
-}
-
-fn named(servers: &[WebServer]) -> Vec<String> {
-    std::thread::scope(|scope| {
-        let asked: Vec<_> = servers.iter().map(|server| (server, scope.spawn(|| server.open()))).collect();
-        asked
-            .into_iter()
-            .filter_map(|(server, open)| open.join().unwrap_or(true).then(|| still_open(&server.account, server.pid, server.port, &server.again())))
-            .collect()
-    })
-}
-
-fn still_open(account: &str, pid: u32, port: u16, again: &str) -> String {
-    format!(
-        "⚠️ This node is paired, but the web server of {account} there (process {pid}, port {port}) is not closed to other machines: \
-         it runs an older version. Update that account's ragon if it is older too, then restart the server: {again}"
+    let until = Instant::now() + LOOK;
+    let servers = if cfg!(windows) {
+        Some(own(state).into_iter().collect())
+    } else {
+        by(until, &beside(running)).flatten()
+    };
+    servers.map_or_else(
+        || vec!["⚠️ This node is paired, but the web servers that run there could not be listed. Restart each `ragon web` that was started before the last update.".into()],
+        |servers| named(servers, until),
     )
+}
+
+/// The server that this account's state folder tells of.
+fn own(state: &Path) -> Option<WebServer> {
+    let (pid, port) = (server_pid(state)?, running_port(state));
+    Some(WebServer { uid: 0, account: "this account".into(), pid, agent: false, age: Duration::ZERO, program: PathBuf::new(), port })
+}
+
+/// Runs `work` in a thread that is not waited for: one that hangs ends with the command.
+fn beside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (tell, told) = channel();
+    std::thread::spawn(move || tell.send(work()));
+    told
+}
+
+fn by<T>(until: Instant, told: &Receiver<T>) -> Option<T> {
+    told.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
+}
+
+fn named(servers: Vec<WebServer>, until: Instant) -> Vec<String> {
+    let ask = |server: WebServer| {
+        let asked = server.clone();
+        (server, beside(move || asked.open(until)))
+    };
+    let asked: Vec<_> = servers.into_iter().map(ask).collect();
+    asked.into_iter().filter_map(|(server, told)| line(&server, by(until, &told).flatten())).collect()
+}
+
+fn line(server: &WebServer, open: Option<bool>) -> Option<String> {
+    let WebServer { account, pid, port, .. } = server;
+    let again = server.again();
+    match open {
+        Some(false) => None,
+        Some(true) => Some(format!(
+            "⚠️ This node is paired, but the web server of {account} there (process {pid}, port {port}) is not closed to other machines: \
+             it runs an older version. Update that account's ragon if it is older too, then restart the server: {again}"
+        )),
+        None => Some(format!(
+            "⚠️ This node is paired, but it could not be checked whether the web server of {account} there (process {pid}) is closed to other machines. \
+             If it was started before the last update, restart it: {again}"
+        )),
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -195,9 +257,9 @@ mod tests {
             .args(["-c", "exec -a \"$0 web serve --lan --port 8791\" sleep 60", program.to_str().unwrap()])
             .spawn()
             .unwrap();
-        let find = || running().into_iter().find(|server| server.program == program);
-        let end = std::time::Instant::now() + Duration::from_secs(10);
-        while find().is_none() && std::time::Instant::now() < end {
+        let find = || running().unwrap().into_iter().find(|server| server.program == program);
+        let end = Instant::now() + Duration::from_secs(10);
+        while find().is_none() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(50));
         }
         let before = find().map(|server| server.replaced());
@@ -230,17 +292,21 @@ mod tests {
         assert!(restarted(&[old], |_| panic!("not replaced")).is_empty());
     }
 
+    fn answer_at(listener: std::net::TcpListener, answer: &str) {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            if !answer.is_empty() {
+                let _ = write!(stream, "HTTP/1.1 {answer}");
+            }
+        }
+    }
+
     /// A server that gives every request `answer`.
     fn answering(answer: &'static str) -> WebServer {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let _ = stream.read(&mut [0; 1024]);
-                let _ = write!(stream, "HTTP/1.1 {answer}");
-            }
-        });
+        std::thread::spawn(move || answer_at(listener, answer));
         WebServer { port, ..server("501 812 1 00:07 anna /usr/local/bin/ragon web serve --lan") }
     }
 
@@ -248,9 +314,11 @@ mod tests {
     fn a_pairing_names_every_web_server_that_does_not_close() {
         let closed = answering("403 Forbidden\r\n\r\n{\"error\":{\"code\":\"primary_only\"}}");
         let old = answering("401 Unauthorized\r\n\r\nsign in");
-        let nobody = WebServer { port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(), ..old.clone() };
+        let mut ended = Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let nobody = WebServer { port: free_port(), pid: ended.id(), ..old.clone() };
         let other_refusal = answering("403 Forbidden\r\n\r\nthis host name is not served");
-        let lines = named(&[closed, old.clone(), nobody, other_refusal.clone()]);
+        let lines = named(vec![closed, old.clone(), nobody, other_refusal.clone()], Instant::now() + LOOK);
         assert_eq!(lines.len(), 2, "{lines:?}");
         for (line, server) in lines.iter().zip([old, other_refusal]) {
             assert!(line.starts_with("⚠️"), "the primary passes it on: {line}");
@@ -259,5 +327,53 @@ mod tests {
             }
             assert!(!line.contains('\n'));
         }
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    /// A server that runs and cannot be asked may be an old one that is open.
+    #[test]
+    fn a_pairing_names_a_running_server_whose_door_it_cannot_check() {
+        let here = WebServer { pid: std::process::id(), ..answering("") };
+        let any_port = WebServer { port: 0, ..here.clone() };
+        let not_yet = WebServer { port: free_port(), ..here.clone() };
+        for (server, what) in [(any_port, "a port that the system picked"), (not_yet, "no listener yet"), (here, "an answer without a word")] {
+            let lines = named(vec![server], Instant::now() + Duration::from_secs(1));
+            assert!(lines.len() == 1 && lines[0].starts_with("⚠️") && lines[0].contains("could not be checked"), "{what}: {lines:?}");
+            assert!(lines[0].contains("sudo launchctl kickstart -k gui/501/ai.dreamference.ragon-web"), "{what}: {lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_pairing_waits_for_a_server_that_is_starting() {
+        let port = free_port();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            answer_at(std::net::TcpListener::bind(("127.0.0.1", port)).unwrap(), "401 Unauthorized\r\n\r\nsign in");
+        });
+        let starting = WebServer { port, pid: std::process::id(), ..answering("") };
+        let lines = named(vec![starting], Instant::now() + LOOK);
+        assert!(lines.len() == 1 && lines[0].contains("is not closed"), "{lines:?}");
+    }
+
+    /// The primary gives the whole command 60 s, and the certificate is installed by then.
+    #[test]
+    fn a_slow_answer_does_not_hold_the_pairing_up() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow = WebServer { port: listener.local_addr().unwrap().port(), ..answering("") };
+        std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            // A byte now and then: no single wait is long.
+            while stream.write_all(b"H").is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let closed = answering("403 Forbidden\r\n\r\n{\"error\":{\"code\":\"primary_only\"}}");
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(named(vec![slow.clone(), closed, slow], Instant::now() + Duration::from_secs(1))));
+        let lines = told.recv_timeout(Duration::from_secs(4)).expect("it ends at its limit");
+        assert!(lines.len() == 2 && lines.iter().all(|line| line.contains("could not be checked")), "{lines:?}");
     }
 }
