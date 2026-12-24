@@ -266,6 +266,27 @@ fn enable_is_refused_on_air_gap_an_unreadable_policy_and_a_switch_that_is_off() 
     assert_eq!(home.settings(), None);
 }
 
+/// #1899: the saved air gap is on, and the environment of `enable` says off. A name that the resolver does not
+/// know shows whether it was asked.
+#[test]
+fn enable_looks_nothing_up_while_the_saved_air_gap_is_on() {
+    let home = Home::new();
+    let overridden = || {
+        let mut enable = home.command("enable");
+        enable.env("DREAMFERENCE_RAGON_AIRGAPPED", "off");
+        error(&enabled(enable, "https://collector.invalid"))
+    };
+    home.policy("ragon_airgapped = \"on\"\n");
+    let said = overridden();
+    assert!(
+        said.starts_with("the air gap is on in the configuration"),
+        "{said}"
+    );
+    assert_eq!(home.settings(), None);
+    home.policy("ragon_airgapped = \"off\"\n");
+    assert_eq!(overridden(), "the collector's name has no address");
+}
+
 #[test]
 fn with_the_switch_off_run_leaves_at_once() {
     let home = Home::new();
