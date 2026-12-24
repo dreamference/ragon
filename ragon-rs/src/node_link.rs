@@ -60,15 +60,21 @@ fn places(home: &Path, opts: &Options) -> Places {
 
 /// Takes the pairing's requests from the paired account, when this service has an account of its own.
 pub fn keep_for_paired_account(home: &Path, opts: &Options) {
+    keep_and_tell(home, opts, places(home, opts));
+}
+
+/// [`keep_for_paired_account`] that tells the other accounts in `places`: a test's own, never the
+/// folder of the node that is installed on the machine it runs on.
+pub(crate) fn keep_and_tell(home: &Path, opts: &Options, places: Places) {
     let kept = kept_in(home, opts);
     if kept == home {
         return;
     }
     #[cfg(unix)]
-    let opened = NodeKeeper::new(kept, &id_file(home), administers).told_in(places(home, opts)).open(&opts.state_dir.join(SOCKET_NAME));
+    let opened = NodeKeeper::new(kept, &id_file(home), administers).told_in(places).open(&opts.state_dir.join(SOCKET_NAME));
     #[cfg(windows)]
     let opened = ragon_remote_node::node_account::paired_accounts()
-        .and_then(|accounts| NodeKeeper::new(kept, &id_file(home)).told_in(places(home, opts)).open(&opts.name, &accounts));
+        .and_then(|accounts| NodeKeeper::new(kept, &id_file(home)).told_in(places).open(&opts.name, &accounts));
     if let Err(error) = opened {
         log_to(&opts.state_dir)(&format!("cluster: this node cannot be paired, its socket did not open: {error}"));
     }
@@ -108,6 +114,12 @@ mod tests {
         assert_eq!(super::kept_in(person, &run(&[])), person);
         // What Windows' service manager starts, whatever profile it gives the account.
         assert_eq!(super::kept_in(person, &run(&["--service"])), Path::new(STATE_DIR));
+        // The others are told beside the node's id too, by the installed daemon alone.
+        use ragon_remote_node::primary_only::Places;
+        assert_eq!(super::places(daemon, &run(&[])), Places::installed(Path::new(STATE_DIR)));
+        assert_eq!(super::places(person, &run(&["--service"])), Places::only(Path::new(STATE_DIR)));
+        let common = Places::installed(Path::new(STATE_DIR)).common;
+        assert_eq!(common, cfg!(target_os = "macos").then(|| daemon.join(".config/dreamference")));
         // A longer path is no address of a socket on macOS.
         assert!(Path::new(STATE_DIR).join(super::SOCKET_NAME).as_os_str().len() <= ragon_supervisor::job_socket::MAX_SOCKET_PATH_LEN);
     }
@@ -165,7 +177,7 @@ mod tests {
         let ask = || ServiceNode::new(&state).serve("certificate-read", &mut std::io::empty(), &mut Vec::new(), &mut Vec::new());
         super::keep_for_paired_account(&state, &opts);
         assert_eq!(ask(), 1, "it runs as the paired account");
-        super::keep_for_paired_account(Path::new(super::NODE_HOME), &opts);
+        super::keep_and_tell(Path::new(super::NODE_HOME), &opts, super::Places::only(&state));
         assert_eq!(ask(), 0);
         assert!(ragon_remote_node::cluster_certificate::directory(&state).join("node.key").is_file());
         std::fs::remove_dir_all(&state).unwrap();

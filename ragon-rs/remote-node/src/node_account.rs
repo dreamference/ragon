@@ -27,7 +27,7 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use ragon_supervisor::job_socket::{current_uid, peer_uid};
@@ -36,7 +36,7 @@ use ragon_supervisor::line_word::{decode, encode};
 
 use crate::cluster_certificate::{ClusterNode, MAX_BYTES, NODE_FILE, OPERATIONS, PENDING_KEY, READ_OPERATION, TRUST_FILE, directory};
 use crate::pairing_request::CERTIFICATE_COMES;
-use crate::primary_only::{Places, certified, tell, turn};
+use crate::primary_only::{LOOKUP, Places, certified, primary, tell, turn};
 use crate::primary_pin::{self, Pin};
 
 /// The socket in the service's state folder.
@@ -107,6 +107,8 @@ pub struct NodeKeeper {
     home: PathBuf,
     /// Where it says whom the node serves alone.
     told: Places,
+    /// From when on every program here knows that this service is installed, and reads `told`.
+    known_from: Option<Instant>,
     id_file: PathBuf,
     #[cfg(unix)]
     admits: fn(u32) -> bool,
@@ -117,19 +119,22 @@ impl NodeKeeper {
     /// `id_file`; `admits` says which accounts may ask ([`administers`]).
     #[cfg(unix)]
     pub fn new(home: &Path, id_file: &Path, admits: fn(u32) -> bool) -> NodeKeeper {
-        NodeKeeper { home: home.into(), told: Places::only(home), id_file: id_file.into(), admits }
+        NodeKeeper { home: home.into(), told: Places::only(home), known_from: None, id_file: id_file.into(), admits }
     }
 
     /// Keeps the files below `home`, a folder of the service's, for the node whose id is in
     /// `id_file`.
     #[cfg(windows)]
     pub fn new(home: &Path, id_file: &Path) -> NodeKeeper {
-        NodeKeeper { home: home.into(), told: Places::only(home), id_file: id_file.into() }
+        NodeKeeper { home: home.into(), told: Places::only(home), known_from: None, id_file: id_file.into() }
     }
 
-    /// Says whom the node serves alone in `places`, not in its own folder only.
+    /// Says whom the node serves alone in `places`, to programs that look up only every [`LOOKUP`]
+    /// which service is installed. This one starts now, so a pairing right after the installation
+    /// is answered when they have looked again.
     pub fn told_in(self, places: Places) -> NodeKeeper {
-        NodeKeeper { told: places, ..self }
+        let known_from = Instant::now() + LOOKUP + Duration::from_secs(1); // The lookup takes a moment itself.
+        NodeKeeper { told: places, known_from: Some(known_from), ..self }
     }
 
     /// Serves the pipe of the service `service` in a thread of its own, for as long as the process
@@ -200,9 +205,15 @@ impl NodeKeeper {
     /// closed ([`ClusterNode::told_in`]), so whatever fails here leaves at most a node that is
     /// closed until the service's next look.
     fn answer(&self, what: &str, input: &str) -> (i32, String, String) {
-        let _turn = turn();
+        let held = turn();
+        let was_open = primary(&self.home).is_none();
         let answer = self.done(what, input);
         let _ = tell(&self.home, &self.told);
+        let closes = was_open && primary(&self.home).is_some();
+        drop(held);
+        if let Some(from) = self.known_from.filter(|_| closes) {
+            std::thread::sleep(from.saturating_duration_since(Instant::now()));
+        }
         answer
     }
 

@@ -6,13 +6,15 @@
 //! before 0.9.12 has no certificate and stays as it is until it gets one (R57).
 //!
 //! The pin and the certificate of an installed node are its service's own, and no other account may
-//! read them. So the service says in a file that every account may read ([`FACT_FILE`]) whom it serves alone, and a program of another account asks [`published`].
+//! read them. So the service says in a file that every account may read ([`FACT_FILE`]) whom it
+//! serves alone, and a program of another account asks [`published`].
 
 use std::fs;
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use ragon_supervisor::json::{self, Value};
 use ragon_supervisor::private_file;
@@ -29,6 +31,8 @@ pub const PRIMARY_ONLY: &str = "This machine is a node of a Ragon cluster and se
 /// announces the same id on the network.
 pub const FACT_FILE: &str = "follows.json";
 const FACT_KEY: &str = "primary";
+/// How long a program may go by what it found out about which node is installed here.
+pub const LOOKUP: Duration = Duration::from_secs(5);
 
 /// Where the service says it ([`FACT_FILE`]). The first folder decides wherever an account reaches
 /// it. The administrator may have put it below a folder that only the service enters; a reader
