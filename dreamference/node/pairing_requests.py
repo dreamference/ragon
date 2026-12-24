@@ -23,8 +23,9 @@ from dreamference.node.join_transport import (
     PAIRING_COMPLETED,
     comparison_code,
 )
+from dreamference.node.key_accounts import PAIRING_REQUEST
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_pairing import NODE_ID, PAIRING_REQUEST, NodePairing
+from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_settings import NODE_PAIRING_V2, PAIRING_ID, ROLE_PRIMARY, NodeSettings
 from dreamference.node.pairing_proof import PairingProof
 

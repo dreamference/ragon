@@ -72,7 +72,7 @@ impl PublicAuth for PublicSession {
     /// A socket held to nothing but the public message size: the sign-in's own holds are
     /// tests/public_signin_ws.rs's.
     fn socket(&self, _request: &axum::extract::Request) -> Option<public::PublicSocket> {
-        Some(public::PublicSocket { message_max: 1 << 20, check: Arc::new(|| Box::pin(async { true })), ended: Box::pin(std::future::pending()), session_gone: Arc::new(|| false) })
+        Some(public::PublicSocket { message_max: 1 << 20, check: Arc::new(|| Box::pin(async { true })), ended: Box::pin(std::future::pending()), session_gone: Arc::new(|| false), turns: Arc::new(FreeTurns) })
     }
 }
 
@@ -936,4 +936,27 @@ async fn a_cut_project_file_leaves_no_file() {
     let answer = whole_answer(&mut stream).await;
     assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
     holds(std::path::Path::new(folder), before).await;
+}
+
+/// Places for turns that nothing counts.
+struct FreeTurns;
+
+impl ragon_web_server::public::TurnSlots for FreeTurns {
+    fn take(&self, _: &str, _: bool) -> Option<u64> {
+        Some(0)
+    }
+    fn give_back(&self, _: u64) {}
+    fn named(&self, _: u64, _: &str, _: &str) {}
+    fn queued(&self, _: u64) {}
+    fn started(&self, _: &str, _: &str) {}
+    fn ended(&self, _: &str, _: &str) {}
+    fn closed(&self, _: &str) {}
+    fn unanswered(&self, _: u64) {}
+    fn askable(&self) -> Vec<ragon_web_server::public::Place> {
+        Vec::new()
+    }
+    fn idle(&self, _: &ragon_web_server::public::Place) {}
+    fn found(&self, _: &ragon_web_server::public::Place, _: &str) -> bool {
+        false
+    }
 }

@@ -228,9 +228,18 @@ impl ThisNode for Machine {
     }
 
     fn promote(&self, key: &str) -> Result<(), String> {
-        node_pairing::promote(&node_pairing::authorized_keys_path(&self.home), key)?;
+        let files = self.files();
+        node_pairing::promote(&node_pairing::authorized_keys_path(&self.home), key, || files.and_then(|files| files.follows()))?;
         self.joined.set(true);
         Ok(())
+    }
+
+    fn holds(&self, key: &str) -> Result<bool, String> {
+        node_pairing::holds(&node_pairing::authorized_keys_path(&self.home), key)
+    }
+
+    fn lets_in(&self, primary: &str) -> Result<bool, String> {
+        node_pairing::lets_in(&node_pairing::authorized_keys_path(&self.home), primary)
     }
 
     fn unstage(&self, tag: &str) {
@@ -286,6 +295,10 @@ fn held_overlay_name(record: &str, node_id: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "pairing_commands_tests.rs"]
+mod pairing_commands_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -309,6 +322,14 @@ mod tests {
         assert_eq!(parse(&["--join", "--switched-on"]), Some(Options { installer: false, switched_on: true, join: true }));
         assert_eq!(parse(&["--yes"]), None);
         assert_eq!(run(&["--yes".to_string()]), None, "an unknown word is Usage");
+    }
+
+    /// Tracker #1559: a pairing that an installer started named a command that printed the usage.
+    #[test]
+    fn the_command_that_a_pairing_names_needs_no_switch() {
+        let words: Vec<String> = ragon_remote_node::pairing_request::COMMAND.split(' ').map(String::from).collect();
+        assert_eq!(words[..3], ["ragon", "node", "request"]);
+        assert!(Options::parse(&words[3..]).is_some_and(|options| options.switched_on && !options.join));
     }
 
     #[test]

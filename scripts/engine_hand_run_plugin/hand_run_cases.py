@@ -22,6 +22,14 @@ def where(item: pytest.Item) -> list[str]:
     return [str(item.path.resolve()), item.nodeid.partition("::")[2]]
 
 
+def expected_failure(item: pytest.Item) -> list[str]:
+    """The reason of the case's xfail mark, if its one mark always applies and refuses a pass."""
+    marks = list(item.iter_markers("xfail"))
+    if len(marks) != 1 or marks[0].args or marks[0].kwargs.keys() - {"reason", "strict", "raises"}:
+        return []
+    return [str(marks[0].kwargs.get("reason"))] if marks[0].kwargs.get("strict") is True else []
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item):
     """Give each report its case's file."""
@@ -62,14 +70,21 @@ class Cases:
         for case in (Counter(tuple(where(item)) for item in self.found) - Counter(kept)).elements():
             self.write([*case, "collection", "deselected"])
         if session.config.option.collectonly:
-            for case in kept:
-                self.write([*case, "collected", "passed"])
+            for item in session.items:
+                self.write([*where(item), "collected", "passed"])
+                for reason in expected_failure(item):
+                    self.write([*where(item), "marked", f"xfail: {reason}"])
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        """Write an outcome. A passed subtest is no case; an xfail mark makes even a pass something else."""
+        """Write an outcome. A passed subtest is no case; an xfail mark makes even a pass something else.
+
+        An expected failure carries the reason of its mark, so that a reader can tell which one it is.
+        """
         if hasattr(report, "context") and report.passed:
             return
-        outcome = "xfail" if hasattr(report, "wasxfail") else report.outcome
+        outcome = report.outcome
+        if hasattr(report, "wasxfail"):
+            outcome = "xpass" if report.passed else f"xfail: {report.wasxfail}"
         case = getattr(report, "hand_run_case", ["", report.nodeid])
         self.write([*case, report.when, outcome])
 

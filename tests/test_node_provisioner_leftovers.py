@@ -479,7 +479,7 @@ def test_pair_refuses_a_changed_host_key(prov, monkeypatch):
     prov.results[NODE]["probe"]["node_id"] = "nid"
     _pairing(
         monkeypatch,
-        find=lambda c, i, browse=False: {"name": "n", "node": "nid"},
+        find_on_record=lambda c, i: {"name": "n", "node": "nid"},
         pin_host_keys=lambda c, i, k: False,
     )
     assert prov._step_pair(NODE, _Session()) is False
@@ -492,11 +492,11 @@ def test_pair_reuses_a_working_record_and_records_the_overlay_name(prov, monkeyp
     saved = []
     _pairing(
         monkeypatch,
-        find=lambda c, i, browse=False: record,
+        find_on_record=lambda c, i: record,
         pin_host_keys=lambda c, i, k: True,
         run=lambda c, r, *a: SimpleNamespace(returncode=0),
         is_overlay_name=lambda c, a: True,
-        _update=lambda c, r: saved.append(r) or True,
+        _update=lambda c, r, *_fields: saved.append(r) or True,
     )
     prov.bundle = None
     assert prov._step_pair(NODE, _Session()) is True
@@ -514,7 +514,7 @@ def test_pair_over_the_session_when_no_record_and_when_it_fails(prov, monkeypatc
         monkeypatch,
         pair_over_session=lambda c, s, held: record,
         is_overlay_name=lambda c, a: False,
-        _update=lambda c, r: True,
+        _update=lambda c, r, *_fields: True,
     )
     assert prov._step_pair(NODE, _Session()) is True
     assert prov.results[NODE]["paired_record"] is record
@@ -538,7 +538,7 @@ def test_pair_does_not_save_over_a_pairing_that_changed_meanwhile(prov, monkeypa
 
     _pairing(
         monkeypatch,
-        find=lambda c, i, browse=False: c.stored(i),
+        find_on_record=lambda c, i: c.stored(i),
         pin_host_keys=lambda c, i, k: True,
         run=answer,
         is_overlay_name=lambda c, a: False,
@@ -588,7 +588,7 @@ def test_pair_does_not_pair_again_what_was_removed_while_the_node_was_asked(
 
     _pairing(
         monkeypatch,
-        find=lambda c, i, browse=False: c.stored(i),
+        find_on_record=lambda c, i: c.stored(i),
         pin_host_keys=lambda c, i, k: True,
         run=answer,
         pair_over_session=pair,
@@ -620,7 +620,7 @@ def test_pair_does_not_take_a_removal_that_begins_while_it_looks_for_an_older_on
     def remove():
         entry.write_text(json.dumps({**record, "removal": "now"}))
 
-    def find(cls, asked, browse=False):
+    def find(cls, asked):
         found = cls.stored(asked)
         with contextlib.suppress(BlockingIOError), cls.member_lock(asked, wait=False):
             remove()
@@ -633,7 +633,7 @@ def test_pair_does_not_take_a_removal_that_begins_while_it_looks_for_an_older_on
 
     _pairing(
         monkeypatch,
-        find=find,
+        find_on_record=find,
         pin_host_keys=lambda c, i, k: True,
         run=no_answer,
         pair_over_session=lambda c, s, **_: paired.append(True),

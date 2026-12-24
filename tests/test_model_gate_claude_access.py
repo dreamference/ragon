@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import only_its_user_reads
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from recorded_engine import MODEL, chunks, completion
@@ -58,7 +59,9 @@ class Node(Gate):
     """A gate with an accounts service, which tells the node's level, and named peers."""
 
     def __init__(self, monkeypatch, switched_on=True):
-        self.kept = tempfile.TemporaryDirectory()
+        self.kept = tempfile.TemporaryDirectory(
+            ignore_cleanup_errors=True
+        )  # Windows: databases stay open
         folder = Path(self.kept.name)
         super().__init__(folder / "gate", switched_on)
         (self.state / "runtime").mkdir()
@@ -116,13 +119,18 @@ class Node(Gate):
     def enforce(self):
         (self.state / "auth.json").write_text(json.dumps({"enforce": True}), encoding="utf-8")
 
-    def used(self, reference):
-        """What is written of a key's use today, once no write is due."""
+    def used(self, reference, requests=0):
+        """What is written of a key's use today, once no write is due.
+
+        A request is counted just after its answer, so a caller that made several names them.
+        """
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             counts = self.service.key_usage
             if counts is not None and counts.saving is not None and counts.saving.done():
-                break
+                rows = Usage.of_node().get(reference)
+                if not requests or (rows and rows[-1]["requests"] >= requests):
+                    break
             time.sleep(0.01)
         rows = Usage.of_node().get(reference)
         return rows and tuple(rows[-1][name] for name in model_gate_key_usage.COUNTS)
@@ -331,11 +339,11 @@ def test_requests_and_tokens_are_counted_for_the_key_that_asked(node):
     node.engine.queue(completion(usage=usage))
     bearer = {"Authorization": f"Bearer {first}"}
     assert node.call("POST", "/v1/chat/completions", CHAT, bearer)[0] == 200
-    time.sleep(0.05)  # The chat route counts once its connection is closed.
-    assert node.used(one) == (3, 300, 60)
+    # The chat route counts once its connection is closed.
+    assert node.used(one, 3) == (3, 300, 60)
     node.engine.queue(completion(usage={"prompt_tokens": 7, "completion_tokens": 1}))
     assert node.ask({**OLD, "x-api-key": second})[0] == 200
-    assert (node.used(two), node.used(one)) == ((1, 7, 1), (3, 300, 60))
+    assert (node.used(two, 1), node.used(one)) == ((1, 7, 1), (3, 300, 60))
     # A refused request used nothing, and one without a key is nobody's.
     refusal(node.ask({**OLD, "x-api-key": first}, max_tokens=0), 400, "invalid_request_error")
     assert node.call("POST", "/v1/chat/completions", CHAT)[0] == 200
@@ -361,7 +369,7 @@ def test_the_file_names_no_key_and_is_this_users_only(node):
     assert node.ask({**OLD, "x-api-key": key})[0] == 200
     assert node.used(reference)[0] == 1
     path = node.state / "runtime" / model_gate_key_usage.FILE
-    assert path.stat().st_mode & 0o777 == 0o600
+    assert only_its_user_reads(path)
     text = path.read_text(encoding="utf-8")
     assert reference in text and key not in text and node.store._hash(key) not in text
     # The next gate goes on from it.

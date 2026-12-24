@@ -628,6 +628,8 @@ def test_a_key_file_others_can_read_is_refused(
     key = tmp_path / "open-key"
     shutil.copy(keys["release"], key)
     key.chmod(0o644)
+    if os.name == "nt":  # there the ACL says who reads it: Everyone
+        subprocess.run(["icacls", str(key), "/grant", "*S-1-1-0:R"], check=True)
     assert sign(manifest, key, keys, tmp_path / "out") == 1
     assert not (tmp_path / "out").exists()
 

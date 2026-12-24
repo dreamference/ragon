@@ -1118,14 +1118,7 @@ async fn port_listens(client: &reqwest::Client, host: &str) -> bool {
     }
 }
 
-/// Tells a child `ragon` that the `DREAMFERENCE_VLLM_HOST` it is given is an address saved in a
-/// file, not a typed one. It holds that address, so one typed later is not taken for it.
-pub const SAVED_HOST_ENV: &str = "RAGON_SAVED_VLLM_HOST";
-
-/// Whether the configured host is a saved one, given the two variables' values.
-fn is_saved(typed: Option<&str>, marker: Option<&str>) -> bool {
-    typed.is_none_or(|host| host.is_empty() || marker == Some(host))
-}
+pub use locator::{SAVED_HOST_ENV, is_saved};
 
 /// The configured host for a child `ragon`, with whether it was saved ([`SAVED_HOST_ENV`]).
 pub fn configured_env(inputs: &Inputs) -> Vec<(String, String)> {
@@ -3986,6 +3979,9 @@ mod tests {
     fn the_way_out_of_a_damaged_pin_works_beside_a_saved_address() {
         let saved = Inputs { configured: Some(crate::DEFAULT_VLLM_HOST.into()), saved: true, is_node: true, primary: Some(String::new()), ..Inputs::default() };
         assert!(refusal(resolve(&saved, &Fixed::new(vec![spark1()]))).contains(PIN_ENV));
+        // Tracker #1749: with a final dot too, also when this machine's own addresses cannot be read.
+        let dotted = Inputs { configured: Some("http://localhost.:8000".into()), ..saved.clone() };
+        assert!(refusal(resolve(&dotted, &Fixed::new(Vec::new()))).contains("damaged"));
         let named = Inputs { pinned: Some(spark1().node.name), ..saved.clone() };
         assert_eq!(used(resolve(&named, &Fixed::new(vec![spark1()]))), spark1().node.node);
         // A saved address that leads somewhere else, and a primary that is known, stay as they were.

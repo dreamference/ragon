@@ -20,10 +20,11 @@ from dreamference.node.group_endpoint import node_state
 from dreamference.node.group_endpoint.door_nodes import DoorNode, read_door_nodes
 from dreamference.node.group_endpoint.placement import DEFAULT_USER_SESSIONS
 from dreamference.node.group_endpoint.pool_state import PoolState
+from dreamference.node.key_accounts import NODE, STEPS
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.old_way_nodes import OldWayNodes
-from dreamference.node.removed_nodes import NODE, READ, REASON, STEPS, RemovedNodes
+from dreamference.node.removed_nodes import READ, REASON, RemovedNodes
 from dreamference.vllm_server.model_gate_settings import GateSettings
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
@@ -169,6 +170,9 @@ class FleetNodes:
         for removal in RemovedNodes.all():
             asked = NODE in removal[STEPS]  # every minute, until it confirms that it deleted them
             by_hand = "" if asked or removal.get(READ) else str(removal[REASON])
+            by_hand = "; ".join(
+                filter(None, [by_hand, *NodePairing.accounts_said(removal, removal)])
+            )
             if removal["node"] in paired or not (asked or by_hand):
                 continue
             gone = {"state": UNPAIRED, "reason": ""}

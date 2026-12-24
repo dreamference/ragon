@@ -10,6 +10,7 @@ import tempfile
 from unittest.mock import patch
 
 import pytest
+from conftest import write_python_standin
 
 from dreamference.runner import codex_test_runner as runner_module
 from dreamference.runner.codex_branded_builder import CODEX_SUBMODULE_DIR, DOWNLOAD_TIMEOUT_SECONDS
@@ -980,13 +981,15 @@ def test_the_pinned_toolchain_is_installed_before_its_linker_is_looked_for(tmp_p
     linker = rustup / f"toolchains/1.95.0-{target}/lib/rustlib/{target}/bin/gcc-ld"
     tools.mkdir()
     (source / "codex-rs").mkdir(parents=True)
-    cargo = tools / "cargo"
-    cargo.write_text(
-        f'#!/bin/sh\n[ "$PWD" = "{source}/codex-rs" ] || exit 1\n'
-        f'mkdir -p "{linker}" && : > "{linker}/ld.lld"\n',
-        encoding="utf-8",
+    write_python_standin(
+        tools,
+        "cargo",
+        "import pathlib, sys\n"
+        f"if not pathlib.Path.cwd().samefile({str(source / 'codex-rs')!r}): sys.exit(1)\n"
+        f"linker = pathlib.Path({str(linker)!r})\n"
+        "linker.mkdir(parents=True, exist_ok=True)\n"
+        "(linker / 'ld.lld').touch()\n",
     )
-    cargo.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("RUSTUP_HOME", str(rustup))
     monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(source))
@@ -1005,7 +1008,7 @@ def test_the_pinned_toolchain_is_installed_before_its_linker_is_looked_for(tmp_p
     environment = CodexTestRunner.environment(rusty_v8, tools_dir, 4, str(tmp_path))
     assert f"-B{linker}" in environment["RUSTFLAGS"]
 
-    cargo.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    write_python_standin(tools, "cargo", "raise SystemExit(1)")
     assert CodexTestRunner._prepare_test_tree() is None
 
 

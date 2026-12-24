@@ -647,6 +647,9 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(
         NodePairing, "find", classmethod(lambda cls, name, browse=True: paired.get(name))
     )
+    monkeypatch.setattr(
+        NodePairing, "find_on_record", classmethod(lambda cls, name: paired.get(name))
+    )
 
     def pair(cls, session, held):
         record = {
@@ -661,7 +664,7 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(NodePairing, "pair_over_session", classmethod(pair))
     monkeypatch.setattr(NodePairing, "_save", classmethod(lambda cls, record: None))
     # These records are not on disk, so the locked update would find no pairing.
-    monkeypatch.setattr(NodePairing, "_update", classmethod(lambda cls, record: True))
+    monkeypatch.setattr(NodePairing, "_update", classmethod(lambda cls, record, *_: True))
     monkeypatch.setattr(
         NodePairing,
         "run",

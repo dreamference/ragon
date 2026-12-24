@@ -551,7 +551,7 @@ def test_t9_production_signs_for_a_member_enrolled_over_node_authorize(monkeypat
     NodeSettings.set_pinned_primary("previous")
     assert not Serve.authorize(pairing_key)
     reason = capsys.readouterr().out
-    assert "follows previous" in reason and "node add" in reason
+    assert "follows previous" in reason and "pair again from that primary" in reason
 
     NodeSettings.set_pinned_primary("primary")
     monkeypatch.setattr(
@@ -755,7 +755,7 @@ def test_windows_authorize_writes_a_restricted_command_for_a_native_path(monkeyp
     tag = Serve.key_tag(key)
     assert Serve.authorized_keys().read_text(encoding="utf-8").splitlines() == [
         rf'command="\"{executable}\" node serve-job --key {tag}",{KEY_RESTRICTIONS} '
-        f"ssh-ed25519 synthetic {KEY_COMMENT}"
+        f"ssh-ed25519 synthetic primary=primary {KEY_COMMENT}"
     ]
     assert Serve.unauthorize(tag)
 

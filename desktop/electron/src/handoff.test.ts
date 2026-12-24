@@ -215,6 +215,8 @@ describe("cross-computer chat handoff", () => {
       return { b, before, error, sent: run(a, "rev-parse", "HEAD") };
     }
     const text = (b: string, name: string) => fs.readFileSync(path.join(b, name), "utf8");
+    /** A file Git wrote: Git for Windows writes CRLF (core.autocrlf), which is the user's setting and stays in force. */
+    const fromGit = (b: string, name: string) => text(b, name).replaceAll("\r\n", "\n");
 
     it.each([
       { work: "nothing", meanwhile: () => undefined, status: "", saved: {}, staged: {} },
@@ -242,7 +244,7 @@ describe("cross-computer chat handoff", () => {
         expect(run(b, "status", "--porcelain")).toBe(status.trim());
         for (const [name, content] of Object.entries(saved)) expect(text(b, name)).toBe(content);
         for (const [name, content] of Object.entries(staged)) expect(run(b, "show", ":" + name)).toBe(content);
-        expect([text(b, "app/code.txt"), text(b, "app/gone.txt"), fs.existsSync(path.join(b, "app/new.txt"))]).toEqual(["original\n", "to be removed\n", false]);
+        expect([fromGit(b, "app/code.txt"), fromGit(b, "app/gone.txt"), fs.existsSync(path.join(b, "app/new.txt"))]).toEqual(["original\n", "to be removed\n", false]);
       }
     }, 30_000);
 
@@ -272,7 +274,7 @@ describe("cross-computer chat handoff", () => {
         const imported = fresh ? { "app/code.txt": "pending on the source\n", "app/new.txt": "untracked on the source\n" } : { "app/code.txt": "committed on the source\n" };
         const files: Record<string, string | null | undefined> = { ...imported, ...saved };
         for (const [name, content] of Object.entries(files)) {
-          expect(fs.existsSync(path.join(b, name)) ? text(b, name) : null).toBe(content);
+          expect(fs.existsSync(path.join(b, name)) ? (name in saved ? text : fromGit)(b, name) : null).toBe(content);
         }
         for (const [name, content] of Object.entries(staged)) expect(run(b, "show", ":" + name)).toBe(content);
         expect(run(b, "rev-parse", "HEAD")).toBe(sent);

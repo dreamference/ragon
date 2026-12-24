@@ -172,6 +172,24 @@ def test_wipe_revokes_too_and_sends_the_token_and_skips_unpair(paired, store):
     assert not any(file.exists() for file in certificates)
 
 
+def test_a_wipe_also_ends_the_key_of_another_account(paired, store, monkeypatch):
+    """#1756: the wipe is of one account; a key in another one stayed, and the record went."""
+    path, send = NodePairing.record_path(NODE_ID), NodePairing.run
+    path.write_text(json.dumps({**json.loads(path.read_text()), "other_accounts": {"guest": ""}}))
+
+    def lost(record, request, **options):
+        if record["user"] == "guest":
+            return subprocess.CompletedProcess([], 255, "", "no route to host")
+        return send(record, request, **options)
+
+    monkeypatch.setattr(NodePairing, "run", lost)
+    kept = NodeRemove.remove("spark-2", store, wipe=True)
+    assert not kept["removed"] and kept["wiped"] and "account guest" in kept["message"]
+    monkeypatch.setattr(NodePairing, "run", send)
+    assert NodeRemove.remove("spark-2", store, wipe=True)["removed"]
+    assert paired[-1] == "unpair" and not path.exists()
+
+
 def test_a_wipe_the_node_does_not_confirm_keeps_the_record_to_retry(paired, store, monkeypatch):
     monkeypatch.setattr(
         NodePairing,
@@ -270,7 +288,7 @@ def _installed(monkeypatch) -> tuple[Path, Path, str]:
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
     auth.write_text(
-        NodePairing.authorized_line("ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}")
+        NodePairing.authorized_line("ssh-ed25519 AAAAdeparting fixture", f"serve-job --key {TAG}")
         + "\n"
     )
     return auth, program / "ragon-admin", NodeServe.issue_wipe_token(TAG)
@@ -441,6 +459,26 @@ def test_authorize_prints_a_token_the_pairing_keeps(capsys):
     shown = NodePairing.keep_wipe_token(record, out)
     assert len(record["wipe_token"]) == 48 and "wipe-token" not in shown
     assert NodeServe.consume_wipe_token(NodeServe.key_tag(key), record["wipe_token"], spend=False)
+
+
+@pytest.mark.parametrize("local_only", [True, False])
+def test_a_pairing_that_was_not_confirmed_is_removed_on_a_machine_that_is_no_primary(
+    paired, store, monkeypatch, local_only
+):
+    """#1756: it said "No paired node named", and the key stayed there."""
+    NodePairing._save({**NodePairing.stored(NODE_ID), "unconfirmed": True})
+    requests = []
+
+    def run(_cls, _record, request, **_):
+        requests.append(request)
+        return subprocess.CompletedProcess([], 0, "unpaired\n", "")
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    assert NodeRemove.question("spark-2", wipe=False)
+    result = NodeRemove.remove(NODE_ID, store, local_only=local_only)
+    assert result["removed"] and NodePairing.stored(NODE_ID) is None
+    assert ("unpair" in requests) is not local_only
+    assert ("node-key" in result["unconfirmed"]) is local_only
 
 
 def test_r2_blocking_detach_the_node_did_not_confirm_is_not_reported_revoked(
@@ -657,7 +695,7 @@ def test_wipe_can_retry_an_interrupted_key_replacement(monkeypatch, capsys):
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
     departing = NodePairing.authorized_line(
-        "ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}"
+        "ssh-ed25519 AAAAdeparting fixture", f"serve-job --key {TAG}"
     )
     other = "ssh-ed25519 AAAAother fixture\n"
     auth.write_text(departing + "\n" + other)
@@ -691,7 +729,7 @@ def test_local_only_recovers_when_remote_confirmation_is_impossible(
     assert not (Path.home() / ".ragon" / "config.toml").exists()
     secondary_keys = tmp_path / "authorized_keys"
     departing = NodePairing.authorized_line(
-        "ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}"
+        "ssh-ed25519 AAAAdeparting fixture", f"serve-job --key {TAG}"
     )
     other = "ssh-ed25519 AAAAother fixture\n"
     secondary_keys.write_text(departing + "\n" + other if secondary == "lost reply" else other)
@@ -1084,3 +1122,90 @@ def test_a_pairing_takes_the_lock_of_the_pin_before_that_of_the_keys(monkeypatch
     monkeypatch.setattr(NodeAdminRuntime, "pairing_refusal", classmethod(refusal))
     assert (NodeServe.authorize if change == "authorize" else NodeServe.finish_pairing)(KEY_A)
     assert free == [True, True]
+
+
+# -- an unpair or a wipe whose answer was lost (#1751) ------------------------------------------------
+
+
+REFUSED = "u@10.0.0.2: Permission denied (publickey)."
+KEY_REFUSED = "refuses this primary's pairing key"
+
+
+class CutNode:
+    """A node over a connection that ends at `cut`; it refuses the key once it has dropped it."""
+
+    def __init__(self, monkeypatch, done, cut):
+        self.key, self.done, self.cut, self.asked = True, done, cut, []
+        monkeypatch.setattr(NodePairing, "run", self.run)
+
+    def run(self, _record, request, **_):
+        self.asked.append(request)
+        if not self.key:
+            return subprocess.CompletedProcess([], 255, "", REFUSED)
+        if self.cut == "before the request":
+            self.cut = "nowhere"
+            return subprocess.CompletedProcess([], 255, "", "Connection refused")
+        self.key = False
+        said = {"in the answer": self.done[:-2], "after the answer": self.done}.get(self.cut, "")
+        return subprocess.CompletedProcess([], 255, said, "Connection reset by peer")
+
+
+@pytest.mark.parametrize(("wipe", "done"), [(True, "wiped\n"), (False, "unpaired\n")])
+@pytest.mark.parametrize("cut", ["before the answer", "in the answer"])
+def test_the_run_after_a_lost_answer_says_that_the_node_refuses_the_key(
+    paired, store, monkeypatch, wipe, done, cut
+):
+    node = CutNode(monkeypatch, done, cut)
+    first = NodeRemove.remove("spark-2", store, wipe=wipe)
+    assert not first["removed"] and not first["wiped"]
+    assert "Connection reset by peer" in first["message"] and KEY_REFUSED not in first["message"]
+    again = NodeRemove.remove("spark-2", store, wipe=wipe)
+    # Nobody has seen the node: a new install refuses the key in the same words.
+    assert not again["removed"] and not again["wiped"]
+    assert KEY_REFUSED in again["message"] and "cannot check" in again["message"]
+    assert "--local-only" in again["message"]
+    kept = NodePairing.stored(NODE_ID)
+    assert "wipe_confirmed" not in kept and "unpair_confirmed" not in kept
+    assert len(node.asked) == 2
+    ended = NodeRemove.remove("spark-2", store, local_only=True)
+    assert ended["removed"] and not ended["wiped"] and ended["unconfirmed"] == ["node-key"]
+
+
+@pytest.mark.parametrize("said", ["", "; delete by hand on it: ~/.ragon"])
+@pytest.mark.parametrize(("wipe", "word"), [(True, "wiped"), (False, "unpaired")])
+def test_an_answer_that_arrived_before_the_connection_was_cut_counts(
+    paired, store, monkeypatch, wipe, word, said
+):
+    CutNode(monkeypatch, f"{word}{said if wipe else ''}\n", "after the answer")
+    result = NodeRemove.remove("spark-2", store, wipe=wipe)
+    assert result["removed"] and result["wiped"] is wipe and result["unconfirmed"] == []
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        (1, "not wiped: some of the data could not be deleted; retry wipe\n", ""),
+        (255, "not wiped: some of the data could not be deleted; retry wipe\n", "Connection reset"),
+        (1, "", "[Errno 13] Permission denied: '/home/u/.ssh/authorized_keys'"),
+        (255, "", f'Load key "/home/u/.ssh/ragon-node_ed25519": Permission denied\n{REFUSED}'),
+        (255, "", "Host key verification failed."),
+    ],
+)
+@pytest.mark.parametrize("wipe", [True, False])
+def test_a_refusal_for_another_reason_is_not_taken_for_a_dropped_key(
+    paired, store, monkeypatch, wipe, given
+):
+    code, out, err = given
+    answer = subprocess.CompletedProcess([], code, out, err)
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: answer)
+    result = NodeRemove.remove("spark-2", store, wipe=wipe)
+    assert not result["removed"] and not result["wiped"] and KEY_REFUSED not in result["message"]
+    reason = (out if wipe and out else err).strip().splitlines()
+    assert not reason or reason[-1] in result["message"]
+
+
+def test_a_wipe_cut_before_it_reached_the_node_is_done_by_the_next_run(paired, store, monkeypatch):
+    node = CutNode(monkeypatch, "wiped\n", "before the request")
+    assert not NodeRemove.remove("spark-2", store, wipe=True)["removed"] and node.key
+    node.cut = "after the answer"
+    assert NodeRemove.remove("spark-2", store, wipe=True)["wiped"]

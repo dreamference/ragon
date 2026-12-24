@@ -38,6 +38,7 @@ from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_requests import GRANT_TTL_S, PENDING_TTL_S, PairingRequests
+from dreamference.node.secondary_pairing import KEY_GONE
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from tests.test_e2e_node_pair import LOOPBACK, NODE_ID, NODE_USER, _missing, _start_node
@@ -406,6 +407,40 @@ def test_a_reply_lost_until_the_grant_ran_out_still_ends_in_one_membership(world
         command = _request(world)
         command.code()
         world.approve()
+    code, text = command.end()
+    assert code == 0 and MEMBER in text, text
+    _assert_one_member(world)
+
+
+@pytest.mark.parametrize("member", [False, True], ids=["reply-lost", "member"])
+def test_a_used_request_whose_key_was_removed_says_how_to_pair_again(world, member):
+    """#1559: each retry got the same answer, and advice about file permissions."""
+    command = _request(world)
+    command.code()
+    record = world.home / ".config/dreamference/pairing-request.json"
+    saved, complete = record.read_bytes(), world.service.pairing.complete
+
+    def commit_then_lose_the_reply(fields):
+        answer = complete(fields)
+        command.process.send_signal(signal.SIGKILL)
+        command.process.wait(timeout=30)
+        return answer
+
+    if not member:
+        world.service.pairing.complete = commit_then_lose_the_reply
+    world.approve()
+    command.end()
+    world.service.pairing.complete = complete
+    assert world.members() == [NODE_ID] and bool(world.follows()) is member
+    record.write_bytes(saved)  # a member's command was stopped just before it forgot its request
+    (world.home / ".ssh/authorized_keys").write_text("")
+
+    code, text = Command(world).end()
+    assert code == 1 and KEY_GONE.format(command="ragon-admin node request") in text, text
+    assert world.left_over() == [] and world.follows() is None
+    command = _request(world)
+    command.code()
+    world.approve()
     code, text = command.end()
     assert code == 0 and MEMBER in text, text
     _assert_one_member(world)

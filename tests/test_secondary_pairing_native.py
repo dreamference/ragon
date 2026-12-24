@@ -38,6 +38,7 @@ from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_requests import PENDING_TTL_S, PairingRequests
+from dreamference.node.secondary_pairing import KEY_GONE
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from tests import test_install_mac_node as mac
 from tests.test_cluster_certificates import authority  # noqa: F401 - the real certificate authority
@@ -231,6 +232,24 @@ def test_a_node_the_primary_cannot_reach_joins_with_the_next_run(pair):
     # No question is asked again: the admin has decided.
     pair.reachable = True
     code, text = _end(pair.command(), "")
+    assert code == 0 and MEMBER in text, text
+    assert pair.follows() == pair.id and not pair.record().exists()
+
+
+def test_a_used_request_whose_key_is_gone_is_closed_and_the_next_run_pairs(pair):
+    """#1559: each retry got the same answer, and advice about file permissions."""
+    gone = pair.home / "key-gone"
+    gone.touch()
+    command = pair.requested()
+    pair.approve()
+    code, text = _end(command)
+    assert code == 1 and KEY_GONE.format(command="ragon node request --switched-on") in text, text
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+    assert pair.follows() is None and not pair.record().exists()
+    gone.unlink()
+    command = pair.requested()
+    pair.approve()
+    code, text = _end(command)
     assert code == 0 and MEMBER in text, text
     assert pair.follows() == pair.id and not pair.record().exists()
 

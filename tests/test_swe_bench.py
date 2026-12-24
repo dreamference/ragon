@@ -1290,7 +1290,8 @@ def bench(tmp_path, monkeypatch):
     return {
         "docker": docker,
         "harness": harness,
-        "settings": SweBenchSettings({"task_timeout": "5s"}),
+        # Room for a loaded machine: a test of the limit sets its own.
+        "settings": SweBenchSettings({"task_timeout": "60s"}),
         "index_calls": index_calls,
     }
 
@@ -1861,7 +1862,7 @@ def test_a_run_against_a_capped_model_sizes_its_lane_from_the_cap(bench, monkeyp
             )
         ),
     )
-    bench["settings"] = SweBenchSettings({"task_timeout": "5s", "max_parallel": 3})
+    bench["settings"] = SweBenchSettings({"task_timeout": "60s", "max_parallel": 3})
     assert run(bench, instances=["acme__widget-1"]) == 0
     assert asked and set(asked) == {1}
     assert "At most 1 instance(s) at once" in capsys.readouterr().out

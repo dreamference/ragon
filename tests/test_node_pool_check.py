@@ -772,6 +772,19 @@ def test_a_listed_node_without_a_speed_is_shown(cluster, capsys):
     assert set(shown) <= set(capsys.readouterr().out.splitlines())
 
 
+def test_a_node_whose_pairing_is_not_confirmed_is_not_listed(cluster, capsys):
+    """#1756: its record is there from before the key was sent, and nobody has said who it is."""
+    cluster.pair(NODE)
+    cluster.node(NODE, "a")
+    NodePairing._save({**NodePairing.stored(NODE), "unconfirmed": True})
+    assert NodePoolCheck.run() == 0
+    assert DoorNodeList.rows() == {}
+    assert "its pairing is not confirmed" in capsys.readouterr().out
+    NodePairing.publish(NodePairing.stored(NODE))
+    assert NodePoolCheck.run() == 0
+    assert row()["tested"]
+
+
 def test_the_builds_of_one_model_are_entries_of_the_matrix():
     assert all(key in MATRIX for builds in SAME_MODEL for key in builds)
     assert NodeSelfTest.shipped(build(SYNC_KEY)) == SYNC_KEY

@@ -526,6 +526,7 @@
 /ragon-rs/src/images.rs                          @dreamference/web
 
 /desktop/ui/src/admin/AdminPassword.test.tsx      @dreamference/desktop
+/desktop/ui/src/adminPrompt.window.test.tsx       @dreamference/desktop
 /desktop/ui/src/admin/restRequest.ts             @dreamference/desktop
 /desktop/ui/src/admin/restRequest.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/restRequestEdges.test.ts    @dreamference/desktop
@@ -726,6 +727,7 @@
 /tests/test_node_api_command.py                @dreamference/nodes
 /dreamference/node/pairing_completion.py        @dreamference/nodes
 /dreamference/node/pairing_proof.py             @dreamference/nodes
+/tests/test_pairing_commands.py                 @dreamference/nodes
 /tests/test_pairing_requests.py                 @dreamference/nodes
 /dreamference/node/secondary_pairing.py          @dreamference/nodes
 /dreamference/node/secondary_pairing_record.py   @dreamference/nodes
@@ -752,8 +754,12 @@
 /dreamference/node/door_node_list.py             @dreamference/nodes
 /dreamference/node/node_certificate.py           @dreamference/nodes
 /dreamference/node/node_certificate_receiver.py  @dreamference/nodes
+/dreamference/node/key_accounts.py               @dreamference/nodes
+/dreamference/node/key_line.py                   @dreamference/nodes
+/dreamference/node/key_stays_error.py            @dreamference/nodes
 /dreamference/node/node_leave.py                 @dreamference/nodes
 /dreamference/node/removed_nodes.py              @dreamference/nodes
+/tests/test_key_accounts.py                      @dreamference/nodes
 /tests/test_node_leave.py                        @dreamference/nodes
 /dreamference/node/node_primary_only.py          @dreamference/nodes
 /dreamference/node/cluster_upgrade.py            @dreamference/nodes
@@ -936,7 +942,9 @@
 /ragon-rs/vectors/night-repo-slugs.json         @dreamference/nodes
 /ragon-rs/src/node_command.rs                    @dreamference/nodes
 /ragon-rs/src/node_pairing.rs                    @dreamference/nodes
+/ragon-rs/tests/fixtures/node_key_lines.json      @dreamference/nodes
 /ragon-rs/src/node_request.rs                    @dreamference/nodes
+/ragon-rs/src/pairing_commands_tests.rs          @dreamference/nodes
 /ragon-rs/src/node_model_transfer.rs             @dreamference/nodes
 /ragon-rs/model-transfer/Cargo.toml              @dreamference/nodes
 /ragon-rs/model-transfer/src/lib.rs              @dreamference/nodes

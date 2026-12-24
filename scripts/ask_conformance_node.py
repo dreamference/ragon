@@ -58,6 +58,7 @@ import ask_conformance_seed as seeding  # noqa: E402
 import ask_conformance_stage_a as stage_a  # noqa: E402
 from ask_conformance_staging import write_member_record  # noqa: E402
 
+from dreamference.link_or_copy import link_or_copy  # noqa: E402
 from dreamference.node.node_admin_runtime import NodeAdminRuntime  # noqa: E402
 from dreamference.node.node_pairing import INFO_OPERATION, NodePairing  # noqa: E402
 from dreamference.node.node_serve import NodeServe  # noqa: E402
@@ -351,7 +352,8 @@ def authorize(home: Path, member: Path, admin: Path, primary_id: str, member_id:
         NodeAdminRuntime.choose_primary(primary_id)
         installed = member / ".local" / "bin" / "ragon-admin"
         installed.parent.mkdir(parents=True)
-        installed.symlink_to(admin)  # where NodeServe.admin_executable finds a node's install
+        # Where NodeServe.admin_executable finds a node's install.
+        link_or_copy(installed, Path(admin))
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             authorised = NodeServe.authorize(decorated)

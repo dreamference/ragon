@@ -276,7 +276,10 @@ fn a_node_keeps_to_its_first_primary() {
     keep(&primary.pairing_key(PRIMARY, NODE)).unwrap();
     keep(&primary.pairing_key(PRIMARY, NODE)).unwrap();
     let held = fs::read(&path).unwrap();
-    assert!(keep(&primary.pairing_key(OTHER, NODE)).unwrap_err().contains(PRIMARY));
+    let said = keep(&primary.pairing_key(OTHER, NODE)).unwrap_err();
+    assert!(said.contains(PRIMARY));
+    // Tracker #1559: deleting the pin leaves the former primary's SSH key where it is.
+    assert!(said.contains(&format!("removes the SSH key of {PRIMARY} from the .ssh/authorized_keys")), "{said}");
     assert!(keep(&Primary::new().pairing_key(PRIMARY, NODE)).unwrap_err().contains("another key"));
     assert_eq!(fs::read(&path).unwrap(), held);
 }
@@ -848,7 +851,7 @@ fn an_answer_of_the_former_primary_that_waited_is_not_installed() {
     let (at, pin) = (home.0.clone(), primary_pin::path(&home.0));
     let lock = directory(&home.0).with_extension("lock");
     let said = behind_the_lock(&lock, move || serve(&at, INSTALL_OPERATION, &package), || fs::remove_file(&pin).unwrap());
-    assert!(said.unwrap_err().contains("follows no primary"));
+    assert!(said.unwrap_err().contains(&format!("follows no primary: add the node again on the primary with `ragon-admin node add {NODE}`")));
 }
 
 /// A node whose service has an account of its own, as an installed Mac node: the paired account's
