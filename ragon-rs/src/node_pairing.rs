@@ -1847,3 +1847,7 @@ mod tests {
         assert_eq!(with_probe_promoted(&staged, "ssh-ed25519 AAAAother b", &command).unwrap(), None);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "node_pair_ends_tests.rs"]
+mod ends_tests;
