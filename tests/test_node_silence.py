@@ -185,9 +185,9 @@ def test_a_slow_first_answer_inside_the_limit_is_waited_for(tmp_path):
 class App:
     """`ragon app-server`, which the web page and the desktop app talk to, over its standard streams."""
 
-    def __init__(self, env: dict, work: Path):
+    def __init__(self, env: dict, work: Path, args=()):
         self.proc = subprocess.Popen(
-            [_binary(), "app-server"],
+            [_binary(), *args, "app-server"],
             cwd=work,
             env=env,
             stdin=subprocess.PIPE,
@@ -202,6 +202,7 @@ class App:
         self.send({"method": "initialized"})
         started = self.call("thread/start", {"cwd": str(work)})
         self.thread = started["result"]["thread"]["id"]
+        self.provider = started["result"]["modelProvider"]
 
     def _pump(self) -> None:
         for line in self.proc.stdout:
@@ -264,6 +265,25 @@ def test_a_slow_first_answer_is_waited_for_in_the_web_and_desktop_apps(tmp_path)
     app = App(env, work)
     try:
         assert app.turn(30) == "completed", app.warnings
+        assert node.turns == 1 and not any("was stopped" in w for w in app.warnings), app.warnings
+    finally:
+        app.close()
+        node.close()
+
+
+def test_a_provider_of_the_users_own_keeps_its_slow_first_answer(tmp_path):
+    # Only Ragon's own provider has the limit before the headers: Codex sets none for the others.
+    node = Node("slow", delay=10)
+    env, work = _set_up(tmp_path, node, idle=300, network=300)
+    with (tmp_path / "codex" / "config.toml").open("a") as config:
+        config.write(
+            '\n[model_providers.mine]\nname = "mine"\nwire_api = "responses"\n'
+            f'base_url = "http://127.0.0.1:{node.port}/v1"\nstream_idle_timeout_ms = 6000\n'
+        )
+    app = App(env, work, ("-c", "model_provider=mine"))
+    try:
+        assert app.provider == "mine"
+        assert app.turn(40) == "completed", app.warnings
         assert node.turns == 1 and not any("was stopped" in w for w in app.warnings), app.warnings
     finally:
         app.close()

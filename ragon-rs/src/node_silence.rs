@@ -604,6 +604,49 @@ mod tests {
         assert!(matches!(threads["other"].wait.phase, Phase::Sent(_)));
     }
 
+    /// Keeps what is said, and takes longer over each line than the other watcher's next look.
+    #[derive(Default)]
+    struct SlowSink(Mutex<Vec<String>>);
+
+    impl ExtensionEventSink for SlowSink {
+        fn emit(&self, _event: codex_protocol::protocol::Event) {}
+
+        fn emit_warning(&self, warning: ExtensionWarning) {
+            locked(&self.0).push(warning.message);
+            std::thread::sleep(TICK * 3);
+        }
+    }
+
+    #[test]
+    fn two_sub_agents_that_fall_silent_together_end_their_conversation_once() {
+        let thread = || {
+            let mut wait = Wait::new(Instant::now());
+            wait.sent(Instant::now());
+            let (session, node) = ("root".to_string(), "box".to_string());
+            let limits = Limits { answer: Duration::ZERO, network: None };
+            Thread { limits, node, session, wait, watched: true }
+        };
+        let sink = Arc::new(SlowSink::default());
+        let silence = Arc::new(Silence {
+            sink: sink.clone(),
+            threads: Mutex::new(HashMap::from([("one".to_string(), thread()), ("two".to_string(), thread())])),
+        });
+        // Each watcher on a thread of its own, so that one looks while the other speaks.
+        let watchers = ["one", "two"].map(|id| {
+            let silence = silence.clone();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+                runtime.block_on(silence.watch(id.to_string()));
+            })
+        });
+        for watcher in watchers {
+            watcher.join().unwrap();
+        }
+        let said = locked(&sink.0);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(shown(&said[0]), "{said:?}");
+    }
+
     #[test]
     fn time_asleep_does_not_count() {
         let t = Instant::now();
