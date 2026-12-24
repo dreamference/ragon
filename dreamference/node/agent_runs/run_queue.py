@@ -60,7 +60,7 @@ class AgentRunQueue:
             used: The memory a run uses now in bytes, 0 when unknown, None once it has ended.
             available: The free memory in bytes, None when it cannot be read.
             others: The memory limit and the present use of each run that has a queue of its own
-                and still counts here: Night Shift's tasks.
+                and still counts here: Night Shift's tasks. While it raises OSError none starts.
             clock: The wall clock, only for whether a starter still asks for its runs.
             launched: Whether a run that `used` counts has really begun; one that has not may still
                 fail to, and keeps its place in line until then.
@@ -208,7 +208,11 @@ class AgentRunQueue:
         """Whether a run may start beside `held`, by Admin's limit, Night Shift and the memory now."""
         limit = self._limit()
         most = LIMIT_UNREADABLE if limit is None else limit
-        places = [*self._others(), *((other.memory_bytes, used) for other, used in held.items())]
+        try:
+            others = self._others()
+        except OSError:
+            return False  # one that cannot be read now may run
+        places = [*others, *((other.memory_bytes, used) for other, used in held.items())]
         under = most <= 0 or len(places) < most
         return under and RunMemory.fits(run.memory_bytes, self._available(), places)
 
