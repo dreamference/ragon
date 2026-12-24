@@ -882,3 +882,13 @@ fn a_watchdog_that_others_can_write_is_not_run() {
     std::fs::set_permissions(watchdog(&node), std::fs::Permissions::from_mode(0o777)).unwrap();
     refused(&node, "anyone can write it");
 }
+
+#[test]
+fn a_watchdog_in_a_prefix_that_others_can_write_is_not_run() {
+    let node = node();
+    watchdog(&node);
+    // An earlier run took the node's own ragon.
+    std::fs::remove_file(node.mac.prefix.join("bin/ragon")).unwrap();
+    std::fs::set_permissions(&node.mac.prefix, std::fs::Permissions::from_mode(0o775)).unwrap();
+    refused(&node, "others can put another program there");
+}
