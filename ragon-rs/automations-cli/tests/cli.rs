@@ -1671,9 +1671,14 @@ fn an_https_primary_is_trusted_through_the_join_pin_alone() {
 
 /// The TLS of the machine `node` of a cluster that is or was its primary, at this machine's address.
 fn cluster_tls_config(ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, node: &str) -> rustls::ServerConfig {
+    tls_config_of(ca, "ragon-primary", vec![lan_ip().to_string(), format!("{node}.node.ragon.internal")])
+}
+
+/// The TLS of a machine with a certificate of that organization.
+fn tls_config_of(ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, organization: &str, names: Vec<String>) -> rustls::ServerConfig {
     let key = rcgen::KeyPair::generate().unwrap();
-    let mut params = rcgen::CertificateParams::new(vec![lan_ip().to_string(), format!("{node}.node.ragon.internal")]).unwrap();
-    params.distinguished_name.push(rcgen::DnType::OrganizationName, "ragon-primary");
+    let mut params = rcgen::CertificateParams::new(names).unwrap();
+    params.distinguished_name.push(rcgen::DnType::OrganizationName, organization);
     let cert = params.signed_by(&key, ca).unwrap();
     rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
@@ -1681,6 +1686,24 @@ fn cluster_tls_config(ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, node: &st
         .with_no_client_auth()
         .with_single_cert(vec![cert.der().clone()], key.serialize_der().try_into().unwrap())
         .unwrap()
+}
+
+/// Tracker #2507: a certificate that no cluster signed passes under the authority a person wrote down for
+/// it, whatever organization it is of, with another primary signed in to.
+#[test]
+fn a_primary_with_a_certificate_of_ones_own_is_still_asked() {
+    let h = Harness::new();
+    let ca = fixture_ca();
+    std::fs::create_dir_all(h.env.codex_home.join("web")).unwrap();
+    std::fs::write(h.env.codex_home.join("web/primary-ca.pem"), ca.pem()).unwrap();
+    std::fs::write(h.env.codex_home.join("auth.json"), r#"{"version":2,"active":"primary-node","entries":{}}"#).unwrap();
+    let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+    let mut env = h.env.clone();
+    env.primary_api_url = Some(format!("https://{}", listener.local_addr().unwrap()));
+    env.api_cookie = Some("ragon_device=synthetic-fixture".into());
+    let _request = serve_tls_once(listener, tls_config_of(&ca, "Example", vec![lan_ip().to_string()]));
+    let reply = ApiClient::primary(&env).unwrap().unwrap().request("GET", "/api/automations", None).unwrap();
+    assert_eq!(reply.body["automations"][0]["id"], "tls-only-job");
 }
 
 /// Tracker #2507: a former primary still has a certificate with the cluster's names. It gets no cookie,

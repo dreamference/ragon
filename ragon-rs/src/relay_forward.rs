@@ -72,9 +72,10 @@ impl Upstream {
     }
 }
 
-/// A client TLS configuration that trusts `ca_pem` alone, never the system roots.
-pub fn tls_config(ca_pem: &str) -> Result<Arc<rustls::ClientConfig>, String> {
-    ragon_web_server::accounts_forward::tls_config(ca_pem)
+/// A client TLS configuration for calls to the primary `node_id` at `url`: that primary alone, by its
+/// pinned `ca_pem`, never the system roots.
+pub fn tls_config(ca_pem: &str, node_id: &str, url: &str) -> Result<Arc<rustls::ClientConfig>, String> {
+    crate::auth::pin::trust(ca_pem.as_bytes(), node_id, url).config().map(Arc::new).map_err(|why| format!("pinned CA: {why}"))
 }
 
 /// Accepts on `listener` until the process ends, at most `limit` connections at once.
@@ -372,7 +373,8 @@ fn primary_pin(home: &Path, url: &str) -> Result<(String, Pin), String> {
 pub(crate) fn primary_tls(url: &str) -> Result<(String, Arc<rustls::ClientConfig>), String> {
     let home = crate::auth::local::ragon_home().ok_or("cannot find the Ragon home")?;
     let (id, pin) = primary_pin(&home, url)?;
-    Ok((id, tls_config(&pin.pem)?))
+    let tls = tls_config(&pin.pem, &id, url)?;
+    Ok((id, tls))
 }
 
 /// `--watch <id>` beside `--remote`: the listener is started and `--remote` pointed at it. Without
