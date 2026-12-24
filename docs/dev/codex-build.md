@@ -167,6 +167,8 @@ One patch is counted outside the cap: `0055-ragon-shared-realtime` (5,699 bytes;
 
 `0062-advisor-stream` (1,020 bytes, tracker issue #224) and `0064-advisor-ui-progress` (4,572 bytes, tracker issue #225) have allowances of their own too, and do nothing unless `[features] advisor_stream` is on. While an Advisor hook runs, 0062 shows its first words in the terminal's status line, and 0064 sends them as `advisor/progress` to every window that is subscribed to the thread. The notification is raw JSON, so the generated protocol files stay as they are. Which hook is followed is decided in `ragon-rs/src/advise.rs`.
 
+`0065-ragon-home-settings` (360 bytes, tracker issue #2009) has an allowance of its own too: Codex warns at the start about settings it does not know, and it named Ragon's own among them. The hook leaves out the ones in `ragon-rs/home_settings.rs`, which are those Ragon reads from the agent's `config.toml`. A typo is still named, and so is a setting that Ragon reads only from `~/.config/dreamference/config.toml`. `--strict-config` still refuses all of them. `tests/test_home_settings.py` fails when the sources read a switch that nobody has sorted into one of the two files.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.

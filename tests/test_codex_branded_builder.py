@@ -637,6 +637,9 @@ def test_the_patches_stay_small():
     # Tracker #1260: 0063 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
     # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
     assert sizes.pop("0063-node-silence-in-transcript.patch") <= 397
+    # Tracker #2009: 0065 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
+    # ignored settings. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0065-ragon-home-settings.patch") <= 360
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
