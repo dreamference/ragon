@@ -746,7 +746,8 @@ class NodePairing:
             if not now.get("address_fixed"):
                 now.pop(ADDRESS_KEY, None)
             cls._save(now)
-            record.update(now)
+            # A request to another account of the node stays one to that account.
+            record.update({**now, "user": record.get("user", now.get("user"))})
         return True
 
     @classmethod
