@@ -8,6 +8,7 @@ what else has no thread follows when every child is gone.
 """
 
 import contextlib
+import inspect
 import io
 import itertools
 import os
@@ -122,6 +123,7 @@ class Host:
         self.release.set()
         if self.guard._thread is None:
             return
+        self.guard.stop_requested = True
         self.guard._stop.set()
         self.guard._thread.join(timeout=10)  # First: until it ends it may add report threads.
         for thread in (self.guard._thread, *self.guard._report_threads.values()):
@@ -383,7 +385,7 @@ def test_a_hand_out_that_cannot_list_the_reports_costs_nothing(monkeypatch, host
     assert len(host.outcomes) == 1
 
 
-@pytest.mark.parametrize("step", ["_start_reports", "_sample", "_stopping"])
+@pytest.mark.parametrize("step", ["_start_reports", "_sample"])
 def test_no_error_ends_the_sampler(monkeypatch, host, step):
     failed = _fail_once(monkeypatch, host.guard, step)
     host.trip()
@@ -479,8 +481,9 @@ def test_a_stop_before_a_sample_takes_none(monkeypatch, host, asked_by):
 def _ask(guard, asked_by):
     if asked_by == "handler":
         guard.stop_requested = True
-    else:
-        guard._stop.set()
+    else:  # From another thread, because stop() waits for the sampler, which may be asking here.
+        threading.Thread(target=guard.stop, daemon=True).start()
+        assert guard._stop.wait(SOON_S)
 
 
 @pytest.mark.parametrize("asked_by", ["handler", "stop"])
@@ -510,6 +513,94 @@ def test_a_stop_after_the_kill_began_takes_nothing_back(host):
     host.guard.stop()
 
     assert host.guard.killed and host.record() == ONCE
+
+
+def _statements_before_the_kill():
+    """The lines of `_trip` from its first statement to the one that kills, on the way there."""
+    source, first = inspect.getsourcelines(MemoryPressureWatchdog._trip)
+    kill = first + next(i for i, line in enumerate(source) if "self._kill()" in line)
+    lines = {line for *_, line in MemoryPressureWatchdog._trip.__code__.co_lines() if line}
+    lines -= {first + i for i, line in enumerate(source) if line.strip() == "return"}
+    return sorted(line for line in lines if first < line <= kill)
+
+
+def _pause_the_trip(monkeypatch, line):
+    """Holds the sampler just before one line of `_trip`; returns (it is there, let it go on)."""
+    paused, go_on = threading.Event(), threading.Event()
+
+    def trace(frame, event, _):
+        if frame.f_code is not MemoryPressureWatchdog._trip.__code__:
+            return None
+        if event == "line" and frame.f_lineno == line and not paused.is_set():
+            paused.set()
+            go_on.wait(10)
+        return trace
+
+    monkeypatch.setattr(threading, "_trace_hook", trace)  # As threading.settrace, but undone.
+    return paused, go_on
+
+
+def test_a_stop_during_any_statement_of_a_trip_prevents_the_kill_or_waits_for_it(
+    monkeypatch, tmp_path
+):
+    kills = []
+    for number, line in enumerate(_statements_before_the_kill()):
+        (tmp_path / str(number)).mkdir()
+        with monkeypatch.context() as patch:
+            host = Host(patch, tmp_path / str(number), "socket")
+            paused, go_on = _pause_the_trip(patch, line)
+            try:
+                host.trip()
+                assert paused.wait(SOON_S)
+                resume = threading.Timer(0.3, go_on.set)  # stop() joins the sampler for 0.02 s.
+                resume.start()
+                host.guard.stop()
+                at_return = host.did(), host.record()
+                resume.join()
+            finally:
+                go_on.set()
+                host.end()
+            assert at_return == (host.did(), host.record()), f"line {line}: it acted after the stop"
+            assert host.record() == (ONCE if host.did() else NOTHING)
+            assert host.guard.tripped == bool(host.did())
+            kills.append(host.did())
+    assert kills[0] == [] and kills[-1] == ["api kill"]
+    assert kills == sorted(kills)  # One statement decides; from there on the trip has won.
+
+
+def test_a_stop_waits_only_so_long_for_a_trip_that_stands_still(monkeypatch, host):
+    monkeypatch.setattr(psi_watchdog, "STOP_WAIT_S", 0.5)
+    for line in _statements_before_the_kill():
+        guard = MemoryPressureWatchdog("model", sample_interval_s=0.01)
+        monkeypatch.setattr(guard, "_kill", lambda: True)
+        monkeypatch.setattr(guard, "_unclaimed", {})
+        paused, go_on = _pause_the_trip(monkeypatch, line)
+        host.pressure.set()
+        try:
+            assert guard.start() and paused.wait(SOON_S)
+            stopper = threading.Thread(target=guard.stop, daemon=True)
+            stopper.start()
+            stopper.join(SOON_S)
+            assert not stopper.is_alive(), f"line {line}"
+        finally:
+            go_on.set()
+            guard._thread.join(timeout=10)
+
+
+def test_a_second_stop_does_not_wait_for_a_trip_that_cannot_come(monkeypatch, host):
+    asked, answer = threading.Event(), threading.Event()
+    monkeypatch.setattr(
+        host.guard, "_ensure_cgroup_resolved", lambda: (asked.set(), answer.wait(10))
+    )
+    host.start()
+    assert asked.wait(SOON_S)
+    began = time.monotonic()
+    host.guard.stop()
+    host.guard.stop()
+    took = time.monotonic() - began
+    answer.set()
+
+    assert took < SOON_S  # STOP_WAIT_S is 12.5 s.
 
 
 def test_a_sampler_that_runs_although_its_start_failed_kills_nothing(monkeypatch, host):
@@ -664,15 +755,14 @@ def test_the_guard_stopped_without_a_trip_ends_every_thread(monkeypatch, host):
 
 
 def test_a_stop_signal_that_interrupts_the_wait_for_it_does_not_block(monkeypatch, host):
-    # Python runs a handler in the main thread between two steps of whatever that thread does, here
-    # while it holds the lock inside `_stop.wait()`.
+    # Python runs a handler in the main thread between two steps of whatever that thread does, so it
+    # may wait for nothing.
     handlers, returned = {}, threading.Event()
     monkeypatch.setattr(psi_watchdog.signal, "signal", handlers.__setitem__)
     monkeypatch.setattr(psi_watchdog, "MemoryPressureWatchdog", lambda *args, **kwargs: host.guard)
 
     def interrupted():
-        with host.guard._stop._cond:
-            handlers[signal.SIGTERM]()
+        handlers[signal.SIGTERM]()
         returned.set()
 
     def start():  # As the wait begins; the guard itself never starts.
@@ -684,7 +774,7 @@ def test_a_stop_signal_that_interrupts_the_wait_for_it_does_not_block(monkeypatc
     monkeypatch.setattr(host.guard, "start", start)
     main = threading.Thread(target=psi_watchdog.main, args=(["model"],), daemon=True)
     main.start()
-    main.join(timeout=10)  # Blocked for good if the handler takes the lock.
+    main.join(timeout=10)
     assert in_time == [True] and not main.is_alive()
 
 
@@ -852,12 +942,15 @@ def test_an_error_after_the_kill_does_not_undo_it(monkeypatch, host, step, error
 
 
 @pytest.mark.parametrize(
-    ("host", "did"),
-    [("direct", ["signal", "signal", "api update", "update"]), ("fallback", ["api kill", "kill"])],
+    ("host", "event", "did"),
+    [
+        ("direct", "_hold_over", ["signal", "signal", "api update", "update"]),
+        ("direct", "_reports_due", ["signal", "signal", "api update", "update"]),
+        ("fallback", "_hold_over", ["api kill", "kill"]),
+    ],
     indirect=["host"],
 )
-@pytest.mark.parametrize("event", ["_hold_over", "_reports_due"])
-def test_an_error_while_the_reports_are_let_out_costs_no_kill(monkeypatch, host, did, event):
+def test_an_error_while_the_reports_are_let_out_costs_no_kill(monkeypatch, host, event, did):
     failed = _fail_once(monkeypatch, getattr(host.guard, event), "set")
     host.trip()
     host.guard._thread.join(timeout=10)

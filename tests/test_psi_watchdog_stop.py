@@ -461,6 +461,143 @@ def test_the_guard_process_without_a_sampler_ends_with_an_error(tmp_path):
     assert "stopped sampling" in (tmp_path / "out").read_text()
 
 
+# One failed allocation in each statement of the module that runs while a child does.
+CHILD_PROCESS = """
+import json, subprocess, sys, threading, time
+import _testcapi
+from dreamference.vllm_server import psi_watchdog
+
+command, room, skip = sys.argv[1], sys.argv[2], int(sys.argv[3])
+source = psi_watchdog.__file__
+LIMIT_S = 0.15
+psi_watchdog.REPORT_HOLD_S = 0.03
+psi_watchdog.DOCKER_CLI_LIMIT_S = psi_watchdog.INBOX_TIMEOUT_S = LIMIT_S
+psi_watchdog.which = lambda command: command
+threading.excepthook = lambda *_: None
+popen, children = subprocess.Popen, []
+
+def launch(argv, **kwargs):
+    children.append(popen(["sleep", "60"], **kwargs))
+    return children[-1]
+
+subprocess.Popen = launch
+start = threading.Thread.start
+
+def no_room(thread):
+    raise RuntimeError("can't start new thread")
+
+def attempt(cut):
+    guard = psi_watchdog.MemoryPressureWatchdog("stand-in")
+    guard._unclaimed = dict.fromkeys(guard._unclaimed, lambda line: None)
+    guard._report_outcome = lambda *_: None
+    guard._trip_reading = ("avg60", 27.0, 60.0)
+    threading.Thread.start = start
+    if room == "threads":  # There before the walk: one that runs out of memory as it starts is
+        guard._start_reports()  # another matter.
+    threading.Thread.start = no_room
+    seen = []
+    before = len(children)
+
+    def trace(frame, event, _):
+        if frame.f_code.co_filename != source:
+            return None
+        if event == "line" and len(children) > before:
+            seen.append((frame.f_code.co_name, frame.f_lineno))
+            if len(seen) == cut:
+                sys.settrace(None)
+                _testcapi.set_nomemory(skip, skip + 1)
+        return trace
+
+    began = time.monotonic()
+    sys.settrace(trace)
+    try:
+        if command == "docker":
+            guard._docker_cli("kill")
+        else:
+            guard._report_to_inbox("line")
+    except Exception:
+        pass
+    finally:
+        sys.settrace(None)
+        _testcapi.remove_mem_hooks()
+    took = time.monotonic() - began
+    child = children[-1]
+    left = child.returncode is None or took > LIMIT_S + 2.5
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+    guard._reports_due.set()
+    guard._kill_over.set()
+    for thread in guard._report_threads.values():
+        if thread is not None and thread.ident is not None:
+            thread.join(5)
+    return seen, left
+
+cut, bad = 0, []
+while True:
+    cut += 1
+    seen, left = attempt(cut)
+    if left:
+        bad.append(seen[-1])
+    if len(seen) < cut:
+        break
+print(json.dumps({"cuts": cut - 1, "bad": bad}))
+"""
+
+
+@linux_only
+@pytest.mark.parametrize("skip", [0, 1, 2, 5])
+@pytest.mark.parametrize(
+    ("command", "room"), [("docker", "threads"), ("docker", "none"), ("inbox", "none")]
+)
+def test_a_child_is_reaped_at_its_deadline_wherever_memory_runs_out(tmp_path, command, room, skip):
+    pytest.importorskip("_testcapi")
+    walk = subprocess.run(
+        [sys.executable, "-c", CHILD_PROCESS, command, room, str(skip)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]},
+        cwd=Path(__file__).parents[1],
+    )
+    assert walk.returncode == 0, walk.stderr
+    seen = json.loads(walk.stdout)
+    assert seen["cuts"] > (10 if command == "docker" else 2)
+    assert seen["bad"] == [], "a child that outlived its deadline or was not reaped"
+
+
+GATE_PROCESS = """
+import threading, _testcapi
+from dreamference.vllm_server.open_once_gate import OpenOnceGate
+
+gate, waiting = OpenOnceGate(), []
+threads = [threading.Thread(target=lambda: waiting.append(gate.wait(10))) for _ in range(3)]
+[thread.start() for thread in threads]
+closed = gate.is_set(), gate.wait(0.01)
+_testcapi.set_nomemory(0)  # From here on every allocation fails.
+first = gate.set()
+second = gate.set()
+_testcapi.remove_mem_hooks()
+[thread.join(10) for thread in threads]
+assert closed == (False, False)
+assert (first, second, gate.is_set(), gate.wait(0)) == (True, False, True, True)
+assert waiting == [True] * 3
+"""
+
+
+@linux_only
+def test_opening_a_gate_needs_no_memory_and_wakes_everyone_who_waits():
+    pytest.importorskip("_testcapi")
+    done = subprocess.run(
+        [sys.executable, "-c", GATE_PROCESS],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=Path(__file__).parents[1],
+    )
+    assert done.returncode == 0, done.stderr
+
+
 @linux_only
 def test_a_full_disk_costs_only_the_reports_it_holds(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
