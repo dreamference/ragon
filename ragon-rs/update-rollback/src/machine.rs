@@ -9,6 +9,8 @@ use crate::boot::{self, Job, Tool};
 use crate::containers;
 #[cfg(unix)]
 use crate::entries::Entries;
+#[cfg(windows)]
+use crate::services::Entries;
 #[cfg(target_os = "linux")]
 use crate::units::{UnitFolder, Units, account_of};
 use crate::{Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os};
@@ -120,6 +122,26 @@ pub fn switched_on(config: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// One service of Windows.
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Service {
+    pub name: String,
+    /// Its command line, as it is stored.
+    pub command: String,
+    pub account: String,
+    /// No other service runs in its program.
+    pub alone: bool,
+}
+
+/// The service manager of Windows, or a stand-in.
+#[cfg(windows)]
+pub trait Services {
+    fn all(&self) -> Result<Vec<Service>>;
+    /// Change the command line and nothing else. Returns only when that survives loss of power.
+    fn set(&self, name: &str, command: &str) -> Result<()>;
+}
+
 /// This machine, as far as this version knows it. The engine asks for [`Host::stores`] and
 /// [`Host::guards`] before every rollback. Both refuse, so nothing that would change the machine is
 /// reached.
@@ -136,6 +158,8 @@ pub struct Machine<'a> {
     /// Docker's own folder. `None`: no node, or no Docker, so nothing that Docker could start.
     #[cfg(target_os = "linux")]
     pub docker: Option<PathBuf>,
+    #[cfg(windows)]
+    pub services: &'a dyn Services,
     /// `systemctl`, `launchctl` or `schtasks`.
     pub tool: Tool,
 }
@@ -166,6 +190,8 @@ impl<'a> Machine<'a> {
                 .venv
                 .as_ref()
                 .and_then(|_| containers::data_folder()),
+            #[cfg(windows)]
+            services: &os::ServiceManager,
             tool: boot::tool,
         }
     }
@@ -201,7 +227,6 @@ impl<'a> Machine<'a> {
 }
 
 /// What is done with the starts of all services.
-#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Starts {
     Check,
@@ -272,6 +297,23 @@ impl Machine<'_> {
     }
 }
 
+#[cfg(windows)]
+impl Machine<'_> {
+    fn starts(&self, what: Starts) -> Result<()> {
+        let entries = Entries {
+            layout: &self.place.layout(self.folders),
+            rescue: &self.folders.rescue(),
+            services: self.services,
+        };
+        match what {
+            Starts::Check => entries.check(),
+            Starts::Guard => entries.guard(),
+            Starts::Restore => entries.restore(),
+            Starts::Verify => entries.verify(),
+        }
+    }
+}
+
 fn unknown<T>() -> Result<T> {
     Err(NOT_YET.into())
 }
@@ -289,16 +331,12 @@ impl Host for Machine<'_> {
     fn needs_administrator(&self) -> bool {
         true
     }
-    #[cfg(unix)]
     fn guards(&self) -> Result<()> {
         self.starts(Starts::Verify)?;
         self.with_job(|job| job.verify())?;
-        self.containers()
-    }
-    #[cfg(windows)]
-    fn guards(&self) -> Result<()> {
-        self.with_job(|job| job.verify())?;
-        unknown()
+        #[cfg(unix)]
+        self.containers()?;
+        Ok(())
     }
     /// Refuses as long as one part is missing, so no record is written that could not be undone.
     fn can_set_up(&self) -> Result<()> {
@@ -308,11 +346,9 @@ impl Host for Machine<'_> {
                 "This version cannot set update rollback up yet: it lacks {MISSING}. Nothing was changed."
             ));
         }
+        self.starts(Starts::Check)?;
         #[cfg(unix)]
-        {
-            self.starts(Starts::Check)?;
-            self.containers()?;
-        }
+        self.containers()?;
         self.boot()?;
         fence::check(&self.place.layout(self.folders)).map_err(|why| {
             format!("Update rollback cannot be set up here: {why}. Nothing was changed.")
@@ -338,7 +374,6 @@ impl Host for Machine<'_> {
         files::install_program(&to, &bytes).map_err(|error| files::at(&to, error))?;
         self.place.write(&layout.state)
     }
-    #[cfg(unix)]
     fn guard_starts(&mut self, on: bool) -> Result<()> {
         if on {
             // The guards first: they refuse before they change anything.
@@ -346,15 +381,6 @@ impl Host for Machine<'_> {
             return self.with_job(|job| job.enable());
         }
         self.starts(Starts::Restore)?;
-        self.remove_job()
-    }
-    #[cfg(windows)]
-    fn guard_starts(&mut self, on: bool) -> Result<()> {
-        if on {
-            self.with_job(|job| job.enable())?;
-            return unknown();
-        }
-        // No service was changed, so there is nothing else to put back.
         self.remove_job()
     }
     fn fence(&mut self, layout: &Layout, on: bool) -> Result<()> {
