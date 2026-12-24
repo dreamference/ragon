@@ -67,7 +67,21 @@ export interface QuickStatus {
   on: boolean;
   shortcut: string;
   registered: boolean;
+  /** Why the shortcut does not work, in English; `code` names the reason for the page, which says it in its language. */
   problem: string | null;
+  /** Null without a problem, and when `problem` is an error of the system's own. */
+  code: QuickProblem | null;
+}
+
+export type QuickProblem = "keys" | "wayland" | "taken";
+
+/** A reason Ragon itself gives, with its code. The page's texts have the same words (ui/src/i18n/outsideMessages.ts). */
+export function quickProblem(code: QuickProblem, shortcut: string): Pick<QuickStatus, "code" | "problem"> {
+  switch (code) {
+    case "keys": return { code, problem: `${shortcut} cannot be a system-wide shortcut: use Ctrl, Alt or Super with a letter, a digit, a function key or Space.` };
+    case "wayland": return { code, problem: "On a Wayland session an app cannot take a system-wide shortcut: bind `xdg-open ragon://quick` to a key in your desktop's keyboard settings instead." };
+    case "taken": return { code, problem: `${shortcut} is taken by another app or by the desktop: choose another.` };
+  }
 }
 
 /** The question the box sends, trimmed and capped; null when there is none. */

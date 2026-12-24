@@ -25,6 +25,7 @@ import { RemoteSessions } from "./RemoteSessions";
 import { SettingCard, SettingRow, SwitchRow } from "./SettingRow";
 import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
+import { nodeState, outsideText } from "./outsideText";
 import { ACROSS_REPOS_KEY, cleanupPool, type WorktreeSettings } from "./worktrees";
 
 export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "appearance" | "configuration" | "approvals" | "personalization" | "archived" | "git" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice" | "notifications" | "connections" | "hooks" | "import";
@@ -214,6 +215,8 @@ function General({ prefs, onChange }: SettingsProps) {
   );
 }
 
+const QUICK_PROBLEMS = { keys: "quickKeys", wayland: "quickWayland", taken: "quickTaken" } as const;
+
 /**
  * Settings › General › Quick Entry (DESKTOP_PARITY_CLAUDE §4.2), the desktop app's only: a question from
  * anywhere through a system-wide shortcut, and the app kept in the tray when its window closes. Both off
@@ -249,7 +252,7 @@ function QuickEntry({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange
             event.currentTarget.blur();
           }} />
       </SettingRow>
-      {prefs.quickEntry && status?.problem ? <p className="dialog-note warning" role="status">{status.problem}</p> : null}
+      {prefs.quickEntry && status?.problem ? <p className="dialog-note warning" role="status">{status.code ? line(QUICK_PROBLEMS[status.code], { shortcut: status.shortcut }) : status.problem}</p> : null}
       {prefs.quickEntry && status?.registered ? <p className="dialog-note" role="status">{line("quickEntryReady", { key: status.shortcut })}</p> : null}
       <SwitchRow title={t("keepInTray")} note={t("keepInTrayNote")} checked={prefs.keepInTray} onChange={(value) => onChange({ keepInTray: value })} />
     </SettingCard>
@@ -873,7 +876,7 @@ function TextDialog({ title, note, value, placeholder, onSave, onClose }: { titl
 
 /** A read-only status of the messenger bridges or the paired devices, from the launcher's own commands. */
 function StatusBlock({ kind, title, note, commands, notice }: { kind: "messengers" | "devices"; title: string; note: string; commands: string[]; notice: (error: unknown) => void }) {
-  const { text: t, line } = useDesktopText();
+  const { locale, text: t, line } = useDesktopText();
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => {
@@ -886,7 +889,7 @@ function StatusBlock({ kind, title, note, commands, notice }: { kind: "messenger
       <SettingRow title={t("status")} note={note}>
         {bridge.git.available() && !busy ? <button onClick={load}>{t("refresh")}</button> : null}
       </SettingRow>
-      {bridge.git.available() && (text !== null || !busy) ? <pre className="status-text" aria-label={line("statusOf", { name: title })}>{text ?? t("noStatus")}</pre> : null}
+      {bridge.git.available() && (text !== null || !busy) ? <pre className="status-text" aria-label={line("statusOf", { name: title })}>{text === null ? t("noStatus") : outsideText(text, locale)}</pre> : null}
       <SetUp commands={commands} />
     </SettingCard>
   );
@@ -1093,7 +1096,7 @@ function NodePage({ notice }: { notice: (error: unknown) => void }) {
               <tr key={node.id || node.name} className={node.inUse ? "node in-use" : "node"}>
                 <td>{nodeLabel(node, locale)}{node.inUse ? <span className="node-current"> · {t("inUse")}</span> : null}</td>
                 <td className="planned-note">
-                  {node.model ? `${node.model}${node.contextTokens ? ` (${line("tokenCount", { n: node.contextTokens.toLocaleString() })})` : ""}` : node.state || t("notAnswering")}
+                  {node.model ? `${node.model}${node.contextTokens ? ` (${line("tokenCount", { n: node.contextTokens.toLocaleString() })})` : ""}` : nodeState(node.state, locale) || t("notAnswering")}
                   {node.coding ? "" : ` · ${t("notCodingModel")}`}
                   {node.version ? ` · Ragon ${node.version}` : ""}
                 </td>
@@ -1112,7 +1115,7 @@ function NodePage({ notice }: { notice: (error: unknown) => void }) {
           </tbody>
         </table>
       )}
-      {list?.hint ? <p className="dialog-note">{list.hint}</p> : null}
+      {list?.hint ? <p className="dialog-note">{outsideText(list.hint, locale)}</p> : null}
       {chosen ? (
         <p className="dialog-note">
           {line("usingNode", { node: chosen.label })}{chosen.waiting ? ` ${t("usingNodeWaiting")}` : ""} {t("usingNodeRestart")}{" "}
