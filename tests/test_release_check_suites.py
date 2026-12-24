@@ -138,6 +138,21 @@ def test_live_image_refusals_are_by_design_but_any_other_skip_fails(tmp_path: Pa
         ("0.9.11", "0", "no such node", 0, False),
         ("0.9.11", "", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, False),
         ("0.9.11", "1", "stopped after a refusal: gmx", 0, False),
+        ("0.9.11.1", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, True),
+        (
+            "0.9.11.1",
+            "0",
+            "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box",
+            1,
+            False,
+        ),
+        (
+            "0.9.11.2",
+            "0",
+            "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box",
+            0,
+            False,
+        ),
         ("0.9.12", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, False),
     ],
 )
@@ -908,7 +923,13 @@ def test_the_admin_step_reports_the_two_known_cases_of_0_9_11_and_fails_on_anyth
     for name, bad in [(name, bad) for name in good for bad in (1, 3)]:
         code, out, _ = _admin_step(tmp_path, "0.9.11", **{**known, name: bad})
         assert code == 1 and f"::error::ADMIN_CASE {name}: DID NOT RUN" in out
+    # its patch ships with the same two known cases, and with no other
+    code, out, _ = _admin_step(tmp_path, "0.9.11.1", **known)
+    assert code == 0
+    assert "::warning::ADMIN_CASE local: FAIL (known, not passing in 0.9.11.1)" in out
+    assert _admin_step(tmp_path, "0.9.11.1", **{**known, "cli": 10})[0] == 1
     # any other release requires all four
     for name in ("company", "local"):
+        assert _admin_step(tmp_path, "0.9.11.2", **{**good, name: 10})[0] == 1
         assert _admin_step(tmp_path, "0.9.12", **{**good, name: 10})[0] == 1
     assert _admin_step(tmp_path, "0.9.12", **good)[0] == 0
