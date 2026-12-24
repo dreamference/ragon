@@ -2,7 +2,7 @@
 
 Beside the test runs a primary: its model port, closed unless the case opens it, whose certificate
 is from the machine's own authority, and its door, which shows one of the cluster's authority, and
-for the name `localhost` the model port's. Usage: closed_model_port.py CASE COMMAND...
+for the name `localhost` and its VPN name the model port's. Usage: closed_model_port.py CASE COMMAND...
 
 The test changes the door while it runs by making a file in its home: `door-off`, and nothing
 answers there any more; `intercepted`, and every name is shown the certificate of a stranger, whom
@@ -22,7 +22,8 @@ from pathlib import Path
 
 INFO = b'{"node_id":"fixture-id","primary_id":"fixture-id","node_name":"fixture","accounts":true}'
 MODELS = b'{"data":[{"id":"stub","max_model_len":4096}]}'
-PUBLIC = {"/ragon/v1/info", "/ragon/v1/ca.pem", "/v1/models", "/health", "/ragon-gate"}
+VPN = "ragon-fixture-id.netbird.selfhosted"
+PUBLIC = {"/ragon/v1/info", "/ragon/v1/ca.pem", "/ragon/v1/machine-ca.pem", "/v1/models", "/health", "/ragon-gate"}
 
 
 def openssl(*args):
@@ -99,8 +100,10 @@ def fixture(case, command, directory):
     subprocess.run(["cc", "-shared", "-fPIC", shim, "-ldl", "-o", "network.so"], check=True)
     for name in ("machine", "cluster", "stranger"):
         authority(name)
-    certificate("machine", "model", "fixture.local", "localhost")
-    certificate("cluster", "door", "fixture.local", "ragon.local")
+    certificate("machine", "model", "fixture.local", "localhost", VPN)
+    # With the machine's id, as the cluster's authority names it; another member has another id.
+    member = "another-id" if case == "found-other-id" else "fixture-id"
+    certificate("cluster", "door", "fixture.local", "ragon.local", f"{member}.node.ragon.internal")
     # Another machine that says it is this one: all it cannot have is the model port's key.
     certificate("stranger", "claimed", "fixture.local", "localhost")
 
@@ -120,6 +123,9 @@ def fixture(case, command, directory):
         "impostor": answers("stranger.pem"),
         "both-impostor": answers("stranger.pem"),
     }.get(case, answers("cluster.pem"))
+    if case not in ("impostor", "both-impostor", "stopped", "another-server"):
+        given = "stranger.pem" if case == "found-forged" else "machine.pem"
+        behind["/ragon/v1/machine-ca.pem"] = (200, Path(given).read_bytes())
     if case in ("impostor", "both-impostor"):
         door = context("claimed")
     else:
@@ -129,7 +135,7 @@ def fixture(case, command, directory):
         def shown(connection, name, _context):
             if Path("intercepted").exists():
                 connection.context = stranger
-            elif name == "localhost":
+            elif name in ("localhost", VPN):
                 connection.context = proof
 
         door.sni_callback = shown
@@ -139,7 +145,7 @@ def fixture(case, command, directory):
         for held in (closed, no_door):
             held.bind(("127.0.0.1", 0))
         door_port = no_door.getsockname()[1] if case == "no-door" else serve(door, behind, at_door, closes=True)
-        is_open = case in ("open-again", "door-off", "both-open", "both-impostor")
+        is_open = case in ("open-again", "door-off", "both-open", "both-impostor", "found-open")
         port = serve(context("model"), answers("machine.pem"), at_port) if is_open else closed.getsockname()[1]
         own = {name: os.environ[name] for name in ("RAGON_TEST_CASE_FILE",) if name in os.environ}
         env = dict(own, HOME=directory, CODEX_HOME=directory, PATH=os.defpath,

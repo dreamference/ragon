@@ -74,4 +74,7 @@ def test_the_desktop_job_runs_first_account_and_sign_out_against_a_real_node():
     assert 'test -x "$ragon_bin" ||' in before
     assert 'RAGON_REAL_GATE_PYTHON="$python_bin" RAGON_REAL_BIN="$ragon_bin"' in before
     assert not invocation.strip()
-    assert any(s.get("run") == "pip install -e ." for s in steps[: at[0]])
+    assert any(
+        "python -m pip install --no-deps -e ." in s.get("run", "").splitlines()
+        for s in steps[: at[0]]
+    )

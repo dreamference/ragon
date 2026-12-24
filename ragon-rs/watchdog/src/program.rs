@@ -40,7 +40,7 @@ const STEP: Duration = Duration::from_secs(5);
 const INPUT_LIMIT: u64 = 64 * 1024;
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 #[cfg(target_os = "macos")]
-const FOLDER: &str = "/Library/Application Support/ragon-primary-watchdog";
+const FOLDER: &str = crate::service::MAC_FOLDER;
 #[cfg(all(unix, not(target_os = "macos")))]
 const FOLDER: &str = "/var/lib/ragon-primary-watchdog";
 

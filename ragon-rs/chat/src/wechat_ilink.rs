@@ -203,14 +203,19 @@ impl IlinkApi {
     }
 
     fn authorized(&self, dir: &Path, user: &str, accounts: bool) -> bool {
-        let Some(config) = self.active(dir) else { return false };
+        self.admitted(dir, user, accounts).is_some()
+    }
+
+    /// What admits `user` under this setup right now; `None` when nothing does.
+    fn admitted(&self, dir: &Path, user: &str, accounts: bool) -> Option<Admitted> {
+        let config = self.active(dir)?;
         if paused(dir) {
-            return false;
+            return None;
         }
         if accounts {
-            crate::bindings::Bindings::try_load(dir).is_ok_and(|bindings| bindings.get("wechat", user).is_some())
+            crate::bindings::Bindings::try_load(dir).ok()?.get("wechat", user).cloned().map(Admitted::Account)
         } else {
-            config.users.iter().any(|id| id == user)
+            config.users.iter().any(|id| id == user).then_some(Admitted::Listed)
         }
     }
 
@@ -643,11 +648,32 @@ impl Open {
     }
 }
 
+/// How a user was admitted: named in `wechat.json`, or bound to an account of the node.
+#[derive(Clone, PartialEq)]
+enum Admitted {
+    Listed,
+    Account(crate::bindings::Binding),
+}
+
+/// The conversation a user opened, and what admitted them then. An answer goes out only while that still
+/// holds: after a pairing with another account, the earlier account's answers stay here.
+#[derive(Clone)]
+struct Conversation {
+    token: String,
+    admitted: Admitted,
+}
+
+impl Conversation {
+    fn open(&self, api: &IlinkApi, dir: &Path, user: &str, accounts: bool) -> bool {
+        api.admitted(dir, user, accounts).as_ref() == Some(&self.admitted)
+    }
+}
+
 /// What the poller and the renderer share: the latest `context_token` of each paired chat, and
 /// the open approvals with their codes.
 #[derive(Default)]
 pub struct Shared {
-    contexts: HashMap<String, String>,
+    contexts: HashMap<String, Conversation>,
     approvals: HashMap<String, Vec<Open>>,
     /// The language of the user's last message, for the lines the renderer says on its own.
     langs: HashMap<String, Lang>,
@@ -850,20 +876,28 @@ impl Poller {
                 self.seen.pop_front();
             }
         }
-        if !self.api.authorized(&self.dir, &message.from, self.accounts) {
+        let Some(admitted) = self.api.admitted(&self.dir, &message.from, self.accounts) else {
             // iLink delivers only the binder's direct messages, but the check stays. Anyone else is
             // ignored without an answer; the binder of an accounts node may redeem a pairing code.
             if self.accounts && message.from == self.binder {
                 self.unpaired(&message).await;
             }
             return;
-        }
+        };
         let chat = chat_key(&message.from);
         let Some(context) = message.context.clone() else {
             // Without the conversation's token there is nothing to answer into.
             return;
         };
-        lock(&self.shared).contexts.insert(chat.clone(), context.clone());
+        {
+            let mut shared = lock(&self.shared);
+            let opened = Conversation { token: context.clone(), admitted };
+            if shared.contexts.get(&chat).is_some_and(|earlier| earlier.admitted != opened.admitted) {
+                // The open approvals were asked of the account paired before.
+                shared.approvals.remove(&chat);
+            }
+            shared.contexts.insert(chat.clone(), opened);
+        }
         let text = message.text.trim().to_string();
         if !text.is_empty() {
             let lang = self.lang(&text);
@@ -1037,7 +1071,7 @@ impl Renderer {
         }
     }
 
-    fn context(&self, chat: &str) -> Option<String> {
+    fn context(&self, chat: &str) -> Option<Conversation> {
         lock(&self.shared).contexts.get(chat).cloned()
     }
 
@@ -1047,10 +1081,10 @@ impl Renderer {
     async fn send(&self, chat: &str, text: &str) {
         let (Some(user), Some(context)) = (target(chat), self.context(chat)) else { return };
         for part in crate::render::split(text, MESSAGE_LIMIT) {
-            if !self.api.authorized(&self.dir, user, self.accounts) {
+            if !context.open(&self.api, &self.dir, user, self.accounts) {
                 return;
             }
-            match self.api.send_text(user, &part, &context).await {
+            match self.api.send_text(user, &part, &context.token).await {
                 Ok(()) => {}
                 Err(err) => {
                     if err.is_pause() {
@@ -1072,9 +1106,9 @@ impl Renderer {
     /// line says so; with no conversation token or while paused nothing is sent at all.
     async fn send_file(&self, chat: &str, name: &str, bytes: &[u8]) {
         let (Some(user), Some(context)) = (target(chat), self.context(chat)) else { return };
-        let authorized = || self.api.authorized(&self.dir, user, self.accounts);
+        let authorized = || context.open(&self.api, &self.dir, user, self.accounts);
         let lang = self.language.or_else(|| lock(&self.shared).langs.get(chat).copied()).unwrap_or(Lang::En);
-        match self.api.send_media(user, name, bytes, &context, authorized).await {
+        match self.api.send_media(user, name, bytes, &context.token, authorized).await {
             Ok(()) => {}
             Err(MediaError::TooBig) => self.send(chat, &render(&Line::TooBig, lang)).await,
             Err(MediaError::Api(err)) => {
@@ -1098,12 +1132,12 @@ impl Renderer {
         let (api, every, dir) = (self.api.clone(), self.typing_every, self.dir.clone());
         let accounts = self.accounts;
         let task = tokio::spawn(async move {
-            if !api.authorized(&dir, &user, accounts) {
+            if !context.open(&api, &dir, &user, accounts) {
                 return;
             }
-            let Some(ticket) = api.typing_ticket(&user, &context).await else { return };
+            let Some(ticket) = api.typing_ticket(&user, &context.token).await else { return };
             loop {
-                if !api.authorized(&dir, &user, accounts) {
+                if !context.open(&api, &dir, &user, accounts) {
                     return;
                 }
                 api.send_typing(&user, &ticket, 1).await;

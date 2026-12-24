@@ -212,7 +212,12 @@ pub fn load_pin(host: Host, ragon_home: &Path, node_id: &str) -> Result<Pin, Ref
     read_pin(host, crate::auth::pin::path(ragon_home, node_id), node_id)
 }
 
-/// [`load_pin`] for a connection to `url`: at the primary's proven door the authority kept for it.
+/// [`load_pin`] for the machine itself, at its model port or its VPN name.
+pub fn load_machine_pin(host: Host, ragon_home: &Path, node_id: &str) -> Result<Pin, Refusal> {
+    read_pin(host, crate::auth::pin::of_machine(ragon_home, node_id), node_id)
+}
+
+/// [`load_pin`] for a connection to `url`: the authority proven for that address, where one is kept.
 pub fn load_pin_at(host: Host, ragon_home: &Path, node_id: &str, url: &str) -> Result<Pin, Refusal> {
     read_pin(host, crate::auth::pin::path_at(ragon_home, node_id, url), node_id)
 }

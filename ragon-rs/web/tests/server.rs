@@ -711,9 +711,11 @@ async fn a_desk_threads_files_come_only_from_the_chosen_folder_by_the_send_check
     std::os::unix::fs::symlink(&outside, desk.join("link.txt")).unwrap();
     let config_file = server.config.user_config.clone().unwrap();
     std::fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&server.config.codex_home).unwrap();
+    std::fs::write(server.config.codex_home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
     let choose = |folder: Option<&Path>| {
         // A TOML literal string: no escapes to get wrong in a path.
-        let text = folder.map(|f| format!("[features]\ndesk_work = true\n[chat]\ndesk_folder = '{}'\n", f.display())).unwrap_or_default();
+        let text = folder.map(|f| format!("[chat]\ndesk_folder = '{}'\n", f.display())).unwrap_or_default();
         std::fs::write(&config_file, text).unwrap();
     };
     choose(Some(&desk));
@@ -791,12 +793,14 @@ async fn a_bridges_desk_thread_starts_in_the_chosen_folder_and_is_served_once_na
             "prompt": "desk-work", "cwd": "/etc", "sandbox": "danger-full-access", "approvalPolicy": "never", "baseInstructions": "its own" } } })
     };
 
-    // Disabled by default, even with a folder configured.
-    std::fs::write(&config_file, format!("[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
+    // Disabled by default, even with a folder configured or with desk_work in user_config alone.
+    std::fs::create_dir_all(&server.config.codex_home).unwrap();
+    std::fs::write(&config_file, format!("[features]\ndesk_work = true\n[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
     let none = bridge.call(start(1)).await;
     assert!(none["error"].as_str().is_some_and(|e| e.contains("Desk work from the phone is off")), "{none}");
-    // Chosen, but asked by the owner's own page: refused too.
-    std::fs::write(&config_file, format!("[features]\ndesk_work = true\n[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
+    // Chosen in <codex_home>/config.toml, but asked by the owner's own page: refused too.
+    std::fs::write(server.config.codex_home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
+    std::fs::write(&config_file, format!("[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
     let from_page = page.call(start(2)).await;
     assert!(from_page["error"].as_str().is_some_and(|e| e.contains("phone bridge")), "{from_page}");
     assert!(tokio::time::timeout(Duration::from_millis(300), app_server.recv()).await.is_err(), "neither start reached the app-server");
@@ -847,8 +851,13 @@ async fn a_bridges_desk_thread_starts_in_the_chosen_folder_and_is_served_once_na
     std::fs::remove_file(&seal).unwrap();
     let other_folder = scratch.dir.join("replacement");
     std::fs::create_dir(&other_folder).unwrap();
-    for config in [String::new(), format!("[features]\ndesk_work = true\n[chat]\ndesk_folder = '{}'\n", other_folder.display())] {
-        std::fs::write(&config_file, config).unwrap();
+    for (codex_cfg, chat_cfg) in [
+        ("", format!("[chat]\ndesk_folder = '{}'\n", desk.display())),
+        ("[features]\ndesk_work = true\n", String::new()),
+        ("[features]\ndesk_work = true\n", format!("[chat]\ndesk_folder = '{}'\n", other_folder.display())),
+    ] {
+        std::fs::write(server.config.codex_home.join("config.toml"), codex_cfg).unwrap();
+        std::fs::write(&config_file, chat_cfg).unwrap();
         for method in ["turn/start","thread/resume","thread/fork"] {
             let client = if method == "thread/fork" { &mut page } else { &mut bridge };
             let refused = client.call(json!({"type":"work/send","message":{"id":8,"method":method,"params":{"threadId":"dsk-child"}}})).await;
@@ -856,7 +865,8 @@ async fn a_bridges_desk_thread_starts_in_the_chosen_folder_and_is_served_once_na
         }
         assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
     }
-    std::fs::write(&config_file, format!("[features]\ndesk_work = true\n[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
+    std::fs::write(server.config.codex_home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
+    std::fs::write(&config_file, format!("[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
     bridge.call(start(9)).await;
     let (_, reply) = next_frame(&mut app_server).await;
     let reg = server.config.codex_home.join("desk-phone/threads.json");

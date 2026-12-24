@@ -478,7 +478,9 @@ pub(crate) async fn read_post<S: AsyncReadExt + Unpin>(stream: &mut S, path_ok: 
     let mut length: Option<usize> = None;
     for header in lines {
         let Some((name, value)) = header.split_once(':') else { return Ok(Parsed::Refuse) };
-        let name = name.trim();
+        if !valid_header(name, value) {
+            return Ok(Parsed::Refuse);
+        }
         if name.eq_ignore_ascii_case("transfer-encoding") {
             return Ok(Parsed::Refuse);
         }
@@ -514,11 +516,20 @@ pub fn valid_media_token(token: &str) -> bool {
     token.len() == MEDIA_TOKEN_LEN && token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// RFC 9112: no whitespace between a field name and the colon, and no control byte in a value.
+fn valid_header(name: &str, value: &str) -> bool {
+    !name.is_empty()
+        && !name.bytes().any(|b| b <= b' ' || b == 0x7f)
+        && !value.bytes().any(|b| (b < b' ' && b != b'\t') || b == 0x7f)
+}
+
 /// A GET that declares no body and no chunked framing.
 fn no_body<'a>(headers: impl Iterator<Item = &'a str>) -> bool {
     for header in headers {
         let Some((name, value)) = header.split_once(':') else { return false };
-        let name = name.trim();
+        if !valid_header(name, value) {
+            return false;
+        }
         if name.eq_ignore_ascii_case("transfer-encoding") || (name.eq_ignore_ascii_case("content-length") && value.trim() != "0") {
             return false;
         }

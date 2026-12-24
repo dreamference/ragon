@@ -12,6 +12,7 @@ import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -262,6 +263,7 @@ class HandRun:
         shutil.copytree(engine, root / "ragon-engine")
         self.pin = git(engine, "rev-parse", "HEAD")
         git(root, "init", "-q")
+        git(root, "symbolic-ref", "HEAD", "refs/heads/work")
         for name in PROGRAM_SOURCE:
             (root / name).symlink_to(ROOT / name)
         codex = git(ROOT, "rev-parse", "HEAD:codex")
@@ -613,6 +615,32 @@ def test_a_new_branch_that_cannot_be_compared_needs_the_key(recorded: HandRun, m
     assert output and "::error::stale: the ragon program" in output
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "the last commit",
+        "an earlier commit",
+        "another new branch",
+        "missing",
+        "without a common commit",
+    ],
+)
+def test_new_branch_cases_pass_when_git_defaults_to_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text("[init]\n\tdefaultBranch = main\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    engine_with(tmp_path / "engine", FOUR_CASES)
+    run = HandRun(tmp_path / "product", tmp_path / "engine")
+    run.write(report(PASSES))
+    if case in ("missing", "without a common commit"):
+        test_a_new_branch_that_cannot_be_compared_needs_the_key(run, case)
+    else:
+        test_a_new_branch_that_brings_a_pin_needs_the_key(run, case)
+
+
 # The branch that takes the pin over, and the branch it landed on.
 TAKES_OVER = {
     "an area line": (f"{LINE}-web-ui", LINE),
@@ -662,6 +690,45 @@ def test_a_merge_of_a_pin_that_has_not_landed_needs_the_key(
     old = merge_of_the_pin(recorded, elsewhere)
     output = recorded.gate(before=old, line=line)
     assert output and "::error::stale: the ragon program" in output
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        ("takes_over", "push", False),
+        ("takes_over", "pull_request", False),
+        ("takes_over", "push", True),
+        ("takes_over", "pull_request", True),
+        ("not_landed", "push", False),
+    ],
+)
+def test_merge_pin_onto_main_runs_without_bash4_mapfile(
+    recorded: HandRun,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: tuple[str, str, bool],
+) -> None:
+    case, event, moved_on = scenario
+    bash32 = tmp_path / "bash32.sh"
+    bash32.write_text("enable -n mapfile readarray\n", encoding="utf-8")
+    real_run = subprocess.run
+
+    def run_without_mapfile(*args: Any, **kwargs: Any) -> Any:
+        if args and isinstance(args[0], list) and args[0][:1] == ["bash"]:
+            env = dict(kwargs.get("env") or {})
+            env["BASH_ENV"] = str(bash32)
+            kwargs = {**kwargs, "env": env}
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_without_mapfile)
+    if case == "takes_over":
+        test_a_merge_that_takes_over_a_landed_pin_does_not_need_the_key(
+            recorded, "main", moved_on, event
+        )
+    else:
+        test_a_merge_of_a_pin_that_has_not_landed_needs_the_key(
+            recorded, "main, an area line has it"
+        )
 
 
 def test_an_area_line_with_another_record_of_the_landed_pin_needs_the_key(

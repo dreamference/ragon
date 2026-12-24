@@ -1256,3 +1256,68 @@ fn latency_the_default_windows_leave_the_notice_before_the_callback_url_dies() {
     assert!(options.callback_window < Duration::from_secs(300), "the callback is spent before Kakao's five minutes");
     assert!(options.still_working_after >= Duration::from_secs(60), "not a nag: the notice is for long turns");
 }
+
+/// Wrong account codes sent at once hold their place in the limit before the primary is asked, so a burst
+/// cannot outrun it (`pairing_attempts` is 3 in the rig).
+#[tokio::test]
+async fn parallel_wrong_account_codes_cannot_outrun_the_attempt_limit() {
+    let w = world_with(|options, _| options.accounts = true).await;
+    let seen = stand_in_primary(&w, Duration::from_millis(400)).await;
+    let users: Vec<String> = (0..24).map(|n| format!("k{n}")).collect();
+    futures::future::join_all(users.iter().map(|user| w.say(user, "/pair ZZZ992", None))).await;
+    assert_eq!(seen.lock().unwrap().len(), 3, "exactly the allowed tries reach the primary");
+}
+
+/// An outage of the primary says nothing about a code: tries while it is down never lock out the right
+/// code once it is back.
+#[tokio::test]
+async fn an_unreachable_primary_does_not_count_as_wrong_codes() {
+    let w = world_with(|options, _| options.accounts = true).await;
+    for n in 0..4 {
+        let down = w.say(&format!("k{n}"), "/pair ABC234", None).await;
+        assert_eq!(down.texts(), ["Something went wrong; please try again."]);
+    }
+    stand_in_primary(&w, Duration::ZERO).await;
+    let back = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(back.texts(), ["Paired. Send a message to start."], "not locked out after the outage");
+}
+
+/// A redeem that succeeds after the reply gave up is settled by its own task: the binding is saved and
+/// no wrong code is charged for it.
+#[tokio::test]
+async fn a_slow_successful_redeem_is_settled_in_its_task_and_charges_no_wrong_code() {
+    let w = world_with(|options, _| {
+        options.accounts = true;
+        options.pair_wait = Duration::from_millis(100);
+    })
+    .await;
+    let seen = stand_in_primary(&w, Duration::from_millis(400)).await;
+    let slow = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(slow.texts(), ["Something went wrong; please try again."]);
+    until("the late binding", || ragon_chat::bindings::Bindings::load(&w.dir).get("kakao", "carol").is_some()).await;
+    // The binding is on disk a moment before the task settles its try.
+    w.settle().await;
+    for n in 0..4 {
+        w.say(&format!("m{n}"), "/pair ZZZ992", None).await;
+    }
+    until("the wrong codes", || seen.lock().unwrap().len() >= 4).await;
+    w.settle().await;
+    assert_eq!(seen.lock().unwrap().len(), 4, "one success, then all three allowed wrong codes and no fourth");
+}
+
+/// A tap is exactly `/approve n`, `/decline n` or `/pick n i`: trailing words are not one.
+#[tokio::test]
+async fn an_approval_tap_with_trailing_words_is_not_a_tap() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    w.say("alice", "run ls", Some(&url)).await;
+    let _ = w.forwarded();
+    w.hub_says(approval("n7"));
+    until("the approval", || w.callbacks.count(&path) == 1).await;
+    for text in ["/approve n7 extra words", "/approve n7 /approve n7", "/approve n7\n/decline n7", "/decline n7 now", "/pick n7 0 1"] {
+        assert_eq!(w.say("alice", text, None).await.texts(), ["Nothing is waiting for your answer."], "{text:?}");
+        assert_eq!(w.forwarded(), None, "acted on {text:?}");
+    }
+    w.say("alice", "/approve n7", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: "n7".into(), choice: 0 }), "the plain tap still answers");
+}

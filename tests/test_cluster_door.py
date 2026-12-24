@@ -48,6 +48,7 @@ from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_prepare import NodePrepare
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.secondary_pairing import SecondaryPairing
+from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.vllm_server import model_gate, model_gate_service
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
@@ -420,6 +421,54 @@ def test_a_client_that_knows_only_the_model_ports_authority_gets_its_proof_at_th
     with pytest.raises(ssl.SSLCertVerificationError):
         door.connect(name="localhost", trust=own / "ca.pem")
     assert door.ask("/ragon/v1/info")[0] == 200
+
+
+def test_the_door_proves_this_machine_at_its_own_name_on_the_vpn(door):
+    """Tracker #2186: over the VPN a client holds the machine against the model port's authority."""
+    node = NodeIdentity.read()
+    vpn, other = (
+        f"ragon-{one}.netbird.selfhosted" for one in (node, "99999999-2222-4333-8444-555555555555")
+    )
+    (door.behind_folder / "node.json").write_text(json.dumps({"node_id": node}))
+    # The certificate that `ragon-admin remote setup` issues; `other` would be a wrong one.
+    own = ModelGateTls.ensure(names=["spark-1.local", "localhost", vpn, other])
+
+    def ask(name, path="/ragon/v1/info"):
+        with door.connect(name=name, trust=own / "ca.pem") as link:
+            link.sendall(f"GET {path} HTTP/1.1\r\nHost: {name}\r\n\r\n".encode())
+            return door.read(link)
+
+    with pytest.raises(ssl.SSLCertVerificationError):
+        ask(vpn)  # not enrolled there
+    RemoteSettings.write({"dns_name": vpn, "node_peer": True, "overlay_name": vpn})
+    status, body = ask(vpn)
+    assert status == 200 and json.loads(body)["node_id"] == node
+    assert ask(vpn, "/v1/models")[0] == 200
+    # That name alone: another machine's, and every name of the cluster, get the cluster's.
+    for name in (other, "spark-1.local"):
+        with pytest.raises(ssl.SSLCertVerificationError):
+            ask(name)
+    assert door.ask("/ragon/v1/info")[0] == 200
+    # A name that the VPN's management did not confirm is not this machine's.
+    RemoteSettings.write({"dns_name": vpn, "node_peer": True, "overlay_name": other})
+    with pytest.raises(ssl.SSLCertVerificationError):
+        ask(other)
+
+
+def test_a_client_that_first_met_the_primary_at_the_door_is_given_the_machines_own_authority(door):
+    """Tracker #2321: at the model port and over the VPN another authority signed than here."""
+    path = "/ragon/v1/machine-ca.pem"
+    assert door.ask(path)[0] == 404
+    node = NodeIdentity.read()
+    vpn = f"ragon-{node}.netbird.selfhosted"
+    own = ModelGateTls.ensure(names=["spark-1.local", "localhost", vpn]) / "ca.pem"
+    RemoteSettings.write({"dns_name": vpn, "node_peer": True, "overlay_name": vpn})
+    status, given = door.ask(path)
+    assert status == 200 and given == own.read_bytes() != door.ask("/ragon/v1/ca.pem")[1]
+    assert door.ask(path, method="HEAD") == (200, b"")
+    # What it was given is what the machine shows at its name on the VPN, and never a key.
+    assert b"PRIVATE" not in given
+    door.connect(name=vpn, trust=own).close()
 
 
 def test_only_the_user_reaches_the_gates_side_of_the_door(door):

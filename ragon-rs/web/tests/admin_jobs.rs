@@ -2428,6 +2428,51 @@ async fn a_failed_rollback_says_whether_the_version_changed() {
     }
 }
 
+/// Tracker #1983: succeeded job records store `changed` under `result.fields.changed` (as `cluster_index_actions.py` does).
+#[tokio::test]
+async fn a_succeeded_operation_projects_the_stored_changed_value() {
+    let (env, board) = with_board("succeeded-changed").await;
+    let line = "Memory budget remains 1024 MB.";
+    let id = "ffffffffffffffff";
+    for (result, expected_changed, expected_restart) in [
+        (
+            json!({ "ok": true, "summary": line, "fields": { "memoryMb": 1024, "changed": false } }),
+            false,
+            None,
+        ),
+        (
+            json!({ "ok": true, "summary": line, "fields": { "memoryMb": 2048, "changed": true } }),
+            true,
+            None,
+        ),
+        (
+            json!({ "ok": true, "summary": line, "fields": { "changed": true, "restartRequired": true } }),
+            true,
+            Some(true),
+        ),
+        (json!({ "ok": true, "summary": line, "fields": {} }), true, None),
+        (json!({ "ok": true, "summary": line, "changed": false }), false, None),
+    ] {
+        let mut record = entry(id, N1, "index.budget", "done", "2026-12-01T11:00:00Z");
+        record["result"] = result.clone();
+        {
+            let mut entries = board.entries.lock().unwrap();
+            entries.retain(|entry| entry["id"] != id);
+            entries.push(record);
+        }
+        let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/{id}"))).await;
+        let shown = json_of(&body);
+        assert_eq!((status, &shown["state"]), (StatusCode::OK, &json!("succeeded")), "{body}");
+        assert_eq!(shown["result"]["summary"], json!(line), "{result}");
+        assert_eq!(shown["result"]["changed"], json!(expected_changed), "{result}");
+        assert_eq!(
+            shown["result"].get("restartRequired").and_then(Value::as_bool),
+            expected_restart,
+            "{result}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn operations_list_newest_first_read_by_node_and_refuse_what_they_do_not_know() {
     let (env, _board) = with_board("operations").await;

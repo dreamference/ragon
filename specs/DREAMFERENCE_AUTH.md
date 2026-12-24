@@ -141,6 +141,7 @@ The node's gate serves every path at one base, `https://<node>.local:8000` (owne
 | `/.well-known/jwks.json`, `/.well-known/openid-configuration`, `/oauth/userinfo` | the public key, the discovery document Forgejo reads, the claims of a token | the primary; a secondary forwards |
 | `/ragon/v1/info` | node name, node id, primary name, primary id, issuer URL; no credentials needed | every gate |
 | `/ragon/v1/ca.pem` | the node's CA certificate for pinning (§6) | every gate |
+| `/ragon/v1/machine-ca.pem` | at the door: the primary machine's own CA certificate, which its model port and its VPN name show (tracker #2321) | the door |
 | `/ragon/v1/users*` | account creation and the user and admin API (§5.6) | the primary; a secondary forwards |
 | `/backend-api/*` | the endpoints Codex's backend client calls (§5.9) | every gate, stubs |
 

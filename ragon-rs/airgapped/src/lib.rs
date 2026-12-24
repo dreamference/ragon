@@ -1020,6 +1020,19 @@ fn folder_state(file: &Path) -> FileState {
     None
 }
 
+/// `file` and, where it is a link, every name on the way to what it stands for: a reader follows it, and
+/// what it names can come and go in another folder. No system follows more than 40 links.
+fn linked(file: PathBuf) -> Vec<PathBuf> {
+    let mut names = vec![file];
+    while names.len() <= 40
+        && let Some(name) = names.last()
+        && let Ok(target) = std::fs::read_link(name)
+    {
+        names.push(name.parent().unwrap_or(Path::new("")).join(target));
+    }
+    names
+}
+
 /// A session whose level was `off`, with nothing unclear about it. [`Open::still`] says whether that
 /// held ever since: a file that was changed and changed back counts as `on`.
 #[derive(Clone, Debug)]
@@ -1027,7 +1040,7 @@ pub struct Open {
     ids: Vec<String>,
     folders: Vec<PathBuf>,
     states: Vec<FileState>,
-    /// Of the folders with the projects' own configuration files.
+    /// Of the folders with the configuration files, the projects' own and the user-level one.
     around: Vec<FileState>,
 }
 
@@ -1055,8 +1068,9 @@ impl Open {
     }
 
     fn folder_states(&self) -> Vec<FileState> {
-        let project = |folder: &PathBuf| folder_state(config_files(folder).first()?);
-        self.folders.iter().map(project).collect()
+        let configs = self.folders.iter().flat_map(|folder| config_files(folder));
+        let names = configs.flat_map(linked);
+        names.map(|name| folder_state(&name)).collect()
     }
 
     fn files(&self) -> Vec<PathBuf> {
@@ -1465,6 +1479,105 @@ mod tests {
             assert!(!open.still(), "a folder with a policy may have been there");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Run by [`a_user_policy_file_that_came_and_went_in_between_ends_open`] in a child process, whose
+    /// home folder it sets; does nothing in a normal run.
+    #[test]
+    fn user_policy_probe() {
+        let Some(home) = std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").map(PathBuf::from) else {
+            return;
+        };
+        let file = user_config_file().unwrap();
+        assert!(file.starts_with(&home), "never the caller's own settings");
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
+        let now = || {
+            tick();
+            let open = Open::now(&["thread-of-no-session"], &[&home.join("work")]);
+            let open = open.expect("nothing here is air-gapped");
+            assert!(open.still());
+            tick();
+            open
+        };
+        let on = "ragon_airgapped = \"on\"\n";
+        let folder = file.parent().unwrap();
+
+        // The folder comes and goes with the file.
+        let open = now();
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(&file, on).unwrap();
+        assert!(!open.still());
+        std::fs::remove_dir_all(folder).unwrap();
+        assert!(!open.still(), "it was on in between, in a new folder");
+
+        // The file alone.
+        std::fs::create_dir_all(folder).unwrap();
+        let open = now();
+        std::fs::write(&file, on).unwrap();
+        assert!(!open.still());
+        std::fs::remove_file(&file).unwrap();
+        assert!(!open.still(), "it was on in between");
+
+        // Another file takes its place for a while.
+        let aside = folder.join("aside");
+        std::fs::write(&file, "ragon_airgapped = \"off\"\n").unwrap();
+        let open = now();
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::write(&file, on).unwrap();
+        assert!(!open.still());
+        std::fs::rename(&aside, &file).unwrap();
+        assert!(!open.still(), "it was on before the old file came back");
+
+        // The file is a link: what it names comes and goes in a folder of its own.
+        #[cfg(unix)]
+        {
+            let kept = home.join("kept");
+            std::fs::create_dir_all(&kept).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink("../../kept/policy.toml", &file).unwrap();
+            let open = now();
+            std::fs::write(kept.join("policy.toml"), on).unwrap();
+            assert!(!open.still());
+            std::fs::remove_file(kept.join("policy.toml")).unwrap();
+            assert!(!open.still(), "it was on in between, behind the link");
+        }
+        now();
+        println!("user policy probe done");
+    }
+
+    /// #1693: the user-level file was only compared with itself, and it was away at both looks.
+    #[test]
+    fn a_user_policy_file_that_came_and_went_in_between_ends_open() {
+        let home = std::env::temp_dir().join(format!("ragon-open-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for folder in [".config", "work", "run"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let test = module_path!()
+            .split_once("::")
+            .map_or("user_policy_probe".to_string(), |(_, path)| {
+                format!("{path}::user_policy_probe")
+            });
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+            .current_dir(home.join("work"))
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("XDG_RUNTIME_DIR", home.join("run"))
+            .env("LOCALAPPDATA", home.join("run"))
+            .env("RAGON_AIRGAPPED_USER_PROBE", &home)
+            .env_remove("CODEX_HOME")
+            .env_remove("DREAMFERENCE_CONFIG_PATH")
+            .env_remove(ENV_VAR)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("user policy probe done"),
+            "{said}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

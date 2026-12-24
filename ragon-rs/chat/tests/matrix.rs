@@ -26,22 +26,61 @@ use tokio::sync::mpsc;
 
 const BOT: &str = "@ragon:node.tail.ts.net";
 const OWNER: &str = "@owner:node.tail.ts.net";
+const EVE: &str = "@eve:elsewhere";
+
+/// Who can read the stand-in's rooms, all of them alike: what `/state` and `/joined_members` say.
+struct Who {
+    people: Vec<(String, &'static str)>,
+    join_rule: &'static str,
+    history: String,
+    /// Whether the bot may change the history setting.
+    bot_may_set: bool,
+    /// The homeserver gives no answer to who is in a room.
+    silent: bool,
+    /// Once a request whose path has this in it arrived, Eve is invited.
+    eve_after: Option<&'static str>,
+}
+
+impl Default for Who {
+    fn default() -> Who {
+        Who { people: vec![(BOT.into(), "join"), (OWNER.into(), "join")], join_rule: "invite", history: "shared".into(), bot_may_set: true, silent: false, eve_after: None }
+    }
+}
 
 #[derive(Clone, Default)]
 struct Stand {
     calls: Arc<Mutex<Vec<(String, String, Value)>>>,
     syncs: Arc<Mutex<VecDeque<Value>>>,
     events: Arc<Mutex<u32>>,
-    pairing_members: Arc<Mutex<Value>>,
+    who: Arc<Mutex<Who>>,
     /// Set: the next message is refused with a rate limit, and this flag is raised with it.
     limit: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
 
 impl Stand {
-    /// How many people `/joined_members` names; 0: the homeserver gives no answer to it.
+    /// How many people are in the room, the bot and the owner first; 0: the homeserver does not say.
     fn people(&self, count: usize) {
-        let joined: serde_json::Map<_, _> = (0..count).map(|n| (format!("@u{n}:x"), json!({}))).collect();
-        *self.pairing_members.lock().unwrap() = if count == 0 { Value::Null } else { json!({ "joined": joined }) };
+        let mut who = self.who.lock().unwrap();
+        who.silent = count == 0;
+        who.people = [BOT.to_string(), OWNER.to_string()].into_iter().chain((2..count).map(|n| format!("@u{n}:x"))).map(|user| (user, "join")).collect();
+    }
+    fn set(&self, people: &[(&str, &'static str)]) {
+        self.who.lock().unwrap().people = people.iter().map(|(user, is)| (user.to_string(), *is)).collect();
+    }
+    fn state(&self) -> Value {
+        let who = self.who.lock().unwrap();
+        if who.silent {
+            return Value::Null;
+        }
+        let mut state: Vec<Value> = who.people.iter().map(|(user, is)| json!({ "type": "m.room.member", "state_key": user, "content": { "membership": is } })).collect();
+        state.push(json!({ "type": "m.room.join_rules", "state_key": "", "content": { "join_rule": who.join_rule } }));
+        state.push(json!({ "type": "m.room.history_visibility", "state_key": "", "content": { "history_visibility": who.history } }));
+        json!(state)
+    }
+    fn joined(&self) -> Value {
+        let who = self.who.lock().unwrap();
+        let joined: serde_json::Map<_, _> = who.people.iter().filter(|(_, is)| *is == "join").map(|(user, _)| (user.clone(), json!({}))).collect();
+        if who.silent { Value::Null } else { json!({ "joined": joined }) }
     }
     fn calls(&self, method: &str, path_part: &str) -> Vec<(String, Value)> {
         self.calls
@@ -73,7 +112,20 @@ fn decode(path: &str) -> String {
 async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Bytes) -> (StatusCode, Json<Value>) {
     let path = decode(uri.path());
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    stand.calls.lock().unwrap().push((method.to_string(), path.clone(), body));
+    stand.calls.lock().unwrap().push((method.to_string(), path.clone(), body.clone()));
+    {
+        let mut who = stand.who.lock().unwrap();
+        if who.eve_after.is_some_and(|part| path.contains(part)) {
+            who.eve_after = None;
+            who.people.push((EVE.into(), "invite"));
+        }
+        if path.contains("/state/m.room.history_visibility") && method == Method::PUT {
+            if !who.bot_may_set {
+                return (StatusCode::FORBIDDEN, Json(json!({ "errcode": "M_FORBIDDEN", "error": "not allowed" })));
+            }
+            who.history = body["history_visibility"].as_str().unwrap_or_default().to_string();
+        }
+    }
     if path.contains("/send/")
         && let Some(raised) = stand.limit.lock().unwrap().take()
     {
@@ -90,7 +142,9 @@ async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Byte
             }
         }
     } else if path.ends_with("/joined_members") {
-        stand.pairing_members.lock().unwrap().clone()
+        stand.joined()
+    } else if path.ends_with("/state") {
+        stand.state()
     } else if path.ends_with("/createRoom") {
         json!({ "room_id": "!dm:node.tail.ts.net" })
     } else if path.contains("/send/") {
@@ -366,7 +420,8 @@ async fn the_bridge_opens_a_room_per_allowed_user_and_keeps_its_place() {
     assert!(state.next_batch.is_some());
     let created = stand.calls("POST", "/createRoom");
     assert_eq!(created.len(), 1, "one room per user, not one per sync");
-    assert_eq!(created[0].1, json!({ "is_direct": true, "preset": "private_chat", "invite": [OWNER], "name": "Ragon" }));
+    let closed = json!([{ "type": "m.room.history_visibility", "state_key": "", "content": { "history_visibility": "invited" } }]);
+    assert_eq!(created[0].1, json!({ "is_direct": true, "preset": "private_chat", "invite": [OWNER], "name": "Ragon", "initial_state": closed }));
     // The second sync continues from where the first ended.
     let syncs = stand.calls("GET", "/sync");
     assert!(syncs.len() >= 2);
@@ -399,6 +454,7 @@ async fn without_accounts_the_allowed_list_alone_admits_a_sender() {
     let config = MatrixConfig::load(&dir).unwrap();
     let (hub, mut inbound) = mpsc::unbounded_channel();
     let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub.clone());
+    stand.set(&[(BOT, "join"), (BOB, "join")]);
     syncer.handle(&config, &message("!bob:x", BOB, "with accounts"), false).await;
     assert!(inbound.try_recv().is_err());
     let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
@@ -416,16 +472,19 @@ async fn node_pairing_requires_the_bound_private_room_and_accepts_a_check_mark_w
     let (syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub);
     let chat = "matrix:!dm:x".to_string();
     let id = "f0410123456789abcdef".to_string();
-    let crowded = json!({ "joined": { (BOT): {}, (OWNER): {}, "@guest:x": {} } });
-    *stand.pairing_members.lock().unwrap() = crowded.clone();
+    let crowded = [(BOT, "join"), (OWNER, "join"), ("@guest:x", "join")];
+    let invited = [(BOT, "join"), (OWNER, "join"), ("@guest:x", "invite")];
+    stand.set(&crowded);
     let prompt = Outbound::NodePairApproval {
         chat: chat.clone(), identity: OWNER.into(), id: id.clone(), text: "Compare 123 456".into(),
     };
     renderer.render(prompt.clone()).await;
+    stand.set(&invited);
+    renderer.render(prompt.clone()).await;
     assert!(stand.calls("PUT", "/send/").is_empty());
 
-    let private = json!({ "joined": { (BOT): {}, (OWNER): {} } });
-    *stand.pairing_members.lock().unwrap() = private.clone();
+    let private = [(BOT, "join"), (OWNER, "join")];
+    stand.set(&private);
     renderer.render(prompt).await;
     let sent = stand.calls("PUT", "/send/m.room.message/");
     assert_eq!(sent.len(), 1);
@@ -439,11 +498,13 @@ async fn node_pairing_requires_the_bound_private_room_and_accepts_a_check_mark_w
     });
     syncer.handle(&config, &reaction("@guest:x", "✅"), false).await;
     syncer.handle(&config, &reaction(OWNER, "👍"), false).await;
-    *stand.pairing_members.lock().unwrap() = crowded;
-    syncer.handle(&config, &reaction(OWNER, "✅"), false).await;
+    for people in [invited, crowded] {
+        stand.set(&people);
+        syncer.handle(&config, &reaction(OWNER, "✅"), false).await;
+    }
     assert!(inbound.try_recv().is_err());
 
-    *stand.pairing_members.lock().unwrap() = private;
+    stand.set(&private);
     let check = reaction(OWNER, "✅\u{fe0f}");
     syncer.handle(&config, &check, false).await;
     assert_eq!(inbound.try_recv().unwrap(), Inbound::NodePairAnswer {
@@ -542,14 +603,17 @@ async fn a_room_is_not_taken_for_a_direct_chat_when_its_member_count_is_missing(
     let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
     let syncer = syncer.with_groups(true);
     let words = || news(ROOM, said(OWNER, json!({ "msgtype": "m.text", "body": "salary is 100" })));
-    for people in [0, 3] {
-        stand.people(people);
-        syncer.handle(&config, &words(), false).await;
-        assert!(inbound.try_recv().is_err(), "{people} people");
-    }
+    stand.people(0);
+    syncer.handle(&config, &words(), false).await;
+    assert!(inbound.try_recv().is_err(), "nobody knows who reads it");
     stand.people(2);
     syncer.handle(&config, &words(), false).await;
     assert_eq!(inbound.try_recv().unwrap(), Inbound::Text { chat: format!("matrix:{ROOM}"), text: "salary is 100".into() });
+    stand.people(3);
+    for room in [ROOM, "!team:x"] {
+        syncer.handle(&config, &news(room, said(OWNER, json!({ "msgtype": "m.text", "body": "salary is 100" }))), false).await;
+        assert!(inbound.try_recv().is_err(), "three people in {room}");
+    }
 }
 
 /// The direct chat's thread, approvals and notices are one person's: with others in it, it is left
@@ -708,4 +772,296 @@ async fn a_rate_limited_answer_is_still_sent_when_the_air_gap_comes_on_during_th
     let sent: Vec<String> = stand.calls("PUT", "/send/").into_iter().map(|(_, body)| body["body"].as_str().unwrap_or_default().to_string()).collect();
     assert_eq!(sent, ["The first answer.", "The first answer.", "The second answer."], "refused once, sent after the wait, and the next one");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---- who can read a room (tracker #1285) ----
+
+const DM: &str = "!dm:x";
+const BOTH: [(&str, &str); 2] = [(BOT, "join"), (OWNER, "join")];
+
+struct Rig {
+    stand: Stand,
+    dir: std::path::PathBuf,
+    config: MatrixConfig,
+    syncer: ragon_chat::matrix::Syncer,
+    renderer: ragon_chat::matrix::Renderer,
+    inbound: mpsc::UnboundedReceiver<Inbound>,
+}
+
+async fn rig(tag: &str, groups: bool) -> Rig {
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup(tag, &root);
+    let (hub, inbound) = mpsc::unbounded_channel();
+    let (syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub);
+    Rig { stand, dir, config, syncer: syncer.with_groups(groups), renderer, inbound }
+}
+
+impl Rig {
+    async fn says(&self, room: &str, sender: &str, body: &str) {
+        self.syncer.handle(&self.config, &news(room, said(sender, json!({ "msgtype": "m.text", "body": body }))), false).await;
+    }
+    fn heard(&mut self) -> Vec<Inbound> {
+        std::iter::from_fn(|| self.inbound.try_recv().ok()).collect()
+    }
+    fn left(&self, room: &str) -> usize {
+        self.stand.calls("POST", "/leave").iter().filter(|(path, _)| path.contains(room)).count()
+    }
+    fn sent(&self) -> Vec<String> {
+        self.stand.calls("PUT", "/send/").into_iter().map(|(_, body)| body["body"].as_str().unwrap_or_default().to_string()).collect()
+    }
+    fn paired_in(&self) -> String {
+        ragon_chat::bindings::Bindings::load(&self.dir).get("matrix", OWNER).unwrap().chat.clone()
+    }
+}
+
+fn member(who: &str, sender: &str, is: &str) -> Value {
+    json!({ "type": "m.room.member", "state_key": who, "sender": sender, "content": { "membership": is } })
+}
+
+fn text(room: &str, text: &str) -> Inbound {
+    Inbound::Text { chat: format!("matrix:{room}"), text: text.into() }
+}
+
+/// The joined count stays two while a third person is only invited, with groups off and on.
+#[tokio::test]
+async fn a_private_message_is_not_read_while_somebody_else_is_invited() {
+    for groups in [false, true] {
+        let mut rig = rig(&format!("invited-{groups}"), groups).await;
+        rig.stand.set(&[(BOT, "join"), (OWNER, "join"), (EVE, "invite")]);
+        rig.syncer.handle(&rig.config, &message(DM, OWNER, "something private"), false).await;
+        assert!(rig.heard().is_empty(), "groups {groups}");
+        assert_eq!(rig.left(DM), 1, "groups {groups}");
+        rig.syncer.handle(&rig.config, &news(DM, json!([member(EVE, OWNER, "invite")])), false).await;
+        assert_eq!(rig.left(DM), 2, "the invitation alone is enough");
+    }
+}
+
+/// In a new room the owner writes before the others accept: they will read the answer.
+#[tokio::test]
+async fn a_new_room_with_invited_people_is_a_group_and_the_pairing_stays() {
+    let mut rig = rig("invited-room", true).await;
+    rig.stand.set(&[(BOT, "join"), (OWNER, "join"), (MEMBER, "invite")]);
+    rig.says(ROOM, OWNER, "hello all").await;
+    rig.syncer.handle(&rig.config, &news(ROOM, said(OWNER, tag("hello"))), false).await;
+    assert_eq!(rig.heard(), [group(OWNER, "hello")]);
+    assert_eq!((rig.paired_in().as_str(), rig.left(ROOM)), ("matrix:!dm:x", 0));
+    // It stays a group when the others are gone again.
+    rig.stand.set(&BOTH);
+    rig.says(ROOM, OWNER, "alone again").await;
+    assert!(rig.heard().is_empty());
+}
+
+/// The owner left a room and comes back: it is still their direct chat, and what they wrote before
+/// they left is not answered into the empty room.
+#[tokio::test]
+async fn a_room_the_owner_left_is_theirs_when_they_return() {
+    let mut rig = rig("returned", true).await;
+    rig.stand.set(&[(BOT, "join"), (OWNER, "leave")]);
+    rig.says(DM, OWNER, "bye").await;
+    assert_eq!((rig.heard(), rig.sent(), rig.left(DM)), (vec![], vec![], 0));
+    rig.stand.set(&BOTH);
+    rig.says(DM, OWNER, "back").await;
+    assert_eq!(rig.heard(), [text(DM, "back")]);
+}
+
+/// Joining a room, or inviting somebody to it, is not a conversation yet.
+#[tokio::test]
+async fn joining_and_inviting_do_not_move_the_pairing() {
+    let mut rig = rig("members-only", true).await;
+    rig.syncer.handle(&rig.config, &news(ROOM, json!([member(OWNER, OWNER, "join")])), false).await;
+    assert_eq!((rig.paired_in().as_str(), rig.heard()), ("matrix:!dm:x", vec![]));
+    rig.says(ROOM, OWNER, "over here").await;
+    assert_eq!((rig.paired_in(), rig.heard()), (format!("matrix:{ROOM}"), vec![text(ROOM, "over here")]));
+}
+
+/// The one a direct room is with can leave after somebody else came: two people are not proof.
+#[tokio::test]
+async fn whoever_takes_the_owners_place_reads_and_asks_nothing() {
+    let mut rig = rig("replaced", false).await;
+    rig.config.allowed.push(EVE.into());
+    write_private(&MatrixConfig::path(&rig.dir), &json!({ "homeserver": rig.config.homeserver, "user_id": BOT, "access_token": "bot-token", "allowed": [OWNER, EVE] }).to_string()).unwrap();
+    rig.syncer = rig.syncer.with_accounts(false);
+    rig.stand.set(&[(BOT, "join"), (OWNER, "leave"), (EVE, "join")]);
+    rig.renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown: "private".into() }).await;
+    assert_eq!(rig.sent(), Vec::<String>::new());
+    rig.says(DM, EVE, "what was it?").await;
+    assert_eq!((rig.heard(), rig.left(DM)), (vec![], 1));
+}
+
+/// Every way a private room can have, or come to have, another reader.
+fn others() -> Vec<(&'static str, Who)> {
+    let who = Who::default;
+    let with = |user: &str, is: &'static str| [(BOT.to_string(), "join"), (OWNER.to_string(), "join"), (user.to_string(), is)].to_vec();
+    vec![
+        ("a third person", Who { people: with(EVE, "join"), ..who() }),
+        ("an invited person", Who { people: with(EVE, "invite"), ..who() }),
+        ("the owner's place taken", Who { people: vec![(BOT.into(), "join"), (EVE.into(), "join")], ..who() }),
+        ("a room anybody may join", Who { join_rule: "public", ..who() }),
+        ("a room the members of another may join", Who { join_rule: "restricted", ..who() }),
+        ("history for people who join later", Who { bot_may_set: false, ..who() }),
+        ("history for the whole world", Who { history: "world_readable".into(), bot_may_set: false, ..who() }),
+        ("no answer from the homeserver", Who { silent: true, ..who() }),
+    ]
+}
+
+#[tokio::test]
+async fn nothing_private_is_sent_where_somebody_else_can_read_it() {
+    let chat = || "matrix:!dm:x".to_string();
+    let private = || {
+        vec![
+            Outbound::Message { chat: chat(), markdown: "private".into() },
+            Outbound::Notice { chat: chat(), text: "private".into() },
+            Outbound::Approval { chat: chat(), id: "3".into(), text: "private".into(), options: vec!["Approve once".into(), "Decline".into()] },
+            Outbound::ApprovalClosed { chat: chat(), id: "3".into(), outcome: "private".into() },
+            Outbound::File { chat: chat(), name: "private".into(), bytes: b"private".to_vec() },
+        ]
+    };
+    for (n, (why, who)) in others().into_iter().enumerate() {
+        let rig = rig(&format!("out-{n}"), false).await;
+        *rig.stand.who.lock().unwrap() = who;
+        for out in private() {
+            rig.renderer.render(out).await;
+        }
+        assert_eq!(rig.sent(), Vec::<String>::new(), "{why}");
+    }
+    let rig = rig("out-private", false).await;
+    for out in private() {
+        rig.renderer.render(out).await;
+    }
+    assert_eq!(rig.sent().len(), 5, "the owner alone gets all of it");
+}
+
+#[tokio::test]
+async fn nothing_private_is_read_where_somebody_else_can_read_it() {
+    for (n, (why, who)) in others().into_iter().enumerate() {
+        for room in [DM, "!new:x"] {
+            let mut rig = rig(&format!("in-{n}-{}", room.len()), false).await;
+            let silent = who.silent;
+            *rig.stand.who.lock().unwrap() = Who { people: who.people.clone(), join_rule: who.join_rule, history: who.history.clone(), ..who };
+            rig.says(room, OWNER, "something private").await;
+            assert!(rig.heard().is_empty(), "{why} in {room}");
+            assert_eq!(rig.paired_in(), "matrix:!dm:x", "{why} in {room}");
+            // In a room of a stranger alone it stays silent, as before.
+            let stranger = why.contains("place taken") && room != DM;
+            assert_eq!(rig.left(room), usize::from(!silent && !stranger), "{why} in {room}");
+            // Else it says why, and nothing of what was written.
+            let sent = rig.sent();
+            assert!(sent.len() == usize::from(!stranger) && sent.iter().all(|line| !line.contains("something private")), "{why} in {room}: {sent:?}");
+        }
+    }
+}
+
+/// People who join later read a room's earlier messages unless it says otherwise: the bot sees to
+/// that before it reads or sends anything private, once.
+#[tokio::test]
+async fn a_rooms_history_is_closed_to_later_joiners_before_it_is_used() {
+    for history in ["shared", "world_readable"] {
+        let mut rig = rig(&format!("history-{history}"), false).await;
+        rig.stand.who.lock().unwrap().history = history.into();
+        rig.says(DM, OWNER, "one").await;
+        rig.renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown: "two".into() }).await;
+        assert_eq!((rig.heard(), rig.sent()), (vec![text(DM, "one")], vec!["two".to_string()]));
+        let set: Vec<Value> = rig.stand.calls("PUT", "/rooms/!dm:x/state/m.room.history_visibility").into_iter().map(|(_, body)| body).collect();
+        assert_eq!(set, [json!({ "history_visibility": "invited" })]);
+    }
+    for history in ["joined", "invited"] {
+        let mut rig = rig(&format!("history-{history}"), false).await;
+        *rig.stand.who.lock().unwrap() = Who { history: history.into(), bot_may_set: false, ..Who::default() };
+        rig.says(DM, OWNER, "one").await;
+        assert_eq!(rig.heard(), [text(DM, "one")], "{history} is closed already");
+    }
+}
+
+/// Somebody is invited while a file is uploaded, or after the first part of a long answer.
+#[tokio::test]
+async fn who_reads_a_room_is_checked_before_every_message() {
+    let long = rig("late-part", false).await;
+    long.stand.who.lock().unwrap().eve_after = Some("/send/");
+    long.renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown: "word ".repeat(ragon_chat::matrix::MESSAGE_LIMIT / 2) }).await;
+    assert_eq!(long.sent().len(), 1, "the parts after the invitation stay here");
+    let file = rig("late-file", false).await;
+    file.stand.who.lock().unwrap().eve_after = Some("/upload");
+    file.renderer.render(Outbound::File { chat: "matrix:!dm:x".into(), name: "a.txt".into(), bytes: b"private".to_vec() }).await;
+    assert_eq!(file.sent(), Vec::<String>::new(), "neither the file nor a line about it");
+}
+
+/// The homeserver does not repeat the member count when groups are turned off.
+#[tokio::test]
+async fn turning_groups_off_leaves_a_group_instead_of_reading_it_as_a_direct_chat() {
+    let mut rig = rig("turned-off", true).await;
+    rig.stand.people(3);
+    rig.syncer.handle(&rig.config, &news(ROOM, said(OWNER, tag("hi"))), false).await;
+    assert_eq!((rig.heard(), rig.left(ROOM)), (vec![group(OWNER, "hi")], 0));
+    rig.syncer = rig.syncer.with_groups(false);
+    // Even when only the two are left, it was a group.
+    rig.stand.set(&BOTH);
+    rig.says(ROOM, OWNER, "a private question").await;
+    assert_eq!((rig.heard(), rig.left(ROOM)), (vec![], 1));
+    assert_eq!(rig.paired_in(), "matrix:!dm:x");
+}
+
+/// A room used directly before the pairing moved keeps its private thread, so it is never a group.
+#[tokio::test]
+async fn an_earlier_direct_room_cannot_become_a_group() {
+    use ragon_chat::groups::{Change, Groups, run_command};
+    let mut rig = rig("earlier", true).await;
+    for room in ["!first:x", "!second:x"] {
+        rig.says(room, OWNER, "private").await;
+    }
+    assert_eq!((rig.heard().len(), rig.paired_in().as_str()), (2, "matrix:!second:x"));
+    // One from before the bridge kept such a record: its thread tells.
+    let thread = json!({ "chats": { "matrix:!older:x": { "current": "t1", "recent": [{ "id": "t1", "name": "private" }] } } });
+    write_private(&rig.dir.join("threads.json"), &thread.to_string()).unwrap();
+    rig.stand.people(3);
+    for room in ["!first:x", "!older:x", "!second:x"] {
+        let (code, line) = run_command(&rig.dir, "matrix", &["allow".to_string(), room.to_string()]);
+        assert!(code == 1 && line.contains("direct chat"), "{room}: {line}");
+        // Allowed before this check existed.
+        assert!(Groups::apply(&rig.dir, &Change::Allow { chat: &format!("matrix:{room}"), name: "Team" }).unwrap());
+        rig.syncer.handle(&rig.config, &news(room, said(OWNER, tag("hello"))), false).await;
+        assert_eq!((rig.heard(), rig.left(room)), (vec![], 1), "{room}");
+    }
+    assert_eq!(run_command(&rig.dir, "matrix", &["allow".to_string(), ROOM.to_string()]).0, 0);
+}
+
+/// With two people allowed, an older direct chat that names nobody is not given to whoever is there.
+#[tokio::test]
+async fn an_older_direct_room_is_not_taken_over_by_another_allowed_person() {
+    let mut rig = rig("older-other", false).await;
+    let thread = json!({ "chats": { "matrix:!older:x": { "current": "t1", "recent": [{ "id": "t1", "name": "private" }] } } });
+    write_private(&rig.dir.join("threads.json"), &thread.to_string()).unwrap();
+    rig.syncer = rig.syncer.with_accounts(false);
+    rig.says("!older:x", OWNER, "mine").await;
+    assert_eq!(rig.heard(), [text("!older:x", "mine")], "one person is allowed: it is theirs");
+    std::fs::remove_file(MatrixState::path(&rig.dir)).unwrap();
+    rig.config.allowed.push(EVE.into());
+    rig.stand.set(&[(BOT, "join"), (EVE, "join")]);
+    rig.says("!older:x", EVE, "what was it?").await;
+    assert_eq!((rig.heard(), rig.left("!older:x")), (vec![], 1));
+}
+
+/// With groups on, a room whose history the bot cannot close is a group, and the bot says so once.
+#[tokio::test]
+async fn a_room_later_joiners_can_read_is_a_group_from_the_start() {
+    let mut rig = rig("later", true).await;
+    rig.stand.who.lock().unwrap().bot_may_set = false;
+    for _ in 0..2 {
+        rig.says(ROOM, OWNER, "something private").await;
+    }
+    rig.syncer.handle(&rig.config, &news(ROOM, said(OWNER, tag("hi"))), false).await;
+    assert_eq!((rig.heard(), rig.left(ROOM)), (vec![group(OWNER, "hi")], 0));
+    let sent = rig.sent();
+    assert!(sent.len() == 1 && sent[0].contains("treats it as a group"), "{sent:?}");
+    assert_eq!(rig.paired_in(), "matrix:!dm:x");
+}
+
+/// The first batch of a room can hold what people wrote before the bot was there.
+#[tokio::test]
+async fn a_mention_from_before_the_bot_joined_is_not_answered() {
+    let mut rig = rig("before", true).await;
+    rig.stand.people(3);
+    let renamed = json!({ "type": "m.room.member", "state_key": BOT, "sender": BOT, "content": { "membership": "join", "displayname": "R" }, "unsigned": { "prev_content": { "membership": "join" } } });
+    let events = [said(MEMBER, tag("old"))[0].clone(), member(BOT, BOT, "join"), said(MEMBER, tag("new"))[0].clone(), renamed];
+    rig.syncer.handle(&rig.config, &news(ROOM, json!(events)), false).await;
+    assert_eq!(rig.heard(), [group(MEMBER, "new")]);
 }
