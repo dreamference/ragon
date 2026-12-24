@@ -200,6 +200,20 @@ def test_uninstall_removes_firewall_rules_only_through_a_hook() -> None:
     assert "Remove-NetFirewallRule" not in body
 
 
+def test_uninstall_takes_update_rollback_back_before_it_changes_anything() -> None:
+    """Its program folder is closed to every writer, so a removal would end halfway (tracker #1254)."""
+    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
+    assert body.splitlines()[1].strip() == "Remove-NodeRollback $Paths $Tools"
+    undo = INSTALL[INSTALL.index("function Remove-NodeRollback") :]
+    undo = undo[: undo.index("\n}\n")]
+    assert '$Paths.Rescue @("--undo", "--yes")' in undo and "throw" in undo
+    rescue = (ROOT / "ragon-rs/update-rollback/src/cli.rs").read_text()
+    assert "--undo [--yes]" in rescue
+    folders = (ROOT / "ragon-rs/update-rollback/src/platform.rs").read_text()
+    for name in ("Ragon-Generations", "Ragon-Update"):
+        assert f'join("{name}")' in folders and f"{name}\\" in INSTALL
+
+
 def test_the_phone_hint_names_a_real_command_on_the_nodes_own_copy() -> None:
     # `ragon web --lan` is not a command (the web CLI wants start or serve), and the ragon on the
     # installer shell's PATH is the client copy, which the program-scoped TCP 3100 rule does not
