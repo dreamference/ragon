@@ -232,6 +232,23 @@ test("home has a New tab button at the header's right end, whose menu opens a ta
   }
 });
 
+test("beside the review pane an edit's row stays on one line, and the sidebar's marks stand clear of the row's edge (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    await mode(page, "Work");
+    await page.locator(".thread", { hasText: "flaky retry" }).click();
+    const view = page.getByRole("button", { name: "View changes" }).first();
+    await view.click();
+    await page.locator(".review-pane").waitFor();
+    const lines = await view.evaluate((element) => Math.round(element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight)));
+    expect(lines, "View changes wraps").toBe(1);
+    const row = page.locator(".thread-row:has(.agent-mark)").first();
+    await row.waitFor();
+    const [outer, mark] = [(await row.boundingBox())!, (await row.locator(".agent-mark").last().boundingBox())!];
+    expect(outer.x + outer.width - mark.x - mark.width, "room right of the mark").toBeGreaterThanOrEqual(8);
+  } finally { await close(); }
+});
+
 test("R5, R6, R7: the permission picker's names, the model chip's effort, the + menu", async () => {
   const { page, shoot, close } = await open();
   try {
