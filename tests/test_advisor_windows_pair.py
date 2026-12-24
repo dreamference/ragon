@@ -24,6 +24,12 @@ BIAS = f"{PREFIX}24.self_attn.dt_bias"
 NORM = "model.language_model.norm.weight"
 HEAD = "lm_head.weight"
 ROW_SCALE = ".ragon_row_scale"
+# The engine's tests read the same table: a case is its verdict and its exact words for both sides.
+MEMORY = json.loads(
+    (Path(__file__).parent / "fixtures/advisor/windows_pair_memory.json").read_text(
+        encoding="utf-8"
+    )
+)
 E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 
 
@@ -49,8 +55,8 @@ def test_windows_plan_fits_both_halves(tmp_path, monkeypatch, capsys):
     message = capsys.readouterr().out
     assert "weights 88671735808 B + cache 508638720 B + scratch 244320768 B" in message
     assert "weights 88188108800 B + cache 428354816 B + scratch 244320768 B" in message
-    assert "83.924 of 84.000 GiB; margin +81750016 B" in message
-    assert "83.399 of 84.000 GiB; margin +645041408 B" in message
+    assert "83.674 of 84.000 GiB; margin +350185472 B" in message
+    assert "83.149 of 84.000 GiB; margin +913476864 B" in message
     assert "does not fit" not in message
 
 
@@ -85,7 +91,7 @@ def test_windows_plan_refuses_8_bit_everywhere(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(WindowsPairStorage, "four_bit", staticmethod(lambda _name: False))
     assert AdvisorWindowsWeights.run(["plan"]) == 1
     message = capsys.readouterr().out
-    assert "margin -1564313600 B" in message and "margin -825651968 B" in message
+    assert "margin -1295878144 B" in message and "margin -557216512 B" in message
     assert message.count("does not fit") == 2
 
 
@@ -99,6 +105,34 @@ def test_windows_plan_holds_one_session_per_box():
     front, back = WindowsPairPlan.pair()
     assert min(front.margin(), back.margin()) >= MIN_MARGIN
     assert WindowsPairPlan(back.first, back.last, sessions=4).margin() < 0
+
+
+def test_windows_plan_holds_the_bytes_the_engine_plans():
+    assert [stage.peak for stage in WindowsPairPlan.pair()] == MEMORY["planned_bytes"]
+
+
+@pytest.mark.parametrize("case", MEMORY["cases"], ids=lambda case: case["name"])
+def test_windows_plan_answers_as_the_engine(tmp_path, monkeypatch, capsys, case):
+    config(tmp_path, monkeypatch)
+    # The other box has room for either half, so the exit code is this one's verdict.
+    options = []
+    for name, roomy in (
+        ("dedicated", 98304),
+        ("in_use", 0),
+        ("commit", 131072),
+        ("page_file", 98304),
+    ):
+        value = case[f"{name}_mib"]
+        if value is None:
+            continue
+        pair = [str(roomy), str(roomy)]
+        pair[case["stage"]] = str(value)
+        options += [f"--{name.replace('_', '-')}-mib", *pair]
+    assert AdvisorWindowsWeights.run(["plan", *options]) == int(bool(case["refusal"]))
+    refusals = [line for line in capsys.readouterr().out.splitlines() if line.startswith("❌")]
+    half = ("embedding + 0-23", "24-44 + norm/head")[case["stage"]]
+    expected = [f"❌ {half} does not fit: {case['refusal']}"] if case["refusal"] else []
+    assert refusals == expected
 
 
 @pytest.mark.parametrize(
@@ -129,6 +163,9 @@ def test_windows_plan_refuses_at_the_last_mib(tmp_path, monkeypatch, capsys, in_
     [
         (["--in-use-mib", "-1", "256"], "embedding + 0-23: -1 MiB", "24-44 + norm/head: weights"),
         (["--in-use-mib", "256", "-1"], "24-44 + norm/head: -1 MiB", "embedding + 0-23: weights"),
+        (["--in-use-mib", "98305", "0"], "embedding + 0-23: 98305 MiB", "24-44 + norm/head: wei"),
+        (["--commit-mib", "-1", "131072"], "embedding + 0-23: -1 MiB", "24-44 + norm/head: wei"),
+        (["--page-file-mib", "0", "-1"], "24-44 + norm/head: -1 MiB", "embedding + 0-23: wei"),
         (["--dedicated-mib", "0", "98304"], "embedding + 0-23: 0 MiB", "24-44 + norm/head: wei"),
         (["--dedicated-mib", "98304", "-5"], "24-44 + norm/head: -5 MiB", "embedding + 0-23: wei"),
     ],
