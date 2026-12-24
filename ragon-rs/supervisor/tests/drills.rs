@@ -766,6 +766,10 @@ fn the_supervisor_runs_the_telemetry_writer_only_while_it_is_switched_on() {
         wait_until(30, "healthy engine", || healthy_pid(&dir).is_some());
         let place = dir.join("dreamference/logs/telemetry");
         assert_eq!(place.join("engine.sock").exists(), on);
+        // The stand-in runs without --telemetry, like the engines of the Mac and Windows nodes.
+        let log = std::fs::read_to_string(dir.join("supervisor.log")).unwrap_or_default();
+        let said = log.matches("telemetry: the engine runs without --telemetry").count();
+        assert_eq!(said, usize::from(on), "{log}");
         let producer = Producer::start(on, "engine", &place).unwrap();
         let event = Record::event(Operation::registered("engine", "engine.request").unwrap(), Severity::Info, 1);
         assert_eq!(producer.emit(&event), on);
