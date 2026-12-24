@@ -748,6 +748,12 @@ fn an_install_without_a_record_loses_only_what_is_provably_the_nodes() {
             assert!(report.kept.contains(&line), "{dir}: {report:?}");
         }
         assert_eq!(node.mac.plan(true), Vec::<String>::new());
+        // The rest is what the line for the hand names: with it gone, only empty folders are left.
+        for path in &report.by_hand {
+            let _ = std::fs::remove_dir_all(path).or_else(|_| std::fs::remove_file(path));
+        }
+        let rest: Vec<_> = node.tree().into_iter().filter(|path| (path.contains("ragon") || path.contains("Ragon")) && is(&node.root().join(path)) != Is::Folder).collect();
+        assert_eq!(rest, Vec::<String>::new());
     }
 }
 

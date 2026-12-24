@@ -665,17 +665,21 @@ mod platform {
     }
 
     /// The client's files by the install record: a program goes when its content is one that Ragon put there.
-    /// Without a record the folder is install.sh's own ([`not_an_install`]), and the names are enough.
+    /// Without a record the folder is install.sh's own ([`not_an_install`]), and the names are enough; so
+    /// they are for what a record that an update began (`older`) does not name.
     pub fn client(bin: &Path) -> Client {
         let version = bin.with_file_name("VERSION");
         let files = release_files("");
         let mut client = Client { present: Vec::new(), last: Vec::new(), kept: Vec::new() };
-        let made = client_record(bin).ok().flatten().map(|record| record.made(Path::new("")));
+        let record = client_record(bin).ok().flatten();
+        let older = record.as_ref().is_some_and(|record| record.value_of("older").is_some());
+        let made = record.map(|record| record.made(Path::new("")));
         // The content of `file`, noted for the name `noted` in the install folder.
         let ours = |file: &Path, noted: &str| match made.as_ref().map(|made| made.get(Path::new(noted))) {
             None => Ok(()),
             Some(Some(Made::File(sums))) if install_record::sha256(file).is_ok_and(|sum| sums.contains(&sum)) => Ok(()),
             Some(Some(_)) => Err("changed since the install"),
+            Some(None) if older => Ok(()),
             Some(None) => Err("not in the install record"),
         };
         for name in release_files_in(bin, &files) {
@@ -1025,14 +1029,25 @@ mod platform {
         {
             left.push(format!("{}: {error}", home.display()));
         }
+        let kept: Vec<_> = client.kept.iter().map(|(path, _)| path.clone()).collect();
+        if let Some(line) = by_hand("rm -f", &kept).filter(|_| left.is_empty()) {
+            println!("{line}");
+        }
         finish(&left, bin)
     }
 }
 
 #[cfg(not(windows))]
-pub use platform::run_at;
+pub use platform::{not_an_install, run_at};
 #[cfg(all(test, not(windows)))]
 use platform::{DOOR_BY_HAND, run_with_watchdog, stop_node};
+
+/// The one line that says how to remove by hand what an uninstall kept; `None` when it kept nothing.
+#[cfg(not(windows))]
+fn by_hand(remove: &str, kept: &[PathBuf]) -> Option<String> {
+    let paths: Vec<_> = kept.iter().map(|path| crate::compat_hooks::shell_word(&path.to_string_lossy())).collect();
+    (!kept.is_empty()).then(|| format!("To remove the rest by hand, look at it first, then: {remove} {}", paths.join(" ")))
+}
 
 /// The line that names the desktop app `ragon uninstall` leaves, and how to remove it by hand.
 #[cfg(not(windows))]
