@@ -33,6 +33,9 @@ pub const MAX_SLEEP_MS: i64 = 10_000;
 /// Skips in a row that raise one inbox item (§4.5).
 pub const SKIP_STREAK: usize = 3;
 
+/// A clock this far behind the last tick was set back; less is ordinary drift.
+pub const CLOCK_STEP_TOLERANCE_MS: i64 = 5 * 60_000;
+
 pub const REASON_BENCHMARK: &str = "benchmark running";
 /// The inbox note of a run held back by the benchmark gate (AU-7); the run itself starts when it opens.
 pub const NOTE_GATE_WAIT: &str = "held back by a benchmark; it runs after the benchmark ends";
@@ -342,7 +345,10 @@ impl Scheduler {
             if deferred {
                 self.deferred.entry(id.clone()).or_default().insert(record.scheduled_at_ms);
             } else {
-                self.seen.insert((id.clone(), record.scheduled_at_ms));
+                // A missed time written down in the future: the clock was ahead, and the time is still to come.
+                if record.state != RunState::Missed || record.ended_at_ms.is_none_or(|written| written <= now_ms + CLOCK_STEP_TOLERANCE_MS) {
+                    self.seen.insert((id.clone(), record.scheduled_at_ms));
+                }
                 if let Some(set) = self.deferred.get_mut(&id) {
                     set.remove(&record.scheduled_at_ms);
                 }
@@ -359,6 +365,46 @@ impl Scheduler {
         Ok(())
     }
 
+    /// The time of the last tick. Without a readable `scheduler.json` it is the newest time in the
+    /// run records, so the times since then are still seen as missed.
+    fn previous_tick(&self, now_ms: i64, report: &mut TickReport) -> i64 {
+        if let Some(last) = self.last_tick_ms {
+            return last;
+        }
+        match self.store.load_scheduler_state() {
+            Ok(state) => state.last_tick_ms.unwrap_or(now_ms),
+            Err(err) => {
+                report.errors.push(format!("scheduler.json could not be read, so the run records tell the last tick: {err}"));
+                let runs = self.store.list_runs(None, None).unwrap_or_default();
+                runs.iter()
+                    .flat_map(|run| [Some(run.scheduled_at_ms), run.started_at_ms, run.ended_at_ms])
+                    .flatten()
+                    .filter(|time| *time <= now_ms)
+                    .max()
+                    .unwrap_or(now_ms)
+            }
+        }
+    }
+
+    /// The clock was ahead at the last tick and was set back: nothing may wait for the wrong time to
+    /// come round again. A time that ran or waits in the queue does not run twice; one that was only
+    /// written down as missed was never due, and is due again when it really comes.
+    fn clock_set_back(&mut self, prev_tick: i64, now_ms: i64, report: &mut TickReport) -> Result<()> {
+        let ran = self.store.list_runs(None, None)?.into_iter().filter(|run| run.state != RunState::Missed);
+        let queued = self.queue.iter().map(|pending| (pending.automation_id.clone(), pending.scheduled_ms));
+        let kept: HashSet<(String, i64)> = ran.map(|run| (run.automation_id, run.scheduled_at_ms)).chain(queued).collect();
+        self.seen.retain(|time| time.1 <= now_ms || kept.contains(time));
+        report.errors.push(format!("the clock went back {} s since the last tick", (prev_tick - now_ms) / 1000));
+        for armed in self.armed.values_mut() {
+            *armed = (*armed).min(now_ms);
+        }
+        for pending in &mut self.queue {
+            pending.first_ms = pending.first_ms.min(now_ms);
+            pending.next_check_ms = pending.next_check_ms.min(now_ms);
+        }
+        Ok(())
+    }
+
     /// One pass of the loop (§4.2): due runs since the last tick, admission and catch-up, starting
     /// the runs, `scheduler.json`.
     ///
@@ -367,11 +413,15 @@ impl Scheduler {
     pub fn tick(&mut self, machine: &mut dyn Machine, control: &Control, now_ms: i64) -> Result<TickReport> {
         let mut report = TickReport::default();
         machine.refresh();
+        // Read before the runs a restart interrupted are closed with the time of now.
+        let mut prev_tick = self.previous_tick(now_ms, &mut report);
         if !self.booted {
             self.boot(machine, now_ms, &mut report)?;
         }
-        let state = self.store.load_scheduler_state().unwrap_or_default();
-        let prev_tick = self.last_tick_ms.or(state.last_tick_ms).unwrap_or(now_ms);
+        if prev_tick > now_ms + CLOCK_STEP_TOLERANCE_MS {
+            self.clock_set_back(prev_tick, now_ms, &mut report)?;
+            prev_tick = now_ms;
+        }
         if machine.automations_disabled() {
             // The requirement is a hard off (§1 row 2): fire nothing and write no record (a
             // skipped one would feed the three-skips inbox item). Manual requests are dropped,

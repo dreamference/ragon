@@ -1327,6 +1327,43 @@ fn a_manual_run_ignores_the_gate_wait_note() {
     assert_eq!(rig.machine.started, vec!["run-manual-1".to_string()]);
 }
 
+/// One tick with the clock a year ahead (a dead clock battery, a bad time server), then the right time.
+#[test]
+fn a_clock_that_was_ahead_and_is_corrected_does_not_stop_the_schedule() {
+    for days_ahead in [3, 400] {
+        let mut rig = rig(HOURLY);
+        rig.tick(T0 + 10 * MIN);
+        rig.tick(T0 + days_ahead * 24 * HOUR);
+        let before = rig.machine.started.len();
+        let right = T0 + 2 * 24 * HOUR;
+        let mut errors = Vec::new();
+        for hour in 1..=6 {
+            rig.machine.running = 0;
+            errors.extend(rig.tick(right + hour * HOUR + MIN).errors);
+        }
+        assert_eq!(rig.machine.started.len() - before, 5, "one run for each hour after the correction: {errors:?}");
+        assert!(errors.iter().any(|text| text.contains("clock went back")), "{errors:?}");
+        // The right time is what the next start of the scheduler goes on from.
+        rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+        rig.machine.running = 0;
+        rig.tick(right + 7 * HOUR + MIN);
+        assert_eq!(rig.machine.started.len() - before, 6, "{days_ahead} days ahead");
+    }
+}
+
+#[test]
+fn a_damaged_scheduler_file_is_reported_and_the_time_off_is_still_seen() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + MIN);
+    std::fs::write(rig.store.scheduler_state_path(), b"{ not json").unwrap();
+    let mut again = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    let mut machine = Fake::new();
+    let report = again.tick(&mut machine, &rig.control, T0 + 5 * HOUR + 30 * MIN).unwrap();
+    assert!(report.errors.iter().any(|text| text.contains("scheduler.json")), "{:?}", report.errors);
+    assert_eq!((report.missed, machine.started.len()), (3, 1), "02:00-04:00 are missed, 05:00 is caught up");
+}
+
 #[test]
 fn runs_held_by_the_gate_all_run_after_it_opens_and_none_is_skipped_busy() {
     let mut rig = rig(HOURLY);
