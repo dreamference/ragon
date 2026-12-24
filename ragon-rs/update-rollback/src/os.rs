@@ -8,6 +8,10 @@ use std::path::Path;
 pub(crate) use unix::*;
 #[cfg(windows)]
 pub(crate) use windows::*;
+#[cfg(unix)]
+pub use unix::is_administrator;
+#[cfg(windows)]
+pub use windows::is_administrator;
 
 /// Nobody but an administrator can change `path` or put another folder in its place.
 pub fn only_administrators_write(itself: &Path) -> crate::Result<()> {
@@ -306,7 +310,7 @@ mod unix {
         }
     }
 
-    pub(crate) fn is_administrator() -> bool {
+    pub fn is_administrator() -> bool {
         // SAFETY: it has no arguments and cannot fail.
         unsafe { libc::geteuid() == 0 }
     }
@@ -914,7 +918,7 @@ mod windows {
         OpenOptions::new().write(true).open(volume)?.sync_all()
     }
 
-    pub(crate) fn is_administrator() -> bool {
+    pub fn is_administrator() -> bool {
         // SAFETY: it has no arguments and cannot fail.
         unsafe { IsUserAnAdmin() != 0 }
     }

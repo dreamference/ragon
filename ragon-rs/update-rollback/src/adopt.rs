@@ -7,7 +7,7 @@
 //! after a restart, and only if the old paths still hold what was copied.
 
 use crate::cli::{self, Io, agreed, say};
-use crate::engine::{Engine, OFF, Outcome};
+use crate::engine::{Engine, NOT_SET_UP, OFF, Outcome};
 use crate::files;
 use crate::record::{FORMAT, Generation, Record, State, check_id};
 use crate::{Host, Launch, Result};
@@ -175,6 +175,26 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         files::compare_old(self.layout, &record.installed)
     }
 
+    /// Take the set-up back on a machine that uses it, before Ragon is removed: the start settings return
+    /// to the old paths, the fence is lifted, and every kept version is deleted. The programs at the old
+    /// paths are still those of the set-up. It does not ask for the switch, which may be off by now.
+    pub fn undo(&mut self) -> Result<Outcome> {
+        let unfinished = |record: &Record| {
+            matches!(
+                record.state,
+                State::Claimed | State::Held | State::Checking
+            )
+        };
+        // Asked first, because a lock would create the folder.
+        Record::read(self.layout)?.ok_or(NOT_SET_UP)?;
+        let _locks = self.locks()?;
+        let record = Record::read(self.layout)?.ok_or(NOT_SET_UP)?;
+        if unfinished(&record) {
+            return Err("an update or rollback is unfinished; run ragon-rescue --resume first. Nothing was changed.".into());
+        }
+        self.leave(record, "it was undone")
+    }
+
     /// Undo the set-up. Every step can be repeated, and the record goes last, so an interrupted undo
     /// is finished by the next [`Engine::resume`].
     pub(crate) fn leave(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
@@ -183,7 +203,12 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         let undone = self.write(&record).and_then(|()| {
             self.host.guard_starts(false)?;
             self.host.fence(self.layout, false)?;
-            files::remove_tree(&self.layout.generation(&record.installed.id))?;
+            let kept = [Some(&record.installed), record.previous.as_ref()];
+            let kept = kept.into_iter().flatten().map(|version| &version.id);
+            for id in kept.chain(&record.leftovers) {
+                files::remove_tree(&self.layout.generation(id))?;
+            }
+            files::remove_tree(&self.layout.state.join("saved"))?;
             files::forget(&self.layout.reserve())?;
             files::forget(&self.layout.record())
         });

@@ -110,6 +110,8 @@ function Get-NodePaths([string]$ProgramFiles, [string]$ProgramData, [string]$Lin
         Engine = (Join-Path $Root "current\engine"); Record = (Join-Path $Root "node-install")
         State = $State; NodeState = (Join-Path $State "node"); Models = (Join-Path $State "models")
         Advert = (Join-Path $State "advert"); Jobs = (Join-Path $State "jobs"); NodeId = (Join-Path $State "node-id")
+        Rescue = (Join-Path $ProgramFiles "Ragon-Generations\ragon-rescue.exe")
+        UpdateRecord = (Join-Path $ProgramData "Ragon-Update\record.json")
         LinkRoot = $LinkRoot; LinkBin = $(if ($LinkRoot) { Join-Path $LinkRoot "bin" } else { "" })
     }
 }
@@ -1193,7 +1195,25 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
 # Removes what Install-RagonNode made: the service (and its firewall rules, through the supervisor),
 # the distribution, the sshd block, the job account if this installer made it. Weights and the
 # forge's data stay unless $RemoveData.
+# Where update rollback is set up (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md), the program folder is closed
+# to every writer and the service runs from a kept version: that is taken back before anything is removed.
+# A record without ragon-rescue is no set-up of ours: any account may write one there.
+function Remove-NodeRollback($Paths, $Tools) {
+    if (-not ((Test-Path -LiteralPath $Paths.Rescue) -and (Test-Path -LiteralPath $Paths.UpdateRecord))) { return }
+    # A program that runs cannot be deleted.
+    Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
+    for ($Try = 1; $Try -le 8; $Try++) {
+        if ((Invoke-NodeNative $Paths.Rescue @("--undo", "--yes")) -eq 0) { return }
+        $Said = $script:NodeNativeOutput -join " "
+        if (-not (Test-Path -LiteralPath $Paths.UpdateRecord)) { return }
+        Start-Sleep -Seconds 2
+    }
+    Invoke-NodeNative $Tools.Sc @("start", $NodeServiceName) | Out-Null
+    throw "update rollback is set up on this machine and could not be taken back ($Said). Nothing was removed."
+}
+
 function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData) {
+    Remove-NodeRollback $Paths $Tools
     $Created = ""
     $Choice = ""
     $UsedConsent = $false
