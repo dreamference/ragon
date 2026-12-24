@@ -1426,11 +1426,18 @@ impl Hub {
                 crate::groups::RateVerdict::Group { tell } => (tell.then_some(crate::groups::GROUP_OVER_LIMIT), "refused-rate-group"),
             };
             if kind.is_empty() {
-                crate::grouplog::record(&self.config.dir, now, chat, sender, role.as_str(), crate::grouplog::Way::In, &text);
-                self.answers_turn(chat, sender, &text).await;
-            } else if let Some(line) = line {
+                // The count stays only when a turn started: a busy or unreachable backend costs nothing.
+                if self.answers_turn(chat, sender, &text).await {
+                    crate::grouplog::record(&self.config.dir, now, chat, sender, role.as_str(), crate::grouplog::Way::In, &text);
+                } else {
+                    self.rate.refund_answers(chat, sender, now);
+                }
+            } else {
+                // Every refusal is audited (GR-15); only the line to the group is said once an hour.
                 crate::grouplog::refusal(&self.config.dir, now, chat, sender, kind);
-                self.notice(chat, line);
+                if let Some(line) = line {
+                    self.notice(chat, line);
+                }
             }
             return;
         }
@@ -1595,27 +1602,31 @@ impl Hub {
     /// A stranger's tag (GR-9): a thread of its own on the answers-only link, so it shares nothing
     /// with the group's thread, the owner's threads or another stranger's tag (GR-10), and a
     /// request of its own is never run with a member's tools. Capped, so a flood is told to wait.
-    async fn answers_turn(&mut self, chat: &str, sender: &str, text: &str) {
-        let Some(link) = self.answers.clone() else { return };
+    async fn answers_turn(&mut self, chat: &str, sender: &str, text: &str) -> bool {
+        let Some(link) = self.answers.clone() else { return false };
         if self.answers_threads.len() >= ANSWERS_RUNNING_MAX {
+            // A refusal for capacity is a refusal too (GR-15): audited, though the allowance is refunded.
+            crate::grouplog::refusal(&self.config.dir, (self.clock)(), chat, sender, "refused-capacity");
             self.notice(chat, "Too many questions are being answered right now: ask again in a minute.");
-            return;
+            return false;
         }
         let started = match link.request("thread/start", json!({ "prompt": "ask" })).await {
             Ok(started) => started,
             Err(err) => {
                 self.notice(chat, format!("Ragon is not reachable right now: {err}"));
-                return;
+                return false;
             }
         };
-        let Some(thread) = started.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else { return };
+        let Some(thread) = started.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else { return false };
         self.subscribed.insert(thread.clone());
         self.answers_threads.insert(thread.clone());
         self.start_turn(chat, &thread, text_input(text)).await;
         if let Some(turn) = self.turns.get_mut(&thread) {
             turn.sender = Some(sender.to_string());
+            true
         } else {
             self.answers_threads.remove(&thread);
+            false
         }
     }
 
