@@ -477,15 +477,16 @@ pub(crate) fn direct_windows_hook(command: &str) -> Option<Invocation> {
     WINDOWS_HOOK_LINES.lock().unwrap_or_else(PoisonError::into_inner).get(command).cloned()
 }
 
-/// Runs the script in `$ragon` as a script block, see [`windows_hook_line_in`].
+/// Runs the script in `$ragon` as a script block, see [`windows_hook_line_in`]. The script sees the
+/// variables set here, so all but `$ragon` stay in a block of their own.
 const WINDOWS_USER_HOOK: &str = concat!(
     "; $ragon = $(try { [scriptblock]::Create($ragon + '\nif (!$?) { exit 1 }') } ",
     "catch { try { [scriptblock]::Create($ragon) } catch { throw } }); ",
-    "$isInput = { $args[0] -is [Management.Automation.Language.VariableExpressionAst] ",
+    "if (& { $isInput = { $args[0] -is [Management.Automation.Language.VariableExpressionAst] ",
     "-and $args[0].VariablePath.UserPath -eq 'input' }; ",
     "$first = $ragon.Ast.Find($isInput, $false); ",
-    "if ($first -and !($first.Parent -is [Management.Automation.Language.AssignmentStatementAst] ",
-    "-and !$first.Parent.Right.Find($isInput, $true))) ",
+    "$first -and !($first.Parent -is [Management.Automation.Language.AssignmentStatementAst] ",
+    "-and !$first.Parent.Right.Find($isInput, $true)) }) ",
     "{ & { while ($null -ne ($line = [Console]::In.ReadLine())) { $line } } | . $ragon } else { . $ragon }",
 );
 
