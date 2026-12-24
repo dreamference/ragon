@@ -94,19 +94,20 @@ fn a_signature_verifies_only_for_its_exact_fields() {
 #[test]
 fn counters_count_inside_the_window_and_cap_subjects_and_events() {
     let mut c = Counters::default();
-    assert!(c.add(Kind::AddrClaim, "a", 1000, 2));
-    assert!(c.add(Kind::AddrClaim, "a", 1500, 2));
+    assert!(c.add(Kind::AddrClaim, "a", 1000, 3));
+    assert!(c.add(Kind::AddrClaim, "a", 1500, 3));
     assert_eq!(c.count(Kind::AddrClaim, "a", 1600, 3600), 2);
     assert_eq!(c.count(Kind::AddrClaim, "a", 1600, 200), 1, "only the event inside the window");
     assert_eq!(c.count(Kind::AddrFailure, "a", 1600, 3600), 0, "a kind of its own");
     assert_eq!(c.count(Kind::AddrClaim, "b", 1600, 3600), 0);
-    // The table is full at two subjects: a third is refused, an existing one still counts.
-    assert!(c.add(Kind::KeyRequest, "k", 1600, 2));
-    assert!(!c.add(Kind::KeyRequest, "other", 1600, 2));
-    assert!(c.add(Kind::AddrClaim, "a", 1700, 2));
+    // Of three slots one is kept for request logs, so the table is full at two of these subjects:
+    // a third is refused, an existing one still counts.
+    assert!(c.add(Kind::KeyRequest, "k", 1600, 3));
+    assert!(!c.add(Kind::KeyRequest, "other", 1600, 3));
+    assert!(c.add(Kind::AddrClaim, "a", 1700, 3));
     assert_eq!(c.subjects(), 2);
     // Once the old subjects are a day old the table sweeps itself and takes the new one.
-    assert!(c.add(Kind::KeyRequest, "other", 1700 + DAY + 1, 2));
+    assert!(c.add(Kind::KeyRequest, "other", 1700 + DAY + 1, 3));
     assert_eq!(c.subjects(), 1);
     // One subject cannot grow its list without bound.
     let mut d = Counters::default();

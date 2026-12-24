@@ -1,0 +1,172 @@
+"""Whether an agent run runs now and how much memory it uses, asked of the machine for each kind."""
+
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Final
+
+from dreamference.admin.jobs import OPEN_STATES, STATE_RUNNING, UNIT_ACTIVE, AdminJobs
+from dreamference.node.agent_runs.agent_run import AgentRun
+from dreamference.node.agent_runs.job_records import JobRecords
+
+CLOUD: Final[str] = "cloud"
+AUTOMATION: Final[str] = "automation"
+UNREAD: Final[str] = "unread"  # a job whose record cannot be read now; its id is the job's
+RUN_MEMORY: Final[int] = 8 * 1024**3  # `MemoryMax` of the admin job unit and of an automation
+AUTOMATION_SCOPE: Final[str] = "ragon-automation-{}.scope"
+# `RUNNER_NAME` of `ragon-rs/automations-sched`, or `ragon automations run-one`; then the run's id.
+RUNNER: Final[re.Pattern[str]] = re.compile(r"ragon-automation-run-one(\.exe)?")
+RUN_ONE: Final[str] = "run-one"
+PROC: Final[Path] = Path("/proc")
+PS: Final[tuple[str, ...]] = ("ps", "-axww", "-o", "command=")
+ASK_TIMEOUT_S: Final[float] = 10.0
+
+
+class LiveRuns:
+    """One look at the running agent runs, for one pass over the queue under its lock.
+
+    Every starter can ask for every kind, also for a run that another process launched and died
+    before it wrote anything down.
+    """
+
+    def __init__(self) -> None:
+        """Nothing is read before the first question."""
+        self._cloud: dict[str, str] | None = None
+        self._unread: list[str] = []
+
+    def now(self) -> list[AgentRun]:
+        """Every run of these kinds that the machine shows, whether or not a queue knows it.
+
+        A version from before the queue told no queue of the runs it started. The time each was
+        asked for is not known.
+        """
+        jobs = self._cloud_jobs()
+        found = [
+            *((task_id, CLOUD) for task_id in jobs),
+            *((job_id, UNREAD) for job_id in self._unread),
+            *((run_id, AUTOMATION) for run_id in self._runners()),
+        ]
+        return [AgentRun(run_id, kind, RUN_MEMORY, 0.0) for run_id, kind in found]
+
+    def used(self, run: AgentRun) -> int | None:
+        """The memory the run uses in bytes, 0 when unknown, None when it does not run."""
+        if run.kind == CLOUD:
+            return self._cloud_used(run.run_id)
+        if run.kind == AUTOMATION:
+            return self._automation_used(run.run_id)
+        if run.kind == UNREAD:
+            self._cloud_jobs()
+            return self._unread_used(run.run_id) if run.run_id in self._unread else None
+        return None
+
+    def launched(self, task_id: str, job_id: str) -> None:
+        """Note a cloud task launched in this pass, so that the job records are read once."""
+        self._cloud_jobs()[task_id] = job_id
+
+    def begun(self, run: AgentRun) -> bool:
+        """Whether a run that `used` counts is really up.
+
+        A cloud task counts from its record on, which does not say that its unit ever comes up. An
+        automation counts only while its runner lives.
+        """
+        if run.kind != CLOUD:
+            return True
+        job_id = self._cloud_jobs().get(run.run_id)
+        if job_id is None:
+            return False
+        try:
+            record = JobRecords.read(job_id) or {}
+        except OSError:
+            record = {}
+        return record.get("state") == STATE_RUNNING or AdminJobs.unit_state(job_id) == UNIT_ACTIVE
+
+    def _cloud_jobs(self) -> dict[str, str]:
+        """The job of each cloud task whose record is open."""
+        if self._cloud is None:
+            records, self._unread = JobRecords.all()
+            self._cloud = {
+                str(record["inputs"].get("task_id")): str(record["id"])
+                for record in records
+                if self._is_open(record)
+            }
+        return self._cloud
+
+    @staticmethod
+    def _is_open(record: dict[str, Any]) -> bool:
+        return (
+            record.get("action") == AdminJobs.CLOUD_JOB_ACTION
+            and record.get("state") in OPEN_STATES
+            and isinstance(record.get("inputs"), dict)
+        )
+
+    def _cloud_used(self, task_id: str) -> int | None:
+        job_id = self._cloud_jobs().get(task_id)
+        if job_id is None:
+            return None
+        try:
+            record = JobRecords.read(job_id)
+        except OSError:
+            return self._memory(AdminJobs.unit_name(job_id))  # it was open a moment ago
+        if record is None or not self._is_open(record) or AdminJobs.is_stale(record):
+            return None
+        return self._memory(AdminJobs.unit_name(job_id))
+
+    @classmethod
+    def _unread_used(cls, job_id: str) -> int | None:
+        """A job that nobody can name counts as an agent run while it runs."""
+        if AdminJobs.worker_running(job_id) or AdminJobs.unit_state(job_id) == UNIT_ACTIVE:
+            return cls._memory(AdminJobs.unit_name(job_id))
+        return None
+
+    @classmethod
+    def _automation_used(cls, run_id: str) -> int | None:
+        """The runner carries the run's id as its last argument from its first moment on."""
+        return cls._memory(AUTOMATION_SCOPE.format(run_id)) if cls._runner_lives(run_id) else None
+
+    @classmethod
+    def _runner_lives(cls, run_id: str) -> bool:
+        return any(len(line) > 1 and line[-1] == run_id for line in cls._processes())
+
+    @classmethod
+    def _runners(cls) -> list[str]:
+        """The run id of each automation runner that lives, by its own command line."""
+        return [
+            line[-1]
+            for line in cls._processes(own=True)
+            if len(line) > 1
+            and (RUNNER.fullmatch(re.split(r"[/\\]", line[0])[-1]) or line[-2] == RUN_ONE)
+        ]
+
+    @staticmethod
+    def _arguments(entry: Path, user: int | None) -> list[str] | None:
+        """One process's arguments; None when it has gone, or is not this user's."""
+        try:
+            if user is not None and entry.stat().st_uid != user:
+                return None
+            return os.fsdecode(entry.read_bytes().rstrip(b"\0")).split("\0")
+        except OSError:
+            return None
+
+    @staticmethod
+    def _processes(*, own: bool = False) -> list[list[str]]:
+        """The arguments of each process of this machine; with `own`, only of this user's."""
+        if PROC.is_dir():
+            mine = os.geteuid() if own else None
+            lines = (LiveRuns._arguments(entry, mine) for entry in PROC.glob("[0-9]*/cmdline"))
+            return [line for line in lines if line is not None]
+        try:
+            listed = subprocess.run(PS, capture_output=True, text=True, timeout=ASK_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError):
+            # Never on a primary, which runs Linux. Elsewhere a run that waits must not be taken for
+            # one that runs: it would wait for itself.
+            return []
+        return [line.split() for line in listed.stdout.splitlines()]
+
+    @staticmethod
+    def _memory(unit: str) -> int:
+        try:
+            shown = AdminJobs.systemctl(["show", "-p", "MemoryCurrent", "--value", unit]).stdout
+        except (OSError, subprocess.SubprocessError):
+            return 0
+        return int(shown) if shown.strip().isdigit() else 0

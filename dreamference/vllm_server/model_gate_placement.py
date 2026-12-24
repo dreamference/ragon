@@ -82,6 +82,9 @@ CHUNKED_HEADER: Final[bytes] = b"transfer-encoding"
 TICKET_TTL_S: Final[float] = 30.0
 CALL_SKEW_S: Final[float] = 30.0
 CALL_TIMEOUT_S: Final[float] = 3.0
+# A node's next address is dialled when the one before has not answered for this long, so a silent
+# address does not use up the caller's limit (RFC 8305 recommends 250 ms).
+NEXT_ADDRESS_S: Final[float] = 0.25
 STATUS_TTL_S: Final[float] = 5.0
 BODY_LIMIT: Final[int] = 4096
 ANSWER_LIMIT: Final[int] = 64 * 1024
@@ -133,6 +136,7 @@ NODE_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 IPV6_SOCKADDR_LEN: Final[int] = 4
 ZONE_MARK: Final[str] = "%"
 OVERLAY_RANGE: Final[ipaddress.IPv4Network] = ipaddress.IPv4Network("100.64.0.0/10")
+Dial = asyncio.Task[tuple[asyncio.StreamReader, asyncio.StreamWriter]]
 
 
 def is_local_address(text: str) -> bool:
@@ -195,17 +199,47 @@ class Target:
     async def connect(self, **options: Any) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:  # noqa: ANN401
         """The first of the node's local addresses that accepts (`asyncio.open_connection` options).
 
-        A TLS failure ends the dial: the node was reached and is not the one trusted here.
+        An address that fails or stays silent for `NEXT_ADDRESS_S` starts the dial of the next one;
+        the silent one may still answer. A TLS failure ends the dial: the node was reached and is
+        not the one trusted here.
         """
+        waiting = await self.addresses()
+        dials: list[Dial] = []
+        try:
+            return await self.first_answer(waiting, dials, options)
+        finally:
+            await self.end(dials)
+
+    async def first_answer(
+        self, waiting: list[str], dials: list[Dial], options: dict[str, Any]
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """The first dial that gets through; `dials` keeps those that are still under way."""
         failure = OSError(f"node {self.node_id} has no address")
-        for address in await self.addresses():
-            try:
-                return await asyncio.open_connection(address, self.port, **options)
-            except ssl.SSLError:
-                raise
-            except OSError as error:
+        while waiting or dials:
+            if waiting:
+                dial = asyncio.open_connection(waiting.pop(0), self.port, **options)
+                dials.append(asyncio.create_task(dial))
+            done, _ = await asyncio.wait(
+                dials,
+                timeout=NEXT_ADDRESS_S if waiting else None,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for ended in [task for task in dials if task in done]:
+                dials.remove(ended)
+                error = ended.exception()
+                if not isinstance(error, OSError) or isinstance(error, ssl.SSLError):
+                    return ended.result()  # raises what ends the dial
                 failure = error
         raise failure
+
+    @staticmethod
+    async def end(dials: list[Dial]) -> None:
+        """Stops the dials nobody waits for; one that got through all the same is closed."""
+        for dial in dials:
+            dial.cancel()
+        for late in await asyncio.gather(*dials, return_exceptions=True):
+            if isinstance(late, tuple):
+                late[1].close()
 
     async def open(self, limit: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         """A TLS stream to the node, its certificate and name verified under its pinned CA."""

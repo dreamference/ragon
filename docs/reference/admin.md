@@ -1952,6 +1952,37 @@ Lift an account's internet bar.
 |---|---|
 | `user` | The account name. |
 
+#### `ragon-admin web public name`
+
+A name under the project's domain (off by default: `[features] public_names`).
+
+#### `ragon-admin web public name claim`
+
+Claim a name for the relay box; names are public.
+
+| Option | Description |
+|---|---|
+| `name` | 3 to 32 letters, digits and hyphens. |
+| `--address` | The relay box's public IP address. |
+| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+
+#### `ragon-admin web public name update`
+
+Tell the name service the relay box's new address.
+
+| Option | Description |
+|---|---|
+| `--address` | The relay box's public IP address. |
+| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+
+#### `ragon-admin web public name release`
+
+Give the name back, or give up a claim that was never answered.
+
+| Option | Description |
+|---|---|
+| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+
 ### `ragon-admin cloud`
 
 Turn cloud tasks on or off on this node and manage task environments.

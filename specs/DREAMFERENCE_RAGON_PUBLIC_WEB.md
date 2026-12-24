@@ -102,7 +102,7 @@ The project runs a subdomain service (§13). A node claims a name under the proj
 ## 6. Sign-in and sessions
 
 - **PW-28. Password only** (W0.5). The sign-in form posts the username and password to the node's page; the page runs the primary's password grant (AUTH §5.4) as the LAN page does and receives the token set. A second factor is not part of 0.9.11 (§14); the session record has a field for the method used (`password`), so a later factor adds a value, not a migration.
-- **PW-29. Cookies.** One session cookie, `HttpOnly`, `Secure`, `SameSite=Strict`, host-only (no `Domain` attribute), the `__Host-` prefix, path `/`. The tokens stay on the node: the cookie holds a random session id (at least 128 bits) and the node maps it to the token set, so a stolen cookie can be revoked at the node and no token ever reaches the browser's storage from the internet. (The LAN page keeps its current behaviour, ASK §4.3.)
+- **PW-29. Cookies.** One session cookie, `HttpOnly`, `Secure`, `SameSite=Strict`, host-only (no `Domain` attribute), the `__Host-` prefix, path `/`. The tokens stay on the node: the cookie holds a random session id (at least 128 bits) and the node maps it to the token set, so a stolen cookie can be revoked at the node and no token ever reaches the browser's storage from the internet. (The LAN page keeps its current behaviour, ASK §4.3.) A request that carries two different valid sessions gets neither of them, because the node cannot tell which one the user meant. A request restarts the idle time only when the primary has let it in.
 - **PW-30. Lifetimes** (coordinator default, owner may veto, question Q112): idle timeout 12 hours, absolute lifetime 14 days, then sign in again. "Stay signed in" is not offered on the internet page. The primary's refresh token (which does not expire, AUTH §1) is held by the node and never given to a browser; the node ends the session when either lifetime passes and revokes the refresh token it holds.
 - **PW-31. Revocation.** A user sees and ends their internet sessions in Settings, Devices, or with `ragon-admin user sessions` (AUTH §5.6, `GET`, `DELETE /ragon/v1/users/me/sessions`); a password change, an admin's reset and a `deny` (PW-6) end every internet session of the account at once.
 - **PW-32. CSRF and same-origin.** `SameSite=Strict` is the first layer; every state-changing request and every WebSocket upgrade also checks `Origin` equal to the public name and `Host` equal to it (ASK §4.3), and carries a per-session token in a request header (a double-submit value the page reads from a non-cookie response) so that a cross-site form post or a sibling subdomain cannot act. A request that fails any check gets status 403 and a log line (§9) and no detail.
@@ -157,12 +157,34 @@ All numbers are starting values in `~/.config/dreamference/web-public.toml` (set
 | Request body (JSON) | 1 MB | status 413 |
 | Upload | 25 MB per file, 100 MB per account per day | status 413 |
 | WebSocket frame | 1 MB | the connection closes |
-| Slow requests (headers or body) | 15 seconds to the headers, 60 seconds to a body | closed |
+| Slow requests (headers or body) | 15 seconds to the headers, 60 seconds to a body (signed in: 60 seconds without a further piece of it) | closed |
+
+The numbers are set in a `[limits]` table, read once when `ragon web serve` starts:
+
+```toml
+[limits]
+conns_per_addr = 40
+header_secs = 30
+```
+
+| Keys | Default |
+|---|---|
+| `window_secs` (the time in which failed sign-ins are counted) | 900 |
+| `pair_failures`, `pair_delay_start_secs`, `pair_delay_max_secs` | 5, 30, 900 |
+| `addr_failures`, `addr_refuse_secs` | 20, 900 |
+| `account_failures`, `lockout_start_secs`, `lockout_max_secs` | 10, 900, 86400 |
+| `signin_per_addr_per_min`, `api_per_session_per_min` | 30, 120 |
+| `conns_per_addr`, `unauth_conns_total` (PW-46) | 20, 200 |
+| `ws_per_account`, `ws_frame_max` (bytes) | 5, 1048576 |
+| `header_secs`, `body_secs` | 15, 60 |
+
+A key that is unknown, a number out of range or one that contradicts another keeps the page closed, and the service says which. The running turns, the request body and the uploads of the table above are not enforced yet: their keys (`turns_per_account`, `body_max`, `upload_file_max`, `upload_account_day_max`) are refused the same way. `enable`, `disable` and `/airgapped on` keep the table.
 
 - **PW-43. Lockout is a denial of service the attacker can cause** (anyone can lock a known account's internet sign-in). Three things limit the harm: the lockout covers the internet only; the account's owner is told on the next sign-in anywhere ("12 failed internet sign-ins, locked out 15 minutes"); the failures are counted per address first, so an address that guesses many names is refused before it locks them (the 20-per-address row fires first when one address tries many accounts). An admin clears a lockout with `ragon-admin web public unlock <user>`.
 - **PW-44. Uniform answers and timing.** A wrong password, an unknown name, a barred account (PW-6), a short password (PW-4) and a locked account give the same answer and about the same time (the node does the password check against a dummy record when the name does not exist).
-- **PW-45. Limits are clock-driven pure code** in the style of `ragon-rs/web/src/limits.rs` (the caller passes the time), so tests run without waiting.
+- **PW-45. Limits are clock-driven pure code** in the style of `ragon-rs/web/src/limits.rs` (the caller passes the time), so tests run without waiting. The table of sign-in rates per address has a fixed size; when it is full its oldest entries make room, so a flood from many addresses never closes the sign-in to everyone else.
 - **PW-46. Global cap.** With more than the configured number of unauthenticated connections at once (default 200), the listener closes new unauthenticated connections and keeps the signed-in ones, so a flood from many addresses cannot starve the sessions in use. The box's haproxy adds a connection-rate limit per source address on the route (default 100 per 10 seconds) so a flood is stopped before it crosses the tunnel.
+- **PW-46a. Slow visitors.** The 15 seconds to the headers also bound a connection that waits for its next request. A stranger's body that is still arriving after 60 seconds is answered 408 and the connection closes. A signed-in visitor's body may take longer as long as it keeps arriving: it is cut the same way once nothing of it has come for 60 seconds, and the answer says so. A cut upload leaves no file. An answer the visitor takes nothing of for 60 seconds is given up. An open WebSocket, a streaming answer with pauses and a request the node is still working on are not cut. Port 80 has the same limits. When the page is stopped, running requests have 2 seconds to finish and then every connection is closed, so no visitor can hold up a stop.
 
 ---
 

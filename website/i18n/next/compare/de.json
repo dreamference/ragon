@@ -11,7 +11,7 @@
   "compare.row.platforms": "Plattformen",
   "compare.ragon.where": "Auf Ihrem eigenen Rechner, ohne Cloud.",
   "compare.ragon.leaves": "Nichts: Die Prüfung zählt 0 ausgehende Verbindungen.",
-  "compare.ragon.account": "Kein Cloud-Konto; Konten bleiben auf deinem Node.",
+  "compare.ragon.account": "Kein Cloud-Konto; Konten bleiben auf Ihrem Node.",
   "compare.ragon.cost": "Keine Gebühr pro Token; die Kosten sind der Rechner und sein Strom.",
   "compare.ragon.offline": "Ja, es läuft vollständig auf Ihrem Rechner.",
   "compare.ragon.open": "Ja, GNU Affero General Public License v3 oder später.",

@@ -18,16 +18,22 @@ pathlib.Path({seen!r}).write_text(os.environ.get({name!r}, "unset"), encoding="u
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #1336: ragon exec ends after 600 s without its node, so the task fails or is committed half done",
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    # 0 is the value with which `ragon exec` waits for its node without a limit; the owner's own
+    # setting of the variable is kept.
+    [(None, "0"), ("900", "900")],
 )
 def test_a_task_turn_waits_for_an_absent_node_without_a_limit(
     setup,  # noqa: F811 - the imported fixture
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    given: str | None,
+    expected: str,
 ) -> None:
     monkeypatch.delenv(WAIT_ENV, raising=False)
+    if given:
+        monkeypatch.setenv(WAIT_ENV, given)
     seen = tmp_path / "wait.txt"
     binaries = tmp_path / "recording"
     binaries.mkdir()
@@ -42,5 +48,28 @@ def test_a_task_turn_waits_for_an_absent_node_without_a_limit(
 
     assert run._exec("Add hello.txt", resume=False) == "ok"
 
-    # 0 is the value with which `ragon exec` waits for its node without a limit.
-    assert seen.read_text(encoding="utf-8") == "0"
+    assert seen.read_text(encoding="utf-8") == expected
+
+
+def test_a_task_from_another_machine_waits_too(
+    setup,  # noqa: F811 - the imported fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its sandbox gets a list of variables of its own, not the runner's environment."""
+    monkeypatch.delenv(WAIT_ENV, raising=False)
+    record = queue(setup["night"], setup["repo"])
+    run = NightShiftTaskRun(
+        setup["night"], record, NightShiftSettings({}), str(setup["ragon"]), deadline=0
+    )
+    run.remote = True
+    asked: list[dict[str, str]] = []
+
+    def sandbox(command: list[str], extra_env: dict[str, str]) -> list[str]:
+        asked.append(extra_env)
+        return ["true"]
+
+    monkeypatch.setattr(run, "remote_sandbox", sandbox)
+    run.worktree.mkdir(parents=True)
+    run._exec("Add hello.txt", resume=False)
+
+    assert asked == [{WAIT_ENV: "0"}]

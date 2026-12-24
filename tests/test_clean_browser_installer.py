@@ -380,9 +380,9 @@ def _build_ordered_zip(
 def _snapshot_tree(root: Path) -> set[Path]:
     """Return every existing or broken-symlink path under `root` without following symlinks."""
     found: set[Path] = set()
-    for dirpath, dirnames, filenames in root.walk(follow_symlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root):
         for name in (*dirnames, *filenames):
-            found.add(dirpath / name)
+            found.add(Path(dirpath) / name)
     return found
 
 

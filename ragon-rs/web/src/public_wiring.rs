@@ -5,6 +5,8 @@
 //!
 //! - no file, `enabled = false`, an unreadable or odd file: no public listener (fail closed; an
 //!   unreadable file is said on stderr);
+//! - `[limits]` sets the numbers of PUBLIC_WEB §8 for both listeners and the sign-in; a key that is
+//!   unknown, out of range or not enforced makes the file an odd one;
 //! - `/airgapped on` (or a level that cannot be read): no public listener, and a running one is closed
 //!   within `AIRGAP_CHECK` of the level turning on (PW-55);
 //! - with restart permission and a tunnel credential, loopback HTTP answers live HTTP-01 challenges;
@@ -29,6 +31,7 @@ use serde::Deserialize;
 
 use crate::public::{self, PublicConfig, PublicListener, RouteSecret};
 use crate::public_cert::{self, PlainListener};
+use crate::public_limits::Config;
 use crate::public_names::LiveNames;
 use crate::public_restart::RestartPermit;
 
@@ -90,12 +93,18 @@ const AIRGAP_CHECK: Duration = Duration::from_secs(5);
 /// How long a shutdown waits for an unwritten "off" record before it reports failure.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
 
+/// Numbers of §8 that nothing enforces yet: a setting for one is refused, never passed over in silence.
+const NOT_ENFORCED: [&str; 4] = ["turns_per_account", "body_max", "upload_file_max", "upload_account_day_max"];
+
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Raw {
     enabled: bool,
     name: String,
     #[serde(default)]
     staging: bool,
+    #[serde(default)]
+    limits: toml::Table,
 }
 
 /// What `enable` recorded.
@@ -103,6 +112,23 @@ struct Raw {
 pub struct Settings {
     pub name: String,
     pub staging: bool,
+    /// The numbers of §8: the shipped ones, and those the admin set under `[limits]`.
+    pub limits: Config,
+}
+
+fn limits(set: toml::Table) -> Result<Config, String> {
+    if let Some(key) = NOT_ENFORCED.into_iter().find(|key| set.contains_key(*key)) {
+        return Err(format!("[limits] {key} cannot be set yet: this version does not enforce it"));
+    }
+    set.try_into::<Config>().map_err(|error| error.to_string()).and_then(Config::validated).map_err(|error| format!("[limits] {error}"))
+}
+
+/// The `[limits]` table that sets `limits` again; empty for the shipped numbers.
+fn limits_text(limits: &Config) -> Result<String, String> {
+    let table = |config: &Config| toml::Table::try_from(config).map_err(|error| error.to_string());
+    let (mut set, shipped) = (table(limits)?, table(&Config::default())?);
+    set.retain(|key, value| shipped.get(key) != Some(value));
+    Ok(if set.is_empty() { String::new() } else { format!("\n[limits]\n{set}") })
 }
 
 /// `Ok(None)` when the page is off (no file, or `enabled = false`); `Err` with a sentence when the file
@@ -133,14 +159,16 @@ pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
     if config.name() != raw.name {
         return Err(format!("{}: the name must be lowercase and trimmed", path.display()));
     }
-    Ok(Some(Settings { name: raw.name, staging: raw.staging }))
+    let limits = limits(raw.limits).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Some(Settings { name: raw.name, staging: raw.staging, limits }))
 }
 
-/// Rewrites the setting as `enabled = false` (name and authority kept), by one rename, mode 0600: after
+/// Rewrites the setting as `enabled = false` (name, authority and limits kept), by one rename, mode 0600: after
 /// the air gap closed the page, a restart must not reopen it (PW-55); only `enable` turns it on again.
 pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> {
     use std::io::Write;
-    let text = format!("enabled = false\nname = \"{}\"\nstaging = {}\n", settings.name, settings.staging);
+    let limits = limits_text(&settings.limits)?;
+    let text = format!("enabled = false\nname = \"{}\"\nstaging = {}\n{limits}", settings.name, settings.staging);
     let folder = path.parent().ok_or("no folder")?;
     let temporary = folder.join(format!(".web-public-{}-{}", std::process::id(), rand::random::<u64>()));
     let mut options = std::fs::OpenOptions::new();
@@ -392,6 +420,7 @@ pub async fn start_on(
         }));
     }
     let mut tls_stop = stopped.clone();
+    let limits = settings.limits.clone();
     let tls_task = tokio::spawn(async move {
         let listener = match initial {
             Some(listener) => listener,
@@ -404,12 +433,12 @@ pub async fn start_on(
                 }
             }
         };
-        public::serve_public(listener, tls_router, stop_signal(tls_stop)).await
+        public::serve_public(listener, tls_router, limits, stop_signal(tls_stop)).await
     });
     for (serve, what) in [
         (tls_task, "the public TLS listener"),
         (
-            tokio::spawn(public_cert::serve_plain(http_listener, http_router, stop_signal(stopped.clone()))),
+            tokio::spawn(public_cert::serve_plain(http_listener, http_router, settings.limits.clone(), stop_signal(stopped.clone()))),
             "the port-80 responder",
         ),
     ] {
@@ -429,7 +458,7 @@ pub async fn start_on(
     {
         let tripped = tripped.clone();
         let (stop, mut stopped, unrecorded) = (stop.clone(), stopped.clone(), unrecorded.clone());
-        let (path, recorded) = (home.join(SETTINGS), Settings { name: settings.name.clone(), staging: settings.staging });
+        let (path, recorded) = (home.join(SETTINGS), settings.clone());
         tasks.push(tokio::spawn(async move {
             loop {
                 let shutting_down = tokio::select! {
@@ -494,7 +523,7 @@ mod tests {
         let d = dir();
         assert_eq!(read_settings(&d.join("none.toml")), Ok(None), "no file is off");
         let on = file(&d, "enabled = true\nname = \"chat.example.org\"\n", 0o600);
-        assert_eq!(read_settings(&on), Ok(Some(Settings { name: "chat.example.org".into(), staging: false })));
+        assert_eq!(read_settings(&on), Ok(Some(Settings { name: "chat.example.org".into(), staging: false, limits: Config::default() })));
         let staging = file(&d, "enabled = true\nname = \"chat.example.org\"\nstaging = true\n", 0o600);
         assert!(read_settings(&staging).unwrap().unwrap().staging);
         let off = file(&d, "enabled = false\nname = \"chat.example.org\"\n", 0o600);

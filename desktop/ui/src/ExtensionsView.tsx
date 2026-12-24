@@ -14,6 +14,8 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { Icon } from "./icons";
+import type { AdminLocale } from "./i18n";
+import { desktopLabel, useDesktopText } from "./i18n/desktop";
 import { ImportPanel } from "./ImportPanel";
 import { McpBundles } from "./McpBundles";
 import { mcpBundles, mcpSignin } from "./bridge";
@@ -64,8 +66,9 @@ export function hookNeedsReview(hook: Pick<HookMetadata, "trustStatus">): boolea
 }
 
 /** A hook's trust state, in words. */
-export function hookTrustLabel(hook: Pick<HookMetadata, "trustStatus">): string {
-  return { managed: "managed", trusted: "trusted", untrusted: "not trusted yet: skipped", modified: "changed since it was trusted: skipped" }[hook.trustStatus] ?? hook.trustStatus;
+export function hookTrustLabel(hook: Pick<HookMetadata, "trustStatus">, locale: AdminLocale | null = null): string {
+  const label = ({ managed: "hookManaged", trusted: "hookTrusted", untrusted: "hookUntrusted", modified: "hookModified" } as const)[hook.trustStatus];
+  return label ? desktopLabel(label, locale) : hook.trustStatus;
 }
 
 /** What a hook runs: its command, the MCP tool it calls, or its kind. */
@@ -102,6 +105,7 @@ function NoSkills() {
 }
 
 export function ExtensionsView(props: { /** The app's place for this page's own sidebar (PageSide.tsx). */ sidebar?: HTMLElement | null; client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean; /** Opens Settings › Import. */ onImport?: () => void; noteHidden?: boolean; onHideNote?: () => void }) {
+  const { locale, text: t, line } = useDesktopText();
   const { client, cwd, notice } = props;
   const [skills, setSkills] = useState<SkillMetadata[] | null>(null);
   const [servers, setServers] = useState<McpServer[] | null>(null);
@@ -241,7 +245,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
   const inPlugins = props.tab === "plugins" || props.tab === "mcp" || props.tab === "apps";
   const content = (
     <>
-        {changed ? <div className="notice">Saved to config.toml: new chats use it; a running chat keeps what it started with.</div> : null}
+        {changed ? <div className="notice">{t("savedToConfig")}</div> : null}
         {props.tab === "import" ? <ImportPanel client={client} listen={props.listen} cwd={cwd} notice={notice} onImported={() => { setChanged(true); load(); }} /> : null}
         {props.tab === "skills" ? (
           <>
@@ -284,26 +288,26 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
         {props.tab === "hooks" ? (
           <>
             <div className="page-subtitle">
-              <p className="dialog-note">Hooks run at points of a turn, as you and outside the sandbox. One that is not managed runs only once you trust it as it is now, and again after it changes; Ragon's own ledger hook is among them.</p>
-              <button onClick={load}>Reload hooks</button>
+              <p className="dialog-note">{t("hooksNote")}</p>
+              <button onClick={load}>{t("reloadHooks")}</button>
             </div>
             {waiting.length ? (
               <div className="notice" role="status">
-                {waiting.length === 1 ? "One hook is" : `${waiting.length} hooks are`} skipped until you review and trust {waiting.length === 1 ? "it" : "them"}.
-                {waiting.length > 1 ? <> <button className="link-button" onClick={() => trust(waiting)}>Trust all {waiting.length}…</button></> : null}
+                {waiting.length === 1 ? t("oneHookSkipped") : line("hooksSkipped", { n: waiting.length })}
+                {waiting.length > 1 ? <> <button className="link-button" onClick={() => trust(waiting)}>{line("trustAll", { n: waiting.length })}</button></> : null}
               </div>
             ) : null}
-            {hooks === null ? <p className="empty small">…</p> : listedHooks.length === 0 ? <div className="setting-rows table-card"><p className="empty small">No hooks.</p></div> : (
+            {hooks === null ? <p className="empty small">…</p> : listedHooks.length === 0 ? <div className="setting-rows table-card"><p className="empty small">{t("noHooks")}</p></div> : (
               <div className="setting-rows table-card"><table className="shortcut-table">
                 <tbody>
                   {listedHooks.map((hook) => (
                     <tr key={hook.key} className={hookNeedsReview(hook) ? "hook-review" : undefined}>
                       <td><code>{hook.eventName}</code>{hook.matcher ? <span className="planned-note"> {hook.matcher}</span> : null}</td>
-                      <td><code>{hookHandler(hook)}</code><div className="planned-note" title={hook.sourcePath}>{hook.pluginId ? `plugin ${hook.pluginId}` : hook.sourcePath}</div></td>
-                      <td className="planned-note">{hook.enabled ? "on" : "off"} · {hookTrustLabel(hook)}</td>
+                      <td><code>{hookHandler(hook)}</code><div className="planned-note" title={hook.sourcePath}>{hook.pluginId ? line("fromPlugin", { name: hook.pluginId }) : hook.sourcePath}</div></td>
+                      <td className="planned-note">{hook.enabled ? t("stateOn") : t("stateOff")} · {hookTrustLabel(hook, locale)}</td>
                       <td>
-                        {hookNeedsReview(hook) ? <button onClick={() => trust([hook])} aria-label={`Trust ${hookHandler(hook)}`}>Trust…</button> : null}
-                        {hook.isManaged ? null : <button onClick={() => void writeHooks(hookEnabledEdit(hook.key, !hook.enabled))}>{hook.enabled ? "Turn off" : "Turn on"}</button>}
+                        {hookNeedsReview(hook) ? <button onClick={() => trust([hook])} aria-label={line("trustHook", { hook: hookHandler(hook) })}>{t("trust")}</button> : null}
+                        {hook.isManaged ? null : <button onClick={() => void writeHooks(hookEnabledEdit(hook.key, !hook.enabled))}>{hook.enabled ? t("turnOff") : t("turnOn")}</button>}
                       </td>
                     </tr>
                   ))}

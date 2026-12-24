@@ -8,6 +8,7 @@ use ragon_automations::{
     AutomationCreate, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, RunRecord, RunState, Sidecar,
 };
 use ragon_automations_sched::engine::{Control, Machine, Scheduler, Settings};
+use ragon_automations_sched::place::Place;
 use tempfile::TempDir;
 
 /// 2026-12-01T00:00:00Z.
@@ -23,11 +24,15 @@ struct Fake {
     project_missing: bool,
     started: Vec<String>,
     alive: bool,
+    /// What the machine's queue of agent runs answers.
+    room: Result<bool, String>,
+    asked: Vec<String>,
+    left: Vec<String>,
 }
 
 impl Fake {
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false }
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new() }
     }
 }
 
@@ -49,6 +54,17 @@ impl Machine for Fake {
     }
     fn run_alive(&self, _record: &RunRecord) -> bool {
         self.alive
+    }
+    fn place(&mut self, run_id: &str) -> Place {
+        self.asked.push(run_id.to_string());
+        match &self.room {
+            Ok(true) => Place::Start,
+            Ok(false) => Place::Wait,
+            Err(reason) => Place::Unknown(reason.clone()),
+        }
+    }
+    fn leave(&mut self, run_id: &str) {
+        self.left.push(run_id.to_string());
     }
     fn start(&mut self, _file: &AutomationFile, _sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
         self.started.push(record.run_id.clone());
@@ -1085,4 +1101,86 @@ fn macos_launchd_registration_records_one_run() {
     assert_eq!(runs[0].state, RunState::Done, "{runs:?}\nscheduler log:\n{log}");
     assert_eq!(runs[0].final_message.as_deref(), Some(launchd_smoke::ANSWER), "{runs:?}");
     assert!(runs[0].scheduled_at_ms > created_ms, "the schedule started it: {runs:?}");
+}
+
+#[test]
+fn a_run_over_the_machines_cap_waits_under_one_id_and_starts_when_a_place_is_free() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    let due = T0 + HOUR;
+    let report = rig.tick(due);
+    assert!(report.next_wake_ms <= due + 5_000);
+    assert!(rig.machine.started.is_empty() && rig.records().is_empty(), "it waits and has no record yet");
+    rig.tick(due + 5_000);
+    assert_eq!(rig.machine.asked.len(), 1, "it asks every 15 seconds");
+    rig.tick(due + 15_000);
+    rig.machine.room = Ok(true);
+    rig.tick(due + 30_000);
+    assert_eq!(rig.machine.asked.len(), 3);
+    assert_eq!(rig.machine.started, vec![rig.machine.asked[0].clone()], "one id from the first question on");
+    assert!(rig.machine.asked.iter().all(|id| *id == rig.machine.asked[0]));
+    assert!(rig.machine.left.is_empty(), "a started run keeps its place");
+}
+
+#[test]
+fn a_run_keeps_its_place_over_a_restart_of_the_scheduler() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    rig.tick(T0 + HOUR);
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    rig.machine.room = Ok(true);
+    rig.tick(T0 + HOUR + MIN);
+    assert_eq!(rig.machine.started, vec![rig.machine.asked[0].clone()]);
+}
+
+#[test]
+fn a_run_that_waited_too_long_is_skipped_and_gives_up_its_turn() {
+    for (room, reason) in [(Ok(false), "node busy"), (Err("no answer".to_string()), "no answer")] {
+        let mut rig = rig(HOURLY);
+        rig.tick(T0 + 10 * MIN);
+        rig.machine.room = room;
+        for minute in 60..=90 {
+            rig.tick(T0 + minute * MIN);
+        }
+        assert!(rig.machine.started.is_empty(), "without an answer nothing starts");
+        assert_eq!(rig.records()[0].skip_reason.as_deref(), Some(reason));
+        assert_eq!(rig.machine.left, vec![rig.machine.asked[0].clone()]);
+    }
+}
+
+#[test]
+fn a_heartbeat_without_a_place_is_skipped_at_once() {
+    let mut rig = rig_with(AutomationKind::Heartbeat, HOURLY, "UTC", None);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    rig.tick(T0 + HOUR);
+    assert_eq!(rig.records()[0].skip_reason.as_deref(), Some("node busy"));
+    assert_eq!(rig.machine.left, rig.machine.asked);
+}
+
+#[test]
+fn a_night_run_does_not_ask_for_a_place() {
+    // Night Shift has its own lanes; its memory check counts the queue's runs.
+    let sidecar = Sidecar { kind: Some(ragon_automations::SidecarKind::Night), role: Some(ragon_automations::NightRole::Template), ..Sidecar::default() };
+    let mut rig = rig_with(AutomationKind::Cron, HOURLY, "UTC", Some(sidecar));
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    rig.tick(T0 + HOUR);
+    assert_eq!(rig.machine.started.len(), 1);
+    assert!(rig.machine.asked.is_empty());
+}
+
+#[test]
+fn a_paused_automation_gives_up_its_turn() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    rig.tick(T0 + HOUR);
+    let paused = AutomationPatch { status: Some(AutomationStatus::Paused), ..AutomationPatch::default() };
+    rig.store.update("watch", &paused, None, T0 + HOUR + 1).unwrap();
+    rig.tick(T0 + HOUR + MIN);
+    assert_eq!(rig.machine.left, rig.machine.asked);
+    assert!(rig.machine.started.is_empty());
 }
