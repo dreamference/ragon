@@ -1,5 +1,5 @@
 {
-  "_about": "Official maker logos shown on the front page. A slot renders only when its file exists and its sha256 matches. A maker with no file is left out entirely (no text placeholder). Permission records are kept outside the public tree; the owner's statement of 2026-12-01 covers the eight makers.",
+  "_about": "Official maker logos shown on the front page. A slot renders only when its file exists and its sha256 matches. A maker with no file is left out entirely (no text placeholder). Permission records are kept outside the public tree; the owner's statement of 2026-12-01 covers the eight makers (NVIDIA, ASUS, MSI, Dell, Acer, GIGABYTE, HP, Lenovo).",
   "fetched": "2026-12-01",
   "marks": [
     {
@@ -48,9 +48,20 @@
       "id": "dell",
       "name": "Dell",
       "product": "Pro Max",
-      "file": null,
+      "file": "assets/brands/dell/dell-technologies-logo-blue-320.png",
+      "original": "DellTech_Logo_Prm_Blue_rgb.png",
+      "original_sha256": "64b73438ce0136a37411372563e84addb8ab49f3488f5805564883ef312008e9",
+      "sha256": "783dbdbaf25c440fbfe01e223171a7f68325846cba0b3e1b31477d3cb1b2833d",
       "source_page": "https://www.dell.com/en-us/legal/lp/trademarks",
-      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "source_file": "https://i.dell.com/sites/csimages/Legal_Imagery/all/DellTech_Logo_Prm_Blue_rgb.png",
+      "fetched": "2026-12-24",
+      "terms": "Use of any Dell Trademarks, including the logos, may not be used without prior, written permission from Dell.",
+      "variant": "Dell Technologies primary wordmark, blue, on a white plate",
+      "derivation": "transparent margin trimmed and scaled to 320 px wide, proportions kept, saved with a 64-colour palette",
+      "width": 320,
+      "height": 41,
+      "render_height_px": 18,
+      "clear_space": "padding of the plate",
       "surfaces": [
         "front-page"
       ]
@@ -59,9 +70,20 @@
       "id": "acer",
       "name": "Acer",
       "product": "Veriton GN100",
-      "file": null,
-      "source_page": "https://www.acer.com/legal/index.html",
-      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "file": "assets/brands/acer/acer-logo-green-240.png",
+      "original": "Acer-logo-digital-green.png",
+      "original_sha256": "b4b39d4bfd6ab9095efd4f69b142d55e7380aaa057bc9e50e4a2956a690a4415",
+      "sha256": "9e42febba1fedd1c5d5dfb9ca3cab6662771110f54ba96e15d29bdde3a3b8fc5",
+      "source_page": "https://news.acer.com/media",
+      "source_file": "https://cdn.uc.assets.prezly.com/8e51e5e9-3cc7-4029-b9bf-1990cf2b6770/-/inline/no/Acer-logo-digital-green.png",
+      "fetched": "2026-12-24",
+      "terms": "not read: www.acer.com did not answer on 2026-12-24; the file is the logo offered on Acer's newsroom",
+      "variant": "digital green, on a white plate",
+      "derivation": "transparent margin trimmed and scaled to 240 px wide, proportions kept, saved with a 64-colour palette",
+      "width": 240,
+      "height": 58,
+      "render_height_px": 24,
+      "clear_space": "padding of the plate",
       "surfaces": [
         "front-page"
       ]
@@ -72,7 +94,7 @@
       "product": "AI TOP ATOM",
       "file": null,
       "source_page": "https://www.gigabyte.com/About/logo-brand-usage",
-      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "status": "left out: the maker's site refused the request (HTTP 403) on 2026-12-24; add the official file here and its sha256 to show the slot",
       "surfaces": [
         "front-page"
       ]
@@ -82,8 +104,9 @@
       "name": "HP",
       "product": "ZGX Nano",
       "file": null,
-      "source_page": "https://www.hp.com/us-en/hp-information/brandcentral.html",
-      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "source_page": "https://www.hp.com/us-en/hp-information/brandcentral/resource-library.html",
+      "status": "left out: the official logo files need a sign-in (checked 2026-12-24); add the official file here and its sha256 to show the slot",
+      "terms": "Log in to your secure account to access and download assets.",
       "surfaces": [
         "front-page"
       ]
@@ -94,7 +117,8 @@
       "product": "ThinkStation PGX",
       "file": null,
       "source_page": "https://brandworld.lenovo.com/visual-identity/logo/",
-      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "status": "left out: the official logo download needs a sign-in (checked 2026-12-24); add the official file here and its sha256 to show the slot",
+      "terms": "No other company may use Lenovo logos unless it has the express written permission of Lenovo, or is licensed by Lenovo to do so.",
       "surfaces": [
         "front-page"
       ]
@@ -115,6 +139,30 @@
       "height": 169,
       "render_height_px": 28,
       "clear_space": "padding of the plate, more than the width of the shield",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "apple",
+      "name": "Apple",
+      "product": "Mac",
+      "file": null,
+      "source_page": "https://www.apple.com/legal/intellectual-property/guidelinesfor3rdparties.html",
+      "status": "left out: Apple's public terms forbid the logo on a web site without a written trademark licence (read 2026-12-24)",
+      "terms": "You may not use the Apple Logo or any other Apple-owned graphic symbol, logo, or icon on or in connection with web sites, products, packaging, manuals, promotional/advertising materials, or for any other purpose except pursuant to an express written trademark license from Apple",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "amd",
+      "name": "AMD",
+      "product": "Ryzen AI Max",
+      "file": null,
+      "source_page": "https://www.amd.com/en/legal/terms-and-conditions/media-library.html",
+      "status": "left out: the logo download requires accepting AMD's licence, which covers only sellers of products that contain an AMD processor (read 2026-12-24)",
+      "terms": "AMD hereby grants you limited permission to use the AMD Mark(s) solely in connection with the advertising, marketing, promotion, and sale of Licensee products that include an AMD CPU, GPU, APU, or FPGA",
       "surfaces": [
         "front-page"
       ]
