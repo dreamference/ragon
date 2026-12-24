@@ -3093,15 +3093,25 @@ def test_a_login_that_never_ends_is_given_up_and_its_token_is_kept(monkeypatch, 
 
 
 @pytest.mark.parametrize("held", [None, NODE])
-def test_every_step_of_a_pairing_over_a_session_has_an_end(monkeypatch, held):
+@pytest.mark.parametrize(
+    ("first_error", "reads"),
+    [
+        ("bash: ragon-admin: No such file or directory", 3),  # a Mac, asked who it is in between
+        ("'$HOME' is not recognized as an internal or external command", 2),  # Windows
+    ],
+)
+def test_every_step_of_a_pairing_over_a_session_has_an_end(monkeypatch, first_error, reads, held):
     steps = []
 
     class Session:
         host, user, ssh_port = "192.0.2.7", "owner", 22
 
         def run(self, line, input_text=None, timeout=None):
-            if "node authorize" in line:
-                steps.append(timeout)
+            steps.append(timeout)
+            if len(steps) == 1:
+                return answer(1, "", first_error)
+            if line == "uname -s":
+                return answer(0, "Darwin\n")
             return answer(0, f"{NODE}\nspark-2\n" if "node id" in line else "wipe-token new\n")
 
         def host_key_lines(self):
@@ -3117,7 +3127,7 @@ def test_every_step_of_a_pairing_over_a_session_has_an_end(monkeypatch, held):
     for step in ("_prepare_certificate", "_certify"):
         monkeypatch.setattr(NodePairing, step, classmethod(lambda cls, record: None))
     assert NodePairing.pair_over_session(Session(), held=held)
-    assert len(steps) == 2 and all(steps)
+    assert len(steps) == reads + 2 and all(steps), steps
 
 
 def test_a_machine_that_became_another_node_is_not_paired_under_the_first_ones_lock(

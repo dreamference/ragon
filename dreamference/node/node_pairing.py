@@ -124,9 +124,9 @@ PAIRING_REQUEST: Final[str] = "pairing_request"
 MEMBERSHIP: Final[str] = "membership"
 PAIRING_PROBE_PREFIX: Final[str] = "probe-"
 PAIRING_PROBE_TIMEOUT: Final[int] = 5
-# Both are waited for under the node's `member_lock`, on which a removal waits.
-AUTHORIZE_TIMEOUT: Final[int] = 600  # a password is typed in this time
-CONFIRM_TIMEOUT: Final[int] = 120
+# For each step at the node under its `member_lock`, on which a removal waits. Long, since a password
+# is typed in it, and a slow node must not lose a good pairing to it.
+STEP_TIMEOUT: Final[int] = 600
 
 
 def _say(line: str) -> None:
@@ -1153,7 +1153,7 @@ class NodePairing:
             return None
         cls._prepare_certificate(record)
         cls.publish(record, confirmed=False)
-        answer = cls.run(record, INFO_OPERATION, timeout=CONFIRM_TIMEOUT)
+        answer = cls.run(record, INFO_OPERATION, timeout=STEP_TIMEOUT)
         if answer.returncode != 0:
             print(f"❌ The node did not answer through the new key: {answer.stderr.strip()[-200:]}")
             cls._drop_unconfirmed(record, earlier)
@@ -1345,11 +1345,11 @@ class NodePairing:
 
     @classmethod
     def _verified_push(cls, record: dict[str, Any], known_hosts: Path | None = None) -> bool:
-        answer = cls.run(record, INFO_OPERATION, known_hosts=known_hosts, timeout=CONFIRM_TIMEOUT)
+        answer = cls.run(record, INFO_OPERATION, known_hosts=known_hosts, timeout=STEP_TIMEOUT)
         if not cls._matches_info(answer, record["node"]):
             return False
         # A shell command that would succeed with an unrestricted key must be refused by serve-job.
-        denied = cls.run(record, "true", known_hosts=known_hosts, timeout=CONFIRM_TIMEOUT)
+        denied = cls.run(record, "true", known_hosts=known_hosts, timeout=STEP_TIMEOUT)
         return denied.returncode == FORCED_COMMAND_REFUSAL_EXIT and any(
             line.startswith(
                 (
@@ -1423,14 +1423,14 @@ class NodePairing:
         if cls.windows_shell_answered(answer.stderr):
             # A Windows node (its shell does not know the Linux path or `&&`): one command, its
             # `node id` printing the id and the host name. A Linux node that failed is not asked again.
-            windows = session.run(f"{WINDOWS_ADMIN} node id")
+            windows = session.run(f"{WINDOWS_ADMIN} node id", timeout=STEP_TIMEOUT)
             if windows.returncode == 0:
                 return windows, WINDOWS_ADMIN
         elif cls.admin_missing(answer.stderr):
             # A Mac node: no ragon-admin, but the launcher answers `node id` and `node authorize`.
             # Only a machine that says it is Darwin is asked; a Linux node that failed is not.
-            if cls.is_darwin(session.run("uname -s").stdout):
-                mac = session.run(f"{MAC_ADMIN} node id && hostname")
+            if cls.is_darwin(session.run("uname -s", timeout=STEP_TIMEOUT).stdout):
+                mac = session.run(f"{MAC_ADMIN} node id && hostname", timeout=STEP_TIMEOUT)
                 if mac.returncode == 0:
                     return mac, MAC_ADMIN
         return answer, admin
@@ -1459,7 +1459,7 @@ class NodePairing:
         """
         from dreamference.node.fleet_session import REMOTE_ADMIN
 
-        answer = session.run(f"{REMOTE_ADMIN} node id && hostname")
+        answer = session.run(f"{REMOTE_ADMIN} node id && hostname", timeout=STEP_TIMEOUT)
         admin = REMOTE_ADMIN
         if answer.returncode != 0:
             answer, admin = cls.other_platform_answer(session, answer, admin)
@@ -1526,7 +1526,7 @@ class NodePairing:
         authorized = session.run(
             f"{admin} node authorize",
             input_text=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
-            timeout=AUTHORIZE_TIMEOUT,
+            timeout=STEP_TIMEOUT,
         )
         done = authorized.returncode == 0
         said = authorized.stdout or ""
@@ -1579,7 +1579,7 @@ class NodePairing:
             if session.run(
                 f"{admin} node authorize --check-primary",
                 input_text=follow,
-                timeout=CONFIRM_TIMEOUT,
+                timeout=STEP_TIMEOUT,
             ).returncode:
                 _say("❌ The secondary refused this primary's pairing trust.")
                 return False
@@ -1604,7 +1604,7 @@ class NodePairing:
             # Install only the SSH restriction here. Primary trust is committed after
             # a separate connection confirms both the node ID and the forced command.
             authorized = session.run(
-                f"{admin} node authorize", input_text=public_key + "\n", timeout=CONFIRM_TIMEOUT
+                f"{admin} node authorize", input_text=public_key + "\n", timeout=STEP_TIMEOUT
             )
             if authorized.returncode != 0 or not cls._verified_push(record, probe):
                 _say("❌ The secondary did not confirm the locked pairing key.")
@@ -1612,7 +1612,7 @@ class NodePairing:
             followed = session.run(
                 f"{admin} node authorize --follow-primary",
                 input_text=follow,
-                timeout=CONFIRM_TIMEOUT,
+                timeout=STEP_TIMEOUT,
             )
             if followed.returncode:
                 _say("❌ The secondary could not follow this primary.")
@@ -1627,7 +1627,7 @@ class NodePairing:
         finally:
             if not complete:
                 revoked = session.run(
-                    f"{admin} node authorize --revoke-push {tag}", timeout=CONFIRM_TIMEOUT
+                    f"{admin} node authorize --revoke-push {tag}", timeout=STEP_TIMEOUT
                 )
                 if revoked.returncode != 0:
                     _say(
@@ -1643,7 +1643,7 @@ class NodePairing:
         cls._prepare_certificate(record)
         cls.publish(record, confirmed=False)
         there = dict(record, address=host, address_fixed=True)
-        check = cls.run(there, INFO_OPERATION, timeout=CONFIRM_TIMEOUT)
+        check = cls.run(there, INFO_OPERATION, timeout=STEP_TIMEOUT)
         if cls._matches_info(check, record["node"]):
             cls.publish(record)
             return True
@@ -1803,11 +1803,11 @@ class NodePairing:
                     input=text,
                     capture_output=True,
                     text=True,
-                    timeout=AUTHORIZE_TIMEOUT,
+                    timeout=STEP_TIMEOUT,
                     check=False,
                 )
             except subprocess.TimeoutExpired as error:
-                late = f"{record['address']} did not finish in {AUTHORIZE_TIMEOUT // 60} minutes.\n"
+                late = f"{record['address']} did not finish in {STEP_TIMEOUT // 60} minutes.\n"
                 return subprocess.CompletedProcess(command, 124, said_until(error), late)
 
         results: list[subprocess.CompletedProcess[str]] = []
