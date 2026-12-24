@@ -417,6 +417,45 @@ def test_claude_env_prints_nothing_over_a_user_setting(place, ragon, shell, name
     assert settings.read_text(encoding="utf-8") == original
 
 
+def after_the_powershell_lines(env, lines):
+    """ENV as PowerShell would have it after the lines of `--env powershell`."""
+    env = dict(env)
+    for line in lines.splitlines():
+        if line.startswith("Remove-Item Env:"):
+            env.pop(line.removeprefix("Remove-Item Env:").split()[0], None)
+        else:
+            name, value = line.removeprefix("$env:").split(" = ", 1)
+            env[name] = value[1:-1].replace("''", "'")
+    return env
+
+
+@pytest.mark.parametrize("shell", ["sh", "powershell"])
+@pytest.mark.parametrize("off", ["0", "false", "off"])
+def test_claude_env_serves_a_user_who_turned_the_providers_off(place, ragon, shell, off):
+    """A switch the client reads as off chooses no provider: the lines come and lead to the node."""
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    providers = "BEDROCK VERTEX FOUNDRY ANTHROPIC_AWS ANTHROPIC_GOOGLE_CLOUD MANTLE".split()
+    switches = [f"CLAUDE_CODE_USE_{name}" for name in providers]
+    switches.append("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST")
+    original = json.dumps({"env": dict.fromkeys(switches, off)})
+    settings.write_text(original)
+    done = here.run([here.program, "claude", "--env", shell])
+    assert done.returncode == 0 and "user settings" not in done.stderr, done.stderr
+    env = here.env
+    if shell == "sh":
+        script = 'eval "$1" || exit; shift; exec "$@"'
+        command = ["bash", "-c", script, "bash", done.stdout, *one_prompt(place)]
+    else:
+        command, env = one_prompt(place), after_the_powershell_lines(here.env, done.stdout)
+    client = run(command, place.home, place.repo, env)
+    output = (client.stdout + client.stderr)[-3000:]
+    assert client.returncode == 0, output
+    place.was_mended(here.node, output)
+    assert settings.read_text() == original
+
+
 @pytest.mark.parametrize("shell", ["sh", "powershell"])
 def test_claude_env_is_unchanged_without_such_a_setting(place, ragon, shell):
     """Also over the file `ragon claude --settings` leaves: this node's address, the rest empty."""
