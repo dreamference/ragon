@@ -323,20 +323,31 @@ impl Machine<'_> {
                     }
                     containers::check(data)?;
                 }
+                // Restored when the record is gone: until then a new container gets the policy `no`.
                 Starts::Guard => {
-                    for folder in &self.units {
-                        if let Runs::Account(account) = &folder.runs {
-                            containers::open_to(state, &account.name)?;
-                        }
-                    }
-                    for unit in units {
-                        self.with_unit(unit, |job| job.enable())?;
-                    }
+                    self.open_containers()?;
                     containers::convert(data, state, self.docker_tool)?;
                 }
-                // Not while a record is there: a container that is made then gets the policy `no`.
-                Starts::Restore => {}
+                Starts::Restore => self.open_containers()?,
             }
+        }
+        Ok(())
+    }
+
+    /// Everything that gives the containers back when there is no record any more. There from before the
+    /// first record until after the last: see the steps in `containers.rs`.
+    #[cfg(target_os = "linux")]
+    fn open_containers(&self) -> Result<()> {
+        if self.docker.is_none() {
+            return Ok(());
+        }
+        let account = self.units.iter().find_map(|folder| match &folder.runs {
+            Runs::Account(account) => Some(&*account.name),
+            _ => None,
+        });
+        containers::open(&self.place.layout(self.folders).state, account)?;
+        for unit in [containers::SERVICE, containers::WATCH] {
+            self.with_unit(unit, |job| job.enable())?;
         }
         Ok(())
     }
@@ -361,10 +372,11 @@ impl Machine<'_> {
             return containers::start(data, &layout.state, self.docker_tool, may);
         }
         if containers::give_back(data, &layout.state, self.docker_tool, &self.boot()?)? {
-            for unit in [containers::SERVICE, containers::WATCH] {
+            // The service last: it is what repeats this.
+            for unit in [containers::WATCH, containers::SERVICE] {
                 self.with_unit(unit, |job| job.remove())?;
             }
-            containers::forget(&layout.state)?;
+            containers::forget(data, &layout.state)?;
         }
         Ok(())
     }
@@ -584,7 +596,10 @@ impl Host for Machine<'_> {
         let from = from.join(to.file_name().unwrap_or_default());
         let bytes = fs::read(&from).map_err(|error| files::at(&from, error))?;
         files::install_program(&to, &bytes).map_err(|error| files::at(&to, error))?;
-        self.place.write(&layout.state)
+        self.place.write(&layout.state)?;
+        #[cfg(target_os = "linux")]
+        self.open_containers()?;
+        Ok(())
     }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
         if on {
@@ -624,16 +639,8 @@ impl Host for Machine<'_> {
     }
     #[cfg(target_os = "linux")]
     fn left(&mut self) -> Result<()> {
-        if self.docker.is_none() {
-            return Ok(());
-        }
-        // Also if the set-up did not come that far: a container that was made meanwhile needs the service.
-        containers::open_undo(&self.place.layout(self.folders).state)?;
-        for unit in [containers::SERVICE, containers::WATCH] {
-            self.with_unit(unit, |job| job.enable())?;
-        }
         // At boot Docker may not run yet. Then the service does it, as soon as Docker does.
-        if self.docker_runs() {
+        if self.docker.is_some() && self.docker_runs() {
             self.start_containers()?;
         }
         Ok(())

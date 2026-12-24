@@ -3,6 +3,22 @@
 //! down and gives the container `no`, and no version may change while one of them has another. Then the
 //! service [`SERVICE`] starts them by the record, after every start of Docker and when [`ASK`] is written.
 //!
+//! While there is a record, every new container gets the policy `no`. So the service has to be there for
+//! longer than the record. These are the lasting steps, and a stop after any of them loses no container:
+//!
+//! 1. [`ASK`], [`STOPPED`] and [`SAVED`] are made, then the units are switched on ([`open`]).
+//! 2. The record is written.
+//! 3. [`SAVED`] holds the policies, [`UNDONE`] of an earlier undo goes, and each container gets `no`
+//!    ([`convert`]).
+//! 4. The undo repeats step 1, then removes the record.
+//! 5. Each container is started if it is due, gets its policy back, and is noted in [`UNDONE`]
+//!    ([`give_back`]). One that does not start is not noted.
+//! 6. In a later boot step 5 comes once more. Then the units go, the service last, and then the files
+//!    ([`forget`]).
+//!
+//! From step 1 on, the service runs at every start of Docker. With a record it starts what is due, and
+//! without one it does steps 5 and 6.
+//!
 //! What Docker knows is read from its own folder: the boot job asks for the policies before Docker runs,
 //! and `docker` does not tell whether a person stopped a container.
 
@@ -32,6 +48,8 @@ const TRIES: &str = "containers.tries";
 const UNDONE: &str = "containers.undone";
 /// On a container that was made while a record exists: the policy it would have without one.
 const LABEL: &str = "ragon.restart";
+/// In [`SAVED`]: it has the label, and somebody has taken its policy away since.
+const NEVER: &str = "no";
 /// No real file of stops comes near this.
 const MAX_STOPPED: u64 = 1 << 20;
 /// `2026-12-24T01:02:03`, as Docker and the line of a stop begin a time.
@@ -185,8 +203,21 @@ pub(crate) fn can_convert(data: &Path, docker: Tool) -> Result<()> {
 /// Give every container of Ragon the policy `no`. The old one is written down first. Repeatable.
 pub(crate) fn convert(data: &Path, state: &Path, docker: Tool) -> Result<()> {
     let found = all(data)?;
-    let mut saved = read_saved(state)?;
-    saved.retain(|id, _| found.iter().any(|found| found.id == *id));
+    let mut notes = Notes::read(state)?;
+    let undone = read_undone(state)?.containers;
+    notes
+        .saved
+        .retain(|id, _| found.iter().any(|found| found.id == *id));
+    for found in &found {
+        // An undo has given it back since, so `no` is what somebody wants now.
+        if undone.contains(&found.id) && !found.is_killed(&notes) {
+            let now = Saved {
+                name: found.name.clone(),
+                restart: NEVER.into(),
+            };
+            notes.saved.insert(found.id.clone(), now);
+        }
+    }
     let starting: Vec<_> = found
         .iter()
         .filter_map(|found| Some((found, found.policy.starts()?)))
@@ -196,10 +227,9 @@ pub(crate) fn convert(data: &Path, state: &Path, docker: Tool) -> Result<()> {
             name: found.name.clone(),
             restart: restart.clone(),
         };
-        saved.insert(found.id.clone(), old);
+        notes.saved.insert(found.id.clone(), old);
     }
-    write(&state.join(SAVED), &saved)?;
-    // Of an earlier set-up whose undo has not seen a boot since.
+    write(&state.join(SAVED), &notes.saved)?;
     files::forget(&state.join(UNDONE))?;
     for (found, _) in &starting {
         docker(&["update", "--restart=no", &found.id])?;
@@ -207,24 +237,31 @@ pub(crate) fn convert(data: &Path, state: &Path, docker: Tool) -> Result<()> {
     check(data)
 }
 
-/// Make the two files that the account of the installation writes.
-pub(crate) fn open_to(state: &Path, account: &str) -> Result<()> {
-    for name in [ASK, STOPPED] {
-        let path = state.join(name);
-        files::open_lock(&path)
-            .and_then(|_| os::lock_belongs_to(&path, Some(account), false))
-            .map_err(|error| at(&path, error))?;
+/// Make what the service needs to find this installation, and the two files that its `account` writes.
+/// Repeatable: what is written down stays.
+pub(crate) fn open(state: &Path, account: Option<&str>) -> Result<()> {
+    if account.is_some() {
+        for name in [ASK, STOPPED] {
+            let path = state.join(name);
+            files::open_lock(&path)
+                .and_then(|_| os::lock_belongs_to(&path, account, false))
+                .map_err(|error| at(&path, error))?;
+        }
+    }
+    let path = state.join(SAVED);
+    if !path.exists() {
+        write(&path, &AllSaved::new())?;
+    }
+    // A boot of before does not count for the undo that may follow.
+    let path = state.join(UNDONE);
+    if path.exists() {
+        let undone = Undone {
+            boot: String::new(),
+            ..read_undone(state)?
+        };
+        write(&path, &undone)?;
     }
     Ok(())
-}
-
-/// Without this file the service does not know that there is something to give back.
-pub(crate) fn open_undo(state: &Path) -> Result<()> {
-    let path = state.join(SAVED);
-    if path.exists() {
-        return Ok(());
-    }
-    write(&path, &AllSaved::new())
 }
 
 /// After the undo, when the record is gone: start what is due, as Docker found the policy `no` at its own
@@ -236,36 +273,48 @@ pub(crate) fn open_undo(state: &Path) -> Result<()> {
 /// Returns whether it is done; then [`forget`] is next. Repeatable.
 pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> Result<bool> {
     let path = state.join(UNDONE);
-    let mut undone: Undone = read(&path)?.unwrap_or_default();
+    let mut undone = read_undone(state)?;
     let mut notes = Notes::read(state)?;
     let mut faults = Vec::new();
     for found in all(data)? {
         // Once given back, the policy belongs to whoever changes it.
-        if !undone.containers.insert(found.id.clone()) {
+        if undone.containers.contains(&found.id) {
             continue;
         }
-        let Some(restart) = found.restart(&notes) else {
-            continue;
-        };
-        if found.is_due(&restart, &notes) {
-            faults.extend(found.start(data, state, docker, &restart, &mut notes).err());
+        if let Some(restart) = found.restart(&notes) {
+            let mut started = Ok(());
+            if found.is_due(&restart, &notes) {
+                started = found.start(data, state, docker, &restart, &mut notes);
+            }
+            if found.policy.starts().is_none() && !found.is_killed(&notes) {
+                docker(&["update", &format!("--restart={restart}"), &found.id])?;
+            }
+            if let Err(why) = started {
+                faults.push(why);
+                continue;
+            }
         }
-        if found.policy.starts().is_none() && !found.is_killed(&notes) {
-            docker(&["update", &format!("--restart={restart}"), &found.id])?;
-        }
+        undone.containers.insert(found.id);
+        write(&path, &undone)?;
     }
+    said(&faults)?;
     let done = !undone.boot.is_empty() && undone.boot != boot;
     undone.boot = boot.into();
     write(&path, &undone)?;
-    // Without them the node monitor asks nothing, and a stop is told to Docker alone.
-    for name in [ASK, STOPPED, TRIES] {
+    // Until here the node monitor asks again for one that did not start.
+    for name in [ASK, TRIES] {
         files::forget(&state.join(name))?;
     }
-    said(&faults).map(|()| done)
+    Ok(done)
 }
 
-/// Forget what was written down.
-pub(crate) fn forget(state: &Path) -> Result<()> {
+/// Forget what was written down. The stops stay as long as one of them keeps a container down: a later
+/// set-up has to know that.
+pub(crate) fn forget(data: &Path, state: &Path) -> Result<()> {
+    let notes = Notes::read(state)?;
+    if !all(data)?.iter().any(|found| found.is_killed(&notes)) {
+        files::forget(&state.join(STOPPED))?;
+    }
     [UNDONE, SAVED]
         .iter()
         .try_for_each(|name| files::forget(&state.join(name)))
@@ -307,8 +356,10 @@ impl Container {
         let label = || self.config.config.labels.as_ref()?.get(LABEL).cloned();
         self.policy
             .starts()
-            .or_else(|| Some(notes.saved.get(&self.id)?.restart.clone()))
-            .or_else(label)
+            .or_else(|| match notes.saved.get(&self.id) {
+                Some(saved) => Some(saved.restart.clone()).filter(|restart| restart != NEVER),
+                None => label(),
+            })
     }
 
     /// The guard against a full memory stopped it, and nobody has started it since.
@@ -380,6 +431,10 @@ impl Notes {
             tries: read(&state.join(TRIES))?.unwrap_or_default(),
         })
     }
+}
+
+fn read_undone(state: &Path) -> Result<Undone> {
+    Ok(read(&state.join(UNDONE))?.unwrap_or_default())
 }
 
 fn read_saved(state: &Path) -> Result<AllSaved> {
