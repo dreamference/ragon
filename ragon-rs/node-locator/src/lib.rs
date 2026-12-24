@@ -250,7 +250,12 @@ pub fn host_as_url(host: &str) -> String {
     if address.is_empty() || address.contains(['/', ' ', '@']) {
         return host.to_string();
     }
-    Node { address: address.to_string(), model_port: port, ..Default::default() }.model_url()
+    Node {
+        address: address.to_string(),
+        model_port: port,
+        ..Default::default()
+    }
+    .model_url()
 }
 
 /// Whether a model server URL names this machine. Services that only the machine itself offers are
@@ -2371,19 +2376,33 @@ mod tests {
                 ("box.vpn.example", Some(SESSION_OWN)),
             ] {
                 let mut asked = None;
-                let used = node_beside(Some(pin), session, true, primary, Some(remembered.clone()), |node| {
-                    asked = Some(is_overlay_name(&node.address, Some(node)));
-                    None
-                });
+                let used = node_beside(
+                    Some(pin),
+                    session,
+                    true,
+                    primary,
+                    Some(remembered.clone()),
+                    |node| {
+                        asked = Some(is_overlay_name(&node.address, Some(node)));
+                        None
+                    },
+                );
                 assert_eq!(asked, Some(true), "{pin} {primary:?} {session:?}");
                 assert_eq!(used.unwrap().address, pin, "as it was typed");
             }
         }
         // Any other name is asked as before.
-        node_beside(Some("other.example"), None, false, None, Some(remembered), |node| {
-            assert!(node.remote.is_empty() && !is_overlay_name(&node.address, Some(node)));
-            None
-        });
+        node_beside(
+            Some("other.example"),
+            None,
+            false,
+            None,
+            Some(remembered),
+            |node| {
+                assert!(node.remote.is_empty() && !is_overlay_name(&node.address, Some(node)));
+                None
+            },
+        );
     }
 
     #[test]
@@ -2731,7 +2750,8 @@ mod tests {
         let settings = home.join(".config/dreamference/node-advertise.json");
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
         let beside = |service: Option<&str>| {
-            own_primary_beside(Some(&home), || service.map(str::to_string)).unwrap_or("nobody".into())
+            own_primary_beside(Some(&home), || service.map(str::to_string))
+                .unwrap_or("nobody".into())
         };
         for said in [None, Some(""), Some("theirs")] {
             assert_eq!(beside(said), said.unwrap_or("nobody"));
@@ -2739,7 +2759,10 @@ mod tests {
         std::fs::write(&settings, r#"{"primary": "mine"}"#).unwrap();
         assert_eq!(beside(Some("theirs")), "mine");
         let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(own_primary_beside(None, || Some("theirs".into())).as_deref(), Some("theirs"));
+        assert_eq!(
+            own_primary_beside(None, || Some("theirs".into())).as_deref(),
+            Some("theirs")
+        );
     }
 
     #[test]
