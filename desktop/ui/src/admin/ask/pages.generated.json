@@ -2260,6 +2260,19 @@
     "perNode": false
   },
   {
+    "page": "updates",
+    "id": "update.rollback",
+    "kind": "action",
+    "action": "update.rollback",
+    "perNode": false
+  },
+  {
+    "page": "updates",
+    "id": "updates.rollback-check",
+    "kind": "control",
+    "perNode": false
+  },
+  {
     "page": "usage",
     "id": "node.user.usage",
     "kind": "action",

@@ -2373,6 +2373,19 @@
    "perNode": false
   },
   {
+   "page": "updates",
+   "id": "update.rollback",
+   "kind": "action",
+   "action": "update.rollback",
+   "perNode": false
+  },
+  {
+   "page": "updates",
+   "id": "updates.rollback-check",
+   "kind": "control",
+   "perNode": false
+  },
+  {
    "page": "usage",
    "id": "node.user.usage",
    "kind": "action",
@@ -9163,8 +9176,12 @@
     "network": true,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "updates"
+   ],
+   "controls": [
+    "updates/update.rollback"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -9172,9 +9189,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "update.rollback",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "update.rollback"
   },
   {
    "id": "update.full",

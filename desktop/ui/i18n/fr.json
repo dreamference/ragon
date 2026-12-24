@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "Nombre maximal de sessions qu’un utilisateur peut exécuter en même temps, tous nœuds confondus. Vide : aucune limite, car le cluster n'a aucun nœud.",
   "admin.nodes.tableText.saved": "Enregistré.",
   "admin.nodes.tableText.notSaved": "La modification n’a pas été enregistrée.",
-  "admin.nodes.tableText.secretsLeft": "{node} a été retiré, mais les secrets du cluster s’y trouvent encore. Allumez-le et connectez-le pour que le nœud principal puisse les supprimer."
+  "admin.nodes.tableText.secretsLeft": "{node} a été retiré, mais les secrets du cluster s’y trouvent encore. Allumez-le et connectez-le pour que le nœud principal puisse les supprimer.",
+  "admin.shell.catalogueText.fields.installed": "Version installée",
+  "admin.shell.catalogueText.fields.previous": "Version précédente",
+  "admin.updates.updatesText.offer": "{node} exécute {installed}. Il conserve {previous} et peut y revenir.",
+  "admin.updates.updatesText.button": "Revenir en arrière",
+  "admin.updates.updatesText.effect": "{node} revient de {installed} à {previous}.",
+  "admin.updates.updatesText.stops": "S’arrête : {services}.",
+  "admin.updates.updatesText.stopsNothing": "Aucun service ne s’arrête.",
+  "admin.updates.updatesText.modelLoads": "Le modèle se recharge. Jusque-là, le nœud ne répond pas.",
+  "admin.updates.updatesText.dataStays": "Vos données et vos comptes ne reviennent pas en arrière.",
+  "admin.updates.updatesText.command": "Pour revenir en arrière, saisissez cette commande dans un terminal sur {node}. Elle demande confirmation avant tout changement.",
+  "admin.updates.updatesText.noPrevious": "Ce nœud ne conserve pas encore de version précédente. La prochaine mise à jour conservera celle qu’elle remplace.",
+  "admin.updates.updatesText.unfinished": "Une mise à jour ou un retour en arrière de ce nœud n’est pas terminé.",
+  "admin.updates.updatesText.unknown": "Ce nœud ne peut pas dire quelles versions il conserve.",
+  "admin.updates.updatesText.stale": "Les versions de ce nœud ont changé. Aucun retour en arrière n’a eu lieu. Vérifiez les deux versions et réessayez.",
+  "admin.updates.updatesText.disabled": "Le retour en arrière des mises à jour a été désactivé sur ce nœud. Rien n’a été modifié.",
+  "admin.updates.updatesText.conflict": "Une mise à jour ou un retour en arrière de ce nœud n’est pas terminé. Rien n’a été modifié.",
+  "admin.updates.updatesText.failed": "Le retour en arrière n’a pas démarré."
 }

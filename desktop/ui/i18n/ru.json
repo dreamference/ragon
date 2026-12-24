@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "Сколько сессий один пользователь может вести одновременно на всех узлах вместе. Пусто: без ограничения, потому что в кластере нет узлов.",
   "admin.nodes.tableText.saved": "Сохранено.",
   "admin.nodes.tableText.notSaved": "Изменение не сохранено.",
-  "admin.nodes.tableText.secretsLeft": "{node} удалён, но секреты кластера всё ещё на нём. Включите и подключите его, чтобы основной узел мог их удалить."
+  "admin.nodes.tableText.secretsLeft": "{node} удалён, но секреты кластера всё ещё на нём. Включите и подключите его, чтобы основной узел мог их удалить.",
+  "admin.shell.catalogueText.fields.installed": "Установленная версия",
+  "admin.shell.catalogueText.fields.previous": "Предыдущая версия",
+  "admin.updates.updatesText.offer": "На {node} работает {installed}. Узел хранит {previous} и может к ней вернуться.",
+  "admin.updates.updatesText.button": "Откатить",
+  "admin.updates.updatesText.effect": "{node} возвращается с {installed} на {previous}.",
+  "admin.updates.updatesText.stops": "Останавливается: {services}.",
+  "admin.updates.updatesText.stopsNothing": "Ни одна служба не останавливается.",
+  "admin.updates.updatesText.modelLoads": "Модель загружается заново. До этого узел не отвечает.",
+  "admin.updates.updatesText.dataStays": "Ваши данные и учётные записи не откатываются.",
+  "admin.updates.updatesText.command": "Чтобы вернуться, введите эту команду в терминале на {node}. Она спросит, прежде чем что-либо изменить.",
+  "admin.updates.updatesText.noPrevious": "Этот узел пока не хранит предыдущую версию. Следующее обновление сохранит ту, которую заменит.",
+  "admin.updates.updatesText.unfinished": "Обновление или откат этого узла не завершены.",
+  "admin.updates.updatesText.unknown": "Этот узел не может сообщить, какие версии он хранит.",
+  "admin.updates.updatesText.stale": "Версии на этом узле изменились. Откат не выполнен. Проверьте обе версии и попробуйте снова.",
+  "admin.updates.updatesText.disabled": "Откат обновлений на этом узле был выключен. Ничего не изменено.",
+  "admin.updates.updatesText.conflict": "Обновление или откат этого узла не завершены. Ничего не изменено.",
+  "admin.updates.updatesText.failed": "Откат не начался."
 }

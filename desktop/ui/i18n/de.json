@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "So viele Sitzungen kann ein Benutzer höchstens gleichzeitig auf allen Knoten zusammen ausführen. Leer: kein Limit, weil der Cluster keine Knoten hat.",
   "admin.nodes.tableText.saved": "Gespeichert.",
   "admin.nodes.tableText.notSaved": "Die Änderung wurde nicht gespeichert.",
-  "admin.nodes.tableText.secretsLeft": "{node} wurde entfernt, aber die Geheimnisse des Clusters sind noch darauf. Schalten Sie ihn ein und verbinden Sie ihn, damit der Primärknoten sie löschen kann."
+  "admin.nodes.tableText.secretsLeft": "{node} wurde entfernt, aber die Geheimnisse des Clusters sind noch darauf. Schalten Sie ihn ein und verbinden Sie ihn, damit der Primärknoten sie löschen kann.",
+  "admin.shell.catalogueText.fields.installed": "Installierte Version",
+  "admin.shell.catalogueText.fields.previous": "Vorherige Version",
+  "admin.updates.updatesText.offer": "{node} läuft mit {installed}. Der Knoten behält {previous} und kann darauf zurückgehen.",
+  "admin.updates.updatesText.button": "Zurücksetzen",
+  "admin.updates.updatesText.effect": "{node} geht von {installed} auf {previous} zurück.",
+  "admin.updates.updatesText.stops": "Hält an: {services}.",
+  "admin.updates.updatesText.stopsNothing": "Kein Dienst hält an.",
+  "admin.updates.updatesText.modelLoads": "Das Modell wird neu geladen. Bis dahin antwortet der Knoten nicht.",
+  "admin.updates.updatesText.dataStays": "Ihre Daten und Konten werden nicht zurückgesetzt.",
+  "admin.updates.updatesText.command": "Um zurückzugehen, geben Sie diesen Befehl in einem Terminal auf {node} ein. Er fragt nach, bevor er etwas ändert.",
+  "admin.updates.updatesText.noPrevious": "Dieser Knoten behält noch keine vorherige Version. Die nächste Aktualisierung behält die, die sie ersetzt.",
+  "admin.updates.updatesText.unfinished": "Eine Aktualisierung oder ein Zurücksetzen dieses Knotens ist nicht abgeschlossen.",
+  "admin.updates.updatesText.unknown": "Dieser Knoten kann nicht sagen, welche Versionen er behält.",
+  "admin.updates.updatesText.stale": "Die Versionen auf diesem Knoten haben sich geändert. Es wurde nichts zurückgesetzt. Prüfen Sie die beiden Versionen und versuchen Sie es erneut.",
+  "admin.updates.updatesText.disabled": "Das Zurücksetzen von Aktualisierungen wurde auf diesem Knoten ausgeschaltet. Es wurde nichts geändert.",
+  "admin.updates.updatesText.conflict": "Eine Aktualisierung oder ein Zurücksetzen dieses Knotens ist nicht abgeschlossen. Es wurde nichts geändert.",
+  "admin.updates.updatesText.failed": "Das Zurücksetzen wurde nicht gestartet."
 }

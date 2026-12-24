@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "Idadi ya juu ya vipindi ambavyo mtumiaji mmoja anaweza kuendesha kwa wakati mmoja, kwenye nodi zote pamoja. Tupu: hakuna kikomo, kwa sababu klasta haina nodi.",
   "admin.nodes.tableText.saved": "Imehifadhiwa.",
   "admin.nodes.tableText.notSaved": "Badiliko halikuhifadhiwa.",
-  "admin.nodes.tableText.secretsLeft": "{node} imeondolewa, lakini siri za klasta bado ziko ndani yake. Iwashe na uiunganishe ili nodi ya msingi iweze kuzifuta."
+  "admin.nodes.tableText.secretsLeft": "{node} imeondolewa, lakini siri za klasta bado ziko ndani yake. Iwashe na uiunganishe ili nodi ya msingi iweze kuzifuta.",
+  "admin.shell.catalogueText.fields.installed": "Toleo lililosakinishwa",
+  "admin.shell.catalogueText.fields.previous": "Toleo la awali",
+  "admin.updates.updatesText.offer": "{node} inaendesha {installed}. Inahifadhi {previous} na inaweza kulirudia.",
+  "admin.updates.updatesText.button": "Rudisha nyuma",
+  "admin.updates.updatesText.effect": "{node} inarudi kutoka {installed} hadi {previous}.",
+  "admin.updates.updatesText.stops": "Zinasimama: {services}.",
+  "admin.updates.updatesText.stopsNothing": "Hakuna huduma inayosimama.",
+  "admin.updates.updatesText.modelLoads": "Modeli inapakiwa tena. Hadi hapo nodi haitoi majibu.",
+  "admin.updates.updatesText.dataStays": "Data na akaunti zako hazirudishwi nyuma.",
+  "admin.updates.updatesText.command": "Ili kurudi, andika amri hii kwenye terminali ya {node}. Inauliza kabla ya kubadilisha chochote.",
+  "admin.updates.updatesText.noPrevious": "Nodi hii bado haijahifadhi toleo la awali. Sasisho lijalo litahifadhi toleo linalobadilishwa.",
+  "admin.updates.updatesText.unfinished": "Sasisho au urejeshaji wa nodi hii haujakamilika.",
+  "admin.updates.updatesText.unknown": "Nodi hii haiwezi kusema inahifadhi matoleo gani.",
+  "admin.updates.updatesText.stale": "Matoleo kwenye nodi hii yamebadilika. Hakuna kilichorudishwa nyuma. Angalia matoleo yote mawili kisha ujaribu tena.",
+  "admin.updates.updatesText.disabled": "Urejeshaji wa masasisho ulizimwa kwenye nodi hii. Hakuna kilichobadilishwa.",
+  "admin.updates.updatesText.conflict": "Sasisho au urejeshaji wa nodi hii haujakamilika. Hakuna kilichobadilishwa.",
+  "admin.updates.updatesText.failed": "Urejeshaji haukuanza."
 }
