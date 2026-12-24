@@ -501,6 +501,11 @@ fn primary_of(who: &str, id: &str, inputs: &Inputs, browser: &dyn Browser) -> Re
 
 /// [`primary_of`] for a machine that is a node itself.
 fn own_primary(id: &str, inputs: &Inputs, browser: &dyn Browser) -> Resolution {
+    if id.is_empty() {
+        return Resolution::Refused(format!(
+            "This machine is a node of a cluster, but the file that names its primary is damaged or cannot be read. Pair this machine again on the primary, or name the primary for one command with {PIN_ENV}."
+        ));
+    }
     primary_of("This machine", id, inputs, browser)
 }
 
@@ -596,6 +601,9 @@ fn followed(mut inputs: Inputs, every: &[Advert]) -> Inputs {
         (None, None) => return inputs,
     };
     let known = inputs.remembered.take().filter(|node| node.node == id);
+    if id.is_empty() {
+        return inputs;
+    }
     let seen = the_primary(every, &id, known.as_ref().map(|node| node.address.as_str())).ok().flatten();
     inputs.remembered = seen.map(|advert| advert.node.clone()).or(known).or_else(|| {
         Some(Node { name: format!("primary {}", locator::short_node_id(&id)), node: id, ..Node::default() })
