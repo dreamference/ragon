@@ -658,7 +658,8 @@ pub fn reachable(node: Node, lan_answers: fn(&Node) -> bool, overlay_up: fn() ->
 }
 
 /// `node`, known here by its overlay name, while the overlay is down: it leads nowhere and says why.
-/// Its ports stay, so that a program does not take this machine's own service instead.
+/// Its ports stay, and it has one for search also where its advert named none (tracker #1603), so
+/// that a program does not take this machine's own service instead.
 fn not_over_the_vpn(node: Node) -> Node {
     let who = if node.name.is_empty() {
         short_node_id(&node.node)
@@ -670,6 +671,7 @@ fn not_over_the_vpn(node: Node) -> Node {
             "{who}, reached over the VPN, which is not connected here: see `netbird status`"
         ),
         address: "vpn-not-connected.invalid".to_string(),
+        search_port: node.search_port.or(Some(8888)),
         remote: String::new(),
         ..node
     }
@@ -1712,6 +1714,24 @@ mod tests {
             !enrolled().overlay_only(),
             "a node with a LAN address is not overlay-only"
         );
+    }
+
+    #[test]
+    fn a_node_that_named_no_search_port_leads_nowhere_too_while_the_vpn_is_down() {
+        // tracker #1603: without a port a search would take this machine's own.
+        let unshared = Node {
+            search_port: None,
+            ..enrolled().via_overlay()
+        };
+        let down = reachable(unshared.clone(), |_| panic!("probed"), || false);
+        let url = down.search_url().expect("an address to fail at");
+        assert!(
+            url.starts_with("http://vpn-not-connected.invalid:"),
+            "{url}"
+        );
+        // Reached, it says of itself that it does not share its search.
+        let up = reachable(unshared, |_| panic!("probed"), || true);
+        assert_eq!(up.search_url(), None);
     }
 
     #[test]

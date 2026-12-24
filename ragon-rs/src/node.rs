@@ -660,6 +660,8 @@ pub struct Inputs {
     /// `RAGON_NODE`.
     pub pinned: Option<String>,
     pub is_node: bool,
+    /// This machine's own id, when it is a node.
+    pub own_id: Option<String>,
     /// The id of the primary this machine follows, when it is a node of a cluster.
     pub primary: Option<String>,
     pub remembered: Option<Node>,
@@ -1112,8 +1114,9 @@ pub fn inputs() -> Inputs {
     let primary = locator::own_primary();
     let remembered = locator::remembered();
     let session = locator::session_node_from(std::env::var(locator::SESSION_ENV).ok().as_deref());
+    let own_id = locator::node_id_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|id| id.trim().to_string());
     let pinned = std::env::var(PIN_ENV).ok();
-    over_the_vpn(Inputs { configured, saved, pinned, is_node, primary, remembered, session, ..Inputs::default() })
+    over_the_vpn(Inputs { configured, saved, pinned, is_node, own_id, primary, remembered, session, ..Inputs::default() })
 }
 
 /// `inputs` with whether the remembered node answers at its overlay name. Asked only when it can
@@ -1365,9 +1368,12 @@ async fn reach<B: Browser>(
                 tell(Some((node, &secured)));
                 return Ok(secured);
             }
-            // Its own server, also where it was started from a session with another machine.
-            if inputs.serves_itself() && crate::host_is_local(&host) {
-                tell(None);
+            if session.is_some() && crate::host_is_local(&host) {
+                match behind_loopback(&host, inputs).await {
+                    Behind::Here => tell(None),
+                    Behind::Known(node) => tell(Some((node, &host))),
+                    Behind::Unknown => {}
+                }
             }
             return Ok(host);
         }
@@ -1475,6 +1481,38 @@ async fn reach<B: Browser>(
     // window at any time, and this session stays where it is.
     tell(Some((&went, &host)));
     Ok(host)
+}
+
+/// Whose server a loopback address leads to.
+enum Behind<'a> {
+    /// This machine's own.
+    Here,
+    /// That of a node known here, through a forwarded port.
+    Known(&'a Node),
+    /// Not to be told: the session's commands stay with the primary they have.
+    Unknown,
+}
+
+/// Whose server answers at `host`, a loopback address that no known node has. Only a session started
+/// from one with another machine has a primary to lose, so only then is the server asked who it is: a
+/// forwarded port leads to a machine with an id that is not this one's, and a server here says this
+/// machine's id or none (tracker #1604). None is no proof where the outer primary is known by its
+/// address alone, for it may have none to tell either, and a refusal never is one (tracker #1665): the
+/// session's commands then stay with that primary. A tunnel whose far end is down says nothing at all.
+async fn behind_loopback<'a>(host: &str, inputs: &'a Inputs) -> Behind<'a> {
+    use crate::auth::Answer;
+    let own = if inputs.serves_itself() { Behind::Here } else { Behind::Unknown };
+    let (Some(outer), Some(home)) = (&inputs.session, locator::codex_home()) else { return own };
+    let who = match crate::auth::ask_who(host, &home).await {
+        Answer::Holder(who) => who,
+        Answer::NoId if !outer.node.is_empty() => return Behind::Here,
+        Answer::NoId | Answer::Refused => return Behind::Unknown,
+        Answer::Silent => return own,
+    };
+    if inputs.own_id.as_ref() == Some(&who.node_id) {
+        return Behind::Here;
+    }
+    [Some(outer), inputs.remembered.as_ref()].into_iter().flatten().find(|node| node.node == who.node_id).map_or(Behind::Unknown, Behind::Known)
 }
 
 /// `node` at the address a session reached it at, `host` being what the session uses: its overlay
@@ -3798,6 +3836,7 @@ mod tests {
                 let Some(path) = std::str::from_utf8(&request[..read]).ok().and_then(|text| text.split_whitespace().nth(1)) else { continue };
                 log.lock().unwrap().push(path.to_string());
                 let (status, body) = match path {
+                    "/ragon/v1/info" if info == "refused" => ("403 Forbidden", "{}".to_string()),
                     "/ragon/v1/info" if !info.is_null() => ("200 OK", info.to_string()),
                     "/v1/models" => ("200 OK", r#"{"data":[{"id":"m","max_model_len":32768}]}"#.to_string()),
                     _ => ("404 Not Found", "{}".to_string()),
@@ -4093,6 +4132,71 @@ mod tests {
             assert_eq!(host.unwrap(), own.model_url());
             assert_eq!(command_goes_to(HANDED_ON.take().last(), &inputs, Some(&away)), None, "{inputs:?}");
         }
+    }
+
+    /// Where the commands of a session with `inputs` go, which was pointed at `at`.
+    async fn commands_of(inputs: &Inputs, at: &Node) -> Option<(String, Option<String>)> {
+        HANDED_ON.take();
+        let (host, _) = session(inputs, vec![vec![]], NOTHING, || {}).await;
+        assert_eq!(host.unwrap(), at.model_url());
+        command_goes_to(HANDED_ON.take().last(), inputs, inputs.remembered.as_ref())
+    }
+
+    #[test]
+    async fn a_nested_session_on_this_machines_own_server_searches_here() {
+        // tracker #1604: with a node id or without one, and as a node of a cluster.
+        let outer = Node { search_port: Some(8899), ..spark1().node };
+        let nested = |at: &Node| Inputs { session: Some(outer.clone()), remembered: Some(outer.clone()), configured: Some(at.model_url()), ..Inputs::default() };
+        // A plain model server, and a gate that has no id to tell.
+        for info in [serde_json::Value::Null, serde_json::json!({"node_id": null, "name": "laptop"})] {
+            let (at, _) = machine(info.clone()).await;
+            assert_eq!(commands_of(&nested(&at), &at).await, None, "{info}");
+            assert_eq!(commands_of(&Inputs { is_node: true, ..nested(&at) }, &at).await, None, "{info}, on a node");
+        }
+        let (at, _) = machine(serde_json::json!({"node_id": OFFICE, "name": "own"})).await;
+        for primary in [None, Some(outer.node.clone())] {
+            let inputs = Inputs { is_node: true, own_id: Some(OFFICE.into()), primary, ..nested(&at) };
+            assert_eq!(commands_of(&inputs, &at).await, None, "{inputs:?}");
+        }
+    }
+
+    #[test]
+    async fn a_forwarded_port_keeps_the_primary_that_answers_through_it() {
+        // tracker #1604: such a port is on loopback too, and the machine behind it has another id.
+        let id = "11111111-1111-4111-8111-111111111111";
+        let far = Node { node: id.into(), search_port: Some(8899), ..spark1().node };
+        let other = Node { node: "22222222-2222-4222-8222-222222222222".into(), search_port: Some(8877), ..spark2().node };
+        let goes = |node: &Node| Some((node.model_url(), node.search_url()));
+        let (at, _) = machine(serde_json::json!({"node_id": id, "name": "spark-1"})).await;
+        for (is_node, own_id) in [(false, None), (true, Some("99999999-9999-4999-8999-999999999999".to_string()))] {
+            let nested = |session: &Node, remembered: &Node| Inputs {
+                is_node,
+                own_id: own_id.clone(),
+                session: Some(session.clone()),
+                remembered: Some(remembered.clone()),
+                configured: Some(at.model_url()),
+                ..Inputs::default()
+            };
+            assert_eq!(commands_of(&nested(&far, &other), &at).await, goes(&far), "the outer session's");
+            assert_eq!(commands_of(&nested(&other, &far), &at).await, goes(&far), "the remembered one");
+            // The same port with a server that lists its models and says no id: it may be that primary.
+            let (plain, _) = machine(serde_json::Value::Null).await;
+            let typed = Node { node: String::new(), ..far.clone() };
+            let inputs = Inputs { configured: Some(plain.model_url()), ..nested(&typed, &typed) };
+            assert_eq!(commands_of(&inputs, &plain).await, goes(&typed), "no id on either side, on a node: {is_node}");
+            // A primary known by its id that would not say it, and still lists its models.
+            let (refuses, _) = machine(serde_json::json!("refused")).await;
+            let inputs = Inputs { configured: Some(refuses.model_url()), ..nested(&far, &far) };
+            assert_eq!(commands_of(&inputs, &refuses).await, goes(&far), "a refusal, on a node: {is_node}");
+            // Known here by its address alone, so its id says nothing: the outer session's stays.
+            assert_eq!(commands_of(&nested(&typed, &typed), &at).await, goes(&typed), "without an id");
+        }
+        // The tunnel stands and its far end is down: nobody says that this is another server.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = Node { address: "127.0.0.1".into(), model_port: listener.local_addr().unwrap().port(), ..Node::default() };
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+        let inputs = Inputs { session: Some(far.clone()), configured: Some(at.model_url()), ..Inputs::default() };
+        assert_eq!(commands_of(&inputs, &at).await, goes(&far), "a dead tunnel");
     }
 
     #[test]
