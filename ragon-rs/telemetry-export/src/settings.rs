@@ -21,7 +21,8 @@ pub const ANSWER_FILE: &str = "air-gap-answer.json";
 /// restart; the next export's own "on" or the admin's "off" removes it.
 pub const NOT_CONFIRMED_FILE: &str = "air-gap-not-confirmed";
 /// The air gap was set on and no export has answered yet, also because none could: a switch was off or no
-/// collector was set. The next export answers before it may connect, whenever that is.
+/// collector was set. The next export answers before it may connect, whenever that is. It names the policy
+/// file that the admin's setting is in: when that says off again, there is nothing to answer.
 pub const UNANSWERED_FILE: &str = "air-gap-unanswered";
 /// Locked by the process that may connect, for as long as it may. The system lets go when it ends.
 const RUNNING_FILE: &str = "running.lock";

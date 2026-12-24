@@ -39,6 +39,11 @@ pub trait Policy: Send + Sync {
 pub const NO_ANSWER_YET: &str =
     "the air gap is not confirmed: no telemetry export has answered yet";
 
+/// Why nothing is exported while only the environment says that the air gap is off. Admin shows what the
+/// file says, and whoever set it there need not have asked an export.
+pub const ONLY_THE_ENVIRONMENT: &str = "the air gap is on in the configuration, and \
+    DREAMFERENCE_RAGON_AIRGAPPED=off does not lift it for the telemetry export";
+
 /// The policy of the account this program runs as.
 pub struct Files {
     /// The user's `config.toml`, for the switches.
@@ -85,10 +90,22 @@ impl Files {
         })
     }
 
-    /// The policy files say off, and not only a variable of this process's environment.
+    /// The policy files say off, whatever this process's environment says.
     pub fn files_allow_network(&self) -> bool {
-        self.network_allowed().is_ok()
-            && ragon_airgapped::resolve(&[]).source != Source::Environment
+        is_off(&ragon_airgapped::resolve_with(&[], None))
+    }
+
+    /// The admin's air gap was set off again without Admin, as in the terminal: these files say off, and
+    /// so does the one that the open question names. This program may have another home folder than Admin.
+    pub fn set_off_since_asked(&self) -> bool {
+        let Ok(asked) = std::fs::read_to_string(self.dir.join(settings::UNANSWERED_FILE)) else {
+            return false;
+        };
+        let file = PathBuf::from(asked);
+        // One that is gone was not set off by anybody.
+        ragon_airgapped::read_file(&file)
+            .is_some_and(|text| is_off(&ragon_airgapped::resolve_read(None, None, &[(file, text)])))
+            && self.files_allow_network()
     }
 
     /// The air gap is off, and nothing about it was unclear.
@@ -122,6 +139,11 @@ impl Files {
     }
 }
 
+/// Off, and nothing about it was unclear.
+fn is_off(resolved: &ragon_airgapped::Resolved) -> bool {
+    resolved.level == Level::Off && resolved.invalid.is_empty()
+}
+
 impl Policy for Files {
     fn read(&self) -> Result<(Settings, Stamp), Closed> {
         // Before the files, so that a change while they are read shows at the next reading.
@@ -134,6 +156,9 @@ impl Policy for Files {
         }
         if settings::unanswered(&self.dir) {
             return Err(Closed::Held(NO_ANSWER_YET.into()));
+        }
+        if !self.files_allow_network() {
+            return Err(Closed::Held(ONLY_THE_ENVIRONMENT.into()));
         }
         match std::fs::read_to_string(self.dir.join(settings::MOVED_FILE)) {
             Ok(approval) if approval != settings.approval => {}
