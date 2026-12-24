@@ -17,6 +17,7 @@ use base64::Engine;
 use hmac::Mac;
 use ragon_remote_node::cluster_certificate;
 use ragon_remote_node::node_account::{InstalledNode, NodeFiles};
+use ragon_remote_node::primary_pin::named_in;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -25,6 +26,8 @@ pub const KEY_NAME: &str = "ragon-node_ed25519";
 pub const KEY_RESTRICTIONS: &str = "restrict,no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc";
 /// Marks Ragon's lines in `authorized_keys` from the user's own.
 pub const KEY_COMMENT: &str = "ragon-node";
+/// Before it on the line of a primary's key: whose key it is, so that the next primary's replaces it.
+const KEY_PRIMARY: &str = "primary=";
 /// Where the node keeps its authorised keys, below the account's profile. On Windows the profile
 /// is `%USERPROFILE%`; the path does not come from the state layout (that is the service's
 /// ProgramData tree) but from what OpenSSH reads for a non-administrator account.
@@ -64,7 +67,15 @@ pub fn authorized_line(public_key: &str, serve_command: &str) -> Result<String, 
     if serve_command.chars().any(|c| matches!(c, '"' | '\n' | '\r')) || serve_command.ends_with('\\') {
         return Err("the forced command cannot be quoted".into());
     }
-    Ok(format!("command=\"{serve_command}\",{KEY_RESTRICTIONS} {} {} {KEY_COMMENT}", fields[0], fields[1]))
+    let primary = named_in(trimmed).map(|id| format!("{KEY_PRIMARY}{id} ")).unwrap_or_default();
+    Ok(format!("command=\"{serve_command}\",{KEY_RESTRICTIONS} {} {} {primary}{KEY_COMMENT}", fields[0], fields[1]))
+}
+
+/// A line of Ragon's own, as far as its key, and the primary it names. None for any other line.
+fn own_line(line: &str) -> Option<(&str, Option<&str>)> {
+    let line = line.starts_with("command=\"").then(|| line.trim_end().strip_suffix(KEY_COMMENT))??.trim_end();
+    let named = line.rsplit_once(' ').and_then(|(key, last)| Some((key, last.strip_prefix(KEY_PRIMARY)?)));
+    Some(named.map_or((line, None), |(key, primary)| (key, Some(primary))))
 }
 
 /// A short digest of the key, written into its forced command so `unpair` removes that key's line
@@ -85,11 +96,14 @@ fn is_tag(tag: &str) -> bool {
 }
 
 /// The file text after authorising `public_key`: any earlier line of the same key is replaced, the
-/// user's other lines stay, the new one is last.
+/// user's other lines stay, the new one is last. A primary's key takes the place of any other
+/// primary's: a node follows one, and lets no other in.
 pub fn with_authorised(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<String, String> {
     let tag = key_tag(public_key)?;
     let line = authorized_line(public_key, &serve_command_for(&tag))?;
-    let mut kept: Vec<&str> = existing.lines().filter(|l| !l.contains(&format!("--key {tag}")) && !is_line_of(l, &format!("{PROBE_PREFIX}{tag}"), public_key)).collect();
+    let follows = named_in(public_key);
+    let former = |l: &str| follows.is_some() && own_line(l).and_then(|(_, named)| named).is_some_and(|named| Some(named) != follows);
+    let mut kept: Vec<&str> = existing.lines().filter(|l| !former(l) && !l.contains(&format!("--key {tag}")) && !is_line_of(l, &format!("{PROBE_PREFIX}{tag}"), public_key)).collect();
     kept.push(&line);
     Ok(kept.join("\n") + "\n")
 }
@@ -97,9 +111,7 @@ pub fn with_authorised(existing: &str, public_key: &str, serve_command_for: &dyn
 /// Whether `line` is Ragon's own one for this key, under `tag`.
 fn is_line_of(line: &str, tag: &str, public_key: &str) -> bool {
     let key: Vec<&str> = public_key.split_whitespace().take(2).collect();
-    line.starts_with("command=\"")
-        && line.contains(&format!("--key {tag}\","))
-        && line.trim_end().ends_with(&format!(" {} {KEY_COMMENT}", key.join(" ")))
+    line.contains(&format!("--key {tag}\",")) && own_line(line).is_some_and(|(own, _)| own.ends_with(&format!(" {}", key.join(" "))))
 }
 
 /// The file text with a primary's key that may only prove which node answers; None when the key is
@@ -117,13 +129,11 @@ pub fn with_probe(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&
 }
 
 /// The file text after the primary confirmed the membership: the probe line gives way to the full
-/// one. None when it holds neither line, so that nothing is authorised which this node did not stage.
+/// one, and so does a full one of an earlier pairing, which may not name its primary. None when it holds neither line, so that nothing is authorised which this node did not stage.
 pub fn with_probe_promoted(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<Option<String>, String> {
     let tag = key_tag(public_key)?;
-    if existing.lines().any(|line| is_line_of(line, &tag, public_key)) {
-        return Ok(Some(existing.to_string()));
-    }
-    if !existing.lines().any(|line| is_line_of(line, &format!("{PROBE_PREFIX}{tag}"), public_key)) {
+    let probe = format!("{PROBE_PREFIX}{tag}");
+    if !existing.lines().any(|line| is_line_of(line, &tag, public_key) || is_line_of(line, &probe, public_key)) {
         return Ok(None);
     }
     with_authorised(existing, public_key, serve_command_for).map(Some)
@@ -1086,6 +1096,41 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches("AAAAfirst").count(), 1);
         assert!(text.contains("AAAAown"));
+    }
+
+    /// Tracker #1559: its pin was deleted by hand, so it never took its key back itself.
+    #[test]
+    fn the_key_of_a_new_primary_takes_the_place_of_the_former_ones() {
+        let d = dir("former");
+        let path = authorized_keys_path(&d);
+        let key = |body: &str, primary: &str| format!("ssh-ed25519 {body} ragon-admin-primary-v1:{primary}:node-n:AAAA");
+        let (first, second, laptop) = (key("AAAAfirst", "node-a"), key("AAAAsecond", "node-b"), "ssh-ed25519 AAAAlaptop c");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "ssh-ed25519 AAAAown primary=node-a ragon-node\n").unwrap();
+        for sender in [laptop, &first] {
+            authorize(&path, sender, &command).unwrap();
+        }
+        let text = || std::fs::read_to_string(&path).unwrap();
+        assert!(text().ends_with(" AAAAfirst primary=node-a ragon-node\n"), "{}", text());
+
+        // Staged only: the new primary has confirmed nothing yet.
+        std::fs::write(&path, with_probe(&text(), &second, &command).unwrap().unwrap()).unwrap();
+        assert!(text().contains("AAAAfirst") && text().contains("--key probe-"));
+        let promoted = with_probe_promoted(&text(), &second, &command).unwrap().unwrap();
+        let bodies = |text: &str| -> Vec<&'static str> { ["AAAAown", "AAAAlaptop", "AAAAfirst", "AAAAsecond"].into_iter().filter(|b| text.contains(b)).collect() };
+        assert_eq!(bodies(&promoted), ["AAAAown", "AAAAlaptop", "AAAAsecond"]);
+        authorize(&path, &second, &command).unwrap();
+        assert_eq!(text(), promoted, "`ragon node authorize` leaves the same");
+
+        // A laptop's key, or the same primary's again, takes nobody's place.
+        authorize(&path, laptop, &command).unwrap();
+        assert_eq!(bodies(&text()), bodies(&promoted));
+        assert!(unauthorize(&path, &key_tag(&second).unwrap()).unwrap() && !text().contains("AAAAsecond"));
+
+        // A line from before it named its primary is written anew when that primary pairs again.
+        let old = authorized_line("ssh-ed25519 AAAAsecond b", &command(&key_tag(&second).unwrap())).unwrap() + "\n";
+        assert!(with_probe_promoted(&old, &second, &command).unwrap().unwrap().ends_with(" AAAAsecond primary=node-b ragon-node\n"));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
