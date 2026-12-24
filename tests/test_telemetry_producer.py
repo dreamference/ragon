@@ -170,6 +170,20 @@ def test_drops_a_writer_never_read_are_told_to_the_next(tmp_path, monkeypatch):
     assert third.wait(2)[0] == told
 
 
+def test_a_connection_is_told_the_shared_drop_reports(tmp_path):
+    """The Rust writer and producer and the desktop app read the same file."""
+    reports = json.loads((VECTORS / "drop-reports.json").read_text(encoding="utf-8"))["totals"]
+    assert reports
+    for number, wanted in enumerate(reports):
+        directory = tmp_path / str(number)
+        writer = StandInWriter(directory, "gate")
+        producer = TelemetryProducer("gate", directory)
+        producer.producer = wanted["producer"]
+        producer.dropped.update(wanted["dropped"])
+        assert emit(producer)
+        assert writer.wait(2)[0] == wanted
+
+
 def test_a_restarted_writer_gets_the_next_record(tmp_path, monkeypatch):
     monkeypatch.setattr(telemetry, "RETRY_S", 0.0)
     first = StandInWriter(tmp_path, "gate")
