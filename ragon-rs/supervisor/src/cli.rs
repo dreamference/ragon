@@ -76,6 +76,8 @@ pub struct Options {
     pub engine: Vec<String>,
     /// The words [`parse`] read, so that a command we name repeats them.
     pub typed: Vec<String>,
+    /// The environment's settings (`NAME=value`) that a command we name sets again.
+    pub typed_env: Vec<String>,
 }
 
 pub fn default_state_dir() -> PathBuf {
@@ -117,6 +119,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         sidecars_dir: None,
         engine: Vec::new(),
         typed: args.to_vec(),
+        typed_env: Vec::new(),
     };
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
@@ -162,6 +165,15 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         return Err(format!("`server {}` needs the engine after `--`\n{USAGE}", opts.command));
     }
     Ok(opts)
+}
+
+/// [`parse`] for a caller that added to what was typed (the Mac node's engine after `--`): a command
+/// we name repeats `typed`, and sets `env` (`NAME=value`, what the addition was made from) again.
+///
+/// # Errors
+/// As [`parse`].
+pub fn parse_typed(args: &[String], typed: &[String], env: &[String]) -> Result<Options, String> {
+    Ok(Options { typed: typed.to_vec(), typed_env: env.to_vec(), ..parse(args)? })
 }
 
 /// Runs `server <args>` and returns the exit code.
@@ -267,11 +279,18 @@ pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     };
     match opts.command.as_str() {
         "run" => run_command(&opts, hooks),
-        "start" => start(&opts),
-        "stop" => stop(&opts),
-        "status" => status(&opts),
-        "install" => install(&opts),
-        "uninstall" => uninstall(&opts),
+        _ => run_parsed(&opts),
+    }
+}
+
+/// Every command but `run`, for options that are read already.
+pub fn run_parsed(opts: &Options) -> i32 {
+    match opts.command.as_str() {
+        "start" => start(opts),
+        "stop" => stop(opts),
+        "status" => status(opts),
+        "install" => install(opts),
+        "uninstall" => uninstall(opts),
         _ => 2,
     }
 }
@@ -988,9 +1007,15 @@ fn shell_word(word: &str) -> String {
 
 /// `ragon server <verb>` as it is to be typed to do what `opts` asked for: every word that was typed,
 /// also one that names what looks like the default, as under `sudo` another default may hold.
-fn server_command(opts: &Options, verb: &str) -> String {
+pub fn server_command(opts: &Options, verb: &str) -> String {
     let typed: String = opts.typed.iter().skip(1).map(|word| format!(" {}", shell_word(word))).collect();
-    format!("ragon server {verb}{typed}")
+    let set: String = opts
+        .typed_env
+        .iter()
+        .filter_map(|setting| setting.split_once('='))
+        .map(|(name, value)| format!("{name}={} ", shell_word(value)))
+        .collect();
+    format!("{set}ragon server {verb}{typed}")
 }
 
 /// What to run where the node's service is missing: the installer, which knows the engine; for a
@@ -1703,24 +1728,20 @@ mod mac {
             let path = launchd::plist_path(kind, &opts.name);
             std::fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
         }
-        // One look for the folder: what is read and what is deleted lie in the same one.
+        // One look for the folder: what is read and what is deleted lie in the same one. Settings
+        // that cannot be restored are said, and the rest of the uninstall is done.
+        let mut restored = true;
         match crate::held_folder::Folder::open(&opts.state_dir) {
             Ok(folder) => {
                 let saved = opts.state_dir.join(power::SAVED_FILE);
-                match power::read_saved(&folder, 0).map_err(|e| format!("cannot read {}: {e}", saved.display()))? {
-                    Some(values) => {
-                        if let Some(args) = power::restore_args(&values) {
-                            run("pmset", &args)?;
-                            println!("power on mains restored: pmset {}", args.join(" "));
-                        }
+                match power::restore_saved(&folder, &saved, 0, |args| run("pmset", args)) {
+                    Ok(Some(said)) => println!("{said}"),
+                    Ok(None) => {}
+                    Err(why) => {
+                        eprintln!("server uninstall: {why}");
+                        restored = false;
                     }
-                    None if saved.symlink_metadata().is_ok() => {
-                        println!("power settings not restored: {} is not the file the install wrote", saved.display());
-                    }
-                    None => {}
                 }
-                // The name goes, whatever is at it: a link itself, not what it leads to.
-                let _ = folder.remove(power::SAVED_FILE);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => println!("power settings not restored: {}: {e}", opts.state_dir.display()),
@@ -1729,7 +1750,7 @@ mod mac {
         common_folder::forget(Path::new(launchd::NODE_HOME))
             .map_err(|e| format!("cannot delete {} in {}: {e}", launchd::FACT_FILE, launchd::COMMON_DIR))?;
         println!("removed {}; the state directory {} is kept", launchd::label_for(&opts.name), opts.state_dir.display());
-        Ok(())
+        if restored { Ok(()) } else { Err("done, but for the power settings".into()) }
     }
 }
 
@@ -2188,6 +2209,24 @@ mod tests {
         ask_stop(&state, true).unwrap();
         assert_eq!(read_in_state(&state, STOP_FILE, true).as_deref(), Some("stop\n"));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #1946: the Mac node's launcher adds the engine it found for this account; under sudo it has to
+    /// be found again, from the same settings.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusal_repeats_what_was_typed_and_not_what_the_caller_added() {
+        let typed = args(&["install", "--port", "4100"]);
+        let mut line = typed.clone();
+        line.extend(args(&["--", "/usr/bin/env", "/home/someone/engine/bin/ragon-serve"]));
+        let opts = parse_typed(&line, &typed, &[]).unwrap();
+        assert_eq!(opts.engine, line[4..], "what is run has the engine");
+        assert_eq!(only_root(&opts, "install", ""), "needs root: sudo ragon server install --port 4100");
+        let env = args(&["RAGON_MAC_MODE=slower", "RAGON_METAL_PROJ=it's"]);
+        assert_eq!(
+            only_root(&parse_typed(&line, &typed, &env).unwrap(), "install", ""),
+            r"needs root: sudo RAGON_MAC_MODE=slower RAGON_METAL_PROJ='it'\''s' ragon server install --port 4100"
+        );
     }
 
     /// #1891 #1929 #1932: what is told to run is what was typed, every flag of it, also one that

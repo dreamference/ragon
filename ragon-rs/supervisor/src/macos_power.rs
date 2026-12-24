@@ -10,6 +10,8 @@
 
 #[cfg(unix)]
 use crate::held_folder::Folder;
+#[cfg(unix)]
+use std::path::Path;
 
 /// The settings the node changes on mains, in `pmset` order.
 pub const NODE_SETTINGS: [(&str, &str); 3] = [("sleep", "0"), ("autorestart", "1"), ("womp", "1")];
@@ -29,6 +31,7 @@ pub fn keep_saved(folder: &Folder, writer: u32, current: impl FnOnce() -> Result
     if read_saved(folder, writer).map_err(told)?.is_none() {
         let text = saved_text(&parse_custom_ac(&current()?));
         // Takes the place of a link or of another account's file, and writes through neither.
+        folder.move_folder_aside(SAVED_FILE).map_err(told)?;
         folder.write_public(SAVED_FILE, text.as_bytes()).map_err(told)?;
     }
     Ok(())
@@ -41,7 +44,44 @@ pub fn keep_saved(folder: &Folder, writer: u32, current: impl FnOnce() -> Result
 /// What is there could not be looked at or read.
 #[cfg(unix)]
 pub fn read_saved(folder: &Folder, writer: u32) -> std::io::Result<Option<Vec<(String, String)>>> {
-    Ok(folder.read(SAVED_FILE)?.filter(|(_, owner)| *owner == writer).map(|(text, _)| parse_saved(&text)))
+    // A byte that is no UTF-8 damages its line and no other: [`parse_saved`] drops it.
+    Ok(folder.read_of(SAVED_FILE, writer)?.map(|bytes| parse_saved(&String::from_utf8_lossy(&bytes))))
+}
+
+/// Puts back the settings [`keep_saved`] wrote in the folder (`saved` names the file there) through
+/// `pmset`, and takes the file away, whether that worked or not: the uninstall goes on. What to
+/// print of it.
+///
+/// # Errors
+/// The settings could not be read or not be restored; the message has what to run by hand.
+#[cfg(unix)]
+pub fn restore_saved(
+    folder: &Folder,
+    saved: &Path,
+    writer: u32,
+    pmset: impl FnOnce(&[String]) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let not = |why: String| format!("power settings not restored: {why}");
+    let said = match read_saved(folder, writer) {
+        Ok(Some(values)) => match restore_args(&values) {
+            Some(args) => {
+                let words = args.join(" ");
+                match pmset(&args) {
+                    Ok(()) => Ok(Some(format!("power on mains restored: pmset {words}"))),
+                    Err(why) => Err(not(format!("{why}; run it by hand: sudo pmset {words}"))),
+                }
+            }
+            None => Ok(None),
+        },
+        Ok(None) if saved.symlink_metadata().is_ok() => {
+            Ok(Some(not(format!("{} is not the file the install wrote", saved.display()))))
+        }
+        Ok(None) => Ok(None),
+        Err(e) => Err(not(format!("cannot read {}: {e}", saved.display()))),
+    };
+    // The name goes, whatever is at it: a link itself, not what it leads to.
+    let _ = folder.remove(SAVED_FILE);
+    said
 }
 
 /// `pmset` arguments that apply the node's settings to the charger (mains) profile.
@@ -359,5 +399,88 @@ displaysleep         10\n";
         assert!(!aside.join(SAVED_FILE).exists());
         assert!(Folder::open(&state.join("below")).is_err() && Folder::open(&state).is_err(), "a link on the way is not followed");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A state folder of its own, and the account that writes in it.
+    #[cfg(unix)]
+    fn a_state_folder(name: &str) -> (std::path::PathBuf, Folder, u32) {
+        use std::os::unix::fs::MetadataExt;
+        let state = std::env::temp_dir().join(format!("ragon-power-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        let state = state.canonicalize().unwrap();
+        let me = std::fs::metadata(&state).unwrap().uid();
+        (state.clone(), Folder::open(&state).unwrap(), me)
+    }
+
+    /// What `pmset -g custom` said, with a byte that is no UTF-8 in it.
+    #[cfg(unix)]
+    const NO_TEXT: &[u8] = b"sleep 99\n\xff\xfe\0womp 1\n";
+
+    /// #1947: the service's account owns the folder and may put bytes at the file's name that are no
+    /// text. Its file is not the writer's, whatever is in it. `me + 1` as the writer: the file is
+    /// another account's without root.
+    #[cfg(unix)]
+    #[test]
+    fn another_accounts_file_that_is_no_text_stops_no_install() {
+        let (state, folder, me) = a_state_folder("install");
+        std::fs::write(state.join(SAVED_FILE), NO_TEXT).unwrap();
+        assert_eq!(read_saved(&folder, me + 1).map_err(|e| e.to_string()), Ok(None));
+        keep_saved(&folder, me + 1, || Ok("AC Power:\n sleep 10\n".into())).unwrap();
+        assert_eq!(std::fs::read_to_string(state.join(SAVED_FILE)).unwrap(), "sleep 10\n", "replaced");
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    /// #1947: in the writer's own file such bytes are damaged lines, and the others count.
+    #[cfg(unix)]
+    #[test]
+    fn bytes_that_are_no_text_in_the_writers_file_are_damaged_lines() {
+        let (state, folder, me) = a_state_folder("damaged");
+        std::fs::write(state.join(SAVED_FILE), b"sleep 10\nautorestart 1\xff\n\xff\nwomp 0\n").unwrap();
+        let kept = vec![("sleep".to_string(), "10".to_string()), ("womp".to_string(), "0".to_string())];
+        assert_eq!(read_saved(&folder, me).map_err(|e| e.to_string()), Ok(Some(kept)));
+        keep_saved(&folder, me, || Err("the first install's values stay".into())).unwrap();
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    /// The same stop by other means: a folder at the name takes no file over it.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_at_the_files_name_stops_no_install() {
+        let (state, folder, me) = a_state_folder("folder");
+        std::fs::create_dir_all(state.join(SAVED_FILE).join("kept")).unwrap();
+        keep_saved(&folder, me, || Ok("AC Power:\n sleep 10\n".into())).unwrap();
+        assert_eq!(std::fs::read_to_string(state.join(SAVED_FILE)).unwrap(), "sleep 10\n");
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    /// #1947: the uninstall says that it restored nothing and takes the file away.
+    #[cfg(unix)]
+    #[test]
+    fn another_accounts_file_that_is_no_text_stops_no_uninstall() {
+        let (state, folder, me) = a_state_folder("uninstall");
+        let saved = state.join(SAVED_FILE);
+        std::fs::write(&saved, NO_TEXT).unwrap();
+        let said = restore_saved(&folder, &saved, me + 1, |_| panic!("nothing of that file reaches pmset"));
+        let said = said.unwrap().unwrap();
+        assert!(said.starts_with("power settings not restored: "), "{said}");
+        assert!(!saved.exists());
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    /// #1947: what cannot be restored is said, with what to run by hand, and the file goes; a socket
+    /// at the name is no file, for the install too.
+    #[cfg(unix)]
+    #[test]
+    fn a_restore_that_fails_is_said_and_a_socket_is_no_file() {
+        let (state, folder, me) = a_state_folder("failing");
+        let saved = state.join(SAVED_FILE);
+        std::fs::write(&saved, "sleep 10\n").unwrap();
+        let why = restore_saved(&folder, &saved, me, |_| Err("pmset says no".into())).unwrap_err();
+        assert!(why.contains("pmset says no") && why.contains("pmset -c sleep 10"), "{why}");
+        assert!(!saved.exists());
+        let _socket = std::os::unix::net::UnixListener::bind(&saved).unwrap();
+        assert_eq!(read_saved(&folder, me).map_err(|e| e.to_string()), Ok(None));
+        std::fs::remove_dir_all(&state).unwrap();
     }
 }
