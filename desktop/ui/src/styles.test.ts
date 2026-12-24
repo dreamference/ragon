@@ -169,7 +169,7 @@ describe("the look", () => {
     expect(rules).toMatch(/\.setting-card:has\(> \.setting-card-title, > \.card-head\) \{ margin-top: 36px; \}/);
     expect(rules).toMatch(/\.setting-text \{[^}]*max-width: 510px;/);
     expect(rules).toMatch(/\.setting-row \+ \.setting-row,[^{]*\{ background: linear-gradient\(var\(--line\), var\(--line\)\) center top \/ calc\(100% - 32px\) 1px no-repeat; \}/);
-    expect(rules).toMatch(/\.settings-page h3:first-child \+ p \{ margin: -12px 0 24px; font-size: 14px; line-height: 24px; color: var\(--muted\); \}/);
+    expect(rules).toMatch(/\.settings-page h3:first-child \+ p \{ margin: -36px 0 40px; font-size: 14px; line-height: 24px; color: var\(--muted\); \}/);
     expect(rules).toMatch(/\.switch \{[^}]*width: 32px; height: 20px;[^}]*transition: background var\(--motion-fast\) cubic-bezier\(0, 0, 0\.2, 1\); \}/);
     expect(rules).toMatch(/\.switch:checked::after \{ inset-inline-start: 14px; \}/);
   });
