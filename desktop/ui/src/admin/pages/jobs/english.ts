@@ -43,6 +43,7 @@ export const jobsText = localized({
   progressText: (percent: number, stage?: string) => (stage ? msg("{percent}% · {stage}", { percent, stage }) : msg("{percent}%", { percent })),
   logHeading: "Log output",
   noLogYet: "No log output recorded yet.",
+  noLogKept: "No log is kept for this job.",
   loadingDetails: "Loading job details…",
   cancelJob: "Cancel job",
   cancellingNotice: "Cancelling… waiting for the node to stop the job unit.",

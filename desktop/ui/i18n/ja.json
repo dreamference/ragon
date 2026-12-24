@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "ログ出力",
   "admin.jobs.jobsText.noLogYet": "ログ出力はまだ記録されていません。",
+  "admin.jobs.jobsText.noLogKept": "このジョブのログは保存されません。",
   "admin.jobs.jobsText.loadingDetails": "ジョブ詳細を読み込み中…",
   "admin.jobs.jobsText.cancellingNotice": "キャンセル中… ノードがジョブユニットを停止するのを待っています。",
   "admin.jobs.jobsText.cancelFailed": "ジョブをキャンセルできませんでした。",

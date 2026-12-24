@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "Вывод журнала",
   "admin.jobs.jobsText.noLogYet": "Записей журнала пока нет.",
+  "admin.jobs.jobsText.noLogKept": "Журнал этой задачи не сохраняется.",
   "admin.jobs.jobsText.loadingDetails": "Загрузка сведений о задаче…",
   "admin.jobs.jobsText.cancellingNotice": "Отмена… ожидание остановки рабочего блока на узле.",
   "admin.jobs.jobsText.cancelFailed": "Не удалось отменить задачу.",
