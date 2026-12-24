@@ -283,7 +283,7 @@ describe("the look", () => {
     expect(rules).toMatch(/\.scheduled-page \.night-archive h3 \{ font-size: 16px;/);
     expect(rules).toMatch(/\.markdown code\.file-chip \{[^}]*background: none; padding: 0; font: 500 14px var\(--font-ui\);/);
     // After ".rail .menu", which is as specific, so that it wins; logical sides, so right to left stays inside the window.
-    expect(rules).toMatch(/\.rail \.menu \{[\s\S]*\.rail \.avatar-menu \{ bottom: calc\(100% \+ 8px\); inset-inline: 8px auto; \}/);
+    expect(rules).toMatch(/\.rail \.menu \{[\s\S]*\.rail \.avatar-menu \{ bottom: calc\(100% \+ 8px\); inset-inline: 41px auto; \}/);
     expect(rules).toMatch(/\.mode-switch \.menu \{ top: calc\(100% \+ 8px\);/);
     expect(rules).toMatch(/\.bell-button\[aria-pressed="true"\] \{ color: var\(--focus-ring\);/);
   });
