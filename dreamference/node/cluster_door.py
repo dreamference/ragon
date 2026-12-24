@@ -51,7 +51,7 @@ from dreamference.vllm_server.model_gate_service import (
     WEBSOCKET_TOKEN,
     ModelGateService,
 )
-from dreamference.vllm_server.model_gate_tls import ModelGateTls
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 # What the gate answers; every other path is the web page's. `test_cluster_door.py` compares the
 # table with the routes both of them have.
@@ -63,6 +63,9 @@ GATE_PREFIXES: Final[tuple[str, ...]] = (
     "/backend-api",
     "/cloud",
 )
+# The authority of the machine itself, which its model port shows and this door for the machine's name
+# on the VPN. A client that first met the primary here knows the cluster's only (tracker #2321).
+MACHINE_CA_PATH: Final[str] = "/ragon/v1/machine-ca.pem"
 GATE_PATHS: Final[tuple[str, ...]] = (*READ_ONLY_PATHS, *HEALTH_PATHS)
 # Below a gate's prefix, but the web page's own.
 WEB_PATHS: Final[tuple[str, ...]] = ("/oauth/authorize",)
@@ -176,6 +179,9 @@ class ClusterDoor:
                 head_only=method != METHOD_GET,
             )
             return
+        if path == MACHINE_CA_PATH and method in READ_METHODS:
+            await self.answer_machine_authority(writer, head_only=method != METHOD_GET)
+            return
         gate = self.for_gate(method, path, headers)
         line = ModelGateDoor.greeting(
             self.address(writer.get_extra_info("peername")),
@@ -199,6 +205,17 @@ class ClusterDoor:
                     server, line + (head if gate else self.head_for_web(head, headers))
                 )
             await self.carry((reader, writer), server, self.body_length(headers))
+
+    async def answer_machine_authority(
+        self, writer: asyncio.StreamWriter, *, head_only: bool
+    ) -> None:
+        """Answers with the authority of the model port's certificate, which is public there too."""
+        try:
+            pem = (ModelGateTls.directory() / CA_CERT).read_bytes()
+        except OSError:
+            await self.answer(writer, 404, "Not Found", "no_certificate")
+            return
+        await ModelGateService.respond_raw(writer, (200, "OK", PEM_TYPE), pem, head_only=head_only)
 
     @staticmethod
     def body_length(headers: list[tuple[bytes, bytes]]) -> int | None:
@@ -279,6 +296,7 @@ class ClusterDoor:
     MESSAGES: Final = {
         "too_large": "The request's headers are too large.",
         "bad_request": "This is not an HTTP request.",
+        "no_certificate": "This machine's model port has no certificate.",
         "model_down": "The model server on the primary is not running or is still starting.",
         "web_down": "The web page on the primary is not running or is still starting.",
     }
