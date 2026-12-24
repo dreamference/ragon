@@ -699,7 +699,7 @@ mod tests {
                 let mut run = std::process::Command::new("python3");
                 run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap()).args(["--exact", NAME, "--nocapture"]).output().unwrap()
             };
-            let failed: Vec<String> = ["remembered", "open-again", "no-door", "impostor", "intercepted"]
+            let failed: Vec<String> = ["remembered", "unpinned", "open-again", "no-door", "impostor", "intercepted"]
                 .into_iter()
                 .map(|case| (case, run(case)))
                 .filter(|(_, end)| !end.status.success())
@@ -717,7 +717,9 @@ mod tests {
         std::fs::write(home.join("auth.json"), r#"{"version":2,"active":"fixture-id","entries":{}}"#).unwrap();
         let pin = crate::auth::pin::path(&home, "fixture-id");
         std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
-        std::fs::copy(home.join("machine.pem"), &pin).unwrap();
+        if case != "unpinned" {
+            std::fs::copy(home.join("machine.pem"), &pin).unwrap();
+        }
         let at_door = pin.with_file_name("door-ca.pem");
         if case == "intercepted" {
             std::fs::write(home.join("intercepted"), "").unwrap();
@@ -739,6 +741,13 @@ mod tests {
                 let client = crate::remote_attach::pinned_client(&plan).unwrap();
                 let info = runtime.block_on(crate::auth::fetch_info(&client, "https://fixture.local"));
                 assert_eq!(info.unwrap().node_id, "fixture-id");
+            }
+            // A primary this client never met is not met here: the closed port stays the address.
+            "unpinned" => {
+                assert_eq!(found.unwrap().1.address, gate);
+                assert_eq!(base.unwrap(), format!("https://fixture.local:{port}/"));
+                assert_eq!(std::fs::read_dir(pin.parent().unwrap()).unwrap().count(), 0, "nothing is pinned");
+                return;
             }
             // The port is open, or nobody is at the door: the address stays the model port's.
             "open-again" | "no-door" => {
