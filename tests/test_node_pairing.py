@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import A_RAGON_ADMIN
 
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli.monitor_command import MonitorCommand
 from dreamference.node import node_pairing
 from dreamference.node.key_accounts import KeyAccounts
@@ -35,6 +36,15 @@ REAL_BROWSE = NodeBrowser.browse
 REAL_SUBPROCESS_RUN = subprocess.run
 
 NODE = "11111111-2222-4333-8444-555555555555"
+
+
+@pytest.fixture(autouse=True)
+def no_advisor_service(monkeypatch):
+    """No Advisor service on this machine: the `subprocess.run` fakes here answer their own commands.
+
+    On Windows, pairing and removal first ask `sc.exe` whether an Advisor stage is registered.
+    """
+    monkeypatch.setattr(WindowsServiceManager, "exists", lambda self: False)
 
 
 def answer(code=0, out="", err=""):
@@ -637,7 +647,9 @@ def test_a_push_whose_key_goes_before_the_node_follows_saves_nothing(push_record
     assert "node push" not in next(line for line in said.splitlines() if "secondary says" in line)
     assert _named_push(said) == (PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert not NodePairing.record_path(NODE).exists() and not NodePairing.known_hosts().exists()
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         assert NodeSettings.role() == "single" and not NodeSettings.pairing()
         assert not NodeAdminHop.primary_key_path().exists()
         assert not AccountsSecondary.ca_path(PUSH_PRIMARY).exists()
@@ -1484,7 +1496,9 @@ def test_a_push_says_which_key_an_earlier_version_left(push_recording, capsys):
 
     push_recording.authorized.parent.mkdir(parents=True)
     push_recording.authorized.write_text(_former_line() + "\n")
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         NodeSettings.set_pinned_primary(FORMER)
     by_hand = f"ragon-admin node authorize --revoke-push {FORMER_TAG}"
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
@@ -1492,7 +1506,9 @@ def test_a_push_says_which_key_an_earlier_version_left(push_recording, capsys):
     assert said.count(f"This node follows {FORMER}.") == 1 and by_hand in said
     assert f"ragon-admin node primary {PUSH_PRIMARY}" in said
 
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         AccountsMigrate.choose_primary(PUSH_PRIMARY)
     assert by_hand in capsys.readouterr().out
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
