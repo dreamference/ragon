@@ -7,7 +7,10 @@ for the name `localhost` and its VPN name the model port's. Usage: closed_model_
 The test changes the door while it runs by making a file in its home: `door-off`, and nothing
 answers there any more; `intercepted`, and every name is shown the certificate of a stranger, whom
 this computer's system store trusts, before the same answers; `former`, and a former primary of the
-same cluster, with the certificate it still holds, answers as the primary at every name and port.
+same cluster, with the certificate it still holds, answers as the primary at every name and port;
+`another`, and another primary of the same cluster, `another-id` in its certificate and an authority
+of its own at the model port, answers under the id written in that file, without its authority while
+`no-ca` is there. Until the file `trusted` is there it counts as a former primary.
 """
 
 import http.client
@@ -54,22 +57,28 @@ def context(name):
     return tls
 
 
-def serve(tls, answers, asked, asked_of_former, closes=False):
+def serve(tls, answers, asked, asked_of_former, closes=False, others=None):
     """Serves `answers` over `tls`; what it does not know is no route here.
 
     With `closes` it hangs up on everybody while the file `door-off` is there. `asked_of_former` gets
-    what it was asked over TLS while the file `former` is there.
+    what it was asked over TLS while the file `former` is there, or `another` before `trusted`; `others`
+    are the answers of that other primary.
     """
 
     class Side(BaseHTTPRequestHandler):
         timeout = 10
 
         def do_GET(self):
-            if Path("former").exists():
+            another = Path("another").exists()
+            if Path("former").exists() or another and not Path("trusted").exists():
                 asked_of_former.append((self.command, self.path, self.headers["Authorization"]))
             else:
                 asked.append((self.path, self.headers["Authorization"], True))
-            status, body = answers.get(self.path, (404, b"{}"))
+            status, body = (others if another else answers).get(self.path, (404, b"{}"))
+            if another and self.path == "/ragon/v1/info":
+                body = INFO.replace(b"fixture-id", Path("another").read_bytes())
+            if another and self.path == "/ragon/v1/ca.pem" and Path("no-ca").exists():
+                status, body = 404, b"{}"
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -109,7 +118,7 @@ def serve(tls, answers, asked, asked_of_former, closes=False):
 def fixture(case, command, directory):
     shim = Path(__file__).with_suffix(".c")
     subprocess.run(["cc", "-shared", "-fPIC", shim, "-ldl", "-o", "network.so"], check=True)
-    for name in ("machine", "cluster", "stranger"):
+    for name in ("machine", "cluster", "stranger", "another-machine"):
         authority(name)
     certificate("machine", "model", "fixture.local", "localhost", VPN)
     # With the machine's id, as the cluster's authority names it; another member has another id.
@@ -117,6 +126,7 @@ def fixture(case, command, directory):
     certificate("cluster", "door", "fixture.local", "ragon.local", f"{member}.node.ragon.internal",
                 role=PRIMARY if case == "former" else None)
     certificate("cluster", "former-door", "fixture.local", "ragon.local", "another-id.node.ragon.internal", role=PRIMARY)
+    certificate("another-machine", "another-model", "fixture.local", "localhost")
     # Another machine that says it is this one: all it cannot have is the model port's key.
     certificate("stranger", "claimed", "fixture.local", "localhost")
 
@@ -144,26 +154,36 @@ def fixture(case, command, directory):
     else:
         door = context("door")
         proof, stranger, former = context("model"), context("claimed"), context("former-door")
+        other_proof = context("another-model")
 
         def shown(connection, name, _context):
             if Path("intercepted").exists():
                 connection.context = stranger
             elif name in ("localhost", VPN):
-                connection.context = proof
-            elif Path("former").exists():
+                connection.context = other_proof if Path("another").exists() else proof
+            elif Path("former").exists() or Path("another").exists():
                 connection.context = former
 
         door.sni_callback = shown
+    others = dict(answers("cluster.pem"))
+    others["/ragon/v1/machine-ca.pem"] = (200, Path("another-machine.pem").read_bytes())
+    model = context("model")
+    if case == "another":
+        def shown_at_port(connection, _name, _context):
+            if Path("another").exists():
+                connection.context = other_proof
+
+        model.sni_callback = shown_at_port
     Path("no-store").mkdir()
     # Held and never listening: a connection to it is refused, and nothing else can get it.
     with socket.socket() as closed, socket.socket() as no_door:
         for held in (closed, no_door):
             held.bind(("127.0.0.1", 0))
-        door_port = no_door.getsockname()[1] if case == "no-door" else serve(door, behind, at_door, asked_of_former, closes=True)
-        is_open = case in ("open-again", "door-off", "both-open", "both-impostor", "found-open", "former")
+        door_port = no_door.getsockname()[1] if case == "no-door" else serve(door, behind, at_door, asked_of_former, closes=True, others=others)
+        is_open = case in ("open-again", "door-off", "both-open", "both-impostor", "found-open", "former", "another")
         # A primary may show the cluster's certificate at its model port too.
-        shows = (door, answers("cluster.pem")) if case == "former" else (context("model"), answers("machine.pem"))
-        port = serve(*shows, at_port, asked_of_former) if is_open else closed.getsockname()[1]
+        shows = (door, answers("cluster.pem")) if case == "former" else (model, answers("machine.pem"))
+        port = serve(*shows, at_port, asked_of_former, others=answers("another-machine.pem")) if is_open else closed.getsockname()[1]
         own = {name: os.environ[name] for name in ("RAGON_TEST_CASE_FILE",) if name in os.environ}
         env = dict(own, HOME=directory, CODEX_HOME=directory, PATH=os.defpath,
                    LD_PRELOAD=str(Path("network.so").resolve()), RAGON_TEST_DOOR_CASE=case,
