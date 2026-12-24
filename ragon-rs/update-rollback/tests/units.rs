@@ -6,7 +6,7 @@ use ragon_update_rollback::machine::{Machine, Place};
 use ragon_update_rollback::units::{Runs, UnitFolder, account_of};
 use ragon_update_rollback::*;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -31,6 +31,8 @@ thread_local! {
     static CRASH: Cell<Option<u32>> = const { Cell::new(None) };
     /// The program is killed when Docker has changed the next policy.
     static KILLED: Cell<bool> = const { Cell::new(false) };
+    /// The tags that keep an image.
+    static TAGS: RefCell<BTreeSet<String>> = RefCell::default();
     /// What was started, by name.
     static STARTED: RefCell<Vec<String>> = RefCell::default();
 }
@@ -212,7 +214,9 @@ impl Linux {
     fn started(&self) -> (Vec<String>, Result<()>) {
         STARTED.take();
         let said = self.machine().start_containers();
-        (STARTED.take(), said)
+        // To start one that runs is nothing to Docker.
+        let started: BTreeSet<_> = STARTED.take().into_iter().collect();
+        (started.into_iter().collect(), said)
     }
 
     /// The set-up is undone, as `ragon-rescue` does it.
@@ -401,11 +405,44 @@ fn docker(args: &[&str]) -> Result<String> {
             });
             assert!(!KILLED.take(), "killed");
         }
+        ["tag", _, tag] => {
+            TAGS.with_borrow_mut(|tags| tags.insert((*tag).into()));
+        }
+        ["image", "ls", ..] => {
+            return Ok(TAGS.with_borrow(|tags| tags.iter().cloned().collect::<Vec<_>>().join("\n")));
+        }
+        ["image", "rm", tag] => {
+            TAGS.with_borrow_mut(|tags| tags.remove(*tag));
+        }
+        ["image", "inspect", .., image] if *image != "gone" => {}
         ["stop", id] => change(&folder(id), "config.v2.json", |config| {
             config["HasBeenManuallyStopped"] = true.into();
             config["State"]["Running"] = false.into();
         }),
+        ["rm", id] => {
+            if json(&folder(id), "config.v2.json")["State"]["Running"] == true {
+                return Err("container is running: stop the container before removing".into());
+            }
+            fs::remove_dir_all(folder(id)).unwrap();
+        }
+        ["make", name, create] => {
+            let id = format!("new-{name}");
+            let mut config: serde_json::Value = serde_json::from_str(create).unwrap();
+            let host = config["HostConfig"].take();
+            let networks = config["NetworkingConfig"]["EndpointsConfig"].take();
+            fs::create_dir(folder(&id)).unwrap();
+            let config = serde_json::json!({"ID": id, "Name": format!("/{name}"), "Image": config["Image"],
+                "Config": config, "NetworkSettings": {"Networks": networks}});
+            fs::write(folder(&id).join("config.v2.json"), config.to_string()).unwrap();
+            fs::write(folder(&id).join("hostconfig.json"), host.to_string()).unwrap();
+        }
         ["start", id] => {
+            let made = format!("new-{id}");
+            let id = if folder(&made).exists() {
+                made.as_str()
+            } else {
+                id
+            };
             let config = json(&folder(id), "config.v2.json");
             if config["Image"] == "gone" {
                 return Err("No such image".into());
@@ -1651,4 +1688,399 @@ fn a_boot_job_that_would_not_run_is_found() {
     linux.machine().guards().unwrap();
     linux.machine().guard_starts(false).unwrap();
     assert!(!file.exists());
+}
+
+impl Linux {
+    fn generation(&self, id: &str) -> Generation {
+        fs::create_dir_all(self.layout().state.join("saved").join(id)).unwrap();
+        Generation {
+            id: id.into(),
+            version: id.into(),
+            manifest: String::new(),
+        }
+    }
+
+    /// An operation starts this version while the record names the one that is left.
+    fn goes_to(&self, to: &Generation, left: &str) {
+        let layout = self.layout();
+        let record = fs::read(layout.record()).unwrap();
+        let mut leaves: serde_json::Value = serde_json::from_slice(&record).unwrap();
+        leaves["installed"]["id"] = left.into();
+        fs::write(layout.record(), leaves.to_string()).unwrap();
+        // The containers are all that a real machine can start.
+        self.machine()
+            .start(&layout.generation(&to.id), &Launch::default())
+            .unwrap_err();
+        fs::write(layout.record(), record).unwrap();
+    }
+
+    fn names(&self) -> Vec<String> {
+        let folder = self.base().join("docker/containers");
+        let mut names: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|item| item.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+/// A model server with everything that its arguments can say.
+fn server(linux: &Linux, id: &str) -> PathBuf {
+    let hub = linux.base().join("hub");
+    for (name, revision) in [("a--main", "r1"), ("a--drafter", "r7"), ("b--named", "r3")] {
+        let model = hub.join(format!("models--{name}"));
+        fs::create_dir_all(model.join("snapshots").join(revision)).unwrap();
+        fs::write(model.join("snapshots").join(revision).join("weights"), "w").unwrap();
+        fs::create_dir_all(model.join("refs")).unwrap();
+        fs::write(model.join("refs/main"), format!("{revision}\n")).unwrap();
+    }
+    let folder = linux.container(id, "dreamference-vllm-8000", "unless-stopped");
+    change(&folder, "config.v2.json", |config| {
+        config["Image"] = "sha256:one".into();
+        config["Config"] = serde_json::json!({
+            "Image": "registry/engine@sha256:9", "Hostname": id, "Env": ["A=1", "HF_HUB_OFFLINE=0"],
+            "Cmd": ["serve", "--model", "/hub/models--a--main/snapshots/r1", "--served-model-name", "a/main",
+                "--draft={\"path\":\"/hub/models--a--drafter/snapshots/r7\"}", "b/named"],
+            "Labels": {"x": "y"}
+        });
+        config["NetworkSettings"] = serde_json::json!({"Networks": {
+            "bridge": {"NetworkID": "n0"},
+            "side": {"NetworkID": "n1", "IPAMConfig": {"IPv4Address": "10.1.1.2"}, "Aliases": ["web", id],
+                "IPAddress": "10.1.1.2"}
+        }});
+    });
+    change(&folder, "hostconfig.json", |host| {
+        host["NetworkMode"] = "side".into();
+        host["Binds"] =
+            serde_json::json!([format!("{}:/hub:ro", hub.display()), "named-volume:/data"]);
+        host["Memory"] = 77.into();
+    });
+    folder
+}
+
+/// The version that was left comes back: a container that the other version replaced is made again as it
+/// was, and what only the other version knows stays down.
+#[test]
+fn a_version_that_comes_back_gets_its_own_containers() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    server(&linux, "b1");
+    linux.container("b2", "dreamference-matrix", "unless-stopped");
+    linux.container("b3", "dreamference-stt", "unless-stopped");
+    linux.container("b4", "dreamference-once", "no");
+    for name in ["b2", "b3"] {
+        change(
+            &linux.base().join("docker/containers").join(name),
+            "config.v2.json",
+            |config| {
+                config["Image"] = "sha256:side".into();
+            },
+        );
+    }
+    let layout = linux.layout();
+    let (old, new) = (linux.generation("old"), linux.generation("new"));
+    let mut machine = linux.machine();
+    machine.guard_starts(true).unwrap();
+    let policy = |name: &'static str| {
+        let folder = linux.base().join("docker/containers/b1");
+        change(&folder, "hostconfig.json", |host| {
+            host["RestartPolicy"] = serde_json::json!({"Name": name, "MaximumRetryCount": 0});
+        });
+    };
+    // Whatever somebody did since the set-up: one that is made again has none.
+    policy("unless-stopped");
+    machine.keep_containers(&layout, &old).unwrap();
+    policy("no");
+
+    let launch = machine.kept_launch(&layout, &old).unwrap().unwrap();
+    assert_eq!(machine.kept_launch(&layout, &new).unwrap(), None);
+    assert_eq!(launch.images["dreamference-vllm-8000"], "sha256:one");
+    assert_eq!(launch.images.len(), 3);
+    let models: Vec<_> = launch
+        .models
+        .iter()
+        .map(|model| (model.name.as_str(), model.revision.as_str()))
+        .collect();
+    assert_eq!(
+        models,
+        [("a/main", "r1"), ("a/drafter", "r7"), ("b/named", "r3")]
+    );
+    assert!(
+        launch
+            .models
+            .iter()
+            .all(|model| model.snapshot.join("weights").is_file())
+    );
+    let kept = layout.state.join("saved/old/containers.json");
+    assert_eq!(
+        fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // The other version makes its own server, stops one of the old ones and brings one more.
+    let folder = linux.base().join("docker/containers");
+    fs::remove_dir_all(folder.join("b1")).unwrap();
+    let other = linux.container("d1", "dreamference-vllm-8000", "no");
+    change(&other, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+        config["State"]["Running"] = true.into();
+    });
+    fs::remove_dir_all(folder.join("b3")).unwrap();
+    let stopped = linux.container("d3", "dreamference-stt", "no");
+    change(&stopped, "config.v2.json", |config| {
+        config["HasBeenManuallyStopped"] = true.into();
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+    });
+    let more = linux.container("d5", "dreamference-more", "no");
+    change(&more, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+    });
+
+    // Then it is left as well. The rollback stops the container that both share, as a person would.
+    for id in ["d1", "d3", "d5"] {
+        change(&folder.join(id), "config.v2.json", |config| {
+            config["Image"] = "sha256:two".into()
+        });
+    }
+    machine.keep_containers(&layout, &new).unwrap();
+    docker(&["stop", "b2"]).unwrap();
+
+    // Nothing is made while the record refuses, and Docker may not even run.
+    DOCKER_RUNS.set(false);
+    for _ in 0..2 {
+        linux.goes_to(&old, "new");
+    }
+    DOCKER_RUNS.set(true);
+    linux.record(State::Checking);
+    let before = linux.names();
+    assert!(linux.started().1.is_err());
+    assert_eq!(linux.names(), before);
+    linux.record(State::Stable);
+    machine.open();
+    assert_eq!(
+        fs::read_to_string(layout.state.join("containers.ask")).unwrap(),
+        "a version is back\n"
+    );
+
+    let up = ["dreamference-matrix", "dreamference-vllm-8000"];
+    assert_eq!(linux.started(), (up.map(String::from).to_vec(), Ok(())));
+    let all = [
+        "b2",
+        "b4",
+        "d5",
+        "new-dreamference-stt",
+        "new-dreamference-vllm-8000",
+    ];
+    assert_eq!(linux.names(), all);
+    let made = json(&folder.join(all[4]), "config.v2.json");
+    let config = &made["Config"];
+    assert_eq!(
+        (&config["Image"], &config["Hostname"]),
+        (&"sha256:one".into(), &"".into())
+    );
+    assert_eq!(
+        config["Env"],
+        serde_json::json!(["A=1", "HF_HUB_OFFLINE=1"])
+    );
+    assert_eq!(
+        config["Labels"],
+        serde_json::json!({"x": "y", "ragon.restart": "unless-stopped"})
+    );
+    assert_eq!(config["Cmd"][2], "/hub/models--a--main/snapshots/r1");
+    let side = serde_json::json!({"side": {"IPAMConfig": {"IPv4Address": "10.1.1.2"}, "Aliases": ["web"],
+        "Links": null, "DriverOpts": null}});
+    assert_eq!(made["NetworkSettings"]["Networks"], side);
+    let host = json(&folder.join(all[4]), "hostconfig.json");
+    assert_eq!(
+        (&host["Memory"], &host["RestartPolicy"]["Name"]),
+        (&77.into(), &"no".into())
+    );
+
+    // Once in place they are containers as any other: a stop is kept, and nothing is made again.
+    change(&folder.join(all[4]), "config.v2.json", |config| {
+        config["HasBeenManuallyStopped"] = true.into();
+    });
+    assert!(!layout.state.join("containers.wanted").exists());
+    assert_eq!(linux.started(), (vec![up[0].into()], Ok(())));
+    fs::remove_dir_all(folder.join(all[4])).unwrap();
+    assert_eq!(linux.started(), (vec![up[0].into()], Ok(())));
+
+    // The images are given up when no version needs them any more.
+    machine.forget_containers(&layout, Some(&old));
+    assert_eq!(TAGS.with_borrow(BTreeSet::len), 3);
+    machine.forget_containers(&layout, None);
+    assert_eq!(TAGS.with_borrow(BTreeSet::len), 0);
+}
+
+/// An update stops the containers, and then they run again under the new version, or under the old one
+/// when it fails. What a person stopped before stays down.
+#[test]
+fn an_update_or_a_return_starts_the_containers_that_it_stopped() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    let ours = |id: &str, name: &str| {
+        let folder = linux.container(id, name, "no");
+        change(&folder, "config.v2.json", |config| {
+            config["Image"] = "sha256:one".into();
+            config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "on-failure:2"});
+            config["State"]["Running"] = true.into();
+            config["State"]["ExitCode"] = 0.into();
+        });
+    };
+    let (old, new, next) = (
+        linux.generation("old"),
+        linux.generation("new"),
+        linux.generation("next"),
+    );
+    let layout = linux.layout();
+    let mut machine = linux.machine();
+    ours("b1", "dreamference-matrix");
+    ours("b2", "dreamference-stt");
+    docker(&["stop", "b2"]).unwrap();
+    machine.keep_containers(&layout, &old).unwrap();
+    ours("b3", "dreamference-more");
+    machine.keep_containers(&layout, &new).unwrap();
+    let both = ["dreamference-matrix", "dreamference-more"].map(String::from);
+    let stop = || {
+        for id in ["b1", "b3"] {
+            docker(&["stop", id]).unwrap();
+        }
+    };
+
+    // The rollback fails. The old version does not know one of them.
+    docker(&["stop", "b1"]).unwrap();
+    linux.goes_to(&old, "new");
+    stop();
+    linux.goes_to(&new, "new");
+    assert_eq!(linux.started(), (both.to_vec(), Ok(())));
+    // Docker starts anew, and they had crashed with it.
+    for id in ["b1", "b3"] {
+        let folder = linux.base().join("docker/containers").join(id);
+        change(&folder, "config.v2.json", |config| {
+            config["State"]["ExitCode"] = 255.into();
+        });
+    }
+    assert_eq!(linux.started(), (both.to_vec(), Ok(())));
+
+    // An update to a version that has no containers of its own yet.
+    machine.keep_containers(&layout, &new).unwrap();
+    stop();
+    linux.goes_to(&next, "new");
+    assert_eq!(linux.started(), (both.to_vec(), Ok(())));
+}
+
+/// What is missing is named. It is not looked for elsewhere, the container that is there is not removed,
+/// and the others start.
+#[test]
+fn a_container_that_cannot_be_put_back_says_why_and_keeps_no_other_down() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    server(&linux, "b1");
+    linux.container("b2", "dreamference-matrix", "unless-stopped");
+    let layout = linux.layout();
+    let folder = linux.base().join("docker/containers");
+    change(&folder.join("b2"), "config.v2.json", |config| {
+        config["Image"] = "sha256:side".into()
+    });
+    let old = linux.generation("old");
+    let mut machine = linux.machine();
+    machine.guard_starts(true).unwrap();
+    machine.keep_containers(&layout, &old).unwrap();
+    fs::remove_dir_all(folder.join("b1")).unwrap();
+    let other = linux.container("d1", "dreamference-vllm-8000", "no");
+    change(&other, "config.v2.json", |config| {
+        config["Image"] = "sha256:two".into();
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+    });
+    linux.goes_to(&old, "0.9.13");
+
+    let hub = linux.base().join("hub");
+    let wanted = layout.state.join("containers.wanted");
+    let gone = |path: &Path, name: &str| {
+        let aside = linux.base().join("aside");
+        fs::rename(path, &aside).unwrap();
+        let (started, said) = linux.started();
+        assert_eq!(started, ["dreamference-matrix"]);
+        let said = said.unwrap_err();
+        assert!(
+            said.contains("dreamference-vllm-8000 was not put back") && said.contains(name),
+            "{said}"
+        );
+        assert_eq!(linux.names(), ["b2", "d1"]);
+        fs::rename(&aside, path).unwrap();
+    };
+    gone(
+        &hub.join("models--a--drafter/snapshots/r7/weights"),
+        "a/drafter",
+    );
+    gone(&hub, "hub");
+    fs::write(hub.join("models--b--named/refs/main"), "r4").unwrap();
+    let (started, said) = linux.started();
+    assert_eq!(started, ["dreamference-matrix"]);
+    assert!(
+        said.unwrap_err()
+            .contains("b/named is not at the revision r3")
+    );
+    fs::write(hub.join("models--b--named/refs/main"), "r3").unwrap();
+    let text = fs::read_to_string(&wanted).unwrap();
+    // The stand-in for Docker does not have this one.
+    fs::write(&wanted, text.replace("sha256:one", "gone")).unwrap();
+    assert!(linux.started().1.is_err());
+    assert_eq!(linux.names(), ["b2", "d1"]);
+
+    // Left again before all is in place: what is still missing belongs to this version all the same, and
+    // its images are held.
+    let next = linux.generation("next");
+    machine.keep_containers(&layout, &next).unwrap();
+    let launch = machine.kept_launch(&layout, &next).unwrap().unwrap();
+    assert_eq!(launch.images["dreamference-vllm-8000"], "gone");
+    machine.forget_containers(&layout, None);
+    let tags = TAGS.with_borrow(|tags| tags.iter().cloned().collect::<Vec<_>>());
+    assert_eq!(
+        tags,
+        [
+            "ragon-kept/dreamference-matrix:old",
+            "ragon-kept/dreamference-vllm-8000:old"
+        ]
+    );
+
+    // A person makes the container anew, which settles it.
+    fs::remove_dir_all(&other).unwrap();
+    let own = linux.container("e1", "dreamference-vllm-8000", "no");
+    change(&own, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+    });
+    let both = ["dreamference-matrix", "dreamference-vllm-8000"];
+    assert_eq!(linux.started(), (both.map(String::from).to_vec(), Ok(())));
+    assert_eq!(linux.names(), ["b2", "e1"]);
+    assert!(!wanted.exists());
+}
+
+/// Only a Docker that answers can say that an image is missing.
+#[test]
+fn an_image_is_missing_only_if_docker_says_so() {
+    let linux = Linux::new();
+    let machine = linux.machine();
+    assert!(machine.image_present("sha256:one"));
+    assert!(!machine.image_present("gone"));
+    DOCKER_RUNS.set(false);
+    assert!(machine.image_present("gone"));
+}
+
+/// The undo of the set-up gives up what was held for a version that would come back.
+#[test]
+fn the_undo_keeps_nothing_for_another_version() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    server(&linux, "b1");
+    let (layout, old) = (linux.layout(), linux.generation("old"));
+    let mut machine = linux.machine();
+    machine.guard_starts(true).unwrap();
+    machine.keep_containers(&layout, &old).unwrap();
+    linux.goes_to(&old, "0.9.13");
+    assert!(layout.state.join("containers.wanted").exists());
+    linux.leave().unwrap();
+    assert!(!layout.state.join("containers.wanted").exists());
+    assert_eq!(TAGS.with_borrow(BTreeSet::len), 0);
 }

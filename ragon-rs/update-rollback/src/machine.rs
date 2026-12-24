@@ -6,7 +6,7 @@
 
 use crate::boot::{self, Job, Tool};
 #[cfg(target_os = "linux")]
-use crate::containers;
+use crate::containers::{self, launch};
 #[cfg(unix)]
 use crate::entries::Entries;
 #[cfg(unix)]
@@ -18,6 +18,8 @@ use crate::services::Entries;
 #[cfg(target_os = "linux")]
 use crate::units::{Runs, UnitFolder, Units, account_of};
 use crate::{Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os, stopping};
+#[cfg(target_os = "linux")]
+use crate::{Generation, NOT_SET_UP, Record};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -31,7 +33,7 @@ use std::time::Duration;
 pub const MISSING: &str = if cfg!(windows) {
     "firewall rules and sidecar models that go with a kept version"
 } else if cfg!(target_os = "linux") {
-    "guarded containers with the image and the arguments of the installed version"
+    "an update through the record"
 } else {
     ""
 };
@@ -636,9 +638,39 @@ impl Host for Machine<'_> {
     fn boot(&self) -> Result<String> {
         os::boot().map_err(|error| format!("this boot has no name: {error}"))
     }
-    /// Not looked up: `false` would name an image as missing. The refusal comes from `stores`.
-    fn image_present(&self, _id: &str) -> bool {
+    /// `false` names an image as missing, so only a Docker that answers can say it.
+    fn image_present(&self, id: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.docker.is_some() && (self.docker_tool)(&["image", "inspect", id]).is_err() {
+            return (self.docker_tool)(&["version"]).is_err();
+        }
+        let _ = id;
         true
+    }
+    #[cfg(target_os = "linux")]
+    fn keep_containers(&mut self, layout: &Layout, generation: &Generation) -> Result<()> {
+        let Some(data) = &self.docker else {
+            return Ok(());
+        };
+        let folder = layout.saved(&generation.id);
+        launch::keep(
+            data,
+            &layout.state,
+            &folder,
+            &generation.id,
+            self.docker_tool,
+        )
+    }
+    #[cfg(target_os = "linux")]
+    fn kept_launch(&self, layout: &Layout, generation: &Generation) -> Result<Option<Launch>> {
+        launch::launch(&layout.saved(&generation.id))
+    }
+    #[cfg(target_os = "linux")]
+    fn forget_containers(&mut self, layout: &Layout, previous: Option<&Generation>) {
+        if self.docker.is_some() {
+            // Tried again after the next operation.
+            let _ = launch::forget(&layout.state, previous, self.docker_tool);
+        }
     }
     fn stores(&self) -> Result<BTreeMap<String, String>> {
         if !self.has_control() {
@@ -664,7 +696,18 @@ impl Host for Machine<'_> {
         self.admitted = None;
         self.with_services(|services| services.stop())
     }
+    /// The containers are written down first: `ragon-containers.service` puts them in place when the
+    /// record is stable.
     fn start(&mut self, folder: &Path, _launch: &Launch) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(data) = &self.docker {
+            let layout = self.place.layout(self.folders);
+            let id = folder.file_name().unwrap_or_default().to_string_lossy();
+            // Until the end of the operation the record names the version that is left.
+            let left = Record::read(&layout)?.ok_or(NOT_SET_UP)?.installed.id;
+            let [folder, left] = [&*id, &left].map(|id| layout.saved(id));
+            launch::want(data, &layout.state, &folder, &left)?;
+        }
         self.admitted = Some(self.with_services(|services| services.start(folder))?);
         Ok(())
     }
@@ -680,6 +723,11 @@ impl Host for Machine<'_> {
     fn open(&mut self) {
         self.admitted = None;
         stopping::open(&self.place.layout(self.folders));
+        // The record is stable now, so the containers of a version that came back can be put in place.
+        #[cfg(target_os = "linux")]
+        if self.docker.is_some() {
+            launch::ask(&self.place.layout(self.folders).state);
+        }
     }
     fn alert(&mut self, message: &str) {
         eprintln!("⚠️  {message}");

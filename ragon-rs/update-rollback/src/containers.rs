@@ -24,6 +24,8 @@
 //! What Docker knows is read from its own folder: the boot job asks for the policies before Docker runs,
 //! and `docker` does not tell whether a person stopped a container.
 
+pub(crate) mod launch;
+
 use crate::boot::Tool;
 use crate::files::{self, at};
 use crate::{Result, os};
@@ -88,6 +90,7 @@ struct Inner {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 struct Run {
+    running: bool,
     started_at: String,
     exit_code: i64,
 }
@@ -186,8 +189,11 @@ fn folder_of(settings: &Path, program: &Path, usual: &Path) -> Option<PathBuf> {
     named.or_else(|| (program.exists() || usual.exists()).then(|| usual.into()))
 }
 
-/// Runs `docker` and returns what it printed.
+/// Runs `docker` and returns what it printed. `make <name> <description>` is ours: see [`launch::make`].
 pub(crate) fn tool(args: &[&str]) -> Result<String> {
+    if let ["make", name, create] = args {
+        return launch::make(name, create);
+    }
     crate::boot::run(Path::new(PROGRAM), args)
 }
 
@@ -337,6 +343,9 @@ pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> 
     for name in [ASK, TRIES] {
         files::forget(&state.join(name))?;
     }
+    // Best effort: a tag that stays keeps an image and nothing else.
+    let _ = files::forget(&state.join(launch::WANTED))
+        .and_then(|()| launch::forget(state, None, docker));
     Ok(done)
 }
 
@@ -365,17 +374,21 @@ pub(crate) fn forget(data: &Path, state: &Path) -> Result<()> {
         .try_for_each(|name| files::forget(&state.join(name)))
 }
 
-/// Start every container that Docker would have started, but none that a person stopped. `may` is asked
-/// before each of them. One that does not start keeps no other from it.
+/// Start every container that Docker would have started, but none that a person stopped. After a return to
+/// this version its own are put back first. `may` is asked before each of them. One that does not start
+/// keeps no other from it.
 pub(crate) fn start(
     data: &Path,
     state: &Path,
     docker: Tool,
     may: impl Fn() -> Result<()>,
 ) -> Result<()> {
+    let (mut faults, missing) = launch::put_back(data, state, docker, &may)?;
     let mut notes = Notes::read(state)?;
-    let mut faults = Vec::new();
     for found in all(data)? {
+        if missing.contains(&found.name) {
+            continue;
+        }
         let Some(restart) = found.restart(&notes) else {
             continue;
         };
@@ -414,11 +427,20 @@ impl Container {
         killed.is_some_and(|(stop, started)| stop.as_str() >= started)
     }
 
+    /// A person stopped it, or that guard.
+    fn is_stopped(&self, notes: &Notes) -> bool {
+        self.config.has_been_manually_stopped || self.is_killed(notes)
+    }
+
+    /// It runs, or Docker would start it.
+    fn is_up(&self, restart: &str, notes: &Notes) -> bool {
+        self.config.state.running && !self.is_stopped(notes) || self.is_due(restart, notes)
+    }
+
     /// As Docker decides it when it starts, for the policy `unless-stopped`; `always` too respects a stop.
     fn is_due(&self, restart: &str, notes: &Notes) -> bool {
         self.config.has_been_started_before
-            && !self.config.has_been_manually_stopped
-            && !self.is_killed(notes)
+            && !self.is_stopped(notes)
             && (!restart.starts_with("on-failure") || self.config.state.exit_code != 0)
             && limit(restart).is_none_or(|limit| self.tries(notes) < limit)
     }
