@@ -51,14 +51,15 @@ describe("a job cancelled while the jobs are being read", () => {
   const id = "0123456789abcdef";
   const running = { id, node: "n1", action: "host.update", state: "running" };
   // `hold` keeps every later answer to `type` back until the function it returns is called.
-  const page = async () => {
+  const page = async (cancelled = "cancelled") => {
+    let listed = running;
     const gates = new Map<string, Promise<void>>();
     const transport = await connectAdmin(async message => {
       if (message.type === "admin/nodes") return { status: 200, body: { primary: "n1", nodes: [{ id: "n1", name: "n1", state: "online" }] } };
-      if (message.type === "admin/v1/cancel") return { status: 200, body: { id, state: "cancelled" } };
       await gates.get(message.type);
-      if (message.type === "admin/v1/operations") return { status: 200, body: { items: [running] } };
-      if (message.type === "admin/v1/operation") return { status: 200, body: running };
+      if (message.type === "admin/v1/cancel") return { status: 200, body: { id, state: cancelled } };
+      if (message.type === "admin/v1/operations") return { status: 200, body: { items: [listed] } };
+      if (message.type === "admin/v1/operation") return { status: 200, body: listed };
       if (message.type === "admin/v1/operationLog") return { status: 200, body: { items: [{ text: "a line" }] } };
       return { status: 200, body: { actions: {} } };
     }, true);
@@ -68,7 +69,12 @@ describe("a job cancelled while the jobs are being read", () => {
       gates.set(type, new Promise<void>(resolve => { release = resolve; }));
       return release;
     };
-    return { transport, hold, states: () => transport.jobs("n1").map(job => job.state) };
+    return {
+      transport,
+      hold,
+      reportState: (state: string) => { listed = { ...running, state }; },
+      states: () => transport.jobs("n1").map(job => job.state),
+    };
   };
 
   it("stays cancelled when the older list arrives with it still running", async () => {
@@ -90,6 +96,52 @@ describe("a job cancelled while the jobs are being read", () => {
     release();
     expect(await reading).toMatchObject({ state: "cancelled", log: ["a line"] });
     expect(states()).toEqual(["cancelled"]);
+  });
+
+  // A unit that does not stop at once: the node answers the cancel with `cancelling`.
+  it.each([
+    ["running", "running"],
+    ["queued", "queued"],
+    ["succeeded", "done"],
+  ])("holds cancelling against an older %s list, then follows a fresh list", async (reported, shown) => {
+    const { transport, hold, reportState, states } = await page("cancelling");
+    reportState(reported);
+    const release = hold("admin/v1/operations");
+    const refreshing = transport.refreshJobs!("n1");
+    await transport.cancelJob!(id);
+    expect(states()).toEqual(["cancelling"]);
+    release();
+    await refreshing;
+    expect(states()).toEqual(["cancelling"]);
+    await transport.refreshJobs!("n1");
+    expect(states()).toEqual([shown]);
+  });
+
+  it("holds cancelling against an older finished list while the cancel is still pending", async () => {
+    const { transport, hold, reportState, states } = await page("cancelling");
+    reportState("succeeded");
+    const releaseList = hold("admin/v1/operations");
+    const refreshing = transport.refreshJobs!("n1");
+    const releaseCancel = hold("admin/v1/cancel");
+    const cancelling = transport.cancelJob!(id);
+    releaseList();
+    await refreshing;
+    expect(states()).toEqual(["cancelling"]);
+    releaseCancel();
+    await cancelling;
+    expect(states()).toEqual(["cancelling"]);
+  });
+
+  it("holds cancelling against an older record, keeps its log, and follows a fresh record", async () => {
+    const { transport, hold, states } = await page("cancelling");
+    const release = hold("admin/v1/operation");
+    const reading = transport.readJob!(id);
+    await transport.cancelJob!(id);
+    release();
+    expect(await reading).toMatchObject({ state: "cancelling", log: ["a line"] });
+    expect(states()).toEqual(["cancelling"]);
+    expect((await transport.readJob!(id))?.state).toBe("running");
+    expect(states()).toEqual(["running"]);
   });
 
   it("follows the node again when it is asked after the cancel", async () => {
