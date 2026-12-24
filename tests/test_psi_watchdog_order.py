@@ -9,6 +9,7 @@ what else has no thread follows when every child is gone.
 
 import contextlib
 import io
+import itertools
 import os
 import signal
 import socket
@@ -685,6 +686,213 @@ def test_a_stop_signal_that_interrupts_the_wait_for_it_does_not_block(monkeypatc
     main.start()
     main.join(timeout=10)  # Blocked for good if the handler takes the lock.
     assert in_time == [True] and not main.is_alive()
+
+
+# One kill path that fails
+
+
+def _raise_at(monkeypatch, host, step, error):
+    """Lets one step of the kill raise where it leaves the watchdog, and notes each attempt."""
+
+    def broken(*args, **kwargs):
+        host.actions.append((step, None, host.record()))
+        raise error("stand-in")
+
+    if step == "read":
+        monkeypatch.setattr(host.guard, "_read_cgroup_pids", broken)
+    elif step == "signal":
+        kill = os.kill
+        monkeypatch.setattr(
+            psi_watchdog.os,
+            "kill",
+            lambda pid, sig: broken() if pid in TARGET_PIDS else kill(pid, sig),
+        )
+    elif step == "request":
+        _answer_from_socket(monkeypatch, host, SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1), broken)
+    else:
+        popen = psi_watchdog.subprocess.Popen
+        monkeypatch.setattr(
+            psi_watchdog.subprocess,
+            "Popen",
+            lambda argv, **kw: broken() if argv[:2] == ["docker", step] else popen(argv, **kw),
+        )
+
+
+def _answer_from_socket(monkeypatch, host, module, connection):
+    """The guard's own request code, on a socket module whose socket() is `connection`."""
+    module.socket = connection
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setattr(psi_watchdog, "socket", module)
+    monkeypatch.setattr(
+        host.guard, "_docker_api", MemoryPressureWatchdog._docker_api.__get__(host.guard)
+    )
+
+
+ANY_ERROR = [MemoryError, RuntimeError, PermissionError, OSError]
+
+
+@pytest.mark.parametrize("error", ANY_ERROR)
+@pytest.mark.parametrize(
+    ("step", "killer"),
+    [
+        *itertools.product(["read", "signal"], ["api kill", "kill", None]),
+        ("request", "kill"),
+        ("request", None),
+        ("kill", "api kill"),
+        ("kill", None),
+    ],
+)
+def test_an_error_in_one_kill_path_leaves_the_others_their_turn(
+    monkeypatch, host, step, error, killer
+):
+    paths = {
+        "read": ["read", "api kill", "kill"],
+        # A process that is gone is no reason to leave out the next one.
+        "signal": ["signal"] * (2 if error is OSError else 1) + ["api kill", "kill"],
+        "request": ["request", "kill"],
+        "kill": ["api kill", "kill"],
+    }[step]
+    if step in ("request", "kill"):
+        host.guard._direct_kill_ok = False
+    host.answers["api kill"] = killer == "api kill"
+    host.status = 0 if killer == "kill" else 1
+    _raise_at(monkeypatch, host, step, error)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    expected = paths[: paths.index(killer) + 1] if killer else paths
+    if killer is None and step == "request" and not issubclass(error, OSError):
+        expected = [*expected, "inspect"]  # The request may have gone out: ask, as without a reply.
+    assert host.did() == expected
+    assert host.guard.killed is bool(killer)
+    assert host.record() == ONCE
+    assert len(host.outcomes) == bool(killer)
+    assert host.out.getvalue().count("every path to kill 'model' failed") == (not killer)
+
+
+@pytest.mark.parametrize("error", [MemoryError, RuntimeError, PermissionError])
+def test_a_container_signalled_in_part_is_not_killed(monkeypatch, host, error):
+    host.status = 1
+    kill = os.kill  # The host's stand-in.
+
+    def second_fails(pid, sig):
+        kill(pid, sig)
+        if pid == TARGET_PIDS[1]:
+            raise error("stand-in")
+
+    monkeypatch.setattr(psi_watchdog.os, "kill", second_fails)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert host.did() == ["signal", "signal", "api kill", "kill"]
+    assert not host.guard.killed and host.record() == ONCE
+
+
+@pytest.mark.parametrize("command", ["fails", "raises"])
+@pytest.mark.parametrize("error", [MemoryError, RuntimeError])
+def test_a_kill_whose_reply_was_lost_to_an_error_is_asked_about(monkeypatch, host, error, command):
+    class Connection(contextlib.nullcontext):
+        def settimeout(self, seconds):
+            pass
+
+        def connect(self, path):
+            pass
+
+        def sendall(self, data):
+            host.actions.append(("sent", None, host.record()))
+
+        def recv(self, size):
+            raise error("stand-in")
+
+    def connection(*args):
+        made = Connection()
+        made.enter_result = made
+        return made
+
+    host.guard._direct_kill_ok = False
+    host.status = 1  # `docker kill` fails on a container that is already stopped.
+    _answer_from_socket(monkeypatch, host, SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1), connection)
+
+    if command == "raises":
+        _raise_at(monkeypatch, host, "kill", error)
+
+    def inspect(argv, **kwargs):
+        host.actions.append(("inspect", argv[-1], host.record()))
+        return SimpleNamespace(returncode=0, stdout="false\n")
+
+    monkeypatch.setattr(psi_watchdog.subprocess, "run", inspect)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert host.did() == ["sent", "kill", "inspect"]
+    assert host.guard.killed and host.record() == ONCE
+    assert len(host.outcomes) == 1
+
+
+@pytest.mark.parametrize("error", ANY_ERROR)
+@pytest.mark.parametrize("step", ["api update", "update"])
+def test_an_error_after_the_kill_does_not_undo_it(monkeypatch, host, step, error):
+    if step == "update":
+        _raise_at(monkeypatch, host, step, error)
+    else:
+        act = host._act
+
+        def refused(what, target):
+            act(what, target)
+            if what == step:
+                raise error("stand-in")
+
+        monkeypatch.setattr(host, "_act", refused)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert host.did() == ["signal", "signal", "api update", "update"]
+    assert host.guard.killed and host.record() == ONCE
+    assert len(host.outcomes) == 1
+
+
+@pytest.mark.parametrize(
+    ("host", "did"),
+    [("direct", ["signal", "signal", "api update", "update"]), ("fallback", ["api kill", "kill"])],
+    indirect=["host"],
+)
+@pytest.mark.parametrize("event", ["_hold_over", "_reports_due"])
+def test_an_error_while_the_reports_are_let_out_costs_no_kill(monkeypatch, host, did, event):
+    failed = _fail_once(monkeypatch, getattr(host.guard, event), "set")
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert failed
+    assert host.did() == did
+    assert host.guard.killed
+    # Threads that nobody woke go on by themselves, once REPORT_HOLD_S is over.
+    late = psi_watchdog.REPORT_HOLD_S + SOON_S
+    assert _within(late, lambda: host.record() == ONCE and len(host.outcomes) == 1), host.record()
+
+
+@pytest.mark.parametrize("host", ["fallback"], indirect=True)
+def test_an_error_while_the_fallback_runs_does_not_abandon_it(monkeypatch, host):
+    waits = []
+
+    def wait(timeout):
+        waits.append(timeout)
+        if len(waits) == 1:
+            raise MemoryError
+        return 0
+
+    popen = psi_watchdog.subprocess.Popen
+
+    def launch(argv, **kwargs):
+        child = popen(argv, **kwargs)
+        return SimpleNamespace(wait=wait) if argv[0] == "docker" else child
+
+    monkeypatch.setattr(psi_watchdog.subprocess, "Popen", launch)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert len(waits) == 2  # The second ends with the child, or at the command's deadline.
+    assert host.did() == ["api kill", "kill"]
+    assert host.guard.killed and host.record() == ONCE
 
 
 # Kill, then reports, then outcome
