@@ -406,6 +406,20 @@ pub struct PublicSocket {
     /// interrupted. A socket closed with its session still live (the account's sixth socket, a
     /// primary that could not be asked) leaves its turns running.
     pub session_gone: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The account's running turns (§8: two at once), shared by all its sockets.
+    pub turns: Arc<dyn TurnSlots>,
+}
+
+/// The places of one internet account's running turns, one per thread.
+pub trait TurnSlots: Send + Sync {
+    /// Takes `thread`'s place: `Some(true)` for a new one, `Some(false)` when it has one already,
+    /// None when the account runs as many turns as it may.
+    fn hold(&self, thread: &str) -> Option<bool>;
+    fn release(&self, thread: &str);
+    /// The app-server has the turn now (or nobody is left to hear it end): asking it says from now
+    /// on whether the place is still used.
+    fn settle(&self, thread: &str);
+    fn settled(&self) -> Vec<String>;
 }
 
 /// Carries the [`PublicSocket`] of an upgrade from `authorize` to the `/ws` handler, which takes it.

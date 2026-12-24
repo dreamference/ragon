@@ -46,6 +46,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
+use axum::body::HttpBody as _;
 use axum::extract::ConnectInfo;
 use axum::extract::Path;
 use axum::extract::Request;
@@ -62,6 +63,7 @@ use axum::routing::any;
 use axum::routing::delete;
 use axum::routing::get;
 use axum::routing::post;
+use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use serde_json::json;
@@ -70,10 +72,12 @@ use crate::auth::cookies;
 use crate::auth::same_secret;
 use crate::public::ClientAddr;
 use crate::public::PublicSocket;
+use crate::public::TurnSlots;
 use crate::public_limits::Decision;
 use crate::public_limits::Limiter;
 use crate::public_limits::NAME_CHARS;
 use crate::public_limits::Reason;
+use crate::public_limits::Size;
 use crate::public_limits::name_key;
 use crate::public_limits::pad_remaining_ms;
 use crate::public_limits::public_body;
@@ -343,6 +347,9 @@ impl Drop for Batch<'_> {
 /// is not asked again by every request.
 const REVOKE_RETRY_SECS: u64 = 30;
 
+/// The routes whose body is a file (§8, "Upload").
+const UPLOAD_PATHS: [&str; 3] = ["/api/upload", "/api/projects/file", "/api/transcribe"];
+
 pub struct Service {
     accounts: Arc<dyn Accounts>,
     limiter: Mutex<Limiter>,
@@ -358,6 +365,9 @@ pub struct Service {
     /// ends here or their account opens one too many.
     sockets: Mutex<BTreeMap<u64, OpenSocket>>,
     next_socket: AtomicU64,
+    /// The threads each account (`name_key`) holds a running turn in; true once settled
+    /// ([`TurnSlots`]). The count itself is the limiter's.
+    turns: Mutex<BTreeMap<(String, String), bool>>,
     /// How often an idle socket is checked, in milliseconds ([`UPSTREAM_CHECK_SECS`]).
     socket_check_ms: AtomicU64,
 }
@@ -391,6 +401,49 @@ impl Drop for SocketLease {
     }
 }
 
+struct AccountTurns {
+    svc: Arc<Service>,
+    account: String,
+}
+
+impl AccountTurns {
+    fn key(&self, thread: &str) -> (String, String) {
+        (name_key(&self.account), thread.to_string())
+    }
+}
+
+impl TurnSlots for AccountTurns {
+    fn hold(&self, thread: &str) -> Option<bool> {
+        let mut turns = lock(&self.svc.turns);
+        match turns.entry(self.key(thread)) {
+            std::collections::btree_map::Entry::Occupied(_) => Some(false),
+            std::collections::btree_map::Entry::Vacant(place) => {
+                lock(&self.svc.limiter).turn_start(&self.account).then(|| {
+                    place.insert(false);
+                    true
+                })
+            }
+        }
+    }
+
+    fn release(&self, thread: &str) {
+        if lock(&self.svc.turns).remove(&self.key(thread)).is_some() {
+            lock(&self.svc.limiter).turn_end(&self.account);
+        }
+    }
+
+    fn settle(&self, thread: &str) {
+        if let Some(settled) = lock(&self.svc.turns).get_mut(&self.key(thread)) {
+            *settled = true;
+        }
+    }
+
+    fn settled(&self) -> Vec<String> {
+        let account = name_key(&self.account);
+        lock(&self.svc.turns).iter().filter(|((of, _), settled)| *of == account && **settled).map(|((_, thread), _)| thread.clone()).collect()
+    }
+}
+
 impl Service {
     /// The service, or why the configuration is refused: the listener must not start without it.
     pub fn new(
@@ -413,6 +466,7 @@ impl Service {
             upstream: tokio::sync::Mutex::new(()),
             sockets: Mutex::new(BTreeMap::new()),
             next_socket: AtomicU64::new(1),
+            turns: Mutex::new(BTreeMap::new()),
             socket_check_ms: AtomicU64::new(UPSTREAM_CHECK_SECS * 1000),
         }))
     }
@@ -478,7 +532,8 @@ impl Service {
             let (svc, key) = (self.clone(), view.key.clone());
             Arc::new(move || !lock(&svc.store).has(&key))
         };
-        Some(PublicSocket { message_max, check, ended, session_gone })
+        let turns = Arc::new(AccountTurns { svc: self.clone(), account: view.account.clone() });
+        Some(PublicSocket { message_max, check, ended, session_gone, turns })
     }
 
     /// Whether a socket's session is still live: in the store within both lifetimes (its idle time
@@ -805,7 +860,49 @@ pub fn csrf_presented(headers: &HeaderMap, expected: &str, upgrade: bool) -> boo
         .any(|t| same_secret(t, expected))
 }
 
-async fn session_layer(State(svc): State<Arc<Service>>, mut request: Request, next: Next) -> Response {
+/// §8's sizes for a signed-in request: an upload within one file's size and the account's day, any
+/// other body within `body_max`. `/forge/` carries git's own data: only its JSON is held to it. A
+/// body that declares no length is read up to its limit before it goes on.
+async fn within_size(svc: &Service, account: &str, request: Request) -> Result<Request, Response> {
+    if request.body().is_end_stream() {
+        return Ok(request);
+    }
+    let path = request.uri().path();
+    let upload = UPLOAD_PATHS.contains(&path);
+    let json = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("json"));
+    if !upload && !json && path.starts_with("/forge/") {
+        return Ok(request);
+    }
+    let charge = |len: u64| {
+        let now = svc.now();
+        let mut limiter = lock(&svc.limiter);
+        let size = if upload { limiter.upload(account, len, now) } else { limiter.check_body(len) };
+        if size == Size::Ok { Ok(()) } else { Err(bare(StatusCode::PAYLOAD_TOO_LARGE)) }
+    };
+    let declared = request.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| crate::ascii_uint::<u64>(v));
+    if let Some(len) = declared {
+        charge(len)?;
+        return Ok(request);
+    }
+    let max = {
+        let limiter = lock(&svc.limiter);
+        if upload { limiter.config().upload_file_max } else { limiter.config().body_max }
+    };
+    let (parts, body) = request.into_parts();
+    let mut stream = body.into_data_stream();
+    let mut read = Vec::new();
+    while let Some(piece) = stream.next().await {
+        let piece = piece.map_err(|_| bare(StatusCode::BAD_REQUEST))?;
+        if (read.len() + piece.len()) as u64 > max {
+            return Err(bare(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        read.extend_from_slice(&piece);
+    }
+    charge(read.len() as u64)?;
+    Ok(Request::from_parts(parts, Body::from(read)))
+}
+
+async fn session_layer(State(svc): State<Arc<Service>>, request: Request, next: Next) -> Response {
     let ids: Vec<String> = request
         .headers()
         .get_all(header::COOKIE)
@@ -837,6 +934,10 @@ async fn session_layer(State(svc): State<Arc<Service>>, mut request: Request, ne
     if !allowed {
         return bare(StatusCode::TOO_MANY_REQUESTS);
     }
+    let mut request = match within_size(&svc, &view.account, request).await {
+        Ok(request) => request,
+        Err(refused) => return refused,
+    };
     request.extensions_mut().insert(PublicSession(view));
     next.run(request).await
 }

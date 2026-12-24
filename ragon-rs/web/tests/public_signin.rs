@@ -268,7 +268,16 @@ impl Rig {
     /// The router with the test's client address taken from the `x-test-addr` header, standing in
     /// for the PROXY header of the real listener.
     fn app(&self) -> Router {
-        let protected = Router::new().route("/thing", any(|| async { "the thing" })).route("/ws", any(|| async { "socket" }));
+        // `/api/upload`, `/api/json` and `/forge/pack` answer the length of the body they were handed.
+        let length = any(|request: axum::extract::Request| async move {
+            axum::body::to_bytes(request.into_body(), usize::MAX).await.map_or_else(|_| "broken".to_string(), |b| b.len().to_string())
+        });
+        let protected = Router::new()
+            .route("/thing", any(|| async { "the thing" }))
+            .route("/ws", any(|| async { "socket" }))
+            .route("/api/json", length.clone())
+            .route("/api/upload", length.clone())
+            .route("/forge/pack", length);
         ragon_web_server::public_signin::router(self.svc.clone(), protected).layer(axum::middleware::from_fn(
             |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
                 let ip: IpAddr = req.headers().get("x-test-addr").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or("198.51.100.1".parse().unwrap());
@@ -1497,4 +1506,47 @@ async fn a_request_refused_because_the_primary_is_silent_keeps_no_session_alive(
     r.accts.inner.lock().unwrap().upstream_down = false;
     r.advance(20);
     assert_eq!(send(&app, get_with("/thing", &ann)).await.status, 401);
+}
+
+// ---- the sizes of §8 are wired (tracker #1505) ----
+
+/// The status of a signed-in POST of `len` bytes, its length declared or not.
+async fn posted(app: &Router, path: &str, (id, csrf): &(String, String), len: usize, declared: bool) -> u16 {
+    let mut request = post_with(path, id, Some(csrf), &"x".repeat(len));
+    if declared {
+        request.headers_mut().insert(header::CONTENT_LENGTH, len.to_string().parse().unwrap());
+    }
+    let got = send(app, request).await;
+    if got.status == 200 {
+        assert_eq!(got.body, len.to_string(), "the body arrives whole");
+    }
+    got.status
+}
+
+#[tokio::test]
+async fn a_body_or_an_upload_over_its_size_gets_413() {
+    let limits = public_limits::Config {
+        body_max: 10,
+        upload_file_max: 100,
+        upload_account_day_max: 150,
+        signin_per_addr_per_min: 10_000,
+        ..Default::default()
+    };
+    let r = rig_with(limits, public_session::Config::default(), 500);
+    let app = r.app();
+    let ann = signed_in(&r, &app, "ann").await;
+    for declared in [true, false] {
+        assert_eq!(posted(&app, "/api/json", &ann, 10, declared).await, 200);
+        assert_eq!(posted(&app, "/api/json", &ann, 11, declared).await, 413);
+        assert_eq!(posted(&app, "/api/upload", &ann, 101, declared).await, 413);
+        // git's own data is not a JSON body.
+        assert_eq!(posted(&app, "/forge/pack", &ann, 11, declared).await, 200);
+    }
+    // The day of the account: 100 and 50 fit in 150, one more byte does not.
+    assert_eq!(posted(&app, "/api/upload", &ann, 100, true).await, 200);
+    assert_eq!(posted(&app, "/api/upload", &ann, 50, false).await, 200);
+    assert_eq!(posted(&app, "/api/upload", &ann, 1, true).await, 413);
+    r.advance(86_400);
+    let ann = signed_in(&r, &app, "ann").await;
+    assert_eq!(posted(&app, "/api/upload", &ann, 100, false).await, 200);
 }
