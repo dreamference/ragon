@@ -2234,6 +2234,17 @@ esac
         assert!(is_node_id("node-b") && is_node_id("a.b_c-d") && !is_node_id("-node"));
     }
 
+    fn write_warm_admin_fixture(script: &Path, python: &str) -> std::io::Result<()> {
+        std::fs::write(script.with_extension("py"), python)?;
+        std::fs::write(
+            script,
+            r#"#!/bin/sh
+exec python3 "${0}.py" "$@"
+"#,
+        )?;
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700))
+    }
+
     #[tokio::test]
     async fn warm_worker_serves_reads_while_every_change_spawns_a_fresh_process() {
         let home =
@@ -2246,15 +2257,17 @@ esac
             let id = "11111111-1111-4111-8111-111111111111";
             std::fs::write(config.join("node-id"), id)?;
             let script = bin.join("ragon-admin");
-            std::fs::write(
+            write_warm_admin_fixture(
                 &script,
-                r#"#!/usr/bin/env python3
-import json, os, sys, time
+                r#"import json, os, sys, time
 
 if sys.argv[1:] == ["admin-exec", "--read-worker"]:
-    sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
-    sys.stdout.flush()
+    # Model a cold interpreter: the fixture cannot answer before it has a request.
+    ready = False
     for raw in sys.stdin:
+        if not ready:
+            print('{"ready":true,"mode":"read-only"}', flush=True)
+            ready = True
         req = json.loads(raw)
         if req.get("op") == "job.receipt":
             reply = {"ok": True, "node": req["node"], "job": None}
@@ -2277,7 +2290,6 @@ if sys.argv[1:] == ["admin-exec"]:
 sys.exit(2)
 "#,
             )?;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
             let server = Server::new(Config::for_test(&home, home.join("ragon"), 3102))?;
             install(&server, &home);
             let runner = server.admin.parts().runner.clone();
@@ -2531,10 +2543,9 @@ sys.exit(2)
             // Install `ragon-admin` in macOS Application Support venv (no `.local/bin` link) after startup.
             std::fs::create_dir_all(&venv_bin)?;
             let script = venv_bin.join("ragon-admin");
-            std::fs::write(
+            write_warm_admin_fixture(
                 &script,
-                r#"#!/usr/bin/env python3
-import json, os, sys
+                r#"import json, os, sys
 
 def answer(req, mode):
     if req.get("op") == "availability":
@@ -2556,9 +2567,12 @@ def answer(req, mode):
     }
 
 if sys.argv[1:] == ["admin-exec", "--read-worker"]:
-    sys.stdout.write('{"ready":true,"mode":"read-only"}\n')
-    sys.stdout.flush()
+    # Model a cold interpreter: the fixture cannot answer before it has a request.
+    ready = False
     for raw in sys.stdin:
+        if not ready:
+            print('{"ready":true,"mode":"read-only"}', flush=True)
+            ready = True
         req = json.loads(raw)
         rid = req.pop("_rid", None)
         rep = answer(req, "warm")
@@ -2576,7 +2590,6 @@ if sys.argv[1:] == ["admin-exec"]:
 sys.exit(2)
 "#,
             )?;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
 
             let avail = runner.availability(id.into()).await.expect("availability resolved");
             let warm_pid = avail["labs.list"]["pid"].as_i64().unwrap();
