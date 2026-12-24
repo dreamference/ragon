@@ -57,7 +57,6 @@ pub fn known_stores() -> BTreeMap<String, Vec<String>> {
 
 /// The stores below these home folders, and in these folders of image search. Of one that several files hold, the newest format counts: an
 /// older file is what a newer version left behind.
-#[cfg_attr(all(windows, not(test)), expect(dead_code, reason = "tracker #1253"))]
 pub(crate) fn live(homes: &[PathBuf], images: &[PathBuf]) -> Result<BTreeMap<String, String>> {
     let mut folders: Vec<(PathBuf, &str)> = Vec::new();
     for home in homes {

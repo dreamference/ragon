@@ -26,6 +26,8 @@ mod files;
 #[cfg(unix)]
 mod launchd;
 pub mod machine;
+#[cfg(windows)]
+mod manager;
 mod os;
 mod outside;
 mod platform;
@@ -35,6 +37,7 @@ pub mod rescue;
 mod sddl;
 #[cfg(windows)]
 mod services;
+mod stopping;
 mod stores;
 mod typed;
 #[cfg(target_os = "linux")]
