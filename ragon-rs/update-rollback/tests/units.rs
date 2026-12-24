@@ -32,6 +32,8 @@ thread_local! {
     static CRASH: Cell<Option<u32>> = const { Cell::new(None) };
     /// The program is killed at the next policy that Docker changes: before it or after it.
     static KILLED: Cell<Option<Kill>> = const { Cell::new(None) };
+    /// The next container is not made: whoever asks for it is stopped before Docker does it.
+    static MAKES_NONE: Cell<bool> = const { Cell::new(false) };
     /// The tags that keep an image.
     static TAGS: RefCell<BTreeSet<String>> = RefCell::default();
     /// What was started, by name.
@@ -497,14 +499,35 @@ fn docker(args: &[&str]) -> Result<String> {
             }
             fs::remove_dir_all(folder(id)).unwrap();
         }
+        ["volume", "inspect", .., name] if *name != "gone" => {}
         ["make", name, create] => {
+            if MAKES_NONE.take() {
+                return Err("interrupted".into());
+            }
             let id = format!("new-{name}");
             let mut config: serde_json::Value = serde_json::from_str(create).unwrap();
             let host = config["HostConfig"].take();
             let networks = config["NetworkingConfig"]["EndpointsConfig"].take();
             fs::create_dir(folder(&id)).unwrap();
+            // A declared volume that nothing is mounted for is a new and empty one.
+            let mut mounts = serde_json::json!({});
+            for target in config["Volumes"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(target, _)| target)
+            {
+                mounts[target] = serde_json::json!({"Type": "volume", "Name": "fresh", "Destination": target, "RW": true});
+            }
+            for mount in host["Mounts"].as_array().into_iter().flatten() {
+                let target = mount["Target"].as_str().unwrap();
+                mounts[target] = serde_json::json!({"Type": mount["Type"], "Name": mount["Source"],
+                    "Destination": target, "RW": mount["ReadOnly"] != true});
+            }
             let config = serde_json::json!({"ID": id, "Name": format!("/{name}"), "Image": config["Image"],
-                "Config": config, "NetworkSettings": {"Networks": networks}});
+                "Config": config, "NetworkSettings": {"Networks": networks}, "MountPoints": mounts,
+                "HasBeenStartedBefore": false,
+                "State": {"Running": false, "ExitCode": 0, "StartedAt": "0001-01-01T00:00:00Z"}});
             fs::write(folder(&id).join("config.v2.json"), config.to_string()).unwrap();
             fs::write(folder(&id).join("hostconfig.json"), host.to_string()).unwrap();
         }
@@ -2365,7 +2388,7 @@ fn a_version_that_comes_back_gets_its_own_containers() {
     );
     assert_eq!(
         config["Labels"],
-        serde_json::json!({"x": "y", "ragon.restart": "unless-stopped"})
+        serde_json::json!({"x": "y", "ragon.restart": "unless-stopped", "ragon.generation": "old"})
     );
     assert_eq!(config["Cmd"][2], "/hub/models--a--main/snapshots/r1");
     let side = serde_json::json!({"side": {"IPAMConfig": {"IPv4Address": "10.1.1.2"}, "Aliases": ["web"],
@@ -2533,6 +2556,9 @@ fn a_container_that_cannot_be_put_back_says_why_and_keeps_no_other_down() {
         config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
     });
     let both = ["dreamference-matrix", "dreamference-vllm-8000"];
+    let (started, said) = linux.started();
+    assert_eq!(started, both);
+    assert!(said.unwrap_err().contains("left as it is"));
     assert_eq!(linux.started(), (both.map(String::from).to_vec(), Ok(())));
     assert_eq!(linux.names(), ["b2", "e1"]);
     assert!(!wanted.exists());
@@ -2564,4 +2590,334 @@ fn the_undo_keeps_nothing_for_another_version() {
     linux.leave().unwrap();
     assert!(!layout.state.join("containers.wanted").exists());
     assert_eq!(TAGS.with_borrow(BTreeSet::len), 0);
+}
+
+/// The server `b1` was kept for the version `old`, another one has its name now, and `old` is back.
+fn replaced_server(linux: &Linux, change_first: impl FnOnce(&Path)) -> PathBuf {
+    linux.record(State::Stable);
+    change_first(&server(linux, "b1"));
+    let old = linux.generation("old");
+    let mut machine = linux.machine();
+    machine.guard_starts(true).unwrap();
+    machine.keep_containers(&linux.layout(), &old).unwrap();
+    let folder = linux.base().join("docker/containers");
+    fs::remove_dir_all(folder.join("b1")).unwrap();
+    let other = linux.container("d1", "dreamference-vllm-8000", "no");
+    change(&other, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+    });
+    linux.goes_to(&old, "0.9.13");
+    folder
+}
+
+/// #2020: what a person has made under the name stays, also if it was never started.
+#[test]
+fn a_container_that_a_person_made_and_never_started_is_left_alone() {
+    let linux = Linux::new();
+    let folder = replaced_server(&linux, |_| {});
+    MAKES_NONE.set(true);
+    linux.started().1.unwrap_err();
+    let own = linux.container("e1", "dreamference-vllm-8000", "no");
+    change(&own, "config.v2.json", |config| {
+        config["HasBeenStartedBefore"] = false.into();
+        config["State"]["StartedAt"] = "0001-01-01T00:00:00Z".into();
+    });
+    let (started, said) = linux.started();
+    assert_eq!((started, linux.names()), (vec![], vec!["e1".to_string()]));
+    let why = said.unwrap_err();
+    assert!(
+        why.contains("dreamference-vllm-8000") && why.contains("left as it is"),
+        "{why}"
+    );
+    // It was said once, and the name belongs to the person now.
+    assert!(!linux.layout().state.join("containers.wanted").exists());
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    assert!(folder.join("e1").exists());
+}
+
+/// #2021: a volume without a name of its own comes back by the one that Docker gave it.
+#[test]
+fn a_container_that_is_made_again_has_its_anonymous_volumes() {
+    let linux = Linux::new();
+    let folder = replaced_server(&linux, |server| {
+        change(server, "config.v2.json", |config| {
+            config["Config"]["Volumes"] = serde_json::json!({"/state": {}});
+            config["MountPoints"] = serde_json::json!({
+                "/state": {"Type": "volume", "Name": "v77", "Destination": "/state", "RW": true}});
+        });
+    });
+    assert_eq!(linux.started().1, Ok(()));
+    let made = json(&folder.join("new-dreamference-vllm-8000"), "config.v2.json");
+    assert_eq!(made["MountPoints"]["/state"]["Name"], "v77");
+}
+
+/// #2022: the memory guard stops a container after it was written down as running.
+#[test]
+fn a_stop_by_the_memory_guard_wins_over_what_was_written_down() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    let ours = linux.container("b1", "dreamference-matrix", "no");
+    change(&ours, "config.v2.json", |config| {
+        config["Image"] = "sha256:one".into();
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+        config["State"]["Running"] = true.into();
+    });
+    let new = linux.generation("new");
+    let mut machine = linux.machine();
+    machine
+        .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+        .unwrap();
+    linux.goes_to(&new, "0.9.13");
+    let stops = linux.layout().state.join("containers.stopped");
+    fs::write(stops, "dreamference-matrix 2026-12-24T08:00:00Z\n").unwrap();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+}
+
+/// #2023: an update writes the list only when no other run is at work on the containers.
+#[test]
+fn an_update_waits_for_a_run_that_puts_containers_back() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    server(&linux, "b1");
+    let (layout, old) = (linux.layout(), linux.generation("0.9.13"));
+    linux.machine().keep_containers(&layout, &old).unwrap();
+    let lock = fs::File::open(layout.state.join("containers.lock")).unwrap();
+    lock.lock().unwrap();
+    let machine = || Machine {
+        lock_patience: std::time::Duration::from_millis(100),
+        ..linux.machine()
+    };
+    let why = machine().keep_containers(&layout, &old).unwrap_err();
+    assert!(why.contains("at work on the containers"), "{why}");
+    let folder = layout.generation("0.9.13");
+    let why = machine().start(&folder, &Launch::default()).unwrap_err();
+    assert!(why.contains("at work on the containers"), "{why}");
+    assert!(!layout.state.join("containers.wanted").exists());
+}
+
+/// #2024: a start of what was written down counts for the policy as any other.
+#[test]
+fn a_pending_start_counts_for_the_policy() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    let ours = linux.container("b1", "dreamference-matrix", "no");
+    change(&ours, "config.v2.json", |config| {
+        config["Image"] = "sha256:one".into();
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "on-failure:2"});
+        config["RestartCount"] = 1.into();
+    });
+    let new = linux.generation("new");
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+        .unwrap();
+    linux.goes_to(&new, "0.9.13");
+    let fails = || {
+        change(&ours, "config.v2.json", |config| {
+            config["State"]["Running"] = false.into();
+            config["State"]["ExitCode"] = 1.into();
+        });
+    };
+    let up = vec!["dreamference-matrix".to_string()];
+    assert_eq!(linux.started(), (up, Ok(())));
+    fails();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+}
+
+/// #2025: a run is stopped when the other container is gone and its own not made yet. The undo makes it.
+#[test]
+fn the_undo_makes_a_container_whose_return_was_interrupted() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    replaced_server(&linux, |_| {});
+    MAKES_NONE.set(true);
+    linux.started().1.unwrap_err();
+    assert_eq!(linux.names(), Vec::<String>::new());
+    linux.leave().unwrap();
+    let made = "new-dreamference-vllm-8000";
+    assert_eq!(linux.names(), [made]);
+    assert!(linux.policy(made).contains("unless-stopped"));
+    linux.boots();
+    assert_eq!(linux.started().1, Ok(()));
+    linux.leaves_nothing();
+}
+
+/// The service finishes one return between the two notes of the next change: nothing is made twice, and what
+/// the update stops comes back.
+#[test]
+fn a_run_between_the_two_notes_of_an_update_loses_nothing() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    let folder = replaced_server(&linux, |server| {
+        change(server, "config.v2.json", |config| {
+            config["State"]["Running"] = true.into();
+        });
+    });
+    // `old` is left again before anything was put back.
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("old"))
+        .unwrap();
+    let up = vec!["dreamference-vllm-8000".to_string()];
+    assert_eq!(linux.started(), (up.clone(), Ok(())));
+    let made = "new-dreamference-vllm-8000";
+    fs::write(folder.join(made).join("mark"), "").unwrap();
+    docker(&["stop", made]).unwrap();
+    linux.goes_to(&linux.generation("next"), "old");
+    let (started, said) = linux.started();
+    assert_eq!((linux.names(), said), (vec![made.to_string()], Ok(())));
+    assert_eq!(started, up);
+    assert!(folder.join(made).join("mark").exists(), "it was made twice");
+
+    // `next` has the list from `old`. What is made for it is known to be its own at the next change.
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("next"))
+        .unwrap();
+    let saved = linux.layout().state.join("saved/next");
+    // The stand-in gives the next container the same ID, which Docker never does.
+    change(&saved, "containers.json", |list| {
+        list["containers"][&up[0]]["id"] = "earlier".into();
+    });
+    let list = json(&saved, "containers.json");
+    fs::remove_dir_all(folder.join(made)).unwrap();
+    linux.goes_to(&linux.generation("last"), "next");
+    assert_eq!(linux.started(), (up.clone(), Ok(())));
+    let labels = json(&folder.join(made), "config.v2.json")["Config"]["Labels"].clone();
+    assert_eq!(
+        (&labels["ragon.generation"], &list["generation"]),
+        (&"last".into(), &"next".into())
+    );
+}
+
+/// A person stops a container after the version is back and before the service has looked.
+#[test]
+fn a_stop_by_a_person_wins_over_what_was_written_down() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    let ours = linux.container("b1", "dreamference-matrix", "no");
+    change(&ours, "config.v2.json", |config| {
+        config["Image"] = "sha256:one".into();
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+        config["State"]["Running"] = true.into();
+    });
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+        .unwrap();
+    linux.goes_to(&linux.generation("new"), "0.9.13");
+    docker(&["stop", "b1"]).unwrap();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+}
+
+/// What can never be made again does not keep the undo from its end, and is named.
+#[test]
+fn the_undo_gives_a_container_up_in_the_next_boot() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    replaced_server(&linux, |server| {
+        change(server, "config.v2.json", |config| {
+            config["MountPoints"] = serde_json::json!({
+                "/state": {"Type": "volume", "Name": "gone", "Destination": "/state", "RW": true}});
+        });
+    });
+    for _ in 0..2 {
+        let why = linux.started().1.unwrap_err();
+        assert!(why.contains("its volume gone cannot be used"), "{why}");
+    }
+    linux.leave().unwrap_err();
+    assert!(linux.layout().state.join("containers.wanted").exists());
+    assert_eq!(linux.names(), ["d1"]);
+    linux.boots();
+    let why = linux.started().1.unwrap_err();
+    assert!(why.contains("This was the last try"), "{why}");
+    assert!(linux.policy("d1").contains("always"));
+    linux.leaves_nothing();
+}
+
+/// With a real Docker, which has no other container of ours: only in a machine made for it, as root. The return
+/// is interrupted when the other container is gone, then the set-up is undone.
+#[test]
+#[ignore = "needs a Docker of its own and root: DOCKER_IMAGE names an image with a volume at /state"]
+fn a_real_docker_gives_the_volume_back_after_an_interrupted_return() {
+    fn stops_at_make(args: &[&str]) -> Result<String> {
+        if args[0] == "make" {
+            return Err("interrupted".into());
+        }
+        real(args)
+    }
+    fn real(args: &[&str]) -> Result<String> {
+        let folders = Folders {
+            generations: PathBuf::new(),
+            state: PathBuf::new(),
+        };
+        (Machine::new(&folders, &Place::new(Installed::default(), None)).docker_tool)(args)
+    }
+    let image = std::env::var("DOCKER_IMAGE").unwrap();
+    let linux = Linux::new();
+    let data = Machine::new(&linux.folders, &linux.place).docker;
+    let machine = |docker_tool| Machine {
+        docker: data.clone(),
+        docker_tool,
+        ..linux.machine()
+    };
+    let name = "dreamference-real";
+    let said = |args: &[&str]| real(args).unwrap().trim().to_string();
+    let run = || {
+        let label = "ragon.restart=unless-stopped";
+        said(&[
+            "run",
+            "-d",
+            "--restart=no",
+            "--label",
+            label,
+            "--name",
+            name,
+            &image,
+        ])
+    };
+    assert_eq!(said(&["ps", "-aq"]), "", "this Docker is in use");
+    linux.record(State::Stable);
+    machine(real).prepare_rescue(&linux.layout()).unwrap();
+    let old = run();
+    said(&["exec", name, "/bin/sh", "-c", "echo kept > /state/mark"]);
+    let layout = linux.layout();
+    let id = linux.generation("0.9.13");
+    machine(real).keep_containers(&layout, &id).unwrap();
+    said(&["stop", "-t", "0", name]);
+    said(&["rm", name]);
+    let other = run();
+    let folder = layout.generation("0.9.13");
+    machine(real)
+        .start(&folder, &Launch::default())
+        .unwrap_err();
+
+    let why = machine(stops_at_make).start_containers().unwrap_err();
+    assert!(why.contains("interrupted"), "{why}");
+    assert_eq!(said(&["ps", "-aq"]), "");
+    fs::remove_file(layout.record()).unwrap();
+    machine(real).start_containers().unwrap();
+    let now = said(&[
+        "inspect",
+        "--format",
+        "{{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}",
+        name,
+    ]);
+    assert!(now.ends_with(" true unless-stopped"), "{now}");
+    assert!(!now.starts_with(&old) && !now.starts_with(&other));
+    assert_eq!(
+        said(&[
+            "exec",
+            name,
+            "/bin/sh",
+            "-c",
+            "read a < /state/mark; echo $a"
+        ]),
+        "kept"
+    );
+    said(&["rm", "-f", "-v", name]);
 }

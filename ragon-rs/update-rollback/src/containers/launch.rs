@@ -3,7 +3,7 @@
 //! [`want`] asks for them when it comes back. Then [`put_back`] makes each one again that was replaced,
 //! without a registry and without a model hub.
 
-use super::{ASK, Container, LABEL, Notes, SECONDS, STOPPED, Tool, all, read};
+use super::{ASK, Container, LABEL, LEFT, Notes, SECONDS, STOPPED, Tool, Tries, all, limit, read};
 use crate::files::{self, Launch, Model, at};
 use crate::{Generation, Result};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,8 @@ const SOCKET: &str = "/var/run/docker.sock";
 /// Docker answers when the file system of the container is there.
 const TIMEOUT: Duration = Duration::from_secs(120);
 const OFFLINE: &str = "HF_HUB_OFFLINE=1";
+/// On a container that was made here: the version whose list asked for it.
+const MADE_FOR: &str = "ragon.generation";
 /// A commit or a tag of a model hub is far shorter.
 const MAX_REVISION: u64 = 128;
 
@@ -42,14 +44,39 @@ struct Made {
     /// It ran, or Docker would have started it. The version that is left says so for both: afterwards an
     /// update stops the containers, which looks like the stop of a person.
     starts: bool,
+    /// It ran, so its next start is no new attempt after a crash.
+    ran: bool,
+    /// Its last start, and how often it had been started again after a crash.
+    started: String,
+    tries: u32,
     /// The container that had its name when it was wanted back.
     replaces: Option<String>,
+    /// This one itself, when it was wanted back. What differs later is the choice of a person.
+    seen: Option<Seen>,
     models: Vec<Model>,
     /// What Docker's `POST /containers/create` takes, with the local ID of the image.
     create: Value,
 }
 
-/// Write down how the containers of the installed version run, in the folder of its saved copies.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Seen {
+    started: String,
+    stopped: bool,
+    policy: Option<String>,
+}
+
+impl Seen {
+    fn of(found: &Container) -> Self {
+        Self {
+            started: found.config.state.started_at.clone(),
+            stopped: found.config.has_been_manually_stopped,
+            policy: found.policy.starts(),
+        }
+    }
+}
+
+/// Write down how the containers of the installed version run, in the folder of its saved copies. The caller
+/// holds [`super::LOCK`], as for [`want`] and [`forget`].
 pub(crate) fn keep(
     data: &Path,
     state: &Path,
@@ -62,15 +89,27 @@ pub(crate) fn keep(
         generation: generation.into(),
         ..Kept::default()
     };
-    for found in all(data)? {
-        if let Some(restart) = found.restart(&notes) {
-            let made = Made::of(data, &found, &restart, found.is_up(&restart, &notes))?;
-            kept.containers.insert(found.name, made);
-        }
-    }
     // What could not be put back yet is still how this version runs.
-    if let Some(wanted) = read::<Kept>(&state.join(WANTED))? {
-        kept.containers.extend(wanted.containers);
+    let wanted = read::<Kept>(&state.join(WANTED))?.unwrap_or_default();
+    kept.containers = wanted.containers;
+    for found in all(data)? {
+        let pending = kept.containers.get(&found.name);
+        if pending.is_some_and(|made| made.replaces.as_ref() == Some(&found.id)) {
+            continue;
+        }
+        let Some(restart) = found.restart(&notes) else {
+            kept.containers.remove(&found.name);
+            continue;
+        };
+        let mut made = Made::of(data, &found, &restart, &notes)?;
+        // In place, but its start is still to come.
+        if let Some(pending) = pending.filter(|pending| {
+            pending.is(&found, &wanted.generation) && pending.is_due(&found, &notes)
+        }) {
+            (made.starts, made.ran) = (true, pending.ran);
+            made.tries = made.tries.max(pending.tries);
+        }
+        kept.containers.insert(found.name, made);
     }
     for (name, made) in &kept.containers {
         let image = made.image();
@@ -94,21 +133,31 @@ pub(crate) fn want(data: &Path, state: &Path, folder: &Path, left: &Path) -> Res
     let Some(mut kept) = read::<Kept>(&folder.join(KEPT))?.or_else(|| left.clone()) else {
         return Ok(());
     };
+    // A new version takes the list over, and what is made from now on is its own.
+    let from = kept.generation.clone();
+    if let Some(id) = folder.file_name() {
+        kept.generation = id.to_string_lossy().into_owned();
+    }
     for (name, last) in left.into_iter().flat_map(|left| left.containers) {
         if let Some(made) = kept.containers.get_mut(&name) {
-            made.starts = last.starts;
+            (made.starts, made.ran, made.started) = (last.starts, last.ran, last.started);
         }
     }
     let notes = Notes::read(state)?;
     let mut unknown = String::new();
     for found in all(data)? {
         if let Some(made) = kept.containers.get_mut(&found.name) {
-            made.replaces = Some(found.id);
+            made.seen = Some(Seen::of(&found));
+            if made.is(&found, &from) {
+                made.id = found.id;
+            } else {
+                made.replaces = Some(found.id);
+            }
         } else if found.restart(&notes).is_some() && !found.is_stopped(&notes) {
             // The version that was left has made it, and this one does not know it. It stays down as if
             // a person had stopped it at its last start.
             let started = found.config.state.started_at.get(..SECONDS);
-            let line = started.map(|started| format!("{} {started}\n", found.name));
+            let line = started.map(|started| format!("{} {started}{LEFT}\n", found.name));
             unknown.extend(line);
         }
     }
@@ -132,52 +181,55 @@ pub(crate) fn ask(state: &Path) {
     }
 }
 
-/// Start every container that [`want`] asked for, and make it first if it is not there. Returns the faults, and
-/// the names of those that are still not in place: nothing else may run under such a name.
+/// What [`put_back`] could not do.
+#[derive(Default)]
+pub(super) struct Left {
+    pub(super) faults: Vec<String>,
+    /// Still not in place: nothing else may run under such a name.
+    pub(super) missing: BTreeSet<String>,
+}
+
+/// Put every container that [`want`] asked for in place, and start it if it ran. One leaves the list when both
+/// are done, or when somebody has decided otherwise since. `may` is asked before anything is changed: an
+/// operation that has begun writes a list of its own. The caller holds [`super::LOCK`].
 pub(super) fn put_back(
     data: &Path,
     state: &Path,
     docker: Tool,
     may: impl Fn() -> Result<()>,
-) -> Result<(Vec<String>, BTreeSet<String>)> {
+) -> Result<Left> {
     let path = state.join(WANTED);
+    let mut left = Left::default();
     let Some(mut wanted) = read::<Kept>(&path)? else {
-        return Ok(Default::default());
+        return Ok(left);
     };
-    let mut present: BTreeMap<String, Container> = all(data)?
-        .into_iter()
-        .map(|found| (found.name.clone(), found))
-        .collect();
-    let mut faults = Vec::new();
+    let mut notes = Notes::read(state)?;
     let names: Vec<String> = wanted.containers.keys().cloned().collect();
     for name in names {
+        may()?;
         let made = &wanted.containers[&name];
-        let present = present.remove(&name);
-        // The same one, or one that a person has made since. What was never started is an attempt of ours.
-        let in_place = present.as_ref().is_some_and(|present| {
-            present.id == made.id
-                || present.config.has_been_started_before
-                    && made.replaces.as_ref() != Some(&present.id)
+        let present = named(data, &name)?;
+        let done = match present {
+            Some(found) if made.is(&found, &wanted.generation) => Ok(Some(found)),
+            Some(found) if made.replaces.as_ref() != Some(&found.id) => {
+                left.faults.push(format!(
+                    "{name} was not put back: somebody has made another container with this name, and it is left as it is"
+                ));
+                Ok(None)
+            }
+            present => made
+                .check(docker)
+                .and_then(|()| made.put(&name, &wanted.generation, present.as_ref(), docker))
+                .and_then(|()| named(data, &name))
+                .map_err(|why| format!("{name} was not put back: {why}")),
+        };
+        let done = done.and_then(|found| match found {
+            Some(found) => made.start(&found, data, state, docker, &mut notes),
+            None => Ok(()),
         });
-        if in_place {
-            // What an update stopped starts again.
-            if made.starts && present.is_some_and(|present| present.id == made.id) {
-                may()?;
-                if let Err(why) = docker(&["start", &made.id]) {
-                    faults.push(format!("{name} was not started: {why}"));
-                    continue;
-                }
-            }
-        } else {
-            may()?;
-            if let Err(why) = made.check() {
-                faults.push(format!("{name} was not put back: {why}"));
-                continue;
-            }
-            if let Err(why) = made.put(&name, present.as_ref(), docker) {
-                faults.push(format!("{name} was not put back: {why}"));
-                continue;
-            }
+        if let Err(why) = done {
+            left.faults.push(why);
+            continue;
         }
         wanted.containers.remove(&name);
         write(&path, &wanted)?;
@@ -185,7 +237,12 @@ pub(super) fn put_back(
     if wanted.containers.is_empty() {
         files::forget(&path)?;
     }
-    Ok((faults, wanted.containers.into_keys().collect()))
+    left.missing = wanted.containers.into_keys().collect();
+    Ok(left)
+}
+
+fn named(data: &Path, name: &str) -> Result<Option<Container>> {
+    Ok(all(data)?.into_iter().find(|found| found.name == name))
 }
 
 /// Give up the images of every version but `previous` and the one whose containers are still to be put
@@ -205,7 +262,7 @@ pub(crate) fn forget(state: &Path, previous: Option<&Generation>, docker: Tool) 
 }
 
 impl Made {
-    fn of(data: &Path, found: &Container, restart: &str, starts: bool) -> Result<Self> {
+    fn of(data: &Path, found: &Container, restart: &str, notes: &Notes) -> Result<Self> {
         let folder = data.join("containers").join(&found.id);
         let part = |name: &str| -> Result<Value> {
             let path = folder.join(name);
@@ -222,6 +279,7 @@ impl Made {
             create["Labels"] = json!({});
         }
         create["Labels"][LABEL] = restart.into();
+        volumes(&config["MountPoints"], &mut host);
         // Docker's own choice, which is another one for every container.
         let own = |name: &Value| {
             name.as_str()
@@ -258,8 +316,12 @@ impl Made {
         }
         Ok(Self {
             id: found.id.clone(),
-            starts,
+            starts: found.is_up(restart, notes),
+            ran: found.config.state.running && !found.is_stopped(notes),
+            started: found.config.state.started_at.clone(),
+            tries: found.tries(notes),
             replaces: None,
+            seen: None,
             models,
             create,
         })
@@ -269,8 +331,67 @@ impl Made {
         self.create["Image"].as_str().unwrap_or_default()
     }
 
+    /// It is this one, or the one that was made for it.
+    fn is(&self, found: &Container, generation: &str) -> bool {
+        let labels = found.config.config.labels.as_ref();
+        let made_for = labels.and_then(|labels| labels.get(MADE_FOR));
+        found.id == self.id || made_for.is_some_and(|made_for| made_for == generation)
+    }
+
+    /// It ran when it was written down, and neither a person nor the guard against a full memory has decided
+    /// otherwise since. That Docker calls it stopped does not count: the update did that.
+    fn is_due(&self, found: &Container, notes: &Notes) -> bool {
+        let Some(restart) = found.restart(notes) else {
+            return false;
+        };
+        let killed = notes.killed.get(&found.name);
+        let started = self.started.get(..SECONDS).unwrap_or_default();
+        let (untouched, tries) = if found.id == self.id {
+            let mut now = Seen::of(found);
+            // The set-up takes a policy away as well, and writes it down.
+            if now.policy.is_none() && notes.saved.contains_key(&found.id) {
+                now.policy = self.seen.as_ref().and_then(|seen| seen.policy.clone());
+            }
+            let same = self.seen.as_ref().is_some_and(|seen| *seen == now);
+            (same, found.tries(notes))
+        } else {
+            (!found.config.has_been_started_before, self.tries)
+        };
+        self.starts
+            && untouched
+            && killed.is_none_or(|killed| killed.as_str() < started)
+            && (self.ran || limit(&restart).is_none_or(|limit| tries < limit))
+    }
+
+    /// Counted as every other start.
+    fn start(
+        &self,
+        found: &Container,
+        data: &Path,
+        state: &Path,
+        docker: Tool,
+        notes: &mut Notes,
+    ) -> Result<()> {
+        let restart = found.restart(notes);
+        let Some(restart) = restart.filter(|_| self.is_due(found, notes)) else {
+            return Ok(());
+        };
+        if found.id != self.id {
+            let started = found.config.state.started_at.clone();
+            let count = self.tries;
+            notes
+                .tries
+                .insert(found.id.clone(), Tries { started, count });
+        }
+        found.start(data, state, docker, &restart, notes)
+    }
+
     /// Refuses, with its name, what Docker or the engine would otherwise make empty or look for elsewhere.
-    fn check(&self) -> Result<()> {
+    fn check(&self, docker: Tool) -> Result<()> {
+        for name in named_volumes(&self.create) {
+            docker(&["volume", "inspect", "--format", "{{.Name}}", &name])
+                .map_err(|why| format!("its volume {name} cannot be used: {why}"))?;
+        }
         for (from, _) in binds(&self.create) {
             fs::metadata(&from).map_err(|error| at(&from, error))?;
         }
@@ -287,7 +408,13 @@ impl Made {
         Ok(())
     }
 
-    fn put(&self, name: &str, present: Option<&Container>, docker: Tool) -> Result<()> {
+    fn put(
+        &self,
+        name: &str,
+        generation: &str,
+        present: Option<&Container>,
+        docker: Tool,
+    ) -> Result<()> {
         // Before the other one goes.
         docker(&["image", "inspect", "--format", "{{.Id}}", self.image()])?;
         if let Some(present) = present {
@@ -295,12 +422,57 @@ impl Made {
             docker(&["stop", &present.id])?;
             docker(&["rm", &present.id])?;
         }
-        docker(&["make", name, &self.create.to_string()])?;
-        if !self.starts {
-            return Ok(());
-        }
-        docker(&["start", name]).map(|_| ())
+        let mut create = self.create.clone();
+        create["Labels"][MADE_FOR] = generation.into();
+        docker(&["make", name, &create.to_string()]).map(|_| ())
     }
+}
+
+/// Docker gives a volume without a name one of its own, which only the mounts of the container say. Name it, or
+/// the next container gets an empty one.
+fn volumes(mounted: &Value, host: &mut Value) {
+    // Docker says a target without the slash that somebody has put at its end.
+    let same = |old: &str, target: &str| old.trim_end_matches('/') == target.trim_end_matches('/');
+    let short: Vec<String> = strings(&host["Binds"])
+        .iter()
+        .filter_map(|bind| Some(bind.split(':').nth(1)?.to_string()))
+        .collect();
+    let mut long = host["Mounts"].as_array().cloned().unwrap_or_default();
+    let mounted = mounted.as_object().into_iter().flat_map(|all| all.values());
+    for mount in mounted.filter(|mount| mount["Type"] == "volume") {
+        let part = |name: &str| mount[name].as_str().filter(|part| !part.is_empty());
+        let Some((name, target)) = part("Name").zip(part("Destination")) else {
+            continue;
+        };
+        if short.iter().any(|short| same(short, target)) {
+            continue;
+        }
+        let old = long
+            .iter_mut()
+            .find(|old| same(old["Target"].as_str().unwrap_or_default(), target));
+        match old {
+            Some(old) => old["Source"] = name.into(),
+            None => long.push(json!({"Type": "volume", "Source": name, "Target": target,
+                "ReadOnly": mount["RW"] == false})),
+        }
+    }
+    if !long.is_empty() {
+        host["Mounts"] = long.into();
+    }
+}
+
+/// The volumes that Docker keeps for the container.
+fn named_volumes(create: &Value) -> Vec<String> {
+    let host = &create["HostConfig"];
+    let short = strings(&host["Binds"]).into_iter().filter_map(|bind| {
+        let (name, _) = bind.split_once(':')?;
+        (!name.starts_with('/')).then(|| name.to_string())
+    });
+    let long = host["Mounts"].as_array().into_iter().flatten();
+    let long = long
+        .filter(|mount| mount["Type"] == "volume")
+        .filter_map(|mount| Some(mount["Source"].as_str()?.to_string()));
+    short.chain(long).collect()
 }
 
 /// The folders of this machine that the container sees, and where it sees them.
@@ -469,6 +641,25 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
     use std::thread;
+
+    #[test]
+    fn a_volume_is_named_once_however_its_target_is_written() {
+        let volume = |name: &str, target: &str| json!({"Type": "volume", "Name": name, "Destination": target, "RW": false});
+        let mounted = json!({"/a": volume("va", "/a"), "/b": volume("vb", "/b"), "/c": volume("vc", "/c"),
+            "/d": {"Type": "bind", "Name": "", "Destination": "/d"}});
+        let mut host =
+            json!({"Binds": ["va:/a/:ro"], "Mounts": [{"Type": "volume", "Target": "/b/"}]});
+        volumes(&mounted, &mut host);
+        assert_eq!(
+            host["Mounts"],
+            json!([{"Type": "volume", "Target": "/b/", "Source": "vb"},
+                {"Type": "volume", "Source": "vc", "Target": "/c", "ReadOnly": true}])
+        );
+        assert_eq!(
+            named_volumes(&json!({"HostConfig": host})),
+            ["va", "vb", "vc"]
+        );
+    }
 
     /// Answers one request, and returns it.
     fn ask(answer: &'static str) -> (Result<String>, String) {

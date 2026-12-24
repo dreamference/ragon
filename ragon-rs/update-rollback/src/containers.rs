@@ -48,6 +48,8 @@ pub(crate) const ASK: &str = "containers.ask";
 /// The same, a line `<container> <UTC time>` for each stop that Docker did not see. The guard against a
 /// full memory kills processes and not the container.
 pub(crate) const STOPPED: &str = "containers.stopped";
+/// Ends a line of [`STOPPED`] that a change of the version wrote, and not that guard.
+const LEFT: &str = " left";
 /// Beside the record: held by whoever changes a container or one of these files, so that the service, a try
 /// by hand and a set-up come one after the other. It is never removed.
 pub(crate) const LOCK: &str = "containers.lock";
@@ -146,6 +148,8 @@ struct Notes {
     saved: AllSaved,
     /// The last stop of each container that Docker did not see, by its name.
     stopped: BTreeMap<String, String>,
+    /// Those of them by the guard against a full memory.
+    killed: BTreeMap<String, String>,
     tries: BTreeMap<String, Tries>,
 }
 
@@ -307,12 +311,32 @@ pub(crate) fn open(data: &Path, state: &Path, account: Option<&str>, first: bool
 /// A container that is being made at this moment can still get the policy `no`, because a record was there
 /// when somebody asked. So this counts as done only in another `boot`, and until then the service stays.
 /// Returns whether it is done; then [`forget`] is next. Repeatable. [`unsure`] has to be asked before that.
-pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> Result<bool> {
+///
+/// A container that a return of the version still has to make is made first. If that is not possible until it
+/// would be done, it is given up, and `lost` says so.
+pub(crate) fn give_back(
+    data: &Path,
+    state: &Path,
+    docker: Tool,
+    boot: &str,
+    lost: &mut Vec<String>,
+) -> Result<bool> {
     let path = state.join(UNDONE);
     let mut undone = read_undone(state)?;
+    let done = !undone.boot.is_empty() && undone.boot != boot;
+    let mut left = launch::put_back(data, state, docker, || Ok(()))?;
+    if done && !left.missing.is_empty() {
+        let given_up = |why: &String| format!("{why}. This was the last try");
+        lost.extend(left.faults.iter().map(given_up));
+        files::forget(&state.join(launch::WANTED))?;
+        left = launch::Left::default();
+    }
     let mut notes = Notes::read(state)?;
     let mut faults = Vec::new();
     for found in all(data)? {
+        if left.missing.contains(&found.name) {
+            continue;
+        }
         let again = undone.failed.contains(&found.id);
         if undone.containers.contains(&found.id) && !again || undone.unsure(&found).is_some() {
             continue;
@@ -348,16 +372,15 @@ pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> 
         write(&path, &undone)?;
     }
     said(&faults)?;
-    let done = !undone.boot.is_empty() && undone.boot != boot;
     undone.boot = boot.into();
     write(&path, &undone)?;
+    said(&left.faults)?;
     // Until here the node monitor asks again for one that did not start.
     for name in [ASK, TRIES] {
         files::forget(&state.join(name))?;
     }
     // Best effort: a tag that stays keeps an image and nothing else.
-    let _ = files::forget(&state.join(launch::WANTED))
-        .and_then(|()| launch::forget(state, None, docker));
+    let _ = launch::forget(state, None, docker);
     Ok(done)
 }
 
@@ -396,7 +419,10 @@ pub(crate) fn start(
     docker: Tool,
     may: impl Fn() -> Result<()>,
 ) -> Result<()> {
-    let (mut faults, missing) = launch::put_back(data, state, docker, &may)?;
+    let launch::Left {
+        mut faults,
+        missing,
+    } = launch::put_back(data, state, docker, &may)?;
     let mut notes = Notes::read(state)?;
     for found in all(data)? {
         if missing.contains(&found.name) {
@@ -440,8 +466,12 @@ impl Container {
         }
     }
 
-    /// The guard against a full memory stopped it, and nobody has started it since.
+    /// The guard against a full memory stopped it, and nobody has started it since. A new one with the name of
+    /// such a container was not stopped.
     fn is_killed(&self, notes: &Notes) -> bool {
+        if !self.config.has_been_started_before {
+            return false;
+        }
         let started = self.config.state.started_at.get(..SECONDS);
         let killed = notes.stopped.get(&self.name).zip(started);
         killed.is_some_and(|(stop, started)| stop.as_str() >= started)
@@ -512,9 +542,11 @@ fn limit(restart: &str) -> Option<u32> {
 
 impl Notes {
     fn read(state: &Path) -> Result<Self> {
+        let [stopped, killed] = read_stopped(state)?;
         Ok(Self {
             saved: read_saved(state)?,
-            stopped: read_stopped(state)?,
+            stopped,
+            killed,
             tries: read(&state.join(TRIES))?.unwrap_or_default(),
         })
     }
@@ -528,20 +560,23 @@ fn read_saved(state: &Path) -> Result<AllSaved> {
     Ok(read(&state.join(SAVED))?.unwrap_or_default())
 }
 
-/// A line that says nothing is passed over.
-fn read_stopped(state: &Path) -> Result<BTreeMap<String, String>> {
+/// All stops, and those by the guard. A line that says nothing is passed over.
+fn read_stopped(state: &Path) -> Result<[BTreeMap<String, String>; 2]> {
     let path = state.join(STOPPED);
     let text = match files::read_foreign(&path, MAX_STOPPED) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         text => text.map_err(|error| at(&path, error))?,
     };
-    let mut found = BTreeMap::new();
+    let mut found = [BTreeMap::new(), BTreeMap::new()];
     for line in text.lines() {
         if let Some((name, time)) = line.split_once(' ')
             && let Some(time) = time.get(..SECONDS)
         {
-            let last = found.entry(name.to_string()).or_insert_with(String::new);
-            *last = std::mem::take(last).max(time.into());
+            let count = if line.ends_with(LEFT) { 1 } else { 2 };
+            for found in &mut found[..count] {
+                let last = found.entry(name.to_string()).or_insert_with(String::new);
+                *last = std::mem::take(last).max(time.into());
+            }
         }
     }
     Ok(found)
