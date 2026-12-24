@@ -145,6 +145,9 @@ LINUX_ONLY_BODY: Final[dict[str, Any]] = {
 }
 SPOOL_MAX: Final[int] = 256
 SEEN: Final[str] = ".seen"
+# A job in the spool, and one that was ended before its worker took it (`CloudTasks.end_job`).
+JOB: Final[str] = ".json"
+ENDED: Final[str] = ".ended"
 START_LIMIT: Final[int] = 64
 # The third word of a start's marker: the unit of the job was seen.
 UNIT_UP: Final[str] = "up"
@@ -991,7 +994,11 @@ class CloudTasks:
         changed = False
         for identifier, task in state["tasks"].items():
             error = self._overdue(identifier, task, now) if self._open(task) else None
-            if error is not None and not self._result_waits(identifier):
+            if (
+                error is not None
+                and not self._result_waits(identifier)
+                and (error not in (NO_WORKER, NO_PLACE) or self._ends_wait(identifier, task))
+            ):
                 task.update(status=FAILED, error=error, updated_at=now, secret=None)
                 task.pop(STARTING_DIFF, None)
                 task.pop(MODEL_TOKEN, None)
@@ -1001,6 +1008,46 @@ class CloudTasks:
             # expiry; the next write that works keeps it.
             with contextlib.suppress(OSError, ValueError):
                 self.save(state)
+
+    def _ends_wait(self, identifier: str, task: dict[str, Any]) -> bool:
+        """Whether a job that waited too long is ended here; False when its worker has it after all."""
+        if STARTED_AT in task:
+            return True  # a node has the job; it asks before each start
+        with contextlib.suppress(OSError), contextlib.ExitStack() as stack:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            directory = os.open(self.state_dir / SPOOL_DIR, flags)
+            stack.callback(os.close, directory)
+            return self.end_job(directory, identifier)
+        return False  # the next look tries again
+
+    @staticmethod
+    def end_job(directory: int, identifier: str) -> bool:
+        """Take a job away from its worker, so that its task can be ended without it.
+
+        The worker takes the job out of the spool before it begins, and this renames it there: only
+        one of them finds it. What was ended says so until no worker can begin it any more.
+
+        Args:
+            directory: The open spool folder.
+            identifier: The task id.
+
+        Returns:
+            bool: True when no worker begins the job; False when one has taken it.
+
+        Raises:
+            OSError: When that is not decided, or not safe on the disk; nothing may be reported yet.
+        """
+        try:
+            os.rename(
+                identifier + JOB, identifier + ENDED, src_dir_fd=directory, dst_dir_fd=directory
+            )
+        except FileNotFoundError:
+            try:
+                os.stat(identifier + ENDED, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+        os.fsync(directory)
+        return True
 
     @staticmethod
     def _open(task: object) -> bool:
@@ -1040,7 +1087,9 @@ class CloudTasks:
         if task["status"] != RUNNING:
             return NOT_TAKEN if self._ran(task, now) >= JOB_LIMIT_S else None
         # The spool first: a job leaves it only when its worker takes it, and its hour begins.
-        spooled = (self.state_dir / SPOOL_DIR / (identifier + ".json")).exists()
+        # One that was ended there and is not reported yet did not begin either.
+        spool = self.state_dir / SPOOL_DIR
+        spooled = any((spool / (identifier + suffix)).exists() for suffix in (JOB, ENDED))
         start, before, up = self._start_of(identifier, task)
         known = start >= float(task["created_at"])
         ran = self._ran(task, now, start, before) if known else self._ran(task, now)
@@ -1133,12 +1182,16 @@ class CloudTasks:
             OSError: The store cannot be read.
             ValueError: The store is not usable.
         """
-        start, before, up = self._start_of(identifier, {})
-        if not up:
+        start, before, _ = self._start_of(identifier, {})
+        if not self.unit_seen(identifier):
             return False
         task = self.job_task(identifier) or {}
         ran = self._ran(task, self.clock(), start, before)
         return task.get("paused_at") is None and ran >= JOB_LIMIT_S
+
+    def unit_seen(self, identifier: str) -> bool:
+        """Whether the unit of a job was seen up on this machine since its last start."""
+        return self._start_of(identifier, {})[2]
 
     def start_noted(self, identifier: str) -> bool:
         """Whether a job's start is claimed or noted on this machine."""
@@ -1542,6 +1595,8 @@ class CloudTasks:
             tasks = self.load()["tasks"]
         with os.scandir(directory) as entries:
             for entry in islice(entries, 2 * (SEEN_MAX + SPOOL_MAX) + 1):
+                if entry.name.endswith(ENDED):
+                    continue
                 if not entry.name.endswith(SEEN):
                     jobs += 1
                 elif (

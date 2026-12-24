@@ -8,12 +8,13 @@ import contextlib
 import errno
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from test_agent_runs_cloud import DONE, SECRET, Primary, placed, records_go_stale, shown
+from test_agent_runs_cloud import DONE, SECRET, Pair, Primary, placed, records_go_stale, shown
 from test_cloud_task_endings import unreadable
 
 from dreamference.admin.jobs import AdminJobs
@@ -952,7 +953,7 @@ def test_a_unit_that_never_takes_its_job_ends_its_task_once_at_its_hour(
     line: Line, monkeypatch: pytest.MonkeyPatch, waited: float
 ):
     """#1597: early in the task's day and at its end; no pass begins the hour again."""
-    line.ask("a", "b")
+    line.ask("a")
     line.now += waited
     line.tick()
     for _ in range(5):
@@ -963,6 +964,7 @@ def test_a_unit_that_never_takes_its_job_ends_its_task_once_at_its_hour(
     line.tick()
     assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
     assert "a" not in line.box.running() and not line.box.file("a").exists()
+    line.ask("b")
     records_go_stale(monkeypatch)  # its record is as old as its hour
     line.tick()
     assert line.claimed() == ["b"] and line.error("a") == mgc.NO_WORKER
@@ -984,9 +986,9 @@ def test_a_unit_whose_task_the_gate_ended_first_is_stopped_before_its_job_goes(
             line.box, "systemctl", lambda asked: refused if asked[0] == "stop" else real(asked)
         )
         line.tick()
-        assert line.box.running() == ["a"] and line.box.file("a").exists()
+        assert line.box.running() == ["a"] and ended_file(line, "a").exists()
     line.tick()
-    assert line.box.running() == [] and not line.box.file("a").exists()
+    assert line.box.running() == [] and spool_of(line, "a") == []
 
 
 def test_a_restart_gives_a_job_that_no_worker_took_a_new_hour(
@@ -1042,3 +1044,293 @@ def test_a_task_that_an_older_version_started_never_runs_again_after_a_restart(
     line.ask("b")
     run_out(line, "b")
     assert line.box.launched == ["a", "b"] and line.ran.count("a") == began
+
+
+def ended_file(line: Line, name: str) -> Path:
+    """Where the job of a task lies that was ended before its worker began (#1610)."""
+    return line.box.file(name).with_suffix(".ended")
+
+
+def spool_of(line: Line, name: str) -> list[str]:
+    """What the spool still has of a task, without the note that it was there."""
+    names = [path.name for path in line.box.file(name).parent.iterdir()]
+    return sorted(
+        found for found in names if found.startswith(f"{name}.") and mgc.SEEN not in found
+    )
+
+
+def stops(line: Line, monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    """The service manager refuses each stop, or accepts it and the unit lives on for a while."""
+    real = line.box.systemctl
+    answer = subprocess.CompletedProcess([], code, "", "")
+    monkeypatch.setattr(line.box, "systemctl", lambda a: answer if a[0] == "stop" else real(a))
+
+
+@pytest.mark.parametrize("code", [1, 0], ids=["refused", "accepted"])
+@pytest.mark.parametrize("by_gate", [False, True], ids=["consumer", "gate"])
+def test_a_worker_that_resumes_after_its_task_was_shown_as_failed_does_not_run(
+    line: Line, monkeypatch: pytest.MonkeyPatch, code: int, by_gate: bool
+):
+    """#1610: the stop fails, or has not taken effect yet, and the worker goes on."""
+    line.ask("a", "b")
+    line.tick()
+    with monkeypatch.context() as patch:
+        stops(line, patch, code)
+        if by_gate:
+            line.now += mgc.WAIT_LIMIT_S
+        else:
+            line.now += mgc.JOB_LIMIT_S
+            line.tick()
+        assert line.status("a") == mgc.FAILED and line.box.running() == ["a"]
+        line.work("a")
+        assert line.ran == []
+    assert line.error("a") == mgc.NO_WORKER
+    records_go_stale(monkeypatch)
+    line.tick()
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
+    assert spool_of(line, "a") == [] and "a" not in line.claimed()
+    assert line.box.launched.count("a") == 1
+
+
+def test_a_worker_that_takes_its_job_before_the_gate_ends_the_day_is_not_ended(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1610: the gate looked at the spool, and the worker took the job before the gate did."""
+    line.ask("a")
+    line.now += mgc.WAIT_LIMIT_S - 60
+    line.tick()
+    line.now += mgc.JOB_LIMIT_S
+    real = CloudTasks._overdue
+
+    def slow(tasks: CloudTasks, name: str, task: dict, now: float) -> str | None:
+        found = real(tasks, name, task, now)
+        line.box.file(name).unlink(missing_ok=True)
+        return found
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CloudTasks, "_overdue", slow)
+        assert shown(line.gate, "a") == mgc.RUNNING
+
+
+@pytest.mark.parametrize("name", ["_keep_and_send", "persist_report"])
+def test_a_consumer_that_dies_before_the_report_leaves_an_ended_task_that_is_reported_once(
+    line: Line, monkeypatch: pytest.MonkeyPatch, name: str
+):
+    """#1610: nothing is shown before the task is taken from its worker, and nothing is lost."""
+    line.ask("a")
+    line.tick()
+    line.now += mgc.JOB_LIMIT_S
+    line.killed(monkeypatch, cjc, name)
+    assert line.status("a") == mgc.RUNNING and spool_of(line, "a") == ["a.ended"]
+    line.work("a")
+    assert line.ran == []
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
+    assert spool_of(line, "a") == [] and line.claimed() == []
+
+
+@pytest.mark.parametrize("name", ["finish", "worker_running"])
+def test_a_consumer_that_dies_while_it_stops_an_ended_unit_goes_on_at_the_next_pass(
+    line: Line, monkeypatch: pytest.MonkeyPatch, name: str
+):
+    """#1610: the machine restarts in the middle; the task is neither started nor told again."""
+    line.ask("a")
+    line.tick()
+    line.now += mgc.JOB_LIMIT_S
+    with monkeypatch.context() as patch:
+        stops(line, patch, 0)
+        line.tick()
+    assert line.status("a") == mgc.FAILED
+    line.box.active.clear()  # the machine restarts
+    line.killed(monkeypatch, AdminJobs, name)
+    assert spool_of(line, "a") == ["a.ended"]
+    records_go_stale(monkeypatch)
+    line.tick()
+    assert spool_of(line, "a") == [] and line.claimed() == []
+    assert line.error("a") == mgc.NO_WORKER and line.box.launched == ["a"]
+
+
+def test_an_ended_task_stays_ended_on_the_disk_while_its_unit_may_still_begin(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1610: neither an unknown unit, nor a claim that cannot be read, nor an open job is a no."""
+    line.ask("a")
+    line.tick()
+    line.now += mgc.JOB_LIMIT_S
+    with monkeypatch.context() as patch:
+        stops(line, patch, 0)
+        line.tick()
+    with monkeypatch.context() as patch:
+        patch.setattr(AdminJobs, "unit_state", classmethod(lambda _cls, _job: "unknown"))
+        line.tick()
+        assert spool_of(line, "a") == ["a.ended"]
+    with monkeypatch.context() as patch:
+        patch.setattr(TaskClaims, "all", lambda _claims: [])
+        no_record(patch)
+        line.tick()
+        assert spool_of(line, "a") == ["a.ended"]
+    line.tick()
+    assert spool_of(line, "a") == [] and line.box.running() == []
+    job = AdminJobs.records()[0]
+    assert job["state"] == "failed", "a unit that comes up late finds no open job"
+
+
+def no_folder_sync(patch: pytest.MonkeyPatch) -> None:
+    """The disk does not say that a folder is written; a file still is."""
+    real = os.fsync
+
+    def refuse(descriptor: int) -> None:
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EIO, "x")
+        real(descriptor)
+
+    patch.setattr(os, "fsync", refuse)
+
+
+def test_an_ended_job_that_is_not_safe_on_the_disk_is_not_reported_yet(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1610: after a power loss the job would be back, with its failure shown."""
+    line.ask("a")
+    line.tick()
+    line.now += mgc.JOB_LIMIT_S
+    with monkeypatch.context() as patch:
+        no_folder_sync(patch)
+        line.tick()
+        assert line.status("a") == mgc.RUNNING
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
+
+
+def test_a_worker_whose_job_may_come_back_after_a_power_loss_does_not_run(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1610: it would run a second time then."""
+    line.ask("a")
+    line.tick()
+    with monkeypatch.context() as patch:
+        no_folder_sync(patch)
+        line.work("a")
+    assert line.ran == []
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.box.launched == ["a"]
+
+
+def test_an_ended_task_whose_report_has_to_wait_keeps_its_reason(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1610: its unit is gone and the store cannot be read once; it is no worker that died."""
+    line.ask("a")
+    line.tick()
+    line.now += mgc.JOB_LIMIT_S
+    line.killed(monkeypatch, cjc, "_keep_and_send")
+    line.box.active.clear()
+    records_go_stale(monkeypatch)
+
+    def unread(_tasks: CloudTasks, _name: str) -> None:
+        raise OSError(errno.EIO, "x")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CloudTasks, "job_task", unread)
+        line.tick()
+    assert spool_of(line, "a") == ["a.ended"] and line.claimed() == ["a"]
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
+    assert spool_of(line, "a") == [] and line.claimed() == []
+
+
+def test_an_ended_job_takes_no_place_in_the_spool(line: Line, monkeypatch: pytest.MonkeyPatch):
+    """#1610: a unit that cannot be stopped must not keep new tasks out."""
+    monkeypatch.setattr(mgc, "SPOOL_MAX", 1)
+    line.ask("a")
+    line.box.file("a").rename(ended_file(line, "a"))
+    line.ask("b")
+    assert line.box.file("b").exists()
+
+
+def test_a_worker_that_takes_its_job_after_its_hour_says_so_and_does_not_run(line: Line):
+    """#1610: no pass has ended the task yet, but the gate would show it as failed from now on."""
+    line.ask("a")
+    line.tick()
+    seen = line.box.file("a").with_suffix(mgc.SEEN)
+    seen.write_text(f"{mgc.time.time() - mgc.JOB_LIMIT_S - 1!r} 0.0 {mgc.UNIT_UP}")
+    line.work("a")
+    assert line.ran == [] and line.claimed() == []
+    assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
+
+
+def test_a_worker_whose_start_was_called_failed_is_not_reported_while_it_may_run(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1610: the service manager took the start and gave no answer; the worker has its record."""
+    line.ask("a")
+    real = line.box.systemctl
+    jobs: list[str] = []
+
+    def systemctl(asked: list[str]) -> subprocess.CompletedProcess[str]:
+        answer = real(asked)
+        if asked[0] == "start":
+            jobs.append(line.box.active[0])
+            raise subprocess.TimeoutExpired("systemctl", 1)
+        return answer
+
+    monkeypatch.setattr(line.box, "systemctl", systemctl)
+    monkeypatch.setattr(AdminJobs, "worker_running", classmethod(lambda _cls, job: job in jobs))
+    line.tick()
+    assert line.status("a") == mgc.RUNNING and line.box.file("a").exists()
+    jobs.clear()  # it ended before it took its job
+    line.box.active.clear()
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.error("a") == cjc.NO_UNIT
+    assert spool_of(line, "a") == [] and line.claimed() == []
+
+
+def test_a_worker_tells_an_ended_job_from_one_that_an_older_version_took(line: Line):
+    """#1610, #1598: only what was ended is not run; a spool that cannot be told from it is no yes."""
+    line.ask("a", "b")
+    line.box.file("a").unlink()
+    cjc._take_job(line.box.state, "a")
+    line.box.file("b").rename(ended_file(line, "b"))
+    with pytest.raises(FileNotFoundError):
+        cjc._take_job(line.box.state, "b")
+    folder = line.box.file("b").parent
+    folder.chmod(0o755)
+    with pytest.raises(PermissionError):
+        cjc._take_job(line.box.state, "b")
+    folder.chmod(0o700)
+
+
+def test_a_node_whose_primary_ended_the_task_leaves_nothing_a_late_unit_could_run(
+    line: Line, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """#1610: the unit of an earlier start is still to come when the primary says no."""
+    pair = Pair(line.box, tmp_path / "owner")
+    line.box.lost = True
+    pair.tick()
+    line.claims.drop("a")  # it was lost; only the job's record is left of that start
+    records_go_stale(monkeypatch)
+    pair.now += mgc.WAIT_LIMIT_S
+    assert shown(pair.owner, "a") == mgc.FAILED
+    pair.tick()
+    pair.tick()
+    assert spool_of(line, "a") == [] and line.claimed() == []
+    assert all(record["state"] in ("failed", "interrupted") for record in AdminJobs.records())
+    assert shown(pair.owner, "a") == mgc.FAILED and line.box.launched == ["a"]
+
+
+def test_a_result_is_not_lost_with_a_job_that_came_back(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1610, #1337: the job is there again after a power loss, and its first run has a result."""
+    line.ask("a")
+    line.tick()
+    envelope = {"task_id": "a", "secret": SECRET, "report": DONE, "created_at": line.now}
+    assert line.claims.hold("a", envelope)
+    line.box.active.clear()
+    records_go_stale(monkeypatch)
+    line.box.file("a").rename(ended_file(line, "a"))
+    line.tick()
+    line.tick()
+    assert line.status("a") == mgc.COMPLETED
+    assert spool_of(line, "a") == [] and line.claimed() == []
