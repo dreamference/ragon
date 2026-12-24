@@ -324,7 +324,7 @@ function machineCaFrom(home: string, nodeId: string): string | null {
 }
 
 /** What the primary shows at `gate` (`pin::path_at` in the launcher): the cluster's authority at its door, else its machine's. */
-function gateCaFrom(home: string, nodeId: string, gate: URL): string | null {
+export function gateCaFrom(home: string, nodeId: string, gate: URL): string | null {
   const isDoor = gate.protocol === "https:" && gate.port === "" && !/\.netbird\.selfhosted\.?$/.test(gate.hostname);
   return isDoor ? besidePin(home, nodeId, "door-ca.pem") : machineCaFrom(home, nodeId);
 }
