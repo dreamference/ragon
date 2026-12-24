@@ -681,14 +681,24 @@ class NodePairing:
     def _update(cls, record: dict[str, Any]) -> bool:
         """Saves a changed record, unless its node was removed or paired again meanwhile.
 
+        A failed repeat pairing may have brought a new wipe token since the record was read. The
+        record given takes it, and what was confirmed under the token before no longer holds.
+
         Returns:
             bool: The record was saved.
         """
+        from dreamference.node.node_remove import WIPE_CONFIRMED
+
         with cls.node_lock(record["node"]):
-            current = cls.same_pairing(cls.stored(record["node"]), record)
-            if current:
-                cls._save(record)
-        return current
+            now = cls.stored(record["node"])
+            if now is None or not cls.same_pairing(now, record):
+                return False
+            if now.get("wipe_token") != record.get("wipe_token"):
+                for ended in (UNPAIR_CONFIRMED, WIPE_CONFIRMED):
+                    record.pop(ended, None)
+            record.update({key: now[key] for key in ("wipe_token", PAIRING_ID) if key in now})
+            cls._save(record)
+        return True
 
     @classmethod
     def overlay_domain(cls) -> str:
@@ -899,31 +909,36 @@ class NodePairing:
 
     @classmethod
     def _keep_new_token(cls, record: dict[str, Any], earlier: dict[str, Any] | None) -> None:
-        """Gives the record of an earlier pairing the wipe token that a failed attempt brought.
+        """Gives the record of an earlier pairing the wipe token that a new attempt brought.
 
-        `node authorize` replaced the one that the same account had for this key, whatever became of
-        the attempt afterwards; the key is there again, too. Another account's token is of no use:
-        the earlier record's key opens its own account, which still has its own token.
+        `node authorize` replaced the one that the same account had for this key, whatever becomes
+        of the attempt; the key is there again, too. So this comes before the node is asked: an
+        attempt that is cut off then leaves the token that counts. Another account's token is of no
+        use: the earlier record's key opens its own account, which still has its own token.
 
         Args:
-            record: The attempt that failed.
-            earlier: The record that was there before the key was authorised. One that was made
-                since has a later token.
+            record: The attempt.
+            earlier: The record that was there before the key was authorised.
         """
+        news = {key: record[key] for key in ("wipe_token", PAIRING_ID) if key in record}
+        if news and earlier is not None and earlier.get("user") == record.get("user"):
+            kept = {key: earlier[key] for key in ("wipe_token", PAIRING_ID) if key in earlier}
+            cls._replace_token(earlier, {**kept, **news})
+
+    @classmethod
+    def _replace_token(cls, earlier: dict[str, Any], given: dict[str, Any]) -> None:
+        """Sets the stored record's token and what was confirmed under it, if it is still `earlier`."""
         from dreamference.node.node_remove import WIPE_CONFIRMED
 
-        news = {key: record[key] for key in ("wipe_token", PAIRING_ID) if key in record}
-        with cls.node_lock(record["node"]):
-            kept = cls.stored(record["node"])
-            if (
-                news
-                and kept is not None
-                and cls.same_pairing(kept, earlier)
-                and kept.get("user") == record.get("user")
-            ):
-                for ended in (UNPAIR_CONFIRMED, WIPE_CONFIRMED):
-                    kept.pop(ended, None)
-                cls._save({**kept, **news})
+        with cls.node_lock(earlier["node"]):
+            kept = cls.stored(earlier["node"])
+            if kept is None or not cls.same_pairing(kept, earlier):
+                return
+            for key in ("wipe_token", PAIRING_ID, UNPAIR_CONFIRMED, WIPE_CONFIRMED):
+                kept.pop(key, None)
+                if key in given:
+                    kept[key] = given[key]
+            cls._save(kept)
 
     @classmethod
     def _drop_unconfirmed(
@@ -1075,20 +1090,63 @@ class NodePairing:
         print(
             f"🔑 Pairing with {record['name']} ({record['address']}). Its password is asked once, by ssh."
         )
+        with cls._pairing_alone(str(record["node"])):
+            info = cls._authorize_and_confirm(record, public_key, identity)
+        if info is None:
+            return False
+        print(
+            f"✅ Paired with {record['name']}. This key can ask it for `ragon-admin node` operations and nothing else."
+        )
+        if info.get("linger") is False:
+            print(
+                f"⚠️  Lingering is off for {record['user']} on {record['name']}: a job would stop when its "
+                f"sender disconnects. On that node: loginctl enable-linger"
+            )
+        cls._certify(record)
+        return True
+
+    @classmethod
+    @contextlib.contextmanager
+    def _pairing_alone(cls, node_id: str, held: str | None = None) -> Iterator[None]:
+        """Held from authorising the key to saving what the node gave for it.
+
+        Of two pairings with one node the later has the token that counts, so the other must have
+        saved its own by then.
+
+        Args:
+            node_id: The node's stable id.
+            held: The node whose `member_lock` the caller holds.
+        """
+        if node_id == held:
+            yield
+            return
+        try:
+            with cls.member_lock(node_id, wait=False):
+                pass
+        except BlockingIOError:
+            _say("⏳ Another pairing or removal of this node is going on. Waiting for it to end.")
+        with cls.member_lock(node_id):
+            yield
+
+    @classmethod
+    def _authorize_and_confirm(
+        cls, record: dict[str, Any], public_key: str, identity: Path | None
+    ) -> dict[str, Any] | None:
+        """The part of `add` under the node's `member_lock`; returns what the node said of itself."""
         cls._hold_pin(str(record["node"]))
         earlier = cls.stored(str(record["node"]))
-        if not cls.authorize_on_node(record, public_key, identity):
+        authorized = cls.authorize_on_node(record, public_key, identity)
+        cls._keep_new_token(record, earlier)
+        if not authorized:
             print("❌ The node did not authorise the key.")
-            cls._keep_new_token(record, earlier)
-            return False
+            return None
         cls._prepare_certificate(record)
         cls.publish(record, confirmed=False)
         answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
             print(f"❌ The node did not answer through the new key: {answer.stderr.strip()[-200:]}")
-            cls._keep_new_token(record, earlier)
             cls._drop_unconfirmed(record, earlier)
-            return False
+            return None
         try:
             info = json.loads(answer.stdout)
         except ValueError:
@@ -1101,21 +1159,12 @@ class NodePairing:
             )
             # The key was authorised at this address, so another node that answers here may have
             # given the token.
-            if not (isinstance(info, dict) and info.get("node")):
-                cls._keep_new_token(record, earlier)
+            if earlier is not None and isinstance(info, dict) and info.get("node"):
+                cls._replace_token(earlier, earlier)
             cls._drop_unconfirmed(record, earlier)
-            return False
+            return None
         cls.publish(record)
-        print(
-            f"✅ Paired with {record['name']}. This key can ask it for `ragon-admin node` operations and nothing else."
-        )
-        if info.get("linger") is False:
-            print(
-                f"⚠️  Lingering is off for {record['user']} on {record['name']}: a job would stop when its "
-                f"sender disconnects. On that node: loginctl enable-linger"
-            )
-        cls._certify(record)
-        return True
+        return info
 
     @staticmethod
     def _prepare_certificate(record: dict[str, Any]) -> None:
@@ -1377,7 +1426,11 @@ class NodePairing:
 
     @classmethod
     def pair_over_session(
-        cls, session: "FleetSession", *, push: tuple[str, Callable[[str], str]] | None = None
+        cls,
+        session: "FleetSession",
+        *,
+        push: tuple[str, Callable[[str], str]] | None = None,
+        held: str | None = None,
     ) -> dict[str, Any] | None:
         """Pairs through an open provisioning session (`FleetSession`).
 
@@ -1387,6 +1440,7 @@ class NodePairing:
         Args:
             session: An open `FleetSession`.
             push: The prepared SSH key and trust payload builder for a push pairing.
+            held: The node whose `member_lock` the caller holds.
 
         Returns:
             Optional[Dict[str, Any]]: The node's record once it answers through the new key; None
@@ -1425,13 +1479,25 @@ class NodePairing:
         paired = (
             cls._enroll_push(session, admin, record, public_key, push[1](record["node"]))
             if push
-            else cls._authorize_legacy_pairing(session, admin, record, public_key)
+            else cls._pair_alone_over_session(session, admin, record, public_key, held)
         )
         if not paired:
             return None
         print(f"✅ Paired with {record['name']}.")
         cls._certify(record)
         return record
+
+    @classmethod
+    def _pair_alone_over_session(
+        cls,
+        session: "FleetSession",
+        admin: str,
+        record: dict[str, Any],
+        public_key: str,
+        held: str | None,
+    ) -> bool:
+        with cls._pairing_alone(record["node"], held):
+            return cls._authorize_legacy_pairing(session, admin, record, public_key)
 
     @classmethod
     def _authorize_legacy_pairing(
@@ -1446,13 +1512,15 @@ class NodePairing:
             f"{admin} node authorize",
             input_text=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
         )
-        if authorized.returncode != 0:
+        done = authorized.returncode == 0
+        said = authorized.stdout or ""
+        cls.keep_wipe_token(record, said if done else cls._whole_lines(said))
+        # The session has read the node's id, so the token is this node's, whoever answers next.
+        cls._keep_new_token(record, earlier)
+        if not done:
             detail = authorized.stderr.strip()[-200:]
             _say(f"❌ {record['name']} did not authorise the key: {detail}")
-            cls.keep_wipe_token(record, cls._whole_lines(authorized.stdout))
-            cls._keep_new_token(record, earlier)
             return False
-        cls.keep_wipe_token(record, authorized.stdout or "")
         return cls._confirm_pairing(record, session.host, earlier)
 
     @classmethod
@@ -1551,8 +1619,6 @@ class NodePairing:
             cls.publish(record)
             return True
         print(f"❌ {record['name']} did not answer through the new key; pairing removed.")
-        # The session that gave the token had read the node's id, whoever answered now.
-        cls._keep_new_token(record, earlier)
         cls._drop_unconfirmed(record, earlier)
         return False
 

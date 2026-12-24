@@ -505,13 +505,13 @@ def test_pair_reuses_a_working_record_and_records_the_overlay_name(prov, monkeyp
 
 
 def test_pair_over_the_session_when_no_record_and_when_it_fails(prov, monkeypatch):
-    _pairing(monkeypatch, pair_over_session=lambda c, s: None)
+    _pairing(monkeypatch, pair_over_session=lambda c, s, held: None)
     assert prov._step_pair(NODE, _Session()) is False
     assert prov.results[NODE]["reason"] == "pairing failed"
     record = {"node": "nid"}
     _pairing(
         monkeypatch,
-        pair_over_session=lambda c, s: record,
+        pair_over_session=lambda c, s, held: record,
         is_overlay_name=lambda c, a: False,
         _update=lambda c, r: True,
     )
@@ -573,7 +573,7 @@ def test_pair_does_not_pair_again_what_was_removed_while_the_node_was_asked(
             entry.write_text(json.dumps(record))
         return SimpleNamespace(returncode=255)
 
-    def pair(cls, session):
+    def pair(cls, session, held=None):
         with pytest.raises(BlockingIOError), cls.member_lock("nid", wait=False):
             pass
         locked.append(True)
