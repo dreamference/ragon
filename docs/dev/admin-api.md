@@ -27,6 +27,8 @@ The accounts service enforces its expiry, and `ragon web` (`admin/keys.rs`) enfo
 - The set holds only actions marked key-eligible below: never a `noKey` action, never one that can
   resolve to danger (a `danger` class, a `when` rule or an `inherit`), so never the pair codes,
   `node.user.invite`, `node.user.key`, `remote.code`, `backup.destination` or `fleet.run`.
+  A `when` rule with `keyRefused` keeps the action eligible: the call that it raises is refused to every
+  key, also one of the `admin` scope, before dispatch (`update.rollback` to a named version).
 - A key lives at most 90 days (`expires`, a duration up to `90d`).
 - A call whose resolved risk is danger is refused for a key even for an action in its set; a `risky`
   call is refused over the overlay (a key has no password for step-up); on the LAN and at the node it runs.
