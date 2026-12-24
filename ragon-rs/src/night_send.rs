@@ -96,7 +96,7 @@ impl Record {
     }
 
     /// Whether `wanted` (lower case) names this node: its name, address, id or a long enough id prefix.
-    fn named(&self, wanted: &str) -> bool {
+    pub(crate) fn named(&self, wanted: &str) -> bool {
         let node = self.node.to_lowercase();
         wanted == self.name.to_lowercase()
             || wanted == self.address.as_deref().unwrap_or_default().to_lowercase()
@@ -487,6 +487,7 @@ impl Real {
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
             .filter_map(|path| serde_json::from_str::<Value>(&std::fs::read_to_string(path).ok()?).ok())
+            .filter(crate::node_records::is_paired)
             .filter_map(|value| Record::from_json(&value))
             .collect();
         records.sort_by(|a, b| a.name.cmp(&b.name));
@@ -499,7 +500,7 @@ impl Real {
         Some(crate::node_pairing::ssh_options(&crate::node_pairing::key_path(&home), &known, &record.node, record.ssh_port, false))
     }
 
-    fn resolve(record: &Record) -> Option<String> {
+    pub(crate) fn resolve(record: &Record) -> Option<String> {
         use crate::node::Browser as _;
         let wanted = ragon_node_locator::Node { node: record.node.clone(), name: record.name.clone(), ..Default::default() };
         let advertised = crate::node::MdnsBrowser
@@ -535,7 +536,7 @@ impl Default for Real {
     }
 }
 
-fn reply_of(output: std::io::Result<std::process::Output>) -> Reply {
+pub(crate) fn reply_of(output: std::io::Result<std::process::Output>) -> Reply {
     match output {
         Ok(output) => Reply {
             code: output.status.code().unwrap_or(SSH_FAILED),

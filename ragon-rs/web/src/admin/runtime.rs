@@ -271,6 +271,10 @@ impl Fleet for LocalRuntime {
             if id == local.id {
                 return None;
             }
+            // Not a node of the fleet, and no reason to call the fleet incomplete.
+            if read_json(&path).is_some_and(|record| crate::policy::unconfirmed_node(&record)) {
+                continue;
+            }
             nodes.push(self.member(id)?);
         }
         nodes.push(local);
@@ -731,7 +735,7 @@ impl LocalRuntime {
             return None;
         }
         let record = read_json(&self.config().join("nodes").join(format!("{id}.json")))?;
-        if record["node"] != id || record["user"].as_str().is_none_or(str::is_empty) {
+        if crate::policy::unconfirmed_node(&record) || record["node"] != id || record["user"].as_str().is_none_or(str::is_empty) {
             return None;
         }
         let name = record["name"]
@@ -1906,6 +1910,12 @@ mod tests {
         assert_eq!(fleet.complete_nodes().unwrap().len(), 1);
         std::fs::write(records.join(format!("{peer}.json")), "{").unwrap();
         assert!(fleet.complete_nodes().is_none());
+        // Tracker #1813: a machine that only may have the key is no node, and hides none.
+        let record = json!({"node": peer, "name": "Attic", "user": "sample", "unconfirmed": true});
+        std::fs::write(records.join(format!("{peer}.json")), record.to_string()).unwrap();
+        assert_eq!(fleet.complete_nodes().unwrap().len(), 1);
+        assert_eq!(fleet.nodes().len(), 1);
+        assert!(fleet.reviewed_node(peer).is_none());
         std::fs::remove_dir_all(records).unwrap();
         assert!(fleet.complete_nodes().is_none());
     }

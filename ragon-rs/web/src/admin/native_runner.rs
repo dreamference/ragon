@@ -238,6 +238,7 @@ fn known_node_ids(home: &Path) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for entry in entries.flatten() {
             if let Some(val) = read_json_file(&entry.path())
+                && !crate::policy::unconfirmed_node(&val)
                 && let Some(id) = val.get("node").and_then(Value::as_str)
                 && valid_node_id(id)
                 && !out.iter().any(|k| k == id)
@@ -3036,5 +3037,20 @@ mod tests {
         assert_eq!(&raw[..2], &[0x1f, 0x8b]);
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Tracker #1813: a machine that only may have the key.
+    #[test]
+    fn a_pairing_that_is_not_confirmed_is_no_known_node() {
+        let home = tempfile::tempdir().unwrap();
+        let nodes = config_dir(home.path()).join("nodes");
+        std::fs::create_dir_all(&nodes).unwrap();
+        let id = "22222222-2222-4222-8222-222222222222";
+        let mut record = json!({ "node": id, "name": "Attic", "user": "sample" });
+        for (unconfirmed, known) in [(true, 0), (false, 1)] {
+            record["unconfirmed"] = json!(unconfirmed);
+            std::fs::write(nodes.join(format!("{id}.json")), record.to_string()).unwrap();
+            assert_eq!(known_node_ids(home.path()).len(), known);
+        }
     }
 }
