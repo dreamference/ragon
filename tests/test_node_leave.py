@@ -468,6 +468,22 @@ def test_a_pairing_that_was_not_confirmed_can_be_removed(paired, monkeypatch, na
     assert (NODE in asked) is (flags == ("--yes",))
 
 
+@pytest.mark.parametrize("name", [NAME, NODE])
+def test_a_first_pairing_that_broke_off_is_removed_and_its_key_goes(nodes, capsys, name):  # noqa: F811
+    """#1756: the node took the key and nothing else yet: no certificate, row or secret."""
+    node = nodes[NODE]
+    line = f'command="serve-job --key {TAG}",restrict ssh-ed25519 K {KEY_COMMENT}\n'
+    write(node.home, ".ssh/authorized_keys", f"ssh-ed25519 OWN me\n{line}")
+    write(node.home, f"{CONFIG}/wipe-tokens", f"{TAG} digest\n")
+    NodePairing.publish({**node.record, "wipe_token": "tok", "unconfirmed": True}, confirmed=False)
+    NodePairing.known_hosts().write_text(f"{NodePairing.host_alias(NODE)} ssh-ed25519 {HOST_KEY}\n")
+    assert NodePairing.paired() == [], "the node never answered"
+    assert remove(name, "--yes") == 0, capsys.readouterr().out
+    assert (node.home / ".ssh/authorized_keys").read_text() == "ssh-ed25519 OWN me\n"
+    assert NodePairing.stored(NODE) is None and RemovedNodes.all() == []
+    assert NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
+
+
 @pytest.mark.parametrize("gone", [True, False])
 def test_another_account_with_the_key_is_asked_and_named_when_it_stays(
     paired, monkeypatch, capsys, gone
