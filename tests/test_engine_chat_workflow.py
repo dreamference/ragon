@@ -46,6 +46,12 @@ def workflow() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
+def test_hand_run_documents_enough_available_host_memory() -> None:
+    """The tiny server needs scratch space in addition to its host reserve."""
+    page = (ROOT / "docs/dev/engine-hand-run.md").read_text(encoding="utf-8")
+    assert "at least 23 GiB of available host memory" in page
+
+
 def test_triggers_cover_release_lines_the_engine_pin_and_a_manual_start() -> None:
     events = workflow()[True]  # PyYAML reads the unquoted "on" key as True.
     assert set(events) == {"push", "pull_request", "merge_group", "workflow_dispatch"}
