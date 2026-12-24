@@ -103,6 +103,7 @@ ADDRESS_KEY: Final = "address"
 
 WIPE_TOKEN_PREFIX: Final[str] = "wipe-token "  # `node authorize` prints it once (node_serve)
 PAIRING_PREFIX: Final[str] = "pairing-id "  # printed beside it: NodeSettings.pairing() of the node
+PAIRING_NOTE_PREFIX: Final[str] = "note "  # a push shows the person who pairs the rest of the line
 REMOVED_FOLDER: Final[str] = "removed"  # nodes whose removal is not finished (removed_nodes.py)
 # In such a record: when a new pairing began, which relies on the host pin.
 PIN_IN_USE: Final[str] = "pin_in_use"
@@ -1186,11 +1187,13 @@ class NodePairing:
             if cls._removal_is_open(record):
                 return False
             cls.settle(node_id)
-            if cls._verified_push(record):
-                _say("✅ The secondary is already paired through the locked key.")
-                return True
-        _say("❌ Could not verify the existing locked pairing.")
-        return False
+            verified = cls._verified_push(record)
+        if not verified:
+            _say("❌ Could not verify the existing locked pairing.")
+            return False
+        _say("✅ The secondary is already paired through the locked key.")
+        cls._certify(record)  # what a push that was cut off after its record had left to do
+        return True
 
     @classmethod
     def _removal_is_open(cls, record: dict[str, Any] | None) -> bool:
@@ -1409,10 +1412,20 @@ class NodePairing:
             if cls.record_path(node).exists() or not cls._host_keys_compatible(hosts, node, keys):
                 _say("❌ The secondary already has a pairing or a different host key.")
                 return False
-            if session.run(f"{admin} node authorize --check-primary", input_text=follow).returncode:
+            checked = session.run(f"{admin} node authorize --check-primary", input_text=follow)
+            cls._say_notes(checked.stdout)
+            if checked.returncode:
                 _say("❌ The secondary refused this primary's pairing trust.")
                 return False
             return cls._verify_and_save_push(session, admin, record, public_key, follow, probe)
+
+    @staticmethod
+    def _say_notes(output: str | None) -> None:
+        """Shows what the secondary has to say to the person who pairs, and nothing else it printed."""
+        for line in (output or "").splitlines():
+            if line.startswith(PAIRING_NOTE_PREFIX):
+                note = line.removeprefix(PAIRING_NOTE_PREFIX)
+                _say(f"The secondary says: {''.join(char for char in note if char.isprintable())}")
 
     @classmethod
     def _verify_and_save_push(
@@ -1437,6 +1450,7 @@ class NodePairing:
                 _say("❌ The secondary did not confirm the locked pairing key.")
                 return False
             followed = session.run(f"{admin} node authorize --follow-primary", input_text=follow)
+            cls._say_notes(followed.stdout)
             if followed.returncode:
                 _say("❌ The secondary could not follow this primary.")
                 return False

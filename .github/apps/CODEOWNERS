@@ -735,6 +735,7 @@
 /dreamference/node/door_node_list.py             @dreamference/nodes
 /dreamference/node/node_certificate.py           @dreamference/nodes
 /dreamference/node/node_certificate_receiver.py  @dreamference/nodes
+/dreamference/node/key_line.py                   @dreamference/nodes
 /dreamference/node/node_leave.py                 @dreamference/nodes
 /dreamference/node/removed_nodes.py              @dreamference/nodes
 /tests/test_node_leave.py                        @dreamference/nodes
@@ -919,6 +920,7 @@
 /ragon-rs/vectors/night-repo-slugs.json         @dreamference/nodes
 /ragon-rs/src/node_command.rs                    @dreamference/nodes
 /ragon-rs/src/node_pairing.rs                    @dreamference/nodes
+/ragon-rs/tests/fixtures/node_key_lines.json      @dreamference/nodes
 /ragon-rs/src/node_request.rs                    @dreamference/nodes
 /ragon-rs/src/node_model_transfer.rs             @dreamference/nodes
 /ragon-rs/model-transfer/Cargo.toml              @dreamference/nodes

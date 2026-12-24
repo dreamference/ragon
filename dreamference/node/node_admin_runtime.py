@@ -20,7 +20,7 @@ from dreamference.accounts.accounts_jwt import KEY_BITS, AccountsJwt
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.config.file_lock import FileLock
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_pairing import NODE_ID, PAIRING_PREFIX, NodePairing
+from dreamference.node.node_pairing import NODE_ID, PAIRING_NOTE_PREFIX, PAIRING_PREFIX, NodePairing
 from dreamference.node.node_settings import NodeSettings
 
 # An OpenSSH public-key comment. Older receivers ignore it and still pair normally.
@@ -125,6 +125,16 @@ class NodeAdminRuntime:
             else:
                 NodeSettings.set_self_primary()
             return cleared
+
+    @staticmethod
+    def followed() -> str:
+        """The primary this node follows, or whose Admin pin it holds; empty without one."""
+        from dreamference.node.node_admin_hop import NodeAdminHop
+
+        path = NodeAdminHop.primary_key_path()
+        return NodeSettings.pinned_primary() or (
+            NodeAdminRuntime.read_pin(path)[0] if path.is_file() else ""
+        )
 
     @classmethod
     def end_waiting(cls) -> None:
@@ -237,8 +247,6 @@ class NodeAdminRuntime:
     @classmethod
     def push_follow(cls, source: TextIO, *, check_only: bool = False) -> bool:
         """Checks or installs the primary trust delivered over the bootstrap SSH login."""
-        from dreamference.node.node_serve import NodeServe
-
         try:
             data = json.loads(source.read(REQUEST_LIMIT))
             if not isinstance(data, dict) or not all(
@@ -246,19 +254,40 @@ class NodeAdminRuntime:
             ):
                 return False
             primary, pem = cls.decode_pairing_pin(data["pin"], NodeIdentity.read())
-            if primary != str(uuid.UUID(primary)):
-                return False
             ca = data["ca"].encode("ascii")
-            if not cls._is_ca(ca):
+            if primary != str(uuid.UUID(primary)) or not cls._is_ca(ca):
                 return False
-            with cls.pin_lock() as pin:
-                followed = cls._follow_push_trust(primary, pem, ca, pin, check_only=check_only)
-                if followed and not check_only:
-                    NodeServe.name_primary(str(data.get(KEY_TAG)), primary)
-                    sys.stdout.write(f"{PAIRING_PREFIX}{NodeSettings.pairing()}\n")
-                return followed
+            tag = str(data.get(KEY_TAG))
+            return cls._follow_pushed(primary, pem, ca, tag, check_only=check_only)
         except (OSError, ValueError):
             return False
+
+    @classmethod
+    def _follow_pushed(
+        cls, primary: str, pem: bytes, ca: bytes, tag: str, *, check_only: bool
+    ) -> bool:
+        """Does what `push_follow` was asked, and tells the person who pushes what stays to be done.
+
+        Args:
+            primary: The id of the primary that pushes.
+            pem: Its Admin key.
+            ca: Its CA.
+            tag: The tag of its pairing key.
+            check_only: Only say whether this node may follow it.
+        """
+        from dreamference.node.node_serve import NodeServe
+
+        with cls.pin_lock() as pin:
+            note = cls.pairing_conflict(primary, pin)
+            followed = cls._follow_push_trust(primary, pem, ca, pin, check_only=check_only)
+            if followed and not check_only:
+                # Only that: the former primary's key stays until this one has saved the pairing.
+                NodeServe.name_primary(tag, primary)
+                note = NodeServe.staying_keys(but=tag)
+                sys.stdout.write(f"{PAIRING_PREFIX}{NodeSettings.pairing()}\n")
+        if note:
+            sys.stdout.write(f"{PAIRING_NOTE_PREFIX}{note}\n")
+        return followed
 
     @classmethod
     def _follow_push_trust(
@@ -307,7 +336,10 @@ class NodeAdminRuntime:
     @classmethod
     def pairing_conflict(cls, primary: str, path: Path) -> str | None:
         """Names the explicit role change when the accounts role or stored Admin pin conflicts."""
-        remedy = f"Run `ragon-admin node primary {primary}` here first, then repeat `node add`."
+        remedy = (
+            f"Run `ragon-admin node primary {primary}` here first, then repeat `node add` or"
+            " `node push`."
+        )
         if NodeSettings.auth_primary():
             return f"This node is itself an accounts primary. {remedy}"
         follows = NodeSettings.pinned_primary()
@@ -324,15 +356,11 @@ class NodeAdminRuntime:
         """What becomes of a former primary's SSH key, for the message that says how to leave it."""
         from dreamference.node.node_serve import NodeServe
 
-        keys = NodeServe.paired_keys()
-        if tags := [tag for tag, named in keys.items() if named == primary]:
-            return f" Pairing then removes the SSH key of {primary} ({', '.join(tags)})."
-        if unnamed := [tag for tag, named in keys.items() if not named]:
-            return (
-                f" The SSH key of {primary} was paired by an earlier version and stays: remove its"
-                f" line from {NodeServe.authorized_keys()} (one of {', '.join(unnamed)})."
-            )
-        return ""
+        tags = [tag for tag, named in NodeServe.paired_keys().items() if named == primary]
+        if tags:
+            return f" The new pairing removes the SSH key of {primary} ({', '.join(tags)})."
+        staying = NodeServe.staying_keys()
+        return f" No SSH key here names {primary}. {staying}" if staying else ""
 
     @classmethod
     def keep_pin(cls, path: Path, primary: str, pem: bytes) -> bool:
