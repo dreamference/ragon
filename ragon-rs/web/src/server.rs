@@ -2821,7 +2821,7 @@ async fn project_folder(State(server): State<Arc<Server>>, headers: HeaderMap, b
         return project_refusal(&crate::project_folders::Refusal::NoName);
     }
     match crate::project_folders::create(&server.config.codex_home, &project_account(&server), &name) {
-        Ok(path) => json_response(StatusCode::OK, json!({ "path": path.to_string_lossy() })),
+        Ok(path) => json_response(StatusCode::OK, json!({ "path": crate::relay::plain_path(path.to_string_lossy().into_owned()) })),
         Err(refusal) => project_refusal(&refusal),
     }
 }
