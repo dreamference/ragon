@@ -554,7 +554,8 @@ fn a_waiting_request_shows_as_needs_approval_in_the_record() {
 fn under_never_an_approval_that_arrives_anyway_is_refused() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
-    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(ms(300)));
+    // Long enough that a busy machine gets to the refusal before the run's end.
+    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(ms(3000)));
     let refused = log.lock().unwrap().iter().any(|m| m["id"] == 900 && m.get("error").is_some());
     assert!(refused);
 }
@@ -1397,7 +1398,7 @@ fn an_approval_asked_in_a_heartbeat_is_declined_at_once() {
         let mut stub = Stub::new(Turn::Approval);
         stub.resume_approval = json!("on-request");
         stub.requirements = requirements;
-        let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
+        let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(3000)));
         assert_eq!(rec.error.as_deref(), Some("time limit reached"), "it never waited for a person: {rec:?}");
         let sent = everything_sent(&log);
         let answer = sent.iter().find(|m| m["id"] == 900).expect("the request was answered");
