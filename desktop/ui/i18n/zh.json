@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "此节点上的版本已更改。没有回滚任何内容。请检查这两个版本，然后重试。",
   "admin.updates.updatesText.disabled": "此节点上的更新回滚已关闭。没有更改任何内容。",
   "admin.updates.updatesText.conflict": "此节点的更新或回滚尚未完成。没有更改任何内容。",
-  "admin.updates.updatesText.failed": "回滚未能开始。",
-  "admin.shell.en.serverRequests": "运行中的请求",
-  "admin.shell.en.serverRequestCounts": "{active} 个活动，{waiting} 个等待",
-  "admin.shell.en.serverRequestCountsOnly": "此节点只报告数量，不提供每个请求的单独一行。",
-  "admin.shell.en.serverNoRequests": "当前没有请求。",
-  "admin.shell.en.serverRequestsMore": "仅显示前 {shown} 个请求。",
-  "admin.shell.en.serverRequestRow": "{id}：已读取 {done}/{total}（{share}），缓存 {cached}，已生成 {generated}",
-  "admin.shell.en.serverRequestWaited": "已等待 {seconds} 秒",
-  "admin.shell.en.serverRequestReasons.queue": "排队中",
-  "admin.shell.en.serverRequestReasons.memory": "等待内存",
-  "admin.shell.en.serverRequestReasons.session": "等待会话",
-  "admin.shell.en.serverRequestReasons.other": "等待中"
+  "admin.updates.updatesText.failed": "回滚未能开始。"
 }

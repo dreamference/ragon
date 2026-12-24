@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "इस नोड पर संस्करण बदल गए हैं। कुछ भी वापस नहीं लिया गया। दोनों संस्करण जाँचें और फिर कोशिश करें।",
   "admin.updates.updatesText.disabled": "इस नोड पर अपडेट रोलबैक बंद कर दिया गया था। कुछ भी नहीं बदला गया।",
   "admin.updates.updatesText.conflict": "इस नोड का कोई अपडेट या रोलबैक पूरा नहीं हुआ है। कुछ भी नहीं बदला गया।",
-  "admin.updates.updatesText.failed": "रोलबैक शुरू नहीं हुआ।",
-  "admin.shell.en.serverRequests": "चल रहे अनुरोध",
-  "admin.shell.en.serverRequestCounts": "{active} सक्रिय, {waiting} प्रतीक्षा में",
-  "admin.shell.en.serverRequestCountsOnly": "यह नोड केवल संख्या बताता है, हर अनुरोध की अलग पंक्ति नहीं।",
-  "admin.shell.en.serverNoRequests": "अभी कोई अनुरोध नहीं है।",
-  "admin.shell.en.serverRequestsMore": "केवल पहले {shown} अनुरोध दिखाए गए हैं।",
-  "admin.shell.en.serverRequestRow": "{id}: {total} में से {done} पढ़े गए ({share}), कैश से {cached}, बनाए गए {generated}",
-  "admin.shell.en.serverRequestWaited": "{seconds} सेकंड प्रतीक्षा की",
-  "admin.shell.en.serverRequestReasons.queue": "कतार में",
-  "admin.shell.en.serverRequestReasons.memory": "मेमोरी की प्रतीक्षा में",
-  "admin.shell.en.serverRequestReasons.session": "सत्र की प्रतीक्षा में",
-  "admin.shell.en.serverRequestReasons.other": "प्रतीक्षा में"
+  "admin.updates.updatesText.failed": "रोलबैक शुरू नहीं हुआ।"
 }

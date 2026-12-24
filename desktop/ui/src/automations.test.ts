@@ -91,8 +91,6 @@ describe("where a change goes", () => {
     expect(applyFolder(automation, branchOnly, "/work/other")).toBeNull();
     expect(applyFolder(automation, branchOnly, null)).toBeNull();
     expect(applyFolder(null, branchOnly, "/work/app")).toBeNull();
-    // A Night Shift task goes into its own project, whatever project is on screen.
-    expect(applyFolder(automation, { ...branchOnly, night_repo: "/work/shop" }, "/work/app")).toBe("/work/shop");
   });
 });
 

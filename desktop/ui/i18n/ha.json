@@ -2105,16 +2105,5 @@
   "admin.updates.updatesText.stale": "Sigogin da ke kan wannan node sun canza. Ba a mayar da komai baya ba. Duba sigogin biyu ka sake gwadawa.",
   "admin.updates.updatesText.disabled": "An kashe mayar da sabuntawa baya a wannan node. Ba a canza komai ba.",
   "admin.updates.updatesText.conflict": "Sabuntawa ko mayarwa baya na wannan node bai ƙare ba. Ba a canza komai ba.",
-  "admin.updates.updatesText.failed": "Mayarwa baya ba ta fara ba.",
-  "admin.shell.en.serverRequests": "Buƙatun da ke gudana",
-  "admin.shell.en.serverRequestCounts": "{active} na aiki, {waiting} na jira",
-  "admin.shell.en.serverRequestCountsOnly": "Wannan node yana ba da ƙidaya kawai, ba layi ɗaya ga kowace buƙata ba.",
-  "admin.shell.en.serverNoRequests": "Babu buƙata a yanzu.",
-  "admin.shell.en.serverRequestsMore": "Ana nuna buƙatu {shown} na farko kawai.",
-  "admin.shell.en.serverRequestRow": "{id}: an karanta {done} daga {total} ({share}), daga cache {cached}, an samar da {generated}",
-  "admin.shell.en.serverRequestWaited": "ya jira daƙiƙa {seconds}",
-  "admin.shell.en.serverRequestReasons.queue": "yana cikin jerin",
-  "admin.shell.en.serverRequestReasons.memory": "yana jiran memori",
-  "admin.shell.en.serverRequestReasons.session": "yana jiran zama",
-  "admin.shell.en.serverRequestReasons.other": "yana jira"
+  "admin.updates.updatesText.failed": "Mayarwa baya ba ta fara ba."
 }
