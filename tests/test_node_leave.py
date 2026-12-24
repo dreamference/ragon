@@ -25,6 +25,7 @@ from dreamference.cli.dreamference_cli_controller import DreamferenceCLIControll
 from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_authority_error import ClusterAuthorityError
+from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
@@ -470,6 +471,27 @@ def test_another_account_with_the_key_is_asked_and_named_when_it_stays(
     assert asked == ["unpair"]
     assert ("its account guest may still have this machine's key" in said) is not gone
     assert ("the cluster's secrets on it are deleted" in said) is gone
+
+
+@pytest.mark.parametrize("timer", [True, False])
+def test_the_daily_run_is_promised_only_where_its_timer_runs(paired, monkeypatch, capsys, timer):
+    """#1751: a node that missed the revocation list "gets it from the daily run", timer or not."""
+    monkeypatch.setattr(ClusterCertificateTimer, "install", classmethod(lambda _cls: timer))
+    monkeypatch.setattr(NodePoolTimer, "install", classmethod(lambda _cls: not timer))
+    paired["offline"].add(OTHER)
+    assert remove(NAME, "--yes") == 0
+    said = capsys.readouterr().out
+    assert ("daily run" in said) is timer
+    assert ("`ragon-admin node certificates --renew`" in said) is not timer
+    assert OTHER_NAME in said
+
+
+def test_a_removal_leaves_a_node_that_works_the_old_way_alone(paired, monkeypatch, capsys):
+    """#1751: the daily run passes over it, so nothing may be promised of it."""
+    NodePairing._save({**NodePairing.stored(OTHER), "old_way": True})
+    paired["offline"].add(OTHER)
+    assert remove(NAME, "--yes") == 0
+    assert OTHER_NAME not in capsys.readouterr().out
 
 
 def test_a_node_that_cannot_write_its_files_is_not_said_to_have_left(paired, monkeypatch):
