@@ -19,6 +19,7 @@ import pytest
 
 from dreamference.accounts import accounts_service
 from dreamference.accounts.accounts_feedback_store import FEEDBACK_DAYS
+from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.node.node_settings import ACCOUNTS_ENABLED_VARIABLE, NodeSettings
@@ -299,3 +300,19 @@ def test_a_pinned_node_with_a_stray_store_is_not_its_own_primary(monkeypatch):
     info = ModelGate.node_info()
     assert info["primary_id"] is None and info["issuer"] is None
     assert info["follows"] == "6f1d2c3b-4a59-4e68-9f70-8a1b2c3d4e5f"
+
+
+def test_a_secondary_whose_primary_is_not_advertised_waits_with_growing_pauses(monkeypatch) -> None:
+    """Tracker #1555: the service looks again itself; it never exits for systemd to restart."""
+    answers: list[str | None] = [None] * 8 + ["https://192.0.2.1:8000"]
+    pauses: list[float] = []
+    monkeypatch.setattr(NodeSettings, "pinned_primary", staticmethod(lambda: "other-node"))
+    monkeypatch.setattr(
+        AccountsSecondary, "find_primary", classmethod(lambda _cls, _node_id: answers.pop(0))
+    )
+    monkeypatch.setattr("time.sleep", pauses.append)
+
+    secondary = AccountsService.build_secondary()
+
+    assert secondary.primary_url == "https://192.0.2.1:8000"
+    assert pauses == [5, 10, 20, 40, 80, 160, 300, 300]
