@@ -172,12 +172,14 @@ def _read(repo: Path, name: str) -> bytes:
     Raises:
         UnreadableTreeError: It is not a readable file on disk, as in a sparse checkout.
     """
+    unreadable = f"{name} is in the index and not a readable file on disk"
+    file = repo / name
+    if not file.is_file():  # before it is opened: a named pipe would block
+        raise UnreadableTreeError(unreadable)
     try:
-        return (repo / name).read_bytes()
+        return file.read_bytes()
     except OSError as error:
-        raise UnreadableTreeError(
-            f"{name} is in the index and not a readable file on disk"
-        ) from error
+        raise UnreadableTreeError(unreadable) from error
 
 
 def repository_sources(repo: Path = REPO, *, untracked: bool = True) -> dict[str, str]:
@@ -194,7 +196,7 @@ def repository_sources(repo: Path = REPO, *, untracked: bool = True) -> dict[str
             continue
         if not untracked or (repo / name).is_file():
             text = _read(repo, name).decode("utf-8", errors="replace")
-            sources[name] = text.replace("\r\n", "\n")
+            sources[name] = text.replace("\r\n", "\n").replace("\r", "\n")
     return sources
 
 
