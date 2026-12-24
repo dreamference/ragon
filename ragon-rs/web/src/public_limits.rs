@@ -829,19 +829,17 @@ impl Limiter {
         }
     }
 
-    /// An upload of `len` bytes for `account` at `now`; counts only when accepted. The day is the
-    /// UTC day of the (monotonic) time.
+    /// An upload of `len` bytes for `account` at `now`: within a file's size and the account's day.
+    /// Counts only when accepted. The day is the UTC day of the (monotonic) time.
     pub fn upload(&mut self, account: &str, len: u64, now: u64) -> Size {
-        self.upload_files(account, &[len], now)
-    }
-
-    /// The files of one request, each held to a file's size: all of them count, or none.
-    pub fn upload_files(&mut self, account: &str, files: &[u64], now: u64) -> Size {
-        let now = self.tick(now);
-        if files.iter().any(|len| *len > self.cfg.upload_file_max) {
+        if len > self.cfg.upload_file_max {
             return Size::TooLarge;
         }
-        let Some(len) = files.iter().try_fold(0u64, |sum, len| sum.checked_add(*len)) else { return Size::TooLarge };
+        self.upload_more(account, len, now)
+    }
+
+    /// `len` more bytes of a request's files, whose own sizes the caller holds.
+    pub fn upload_more(&mut self, account: &str, len: u64, now: u64) -> Size {
         let max = self.cfg.upload_account_day_max;
         let Some(d) = self.uploads_today(account, now) else { return Size::TooLarge };
         match d.bytes.checked_add(len) {
@@ -853,12 +851,11 @@ impl Limiter {
         }
     }
 
-    /// The bytes of files that came before their request broke off: they count, up to the
-    /// day's allowance, so that breaking off is no way round it.
+    /// The bytes of files that came before their request broke off: they count, also past the day's
+    /// allowance, since another upload may yet give back what it took of that.
     pub fn upload_cut(&mut self, account: &str, len: u64, now: u64) {
-        let max = self.cfg.upload_account_day_max;
         if let Some(d) = self.uploads_today(account, now) {
-            d.bytes = d.bytes.saturating_add(len).min(max);
+            d.bytes = d.bytes.saturating_add(len);
         }
     }
 
@@ -1470,15 +1467,17 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_upload_uses_up_the_day_at_most_and_gives_back_to_its_own_day_only() {
+    fn a_cut_upload_counts_whole_and_an_upload_gives_back_to_its_own_day_only() {
         let mut l = lim();
         let mb = 1u64 << 20;
-        assert_eq!(l.upload("ann", 25 * mb, 0), Size::Ok);
-        l.upload_cut("ann", 200 * mb, 0);
-        assert_eq!(l.upload("ann", 1, 0), Size::TooLarge);
-        l.upload_back("Ann", 2, 0);
-        assert_eq!(l.upload("ann", 3, 0), Size::TooLarge);
-        assert_eq!(l.upload("ann", 2, 0), Size::Ok);
+        for _ in 0..4 {
+            assert_eq!(l.upload("ann", 25 * mb, 0), Size::Ok);
+        }
+        // 5 more came than the day has; then one of the four gives back its 25.
+        l.upload_cut("ann", 5 * mb, 0);
+        l.upload_back("Ann", 25 * mb, 0);
+        assert_eq!(l.upload("ann", 20 * mb + 1, 0), Size::TooLarge);
+        assert_eq!(l.upload("ann", 20 * mb, 0), Size::Ok);
         assert_eq!(l.upload_day(86_400), 1);
         for _ in 0..4 {
             assert_eq!(l.upload("ann", 25 * mb, 86_400), Size::Ok);
