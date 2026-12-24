@@ -460,8 +460,12 @@ class ModelGate:
 
         Returns:
             bool: Whether the container started.
+
+        Raises:
+            SystemExit: The node's `config.toml` cannot be read; the gate that runs stays.
         """
         GATE_DIR.mkdir(parents=True, exist_ok=True)
+        cls.write_auth_settings()  # First: it ends the start before anything else is changed.
         GateSettings(GATE_DIR).set_aside_legacy()
         shutil.copyfile(SERVICE_SOURCE, GATE_DIR / SERVICE_COPY)
         for source in (
@@ -487,7 +491,6 @@ class ModelGate:
         cls.copy_pdf_library()
         cls.stage_tls()
         cls.write_node_info()
-        cls.write_auth_settings()
         cls.write_remote_session_features()
         cls.remove(port)
         if cls.app_server_launcher() is not None:

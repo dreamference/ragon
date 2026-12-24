@@ -5447,10 +5447,13 @@ class DreamferenceCLIController:
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
         if args.command == _ARG_SERVER and args.server_command == _ARG_START:
             # Before the log makes its files, and the sandbox check below may ask for sudo.
+            from dreamference.node.node_settings import NodeSettings
             from dreamference.node.unpaired_node import UnpairedNode
 
             try:
                 UnpairedNode.refuse_start()
+                if not getattr(args, "no_gate", False):
+                    NodeSettings.auth_enforce()  # Refuses a config.toml that cannot be read.
                 VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
             except Exception:
                 # The refusal is a SystemExit; a check that fails itself is logged like any run.

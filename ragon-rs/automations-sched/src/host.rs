@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs as _, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_MODEL_DOWN, REASON_NO_LIVE_APP_SERVER};
 use crate::place::{self, Held, Place};
+use crate::vpn;
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
@@ -265,16 +266,16 @@ enum Question {
 }
 
 /// Where `question` is asked of the machine at the base address `host`, in this order. `None` when it may
-/// not be asked: at a name on the overlay, or the overlay name of one of the nodes `known` here, nothing is
-/// asked before `ragon` has proved who is there. Below the path of the address, as a proxy may serve a
-/// machine there. Nowhere for what is no http or https address.
+/// not be asked: at a name on the overlay, the overlay name of one of the nodes `known` here, or an address that
+/// is `in_vpn`, nothing is asked before `ragon` has proved who is there. Below the path of the address, as a
+/// proxy may serve a machine there. Nowhere for what is no http or https address.
 ///
 /// Nobody asked has proved who it is, so none is sent the user info of the address, and [`asker`] verifies no
 /// certificate: a node's own is trusted under its pin alone, which `ragon` has. An answer opens nothing.
-fn asked_at(question: Question, host: &str, known: &[Option<&Node>]) -> Option<Vec<String>> {
+fn asked_at(question: Question, host: &str, known: &[Option<&Node>], in_vpn: impl FnOnce(&reqwest::Url) -> bool) -> Option<Vec<String>> {
     let Ok(mut url) = reqwest::Url::parse(host.trim()) else { return Some(Vec::new()) };
     let name = url.host_str().unwrap_or_default();
-    if known.iter().chain(&[None]).any(|node| locator::is_overlay_name(name, *node)) {
+    if known.iter().chain(&[None]).any(|node| locator::is_overlay_name(name, *node)) || in_vpn(&url) {
         return None;
     }
     Some(match question {
@@ -307,8 +308,9 @@ fn asker(question: Question) -> Option<reqwest::blocking::Client> {
 
 /// Whether the model server at `host`, on `port` unless it names one, answers `GET /health` (any answer below
 /// 500 counts: the model gate answers 401 to a caller without its token and is up). One that may not be asked
-/// ([`asked_at`]) counts as up while this machine is on the overlay: `ragon` finds out.
-pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>]) -> bool {
+/// ([`asked_at`]) counts as up while this machine is on the overlay: `ragon` finds out. `node_file` is this
+/// client's `node.json`.
+pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>], node_file: &Path) -> bool {
     let base = if host.contains("://") {
         host.to_string()
     } else if host.parse::<Ipv6Addr>().is_ok() {
@@ -318,7 +320,7 @@ pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>]) -> bool {
     } else {
         format!("http://{host}")
     };
-    let Some(urls) = asked_at(Question::Health, &base, known) else { return locator::overlay_up() };
+    let Some(urls) = asked_at(Question::Health, &base, known, |url| vpn::leads_to(url, node_file)) else { return locator::overlay_up() };
     let Some(client) = asker(Question::Health) else { return false };
     let up = |url: String| client.get(url).send().is_ok_and(|answer| answer.status().as_u16() < 500);
     if urls.into_iter().any(up) {
@@ -413,8 +415,8 @@ fn stands_for(
 /// The primary that the machine at the `saved` address says it follows, asked where and in the order the
 /// launcher asks (`ask_who` in ragon-rs/src/auth/mod.rs). What it says only turns this program away from that
 /// machine, to a primary that is known here or to none.
-fn follows(saved: &str, known: &[Option<&Node>]) -> Option<String> {
-    let mut urls = asked_at(Question::Who, saved, known)?;
+fn follows(saved: &str, known: &[Option<&Node>], node_file: &Path) -> Option<String> {
+    let mut urls = asked_at(Question::Who, saved, known, |url| vpn::leads_to(url, node_file))?;
     urls.extend(locator::door_of(saved).iter().flat_map(|door| locator::info_urls(door)));
     let client = asker(Question::Who)?;
     for url in urls {
@@ -436,9 +438,7 @@ fn is_this_machine(node: &Node) -> bool {
 
 /// Whether `ip` is an address of this machine: the system then sends from it to itself. Nothing is sent.
 fn is_own_address(ip: IpAddr) -> bool {
-    let any: IpAddr = if ip.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
-    let from = UdpSocket::bind((any, 0)).and_then(|socket| socket.connect((ip, 9)).and_then(|()| socket.local_addr()));
-    from.is_ok_and(|from| from.ip() == ip)
+    vpn::sent_from(ip) == Some(ip)
 }
 
 /// The machine the scheduler runs on.
@@ -514,7 +514,7 @@ impl HostMachine {
     fn model_server(&self) -> (String, Option<Node>) {
         let node = match &self.model_host {
             Some(host) if host.saved => {
-                let follows = |_: &Node| follows(&host.url, &[self.remembered().as_ref()]);
+                let follows = |_: &Node| follows(&host.url, &[self.remembered().as_ref()], &self.node_file());
                 stands_for(&host.url, locator::own_role().primary.as_deref(), || self.known_primary(), is_this_machine, follows)
             }
             Some(_) => None,
@@ -534,7 +534,11 @@ impl HostMachine {
 
     /// The node this client remembers.
     fn remembered(&self) -> Option<Node> {
-        locator::remembered_at(&self.codex_home.join(locator::NODE_FILE))
+        locator::remembered_at(&self.node_file())
+    }
+
+    fn node_file(&self) -> PathBuf {
+        self.codex_home.join(locator::NODE_FILE)
     }
 
     /// The primary of this client: the one of the session that started the scheduler, else the one
@@ -982,7 +986,7 @@ impl Machine for HostMachine {
 
     fn model_up(&self) -> bool {
         let (url, node) = self.model_server();
-        model_answers(&url, self.model_port, &[node.as_ref(), self.remembered().as_ref()])
+        model_answers(&url, self.model_port, &[node.as_ref(), self.remembered().as_ref()], &self.node_file())
     }
 
     /// Names the primary that this machine follows and that nothing here leads to.
@@ -1655,14 +1659,13 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         std::fs::write(dir.path().join(locator::NODE_FILE), r#"{"node": "x", "address": "192.0.2.7", "remote": "box.vpn.example"}"#).unwrap();
         let remembered = HostMachine::new(dir.path(), dir.path()).remembered();
-        let known = |address: &str| asked_at(Question::Who, &format!("http://{address}:8000"), &[remembered.as_ref()]).is_none();
+        let known = |address: &str| asked_at(Question::Who, &format!("http://{address}:8000"), &[remembered.as_ref()], |_| false).is_none();
         for name in ["box.vpn.example", "Box.vpn.example.", "ragon-0123abcd-ef01.corp.example"] {
             assert!(known(name), "{name}");
         }
         assert!(!known("192.0.2.7") && !known("node.example."));
     }
 
-    /// Tracker #1898: every request of the scheduler itself to a model server or a node.
     /// Tracker #2047: the model port is closed to the network, and the cluster's own address serves.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
@@ -1678,16 +1681,17 @@ mod tests {
             return;
         };
         let host = format!("http://[::ffff:127.0.0.1]:{}", std::env::var("RAGON_TEST_MODEL_PORT").unwrap());
-        assert_eq!(model_answers(&host, 8000, &[]), case == "serves");
+        assert_eq!(model_answers(&host, 8000, &[], Path::new("no-node.json")), case == "serves");
     }
 
+    /// Tracker #1898: every request of the scheduler itself to a model server or a node.
     #[test]
     fn what_the_scheduler_asks_by_itself_and_where() {
         let named = |remote: &str| Node { address: "192.0.2.7".to_string(), remote: remote.to_string(), ..Node::default() };
         // The model server's node, and the remembered one.
         let (used, remembered) = (named("used.vpn.example"), named("box.vpn.example"));
         let known = [Some(&used), None, Some(&remembered)];
-        let asked = |question, host: &str| asked_at(question, host, &known);
+        let asked = |question, host: &str| asked_at(question, host, &known, |_| false);
 
         for (host, who, health) in [
             // This machine itself.
@@ -1713,8 +1717,8 @@ mod tests {
             }
         }
         for question in [Question::Who, Question::Health] {
-            assert!(asked_at(question, "https://box.netbird.selfhosted:8000", &[]).is_none(), "{question:?}");
-            assert!(asked_at(question, "http://box.vpn.example:8000", &[]).is_some(), "{question:?}: a name like any other here");
+            assert!(asked_at(question, "https://box.netbird.selfhosted:8000", &[], |_| false).is_none(), "{question:?}");
+            assert!(asked_at(question, "http://box.vpn.example:8000", &[], |_| false).is_some(), "{question:?}: a name like any other here");
         }
     }
 

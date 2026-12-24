@@ -797,6 +797,18 @@ def test_a_gate_that_does_not_start_closed_gives_way_to_the_one_before(
     assert "answers on port" in capsys.readouterr().out
 
 
+def test_a_config_that_cannot_be_read_leaves_the_gate_from_before(docker):
+    """It may ask for a credential on every request, so no new gate starts (ragon-tracker#2215)."""
+    config = Path.home() / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_bytes(b"# caf\xe9\n[node]\nauth_enforce = true\n")
+    with pytest.raises(SystemExit, match="cannot be read"):
+        ClusterDoorSetup.close_model_port()
+    assert docker.answers()
+    assert docker.gates == {GATE: {"image": "image-of-before", "args": ["--old"], "up": True}}
+    assert not ModelGate.local_only()
+
+
 def test_a_port_that_stays_dead_is_not_called_open(docker, capsys):
     docker.broken = {"closed", "image-of-before"}
     assert ClusterDoorSetup.close_model_port() == 1

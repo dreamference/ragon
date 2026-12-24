@@ -158,6 +158,7 @@ def test_expire_skips_paused_and_final_tasks_and_discounts_paused_time(tmp_path:
             "done": {"status": mgc.COMPLETED, "created_at": now - 5 * limit},
         },
     }
+    tasks.save(state)
     tasks.expire(state)
     assert state["tasks"]["late"]["status"] == mgc.FAILED
     assert state["tasks"]["late"]["secret"] is None
@@ -365,5 +366,6 @@ def test_a_full_store_answers_like_an_unwritable_one(tmp_path, monkeypatch):
     state["tasks"][identifier]["paused_at"] = None
     tasks.expire(state)
     report = {"status": "completed", "diff": "+y" * 500}
+    (tmp_path / mgc.STATE_FILE).unlink()  # it says that the task ended, and that would stand
     state["tasks"][identifier].update(status=mgc.RUNNING)
     assert tasks.accept_report(state, state["tasks"][identifier], report)[0] == 503
