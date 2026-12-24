@@ -36,6 +36,10 @@ ragon-log = { path = "../log" }
 ragon-node-package = { path = "../node-package" }
 # Where the remote state lives on each platform (cli.rs `remote_record`): one source for writer and reader.
 ragon-remote-node = { path = "../remote-node" }
+# Whom this machine follows, asked of the node's service (primary_only.rs, the launcher's question). On
+# Windows also the node's name as its advertisement gives it (the DNS host name, not the 15-character
+# NetBIOS COMPUTERNAME), so the certificate and the Host check cover the name the LAN resolves.
+ragon-supervisor = { path = "../supervisor" }
 # Host-side git with the program-running config keys turned off (chat_repos.rs).
 ragon-safegit = { path = "../safegit" }
 # The pairing QR code (src/qr.rs), drawn here: no dependencies of its own, no service asked.
@@ -68,9 +72,6 @@ rustix = { version = "1", features = ["fs"] }
 ragon-node-monitor = { path = "../node-monitor" }
 
 [target.'cfg(windows)'.dependencies]
-# The node's name as its advertisement gives it (the DNS host name, not the 15-character NetBIOS
-# COMPUTERNAME), so the certificate and the Host check cover the name the LAN resolves.
-ragon-supervisor = { path = "../supervisor" }
 # Who can open the public page's own files (src/windows_access.rs); the supervisor's version.
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
