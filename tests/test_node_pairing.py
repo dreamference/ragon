@@ -1038,6 +1038,78 @@ def test_a_renewal_that_overlaps_a_change_of_primary_leaves_the_new_key(
     assert NodeServe.paired_keys() == {tags["b"]: "node-b"}
 
 
+@pytest.mark.parametrize("removing", ["x", "b"])
+def test_a_pairing_resumed_over_an_earlier_key_sees_that_a_renewal_removes_it(
+    pins, removing, monkeypatch
+):
+    """#1559: node-b's confirmed pairing counted on its earlier key while node-a's renewal removed it."""
+    from dreamference.advisor.link_authorization import LinkAuthorization
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+    tags = {}
+    for name in ("x", "b", "a"):
+        NodeAdminRuntime.choose_primary(f"node-{name}")
+        assert NodeServe.authorize(_primary_key(f"AAAA{name}", f"node-{name}"))
+        tags[name] = NodeServe.key_tag(f"ssh-ed25519 AAAA{name}")
+    second = _primary_key("AAAAb", "node-b")
+    resumed: list[Future] = []
+
+    def resume() -> bool:
+        NodeAdminRuntime.choose_primary("node-b")
+        return NodeServe.finish_pairing(second)
+
+    def ending(_root, removed, *_args, **_options) -> None:
+        if removed == tags[removing] and not resumed:
+            resumed.append(pool.submit(resume))
+            wait(resumed, 1)  # it goes on when the renewal keeps the pairing waiting
+
+    monkeypatch.setattr(LinkAuthorization, "_end", ending)
+    with ThreadPoolExecutor(1) as pool:
+        NodeServe.serve("certificate-read", key_tag=tags["a"])
+        finished = resumed[0].result(10)
+    if removing == "x":  # node-b's key was still there, and the renewal then leaves it
+        assert finished and NodeServe.paired_keys() == {tags["b"]: "node-b"}
+        return
+    assert not finished and NodeServe.paired_keys() == {tags["a"]: "node-a"}
+    # A new request of node-b's pairs as usual.
+    assert NodeServe.authorize(second, issue_wipe=False, probe_only=True)
+    assert NodeServe.finish_pairing(second)
+    assert NodeServe.paired_keys() == {tags["b"]: "node-b"}
+
+
+def test_a_request_over_a_key_that_goes_meanwhile_leaves_the_former_one(pins, monkeypatch):
+    """#1559: node-b asked while node-a's renewal removed its key; then node-a's went as well."""
+    from dreamference.advisor.link_authorization import LinkAuthorization
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+    for name in ("b", "a"):
+        NodeAdminRuntime.choose_primary(f"node-{name}")
+        assert NodeServe.authorize(_primary_key(f"AAAA{name}", f"node-{name}"))
+    first, second = (NodeServe.key_tag(f"ssh-ed25519 AAAA{name}") for name in "ab")
+    looked, go_on, interval = threading.Event(), threading.Event(), NodeServe._stage_interval
+
+    def held(tag, **options):
+        if tag == first:  # node-b's request has looked, and waits
+            looked.set()
+            assert go_on.wait(10)
+        return interval(tag, **options)
+
+    def ending(_root, removed, *_args, **_options) -> None:
+        if removed == second:
+            NodeAdminRuntime.choose_primary("node-b")
+            asked.append(pool.submit(NodeServe.end_former, second))
+            assert looked.wait(10)
+
+    asked: list[Future] = []
+    monkeypatch.setattr(NodeServe, "_stage_interval", staticmethod(held))
+    monkeypatch.setattr(LinkAuthorization, "_end", ending)
+    with ThreadPoolExecutor(1) as pool:
+        NodeServe.end_former(first)
+        go_on.set()
+        asked[0].result(10)
+    assert NodeServe.paired_keys() == {first: "node-a"}
+
+
 def test_a_pairing_that_was_overtaken_removes_no_key(pins, monkeypatch):
     """#1559: node-a's request is finished here just as the node goes over to node-b."""
     from dreamference.node.node_admin_runtime import NodeAdminRuntime

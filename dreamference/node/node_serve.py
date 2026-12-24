@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.key_line import KeyLine
+from dreamference.node.key_stays_error import KeyStaysError
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
     INFO_OPERATION,
@@ -121,10 +122,6 @@ def _say(message: str, stream=None, flush: bool = False) -> None:
         flush: Flush the stream after the line.
     """
     print(message, file=stream, flush=flush)
-
-
-class KeyStaysError(Exception):
-    """A key that looked like a former primary's is not one, or is no longer the asker's to remove."""
 
 
 class NodeServe:
@@ -351,8 +348,10 @@ class NodeServe:
             if reason := NodeAdminRuntime.pairing_refusal(public_key, NodeIdentity.ensure()):
                 _say(f"❌ {reason}")
                 return False
-            if primary:
-                cls.name_primary(tag, primary)
+            # The pin is written, so no other primary removes the key from here on. Before, a former
+            # one's renewal may have done it since the look above.
+            if primary and not cls.name_primary(tag, primary):
+                return False
         # `authorize` takes the lock of the pin first, so this holds no lock; it looks again.
         elif f"{PAIRING_PROBE_PREFIX}{tag}" not in keys or not cls.authorize(
             public_key, issue_wipe=False, staged_only=True
@@ -426,14 +425,20 @@ class NodeServe:
         read here, under the lock of the keys: read before, it can be out of date for a newer key.
 
         Raises:
-            KeyStaysError: This node no longer follows `primary`, or the key is no former primary's.
+            KeyStaysError: This node no longer follows `primary`, that one has no key here itself, or
+                the key is no former primary's.
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
         with LinkAuthorization.or_busy(cls.keys_lock()):
+            keys = cls.paired_keys()
+            has_own = any(
+                named == primary and not own.startswith(PAIRING_PROBE_PREFIX)
+                for own, named in keys.items()
+            )
             follows = NodeAdminRuntime.followed()
-            if follows != primary or cls.paired_keys().get(tag, "") in ("", primary):
+            if follows != primary or not has_own or keys.get(tag, "") in ("", primary):
                 raise KeyStaysError
             yield
 
@@ -464,16 +469,20 @@ class NodeServe:
             cls._try_revoke_former(primary)
 
     @classmethod
-    def name_primary(cls, tag: str, primary: str) -> None:
+    def name_primary(cls, tag: str, primary: str) -> bool:
         """Marks an authorised key as this primary's.
 
         Args:
             tag: The key's tag; one that is not authorised here changes nothing.
             primary: The id of the primary this node follows from now on.
+
+        Returns:
+            bool: Whether the key is authorised here, looked at under the lock of the keys.
         """
-        if cls.paired_keys().get(tag, primary) == primary:
-            return
         with cls.keys_lock():
+            before = cls.paired_keys().get(tag)
+            if before is None or before == primary:
+                return before is not None
             path = cls.authorized_keys()
             named = [
                 key.naming(primary) if (key := KeyLine.read(line)) and key.tag == tag else line
@@ -483,6 +492,7 @@ class NodeServe:
             staging.write_text("\n".join(named) + "\n", encoding="utf-8")
             staging.chmod(0o600)
             staging.replace(path)
+            return True
 
     @classmethod
     def wipe_tokens(cls) -> Path:
