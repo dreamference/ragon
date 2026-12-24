@@ -88,7 +88,7 @@ test("Settings stands in the window's frame: its list and its page have the boxe
   }
 });
 
-test("a plain button of Settings has one shape on every page: 28 px, grey, no line, 13 px (tracker #79)", async () => {
+test("every page of Settings starts 40 px under its heading, and its plain buttons have one shape and stand apart (tracker #79)", async () => {
   const { page, close } = await open();
   try {
     await page.keyboard.press("ControlOrMeta+,");
@@ -103,6 +103,17 @@ test("a plain button of Settings has one shape on every page: 28 px, grey, no li
         return [el.textContent, [Math.round(el.getBoundingClientRect().height), s.borderTopColor, s.borderTopLeftRadius, s.fontSize, s.backgroundColor === "rgb(255, 255, 255)" ? "white" : "grey"].join(" ")];
       }));
       seen += found.length;
+      // Under the heading, or under the line of help which belongs to it, the first block starts at one distance.
+      const gap = await page.locator(".settings-page").evaluate((el) => {
+        const flat = [...el.children].flatMap((child) => child.matches(".extensions-embedded") ? [...child.children] : [child]).filter((child) => (child as HTMLElement).checkVisibility());
+        const head = flat.findIndex((child) => child.matches("h3"));
+        if (head < 0) return 40;
+        const last = flat[head + 1]?.matches("p, .page-subtitle") ? head + 1 : head;
+        return Math.round(flat[last + 1].getBoundingClientRect().top - flat[last].getBoundingClientRect().bottom);
+      });
+      if (gap !== 40) odd.push(`${name}: the first block is ${gap} px under the heading`);
+      const near = await page.locator(".settings-page button:not([class]) + button:not([class])").evaluateAll((all) => all.filter((el) => el.checkVisibility() && !el.closest(".segmented") && el.getBoundingClientRect().left - el.previousElementSibling!.getBoundingClientRect().right < 6 && el.getBoundingClientRect().top === el.previousElementSibling!.getBoundingClientRect().top).map((el) => el.textContent));
+      odd.push(...near.map((text) => `${name}: ${text} touches the button before it`));
       odd.push(...found.filter(([, look]) => look !== "28 rgba(0, 0, 0, 0) 12.5px 13px grey").map(([text, look]) => `${name}: ${text}: ${look}`));
     }
     expect(seen).toBeGreaterThan(5);
