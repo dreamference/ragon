@@ -166,7 +166,7 @@ pub fn install(settings: Settings, role: Role) -> io::Result<()> {
 }
 
 /// Remove the service and the program, whatever the switch says; with `folder` the watchdog's own
-/// folder too. All of it is tried, and the first failure is reported.
+/// folder too. The first failure is reported, and the program stays then, to be run again.
 ///
 /// # Errors
 /// Something could not be removed.
