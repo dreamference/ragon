@@ -506,6 +506,15 @@ mod tests {
         (repo, marker)
     }
 
+    /// `gpg.ssh.defaultKeyCommand` arrived with SSH signing in git 2.34 (Apple Git 2.32.1 lacks it).
+    fn git_runs_key_command() -> bool {
+        let out = Command::new("git").arg("version").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let number = text.split_whitespace().nth(2).unwrap_or_default();
+        let mut parts = number.split('.').map(|part| part.parse::<u32>().unwrap());
+        (parts.next().unwrap(), parts.next().unwrap()) >= (2, 34)
+    }
+
     #[test]
     fn a_git_proxy_and_a_signing_key_command_in_the_checkout_never_run() {
         // Control: plain git runs both programs from this config.
@@ -516,7 +525,10 @@ mod tests {
         plain_git(&["-c", "core.gitProxy=", "ls-remote", "git://127.0.0.1:1/x"]);
         plain_git(&["commit", "-q", "--allow-empty", "-m", "m"]);
         let ran = fs::read_to_string(&marker).unwrap_or_default();
-        assert!(ran.contains("ran-proxy") && ran.contains("ran-keycommand"), "control ran: {ran:?}");
+        assert!(ran.contains("ran-proxy"), "control ran: {ran:?}");
+        if git_runs_key_command() {
+            assert!(ran.contains("ran-keycommand"), "control ran: {ran:?}");
+        }
 
         let (repo, marker) = proxy_and_key_command("proxy");
         let _ = output(&repo, &["ls-remote", "git://127.0.0.1:1/x"]);
