@@ -172,10 +172,9 @@ pub fn install(settings: Settings, role: Role) -> io::Result<()> {
 pub fn uninstall(folder: Option<&Path>) -> io::Result<()> {
     require_administrator()?;
     let program = program()?;
-    let service = remove_service(&program.to_string_lossy());
-    let program = remove_program(&program);
-    let folder = folder.map_or(Ok(()), |folder| gone(fs::remove_dir_all(folder)));
-    service.and(program).and(folder)
+    crate::take_back(remove_service(&program.to_string_lossy()), folder, || {
+        remove_program(&program)
+    })
 }
 
 fn remove_service(program: &str) -> io::Result<()> {
