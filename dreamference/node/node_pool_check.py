@@ -36,9 +36,10 @@ from dreamference.node.group_endpoint.door_nodes import SERVED_FILE
 from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import NodeReport
+from dreamference.node.key_accounts import UNCONFIRMED
 from dreamference.node.node_certificate import NODE_TIMEOUT_S, NodeCertificate
 from dreamference.node.node_first_model import IN_USE, LEFT_ALONE
-from dreamference.node.node_pairing import INFO_OPERATION, NODE_ID, UNCONFIRMED, NodePairing
+from dreamference.node.node_pairing import INFO_OPERATION, NODE_ID, NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_self_test import GENERATION_S, REPORT_S, NodeSelfTest
 from dreamference.node.node_serve import FIRST_MODEL_OPERATION
