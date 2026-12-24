@@ -419,6 +419,23 @@ fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slo
     assert_eq!(machine.running(true), 0);
     let logged_admin = std::fs::read_to_string(&admin_log).unwrap();
     assert_eq!(logged_admin.trim(), "night run --until 07:00|night-shift|run-win-1");
+    // AU-4: a window with no `window_end` ends at the automation default 08:00 (20:00-08:00), not
+    // Night Shift's own 01:00-07:00; Night Shift keeps its own best-of-3 (no `--best-of` in the argv).
+    assert_eq!(Sidecar { window_end: None, ..win_sc.clone() }.effective_window_end(), Some("08:00"));
+    assert_eq!(Sidecar { window_end: Some("  ".into()), ..win_sc.clone() }.effective_window_end(), Some("08:00"));
+    assert_eq!(win_sc.effective_window_end(), Some("07:00"));
+    std::fs::remove_file(&admin_log).unwrap();
+    let bare = Sidecar { window_end: None, ..win_sc.clone() };
+    let bare_rec = RunRecord::starting("run-win-2", "night-shift", now, now, Some("local".to_string()));
+    store.save_run(&bare_rec).unwrap();
+    machine.start(&win_file, &bare, &bare_rec).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while machine.running(true) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+        machine.refresh();
+    }
+    let bare_log = std::fs::read_to_string(&admin_log).unwrap();
+    assert_eq!(bare_log.trim(), "night run --until 08:00|night-shift|run-win-2");
     let settled_win = store.load_run("night-shift", "run-win-1").unwrap();
     assert_eq!(settled_win.state, RunState::Done);
     assert!(settled_win.archived);
@@ -1048,13 +1065,13 @@ fn night_window_with_two_admins(first: &str, second: &str) -> String {
 #[cfg(unix)]
 #[test]
 fn the_night_window_takes_the_first_ragon_admin_on_the_path_that_can_run() {
-    assert_eq!(night_window_with_two_admins("first", "second"), "night run\n");
+    assert_eq!(night_window_with_two_admins("first", "second"), "night run --until 08:00\n");
 }
 
 #[cfg(unix)]
 #[test]
 fn a_ragon_admin_of_the_home_folder_that_cannot_run_does_not_hide_one_that_can() {
-    assert_eq!(night_window_with_two_admins(".local/bin", "second"), "night run\n");
+    assert_eq!(night_window_with_two_admins(".local/bin", "second"), "night run --until 08:00\n");
 }
 
 #[cfg(not(target_os = "linux"))]
