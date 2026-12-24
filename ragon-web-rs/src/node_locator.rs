@@ -519,7 +519,8 @@ pub fn node_id_file() -> Option<PathBuf> {
     Some(windows_state_dir(std::env::var_os("ProgramData"))?.join("node-id"))
 }
 
-/// Whether this machine is a node: it then uses its own services on loopback and never browses.
+/// Whether this account has the id that marks this machine as a node. Another account may have none on
+/// a machine that is one: which server a program uses is decided by [`own_role`].
 pub fn is_node() -> bool {
     node_id_file().is_some_and(|path| is_node_at(&path))
 }
@@ -529,20 +530,35 @@ pub fn is_node_at(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|text| !text.trim().is_empty())
 }
 
-/// The id of the primary this machine follows, when it is a node of a cluster. Every client on it
-/// then uses that primary and not this machine's own services (specs/DREAMFERENCE_FRONTDOOR.md §1).
-pub fn own_primary() -> Option<String> {
-    own_primary_beside(home_dir().as_deref(), || {
+/// What the installed node's service says to every account of the machine: `None` without a service,
+/// `Some(None)` when it follows nobody, and otherwise the id of its primary, which is empty when that
+/// cannot be told.
+pub type ServiceSays = Option<Option<String>>;
+
+/// What this machine is to the programs that run on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnRole {
+    /// Whether it is a node: this account has its id ([`is_node`]), or a node's service is installed.
+    pub is_node: bool,
+    /// The id of the primary it follows, when it is a node of a cluster; empty when that cannot be
+    /// told. Every client on it then uses that primary and not this machine's own services
+    /// (specs/DREAMFERENCE_FRONTDOOR.md §1).
+    pub primary: Option<String>,
+}
+
+/// This machine's [`OwnRole`]. Both parts come from one question to the service.
+pub fn own_role() -> OwnRole {
+    own_role_beside(is_node(), home_dir().as_deref(), || {
         SERVICE_PRIMARY.get().and_then(|ask| ask())
     })
 }
 
-static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> Option<String>> = std::sync::OnceLock::new();
+static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> ServiceSays> = std::sync::OnceLock::new();
 
 /// Gives this program the way to ask whom the installed node's service follows. That service of a Mac
 /// or Windows node has an account of its own and keeps the pin itself, so no person's home has it. What
 /// it says is read by a crate that is too large for this one (`ragon_supervisor::followed_primary`).
-pub fn set_service_primary(ask: fn() -> Option<String>) {
+pub fn set_service_primary(ask: fn() -> ServiceSays) {
     let _ = SERVICE_PRIMARY.set(ask);
 }
 
@@ -551,19 +567,34 @@ pub fn asks_service() -> bool {
     SERVICE_PRIMARY.get().is_some()
 }
 
-/// [`own_primary`] for the account whose home is `home`, on a machine whose installed `service` says
-/// whom it follows: an empty id when that cannot be told, `None` when it follows nobody or there is none.
-pub fn own_primary_beside(
+/// [`own_role`] for the account whose home is `home`, which has this machine's id or not (`is_node`),
+/// on a machine whose installed `service` says whom it follows. A machine with such a service is a
+/// node, also for an account that cannot see its id: a Mac keeps that in the service's home.
+pub fn own_role_beside(
+    is_node: bool,
     home: Option<&Path>,
-    service: impl FnOnce() -> Option<String>,
-) -> Option<String> {
-    match home.and_then(own_primary_at) {
-        Some(id) if !id.is_empty() => Some(id),
-        own => service().or(own),
+    service: impl FnOnce() -> ServiceSays,
+) -> OwnRole {
+    let own = home.and_then(own_primary_at);
+    if own.as_ref().is_some_and(|id| !id.is_empty()) {
+        return OwnRole {
+            is_node,
+            primary: own,
+        };
+    }
+    match service() {
+        None => OwnRole {
+            is_node,
+            primary: own,
+        },
+        Some(follows) => OwnRole {
+            is_node: true,
+            primary: follows.or(own),
+        },
     }
 }
 
-/// [`own_primary`] for the account whose home is `home`. A node without Python (macOS, Windows)
+/// The primary that the account whose home is `home` knows of. A node without Python (macOS, Windows)
 /// keeps its primary only with the key it pinned at pairing. The id is empty when that pin is there
 /// but names nobody ([`announced_primary`]): it follows a primary then, though not which.
 pub fn own_primary_at(home: &Path) -> Option<String> {
@@ -628,11 +659,12 @@ pub fn remote_node() -> Option<Node> {
 /// [`remote_node`] for a program that keeps its own Ragon home: `remembered` is the node noted
 /// there ([`remembered_at`]).
 pub fn remote_node_beside(remembered: Option<Node>) -> Option<Node> {
+    let own = own_role();
     let node = node_beside(
         std::env::var(PIN_ENV).ok().as_deref(),
         std::env::var(SESSION_ENV).ok().as_deref(),
-        is_node(),
-        own_primary().as_deref(),
+        own.is_node,
+        own.primary.as_deref(),
         remembered,
         follows,
     )?;
@@ -2770,7 +2802,8 @@ mod tests {
         let settings = home.join(".config/dreamference/node-advertise.json");
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
         let beside = |service: Option<&str>| {
-            own_primary_beside(Some(&home), || service.map(str::to_string)).unwrap_or("nobody".into())
+            let role = own_role_beside(true, Some(&home), || Some(service.map(str::to_string)));
+            role.primary.unwrap_or("nobody".into())
         };
         for said in [None, Some(""), Some("theirs")] {
             assert_eq!(beside(said), said.unwrap_or("nobody"));
@@ -2778,7 +2811,36 @@ mod tests {
         std::fs::write(&settings, r#"{"primary": "mine"}"#).unwrap();
         assert_eq!(beside(Some("theirs")), "mine");
         let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(own_primary_beside(None, || Some("theirs".into())).as_deref(), Some("theirs"));
+        let theirs = own_role_beside(true, None, || Some(Some("theirs".into())));
+        assert_eq!(theirs.primary.as_deref(), Some("theirs"));
+    }
+
+    /// Tracker #2004: a second login of a Mac node, whose id is in the home of the service.
+    #[test]
+    fn a_machine_with_a_nodes_service_is_a_node_for_an_account_without_its_id() {
+        let role = |is_node, service: ServiceSays| {
+            let role = own_role_beside(is_node, None, || service);
+            (role.is_node, role.primary)
+        };
+        let leads = |(is_node, primary): (bool, Option<String>)| {
+            let remembered = Node {
+                node: "another".into(),
+                address: "192.0.2.3".into(),
+                ..Node::default()
+            };
+            node_beside(None, None, is_node, primary.as_deref(), Some(remembered), |_| None)
+                .map(|node| node.address)
+        };
+        assert_eq!(role(false, None), (false, None), "a client");
+        assert_eq!(leads(role(false, None)).as_deref(), Some("192.0.2.3"));
+        assert_eq!(role(true, None), (true, None), "a node without a service");
+        assert_eq!(role(false, Some(None)), (true, None), "it follows nobody");
+        assert_eq!(leads(role(false, Some(None))), None, "its own server");
+        for id in ["", "theirs"] {
+            let paired = role(false, Some(Some(id.into())));
+            assert_eq!(paired, (true, Some(id.to_string())));
+            assert_eq!(leads(paired).as_deref(), Some("primary-not-known.invalid"));
+        }
     }
 
     #[test]
