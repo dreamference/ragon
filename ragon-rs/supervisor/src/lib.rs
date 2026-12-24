@@ -7,6 +7,8 @@
 pub mod advisor_pair;
 pub mod canary;
 pub mod cli;
+#[cfg(unix)]
+pub mod common_folder;
 pub mod confine;
 pub mod core;
 pub mod counters;

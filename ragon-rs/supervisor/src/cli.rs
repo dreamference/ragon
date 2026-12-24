@@ -1308,6 +1308,7 @@ mod mac {
     use std::process::Command;
 
     use super::{Options, run_args, supervisor_running, wait_for};
+    use crate::common_folder;
     use crate::macos_launchd::{self as launchd, Kind, Step};
     use crate::macos_power as power;
 
@@ -1502,19 +1503,10 @@ mod mac {
         }
     }
 
-    /// Makes [`launchd::COMMON_DIR`] for `account` where the installer made none. One that is there
-    /// stays as it is: the account may have put a link in its place, and root follows none.
-    fn make_common_folder(account: &str) -> Result<(), String> {
-        let (home, folder) = (Path::new(launchd::NODE_HOME), Path::new(launchd::COMMON_DIR));
-        let config = home.join(".config");
-        if folder.symlink_metadata().is_ok() || config.is_symlink() {
-            return Ok(());
-        }
-        let made = std::fs::create_dir_all(folder).and_then(|()| {
-            [home, &config, folder].iter().try_for_each(|at| std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)))
-        });
-        made.map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
-        run("chown", &["-h".into(), account.to_string(), folder.display().to_string()])
+    /// Gives [`launchd::COMMON_DIR`] to the service's account, whoever had it before.
+    fn give_common_folder(uid: u32) -> Result<(), String> {
+        let own = |at: &Path, uid: u32| std::os::unix::fs::lchown(at, Some(uid), None);
+        common_folder::give(Path::new(launchd::NODE_HOME), uid, own).map_err(|e| format!("cannot give {} to the service's account: {e}", launchd::COMMON_DIR))
     }
 
     fn install_steps(opts: &Options) -> Result<(), String> {
@@ -1537,7 +1529,7 @@ mod mac {
         std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o755)).map_err(|e| fail("cannot chmod", e))?;
         run("chown", &[account.clone(), state.display().to_string()])?;
         if kind == Kind::Daemon {
-            make_common_folder(&account)?;
+            give_common_folder(uid)?;
         }
         // The mains settings from before the first install, kept (root's file) for the uninstall;
         // a reinstall keeps the original values.
@@ -1619,6 +1611,9 @@ mod mac {
             }
             let _ = std::fs::remove_file(&saved);
         }
+        // The pairing stays in the state folder; its service says it again when it is installed again.
+        common_folder::forget(Path::new(launchd::NODE_HOME))
+            .map_err(|e| format!("cannot delete {} in {}: {e}", launchd::FACT_FILE, launchd::COMMON_DIR))?;
         println!("removed {}; the state directory {} is kept", launchd::label_for(&opts.name), opts.state_dir.display());
         Ok(())
     }

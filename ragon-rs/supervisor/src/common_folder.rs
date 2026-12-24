@@ -1,0 +1,160 @@
+//! The folder in which the node's service tells the other accounts whom it follows when they cannot
+//! enter its state folder ([`crate::macos_launchd::COMMON_DIR`]): `.config/dreamference` in the
+//! node's home. `server install` gives it to the service's account, `server uninstall` takes the
+//! file away (#1738). An account that had it may have put a link anywhere below the home, which is
+//! root's, so root takes each level before it looks into it, and follows no link.
+
+use std::fs::{self, Permissions};
+use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::macos_launchd::FACT_FILE;
+
+const ROOT: u32 = 0;
+
+/// The two levels below `home`, the upper one first.
+fn levels(home: &Path) -> [PathBuf; 2] {
+    let config = home.join(".config");
+    let folder = config.join("dreamference");
+    [config, folder]
+}
+
+/// Makes the folder in `home` for the account `uid`, or gives it that of the service that was
+/// installed before, without what that one said last: the new service says its own when it starts.
+/// The other files there stay as they are, and so does everything when a level is a link. `own`
+/// gives one path, and never what a link there names, to an account.
+///
+/// # Errors
+/// A level could not be made or given away, or the former service's word could not be deleted.
+pub fn give(home: &Path, uid: u32, own: impl Fn(&Path, u32) -> io::Result<()>) -> io::Result<()> {
+    let levels = levels(home);
+    let [config, folder] = &levels;
+    if levels.iter().any(|level| level.is_symlink()) || fs::symlink_metadata(folder).is_ok_and(|held| held.uid() == uid) {
+        return Ok(());
+    }
+    fs::create_dir_all(home)?;
+    fs::set_permissions(home, Permissions::from_mode(0o755))?;
+    for level in &levels {
+        match fs::create_dir(level) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => own(level, ROOT)?,
+        }
+        // Only now nobody else can put something in its place.
+        if !fs::symlink_metadata(level)?.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{} is not a folder", level.display())));
+        }
+        fs::set_permissions(level, Permissions::from_mode(0o755))?;
+    }
+    delete(&folder.join(FACT_FILE))?;
+    own(folder, uid)?;
+    own(config, uid)
+}
+
+/// Takes away what a service that is uninstalled said in `home`.
+///
+/// # Errors
+/// The file is there and could not be deleted.
+pub fn forget(home: &Path) -> io::Result<()> {
+    let levels = levels(home);
+    if levels.iter().any(|level| level.is_symlink()) { Ok(()) } else { delete(&levels[1].join(FACT_FILE)) }
+}
+
+fn delete(file: &Path) -> io::Result<()> {
+    fs::remove_file(file).or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const PAIRED: &str = r#"{"primary":"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#;
+
+    fn home(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("ragon-common-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        fs::set_permissions(&home, Permissions::from_mode(0o755)).unwrap();
+        home
+    }
+
+    /// A node is uninstalled and installed again with another account and a private state folder:
+    /// what the former service said is gone, and the new one may say its own. With root the files
+    /// really change hands and the new account writes them; without, who gets what is written down.
+    #[test]
+    fn a_new_install_with_another_account_gets_the_folder_and_not_the_former_fact() {
+        let home = home("account");
+        let [config, folder] = levels(&home);
+        let me = fs::metadata(&home).unwrap().uid();
+        let root = me == ROOT;
+        let (former, new) = if root { (1001, 1002) } else { (me, me + 1) };
+        let given = RefCell::new(Vec::new());
+        let own = |at: &Path, uid: u32| {
+            given.borrow_mut().push((at.to_path_buf(), uid));
+            if root { std::os::unix::fs::lchown(at, Some(uid), None) } else { Ok(()) }
+        };
+        give(&home, former, own).unwrap();
+        let fact = folder.join(FACT_FILE);
+        for uninstalled in [true, false] {
+            fs::write(&fact, PAIRED).unwrap();
+            fs::write(folder.join("node-id"), "the node's id").unwrap();
+            if root {
+                [&config, &folder, &fact].iter().for_each(|at| own(at, former).unwrap());
+            }
+            if uninstalled {
+                forget(&home).unwrap();
+                assert!(!fact.exists(), "uninstalled: nobody says it any more");
+                forget(&home).unwrap();
+            }
+            given.borrow_mut().clear();
+            give(&home, new, own).unwrap();
+            assert!(!fact.exists(), "it is not the new service's");
+            assert_eq!(fs::read_to_string(folder.join("node-id")).unwrap(), "the node's id");
+            // Root holds each level while it works below it, and lets go of the upper one last.
+            let steps = [(&config, ROOT), (&folder, ROOT), (&folder, new), (&config, new)].map(|(at, uid)| (at.clone(), uid));
+            assert_eq!(*given.borrow(), steps);
+            if root {
+                use std::os::unix::process::CommandExt;
+                let says = |uid| std::process::Command::new("sh").args(["-c", "echo new > \"$0.tmp\" && mv \"$0.tmp\" \"$0\""]).arg(&fact).uid(uid).gid(uid).stderr(std::process::Stdio::null()).status().unwrap().success();
+                assert!(says(new), "the new account says its own");
+                assert!(!says(former), "the former one no more");
+            }
+        }
+        given.borrow_mut().clear();
+        fs::write(&fact, PAIRED).unwrap();
+        if root {
+            [&config, &folder].iter().for_each(|at| own(at, new).unwrap());
+        }
+        given.borrow_mut().clear();
+        give(&home, if root { new } else { me }, own).unwrap();
+        assert!(fact.exists() && given.borrow().is_empty(), "installed again with the same account: as it was");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_link_that_an_account_left_there_is_not_followed() {
+        for level in [0, 1] {
+            let home = home(&format!("link-{level}"));
+            let elsewhere = home.join("elsewhere");
+            fs::create_dir_all(elsewhere.join("dreamference")).unwrap();
+            let facts = [elsewhere.join(FACT_FILE), elsewhere.join("dreamference").join(FACT_FILE)];
+            facts.iter().for_each(|fact| fs::write(fact, PAIRED).unwrap());
+            let link = &levels(&home)[level];
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, link).unwrap();
+            let me = fs::metadata(&home).unwrap().uid();
+            let touched = RefCell::new(Vec::new());
+            let own = |at: &Path, _: u32| {
+                touched.borrow_mut().push(at.to_path_buf());
+                Ok(())
+            };
+            give(&home, me + 1, own).unwrap();
+            forget(&home).unwrap();
+            assert!(facts.iter().all(|fact| fact.exists()), "nothing behind the link changes");
+            assert!(touched.borrow().iter().all(|at| levels(&home).contains(at)), "{touched:?}");
+            assert!(link.is_symlink());
+            fs::remove_dir_all(&home).unwrap();
+        }
+    }
+}
