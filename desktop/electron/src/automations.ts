@@ -1401,12 +1401,16 @@ function schedulerTicks(codexHome: string, nowMs: number): boolean {
 
 /**
  * What this computer's own store says where nothing runs a schedule (`not_run_here`), or null. On Linux
- * `ragon web` is there from the installation; a Mac's runs once its user started it.
+ * `ragon web` is there from the installation; on a Mac and on Windows it runs once its user started it,
+ * and on Windows its scheduler waits for the sandbox.
  */
 function notRunHere(platform: NodeJS.Platform, codexHome: string): string | null {
   if (platform === "linux") return null;
-  if (platform !== "darwin") return "Scheduled automations run on Linux and macOS only. Nothing on this computer runs them.";
-  return schedulerTicks(codexHome, Date.now()) ? null : "Nothing on this Mac runs scheduled automations now. Start `ragon web` with `ragon web start`.";
+  if (platform !== "darwin" && platform !== "win32") return "Scheduled automations run on Linux, macOS and Windows only. Nothing on this computer runs them.";
+  if (schedulerTicks(codexHome, Date.now())) return null;
+  return platform === "darwin"
+    ? "Nothing on this Mac runs scheduled automations now. Start `ragon web` with `ragon web start`."
+    : "Nothing on this PC runs scheduled automations now. Start `ragon web` with `ragon web start`; it runs them only in the elevated Windows sandbox, which install.ps1 sets up.";
 }
 
 /** Refuses to save an automation, or to resume one, that nothing here would ever run. */
