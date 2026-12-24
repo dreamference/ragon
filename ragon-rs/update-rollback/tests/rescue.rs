@@ -128,6 +128,31 @@ fn the_set_up_leaves_the_program_at_one_path_and_says_where_the_installation_is(
     }
 }
 
+/// What `ragon-containers.service` runs. This installation has no node, so no container is looked at.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_containers_are_started_only_by_files_that_no_user_can_write() {
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = set_up(root.path(), &place, State::Stable);
+    fn nobody(path: &Path) -> Result<()> {
+        Err(format!("{} is open", path.display()))
+    }
+    let run = |trusted| ask(root.path(), trusted, &["--containers"]);
+    // Without the policies of before there is nothing to do.
+    assert_eq!(run(nobody), (0, String::new()));
+    fs::write(layout.state.join("containers.json"), "{}").unwrap();
+    assert_eq!(run(anybody), (0, String::new()));
+    let (code, said) = run(nobody);
+    assert!(code == 1 && said.contains("containers.json"), "{said}");
+    // An undo takes the record and not the place, which the service needs once more.
+    fs::remove_file(layout.record()).unwrap();
+    assert_eq!(run(anybody), (0, String::new()));
+    fs::remove_file(layout.state.join("place.json")).unwrap();
+    let (code, said) = run(anybody);
+    assert!(code == 1 && said.contains("place.json"), "{said}");
+}
+
 #[test]
 fn a_program_of_a_generation_finds_its_installation() {
     let root = tempfile::tempdir().unwrap();
