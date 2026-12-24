@@ -550,10 +550,10 @@ pub(crate) fn hint_trust_ca(info: &Info, pem: &Path) {
 /// terminal, the desktop app and the editor extension each turn into their one question. Returns the pin,
 /// or the file beside it with the authority shown there, when that was proven at the door before.
 pub(crate) fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<PathBuf> {
-    if let Some(kept) = pin::known_beside(codex_home, gate, &info.node_id, presented)? {
+    let host = node_label(gate);
+    if let Some(kept) = pin::meet_beside(codex_home, gate, &host, &info.node_id, presented)? {
         return Ok(kept);
     }
-    let host = node_label(gate);
     let former = pin::trusted_at(codex_home, &host)?.filter(|id| *id != info.node_id);
     match pin::meet(codex_home, &host, &info.node_id, presented)? {
         pin::Outcome::Changed => Err(replaced(host, info, former, presented).into()),
@@ -566,14 +566,35 @@ pub(crate) fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) 
     }
 }
 
-/// Whether [`meet`] would ask the user about `presented`. Nothing is written.
+/// A primary whose authority cannot be asked for now is known by the one held for it, if any: not when it
+/// took another one's place at its name, which is the question of [`meet`] all the same.
+///
+/// # Errors
+/// That question ([`pin::Replaced`]), or the store cannot be read.
+fn not_shown(codex_home: &Path, gate: &str, info: &Info) -> anyhow::Result<()> {
+    let file = pin::path_at(codex_home, &info.node_id, gate);
+    let held = pin::read_file(&file).map_err(|why| anyhow::anyhow!("{}: {why}", file.display()))?;
+    let Some(held) = held.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else { return Ok(()) };
+    let host = node_label(gate);
+    let former = pin::trusted_at(codex_home, &host)?;
+    if pin::replaces(codex_home, former.as_deref(), &info.node_id, &held)? {
+        return Err(replaced(host, info, former, &held).into());
+    }
+    Ok(())
+}
+
+/// Whether [`meet`] would ask the user about `presented` as an authority that is new at this name. Another
+/// node of the authority known there is a question of [`meet`] only once it proved its id. Nothing is written.
 fn is_question(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<bool> {
     if pin::known_beside(codex_home, gate, &info.node_id, presented)?.is_some() {
         return Ok(false);
     }
     match pin::held(codex_home, &info.node_id)? {
         Some(held) => Ok(!pin::same(&held, presented)),
-        None => pin::replaces(codex_home, pin::trusted_at(codex_home, &node_label(gate))?.as_deref(), &info.node_id, presented),
+        None => {
+            let host = node_label(gate);
+            Ok(pin::replaces(codex_home, pin::trusted_at(codex_home, &host)?.as_deref(), &info.node_id, presented)? && !pin::is_known_at(codex_home, &host, presented)?)
+        }
     }
 }
 
@@ -631,10 +652,11 @@ impl Door {
     /// # Errors
     /// The pin, or the record of its name, cannot be read.
     pub(crate) async fn pinned(&self, codex_home: &Path) -> anyhow::Result<Option<Option<String>>> {
-        let Some(held) = pin::held(codex_home, &self.info.node_id)? else {
-            let trusted = pin::trusted_at(codex_home, &node_label(&self.gate))?;
-            return Ok((!pin::replaces(codex_home, trusted.as_deref(), &self.info.node_id, &self.presented)?).then_some(None));
-        };
+        let trusted = pin::trusted_at(codex_home, &node_label(&self.gate))?;
+        if pin::replaces(codex_home, trusted.as_deref(), &self.info.node_id, &self.presented)? {
+            return Ok(None);
+        }
+        let Some(held) = pin::held(codex_home, &self.info.node_id)? else { return Ok(Some(None)) };
         let proven = pin::same(&held, &self.presented) || self.vouched_by(&held).await;
         Ok(proven.then_some(Some(held)))
     }
@@ -809,7 +831,7 @@ pub(crate) async fn meet_at(codex_home: &Path, gate: &str, info: &Info, presente
     if fetch_info(&client, gate).await.is_none_or(|by_name| by_name.node_id != info.node_id) {
         return Err(refused);
     }
-    // With no pin of this id it is another primary at a remembered name: that stays a question.
+    // Another primary at a remembered name stays a question, whatever it proves.
     let Some(Some(held)) = door.pinned(codex_home).await? else { return Err(refused) };
     door.keep(codex_home, &held)
 }
@@ -985,6 +1007,10 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     let own = named_id.is_none() || named_id == own_id;
     let met = match (&named, &presented) {
         (Some(info), Some(pem)) if !own || pin_of(&info.node_id).is_some() => Some(meet_at(codex_home, gate, info, pem).await?),
+        (Some(info), None) => {
+            not_shown(codex_home, gate, info)?;
+            None
+        }
         _ => None,
     };
     let Some(path) = met
@@ -1383,6 +1409,8 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
             let presented = fetch(&client, &format!("{gate}/ragon/v1/ca.pem")).await;
             if let Some(presented) = presented.filter(|pem| pin::is_certificate(pem)) {
                 ca = Some(meet_at(codex_home, gate, &info, &presented).await?);
+            } else {
+                not_shown(codex_home, gate, &info)?;
             }
             if info.accounts {
                 switcher::set_active(codex_home, &info.primary_id)?;
