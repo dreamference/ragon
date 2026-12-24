@@ -517,9 +517,15 @@ impl ServiceNode {
 /// Sends `line` over a connection to the node's service and reads the line it answers.
 #[cfg(unix)]
 fn exchange(mut stream: UnixStream, line: &str) -> io::Result<String> {
-    stream.set_read_timeout(Some(ANSWER))?;
-    stream.set_write_timeout(Some(REQUEST))?;
-    // A service that refuses this account answers without reading the request.
+    // A service that refuses this account answers and hangs up without reading the request,
+    // perhaps before this runs. A Mac then refuses a timeout on the socket (EINVAL): nothing can
+    // block on it any more, and the answer is still there to read.
+    for set in [stream.set_read_timeout(Some(ANSWER)), stream.set_write_timeout(Some(REQUEST))] {
+        match set {
+            Err(error) if error.kind() != io::ErrorKind::InvalidInput => return Err(error),
+            _ => {}
+        }
+    }
     let sent = stream.write_all(line.as_bytes());
     let mut answer = String::new();
     BufReader::new(stream).read_line(&mut answer)?;
