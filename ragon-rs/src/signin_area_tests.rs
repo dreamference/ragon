@@ -23,8 +23,23 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
+/// A port for a server the test starts, one that no test beside this one can get: it stays taken,
+/// until the test's thread ends, by one end of a connection whose listener is closed. The server
+/// can still listen there.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    thread_local! {
+        static HELD: std::cell::RefCell<Vec<(TcpStream, TcpStream)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Windows lets nobody listen on a port that is still in use: there it is only given back.
+    if cfg!(windows) {
+        return port;
+    }
+    let near = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let far = listener.accept().unwrap().0;
+    HELD.with_borrow_mut(|held| held.push((near, far)));
+    port
 }
 
 /// A plain http model list on a local port; returns its address.

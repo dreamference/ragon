@@ -3014,10 +3014,9 @@ mod tests {
         assert!(!on_own_port(&Inputs::default()));
     }
 
-    /// A loopback address nothing listens on: a port the kernel just gave out and took back.
+    /// A loopback address nothing listens on, for as long as the test runs.
     fn nothing_listens() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
+        format!("http://127.0.0.1:{}", free_port())
     }
 
     #[test]
@@ -3980,7 +3979,7 @@ mod tests {
         let (node, asked) = machine(serde_json::Value::Null).await;
         every[1].node = Node { address: node.address.clone(), model_port: node.model_port, ..every[1].node.clone() };
         let (gone, _) = machine_at(0, serde_json::Value::Null);
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let free = free_port();
         let primary = Node { model_port: free, address: gone.address, ..every[0].node.clone() };
         let client = Inputs { remembered: Some(primary.clone()), ..Inputs::default() };
         let back = || drop(machine_at(free, serde_json::json!({"node_id": OFFICE, "follows": null})));
@@ -4029,7 +4028,7 @@ mod tests {
         let (at, _) = machine(serde_json::Value::Null).await;
         let up = Advert { node: Node { address: at.address.clone(), model_port: at.model_port, ..spark1().node }, addresses: vec![at.address.clone()], ..spark1() };
         let mut off = up.clone();
-        off.node.model_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        off.node.model_port = free_port();
         let inputs = Inputs { remembered: Some(spark1().node), ..Inputs::default() };
         let browses = vec![vec![stopped(off.clone())], vec![stopped(off.clone())], vec![Advert { state: "loading".into(), ..off.clone() }], vec![up]];
         let (host, said) = session(&inputs, browses, NOTHING, || {}).await;
@@ -4051,7 +4050,7 @@ mod tests {
         let (office, lab) = (every[0].clone(), every[2].clone());
         let labs_node = Advert { follows: Some(lab.node.node.clone()), ..every[1].clone() };
         let mut off = office.clone();
-        off.node.model_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        off.node.model_port = free_port();
         let browses = vec![vec![stopped(off.clone())], vec![lab.clone()], vec![labs_node], vec![stopped(off), lab.clone()], vec![lab, office]];
         let (host, said) = session(&Inputs::default(), browses, NOTHING, || {}).await;
         assert_eq!(host.unwrap(), at.model_url());
@@ -4069,7 +4068,7 @@ mod tests {
         let node = Node { address: at.address.clone(), model_port: at.model_port, ..advert.node.clone() };
         let up = Advert { addresses: vec![at.address.clone()], node, ..advert.clone() };
         let mut off = stopped(up.clone());
-        off.node.model_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        off.node.model_port = free_port();
         (up, off)
     }
 
@@ -4363,8 +4362,23 @@ mod tests {
         assert_eq!((home.remote_management.as_str(), &home.address), ("vpn.example", &saved.address));
     }
 
+    /// A port that refuses connections until the test listens there, and that no test beside this
+    /// one can get: it stays taken, until the test's thread ends, by one end of a connection whose
+    /// listener is closed. (A port that is only bound answers nothing at all on macOS.)
     fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        thread_local! {
+            static HELD: RefCell<Vec<(std::net::TcpStream, std::net::TcpStream)>> = const { RefCell::new(Vec::new()) };
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        // Windows lets nobody listen on a port that is still in use: there it is only given back.
+        if cfg!(windows) {
+            return address.port();
+        }
+        let near = std::net::TcpStream::connect(address).unwrap();
+        let far = listener.accept().unwrap().0;
+        HELD.with_borrow_mut(|held| held.push((near, far)));
+        address.port()
     }
 
     /// `advert` without its id.
