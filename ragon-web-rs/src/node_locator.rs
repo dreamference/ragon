@@ -658,7 +658,7 @@ fn node_beside(
         return Some(nowhere(
             String::new(),
             format!(
-                "primary, not known here: the file that names it is damaged or cannot be read; pair this machine again, or name the primary in {PIN_ENV}"
+                "primary, not known here: the file that names it is missing, damaged or cannot be read; restart the node's service, pair this machine again, or name the primary in {PIN_ENV}"
             ),
         ));
     }

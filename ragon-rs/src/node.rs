@@ -503,7 +503,7 @@ fn primary_of(who: &str, id: &str, inputs: &Inputs, browser: &dyn Browser) -> Re
 fn own_primary(id: &str, inputs: &Inputs, browser: &dyn Browser) -> Resolution {
     if id.is_empty() {
         return Resolution::Refused(format!(
-            "This machine is a node of a cluster, but the file that names its primary is damaged or cannot be read. Pair this machine again on the primary, or name the primary for one command with {PIN_ENV}."
+            "This machine is a node, and it cannot be told which primary it follows: the file that says so is missing, damaged or cannot be read. After an update of Ragon, restart the node's service (`ragon server stop`, then `ragon server start`). If that does not help: pair this machine again on the primary, or name the primary for one command with {PIN_ENV}."
         ));
     }
     primary_of("This machine", id, inputs, browser)
@@ -3968,7 +3968,7 @@ mod tests {
         for remembered in [None, Some(by_address)] {
             let inputs = Inputs { is_node: true, primary: Some(String::new()), remembered, ..Inputs::default() };
             let why = refusal(resolve(&inputs, &Fixed::new(Vec::new())));
-            assert!(why.contains("damaged") && why.contains("Pair this machine again") && why.contains(PIN_ENV), "{why}");
+            assert!(why.contains("damaged") && why.contains("pair this machine again") && why.contains(PIN_ENV), "{why}");
             assert!(!why.contains("node use"), "a remembered node does not count here: {why}");
             assert_eq!(followed(inputs, &[]).remembered, None);
         }
@@ -3996,12 +3996,13 @@ mod tests {
         let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let places = Places::only(state.path());
         let inputs = || {
-            let service = || ragon_web_server::primary_only::service_primary_in(Ok(Some(places.clone())));
+            let service = || ragon_web_server::primary_only::service_primary_in(Ok(Some(places.clone())), &places);
             Inputs { is_node: true, primary: locator::own_primary_beside(Some(home.path()), service), ..Inputs::default() }
         };
         let goes = || resolve(&inputs(), &Fixed::new(two_clusters()));
         let own = Resolution::Host(crate::DEFAULT_VLLM_HOST.into());
-        assert_eq!(goes(), own, "a service that says nothing");
+        let silent = refusal(goes());
+        assert!(silent.contains(PIN_ENV) && silent.contains("restart the node's service"), "an older service may hold a pin: {silent}");
         publish(&places, Some(&Ok(OFFICE.into()))).unwrap();
         assert_eq!(used(goes()), OFFICE);
         // The pin names nobody, or the file itself is damaged.
@@ -4011,6 +4012,41 @@ mod tests {
         assert!(refusal(goes()).contains(PIN_ENV));
         publish(&places, None).unwrap();
         assert_eq!(goes(), own, "not paired");
+    }
+
+    /// Tracker #1744: only a service that says so follows nobody.
+    #[test]
+    fn a_node_service_that_has_not_said_whom_it_follows_is_not_known_to_follow_nobody() {
+        use ragon_remote_node::primary_only::{Places, publish};
+        use ragon_web_server::primary_only::service_primary_in;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, common) = (dir.path().join("node"), dir.path().join("common"));
+        let places = Places { state: state.clone(), common: Some(common.clone()) };
+        let (not_known, installed) = (Some(String::new()), || Ok(Some(places.clone())));
+        let unsure = || service_primary_in(Err("two nodes are installed".into()), &places);
+        assert_eq!(service_primary_in(installed(), &places), not_known, "installed a moment ago, without a folder yet");
+        assert_eq!(service_primary_in(Ok(None), &places), None, "no service");
+        assert_eq!(unsure(), None, "nothing says that there is one");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&common).unwrap();
+        assert_eq!(service_primary_in(installed(), &places), not_known, "not started yet");
+        assert_eq!(unsure(), not_known, "it left its folder");
+        assert_eq!(service_primary_in(Ok(None), &places), None, "a folder is no service");
+        publish(&places, None).unwrap();
+        assert_eq!((service_primary_in(installed(), &places), unsure()), (None, None), "not paired");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let open = |mode| std::fs::set_permissions(&state, std::fs::Permissions::from_mode(mode)).unwrap();
+            open(0o000);
+            // An administrator may read everything.
+            if std::fs::read_dir(&state).is_err() {
+                assert_eq!(service_primary_in(installed(), &places), None, "the common folder says it");
+                std::fs::remove_file(common.join(ragon_remote_node::primary_only::FACT_FILE)).unwrap();
+                assert_eq!(service_primary_in(installed(), &places), not_known, "nothing that this account reaches says it");
+            }
+            open(0o700);
+        }
     }
 
     #[test]
