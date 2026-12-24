@@ -288,7 +288,7 @@ fn consult(
                 wait_for_answer(deadline, env, Instant::now, |wait| rx.recv_timeout(wait))?
             }
         };
-        let result = crate::stream::consult(&endpoint, &model, &user_text, env, deadline, display);
+        let result = crate::stream::consult(&endpoint, &model, &user_text, effort, env, deadline, display);
         return result.map_err(|error| match error {
             crate::stream::Error::Cancelled => {
                 env.take_skip();
@@ -385,8 +385,9 @@ fn consult_packet(
     display: &mut (impl FnMut(&str) -> io::Result<()> + Send),
 ) -> (Result<Answer, Ended>, u128) {
     let (system, user) = if env.short_context {
-        match packet::short(items, question) {
-            Ok(user) => (packet::SHORT_SYSTEM_PROMPT, Some(user)),
+        let system = if env.stream { crate::stream::PROMPT } else { packet::SHORT_SYSTEM_PROMPT };
+        match packet::short(system, items, question) {
+            Ok(user) => (system, Some(user)),
             Err(why) => return (Err(ended("skipped", why)), 0),
         }
     } else {

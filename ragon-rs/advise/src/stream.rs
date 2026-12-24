@@ -149,6 +149,7 @@ pub(crate) fn consult(
     ep: &Endpoint,
     model: &str,
     user: &str,
+    effort: &str,
     env: &Env,
     deadline: std::time::Instant,
     display: &mut (impl FnMut(&str) -> io::Result<()> + Send),
@@ -182,7 +183,7 @@ pub(crate) fn consult(
                         ep.host.clone()
                     };
                     let url = format!("{scheme}://{host}:{}/v1/chat/completions", ep.port);
-                    let body = json!({"model":model, "max_tokens":700, "temperature":0, "stream":true,
+                    let body = json!({"model":model, "reasoning_effort":effort, "max_tokens":700, "temperature":0, "stream":true,
                 "messages":[{"role":"system","content":PROMPT},{"role":"user","content":user}]})
                     .to_string();
                     let queue_end = Instant::now() + env.queue_wait;
