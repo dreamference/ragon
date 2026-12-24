@@ -2,12 +2,13 @@
 //! verdict gate's branches that the hook tests only reach through a whole session.
 use ragon_advise::gate::{self, Consult, verdict};
 use ragon_advise::packet::clip;
-use ragon_advise::rollout::{Item, parse, turn_start};
+use ragon_advise::rollout::{Item, Rollout, parse, turn_start};
 use ragon_advise::store::{CommandState, State, Store};
 
 /// The gate for commands that ended in the order they were called.
 fn stuck(items: &[Item], state: &State) -> Option<Consult> {
-    gate::stuck(items, &(0..items.len()).collect::<Vec<_>>(), state)
+    let rollout = Rollout { items: items.to_vec(), ended: (0..items.len()).collect(), ..Rollout::default() };
+    gate::stuck(&rollout, items.len().checked_sub(1)?, state)
 }
 
 fn cmd(command: &str, output: Option<&str>) -> Item {
@@ -94,7 +95,7 @@ fn the_state_file_round_trips_and_a_session_id_cannot_leave_the_directory() {
     let dir = std::env::temp_dir().join(format!("advise-units-{}", std::process::id()));
     let store = Store::new(&dir);
     let mut state = State { head: "h".into(), consult_at: 7, diff_hash: "d".into(), ..State::default() };
-    state.commands.insert(ragon_advise::store::slot("cargo test"), CommandState { rounds: 2, at: 5, advice: "try".into(), told: true });
+    state.commands.insert(ragon_advise::store::slot("cargo test"), CommandState { rounds: 2, at: 5, advice: "try".into(), told: true, ..CommandState::default() });
     state.blocked_turns = vec![1, 4];
     state.pending = Some(("call".into(), "cargo test".into(), 9));
     store.save("../../evil/id", &state);
@@ -131,8 +132,10 @@ fn a_command_started_before_the_consult_asks_for_no_second_round_when_it_ends_af
     let mut state = State::default();
     state.commands.insert(ragon_advise::store::slot("make"), CommandState { rounds: 1, at: 3, ..CommandState::default() });
     let items = failing(4);
-    assert!(matches!(gate::stuck(&items, &[0, 1, 2, 3], &state), Some(Consult::Stuck { round: 2, .. })));
-    assert_eq!(gate::stuck(&items, &[0, 1, 3, 2], &state), None);
+    let mut rollout = Rollout { items, ended: vec![0, 1, 2, 3], ..Rollout::default() };
+    assert!(matches!(gate::stuck(&rollout, 3, &state), Some(Consult::Stuck { round: 2, .. })));
+    rollout.ended = vec![0, 1, 3, 2];
+    assert_eq!(gate::stuck(&rollout, 2, &state), None);
 }
 
 fn edited_turn(last: &str) -> Vec<Item> {

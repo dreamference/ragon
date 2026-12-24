@@ -5,12 +5,13 @@ use ragon_advise::Level;
 use ragon_advise::gate::{self, Consult};
 use ragon_advise::packet::{Inputs, build};
 use ragon_advise::resolve::{Inputs as ResolveInputs, Peer, Source, hook_registration, recall, resolve};
-use ragon_advise::rollout::{Item, parse};
+use ragon_advise::rollout::{Item, Rollout, parse};
 use ragon_advise::store::{CommandState, State, Store};
 
 /// The gate for commands that ended in the order they were called.
 fn stuck(items: &[Item], state: &State) -> Option<Consult> {
-    gate::stuck(items, &(0..items.len()).collect::<Vec<_>>(), state)
+    let rollout = Rollout { items: items.to_vec(), ended: (0..items.len()).collect(), ..Rollout::default() };
+    gate::stuck(&rollout, items.len().checked_sub(1)?, state)
 }
 
 fn failing(n: usize) -> Vec<Item> {
@@ -21,7 +22,7 @@ fn failing(n: usize) -> Vec<Item> {
 
 fn with_round(rounds: u32, at: usize, told: bool) -> State {
     let mut state = State::default();
-    state.commands.insert(ragon_advise::store::slot("make t"), CommandState { rounds, at, advice: "use -j1".into(), told });
+    state.commands.insert(ragon_advise::store::slot("make t"), CommandState { rounds, at, advice: "use -j1".into(), told, ..CommandState::default() });
     state
 }
 
@@ -119,7 +120,7 @@ fn a_state_file_from_an_older_build_loads_with_defaults_and_a_torn_one_is_none()
     std::fs::write(dir.join("old.state.json"), r#"{"head":"h","commands":{"make t":{"rounds":1}},"blocked_turns":[3,"x"]}"#).unwrap();
     let state = store.load("old").expect("missing fields take their defaults");
     assert_eq!((state.head.as_str(), state.consult_at, state.blocked_turns.clone()), ("h", 0, vec![3]));
-    assert_eq!(state.commands["make t"], CommandState { rounds: 1, at: 0, advice: String::new(), told: false });
+    assert_eq!(state.commands["make t"], CommandState { rounds: 1, at: 0, advice: String::new(), told: false, ..CommandState::default() });
     assert!(state.pending.is_none());
     std::fs::write(dir.join("torn.state.json"), r#"{"head":"h","comm"#).unwrap();
     assert_eq!(store.load("torn"), None);

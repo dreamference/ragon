@@ -513,7 +513,11 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
 
     // Whether the retry after the last stuck consult passed.
     if let Some((_, key, at)) = state.pending.clone()
-        && items.iter().skip(at).any(|i| i.key().map(|k| crate::store::slot(&k)).as_deref() == Some(key.as_str()) && i.exit_code() == Some(0))
+        && items.iter().enumerate().skip(at).any(|(index, item)| {
+            item.exit_code() == Some(0)
+                && item.key().map(|k| crate::store::slot(&k)).as_deref() == Some(key.as_str())
+                && state.commands.get(&key).is_none_or(|consulted| rollout.follows(index, consulted))
+        })
     {
         store.record_retry(&session, "stuck", true);
         state.pending = None;
@@ -525,12 +529,11 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     // failure: a tool that succeeds after it neither searches for the node nor asks. The command need not
     // be the newest: the next call may be written before this one ends.
     let own_command = data["tool_use_id"].as_str().and_then(|id| rollout.command(id));
-    let ended = own_command.and_then(|index| rollout.ended_by(index)).unwrap_or_default();
 
     let captured_diff = std::cell::OnceCell::new();
     let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head));
     let (kind, consult_kind, round, question, event_name) = match event {
-        Event::PostToolUse => match gate::stuck(items, ended, &state) {
+        Event::PostToolUse => match own_command.and_then(|own| gate::stuck(&rollout, own, &state)) {
             Some(Consult::Stuck { key, round, prior }) => {
                 let question = packet::stuck_question(&key, prior.as_deref(), env.short_context);
                 ("stuck", Consult::Stuck { key, round, prior }, round, question, "PostToolUse")
@@ -626,6 +629,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         // call; a spent second round is told to the user on the next failure.
         let entry = state.commands.entry(crate::store::slot(&key)).or_default();
         entry.at = items.len();
+        entry.at_ms = crate::store::now_ms();
         if round == 2 {
             entry.rounds = 2;
         }
