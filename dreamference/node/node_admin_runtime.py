@@ -29,6 +29,8 @@ PIN_HEADER: Final[bytes] = b"Primary-Node: "
 REQUEST_LIMIT: Final[int] = 8192
 SIGN: Final[str] = "sign"
 RESOLVE: Final[str] = "resolve"
+# In the trust a primary pushes: the tag of its pairing key. An earlier primary sends none.
+KEY_TAG: Final[str] = "key_tag"
 
 
 class NodeAdminRuntime:
@@ -199,8 +201,14 @@ class NodeAdminRuntime:
         return primary, pem
 
     @classmethod
-    def prepare_push(cls, primary: str) -> Callable[[str], str]:
-        """Initializes and validates public trust before bootstrap, then binds it to a member."""
+    def prepare_push(cls, primary: str, public_key: str) -> Callable[[str], str]:
+        """Initializes and validates public trust before bootstrap, then binds it to a member.
+
+        Args:
+            primary: This primary's id.
+            public_key: Its pairing key. The member learns by its tag whose key that is.
+        """
+        from dreamference.node.node_serve import NodeServe
         from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
         if NodeIdentity.read() != primary or primary != str(uuid.UUID(primary)):
@@ -210,10 +218,11 @@ class NodeAdminRuntime:
         if not cls._is_ca(ca):
             raise ValueError("Invalid primary CA.")
         ca_text = ca.decode("ascii")
+        tag = NodeServe.key_tag(public_key)
 
         def payload(member: str) -> str:
             pin = f"{PIN_COMMENT}:{primary}:{member}:{key}"
-            return json.dumps({"pin": pin, "ca": ca_text}) + "\n"
+            return json.dumps({"pin": pin, "ca": ca_text, KEY_TAG: tag}) + "\n"
 
         return payload
 
@@ -228,6 +237,8 @@ class NodeAdminRuntime:
     @classmethod
     def push_follow(cls, source: TextIO, *, check_only: bool = False) -> bool:
         """Checks or installs the primary trust delivered over the bootstrap SSH login."""
+        from dreamference.node.node_serve import NodeServe
+
         try:
             data = json.loads(source.read(REQUEST_LIMIT))
             if not isinstance(data, dict) or not all(
@@ -243,6 +254,7 @@ class NodeAdminRuntime:
             with cls.pin_lock() as pin:
                 followed = cls._follow_push_trust(primary, pem, ca, pin, check_only=check_only)
                 if followed and not check_only:
+                    NodeServe.name_primary(str(data.get(KEY_TAG)), primary)
                     sys.stdout.write(f"{PAIRING_PREFIX}{NodeSettings.pairing()}\n")
                 return followed
         except (OSError, ValueError):
@@ -300,12 +312,27 @@ class NodeAdminRuntime:
             return f"This node is itself an accounts primary. {remedy}"
         follows = NodeSettings.pinned_primary()
         if follows and follows != primary:
-            return f"This node follows {follows}. {remedy}"
+            return f"This node follows {follows}. {remedy}{cls.former_key(follows)}"
         if path.exists():
             bound, _ = cls.read_pin(path)
             if bound and bound != primary:
-                return f"This node holds the Admin pin for {bound}. {remedy}"
+                return f"This node holds the Admin pin for {bound}. {remedy}{cls.former_key(bound)}"
         return None
+
+    @staticmethod
+    def former_key(primary: str) -> str:
+        """What becomes of a former primary's SSH key, for the message that says how to leave it."""
+        from dreamference.node.node_serve import NodeServe
+
+        keys = NodeServe.paired_keys()
+        if tags := [tag for tag, named in keys.items() if named == primary]:
+            return f" Pairing then removes the SSH key of {primary} ({', '.join(tags)})."
+        if unnamed := [tag for tag, named in keys.items() if not named]:
+            return (
+                f" The SSH key of {primary} was paired by an earlier version and stays: remove its"
+                f" line from {NodeServe.authorized_keys()} (one of {', '.join(unnamed)})."
+            )
+        return ""
 
     @classmethod
     def keep_pin(cls, path: Path, primary: str, pem: bytes) -> bool:
