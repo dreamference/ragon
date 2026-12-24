@@ -83,8 +83,11 @@ class Node:
         self.calls: list[tuple[str, list[str]]] = []
         self.jobs: list[str] = []
 
-    def end(self, done: bool | None, line: str = "") -> None:
-        found = {"ended": False} if done is None else {"ended": True, "done": done, "line": line}
+    def end(self, done: bool | None, line: str = "", changed: bool | None = None) -> None:
+        """What `ragon-rescue --answer` says; `changed` is null where it is not known."""
+        found: dict[str, object] = {"ended": False}
+        if done is not None:
+            found = {"ended": True, "done": done, "changed": done or changed, "line": line}
         self.ended.write_text(json.dumps(found))
 
     def adopt(self, offer: object) -> None:
@@ -321,7 +324,7 @@ def test_1835_a_refusal_after_the_start_fails_the_job_in_its_own_words(
     asking: Node, clock: list[float]
 ) -> None:
     line = "The version to go back to is no longer the confirmed one. Nothing was changed."
-    asking.end(False, line)
+    asking.end(False, line, changed=False)
     answer = _rollback(CONFIRMED)
     assert asking.calls == [("update-rollback", [OLD])]
     assert (answer["ok"], answer["summary"], answer["fields"]) == (False, line, {"changed": False})
@@ -332,6 +335,7 @@ def test_1835_without_an_answer_the_job_ends_as_no_answer(asking: Node, clock: l
     answer = _rollback(CONFIRMED)
     assert (answer["ok"], answer["refused"]) == (False, "no_answer")
     assert "no answer" in answer["summary"] and "--status" in answer["summary"]
+    assert "changed" not in answer["fields"], "nobody knows"
     assert sum(clock) == update_generations.ANSWER_LIMIT_S
     # A program that says nothing readable is no success either.
     asking.ended.write_text("usage: ragon-rescue")
@@ -388,6 +392,69 @@ def test_1835_admin_that_restarted_shows_how_the_rollback_ended(
     ended = AdminJobs.status(job)
     assert (ended["state"], ended["result"]["summary"]) == (state, line)
     assert ended["result"]["ok"] is done and ended["ended"]
+
+
+UNHEALTHY = "The previous version is installed, but version 0.9.12 failed its health check."
+REFUSED = "The version to go back to is no longer the confirmed one. Nothing was changed."
+REPAIR = "the installation needs repair, and nothing was started: a file could not be restored"
+ENDS = [
+    (False, UNHEALTHY, True, {"changed": True}),
+    (False, REFUSED, False, {"changed": False}),
+    (False, REPAIR, None, {}),
+    (True, "Done: the previous version is installed.", True, {"changed": True}),
+]
+
+
+@pytest.mark.parametrize(("done", "line", "changed", "fields"), ENDS)
+def test_1913_a_job_says_that_the_version_changed_apart_from_its_health(
+    asking: Node,
+    clock: list[float],
+    done: bool,
+    line: str,
+    changed: bool | None,
+    fields: dict[str, bool],
+) -> None:
+    asking.end(done, line, changed)
+    answer = _rollback(CONFIRMED)
+    assert (answer["ok"], answer["summary"], answer["fields"]) == (done, line, fields)
+
+
+@pytest.mark.parametrize(("done", "line", "changed", "fields"), ENDS)
+def test_1913_admin_that_restarted_says_it_too(
+    node: Node,
+    monkeypatch: pytest.MonkeyPatch,
+    done: bool,
+    line: str,
+    changed: bool | None,
+    fields: dict[str, bool],
+) -> None:
+    node.adopt(ADOPTED["on"])
+    job = _open_job(monkeypatch, CONFIRMED)
+    node.end(done, line, changed)
+    ended = AdminJobs.present(AdminJobs.status(job))
+    assert ended["state"] == ("done" if done else "failed")
+    assert (ended["result"]["summary"], ended["result"]["fields"]) == (line, fields)
+
+
+@pytest.mark.parametrize("case", ["stale", "off", "no helper", "check", "no job", "helper"])
+def test_1913_a_refusal_before_the_start_says_that_nothing_changed(
+    node: Node, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    node.adopt(ADOPTED["off" if case == "off" else "on"])
+    if case != "no helper":
+        monkeypatch.setattr(
+            UpdateGenerations, "helper_can", classmethod(lambda _cls, _helper: True)
+        )
+    if case == "check":
+        node.check.write_text('{"possible": false, "reason": "Night Shift runs."}')
+    if case == "helper":
+        monkeypatch.setattr(AdminRunner, "current_job", classmethod(lambda _cls: JOB))
+        monkeypatch.setattr(
+            AdminUpdatePowerActions, "_call_helper", classmethod(lambda *_args: (False, "no"))
+        )
+    answer = _rollback({**CONFIRMED, **({"previous": "0.9.11-z"} if case == "stale" else {})})
+    assert (answer["ok"], answer["fields"]) == (False, {"changed": False}), answer
+    assert node.calls == []
 
 
 def test_1835_admin_that_restarted_ends_a_silent_rollback_as_no_answer(
