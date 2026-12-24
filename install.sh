@@ -2176,7 +2176,13 @@ if [ "$MAC_NODE" = 1 ]; then
     if mac_record_begin && mac_note_new dir "$MAC_PREFIX/bin" && mac_note_new data "$MAC_PREFIX/remote-login.flock" \
         && mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" "$MAC_PREFIX/bin" \
         && mac_note file "$(sha256 "$INSTALL_DIR/bin/ragon")" "$MAC_PREFIX/bin/ragon" \
-        && mac_root install -m 0755 -o root -g wheel "$INSTALL_DIR/bin/ragon" "$MAC_PREFIX/bin/ragon"; then
+        && mac_root install -m 0755 -o root -g wheel "$INSTALL_DIR/bin/ragon" "$MAC_PREFIX/bin/ragon" \
+        && case " $INSTALLED " in
+            # The daemon's Admin and supervisor look for it beside its ragon; an older release has none.
+            *" ragon-telemetry-export "*)
+                mac_note file "$(sha256 "$INSTALL_DIR/bin/ragon-telemetry-export")" "$MAC_PREFIX/bin/ragon-telemetry-export" \
+                    && mac_root install -m 0755 -o root -g wheel "$INSTALL_DIR/bin/ragon-telemetry-export" "$MAC_PREFIX/bin/ragon-telemetry-export" ;;
+        esac; then
         step done "ragon for the node daemon, root-owned, in $MAC_PREFIX/bin"
     else
         MAC_BROKEN="ragon"
