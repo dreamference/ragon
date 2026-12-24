@@ -13,6 +13,8 @@ pub struct NotRoot<'a> {
     closed: bool,
     /// What a writer does after the first look at the old paths and before they are copied.
     pub writer: Option<Box<dyn Fn()>>,
+    /// What it does after the copy and before the copy is compared.
+    pub writer_after: Option<Box<dyn Fn()>>,
 }
 
 impl<'a> NotRoot<'a> {
@@ -22,6 +24,7 @@ impl<'a> NotRoot<'a> {
             boot: "before",
             closed: false,
             writer: None,
+            writer_after: None,
         }
     }
 }
@@ -45,6 +48,9 @@ impl Host for NotRoot<'_> {
         Ok(self.boot.into())
     }
     fn one_version(&self, folder: &Path, version: &str) -> Result<()> {
+        if let Some(writes) = &self.writer_after {
+            writes();
+        }
         self.machine.one_version(folder, version)
     }
     fn start_old(&mut self) -> Result<()> {

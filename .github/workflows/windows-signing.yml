@@ -11,6 +11,7 @@ on:
   pull_request:
     paths: &signing
       - release/sign-windows.ps1
+      - release/windows-app-files.ps1
       - desktop/electron/windows/**
       - .github/scripts/windows_desktop_step.py
       - .github/workflows/windows.yml
@@ -148,6 +149,16 @@ jobs:
             if (-not $good) { $bad++; Write-Output "::error::not signed by this run's certificate: $file" }
           }
           if ($bad) { throw "$bad programs are not signed as they should be" }
+          # The list was made after the signing, and the installer changes no file of the app.
+          $list = (Get-ChildItem dist-desktop\ragon-desktop-*-windows-x64.files | Select-Object -First 1).FullName
+          ./release/windows-app-files.ps1 -Verify -Folder $installed -List $list
+          # An app whose program is of another build, or gone, is not the one that was listed.
+          $program = Join-Path $installed 'Ragon.exe'
+          foreach ($change in { Copy-Item programs\ragon.exe $program -Force }, { Remove-Item $program -Force }) {
+            & $change
+            try { ./release/windows-app-files.ps1 -Verify -Folder $installed -List $list; $refused = $false } catch { $refused = $true; Write-Output "$_" }
+            if (-not $refused) { throw 'a changed app was accepted' }
+          }
       # The release must stop, and publish nothing, when the uninstaller cannot be signed.
       - name: An uninstaller that cannot be signed stops the installer build
         if: ${{ matrix.certificate == 'a test' }}

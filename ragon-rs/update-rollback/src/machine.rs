@@ -714,7 +714,7 @@ impl Host for Machine<'_> {
                 release.version
             ));
         }
-        release.check_copy(&self.place.layout(self.folders), folder)
+        release.check_copy(folder)
     }
     fn now(&self) -> Option<u64> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH);

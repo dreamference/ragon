@@ -1185,6 +1185,7 @@
 /tests/test_admin_x15_results_2.py                @dreamference/security @dreamference/web
 /release/                                       @dreamference/release
 /release/sign-windows.ps1                       @dreamference/release
+/release/windows-app-files.ps1                  @dreamference/release
 /scripts/fit_table.py                           @dreamference/release
 /tests/test_fit_table.py                        @dreamference/release
 /tests/test_site_fit.py                         @dreamference/docs

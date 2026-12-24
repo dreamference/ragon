@@ -562,6 +562,12 @@ jobs:
             fi
             # The update rollback's program, new in 0.9.12.
             flags+=(--require "ragon-rescue-x86_64-pc-windows-msvc.gz")
+            # What its set-up compares the Windows app with; without it a machine with the app is refused.
+            for arch in x64 arm64; do
+              if find artifacts -type f -name "Ragon-Setup-*-$arch.exe" | grep -q .; then
+                flags+=(--require "ragon-desktop-${VERSION}-windows-$arch.files")
+              fi
+            done
           fi
           if [[ "$BUILD_CLIENTS" == "true" ]]; then
             flags+=(--require "ragon-rescue-aarch64-apple-darwin.gz" --require "ragon-rescue-x86_64-apple-darwin.gz")

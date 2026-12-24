@@ -58,7 +58,8 @@ def test_the_release_notes_name_the_installers_the_desktop_job_builds(version):
 def test_the_installers_are_the_desktop_artifacts_the_release_collects():
     windows = WINDOWS_YML.read_text(encoding="utf-8")
     assert "name: desktop-windows-${{ matrix.arch }}" in windows
-    assert "path: dist-desktop/Ragon-Setup-*.exe" in windows
+    assert "            dist-desktop/Ragon-Setup-*.exe\n" in windows
+    assert "            dist-desktop/ragon-desktop-*.files\n" in windows
     # The release downloads every artifact of the run, the called Windows workflow's included,
     # and checksums every file it carries in the signed SHA256SUMS.
     release = RELEASE_YML.read_text(encoding="utf-8")

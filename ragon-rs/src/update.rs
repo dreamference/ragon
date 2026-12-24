@@ -1028,6 +1028,10 @@ async fn fetch_installed_release(
         found.add(PLUGIN_MIRROR_ASSET, sum);
         found.add(&format!("node-{PLUGIN_MIRROR_ASSET}"), sum);
     }
+    // Its installer signs nothing and changes no file. A Mac app has a seal of its own instead.
+    if cfg!(windows) && installed.app.as_ref().is_some_and(|app| app.exists()) {
+        add_app_files(&mut found, version, std::env::consts::ARCH, &download, &all_sums).await?;
+    }
     if installed.node.is_some() {
         // As an update puts the release into a copy of the installed node.
         let work = tempfile::Builder::new().prefix("ragon-release-").tempdir()?;
@@ -1048,6 +1052,40 @@ async fn fetch_installed_release(
         }
     }
     Ok(found)
+}
+
+/// The release's list of the files in its Windows app (release/windows-app-files.ps1), for an
+/// architecture as `std::env::consts` names it.
+fn app_files_asset(version: &str, arch: &str) -> String {
+    let arch = if arch == "aarch64" { "arm64" } else { "x64" };
+    format!("ragon-desktop-{version}-windows-{arch}.files")
+}
+
+/// Adds the files of the Windows app to `found`, from the list that the signed sums cover.
+async fn add_app_files<F, Fut>(
+    found: &mut Release,
+    version: &str,
+    arch: &str,
+    download: &F,
+    all_sums: &[u8],
+) -> anyhow::Result<()>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let asset = app_files_asset(version, arch);
+    let mut sums = parse_sums(&String::from_utf8_lossy(all_sums));
+    let expected = sums.remove(&asset).with_context(|| format!("SHA256SUMS has no checksum for {asset}"))?;
+    let list = download(asset.clone()).await?;
+    if hex_sha256(&list) != expected {
+        bail!("{asset} does not match its checksum in SHA256SUMS");
+    }
+    for line in String::from_utf8(list)?.lines() {
+        // Not `parse_sums`: the name of a file may have a space.
+        let (digest, name) = line.split_once("  ").with_context(|| format!("{asset} has the line {line:?}"))?;
+        found.add(&format!("app/{name}"), digest);
+    }
+    Ok(())
 }
 
 /// Brings the installation to the latest release and returns that version, or `None` if nothing was due.
@@ -4369,6 +4407,41 @@ mod tests {
         if cfg!(unix) {
             let error = result.unwrap_err().to_string();
             assert!(error.contains("the node was not updated"), "the Mac node's update ran: {error}");
+        }
+    }
+
+    /// Tracker #1979: the measure for the programs of an installed Windows app.
+    #[test]
+    fn the_windows_app_is_compared_with_the_list_in_the_signed_sums() {
+        use std::collections::HashMap;
+        assert_eq!(super::app_files_asset("0.9.12-rc.1", "aarch64"), "ragon-desktop-0.9.12-rc.1-windows-arm64.files");
+        let asset = super::app_files_asset("0.9.12", "x86_64");
+        let digest = |text: &str| super::hex_sha256(text.as_bytes());
+        let list = format!("{}  Ragon.exe\n{}  resources/a name.dll\n", digest("app"), digest("library"));
+        let sums = format!("{}  {asset}\n", digest(&list));
+        let fetch = |carried: Option<&str>, sums: &str| {
+            let assets: HashMap<String, Vec<u8>> =
+                carried.map(|list| (asset.clone(), list.as_bytes().to_vec())).into_iter().collect();
+            let download = |name: String| {
+                let bytes = assets.get(&name).cloned();
+                async move { bytes.ok_or_else(|| anyhow::anyhow!("release v0.9.12 has no {name}")) }
+            };
+            let mut found = super::Release::new("0.9.12");
+            let added = super::add_app_files(&mut found, "0.9.12", "x86_64", &download, sums.as_bytes());
+            futures::executor::block_on(added).map(|()| found).map_err(|error| format!("{error:#}"))
+        };
+        let mut expected = super::Release::new("0.9.12");
+        expected.add_bytes("app/Ragon.exe", b"app");
+        expected.add_bytes("app/resources/a name.dll", b"library");
+        assert_eq!(fetch(Some(&list), &sums), Ok(expected));
+        for (carried, sums, why) in [
+            (None, &*sums, "has no ragon-desktop"),
+            (Some(&*list), "", "no checksum"),
+            (Some("other"), &sums, "does not match"),
+            (Some("other"), &format!("{}  {asset}\n", digest("other")), "has the line"),
+        ] {
+            let error = fetch(carried, sums).unwrap_err();
+            assert!(error.contains(why), "{error}");
         }
     }
 }

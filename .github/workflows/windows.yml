@@ -1079,6 +1079,8 @@ jobs:
           & $makensis /V2 @finalize "/DVERSION=$env:RAGON_VERSION" "/DNUMERIC_VERSION=$numeric" "/DARCH=${{ matrix.arch }}" "/DSOURCE=$source" "/DOUTFILE=$out" desktop\electron\windows\installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
           ./release/sign-windows.ps1 -FilePath $out
+          # What the set-up of update rollback compares the installed app with (tracker #1979).
+          ./release/windows-app-files.ps1 -Folder $source -List "dist-desktop/ragon-desktop-$env:RAGON_VERSION-windows-${{ matrix.arch }}.files"
           Get-Item $out | Format-List Name, Length
       # Installed silently, as a user would get it; then the audit's session, hidden, from the installed
       # app: the window opens on Ask, its own `ragon app-server` starts (the bundled ragon.exe), and the
@@ -1093,6 +1095,7 @@ jobs:
           $app = Join-Path $installed "Ragon.exe"
           if (-not (Test-Path $app)) { throw "no Ragon.exe in $installed" }
           if (-not (Test-Path (Join-Path $installed "resources\ragon.exe"))) { throw "the installed app has no ragon.exe" }
+          ./release/windows-app-files.ps1 -Verify -Folder $installed -List "dist-desktop/ragon-desktop-$env:RAGON_VERSION-windows-${{ matrix.arch }}.files"
           $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Ragon"
           if ((Get-ItemProperty $key).DisplayVersion -ne $env:RAGON_VERSION) { throw "the uninstall entry does not say $env:RAGON_VERSION" }
           $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Ragon.lnk"
@@ -1189,7 +1192,9 @@ jobs:
         if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
         with:
           name: desktop-windows-${{ matrix.arch }}
-          path: dist-desktop/Ragon-Setup-*.exe
+          path: |
+            dist-desktop/Ragon-Setup-*.exe
+            dist-desktop/ragon-desktop-*.files
           if-no-files-found: error
 
   # The node's supervisor over its stand-in engine, the ways Windows runs it: `server start`, the
@@ -1214,7 +1219,7 @@ jobs:
           cargo test --test services -- --include-ignored --nocapture | tee services.log
           grep -q "^test result: ok. 9 passed" services.log
           cargo test --test windows_rollback -- --include-ignored --nocapture | tee rollback.log
-          grep -q "^test result: ok. 12 passed" rollback.log
+          grep -q "^test result: ok. 13 passed" rollback.log
           cargo test --test typed | tee typed.log
           grep -q "^test result: ok. 3 passed" typed.log
           cargo test --test firewall -- --include-ignored --nocapture | tee firewall.log
