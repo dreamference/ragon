@@ -80,6 +80,13 @@ def test_a_mac_release_signs_and_notarises_it():
         assert listed and WATCHDOG in listed.group(1).split()
 
 
+def test_a_mac_build_runs_it_against_launchd_after_signing_and_before_packing():
+    clients = (ROOT / ".github" / "workflows" / "build-clients.yml").read_text(encoding="utf-8")
+    tested = clients.index('sudo python3 scripts/ci/primary_watchdog_mac.py "$RAGON_BIN"')
+    assert clients.index("scripts/macos/sign_binaries.sh") < tested
+    assert tested < clients.index("- name: Package\n")
+
+
 def test_the_installer_brings_it_and_neither_links_nor_starts_it():
     text = (ROOT / "install.sh").read_text(encoding="utf-8")
     everywhere = re.search(r'^OPTIONAL="([^"]*)"$', text, re.M)
