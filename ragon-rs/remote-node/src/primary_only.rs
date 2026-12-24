@@ -13,6 +13,7 @@ use std::fs;
 use std::io;
 use std::net::IpAddr;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ragon_supervisor::json::{self, Value};
 use ragon_supervisor::private_file;
@@ -58,6 +59,28 @@ pub fn paired(home: &Path) -> Option<String> {
     primary(home).map(|id| match id.unwrap_or_default().get(..SHORT_ID) {
         Some(short) => format!("node-{short}"),
         None => UNNAMED.to_string(),
+    })
+}
+
+/// Held by the service while it changes the pairing and says so, and while it looks at the pairing
+/// and says it: what a look found before a change is never said after it.
+pub(crate) fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Says in `state` what is so now of the node whose account's home is `home`. Called in one's
+/// [`turn`]. A paired node whose file cannot be replaced empties it: a damaged one closes too, and
+/// it takes no space on the disk.
+///
+/// # Errors
+/// As [`publish`].
+pub(crate) fn tell(home: &Path, state: &Path) -> Result<(), String> {
+    let primary = primary(home);
+    publish(state, primary.as_ref()).inspect_err(|_| {
+        if primary.is_some() {
+            let _ = fs::File::create(state.join(FACT_FILE));
+        }
     })
 }
 

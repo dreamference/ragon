@@ -25,7 +25,7 @@ use crate::cluster_certificate::directory;
 use crate::cluster_port::NodePort;
 use crate::link_report::{Identity, REPORT_PATH, Report, SEEN_HEADER};
 use crate::node_http::{Request, Until, answer, copy, finish};
-use crate::primary_only::{object, own_machine, paired, primary, publish, refusal};
+use crate::primary_only::{object, own_machine, paired, primary, refusal, tell, turn};
 use crate::served_model::renamed;
 
 /// As dreamference/config/ports.py: the engine's port on loopback is the model port plus this, the
@@ -116,16 +116,19 @@ impl NodeDoors {
     }
 
     /// Says in the service's state folder `state`, from now on, whom the node serves alone
-    /// ([`publish`]): for a node whose files no other account may read.
+    /// ([`tell`]): for a node whose files no other account may read.
     pub fn told_in(mut self, state: &Path) -> NodeDoors {
         self.public = Some(state.into());
-        self.tell(primary(&self.home).as_ref());
+        self.tell();
         self
     }
 
-    fn tell(&mut self, primary: Option<&Result<String, String>>) {
+    fn tell(&mut self) {
         let Some(state) = &self.public else { return };
-        let unwritten = publish(state, primary).err().unwrap_or_default();
+        let unwritten = {
+            let _turn = turn();
+            tell(&self.home, state).err().unwrap_or_default()
+        };
         if unwritten != self.unwritten {
             if !unwritten.is_empty() {
                 (self.say)(&UNTOLD.replace("{reason}", &unwritten));
@@ -148,8 +151,8 @@ impl NodeDoors {
     /// engine is `moved` off it; closes them otherwise.
     pub fn follow(&mut self, moved: bool) {
         self.link.engine.store(if moved { self.ports.engine } else { self.ports.model }, Ordering::SeqCst);
+        self.tell();
         let primary = primary(&self.home);
-        self.tell(primary.as_ref());
         let unread = primary.as_ref().and_then(|id| id.as_ref().err()).cloned().unwrap_or_default();
         if unread != self.unread {
             if !unread.is_empty() {
