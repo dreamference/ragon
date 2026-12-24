@@ -224,10 +224,19 @@ pub trait NodeHooks {
     fn engine_port(&mut self) -> Option<u16> {
         None
     }
+    /// The Ragon release this supervisor belongs to, which the engine answers at `/ragon/v1/version`
+    /// ([`RELEASE_ENV`]); `None`: not known, and the engine says so.
+    fn release(&self) -> Option<&str> {
+        None
+    }
     /// Called after each [`NodeHooks::engine_port`], with the engine at the place it named: `moved`
     /// says that its public port is free, for these hooks to serve.
     fn follow_ports(&mut self, _moved: bool) {}
 }
+
+/// The variable that names the release to the engine. An engine that does not know it ignores it. Set
+/// at each start: the command line of an installed service is the one of its install, before updates.
+pub const RELEASE_ENV: &str = "RAGON_RELEASE";
 
 /// How often the hooks are asked at least where the engine is to listen.
 pub const PORTS_RECHECK: Duration = Duration::from_secs(5);

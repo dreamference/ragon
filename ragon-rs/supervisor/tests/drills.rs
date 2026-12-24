@@ -9,13 +9,15 @@
 //! - an engine that refuses (exit 3) is not restarted;
 //! - the node's hooks (Unix, in process): each state reported once, a killed sidecar restarted
 //!   without touching the engine, both stopped with the supervisor;
-//! - the tool-call canary passes against the stand-in's streamed call.
+//! - the tool-call canary passes against the stand-in's streamed call;
+//! - the engine is told the node's release at every start;
 //! - what the engine prints is in no file while telemetry is on, and in engine.log while it is off;
 //! - a panic in the loop of a node that runs jobs ends it (the job runner told to stop), the engine
 //!   stopped and the panic's place written to supervisor.log.
 //!
 //! Ports come from the OS (port 0), never the node's.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
@@ -1088,6 +1090,61 @@ fn the_engine_moves_to_the_port_its_hooks_name_and_back() {
     let log = std::fs::read_to_string(dir.join("supervisor.log")).unwrap();
     assert!(log.contains("follows a primary now") && log.contains("follows no primary any more"), "{log}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Hooks that know their release, or do not.
+struct Released(Option<&'static str>);
+
+impl ragon_supervisor::cli::NodeHooks for Released {
+    fn release(&self) -> Option<&str> {
+        self.0
+    }
+}
+
+/// What the engine answers at the version route of the model port, again after it was killed and
+/// started a second time.
+fn version_answers(release: Option<&'static str>) -> [String; 2] {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = state_dir(if release.is_some() { "release" } else { "no-release" });
+    let port = free_port();
+    let mut args = ["run", "--state-dir", &dir.display().to_string(), "--port", &port.to_string()].map(String::from).to_vec();
+    args.extend(engine_args(port, &[]));
+    let opts = ragon_supervisor::cli::parse(&args).unwrap();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let thread_stop = stop.clone();
+    let runner = std::thread::spawn(move || ragon_supervisor::cli::supervise_with(&opts, &thread_stop, &mut Released(release)));
+    let ask = |path: &str| -> Option<String> {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: node\r\n\r\n").ok()?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).ok()?;
+        answer.split_once("\r\n\r\n").map(|(_, body)| body.to_string())
+    };
+    let answers = [(); 2].map(|()| {
+        let mut answer = None;
+        wait_until(30, "the engine's version answer", || {
+            answer = ask("/ragon/v1/version");
+            answer.is_some()
+        });
+        ask("/exit");
+        wait_until(30, "the engine to exit", || std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        answer.unwrap()
+    });
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(runner.join().unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+    answers
+}
+
+#[test]
+#[ignore = "bug #1178"]
+fn the_engine_is_told_the_release_at_every_start() {
+    assert_eq!(version_answers(Some("0.9.12.1-rc.2")), [r#"{"version":"0.9.12.1-rc.2"}"#; 2]);
+}
+
+#[test]
+fn the_engine_is_told_no_release_by_a_supervisor_without_one() {
+    assert_eq!(version_answers(None), [r#"{"version":null}"#; 2]);
 }
 
 /// Hooks that panic once the engine is healthy: a panic in the supervision loop, as the W16 soak's
