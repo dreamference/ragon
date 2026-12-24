@@ -148,7 +148,7 @@ def test_the_engine_tests_compare_with_the_last_green_push(
     tmp_path: Path, answer: str, status: int, expected: str
 ) -> None:
     steps = {step.get("id"): step for step in load("engine-ctest")["jobs"]["select"]["steps"]}
-    assert "steps.green.outputs.sha" in steps["paths"]["env"]["BASE"]
+    assert "steps.green.outputs.sha" in steps["paths"]["env"]["BASE_SHA"]
     gh = tmp_path / "gh"
     gh.write_text(f'#!/bin/sh\necho "$@" > "{tmp_path}/args"\necho {answer}\nexit {status}\n')
     gh.chmod(0o755)
