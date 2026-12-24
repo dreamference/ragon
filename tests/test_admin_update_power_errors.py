@@ -307,13 +307,13 @@ def test_power_refuses_wrong_target_busy_node_and_missing_ticket_key(
     assert "signing key" in res["summary"]
 
 
-def test_failed_older_update_and_rollback_report_when_programs_changed(
+def test_a_rollback_that_stops_part_way_says_whether_programs_changed(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Bug #1984: failed older update.rollback, update.roll and update.run report changed=True when programs changed."""
+    """Bug #1984: update.rollback over several nodes stops on one that fails."""
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
 
-    # 1a. update.rollback over two nodes where the first goes back and the second fails: changed=True.
+    # The first node goes back and the second fails.
     Act._write_state_json(UPDATE_ROLL_FILE, {"nodes": [PEER, THIRD, OWN]})
     monkeypatch.setattr(
         Act,
@@ -328,13 +328,18 @@ def test_failed_older_update_and_rollback_report_when_programs_changed(
     assert rb_partial["fields"]["stoppedOn"] == THIRD
     assert rb_partial["fields"]["changed"] is True
 
-    # 1b. update.rollback failing on the first node before any binary changes: changed=False.
+    # The first node fails, so nothing changed.
     rb_first_fail = Act.update_rollback({"nodes": [PEER, OWN]})
     assert rb_first_fail["ok"] is False
     assert rb_first_fail["fields"]["stoppedOn"] == PEER
     assert rb_first_fail["fields"]["changed"] is False
 
-    # 1c. update.roll failing on the second node after the first updated: changed=True.
+
+def test_a_rolling_update_that_stops_part_way_says_that_programs_changed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug #1984: the first node is updated and the second fails."""
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
     monkeypatch.setattr(
         Act,
         "REMOTE_NODE_CALL",
@@ -351,9 +356,13 @@ def test_failed_older_update_and_rollback_report_when_programs_changed(
     assert roll_partial["ok"] is False
     assert roll_partial["fields"]["stoppedOn"] == OWN
     assert roll_partial["fields"]["changed"] is True
-    monkeypatch.undo()
 
-    # 2. Real update.run that modifies programs, fails, and whose undo fails too: changed=True.
+
+@pytest.mark.parametrize("lost", ["the kept program", "the record"])
+def test_a_failed_update_whose_undo_fails_too_says_that_programs_changed(
+    home: Path, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    """Bug #1984: the new program stays, because what would undo the update is gone."""
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
     bin_dir = home / "bin"
     bin_dir.mkdir()
@@ -369,28 +378,17 @@ def test_failed_older_update_and_rollback_report_when_programs_changed(
         ),
     )
 
-    def failing_update_with_broken_backup(binary: str) -> tuple[bool, str]:
+    def failing_update(binary: str) -> tuple[bool, str]:
         Path(binary).write_text("#!/bin/sh\necho 'ragon 0.9.11'\n", encoding="utf-8")
-        (bin_dir / ".ragon.rollback").unlink()
+        if lost == "the record":
+            (Act._admin_state_dir() / UPDATE_PREV_FILE).unlink()
+        else:
+            (bin_dir / ".ragon.rollback").unlink()
         return False, "post-swap check failed"
 
-    monkeypatch.setattr(Act, "UPDATE_RUNNER", failing_update_with_broken_backup)
-    failed_run = Act.update_run({})
-    assert failed_run["ok"] is False
-    assert failed_run["fields"]["previousVersion"] == "0.9.10"
-    assert failed_run["fields"]["version"] == "0.9.11"
-    assert failed_run["fields"]["changed"] is True
-
-    # Clear pending state and test lost update-previous.json during failed update.run as well.
-    (Act._admin_state_dir() / "update-pending.json").unlink(missing_ok=True)
-    ragon.write_text("#!/bin/sh\necho 'ragon 0.9.10'\n", encoding="utf-8")
-
-    def failing_update_with_lost_record(binary: str) -> tuple[bool, str]:
-        Path(binary).write_text("#!/bin/sh\necho 'ragon 0.9.11'\n", encoding="utf-8")
-        (Act._admin_state_dir() / UPDATE_PREV_FILE).unlink(missing_ok=True)
-        return False, "interrupted after swap"
-
-    monkeypatch.setattr(Act, "UPDATE_RUNNER", failing_update_with_lost_record)
-    lost_run = Act.update_run({})
-    assert lost_run["ok"] is False
-    assert lost_run["fields"]["changed"] is True
+    monkeypatch.setattr(Act, "UPDATE_RUNNER", failing_update)
+    failed = Act.update_run({})
+    assert failed["ok"] is False
+    assert failed["fields"]["previousVersion"] == "0.9.10"
+    assert failed["fields"]["version"] == "0.9.11"
+    assert failed["fields"]["changed"] is True
