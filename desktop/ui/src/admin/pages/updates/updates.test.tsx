@@ -60,6 +60,18 @@ const click = (element: Element | null | undefined) => act(async () => { (elemen
 const inDialog = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("dialog .dialog-buttons button")]
   .find(item => item.textContent === label);
 
+async function typePassword() {
+  const field = document.querySelector<HTMLInputElement>('dialog input[type="password"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "sample-password");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function confirmWithPassword() {
+  await typePassword();
+  await click(inDialog(text.button));
+}
+
 it("shows the button only with the switch on and a kept previous version", async () => {
   await page(kept);
   expect(button()?.textContent).toBe(text.button);
@@ -114,28 +126,27 @@ it("says both versions, what stops and what stays, and cancel sends nothing", as
   expect(button()?.disabled).toBe(false);
 });
 
-it("confirm sends the two versions of the dialog once and opens the job", async () => {
-  const { sent } = await page(kept, [{ summary: "Started.", job: "j1" }]);
+it("confirm with the password sends the two versions of the dialog once and opens the job", async () => {
+  const { sent, stepUp } = await page(kept, [{ summary: "Started.", job: "j1" }]);
   await click(button());
+  expect(inDialog(text.button)?.disabled).toBe(true);
   await click(inDialog(text.button));
+  expect(sent()).toEqual([]);
+  await confirmWithPassword();
+  expect(stepUp).toHaveBeenCalledOnce();
   expect(sent().map(([request]) => request)).toEqual([
     { action: "update.rollback", node: "n", inputs: { nodes: ["n"], installed: "0.9.13-b", previous: "0.9.12-a" } }]);
   expect(openJob).toHaveBeenCalledExactlyOnceWith("j1");
   expect(button()?.disabled).toBe(true);
 });
 
-it("asks for the password when the primary wants it, and sends the same request again", async () => {
+it("asks again when the password was not accepted, and sends the same request again", async () => {
   const { sent, stepUp } = await page(kept, [{ stepUp: "required", risk: "danger" }, { summary: "Started.", job: "j2" }]);
   await click(button());
-  await click(inDialog(text.button));
-  expect(document.querySelector('dialog [role="status"]')?.textContent).toBe(en.stepNeeded);
-  const field = document.querySelector<HTMLInputElement>('dialog input[type="password"]')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "sample-password");
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await click(inDialog(text.button));
-  expect(stepUp).toHaveBeenCalledOnce();
+  await confirmWithPassword();
+  expect(document.querySelector('dialog [role="alert"]')?.textContent).toBe(en.stepRefused);
+  await confirmWithPassword();
+  expect(stepUp).toHaveBeenCalledTimes(2);
   expect(sent()).toHaveLength(2);
   expect(sent()[1][0]).toEqual(sent()[0][0]);
   expect(openJob).toHaveBeenCalledExactlyOnceWith("j2");
@@ -147,7 +158,7 @@ it.each([
   const newer = { ...kept, installed: { id: "0.9.14-c", version: "0.9.14" }, previous: kept.installed };
   const { sent } = await page([kept, newer], [new AdminAnswerError("x", 409, false, code)]);
   await click(button());
-  await click(inDialog(text.button));
+  await confirmWithPassword();
   expect(section()?.querySelector('[role="status"]')?.textContent).toBe(line);
   expect(button()?.disabled).toBe(true);
   expect(sent()).toHaveLength(1);

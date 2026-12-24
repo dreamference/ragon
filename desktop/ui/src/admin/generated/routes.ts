@@ -173,7 +173,7 @@ export const ADMIN_ROUTES = {
   "update.run": {"method": "POST", "path": "/nodes/{nodeId}/updates:run", "binding": "catalogue", "scope": "operate", "answers": "operation"},
   "update.restart": {"method": "POST", "path": "/nodes/{nodeId}/updates:restart", "binding": "catalogue", "scope": "operate", "answers": "operation"},
   "update.roll": {"method": "POST", "path": "/nodes/{nodeId}/updates:roll", "binding": "catalogue", "scope": "operate", "answers": "operation"},
-  "update.rollback": {"method": "POST", "path": "/nodes/{nodeId}/updates:rollback", "binding": "catalogue", "scope": "operate", "answers": "operation"},
+  "update.rollback": {"method": "POST", "path": "/nodes/{nodeId}/updates:rollback", "binding": "catalogue", "scope": "operate", "answers": "operation", "dangerWhen": [{"field": "installed", "present": true}, {"field": "previous", "present": true}]},
   "update.full": {"method": "POST", "path": "/nodes/{nodeId}/updates:full", "binding": "catalogue", "bools": ["all"]},
   "host.check": {"method": "GET", "path": "/nodes/{nodeId}/host/check", "binding": "catalogue", "scope": "read"},
   "host.setup": {"method": "POST", "path": "/nodes/{nodeId}/host:setup", "binding": "catalogue", "answers": "operation"},
