@@ -1,9 +1,9 @@
-"""Every EC key a node makes with `openssl` names its curve (ragon-tracker #1488).
+"""Every EC key a node makes with `openssl` names its curve, and SHA-256 signs it (ragon-tracker #1488).
 
-macOS's own openssl (LibreSSL) writes the curve's numbers unless it is asked for the name, and OpenSSL
-refuses such a chain. A stand-in `openssl` first on PATH does the same here: it runs the real one, with
-the explicit encoding unless the caller asked for the name, and like LibreSSL it takes that wish only
-after the curve.
+macOS's own openssl (LibreSSL) writes the curve's numbers unless it is asked for the name, and signs a
+request with SHA-1 unless it is asked for more; OpenSSL refuses both. A stand-in `openssl` first on PATH
+does the same here: it runs the real one, with the explicit encoding and SHA-1 unless the caller asked
+otherwise, and like LibreSSL it takes the wish for the name only after the curve.
 """
 
 import logging
@@ -40,14 +40,17 @@ def libre(tmp_path, monkeypatch):
     program = folder / "openssl"
     program.write_text(
         f"""#!/bin/sh
-curve= named=
+curve= named= sign= digest=
 for word in "$@"; do
     case $word in
         ec_paramgen_curve:*) curve=1 ;;
         {NAMED}) [ "$curve" ] || {{ echo "parameter error" >&2; exit 1; }}; named=1 ;;
+        -req) sign=1 ;;
+        -sha256) digest=1 ;;
     esac
 done
 if [ "$curve" ] && [ ! "$named" ]; then set -- "$@" -pkeyopt ec_param_enc:explicit; fi
+if [ "$sign" ] && [ ! "$digest" ]; then set -- "$@" -sha1; fi
 exec {real} "$@"
 """,
         encoding="utf-8",
@@ -68,6 +71,11 @@ def _names_its_curve(path: Path, kind: str) -> bool:
     return "prime256v1" in shown
 
 
+def _digest(certificate: Path) -> str:
+    parsed = RemoteCertificateAuthority.read_certificate(certificate)
+    return parsed.signature_hash_algorithm.name
+
+
 @needs_openssl
 @pytest.mark.usefixtures("libre")
 @pytest.mark.parametrize("authority", [RemoteCertificateAuthority, MatrixCertificateAuthority])
@@ -82,6 +90,7 @@ def test_the_ca_and_its_certificates_name_their_curve(authority, caplog):
         assert _names_its_curve(certificate, "x509")
         assert _names_its_curve(key, "pkey")
         assert not authority.spells_out_its_curve(certificate)
+        assert _digest(certificate) == "sha256"
     assert not caplog.records
 
 
@@ -160,3 +169,25 @@ def test_the_matrix_setup_says_how_to_renew_old_certificates_and_the_way_works(m
     assert _names_its_curve(authority.ca_certificate(), "x509")
     assert _names_its_curve(certificate, "x509")
     assert not caplog.records
+
+
+@needs_openssl
+@pytest.mark.usefixtures("libre")
+def test_a_server_certificate_signed_with_sha1_is_issued_again(monkeypatch):
+    authority = MatrixCertificateAuthority
+    run = authority._run
+    with monkeypatch.context() as before:
+        before.setattr(
+            authority, "_run", lambda command: run([word for word in command if word != "-sha256"])
+        )
+        certificate, _ = authority.ensure_certificate("matrix", [NAME])
+    assert _digest(certificate) == "sha1"
+    ca = authority.ca_certificate().read_bytes()
+
+    assert authority.ensure_certificate("matrix", [NAME])
+    assert _digest(certificate) == "sha256"
+    assert authority.ca_certificate().read_bytes() == ca
+
+    issued = certificate.read_bytes()
+    assert authority.ensure_certificate("matrix", [NAME])
+    assert certificate.read_bytes() == issued, "a good one is kept"
