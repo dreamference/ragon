@@ -10,7 +10,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::night_send::{Real, Record, Reply, SSH_FAILED};
-use crate::node_records::{Entry, Records, is_paired, may_have, names_other, same_pairing, text};
+use crate::node_pairing::is_node_id;
+use crate::node_records::{Entry, Records, is_paired, may_have, names_other, own_ended, same_pairing, text};
 
 /// How long a node may take to give the key back; a slower one keeps its record here.
 const TAKE_BACK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -66,7 +67,7 @@ impl Attempt<'_> {
         }
         eprintln!("{} did not authorise the key.", self.name());
         self.records.note_not_taken(&self.record, self.earlier.as_ref())?;
-        self.drop_unconfirmed()
+        self.drop_unconfirmed("")
     }
 
     /// Ends an attempt whose key the node may have. A node that is only slow may be right and still has
@@ -75,6 +76,7 @@ impl Attempt<'_> {
         let stored = self.records.stored(self.node())?;
         let own = stored.as_ref().is_some_and(|stored| same_pairing(stored, &self.record));
         let noted = stored.as_ref().is_some_and(|stored| names_other(stored, text(&self.record, "user")));
+        let (user, mut told) = (text(&self.record, "user"), "");
         if own || noted {
             if !broken_off() && confirmed(&(self.ask)("unpair", TAKE_BACK_TIMEOUT)) {
                 self.records.note_taken_back(&self.record)?;
@@ -82,19 +84,25 @@ impl Attempt<'_> {
                 self.say_kept();
                 return Ok(());
             } else {
-                eprintln!(
-                    "The account {} on {} may still have this machine's key. `ragon node unpair {}` has it dropped there too.",
-                    text(&self.record, "user"),
-                    self.name(),
-                    self.node()
-                );
+                self.say_account_kept(user);
+                told = user;
             }
         }
-        self.drop_unconfirmed()?;
-        if own {
+        self.drop_unconfirmed(told)?;
+        if self.records.stored(self.node())?.is_none() {
             eprintln!("{} has given the key back; pairing removed.", self.name());
+        } else if own {
+            eprintln!("{} has given the key back.", self.name());
         }
         Ok(())
+    }
+
+    fn say_account_kept(&self, user: &str) {
+        eprintln!(
+            "The account {user} on {} may still have this machine's key. `ragon node unpair {}` has it dropped there too.",
+            self.name(),
+            self.node()
+        );
     }
 
     /// Says that the record stays, and what goes on from it.
@@ -108,21 +116,22 @@ impl Attempt<'_> {
         );
     }
 
-    /// The attempt's own record goes once no account may have the key; an earlier pairing's stays.
-    fn drop_unconfirmed(&self) -> std::io::Result<()> {
-        match self.records.stored(self.node())? {
+    /// The record goes once no account may have the key, whichever attempt it is of; else it is said what
+    /// it stays for. `told` is an account of which that was said already.
+    fn drop_unconfirmed(&self, told: &str) -> std::io::Result<()> {
+        let kept = self.records.stored(self.node())?.unwrap_or_default();
+        let left = may_have(&kept);
+        if left.is_empty() {
+            self.records.drop_pairing(self.node())?;
+        } else if is_paired(&Value::Object(kept.clone())) {
+            eprintln!("The earlier pairing with {} is kept.", text(&kept, "name"));
+        } else if own_ended(&kept) {
+            left.iter().filter(|user| *user != told).for_each(|user| self.say_account_kept(user));
+        } else {
             // The record of an earlier attempt that nobody confirmed is no pairing to rely on.
-            Some(kept) if !same_pairing(&kept, &self.record) && !is_paired(&Value::Object(kept.clone())) => {
-                self.say_kept();
-                Ok(())
-            }
-            Some(kept) if !same_pairing(&kept, &self.record) => {
-                eprintln!("The earlier pairing with {} is kept.", text(&kept, "name"));
-                Ok(())
-            }
-            Some(kept) if may_have(&kept).is_empty() => self.records.remove(self.node()),
-            _ => Ok(()),
+            self.say_kept();
         }
+        Ok(())
     }
 
     fn node(&self) -> &str {
@@ -181,12 +190,30 @@ pub(crate) fn unpair(home: &Path, wanted: &str, local_only: bool) -> i32 {
     }
 }
 
-fn try_unpair(records: &Records, home: &Path, wanted: &str, local_only: bool) -> std::io::Result<bool> {
-    let wanted = wanted.trim().to_lowercase();
-    let known = |entry: &Entry| Record::from_json(&Value::Object(entry.clone()));
-    let Some(found) = records.on_record().iter().filter_map(known).find(|record| record.named(&wanted)) else {
-        eprintln!("No paired node named {wanted}.");
-        return Ok(false);
+/// The record as one that a node can be found and asked by, also when it has lost its name.
+fn known(entry: &Entry) -> Option<Record> {
+    let mut entry = entry.clone();
+    if text(&entry, "name").is_empty() {
+        entry.insert("name".into(), text(&entry, "node").into());
+    }
+    Record::from_json(&Value::Object(entry))
+}
+
+fn try_unpair(records: &Records, home: &Path, typed: &str, local_only: bool) -> std::io::Result<bool> {
+    let wanted = typed.trim().to_lowercase();
+    let mut found: Vec<Record> = records.on_record().iter().filter_map(known).filter(|record| record.named(&wanted)).collect();
+    // An id is one node's, whatever the others are called.
+    if found.iter().any(|record| record.node.to_lowercase() == wanted) {
+        found.retain(|record| record.node.to_lowercase() == wanted);
+    }
+    let found = match found.as_slice() {
+        [] => return unpair_without_record(records, typed.trim(), local_only),
+        [one] => one,
+        more => {
+            eprintln!("{wanted} fits {} nodes, so nothing was removed. Name one by its id:", more.len());
+            more.iter().for_each(|record| eprintln!("  {}: `ragon node unpair {}`", record.name, record.node));
+            return Ok(false);
+        }
     };
     let (node, name) = (found.node.as_str(), found.name.as_str());
     let _lock = records.lock(node, || eprintln!("Another pairing or removal of this node is going on. Waiting for it to end."))?;
@@ -196,7 +223,7 @@ fn try_unpair(records: &Records, home: &Path, wanted: &str, local_only: bool) ->
     };
     let accounts = may_have(&entry);
     if !local_only && !accounts.is_empty() {
-        let host = Real::resolve(&found).unwrap_or_else(|| name.to_string());
+        let host = Real::resolve(found).unwrap_or_else(|| name.to_string());
         let mut kept = false;
         for user in &accounts {
             if broken_off() {
@@ -233,5 +260,27 @@ fn try_unpair(records: &Records, home: &Path, wanted: &str, local_only: bool) ->
     } else {
         println!("{name} is no longer paired.");
     }
+    Ok(true)
+}
+
+/// Ends what is left of a pairing that no record tells of: the node's host key, which would refuse the
+/// machine once it has another one, or a file that cannot be read.
+fn unpair_without_record(records: &Records, node: &str, local_only: bool) -> std::io::Result<bool> {
+    if !is_node_id(node) || !(records.has_file(node) || records.is_pinned(node)?) {
+        eprintln!("No paired node named {node}.");
+        return Ok(false);
+    }
+    let _lock = records.lock(node, || eprintln!("Another pairing or removal of this node is going on. Waiting for it to end."))?;
+    let file = records.has_file(node);
+    if file && !local_only {
+        eprintln!("The record of {node} cannot be read, so no account there can be asked to drop this machine's key.{}", only_here(node));
+        return Ok(false);
+    }
+    if !file && records.removal_goes_on(node) {
+        eprintln!("The removal of {node} is not finished and needs its host key. `ragon-admin node remove {node}` goes on with it.");
+        return Ok(false);
+    }
+    records.drop_pairing(node)?;
+    println!("The host key that was saved for {node} is removed. No pairing with it was on record here.");
     Ok(true)
 }

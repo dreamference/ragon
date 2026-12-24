@@ -128,7 +128,6 @@ fn send(peer: &str, key: &str) -> Result<()> {
         &dir.join("known_hosts"),
         id,
         port,
-        false,
     );
     let ssh = |op: String, has_input: bool| {
         let mut cmd = Command::new("ssh");

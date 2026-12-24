@@ -4,13 +4,16 @@
 //!
 //! A record is there from before the key is sent until the node has given the key back. Until the node
 //! has answered through the key it says `"unconfirmed": true`: the node may have the key, and nothing
-//! but another pairing or the end of this one may use it ([`is_paired`]).
+//! but another pairing or the end of this one may use it ([`is_paired`]). It stays also after its own
+//! account gave the key back, for the other accounts that may have it.
 
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+
+use crate::node_pairing::{PENDING_ALIAS, host_alias, is_node_id, pin_host_keys, pinned, without_alias};
 
 pub(crate) type Entry = Map<String, Value>;
 
@@ -24,17 +27,20 @@ const OTHER_ACCOUNTS: &str = "other_accounts";
 const ENDED: [&str; 2] = ["unpair_confirmed", "wipe_confirmed"];
 const WIPE_TOKEN: &str = "wipe_token";
 
-/// Whether the node of this record has answered through its key: only then it is a paired node.
+/// Whether the account of this record can be asked for work (`KeyAccounts.own_state` is `CONFIRMED`): the
+/// node answered through its key and did not give it back since. The web crate and the node monitor have
+/// the same rule (`policy::unpaired_record`, `scan_pairings`).
 pub(crate) fn is_paired(record: &Value) -> bool {
-    record[UNCONFIRMED] != true
+    record[UNCONFIRMED] != true && ENDED.iter().all(|key| record[*key] != true)
 }
 
 pub(crate) fn text<'a>(entry: &'a Entry, key: &str) -> &'a str {
     entry.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn is_true(entry: &Entry, key: &str) -> bool {
-    entry.get(key).is_some_and(|value| value == true)
+/// Whether the record's own account gave the key back.
+pub(crate) fn own_ended(entry: &Entry) -> bool {
+    ENDED.iter().any(|key| entry.get(*key).is_some_and(|value| value == true))
 }
 
 /// Whether two records are of one pairing. Two without a membership are.
@@ -60,7 +66,7 @@ fn with_others(entry: &mut Entry, others: Entry) {
 
 /// Each account that may have the key, the record's own first. The record stays for them.
 pub(crate) fn may_have(entry: &Entry) -> Vec<String> {
-    let own = Some(text(entry, "user")).filter(|user| !user.is_empty() && !ENDED.iter().any(|key| is_true(entry, key)));
+    let own = Some(text(entry, "user")).filter(|user| !user.is_empty() && !own_ended(entry));
     let others = others(entry);
     own.map(String::from).into_iter().chain(others.keys().filter(|user| Some(user.as_str()) != own).cloned()).collect()
 }
@@ -71,11 +77,13 @@ fn sent(entry: &mut Entry, attempt: &Entry) {
     if may_have(entry).iter().any(|one| one == user) {
         return;
     }
+    let mut noted = others(entry);
     if text(entry, "user") == user {
-        ENDED.iter().for_each(|key| _ = entry.remove(*key));
+        // Its key was gone, so nothing is left of the pairing that it was confirmed by.
+        *entry = attempt.clone();
+        with_others(entry, noted);
         return;
     }
-    let mut noted = others(entry);
     noted.insert(user.into(), text(attempt, MEMBERSHIP).into());
     with_others(entry, noted);
 }
@@ -120,12 +128,53 @@ impl Records {
         Records { dir: crate::node_pairing::nodes_dir(home) }
     }
 
-    pub fn known_hosts(&self) -> PathBuf {
+    fn known_hosts(&self) -> PathBuf {
         self.dir.join("known_hosts")
     }
 
+    fn pins(&self) -> Result<String> {
+        match std::fs::read_to_string(self.known_hosts()) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+            read => read,
+        }
+    }
+
+    fn change_pins(&self, change: impl FnOnce(&str) -> String) -> Result<()> {
+        let lock = open_lock(&self.dir.join("known_hosts.lock"))?;
+        lock.lock()?;
+        let before = self.pins()?;
+        let now = change(&before);
+        if now.lines().eq(before.lines()) { Ok(()) } else { crate::node_pairing::write_private(&self.known_hosts(), &now) }
+    }
+
+    pub fn is_pinned(&self, node: &str) -> Result<bool> {
+        Ok(!pinned(&self.pins()?, &host_alias(node)).is_empty())
+    }
+
+    /// Forgets the host key of an attempt that stopped before it knew its node, perhaps another machine's.
+    pub fn drop_pending_pin(&self) -> Result<()> {
+        self.change_pins(|known| without_alias(known, PENDING_ALIAS))
+    }
+
+    /// Saves the host key that the node had while it was asked for its id; the reason when another one is
+    /// saved for it.
+    pub fn pin(&self, node: &str) -> Result<std::result::Result<(), String>> {
+        let mut refused = Ok(());
+        self.change_pins(|known| {
+            let rest = without_alias(known, PENDING_ALIAS);
+            match pin_host_keys(&rest, node, &pinned(known, PENDING_ALIAS)) {
+                Ok(now) => now.unwrap_or(rest),
+                Err(reason) => {
+                    refused = Err(reason);
+                    rest
+                }
+            }
+        })?;
+        Ok(refused)
+    }
+
     fn path(&self, node: &str) -> Result<PathBuf> {
-        if !crate::node_pairing::is_node_id(node) {
+        if !is_node_id(node) {
             return Err(Error::new(ErrorKind::InvalidInput, format!("{node:?} is not a node id")));
         }
         Ok(self.dir.join(format!("{node}.json")))
@@ -159,11 +208,14 @@ impl Records {
         crate::node_pairing::write_private(&self.path(text_of_node(record))?, &format!("{text}\n"))
     }
 
-    pub fn remove(&self, node: &str) -> Result<()> {
-        match std::fs::remove_file(self.path(node)?) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+    /// Whether there is a file for the node's record, also one that cannot be read.
+    pub fn has_file(&self, node: &str) -> bool {
+        self.path(node).is_ok_and(|path| path.exists())
+    }
+
+    /// Whether `ragon-admin node remove` of this node is not finished (`NodePairing.removal_path`).
+    pub fn removal_goes_on(&self, node: &str) -> bool {
+        self.dir.join("removed").join(format!("{node}.json")).exists()
     }
 
     /// Held from before the key is sent until the pairing is saved or ended, and while one is removed
@@ -229,21 +281,23 @@ impl Records {
         if now == before { Ok(()) } else { self.save(&now) }
     }
 
-    /// Ends a pairing: its record and the node's host key go.
+    /// The one way in which a record goes, with all that was saved for its node; the record last, so that
+    /// what stops halfway is done again (`NodePairing._drop_pairing`).
     pub fn drop_pairing(&self, node: &str) -> Result<()> {
-        let lock = open_lock(&self.dir.join("known_hosts.lock"))?;
-        lock.lock()?;
-        match std::fs::read_to_string(self.known_hosts()) {
-            Ok(known) => {
-                let rest = crate::node_pairing::without_alias(&known, &crate::node_pairing::host_alias(node));
-                if rest.lines().ne(known.lines()) {
-                    crate::node_pairing::write_private(&self.known_hosts(), &rest)?;
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        let record = self.path(node)?;
+        remove(&self.dir.join("model-probe").join(format!("{node}.json")))?;
+        // A removal that goes on asks the node, and needs its host key for that.
+        if !self.removal_goes_on(node) {
+            self.change_pins(|known| without_alias(known, &host_alias(node)))?;
         }
-        self.remove(node)
+        remove(&record)
+    }
+}
+
+fn remove(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
