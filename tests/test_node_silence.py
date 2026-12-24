@@ -198,6 +198,7 @@ class App:
         self.lines: queue.Queue = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
         self.warnings: list[str] = []
+        self.warned: list[str | None] = []  # the conversation each warning names
         self.call("initialize", {"clientInfo": {"name": "test", "version": "0"}})
         self.send({"method": "initialized"})
         started = self.call("thread/start", {"cwd": str(work)})
@@ -220,6 +221,7 @@ class App:
                 message = self.lines.get(timeout=max(0, end - time.monotonic()))
                 if message.get("method") == "warning":
                     self.warnings.append(message["params"]["message"])
+                    self.warned.append(message["params"]["threadId"])
                 if wanted(message):
                     return message
         return None
@@ -253,7 +255,11 @@ def test_a_silent_node_ends_the_turn_of_the_web_and_desktop_apps(tmp_path, how):
         # The app is still there, and so is the conversation.
         node.how = "answers"
         assert app.turn(30) == "completed", app.warnings
-        assert len([w for w in app.warnings if "was stopped" in w]) == 1, app.warnings
+        # Said once, and in the conversation that was stopped: Work shows it there.
+        said = zip(app.warned, app.warnings, strict=True)
+        assert [thread for thread, text in said if "was stopped" in text] == [app.thread], (
+            app.warnings
+        )
     finally:
         app.close()
         node.close()
