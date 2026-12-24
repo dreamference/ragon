@@ -202,7 +202,7 @@ pub(crate) fn is_of_door(file: &Path) -> bool {
 }
 
 /// Whether `gate` is the address of a door. At an overlay name the pin alone counts (REMOTE_ACCESS §16.4.1).
-fn is_door(gate: &str) -> bool {
+pub(crate) fn is_door(gate: &str) -> bool {
     !crate::proxy::is_overlay_host(gate) && reqwest::Url::parse(gate.trim()).is_ok_and(|url| url.scheme() == "https" && url.port_or_known_default() == Some(ragon_node_locator::DOOR_PORT))
 }
 
