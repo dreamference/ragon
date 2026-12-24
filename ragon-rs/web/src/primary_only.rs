@@ -44,7 +44,7 @@ use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use ragon_remote_node::node_account::InstalledNode;
-use ragon_remote_node::primary_only::{self, LOOKUP, Places, certified};
+use ragon_remote_node::primary_only::{self, LOOKUP, Places, Said, certified};
 use serde_json::{Value, json};
 
 use crate::node_sidecars;
@@ -119,15 +119,21 @@ pub fn service_primary() -> Option<String> {
     service_primary_in(installed_now(), &usual_places())
 }
 
-/// [`service_primary`] of the node that is `installed`, with the `usual` places as in [`told`].
+/// [`service_primary`] of the node that is `installed`, with the `usual` places as in [`told`]. What the
+/// service says is read once, and that answer alone decides.
 pub fn service_primary_in(installed: Installed, usual: &Places) -> Option<String> {
-    let service = match &installed {
-        Ok(places) => places.clone(),
+    let (places, installed) = match installed {
+        Ok(None) => return None,
+        Ok(Some(places)) => (places, true),
         // It cannot be found out whether there is one: only what it left behind says so.
-        Err(_) => Some(usual.clone()).filter(|usual| usual.state.exists()),
+        Err(_) => (usual.clone(), usual.state.exists()),
     };
-    let said = told(installed, Path::new(""), usual, false).map(Result::unwrap_or_default);
-    said.or_else(|| service.is_some_and(|places| primary_only::silent(&places)).then(String::new))
+    match primary_only::said(&places) {
+        Said::Primary(id) => Some(id),
+        Said::Nobody => None,
+        Said::Nothing => installed.then(String::new),
+        Said::Unreadable(_) => Some(String::new()),
+    }
 }
 
 /// What a server that no service started learns of its node: from the installed service, which is
@@ -495,6 +501,42 @@ mod tests {
         assert_eq!(state_folder(root, Some(root.join("other-node"))), root.join("other-node"));
         assert_eq!(state_folder(root, None), root.join("node"));
         assert_eq!(state_folder(root, Some("/elsewhere/node".into())), root.join("node"), "not the service that started this server");
+    }
+
+    /// Tracker #1744: the service names its primary while a shell asks for it. The shell finds that, or
+    /// nothing yet; never that the node follows nobody.
+    #[test]
+    fn a_service_that_speaks_while_it_is_asked_is_not_taken_for_one_that_follows_nobody() {
+        let state = tempfile::tempdir().unwrap();
+        let (places, file) = (Places::only(state.path()), state.path().join(primary_only::FACT_FILE));
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    primary_only::publish(&places, Some(&Ok("node-7c1e0c7a".into()))).unwrap();
+                    std::fs::remove_file(&file).unwrap();
+                }
+            });
+            let until = Instant::now() + Duration::from_secs(2);
+            let mut found = std::collections::BTreeSet::new();
+            while Instant::now() < until {
+                found.insert(service_primary_in(Ok(Some(places.clone())), &places));
+            }
+            done.store(true, Ordering::Relaxed);
+            assert_eq!(found, [Some(String::new()), Some("node-7c1e0c7a".to_string())].into(), "None: follows nobody");
+        });
+    }
+
+    /// Tracker #1744.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_that_is_not_there_says_nothing() {
+        let state = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(state.path().join("gone"), state.path().join(primary_only::FACT_FILE)).unwrap();
+        let places = Places::only(state.path());
+        for installed in [Ok(Some(places.clone())), Err("two nodes are installed".to_string())] {
+            assert_eq!(service_primary_in(installed, &places), Some(String::new()));
+        }
     }
 
     #[test]
