@@ -32,7 +32,7 @@ use std::time::Duration;
 /// What the set-up needs on a real machine and this version does not have (§7 of the spec); empty on a
 /// Mac and on Windows, which have every part.
 pub const MISSING: &str = if cfg!(target_os = "linux") {
-    "guarded containers"
+    "guarded containers with the image and the arguments of the installed version"
 } else {
     ""
 };
@@ -308,6 +308,8 @@ impl Machine<'_> {
         )
     )]
     fn containers(&self, what: Starts) -> Result<()> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = what;
         #[cfg(target_os = "linux")]
         if let Some(data) = &self.docker {
             let state = &self.place.layout(self.folders).state;
