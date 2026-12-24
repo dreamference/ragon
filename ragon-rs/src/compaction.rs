@@ -481,10 +481,22 @@ pub(crate) fn direct_windows_hook(command: &str) -> Option<Invocation> {
 const WINDOWS_USER_HOOK: &str = concat!(
     "; $ragon = $(try { [scriptblock]::Create($ragon + '\nif (!$?) { exit 1 }') } ",
     "catch { try { [scriptblock]::Create($ragon) } catch { throw } }); ",
-    "if ($ragon.Ast.Find({ $args[0] -is [Management.Automation.Language.VariableExpressionAst] ",
-    "-and $args[0].VariablePath.UserPath -eq 'input' }, $false)) ",
+    "$isInput = { $args[0] -is [Management.Automation.Language.VariableExpressionAst] ",
+    "-and $args[0].VariablePath.UserPath -eq 'input' }; ",
+    "$first = $ragon.Ast.Find($isInput, $false); ",
+    "if ($first -and !($first.Parent -is [Management.Automation.Language.AssignmentStatementAst] ",
+    "-and !$first.Parent.Right.Find($isInput, $true))) ",
     "{ & { while ($null -ne ($line = [Console]::In.ReadLine())) { $line } } | . $ragon } else { . $ragon }",
 );
+
+/// Whether PowerShell source seems to assign `$input`; the parser decides in [`WINDOWS_USER_HOOK`].
+fn assigns_input(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    line.match_indices("input").any(|(at, word)| {
+        let rest = &line[at + word.len()..];
+        line[..at].ends_with(['$', '{', ':']) && rest.strip_prefix('}').unwrap_or(rest).trim_start().starts_with('=')
+    })
+}
 
 /// The line Codex's hook runner gives the shell instead of `line` (patch 0061), or None for `line`
 /// itself. Windows PowerShell 5.1 reads the name of the folder it is started in as a pattern: with
@@ -497,13 +509,24 @@ const WINDOWS_USER_HOOK: &str = concat!(
 /// that, so a check follows the text on a line of its own. A script of `begin` and `end` blocks takes
 /// no such line and runs as it is. A script that itself uses `$input` gets the standard input there,
 /// as `-Command` gives it; for any other the standard input stays unread.
+///
+/// Both versions empty the standard input for `$input` as soon as a script names it, also when it
+/// only assigns it: `$input = [Console]::In.ReadToEnd()` would read an empty event. Such a script runs
+/// the same way in every folder, and its standard input stays unread.
 pub(crate) fn windows_hook_line_in(shell: &str, line: &str, folder: &Path) -> Option<String> {
     let program = shell.rsplit(['\\', '/']).next().unwrap_or(shell).to_ascii_lowercase();
-    let folder = folder.to_str().filter(|folder| folder.contains(['[', ']', '`']))?;
-    if !matches!(program.as_str(), "powershell.exe" | "powershell") || direct_windows_hook(line).is_some() {
+    let windows_powershell = matches!(program.as_str(), "powershell.exe" | "powershell");
+    if !windows_powershell && !matches!(program.as_str(), "pwsh.exe" | "pwsh") || direct_windows_hook(line).is_some() {
         return None;
     }
-    Some(format!("Set-Location -LiteralPath {}; $ragon = {}{WINDOWS_USER_HOOK}", powershell_literal(folder), powershell_literal(line)))
+    let go = match folder.to_str() {
+        Some(folder) if windows_powershell && folder.contains(['[', ']', '`']) => {
+            format!("Set-Location -LiteralPath {}; ", powershell_literal(folder))
+        }
+        _ if assigns_input(line) => String::new(),
+        _ => return None,
+    };
+    Some(format!("{go}$ragon = {}{WINDOWS_USER_HOOK}", powershell_literal(line)))
 }
 
 /// One command line for Windows PowerShell, pwsh and cmd. Encode the script before either parser
