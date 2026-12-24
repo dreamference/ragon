@@ -49,12 +49,11 @@ pub fn run_cli(args: &[String]) -> i32 {
             Ok(opts) if opts.command == "run" => {
                 ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(&opts))
             }
-            Ok(opts) if starts_a_new_program(&opts.command) => {
-                let code = ragon_supervisor::cli::run(&args);
-                ragon_web_server::old_servers::restart_replaced().iter().for_each(|line| println!("{line}"));
-                code
+            Ok(opts) => {
+                let serve = || ragon_supervisor::cli::run(&args);
+                and_the_web_servers(&opts.command, serve, ragon_web_server::old_servers::restart_replaced, &mut std::io::stdout())
             }
-            _ => ragon_supervisor::cli::run(&args),
+            Err(_) => ragon_supervisor::cli::run(&args),
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -65,12 +64,18 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 }
 
-/// The commands that may start this program for the first time after an update. The updater runs
-/// `server start` with the new program even when it is the version before itself, so here the web
-/// servers of the old program are restarted at the first update too (#1486).
+/// Runs `serve`, and after a command that may start this program for the first time since an update also
+/// `restart`, whose lines go to `out`. The updater runs `server start` with the new program even when it
+/// is the version before itself, so the first update restarts the old program's web servers too (#1486).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the rule is tested everywhere, used on macOS"))]
-fn starts_a_new_program(command: &str) -> bool {
-    matches!(command, "start" | "install")
+fn and_the_web_servers(command: &str, serve: impl FnOnce() -> i32, restart: impl FnOnce() -> Vec<String>, out: &mut dyn std::io::Write) -> i32 {
+    let code = serve();
+    if matches!(command, "start" | "install") {
+        for line in restart() {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+    code
 }
 
 /// The web UI's port on a node (`ragon web`'s default).
@@ -248,9 +253,20 @@ mod mac {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_first_start_after_an_update_looks_at_the_web_servers() {
-        assert!(["start", "install"].into_iter().all(super::starts_a_new_program));
-        assert!(!["run", "stop", "status", "uninstall"].into_iter().any(super::starts_a_new_program));
+    fn the_first_start_after_an_update_restarts_the_web_servers() {
+        for (command, wanted) in [("start", "restarted\n"), ("install", "restarted\n"), ("status", ""), ("stop", ""), ("uninstall", "")] {
+            let (mut out, started) = (Vec::new(), std::cell::Cell::new(false));
+            let serve = || {
+                started.set(true);
+                3
+            };
+            let restart = || {
+                assert!(started.get(), "the node comes first");
+                vec!["restarted".to_string()]
+            };
+            assert_eq!(super::and_the_web_servers(command, serve, restart, &mut out), 3, "{command}");
+            assert_eq!(String::from_utf8(out).unwrap(), wanted, "{command}");
+        }
     }
 
     #[test]
