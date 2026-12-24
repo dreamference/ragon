@@ -15,6 +15,8 @@ const WRITES: u32 = 0x0002 | 0x0004;
 /// the next folder on the way or that folder itself, or gives itself the right to: delete child,
 /// delete, writesecurity, chown. Who may only add to it cannot touch what is there.
 const MOVES: u32 = 0x0040 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000;
+/// The group everyone is in, by the UUID it has on every Mac.
+const EVERYONE: &str = "ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C";
 /// The kind of an entry that is not understood: `nobody_else_writes` refuses every kind above 1.
 const UNREAD: u8 = 9;
 
@@ -35,13 +37,28 @@ fn mode_entries(mode: u32, gid: u32) -> Vec<(u8, String, u32)> {
     entries
 }
 
+/// An entry of a Mac access list that denies: to whom, whether in the folder or file itself, whether
+/// in the files and folders made in it, and what.
+struct Deny<'a> {
+    who: (&'a str, &'a str),
+    here: bool,
+    down: [bool; 2],
+    rights: u32,
+}
+
 /// The entries of a Mac access list as `acl_to_text` writes it, one a line:
 /// `user:<UUID>:<name>:<uid>:allow,<flags>:read,write`. What is not known here is [`UNREAD`]. Of a
 /// folder above the state folder (`above`) only the rights in [`MOVES`] are told, and not those an
 /// entry only hands down (`only_inherit`): what is made in there is looked at itself.
+///
+/// The Mac takes the first entry that names a right and the account that asks, so an entry that
+/// allows is told without the rights that an earlier one denies to the same account or group, or to
+/// everyone. No other deny counts: who is in a group is not known here. What an entry hands down is
+/// denied only by one handed down at least as far.
 pub fn acl_entries(text: &str, above: bool) -> Vec<(u8, String, u32)> {
-    let entry = |line: &str| {
-        let fields: Vec<&str> = line.split(':').collect();
+    let mut denies: Vec<Deny> = Vec::new();
+    let entry = |line| {
+        let fields: Vec<&str> = str::split(line, ':').collect();
         let [who, uuid, _, id, kind, rights @ ..] = fields.as_slice() else {
             return (UNREAD, line.to_string(), 0);
         };
@@ -65,14 +82,28 @@ pub fn acl_entries(text: &str, above: bool) -> Vec<(u8, String, u32)> {
                 _ => return (UNREAD, account, 0),
             };
         }
-        let mut flags = kind.split(',');
-        let kind = flags.next();
-        if above {
-            mask = if flags.any(|flag| flag == "only_inherit") { 0 } else { mask & MOVES };
-        }
+        let (kind, flags) = kind.split_once(',').unwrap_or((kind, ""));
+        let has = |flag: &str| flags.split(',').any(|is| is == flag);
+        let (here, down) = (!has("only_inherit"), [has("file_inherit"), has("directory_inherit")]);
         match kind {
-            Some("allow") => (0, account, mask),
-            Some("deny") => (1, account, mask),
+            "allow" => {
+                let left = |covers: &dyn Fn(&Deny) -> bool| {
+                    let earlier = denies.iter().filter(|deny| deny.who == (*who, *uuid) || deny.who == ("group", EVERYONE));
+                    earlier.filter(|deny| covers(deny)).fold(mask, |left, deny| left & !deny.rights)
+                };
+                let itself = if here { left(&|deny| deny.here) } else { 0 };
+                let handed_down = if here && down == [false; 2] { 0 } else { left(&|deny| (0..2).all(|to| deny.down[to] || !down[to])) };
+                (0, account, if above { itself & MOVES } else { itself | handed_down })
+            }
+            "deny" => {
+                // One handed down a single level does not reach as far as an entry that allows may.
+                let down = if has("limit_inherit") { [false; 2] } else { down };
+                let known = ["", "inherited", "file_inherit", "directory_inherit", "limit_inherit", "only_inherit"];
+                if !uuid.is_empty() && flags.split(',').all(|flag| known.contains(&flag)) {
+                    denies.push(Deny { who: (*who, *uuid), here, down, rights: mask });
+                }
+                (1, account, mask)
+            }
             _ => (UNREAD, account, 0),
         }
     };
