@@ -1046,7 +1046,8 @@ mod tests {
         let job = Daemon::new("my-node", words.to_vec(), state.to_str().unwrap());
         std::fs::write(daemons.join(format!("{}.plist", label_for("my-node"))), plist(&job)).unwrap();
         let opts = ragon_supervisor::cli::parse(&words[1..]).unwrap();
-        crate::node_link::keep_for_paired_account(Path::new(NODE_HOME), &opts);
+        let places = ragon_remote_node::primary_only::Places::only(&state);
+        crate::node_link::keep_and_tell(Path::new(NODE_HOME), &opts, places);
         let service = InstalledNode::in_plists(&daemons).unwrap().expect("the installed service").service;
         assert_eq!(service.serve("certificate-read", &mut std::io::empty(), &mut Vec::new(), &mut Vec::new()), 0);
         assert!(cluster_certificate::directory(&state).join("node.key").is_file());
