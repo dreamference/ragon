@@ -658,6 +658,10 @@ def _run_qa_app_leg(  # noqa: PLR0913 - one knob per QA-leg case
     return record
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="desktop_linux_qa.sh is Linux-only: app_covered needs GNU `xargs -d`, BSD xargs has none",
+)
 def test_desktop_linux_qa_app_leg_prefers_profiled_install_and_passes(tmp_path: Path) -> None:
     record = _run_qa_app_leg(
         tmp_path,
