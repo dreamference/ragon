@@ -2783,6 +2783,7 @@ class NodePairing:
                 argv,
                 capture_output=capture,
                 text=True,
+                errors="replace",
                 input=input_text,
                 timeout=timeout,
                 check=False,

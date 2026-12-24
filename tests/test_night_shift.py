@@ -3678,6 +3678,23 @@ def test_remote_hand_off_collect_and_bring_back_error_branches(two_nodes, monkey
     assert NightShiftQueue.read(night_dir, t_push["id"])["status"] == "queued"
     assert any("could not reach spark-2" in note for note in notes)
 
+    # A node that cannot be asked for its way holds back its own task only.
+    def no_way(cls, rec, slug):
+        raise LookupError("spark-2 does not answer the check")
+
+    monkeypatch.setattr(NodeJobSender, "git_url", classmethod(no_way))
+    notes.clear()
+    assert NightShiftRemote.hand_off(night_dir, NightShiftQueue.tasks(night_dir), notes) == []
+    assert NightShiftQueue.read(night_dir, t_push["id"])["status"] == "queued"
+    assert any("does not answer the check" in note for note in notes)
+    done = {"status": "done", "result": {"branch": "night/a02"}}
+    task = NightShiftQueue.read(night_dir, t_push["id"])
+    NightShiftRemote._bring_back(night_dir, task, record, done)
+    held = NightShiftQueue.read(night_dir, t_push["id"])
+    assert held["status"] == "sent"
+    assert "does not answer the check" in held["result"]["last_message"]
+    NightShiftQueue.transition(night_dir, t_push["id"], "queued")
+
     # Restore valid git_url, make NodePairing.run return 255 on night-submit.
     bare = night_dir / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)

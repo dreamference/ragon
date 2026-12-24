@@ -206,7 +206,12 @@ class PairedModelTrust:
                 *argv[-2:],
             ]
             result = subprocess.run(
-                strict, capture_output=True, text=True, timeout=timeout, check=False
+                strict,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=timeout,
+                check=False,
             )
         self._publish(result)
         return result

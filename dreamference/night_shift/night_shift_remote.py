@@ -150,16 +150,8 @@ class NightShiftRemote:
                 continue
             repo = task["repo"]
             slug = NodeJobSender.repo_slug(repo)
-            pushed = SafeGit.run(
-                [
-                    "push",
-                    "--quiet",
-                    NodeJobSender.git_url(record, slug),
-                    f"{task['base']}:refs/night/{task['id']}",
-                ],
-                repo,
-                env=NodeJobSender.git_environment(record),
-            )
+            ref = f"{task['base']}:refs/night/{task['id']}"
+            pushed = cls._git_with(record, slug, "push", ref, repo)
             if pushed.returncode != 0:
                 notes.append(
                     f"{task['id']}: could not reach {record['name']} ({pushed.stderr.strip()[-200:]}); "
@@ -394,6 +386,21 @@ class NightShiftRemote:
                 break
             cls.sleep(min(POLL_S, max(1.0, end.timestamp() - time.time())))
 
+    @staticmethod
+    def _git_with(
+        record: dict[str, Any], slug: str, verb: str, ref: str, repo: str
+    ) -> subprocess.CompletedProcess:
+        """Pushes or fetches `ref`; a node that cannot be asked fails this task's transfer alone."""
+        from dreamference.node.node_job_sender import NodeJobSender
+
+        try:
+            url = NodeJobSender.git_url(record, slug)
+        except LookupError as error:
+            return subprocess.CompletedProcess([], SSH_FAILED, "", str(error))
+        return SafeGit.run(
+            [verb, "--quiet", url, ref], repo, env=NodeJobSender.git_environment(record)
+        )
+
     @classmethod
     def _bring_back(
         cls, night_dir: Path, task: dict[str, Any], record: dict[str, Any], status: dict[str, Any]
@@ -407,16 +414,8 @@ class NightShiftRemote:
         branch = result.get("branch")
         if branch:
             slug = (task.get("sent_to") or {}).get("slug") or NodeJobSender.repo_slug(task["repo"])
-            fetched = SafeGit.run(
-                [
-                    "fetch",
-                    "--quiet",
-                    NodeJobSender.git_url(record, slug),
-                    f"+refs/heads/{branch}:refs/heads/{branch}",
-                ],
-                task["repo"],
-                env=NodeJobSender.git_environment(record),
-            )
+            ref = f"+refs/heads/{branch}:refs/heads/{branch}"
+            fetched = cls._git_with(record, slug, "fetch", ref, task["repo"])
             if fetched.returncode != 0:
                 result.pop("branch", None)
                 result["last_message"] = (
