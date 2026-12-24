@@ -481,6 +481,53 @@ mod tests {
         assert!(upstream(&home, &codex).unwrap_err().contains("not pinned"));
     }
 
+    /// Tracker #2507: a former primary of the cluster still has a certificate with the cluster's names. A
+    /// sign-in goes to the primary that is pinned, and to no other.
+    #[tokio::test]
+    async fn a_sign_in_never_reaches_a_former_primary() {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+
+        let dir = scratch("former");
+        let (home, codex) = (dir.join("home"), dir.join("codex"));
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+        std::fs::create_dir_all(codex.join("nodes/node-p1")).unwrap();
+        std::fs::write(codex.join("nodes/node-p1/ca.pem"), params.self_signed(&key).unwrap().pem()).unwrap();
+        let issuer = Issuer::new(params, key);
+        // The status a sign-in gets, and whether the machine that names `node` was sent anything.
+        let sign_in = async |node: &str| {
+            let tls = dir.join(node);
+            let key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::new(vec!["localhost".into(), format!("{node}.node.ragon.internal")]).unwrap();
+            params.distinguished_name.push(DnType::OrganizationName, "ragon-primary");
+            std::fs::create_dir_all(&tls).unwrap();
+            std::fs::write(tls.join("server.pem"), params.signed_by(&key, &issuer).unwrap().pem()).unwrap();
+            std::fs::write(tls.join("server.key"), key.serialize_pem()).unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(crate::tls::load(&tls).unwrap().unwrap());
+            let machine = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("https://localhost:{}", machine.local_addr().unwrap().port());
+            let sent = tokio::spawn(async move {
+                let (tcp, _) = machine.accept().await.unwrap();
+                let Ok(mut tls) = acceptor.accept(tcp).await else { return false };
+                let read = tls.read(&mut [0u8; 4096]).await.unwrap_or(0);
+                let _ = tls.write_all(json_ok("{}").as_bytes()).await;
+                let _ = tls.shutdown().await;
+                read > 0
+            });
+            std::fs::write(home.join(".config/dreamference/node-advertise.json"), format!(r#"{{"primary":"node-p1","primary_url":"{url}"}}"#)).unwrap();
+            let (listener, upstream, tls) = crate::cli::prepare_accounts_forward(&home, &codex, "127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap().to_string();
+            tokio::spawn(serve(listener, upstream, tls));
+            let form = ("application/x-www-form-urlencoded", "grant_type=password");
+            let (status, _) = crate::web_login::call(&at, "POST", "/oauth/token", &[], Some(form)).await.unwrap();
+            (status, sent.await.unwrap())
+        };
+        assert_eq!(sign_in("node-p1").await, (200, true));
+        assert_eq!(sign_in("node-former").await, (503, false));
+    }
+
     #[test]
     fn the_head_goes_on_with_the_primarys_host_and_one_answer() {
         let head = "POST /oauth/token HTTP/1.1\r\nHost: 127.0.0.1:18100\r\nConnection: keep-alive\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\nX-Forwarded-For: 192.0.2.9\r\nCookie: s=1\r\nAuthorization: Bearer t";
