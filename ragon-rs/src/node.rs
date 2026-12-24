@@ -1473,7 +1473,16 @@ async fn reach<B: Browser>(
             if own_port {
                 wait_for_own_port(&host, OWN_PORT_WAIT).await?;
             }
-            if session.is_some() && !crate::host_is_local(&host) && silent(&host).await {
+            if (session.is_some() || (known.is_none() && locator::door_of(&host).is_some())) && !crate::host_is_local(&host) && silent(&host).await {
+                if let Some(gate) = at_its_door(&host, known.unwrap_or(&Node::default())).await? {
+                    if let Some(node) = known {
+                        tell(Some((node, &gate)));
+                    }
+                    return Ok(gate);
+                }
+                if session.is_none() {
+                    return Ok(host);
+                }
                 let text = format!("The primary at {host} does not answer.");
                 return Err(Down::away(host, text).into());
             }
@@ -1545,7 +1554,9 @@ async fn reach<B: Browser>(
     if remember {
         remember_node(&node);
     }
-    if session.is_some() && !over_overlay && silent(&node.model_url()).await {
+    let closed = session.is_some() && !over_overlay && silent(&node.model_url()).await;
+    let door = if closed { at_its_door(&node.model_url(), &node).await? } else { None };
+    if closed && door.is_none() {
         // Not in sight and not there: nothing new is known of the machine waited for.
         if let Some(waited) = waited.filter(|_| at_last_address) {
             return Err(waited.clone().into());
@@ -1570,6 +1581,8 @@ async fn reach<B: Browser>(
             went = primary;
         }
         host
+    } else if let Some(gate) = door {
+        gate
     } else {
         secured(node.model_url(), &node).await?
     };
@@ -1669,7 +1682,7 @@ pub(crate) async fn known_host() -> anyhow::Result<String> {
 
 /// Whether a configured host is this node's model address: the plain one, or the HTTPS gate that a
 /// session with it uses and hands to the `ragon` it starts. Scheme, host and port are compared, a
-/// port that is not written being the scheme's own (tracker #1595).
+/// port that is not written being the scheme's own (tracker #1595). The node's door is its address too.
 fn names_node(host: &str, node: &Node) -> bool {
     let endpoint = |text: &str| {
         let url = reqwest::Url::parse(text.trim()).ok()?;
@@ -1679,7 +1692,8 @@ fn names_node(host: &str, node: &Node) -> bool {
     let plain = node.model_url();
     let gate = crate::auth::https_gate_for(&plain, &node.name);
     let host = endpoint(host);
-    host.is_some() && [Some(plain), gate].into_iter().flatten().any(|own| endpoint(&own) == host)
+    let door = gate.as_deref().and_then(locator::door_of);
+    host.is_some() && [Some(plain), gate, door].into_iter().flatten().any(|own| endpoint(&own) == host)
 }
 
 /// A remembered node on a VPN address still proves its identity by certificate name.
@@ -1861,6 +1875,33 @@ async fn secured(host: String, node: &Node) -> anyhow::Result<String> {
     })
 }
 
+/// The HTTPS gate at the door of `node`, whose model port at `host` accepts no connection from here
+/// (tracker #2047). `None` when no primary answers there: its model server is stopped.
+///
+/// # Errors
+/// As [`crate::auth::door_gate`].
+async fn at_its_door(host: &str, node: &Node) -> anyhow::Result<Option<String>> {
+    let home = locator::codex_home().context("missing client home")?;
+    crate::auth::door_gate(host, &home, &node.node, &node.name).await
+}
+
+/// What the model server of an advertised `node` lists, and the door it was asked at when its model
+/// port is closed to the network. Nothing is remembered of a node that is only looked at.
+async fn listed(node: &Node) -> (Option<crate::ServedModel>, Option<String>) {
+    let url = node.model_url();
+    if let Some(model) = served(&url).await {
+        return (Some(model), None);
+    }
+    let Some(home) = locator::codex_home() else { return (None, None) };
+    let door = crate::auth::door(&url, &home, &node.name).await.filter(|door| node.node.is_empty() || door.info.node_id == node.node);
+    let Some(door) = door else { return (None, None) };
+    let Ok(client) = door.client(&home) else { return (None, None) };
+    match crate::served_listing(&client, &door.gate, crate::configured_context_window()).await {
+        Ok((model, _)) => (Some(model), Some(door.gate)),
+        Err(_) => (None, None),
+    }
+}
+
 /// Whether the node is reached at its overlay name (`Resolution::Overlay`, or a node known by that
 /// name only), not at a LAN address.
 fn at_overlay_name(node: &Node) -> bool {
@@ -1984,7 +2025,7 @@ fn advertised_by(host: &str, own_id: Option<&str>, browser: &dyn Browser) -> Opt
 async fn answer_times(adverts: &[Advert]) -> Vec<Option<Duration>> {
     let asks = adverts.iter().map(|advert| async move {
         let started = Instant::now();
-        served(&advert.node.model_url()).await.map(|_| started.elapsed())
+        listed(&advert.node).await.0.map(|_| started.elapsed())
     });
     futures::future::join_all(asks).await
 }
@@ -2265,16 +2306,18 @@ pub async fn run_cli(args: &[String]) -> i32 {
             let every = MdnsBrowser.browse(None);
             let inputs = followed(inputs(), &every);
             let adverts = primaries(&every);
-            let mut models = Vec::new();
+            let (mut models, mut doors) = (Vec::new(), Vec::new());
             for advert in &adverts {
-                models.push(served(&advert.node.model_url()).await);
+                let (model, door) = listed(&advert.node).await;
+                models.push(model);
+                doors.push(door);
             }
             let hint = wifi_hint(adverts.is_empty());
             if Request::from_args(args) == Request::ListJson {
                 println!("{}", list_json(&inputs, &adverts, &models, hint.as_deref()));
                 return 0;
             }
-            for line in list_lines(&inputs, &adverts, &models) {
+            for line in list_lines_at(&inputs, &adverts, &models, &doors) {
                 println!("{line}");
             }
             if let Some(hint) = hint {
@@ -2782,6 +2825,11 @@ pub fn list_json(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::Se
 /// The lines `ragon node list` prints: the primaries `adverts` holds, with what each
 /// serves, which one this machine uses, and the URL to paste into another tool.
 pub fn list_lines(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::ServedModel>]) -> Vec<String> {
+    list_lines_at(inputs, adverts, models, &[])
+}
+
+/// [`list_lines`], with the door of each primary that was asked there ([`listed`]).
+fn list_lines_at(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::ServedModel>], doors: &[Option<String>]) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(host) = &inputs.configured {
         lines.push(format!("This machine is configured to use {host} (DREAMFERENCE_VLLM_HOST or vllm_host)."));
@@ -2806,7 +2854,7 @@ pub fn list_lines(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::S
             "{}{}  {}/v1  {}  Ragon {}{}",
             if used { "* " } else { "  " },
             title(advert),
-            node.model_url(),
+            doors.get(index).cloned().flatten().unwrap_or_else(|| node.model_url()),
             serving,
             if node.version.is_empty() { "?" } else { &node.version },
             if advert.main { "" } else { "  (not a coding model)" },
@@ -5812,6 +5860,9 @@ mod tests {
             }
             "found" => {
                 assert!(answer_times(std::slice::from_ref(&advert)).await[0].is_some(), "it serves");
+                let (model, door) = listed(&node).await;
+                let line = list_lines_at(&Inputs::default(), std::slice::from_ref(&advert), &[model], &[door]).remove(0);
+                assert!(line.starts_with("  fixture  https://fixture.local/v1  stub (4096 tokens)  Ragon "), "{line}");
                 assert!(!pin.exists(), "a list remembers no certificate");
                 assert_eq!(search(&Inputs::default(), &Fixed::new(vec![advert]), true).await.unwrap(), DOOR);
                 assert!(holds("cluster.pem"));

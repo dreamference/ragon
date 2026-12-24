@@ -314,7 +314,16 @@ pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>]) -> bool {
     };
     let Some(urls) = asked_at(Question::Health, &base, known) else { return locator::overlay_up() };
     let Some(client) = asker(Question::Health) else { return false };
-    urls.into_iter().any(|url| client.get(url).send().is_ok_and(|answer| answer.status().as_u16() < 500))
+    let up = |url: String| client.get(url).send().is_ok_and(|answer| answer.status().as_u16() < 500);
+    if urls.into_iter().any(up) {
+        return true;
+    }
+    // Its model port may be closed to the network (tracker #2047). Any machine may have a web server at
+    // the door's port, so one that does not say that it is a node is not taken for one.
+    let Some(door) = locator::door_of(&base) else { return false };
+    let info = client.get(format!("{door}{}", locator::INFO_PATH)).send().ok().filter(|answer| answer.status().is_success());
+    let info = info.and_then(|answer| read_bounded(answer, 64 * 1024)).and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    info.is_some_and(|info| info["node_id"].as_str().is_some_and(|id| !id.is_empty())) && up(format!("{door}/health"))
 }
 
 /// Reads at most `limit` bytes of `body` as UTF-8 text. `None` when it is longer than `limit`, not
@@ -399,7 +408,8 @@ fn stands_for(
 /// launcher asks (`ask_who` in ragon-rs/src/auth/mod.rs). What it says only turns this program away from that
 /// machine, to a primary that is known here or to none.
 fn follows(saved: &str, known: &[Option<&Node>]) -> Option<String> {
-    let urls = asked_at(Question::Who, saved, known)?;
+    let mut urls = asked_at(Question::Who, saved, known)?;
+    urls.extend(locator::door_of(saved).iter().flat_map(|door| locator::info_urls(door)));
     let client = asker(Question::Who)?;
     for url in urls {
         let answer = client.get(url).send().ok().filter(|answer| answer.status().is_success());
