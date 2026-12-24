@@ -220,6 +220,38 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         })
     }
 
+    /// For the button in Admin: whether a rollback is offered, between which two versions, and what stops.
+    /// Reads the record and the services only. [`Engine::plan`] checks the files of the previous version
+    /// too, which takes too long for a page.
+    pub(crate) fn offer(&self) -> serde_json::Value {
+        let record = match Record::read(self.layout) {
+            Ok(None) => return serde_json::json!({ "state": "none", "enabled": self.enabled }),
+            Ok(Some(record)) => record,
+            Err(_) => {
+                return serde_json::json!({ "state": State::Repair, "enabled": self.enabled });
+            }
+        };
+        let names = |version: &Generation| serde_json::json!({ "id": version.id, "version": version.version });
+        let mut offer = serde_json::json!({
+            "state": record.state,
+            "enabled": self.enabled,
+            "installed": names(&record.installed),
+            "previous": record.previous.as_ref().map(names),
+        });
+        if self.enabled
+            && record.state == State::Stable
+            && let Some(previous) = &record.previous
+        {
+            offer["stops"] = self.host.services().into();
+            // Where it cannot be told, it may.
+            offer["model_loads"] = files::manifest(self.layout, previous)
+                .map_or(true, |manifest| self.host.model_loads(&manifest.launch))
+                .into();
+            offer["needs_administrator"] = self.host.needs_administrator().into();
+        }
+        offer
+    }
+
     /// What a rollback would do, or why none is possible. Changes nothing.
     pub fn plan(&self) -> Result<Plan> {
         if !self.enabled {

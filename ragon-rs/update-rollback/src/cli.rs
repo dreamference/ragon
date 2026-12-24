@@ -4,7 +4,9 @@ use crate::engine::{Engine, Outcome, Plan};
 use crate::{Host, Result};
 use std::io::{BufRead, Write};
 
-const USAGE: &str = "usage: ragon-rescue --rollback [--yes | --check [--json] | --watchdog=<update>] | --status | --resume | --undo [--yes]";
+const USAGE: &str = "usage: ragon-rescue --rollback [--yes [--to=<generation>] | --check [--json] | --watchdog=<update>] | --status | --offer | --resume | --undo [--yes]";
+/// The version that a confirmed rollback goes back to, by the name of its folder.
+const TO: &str = "--to=";
 pub(crate) const PREPARED: &str = "Update rollback is prepared. Restart this machine to finish.";
 
 pub struct Io<'a> {
@@ -25,6 +27,10 @@ pub fn run<H: Host + ?Sized>(
         say(io, &engine.status().to_string());
         return 0;
     }
+    if args == ["--offer"] {
+        say(io, &engine.offer().to_string());
+        return 0;
+    }
     if let ["--undo", rest @ ..] = args
         && (rest.is_empty() || rest == ["--yes"])
     {
@@ -40,17 +46,20 @@ pub fn run<H: Host + ?Sized>(
     }
     .and_then(|number| number.parse().ok());
     let has = |flag: &str| args.contains(&flag);
+    let to = args.iter().find_map(|arg| arg.strip_prefix(TO));
     let known = args.iter().all(|arg| {
-        matches!(
-            *arg,
-            "--rollback" | "--resume" | "--yes" | "--check" | "--json"
-        )
+        arg.starts_with(TO)
+            || matches!(
+                *arg,
+                "--rollback" | "--resume" | "--yes" | "--check" | "--json"
+            )
     });
     let valid = known
         && has("--rollback") != has("--resume")
         && !(has("--resume") && args.len() > 1)
         && !(has("--check") && has("--yes"))
-        && (has("--check") || !has("--json"));
+        && (has("--check") || !has("--json"))
+        && (to.is_none() || has("--yes"));
     if !valid && update.is_none() {
         say(io, USAGE);
         return 2;
@@ -63,7 +72,7 @@ pub fn run<H: Host + ?Sized>(
     } else if let Some(update) = update {
         engine.rollback_for_watchdog(update)
     } else {
-        rollback(engine, has("--yes"), asked_by, io)
+        rollback(engine, has("--yes"), to, asked_by, io)
     };
     let (line, code) = match result {
         Ok(Outcome::Nothing) => ("Nothing was unfinished.".into(), 0),
@@ -86,10 +95,17 @@ pub fn run<H: Host + ?Sized>(
 fn rollback<H: Host + ?Sized>(
     engine: &mut Engine<H>,
     yes: bool,
+    to: Option<&str>,
     asked_by: &str,
     io: &mut Io,
 ) -> Result<Outcome> {
     let plan = engine.plan()?;
+    if to.is_some_and(|to| to != plan.previous.id) {
+        return Err(format!(
+            "The kept version is no longer the confirmed one: it is {} now. Nothing was changed.",
+            plan.previous.version
+        ));
+    }
     if !yes {
         if !io.terminal {
             return Err("There is no terminal to ask on. Add --yes to go back without the question. Nothing was changed.".into());
