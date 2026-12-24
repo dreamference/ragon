@@ -46,13 +46,13 @@ from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_requests import PENDING_TTL_S, PairingRequests
 from dreamference.node.primary_link import PrimaryLink
+from dreamference.node.primary_trust import PRIMARY_ORGANIZATION
 from dreamference.node.secondary_pairing import (
     AT_THE_PRIMARY,
     FIRST_MACHINE,
     FOUND,
     KEY_GONE,
     NONE_FOUND,
-    PRIMARY_ORGANIZATION,
     SecondaryPairing,
 )
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
@@ -312,7 +312,7 @@ def test_only_verified_primary_receives_the_receipt(scenario, tmp_path, monkeypa
     fingerprint = ModelGateTls.fingerprint(pem)
     calls = []
 
-    def send(address, port, context, method, path, fields=None, _holder=None):
+    def send(address, port, context, method, path, fields=None):
         calls.append(path)
         assert address == PRIMARY["address"] and port == 8080
         if path == CA_PATH:
@@ -598,7 +598,7 @@ class Ports:
         monkeypatch.setattr(SecondaryPairing, "_decide", self.decide)
         self.records = []
 
-    def send(self, address, port, context, method, path, _fields=None, _holder=None):
+    def send(self, address, port, context, method, path, _fields=None):
         self.asked.append((address, port, method, path))
         if port in self.other:
             return self.other[port]

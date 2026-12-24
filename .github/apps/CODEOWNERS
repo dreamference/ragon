@@ -736,6 +736,7 @@
 /dreamference/node/secondary_pairing.py          @dreamference/nodes
 /dreamference/node/secondary_pairing_record.py   @dreamference/nodes
 /dreamference/node/primary_link.py               @dreamference/nodes
+/dreamference/node/primary_trust.py              @dreamference/nodes
 /tests/test_secondary_pairing.py                @dreamference/nodes
 /tests/test_e2e_node_request.py                 @dreamference/nodes
 /tests/test_secondary_pairing_native.py         @dreamference/nodes

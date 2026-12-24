@@ -21,6 +21,7 @@ from cryptography import x509
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
 from dreamference.node.cluster_tls import (
     DAY_S,
+    NODE_SUFFIX,
     PRIMARY_FILE,
     RENEW_DAYS,
     ClusterTls,
@@ -299,6 +300,9 @@ class NodeCertificate:
     def ensure_primary(cls, names: Sequence[str] | None = None) -> str:
         """Gives the primary its certificate when it has none that fits.
 
+        It also names this machine's id, which a machine that joins at the door compares with the
+        id that the primary says (`PrimaryTrust`).
+
         Args:
             names: The DNS names clients use at the door; None keeps those it has.
 
@@ -332,7 +336,9 @@ class NodeCertificate:
                 )
             except (ValueError, x509.ExtensionNotFound):
                 good = False
-        wanted = list(names) if names else held or list(DEFAULT_NAMES)
+        door = list(names or [name for name in held if not name.endswith(NODE_SUFFIX)])
+        own = NodeIdentity.read()
+        wanted = [*(door or DEFAULT_NAMES), *([ClusterTls.node_name(own)] if own else [])]
         if good and not replace and wanted == held:
             return
         key = NodeCertificateReceiver.new_key()
