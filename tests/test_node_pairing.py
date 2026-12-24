@@ -608,7 +608,9 @@ def test_a_push_whose_key_goes_before_the_node_follows_saves_nothing(push_record
     assert "node push" not in next(line for line in said.splitlines() if "secondary says" in line)
     assert _named_push(said) == (PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert not NodePairing.record_path(NODE).exists() and not NodePairing.known_hosts().exists()
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         assert NodeSettings.role() == "single" and not NodeSettings.pairing()
         assert not NodeAdminHop.primary_key_path().exists()
         assert not AccountsSecondary.ca_path(PUSH_PRIMARY).exists()
@@ -1455,7 +1457,9 @@ def test_a_push_says_which_key_an_earlier_version_left(push_recording, capsys):
 
     push_recording.authorized.parent.mkdir(parents=True)
     push_recording.authorized.write_text(_former_line() + "\n")
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         NodeSettings.set_pinned_primary(FORMER)
     by_hand = f"ragon-admin node authorize --revoke-push {FORMER_TAG}"
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
@@ -1463,7 +1467,9 @@ def test_a_push_says_which_key_an_earlier_version_left(push_recording, capsys):
     assert said.count(f"This node follows {FORMER}.") == 1 and by_hand in said
     assert f"ragon-admin node primary {PUSH_PRIMARY}" in said
 
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         AccountsMigrate.choose_primary(PUSH_PRIMARY)
     assert by_hand in capsys.readouterr().out
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
@@ -4626,4 +4632,3 @@ def test_an_older_record_with_a_stored_address_and_an_old_name_is_checked_in_one
     assert (old.ask(), old.asked) == (0, ["info", "job-list"])
     stored = NodePairing.stored(NODE)
     assert stored["checked_after_upgrade"] is True and stored["name"] == "renamed"
-

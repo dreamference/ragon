@@ -510,7 +510,9 @@ def test_a_wipe_keeps_the_link_to_data_that_it_could_not_delete(monkeypatch, cap
     with monkeypatch.context() as context:
         _refusing(monkeypatch, context, real / "settings")
         assert _wipe(token, TAG) == 1
-    assert capsys.readouterr().out == f"not wiped: could not delete {real}/settings; retry wipe\n"
+    assert (
+        capsys.readouterr().out == f"not wiped: could not delete {real / 'settings'}; retry wipe\n"
+    )
     assert link.is_symlink()
     assert _wipe(token, TAG) == 0
     assert not real.exists() and not os.path.lexists(link)
@@ -570,7 +572,7 @@ def test_a_wipe_that_cannot_delete_the_program_says_what_is_left(monkeypatch, ca
     _refusing(monkeypatch, monkeypatch, program.resolve())
     assert _wipe(token, TAG) == 0
     out = capsys.readouterr().out
-    assert "wiped; delete by hand on it: " in out and ".local/share/dreamference" in out
+    assert "wiped; delete by hand on it: " in out and str(Path(".local/share/dreamference")) in out
     assert auth.read_text() == "" and program.is_file()
     assert not NodeServe.consume_wipe_token(TAG, token, spend=False)
 
@@ -1435,4 +1437,3 @@ def test_these_fakes_are_never_asked_about_the_advisor_service(paired, monkeypat
 
     monkeypatch.setattr(node_pairing.subprocess, "run", refuse)
     assert NodePairing.stop_stage(NodePairing.stored(NODE_ID)) == ""
-
