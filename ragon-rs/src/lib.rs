@@ -555,6 +555,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    advise::note_remote(&user_args);
     // In the compatibility mode, `-p` is Claude Code's print mode (compat_print.rs): the task runs
     // as a child `ragon exec --json` and its events are written in the format asked for.
     if compat::mode_now() == compat::Mode::Claude
@@ -587,6 +588,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && matches!(user_args[index].as_str(), "login" | "logout" | "sessions")
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
     {
+        let (which, rest) = (user_args[index].as_str(), &user_args[index + 1..]);
+        if let Some(usage) = auth::commands::help(which, rest) {
+            println!("{usage}");
+            std::process::exit(0);
+        }
         let codex_home = codex_utils_home_dir::find_codex_home()
             .context("could not resolve CODEX_HOME")?
             .as_path()
@@ -596,7 +602,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let mut input = stdin.lock();
         let mut out = std::io::stdout();
         let mut io = auth::commands::Io { input: &mut input, out: &mut out, tty };
-        let (which, rest) = (user_args[index].as_str(), &user_args[index + 1..]);
         let mut found = login_command(which, rest, &codex_home, &mut io).await;
         if let Err(error) = found {
             match auth::commands::met_replaced(which, rest, error, &codex_home, &mut io)? {
@@ -1079,6 +1084,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     });
     // At a configured `on`, Full Access contradicts the level: there is no sandbox to enforce it.
     let configured = airgapped::resolve(None);
+    airgapped::note_launch_level(configured.level);
     if let Some(reason) = airgapped::full_access_conflict(&user_args, configured.level) {
         bail!("{reason}");
     }
@@ -2743,6 +2749,11 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
     if !overrides(&base_key) {
         injected.extend(["-c".into(), format!("{base_key}={}", quoted(format!("{gate}/v1"))).into()]);
     }
+    // Codex refuses a provider without a name, and may read this line without `config.toml`.
+    let name_key = format!("model_providers.{PROVIDER}.name");
+    if !overrides(&name_key) {
+        injected.extend(["-c".into(), format!("{name_key}={}", quoted(auth::node_label(&gate))).into()]);
+    }
     if !overrides("chatgpt_base_url") {
         injected.extend(["-c".into(), format!("chatgpt_base_url={}", quoted(format!("{gate}/backend-api/"))).into()]);
     }
@@ -2830,6 +2841,30 @@ mod tests {
         assert!(!session(false, true, &["app-server", "--listen", "unix:///tmp/ragon.sock"]));
         assert!(!session(false, true, &["app-server", "--listen=ws://localhost:3100"]));
         assert!(!browser_session(false, true, true, &strings(&["app-server"])));
+    }
+
+    /// Tracker #2009 (codex-patches/0068): the warning about ignored settings names a typo and a setting of the
+    /// other file, and nothing that Ragon reads from this one.
+    #[test]
+    async fn a_setting_that_ragon_reads_is_not_called_ignored() -> anyhow::Result<()> {
+        use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
+
+        let home = tempfile::tempdir()?;
+        let warning = async |config: String| -> anyhow::Result<String> {
+            std::fs::write(home.path().join("config.toml"), config)?;
+            let loader = LoaderOverrides::without_managed_config_for_tests();
+            let files = codex_exec_server::LOCAL_FS.as_ref();
+            let stack = load_config_layers_state(files, home.path(), None, &[], loader, &NoopThreadConfigLoader).await?;
+            Ok(stack.startup_warnings().unwrap_or_default().join("\n"))
+        };
+        let ours = include!("../home_settings.rs");
+        let switches = ours.iter().filter_map(|name| name.strip_prefix("features."));
+        let switches = switches.map(|name| format!("{name} = true\n")).collect::<String>();
+        let ours = format!("[automations]\nmax_parallel = 1\n[features]\n{switches}");
+        assert_eq!(warning(ours.clone()).await?, "");
+        let said = warning(format!("{ours}telemetri = true\nnode_health = true\n")).await?;
+        assert!(said.contains("ignoring 2 ") && said.contains("`features.telemetri`") && said.contains("`features.node_health`"), "{said}");
+        Ok(())
     }
 
     #[test]
@@ -3402,6 +3437,23 @@ mod tests {
         // The any-address gate is pinned as loopback.
         let any = text(with_endpoint_args(args(&["ragon"]), "http://0.0.0.0:8000"));
         assert!(any.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://127.0.0.1:8000/v1\""), "{any:?}");
+    }
+
+    /// Codex can read the command line without `config.toml`: when the file has `[permissions]` and no
+    /// `default_permissions`, `exec -s workspace-write` did, and refused a provider without a name.
+    #[test]
+    fn the_provider_on_the_command_line_has_a_name() {
+        let named = |list: &[&str]| -> Vec<String> {
+            with_endpoint_args(list.iter().map(OsString::from).collect(), "http://one:8000")
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .filter(|arg| arg.starts_with("model_providers.ragon.name"))
+                .collect()
+        };
+        assert_eq!(named(&["ragon", "exec", "hi"]), ["model_providers.ragon.name=\"one\""]);
+        // Their own name is left alone, and a base URL of their own needs one too.
+        assert_eq!(named(&["ragon", "-c", "model_providers.ragon.name=mine"]), ["model_providers.ragon.name=mine"]);
+        assert_eq!(named(&["ragon", "-c", "model_providers.ragon.base_url=\"http://m/v1\""]).len(), 1);
     }
 
     #[test]

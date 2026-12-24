@@ -397,6 +397,56 @@ fn a_saved_overlay_name_is_asked_nothing_and_is_up_while_the_overlay_is() {
     environment(home, &[("PATH", &path)]);
 }
 
+/// Tracker #1907: the launcher asks nothing at such an address either, as it knows NetBird's network.
+#[test]
+fn a_saved_address_inside_the_vpn_is_asked_nothing_and_is_up_while_the_overlay_is() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path();
+    let (config, ragon) = (home.join(".config/dreamference"), home.join(".ragon"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&ragon).unwrap();
+    let ip = own_address();
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let path = std::env::var("PATH").unwrap();
+    let with_netbird = format!("{}:{path}", home.display());
+    let netbird = |up: bool, address: &str| {
+        let status = format!(r#"{{"management": {{"connected": {up}}}, "netbirdIp": "{address}", "fqdn": "me.vpn.example"}}"#);
+        common::script(&home.join("netbird"), 0o755, &format!("#!/bin/sh\necho '{status}'\n"));
+    };
+    let node = ragon.join("node.json");
+    let recorded = format!(r#"{{"netbird_network": "{ip}/32", "netbird_domain": "vpn.example"}}"#);
+    // NetBird tells its network, or it tells none and the launcher wrote it down before.
+    for (address, record) in [(format!("{ip}/32"), "{}"), (String::new(), recorded.as_str())] {
+        std::fs::write(&node, record).unwrap();
+        for up in [true, false] {
+            netbird(up, &address);
+            for saved in [format!("http://{ip}:{port}"), format!("https://user:password@{ip}:{port}/team"), "http://box.vpn.example:8000".to_string()] {
+                std::fs::write(config.join("config.toml"), format!("vllm_host = \"{saved}\"\n")).unwrap();
+                for given in [&[("DREAMFERENCE_VLLM_HOST", saved.as_str()), ("RAGON_SAVED_VLLM_HOST", &saved)][..], &[]] {
+                    environment(home, &[given, &[("PATH", &with_netbird)]].concat());
+                    assert_eq!(HostMachine::new(home, &ragon).model_up(), up, "{saved}, {address:?}");
+                    assert!(listener.accept().is_err(), "{saved} was asked for its health, {address:?}");
+                    assert_eq!(the_window_calls(home), saved);
+                    assert!(listener.accept().is_err(), "{saved} was asked who it is, {address:?}");
+                }
+            }
+        }
+    }
+
+    // Beside the VPN the same address is asked as before.
+    std::fs::write(&node, "{}").unwrap();
+    netbird(false, "198.51.100.1/32");
+    let (tls, asked) = behind_tls(ip, "", r#"{"node_id": "primary-id", "follows": null}"#);
+    let saved = format!("https://{ip}:{tls}");
+    environment(home, &[("DREAMFERENCE_VLLM_HOST", &saved), ("RAGON_SAVED_VLLM_HOST", &saved), ("PATH", &with_netbird)]);
+    assert!(HostMachine::new(home, &ragon).model_up());
+    assert_eq!(asked.lock().unwrap().len(), 2, "who it is, and its health");
+    environment(home, &[("PATH", &path)]);
+}
+
 /// Tracker #1898: a node's own certificate is trusted under its pin, which `ragon` has and the scheduler has not.
 #[test]
 fn a_model_server_with_a_nodes_own_certificate_is_up_and_gets_no_password() {

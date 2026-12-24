@@ -361,6 +361,8 @@ MAC_SLOWER_LABEL="$MAC_OLDER_LABEL, and it serves one conversation at a time (a 
 MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
 MAC_TIGHT_GB=48         # a Mac of this size starts with the fit check's little-room warning (its warn_memory_gb)
 MAC_TIGHT_WARNING="This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
+# Said to an M5 or later below MAC_TIGHT_GB, which the fit check counts as a client (scripts/fit/fit.sh).
+MAC_CLIENT_NOTE="The fit check counts this Mac as client only, because its memory is below 48 GB. Installed as a node by hand, expect one short conversation at a time."
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
 # The model's pins: the same snapshot the GB10's server start downloads (the hardware registry; a
@@ -501,7 +503,7 @@ MAC_MODE=standard
 refuse_mac() { MAC_REFUSALS="$MAC_REFUSALS$1
 "; say "  ❌ $1"; }
 mac_node_checks() {
-    local value major gb cap filevault batt iface wifi_dev chip too_old=0
+    local value major gb cap filevault batt iface wifi_dev chip too_old=0 full_speed=0
     say "🔎 Checking this Mac (nothing is changed) ..."
 
     chip="$(probe sysctl -n machdep.cpu.brand_string)"
@@ -514,7 +516,7 @@ mac_node_checks() {
                 if [ "$value" -lt "$MAC_MIN_CHIP" ]; then
                     too_old=1
                     refuse_mac "$chip: a Mac node needs an Apple M3 or later chip; this Mac can use Ragon as a client of a node"
-                elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then say "  ✅ $chip (full speed)"
+                elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then full_speed=1; say "  ✅ $chip (full speed)"
                 else MAC_SLOWER=1; say "  ✅ $chip (supported, slower: $MAC_SUPPORT_NOTE)"; fi ;;
             *) refuse_mac "the chip is unknown ('$chip'); the Metal engine runs on Apple M-series chips ($MAC_SUPPORT_NOTE)" ;;
         esac
@@ -552,6 +554,9 @@ mac_node_checks() {
         say "  ⚠️  memory: $gb GB. $MAC_TIGHT_WARNING"
     else
         say "  ✅ memory: $gb GB"
+    fi
+    if [ "$full_speed" = 1 ] && [ "$gb" -gt 0 ] && [ "$gb" -lt "$MAC_TIGHT_GB" ]; then
+        say "  ℹ️  $MAC_CLIENT_NOTE"
     fi
 
     cap="$(probe sysctl -n iogpu.wired_limit_mb)"
@@ -1268,6 +1273,8 @@ REQUIRED="ragon codex-code-mode-host"
 # fixed path.
 OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue ragon-primary-watchdog"
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
+# Sends telemetry to the admin's own collector once an admin sets one; the node's supervisor starts it.
+[ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-telemetry-export"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -1439,7 +1446,7 @@ for name in $INSTALLED; do
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-telemetry-export|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
@@ -1899,6 +1906,11 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             sg docker -c "$(printf '%q ' "$VENV_DIR/bin/ragon-admin" "$@") < /dev/null"
         fi
     }
+    # An image-search container of 0.9.11 or earlier sends usage statistics to its maker. `server
+    # start` replaces it too, but an update may end without one (#2279).
+    if [ "$existing_admin" = 1 ] && ! with_docker images renew; then
+        say "⚠️  The older image search container may still send usage statistics to its maker: run \`ragon-admin images renew\` once Docker answers."
+    fi
     # The local file index's run-time files: PDFium, ONNX Runtime and its embedding model, about
     # 320 MB, each pinned and checked (`ragon-admin docs setup`; ragon-docs itself opens no socket).
     case " $INSTALLED " in

@@ -1366,7 +1366,7 @@ pub(crate) fn client_left() -> bool {
 
 /// Whether nothing accepts a connection at `host`, a primary. What it answers, and with which
 /// certificate, is for the steps after this one.
-async fn silent(host: &str) -> bool {
+pub(crate) async fn silent(host: &str) -> bool {
     if crate::proxy::overlay_binding().is_some_and(|bound| bound.covers(host)) {
         return false;
     }
@@ -1473,7 +1473,16 @@ async fn reach<B: Browser>(
             if own_port {
                 wait_for_own_port(&host, OWN_PORT_WAIT).await?;
             }
-            if session.is_some() && !crate::host_is_local(&host) && silent(&host).await {
+            if (session.is_some() || (known.is_none() && locator::door_of(&host).is_some())) && !crate::host_is_local(&host) && silent(&host).await {
+                if let Some(gate) = at_its_door(&host, known.unwrap_or(&Node::default())).await? {
+                    if let Some(node) = known {
+                        tell(Some((node, &gate)));
+                    }
+                    return Ok(gate);
+                }
+                if session.is_none() {
+                    return Ok(host);
+                }
                 let text = format!("The primary at {host} does not answer.");
                 return Err(Down::away(host, text).into());
             }
@@ -1545,7 +1554,9 @@ async fn reach<B: Browser>(
     if remember {
         remember_node(&node);
     }
-    if session.is_some() && !over_overlay && silent(&node.model_url()).await {
+    let closed = session.is_some() && !over_overlay && silent(&node.model_url()).await;
+    let door = if closed { at_its_door(&node.model_url(), &node).await? } else { None };
+    if closed && door.is_none() {
         // Not in sight and not there: nothing new is known of the machine waited for.
         if let Some(waited) = waited.filter(|_| at_last_address) {
             return Err(waited.clone().into());
@@ -1570,6 +1581,8 @@ async fn reach<B: Browser>(
             went = primary;
         }
         host
+    } else if let Some(gate) = door {
+        gate
     } else {
         secured(node.model_url(), &node).await?
     };
@@ -1669,7 +1682,7 @@ pub(crate) async fn known_host() -> anyhow::Result<String> {
 
 /// Whether a configured host is this node's model address: the plain one, or the HTTPS gate that a
 /// session with it uses and hands to the `ragon` it starts. Scheme, host and port are compared, a
-/// port that is not written being the scheme's own (tracker #1595).
+/// port that is not written being the scheme's own (tracker #1595). The node's door is its address too.
 fn names_node(host: &str, node: &Node) -> bool {
     let endpoint = |text: &str| {
         let url = reqwest::Url::parse(text.trim()).ok()?;
@@ -1679,7 +1692,8 @@ fn names_node(host: &str, node: &Node) -> bool {
     let plain = node.model_url();
     let gate = crate::auth::https_gate_for(&plain, &node.name);
     let host = endpoint(host);
-    host.is_some() && [Some(plain), gate].into_iter().flatten().any(|own| endpoint(&own) == host)
+    let door = gate.as_deref().and_then(locator::door_of);
+    host.is_some() && [Some(plain), gate, door].into_iter().flatten().any(|own| endpoint(&own) == host)
 }
 
 /// A remembered node on a VPN address still proves its identity by certificate name.
@@ -1861,6 +1875,37 @@ async fn secured(host: String, node: &Node) -> anyhow::Result<String> {
     })
 }
 
+/// The HTTPS gate at the door of `node`, whose model port at `host` accepts no connection from here
+/// (tracker #2047). `None` when no primary answers there: its model server is stopped.
+///
+/// # Errors
+/// As [`crate::auth::door_gate`].
+async fn at_its_door(host: &str, node: &Node) -> anyhow::Result<Option<String>> {
+    let home = locator::codex_home().context("missing client home")?;
+    crate::auth::door_gate(host, &home, &node.node, &node.name).await
+}
+
+/// What the model server of an advertised `node` lists, and the door it was asked at when its model
+/// port is closed to the network. Nothing is remembered of a node that is only looked at, and one that
+/// does not prove to be the primary this computer holds a pin of is no answer.
+async fn listed(node: &Node) -> (Option<crate::ServedModel>, Option<crate::auth::Door>) {
+    let url = node.model_url();
+    if let Some(model) = served(&url).await {
+        return (Some(model), None);
+    }
+    let Some(home) = locator::codex_home() else { return (None, None) };
+    let door = crate::auth::door(&url, &home, &node.name).await.filter(|door| node.node.is_empty() || door.info.node_id == node.node);
+    let Some(door) = door else { return (None, None) };
+    if !matches!(door.pinned(&home).await, Ok(Some(_))) {
+        return (None, None);
+    }
+    let Ok(client) = door.client(&home, Duration::from_secs(5)) else { return (None, None) };
+    match crate::served_listing(&client, &door.gate, crate::configured_context_window()).await {
+        Ok((model, _)) => (Some(model), Some(door)),
+        Err(_) => (None, None),
+    }
+}
+
 /// Whether the node is reached at its overlay name (`Resolution::Overlay`, or a node known by that
 /// name only), not at a LAN address.
 fn at_overlay_name(node: &Node) -> bool {
@@ -1984,22 +2029,30 @@ fn advertised_by(host: &str, own_id: Option<&str>, browser: &dyn Browser) -> Opt
 /// each comes whether the node refuses turns now ([`refuses_turns`]).
 async fn answer_times(adverts: &[Advert]) -> Vec<(Option<Duration>, bool)> {
     let asks = adverts.iter().map(|advert| async move {
-        let host = advert.node.model_url();
-        let timed = async {
-            let started = Instant::now();
-            served(&host).await.map(|_| started.elapsed())
-        };
-        futures::join!(timed, refuses_turns(&host))
+        let started = Instant::now();
+        let (model, door) = listed(&advert.node).await;
+        let took = started.elapsed();
+        match model {
+            Some(_) => (Some(took), refuses_turns(&advert.node.model_url(), door.as_ref()).await),
+            None => (None, false),
+        }
     });
     futures::future::join_all(asks).await
 }
 
 /// Whether the node's gate says that it refuses turns (`closed`: a benchmark holds the model),
-/// though it still lists its model. No clear answer, as from a node without a gate, is no refusal.
-async fn refuses_turns(host: &str) -> bool {
+/// though it still lists its model. It is asked where it listed that: at `host`, or at its `door`
+/// ([`listed`]). No clear answer, as from a node without a gate, is no refusal.
+async fn refuses_turns(host: &str, door: Option<&crate::auth::Door>) -> bool {
     let ask = async {
-        let route = crate::destination::require_direct(host, &locator::codex_home()?).ok()?;
-        let client = route.apply(crate::proxy::direct_client_builder(Duration::from_secs(2))).build().ok()?;
+        let (home, limit) = (locator::codex_home()?, Duration::from_secs(2));
+        let (host, client) = match door {
+            Some(door) => (door.gate.as_str(), door.client(&home, limit).ok()?),
+            None => {
+                let route = crate::destination::require_direct(host, &home).ok()?;
+                (host, route.apply(crate::proxy::direct_client_builder(limit)).build().ok()?)
+            }
+        };
         let answer = client.get(format!("{}/ragon-gate", host.trim_end_matches('/'))).send().await.ok()?;
         answer.json::<serde_json::Value>().await.ok()
     };
@@ -2285,16 +2338,18 @@ pub async fn run_cli(args: &[String]) -> i32 {
             let every = MdnsBrowser.browse(None);
             let inputs = followed(inputs(), &every);
             let adverts = primaries(&every);
-            let mut models = Vec::new();
+            let (mut models, mut doors) = (Vec::new(), Vec::new());
             for advert in &adverts {
-                models.push(served(&advert.node.model_url()).await);
+                let (model, door) = listed(&advert.node).await;
+                models.push(model);
+                doors.push(door.map(|door| door.gate));
             }
             let hint = wifi_hint(adverts.is_empty());
             if Request::from_args(args) == Request::ListJson {
                 println!("{}", list_json(&inputs, &adverts, &models, hint.as_deref()));
                 return 0;
             }
-            for line in list_lines(&inputs, &adverts, &models) {
+            for line in list_lines_at(&inputs, &adverts, &models, &doors) {
                 println!("{line}");
             }
             if let Some(hint) = hint {
@@ -2802,6 +2857,11 @@ pub fn list_json(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::Se
 /// The lines `ragon node list` prints: the primaries `adverts` holds, with what each
 /// serves, which one this machine uses, and the URL to paste into another tool.
 pub fn list_lines(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::ServedModel>]) -> Vec<String> {
+    list_lines_at(inputs, adverts, models, &[])
+}
+
+/// [`list_lines`], with the door of each primary that was asked there ([`listed`]).
+fn list_lines_at(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::ServedModel>], doors: &[Option<String>]) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(host) = &inputs.configured {
         lines.push(format!("This machine is configured to use {host} (DREAMFERENCE_VLLM_HOST or vllm_host)."));
@@ -2826,7 +2886,7 @@ pub fn list_lines(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::S
             "{}{}  {}/v1  {}  Ragon {}{}",
             if used { "* " } else { "  " },
             title(advert),
-            node.model_url(),
+            doors.get(index).cloned().flatten().unwrap_or_else(|| node.model_url()),
             serving,
             if node.version.is_empty() { "?" } else { &node.version },
             if advert.main { "" } else { "  (not a coding model)" },
@@ -5802,5 +5862,220 @@ mod tests {
         );
         assert_eq!(advertised_display_name(resolved(Some("Test Primary")).get_properties(), "other"), None);
         assert_eq!(advertised_display_name(resolved(Some("192.0.2.10")).get_properties(), id), None);
+    }
+
+    /// Tracker #2047: with the model port closed to the network, the cluster's own address (port 443)
+    /// still serves the models. Each case has a process, a home and a network of its own.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    async fn a_primary_is_reached_at_its_door_while_its_model_port_is_closed() {
+        const CASES: [&str; 15] = ["remembered", "replaced", "unattended", "found", "benchmark", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted", "both-open", "both-impostor"];
+        const DOOR: &str = "https://fixture.local";
+        let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
+            let run = |case: &str| {
+                let mut run = std::process::Command::new("python3");
+                run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap());
+                run.args(["--exact", "node::tests::a_primary_is_reached_at_its_door_while_its_model_port_is_closed", "--nocapture"]).output().unwrap()
+            };
+            let failed: Vec<String> = std::thread::scope(|scope| {
+                let runs = CASES.map(|case| (case, scope.spawn(move || run(case))));
+                let ends = runs.map(|(case, run)| (case, run.join().unwrap()));
+                let text = |case: &str, end: std::process::Output| format!("{case}: {}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
+                ends.into_iter().filter(|(_, end)| !end.status.success()).map(|(case, end)| text(case, end)).collect()
+            });
+            assert!(failed.is_empty(), "{} of {} cases failed\n{}", failed.len(), CASES.len(), failed.join("\n"));
+            return;
+        };
+        crate::destination::without_vpn();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let node = Node {
+            node: "fixture-id".into(),
+            name: "fixture".into(),
+            address: "::ffff:127.0.0.1".into(),
+            model_port: std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap(),
+            ..Node::default()
+        };
+        let pin = crate::auth::pin::path(&home, "fixture-id");
+        // The cluster's authority is kept beside the model port's, never in its place.
+        let at_door = pin.with_file_name("door-ca.pem");
+        let door_holds = |ca: &str| std::fs::read(&at_door).is_ok_and(|held| held == std::fs::read(home.join(ca)).unwrap());
+        let hold = |ca: &str| {
+            std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+            std::fs::copy(home.join(ca), &pin).unwrap();
+        };
+        let holds = |ca: &str| std::fs::read(&pin).unwrap() == std::fs::read(home.join(ca)).unwrap();
+        let nobody = Fixed::new(Vec::new());
+        let remembered = Inputs { remembered: Some(node.clone()), ..Inputs::default() };
+        let advert = Advert { node: node.clone(), addresses: vec![node.address.clone()], state: "stopped".into(), auth_primary: true, ..spark1() };
+        let search = async |inputs: &Inputs, browser: &Fixed, session: bool| {
+            reach(inputs, browser, NOTHING, false, session.then_some(None), &mut Told::default()).await
+        };
+        // The three places where a typed or saved HTTPS address meets the remembered certificate.
+        let met = async |entry: &str, gate: &str| match entry {
+            "wait" => crate::auth::trust_pinned_ca(gate, &home).await.map(|_| ()),
+            "start" => crate::auth::start(gate, &home, false).await.map(|_| ()),
+            _ => crate::auth::commands::connect(gate, &home).await.map(|_| ()),
+        };
+        match case.as_str() {
+            // It holds the certificate that the model port showed, and is asked nothing about the other.
+            "remembered" => {
+                hold("machine.pem");
+                assert!(listed(&node).await.0.is_some(), "the machine proves itself to a list too");
+                assert!(!at_door.exists(), "a list remembers no certificate");
+                for session in [true, false] {
+                    assert_eq!(search(&remembered, &nobody, session).await.unwrap(), DOOR);
+                }
+                assert!(holds("machine.pem") && door_holds("cluster.pem") && names_node(DOOR, &node));
+                assert_eq!(model_listing(DOOR).await.unwrap().id, "stub");
+                // The steps of a start after the search, and a sign-in, know the door by the same file.
+                assert_eq!(crate::auth::trust_pinned_ca(DOOR, &home).await.unwrap(), Some(at_door.clone()));
+                assert!(crate::auth::start(DOOR, &home, false).await.unwrap());
+                assert_eq!(std::env::var_os(crate::auth::CA_ENV), Some(at_door.clone().into_os_string()));
+                assert_eq!(crate::auth::commands::connect(DOOR, &home).await.unwrap().ca_file(), Some(at_door.clone()));
+                let attach = |address: &str| crate::remote_attach::prepare(std::env::consts::OS, &home, "fixture-id", address, Some("-"), None).unwrap().pin.ca_path;
+                assert_eq!(attach("wss://fixture.local:443/"), at_door);
+                assert_eq!(attach("wss://fixture.local:8000/"), pin);
+                assert!(holds("machine.pem") && door_holds("cluster.pem"));
+            }
+            "unattended" => {
+                hold("machine.pem");
+                write_node_file(&home.join(locator::NODE_FILE), &node).unwrap();
+                assert_eq!(known_host().await.unwrap(), DOOR);
+                assert!(holds("machine.pem") && door_holds("cluster.pem"));
+            }
+            // Its gate says at the door that a benchmark holds the model (tracker #1679).
+            "benchmark" => {
+                assert!(matches!(answer_times(&[advert]).await[..], [(Some(_), true)]), "it lists its model and refuses turns");
+            }
+            "found" => {
+                assert!(matches!(answer_times(std::slice::from_ref(&advert)).await[..], [(Some(_), false)]), "it serves");
+                let (model, door) = listed(&node).await;
+                let line = list_lines_at(&Inputs::default(), std::slice::from_ref(&advert), &[model], &[door.map(|door| door.gate)]).remove(0);
+                assert!(line.starts_with("  fixture  https://fixture.local/v1  stub (4096 tokens)  Ragon "), "{line}");
+                assert!(!pin.exists(), "a list remembers no certificate");
+                assert_eq!(search(&Inputs::default(), &Fixed::new(vec![advert]), true).await.unwrap(), DOOR);
+                assert!(holds("cluster.pem"));
+            }
+            "address" => {
+                let saved = Inputs { configured: Some(node.model_url()), saved: true, ..Inputs::default() };
+                for session in [true, false] {
+                    assert_eq!(search(&saved, &nobody, session).await.unwrap(), DOOR);
+                }
+            }
+            "open-again" => {
+                hold("cluster.pem");
+                for session in [true, false] {
+                    assert_eq!(search(&remembered, &nobody, session).await.unwrap(), DOOR);
+                }
+                assert!(holds("cluster.pem"));
+            }
+            // The model port is open to the network again and the door is off: the pin still fits.
+            "door-off" => {
+                hold("machine.pem");
+                let url = node.model_url();
+                let gate = crate::auth::https_gate_for(&url, "fixture").unwrap();
+                assert_eq!(at_its_door(&url, &node).await.unwrap().as_deref(), Some(DOOR));
+                std::fs::write(home.join("door-off"), "").unwrap();
+                assert!(at_its_door(&url, &node).await.unwrap().is_none(), "the door is off");
+                for session in [true, false] {
+                    assert_eq!(search(&remembered, &nobody, session).await.unwrap(), gate);
+                }
+                assert_eq!(model_listing(&gate).await.unwrap().id, "stub");
+                assert_eq!(crate::auth::trust_pinned_ca(&gate, &home).await.unwrap(), Some(pin.clone()));
+                assert!(holds("machine.pem"));
+            }
+            // Somebody in between whom this computer's system store trusts, and who passes on what the
+            // door says: it is never the primary, before its door was met or after.
+            "intercepted" => {
+                let intercept = home.join("intercepted");
+                std::fs::write(&intercept, "").unwrap();
+                assert_eq!(model_listing(DOOR).await.unwrap().id, "stub", "the system store trusts it");
+                for ca in ["cluster.pem", "machine.pem"] {
+                    hold(ca);
+                    assert!(listed(&node).await.0.is_none(), "{ca}: listed");
+                    assert!(search(&remembered, &nobody, true).await.is_err(), "{ca}: used");
+                    assert!(holds(ca) && !at_door.exists());
+                }
+                std::fs::remove_file(&intercept).unwrap();
+                assert_eq!(search(&remembered, &nobody, true).await.unwrap(), DOOR);
+                assert_eq!(model_listing(DOOR).await.unwrap().id, "stub");
+                std::fs::write(&intercept, "").unwrap();
+                assert!(model_listing(DOOR).await.is_err(), "the session trusts the paired authority alone");
+                assert!(search(&remembered, &nobody, true).await.is_err(), "a door met before proves itself again");
+            }
+            // Tracker #2059: a client that knows the model port's authority is given the door's own
+            // address, and later the model port's again: one primary, no question at either.
+            "both-open" => {
+                let port = format!("{DOOR}:{}", node.model_port);
+                let (mut asked, mut kept) = (Vec::new(), Vec::new());
+                for entry in ["wait", "start", "login"] {
+                    hold("machine.pem");
+                    let _ = std::fs::remove_file(&at_door);
+                    for gate in [DOOR, &port, DOOR] {
+                        if let Err(error) = met(entry, gate).await {
+                            asked.push(format!("{entry} at {gate}: {error}"));
+                        }
+                    }
+                    assert!(holds("machine.pem"), "{entry}: the model port's authority stays remembered");
+                    kept.push(door_holds("cluster.pem"));
+                }
+                assert!(asked.is_empty(), "{}", asked.join("\n"));
+                assert_eq!(kept, [true; 3], "each of them keeps the cluster's authority");
+                // Somebody in between who passes on what the door says is asked about, and so is another
+                // primary at a name that this computer remembers: neither leaves a trace.
+                let refuses = async |entry: &str| met(entry, DOOR).await.unwrap_err().is::<crate::auth::pin::Replaced>();
+                std::fs::remove_file(&at_door).unwrap();
+                std::fs::write(home.join("intercepted"), "").unwrap();
+                for entry in ["wait", "start", "login"] {
+                    assert!(refuses(entry).await && holds("machine.pem") && !at_door.exists(), "{entry}: intercepted");
+                }
+                std::fs::remove_file(home.join("intercepted")).unwrap();
+                let former = crate::auth::pin::path(&home, "former-id");
+                std::fs::create_dir_all(former.parent().unwrap()).unwrap();
+                std::fs::rename(&pin, &former).unwrap();
+                std::fs::write(home.join("nodes/.names/fixture.local.id"), "former-id").unwrap();
+                for entry in ["wait", "start", "login"] {
+                    assert!(refuses(entry).await && !pin.exists() && !at_door.exists(), "{entry}: another primary");
+                }
+            }
+            "both-impostor" => {
+                for entry in ["wait", "start", "login"] {
+                    hold("machine.pem");
+                    let refused = met(entry, DOOR).await.unwrap_err();
+                    assert!(refused.is::<crate::auth::pin::Replaced>(), "{entry}: {refused}");
+                    assert!(holds("machine.pem") && !at_door.exists(), "{entry}");
+                }
+            }
+            "impostor" => {
+                hold("machine.pem");
+                let (model, door) = listed(&node).await;
+                assert!(model.is_none() && door.is_none(), "a list shows no model of a machine that is not the paired one");
+                assert!(answer_times(std::slice::from_ref(&advert)).await[0].0.is_none(), "nor does it count as answering");
+                let refused = search(&remembered, &nobody, true).await.unwrap_err();
+                assert!(refused.is::<crate::auth::pin::Replaced>(), "{refused}");
+                assert!(holds("machine.pem") && !at_door.exists());
+            }
+            // Another primary, of another id and authority, at the name of the one this computer paired
+            // with: a list neither shows it nor counts it before the person said yes to it.
+            "replaced" => {
+                let former = std::fs::read_to_string(home.join("machine.pem")).unwrap();
+                crate::auth::pin::meet(&home, "fixture.local", "former-id", &former).unwrap();
+                let (model, door) = listed(&node).await;
+                assert!(model.is_none() && door.is_none(), "a list shows no model of it");
+                assert!(answer_times(std::slice::from_ref(&advert)).await[0].0.is_none(), "nor does it count as answering");
+                let refused = search(&remembered, &nobody, true).await.unwrap_err();
+                let replaced = refused.downcast_ref::<crate::auth::pin::Replaced>().unwrap_or_else(|| panic!("{refused}"));
+                assert_eq!(replaced.former.as_deref(), Some("former-id"));
+                assert!(!pin.exists() && !at_door.exists(), "nothing is remembered of it");
+                assert_eq!(crate::auth::pin::trusted_at(&home, "fixture.local").unwrap().as_deref(), Some("former-id"));
+            }
+            _ => {
+                hold("machine.pem");
+                let refused = search(&remembered, &nobody, true).await.unwrap_err();
+                assert!(refused.is::<Down>(), "{refused}");
+                assert!(answer_times(&[advert]).await[0].0.is_none() && holds("machine.pem"));
+            }
+        }
     }
 }

@@ -56,6 +56,15 @@ test("First steps is a white card at the end of the sidebar, 13 px title and 12 
     expect(Math.abs((box.x - side.x) - (side.x + side.width - box.x - box.width)), "as far from the left as from the right").toBeLessThanOrEqual(1);
   } finally { await close(); }
 });
+test("the Worked for row has a line under it and stands 20 px above what follows (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    const row = page.locator(".worked-for").first();
+    await row.waitFor();
+    const gap = await row.evaluate((element) => { const own = element.getBoundingClientRect(); return [getComputedStyle(element).borderBottomWidth, Math.round(element.nextElementSibling!.getBoundingClientRect().top - own.bottom)]; });
+    expect(gap).toEqual(["1px", 20]);
+  } finally { await close(); }
+});
 test("R24: a step's commands are one folded row; under the reply Copy and Fork from here come before the time", async () => {
   const { page, shoot, close } = await open();
   try {

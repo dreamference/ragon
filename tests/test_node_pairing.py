@@ -4,6 +4,8 @@ The refusals, the failures half way through a pairing, and what a machine on the
 (its id, its answers).
 """
 
+import contextlib
+import inspect
 import json
 import os
 import re
@@ -2586,29 +2588,55 @@ def _wait_for_ssh_banner(port: int, container: str, timeout_s: float = 12.0) -> 
     pytest.fail(f"sshd container {container} never answered on 127.0.0.1:{port}: {logs.stderr}")
 
 
-def _cleanup_sshd_container(tag: str, image: str) -> list[str]:
+def _docker_inspect_confirms_absent(kind: str, completed: subprocess.CompletedProcess[str]) -> bool:
+    if completed.returncode == 0:
+        return False
+    combined = f"{completed.stderr}\n{completed.stdout}".lower()
+    return "no such object" in combined or f"no such {kind}" in combined
+
+
+def _run_sshd_cleanup_cmd(cmd: list[str], errors: list[str]) -> None:
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=DOCKER_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError, AssertionError, RuntimeError, ValueError) as exc:
+        errors.append(f"{' '.join(cmd)} failed: {exc}")
+
+
+def _verify_sshd_resource_removed(kind: str, target: str, errors: list[str]) -> None:
+    try:
+        inspected = subprocess.run(
+            ["docker", kind, "inspect", target],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, AssertionError, RuntimeError, ValueError) as exc:
+        errors.append(f"docker {kind} inspect {target} failed: {exc}")
+        return
+    if inspected.returncode == 0:
+        errors.append(f"disposable {kind} {target} still exists after cleanup")
+    elif not _docker_inspect_confirms_absent(kind, inspected):
+        detail = (inspected.stderr or inspected.stdout).strip() or f"rc={inspected.returncode}"
+        errors.append(f"docker {kind} inspect {target} could not confirm removal: {detail}")
+
+
+def _cleanup_sshd_container(
+    tag: str,
+    image: str,
+    *,
+    remove_container: bool = True,
+    remove_image: bool = True,
+) -> list[str]:
     errors: list[str] = []
-    for cmd in (["docker", "rm", "-f", tag], ["docker", "rmi", "-f", image]):
-        try:
-            subprocess.run(
-                cmd, capture_output=True, text=True, timeout=DOCKER_TIMEOUT_S, check=False
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            errors.append(f"{' '.join(cmd)} failed: {exc}")
-    for kind, target in (("container", tag), ("image", image)):
-        try:
-            inspect = subprocess.run(
-                ["docker", kind, "inspect", target],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            errors.append(f"docker {kind} inspect {target} failed: {exc}")
-            continue
-        if inspect.returncode == 0:
-            errors.append(f"disposable {kind} {target} still exists after cleanup")
+    if remove_container:
+        _run_sshd_cleanup_cmd(["docker", "rm", "-f", tag], errors)
+    if remove_image:
+        _run_sshd_cleanup_cmd(["docker", "rmi", "-f", image], errors)
+    if remove_container:
+        _verify_sshd_resource_removed("container", tag, errors)
+    if remove_image:
+        _verify_sshd_resource_removed("image", image, errors)
     return errors
 
 
@@ -2669,17 +2697,27 @@ def _make_password_setter(tmp_path, monkeypatch):
     return set_password, lambda: prompt_counter[0], cleanup
 
 
-@pytest.fixture
-def real_sshd_container(tmp_path, monkeypatch):
-    import os
+def _configure_local_sshd_docker_env(owned_root: Path, monkeypatch) -> None:
+    import conftest
+
+    docker_host = os.environ.get("DOCKER_HOST", "").strip()
+    if docker_host and (
+        not docker_host.startswith("unix:///")
+        or Path(docker_host.removeprefix("unix://")).resolve()
+        not in conftest._local_unix_docker_sockets()
+    ):
+        pytest.fail(f"DOCKER_HOST must target the local unix dockerd socket, got {docker_host!r}")
+    docker_cfg = owned_root / ".docker"
+    docker_cfg.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("DOCKER_CONFIG", str(docker_cfg))
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.delenv("DOCKER_TLS_VERIFY", raising=False)
+    monkeypatch.delenv("DOCKER_CERT_PATH", raising=False)
+
+
+def _prepare_sshd_rootfs_and_keys(owned_root: Path, password: str) -> bytes:
     import secrets
 
-    _enforce_sshd_container_gate()
-    NodePairing.forget_resolved()
-    ssh_config = _isolate_ssh_client(tmp_path, monkeypatch)
-    tag = f"ragon-sshd-test-{os.getpid()}-{secrets.token_hex(4)}"
-    image = f"{tag}:latest"
-    password = f"ragon-synth-{secrets.token_hex(12)}"
     hashed = subprocess.run(
         ["openssl", "passwd", "-6", "-salt", secrets.token_hex(6), "-stdin"],
         input=password + "\n",
@@ -2688,85 +2726,141 @@ def real_sshd_container(tmp_path, monkeypatch):
         timeout=15,
         check=True,
     ).stdout.strip()
-    key_dir = tmp_path / "sshd-host"
+    key_dir = owned_root / "sshd-host"
     key_dir.mkdir()
     subprocess.run(
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key_dir / "host_key")],
         timeout=15,
         check=True,
     )
-    rootfs = _build_sshd_rootfs(key_dir, hashed)
-    set_password, askpass_count, cleanup_password = _make_password_setter(tmp_path, monkeypatch)
-    relay: _LoopbackSshdRelay | None = None
+    return _build_sshd_rootfs(key_dir, hashed)
+
+
+def _start_leased_sshd_container(
+    lease,
+    rootfs: bytes,
+    ro_args: list[str],
+    attempted: dict[str, bool],
+) -> None:
+    attempted["image"] = True
+    subprocess.run(
+        ["docker", "import", "--change", f"LABEL {lease.owner_label}", "-", lease.image],
+        input=rootfs,
+        capture_output=True,
+        timeout=DOCKER_TIMEOUT_S,
+        check=True,
+    )
+    attempted["container"] = True
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--label",
+            lease.owner_label,
+            "--name",
+            lease.container,
+            "--hostname",
+            CONTAINER_HOST,
+            "--security-opt",
+            "no-new-privileges",
+            "--pids-limit",
+            "64",
+            "--memory",
+            "256m",
+            "--memory-swap",
+            "256m",
+            *ro_args,
+            lease.image,
+            "/usr/sbin/sshd",
+            "-D",
+            "-e",
+            "-f",
+            "/etc/ssh/sshd_config",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=DOCKER_TIMEOUT_S,
+        check=True,
+    )
+
+
+def _report_sshd_cleanup_errors(
+    cleanup_errors: list[str], active_error: BaseException | None
+) -> None:
+    if not cleanup_errors:
+        return
+    summary = "; ".join(cleanup_errors)
+    if active_error is not None:
+        active_error.add_note(f"sshd container cleanup failed: {summary}")
+    else:
+        pytest.fail(summary)
+
+
+@pytest.fixture
+def real_sshd_container(request, tmp_path, monkeypatch):
+    import secrets
+
+    import conftest
+
+    _enforce_sshd_container_gate()
+    NodePairing.forget_resolved()
+    owned_root = tmp_path.resolve()
+    _configure_local_sshd_docker_env(owned_root, monkeypatch)
+    ssh_config = _isolate_ssh_client(owned_root, monkeypatch)
+    ssh_wrapper = (ssh_config.parent / "bin" / "ssh").resolve()
+    tag = f"ragon-sshd-test-{secrets.token_hex(8)}"
+    password = f"ragon-synth-{secrets.token_hex(12)}"
+    rootfs = _prepare_sshd_rootfs_and_keys(owned_root, password)
+    set_password, askpass_count, cleanup_password = _make_password_setter(owned_root, monkeypatch)
+    ro_args = _sshd_ro_mounts()
+    relay = _LoopbackSshdRelay(tag)
+    lease = conftest.SshdFixtureLease.create(
+        run_id=tag,
+        ssh_endpoint=(CONTAINER_USER, relay.port, ssh_config, ssh_wrapper),
+        owned_roots=(owned_root, Path.home().resolve()),
+        allowed_ro_mounts=tuple(ro_args[1::2]),
+        owner_token=secrets.token_hex(16),
+    )
+    attempted = {"image": False, "container": False}
+    cleanup_errors: list[str] = []
     active_error: BaseException | None = None
-    try:
-        subprocess.run(
-            ["docker", "import", "-", image],
-            input=rootfs,
-            capture_output=True,
-            timeout=DOCKER_TIMEOUT_S,
-            check=True,
-        )
-        subprocess.run(
-            [
-                "docker",
-                "run",
-                "-d",
-                "--pull",
-                "never",
-                "--network",
-                "none",
-                "--name",
-                tag,
-                "--hostname",
-                CONTAINER_HOST,
-                "--security-opt",
-                "no-new-privileges",
-                "--pids-limit",
-                "64",
-                "--memory",
-                "256m",
-                "--memory-swap",
-                "256m",
-                *_sshd_ro_mounts(),
-                image,
-                "/usr/sbin/sshd",
-                "-D",
-                "-e",
-                "-f",
-                "/etc/ssh/sshd_config",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=DOCKER_TIMEOUT_S,
-            check=True,
-        )
-        relay = _LoopbackSshdRelay(tag)
-        relay.start()
-        _wait_for_ssh_banner(relay.port, tag)
-        yield {
-            "container": tag,
-            "port": relay.port,
-            "password": password,
-            "set_password": set_password,
-            "askpass_count": askpass_count,
-            "ssh_config": ssh_config,
-        }
-    except BaseException as exc:
-        active_error = exc
-        raise
-    finally:
-        if relay is not None:
-            relay.close()
-        cleanup_password()
-        cleanup_errors = _cleanup_sshd_container(tag, image)
-        NodePairing.forget_resolved()
-        if cleanup_errors:
-            summary = "; ".join(cleanup_errors)
-            if active_error is not None:
-                active_error.add_note(f"sshd container cleanup failed: {summary}")
-            else:
-                pytest.fail(summary)
+    with conftest.register_sshd_fixture(request, lease):
+        try:
+            with contextlib.ExitStack() as teardown:
+                teardown.callback(NodePairing.forget_resolved)
+                teardown.callback(
+                    lambda: cleanup_errors.extend(
+                        _cleanup_sshd_container(
+                            lease.container,
+                            lease.image,
+                            remove_container=attempted["container"],
+                            remove_image=attempted["image"],
+                        )
+                    )
+                )
+                teardown.callback(cleanup_password)
+                teardown.callback(relay.close)
+                _start_leased_sshd_container(lease, rootfs, ro_args, attempted)
+                relay.start()
+                _wait_for_ssh_banner(relay.port, lease.container)
+                yield {
+                    "container": lease.container,
+                    "port": relay.port,
+                    "password": password,
+                    "set_password": set_password,
+                    "askpass_count": askpass_count,
+                    "ssh_config": ssh_config,
+                }
+        except BaseException as exc:
+            active_error = exc
+            raise
+        finally:
+            _report_sshd_cleanup_errors(cleanup_errors, active_error)
 
 
 def _run_node_add_cli(*extra: str) -> int:
@@ -2916,19 +3010,22 @@ def test_sshd_container_required_mode_treats_missing_prerequisites_as_failures(m
         _enforce_sshd_container_gate()
 
 
-def test_conftest_loopback_ssh_and_throwaway_sshd_guards_validate_real_targets():
+class _FakeSshdNode:
+    def __init__(self, marks: frozenset[str]) -> None:
+        self._marks = marks
+
+    def get_closest_marker(self, name: str):
+        return True if name in self._marks else None
+
+
+class _FakeSshdRequest:
+    def __init__(self, config, *marks: str) -> None:
+        self.config = config
+        self.node = _FakeSshdNode(frozenset(marks))
+
+
+def test_conftest_loopback_ssh_and_throwaway_sshd_guards_validate_real_targets(request):
     import conftest
-
-    class _FakeNode:
-        def __init__(self, mark: str) -> None:
-            self._mark = mark
-
-        def get_closest_marker(self, name: str):
-            return True if name == self._mark else None
-
-    class _FakeRequest:
-        def __init__(self, mark: str) -> None:
-            self.node = _FakeNode(mark)
 
     assert conftest._is_loopback_ssh(["ssh", "-G", "peer-spark"]) is True
     assert (
@@ -2956,77 +3053,168 @@ def test_conftest_loopback_ssh_and_throwaway_sshd_guards_validate_real_targets()
         is False
     )
 
-    req = _FakeRequest("sshd_container")
-    tag = "ragon-sshd-test-1234-abcd"
-    image = f"{tag}:latest"
-    assert conftest._throwaway_sshd(req, ["docker", "import", "-", image]) is True
-    assert conftest._throwaway_sshd(req, ["docker", "import", "-", "other:latest"]) is False
+    # Without an active registered SshdFixtureLease, marked tests get neither Docker nor live SSH.
+    req = _FakeSshdRequest(request.config, "sshd_container", "loopback_ssh")
+    tag = "ragon-sshd-test-01234567"
+    assert conftest._throwaway_sshd(req, ["docker", "import", "-", f"{tag}:latest"]) is False
+    assert conftest._throwaway_sshd(req, ["docker", "rm", "-f", tag]) is False
+
+
+def _build_sshd_guard_docker_cases(
+    run_id: str,
+    owner_label: str,
+    ro_mount: str,
+) -> tuple[tuple[list[str], ...], tuple[list[str], ...]]:
+    image = f"{run_id}:latest"
+    other = "ragon-sshd-test-89abcdef"
+    wrong_label = "com.dreamference.sshd-test.owner=" + ("f" * 32)
+    valid_run = [
+        "docker",
+        "run",
+        "-d",
+        "--pull",
+        "never",
+        "--network",
+        "none",
+        "--label",
+        owner_label,
+        "--name",
+        run_id,
+        "-v",
+        ro_mount,
+        image,
+        "/usr/sbin/sshd",
+    ]
+    allowed = (
+        ["docker", "import", "--change", f"LABEL {owner_label}", "-", image],
+        valid_run,
+        ["docker", "exec", "-i", run_id, "true"],
+        ["docker", "logs", run_id],
+        ["docker", "rm", "-f", run_id],
+        ["docker", "rmi", "-f", image],
+    )
+    denied = (
+        ["docker", "import", "-", image],
+        ["docker", "import", "--change", f"LABEL {wrong_label}", "-", image],
+        ["docker", "import", "--change", f"LABEL {owner_label}", "-", f"{other}:latest"],
+        [w for w in valid_run if w not in ("--pull", "never")],
+        [wrong_label if w == owner_label else w for w in valid_run],
+        [other if w == run_id else f"{other}:latest" if w == image else w for w in valid_run],
+        ["bridge" if w == "none" else w for w in valid_run],
+        ["/etc:/etc:ro" if w == ro_mount else w for w in valid_run],
+        ["/tmp:/tmp:rw" if w == ro_mount else w for w in valid_run],
+        ["docker", "exec", other, "true"],
+        ["docker", "exec", "other-container", "echo", run_id],
+        ["docker", "rm", "-f", other],
+        ["docker", "rm", "-f", run_id, "other-container"],
+        ["docker", "rmi", "-f", f"{other}:latest"],
+        ["docker", "rmi", "-f", image, "other:latest"],
+    )
+    return allowed, denied
+
+
+@pytest.mark.skipif(os.name != "posix", reason="sshd container lease binds POSIX paths and dockerd")
+def test_sshd_fixture_lease_binds_live_ssh_and_docker_allowances(request, tmp_path, monkeypatch):
+    import conftest
+
+    monkeypatch.setenv(SSHD_CONTAINER_ENV, "1")
+    owned_root = tmp_path.resolve()
+    docker_cfg = owned_root / ".docker"
+    docker_cfg.mkdir()
+    monkeypatch.setenv("DOCKER_CONFIG", str(docker_cfg))
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.delenv("DOCKER_TLS_VERIFY", raising=False)
+    monkeypatch.delenv("DOCKER_CERT_PATH", raising=False)
+    ssh_config = _isolate_ssh_client(owned_root, monkeypatch)
+    ssh_wrapper = (ssh_config.parent / "bin" / "ssh").resolve()
+
+    lease_cls = getattr(conftest, "SshdFixtureLease", None)
+    register_fn = getattr(conftest, "register_sshd_fixture", None)
+    ssh_guard = getattr(conftest, "_allowed_loopback_ssh", None)
+    check_daemon = getattr(conftest, "_check_sshd_docker_daemon", None)
     assert (
-        conftest._throwaway_sshd(
+        lease_cls is not None
+        and register_fn is not None
+        and ssh_guard is not None
+        and check_daemon is not None
+    )
+
+    run_id = "ragon-sshd-test-01234567"
+    owner_token = "b" * 32
+    ro_mount = "/usr:/usr:ro"
+    port = 42222
+    lease = lease_cls.create(
+        run_id=run_id,
+        ssh_endpoint=(CONTAINER_USER, port, ssh_config, ssh_wrapper),
+        owned_roots=(owned_root, Path.home().resolve()),
+        allowed_ro_mounts=(ro_mount,),
+        owner_token=owner_token,
+    )
+    req = _FakeSshdRequest(request.config, "sshd_container", "loopback_ssh")
+    allowed_docker, denied_docker = _build_sshd_guard_docker_cases(
+        run_id, lease.owner_label, ro_mount
+    )
+
+    # Before lease registration, live SSH on an sshd_container test is denied.
+    assert not ssh_guard(req, ["ssh", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"])
+
+    ctl_sock = owned_root / "cm-sock"
+    with register_fn(req, lease):
+        for cmd in allowed_docker:
+            assert conftest._throwaway_sshd(req, cmd), f"expected docker allowed: {cmd!r}"
+        for bad_cmd in denied_docker:
+            assert not conftest._throwaway_sshd(req, bad_cmd), (
+                f"expected docker denied: {bad_cmd!r}"
+            )
+        assert ssh_guard(req, ["ssh", "-G", CONTAINER_HOST])
+        assert ssh_guard(req, ["ssh", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"])
+        assert ssh_guard(
             req,
-            [
-                "docker",
-                "run",
-                "-d",
-                "--network",
-                "none",
-                "--name",
-                tag,
-                "-v",
-                "/usr:/usr:ro",
-                image,
-                "/usr/sbin/sshd",
-            ],
+            ["ssh", "-F", "none", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"],
         )
-        is True
-    )
-    assert (
-        conftest._throwaway_sshd(
+        assert ssh_guard(
             req,
-            ["docker", "run", "-d", "--name", tag, image, "/usr/sbin/sshd"],
+            ["ssh", "-o", f"ControlPath={ctl_sock}", "-O", "exit", f"{CONTAINER_USER}@127.0.0.1"],
         )
-        is False
-    )
-    assert (
-        conftest._throwaway_sshd(
+        # Wrong port (default 22 or another port), wrong user, other -F, bypassed wrapper, agent.
+        for bad_ssh in (
+            ["ssh", f"{CONTAINER_USER}@127.0.0.1", "info"],
+            ["ssh", "-p", "22", f"{CONTAINER_USER}@127.0.0.1", "info"],
+            ["ssh", "-p", str(port + 1), f"{CONTAINER_USER}@127.0.0.1", "info"],
+            ["ssh", "-p", str(port), "root@127.0.0.1", "info"],
+            ["ssh", "-F", "/tmp/other_config", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1"],
+            ["ssh", "-O", "check", f"{CONTAINER_USER}@127.0.0.1"],
+        ):
+            assert not ssh_guard(req, bad_ssh), f"expected ssh denied: {bad_ssh!r}"
+        assert not ssh_guard(
             req,
-            [
-                "docker",
-                "run",
-                "-d",
-                "--network",
-                "none",
-                "--name",
-                tag,
-                "-v",
-                "/tmp:/tmp:rw",
-                image,
-                "/usr/sbin/sshd",
-            ],
+            ["ssh", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"],
+            {"PATH": "/usr/bin:/bin"},
         )
-        is False
-    )
-    assert conftest._throwaway_sshd(req, ["docker", "exec", "-i", tag, "true"]) is True
-    assert (
-        conftest._throwaway_sshd(req, ["docker", "exec", "other-container", "echo", tag]) is False
-    )
-    assert conftest._throwaway_sshd(req, ["docker", "rm", "-f", tag]) is True
-    assert conftest._throwaway_sshd(req, ["docker", "rm", "-f", tag, "other-container"]) is False
-    assert conftest._throwaway_sshd(req, ["docker", "rmi", "-f", image]) is True
-    assert conftest._throwaway_sshd(req, ["docker", "rmi", "-f", image, "other:latest"]) is False
+        assert not ssh_guard(
+            req,
+            ["ssh", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"],
+            {**os.environ, "SSH_AUTH_SOCK": "/tmp/agent.sock"},
+        )
+        with pytest.raises(AssertionError, match="local docker daemon"):
+            check_daemon(req, "docker", allowed_docker[4], {"DOCKER_HOST": "tcp://127.0.0.1:2375"})
+
+    assert not ssh_guard(req, ["ssh", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"])
 
 
 def test_sshd_container_cleanup_verifies_removal_even_after_partial_startup(monkeypatch):
     calls: list[list[str]] = []
 
-    def fake_run(argv, **_kwargs):
+    def fake_absent_run(argv, **_kwargs):
         words = [str(w) for w in argv]
         calls.append(words)
-        rc = 1 if words[1:3] in (["container", "inspect"], ["image", "inspect"]) else 0
-        return subprocess.CompletedProcess(words, rc, "", "")
+        is_inspect = words[1:3] in (["container", "inspect"], ["image", "inspect"])
+        rc = 1 if is_inspect else 0
+        err = "Error response from daemon: No such object" if is_inspect else ""
+        return subprocess.CompletedProcess(words, rc, "", err)
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    tag = "ragon-sshd-test-99-deadbeef"
+    monkeypatch.setattr(subprocess, "run", fake_absent_run)
+    tag = "ragon-sshd-test-01234567"
     image = f"{tag}:latest"
     assert _cleanup_sshd_container(tag, image) == []
     assert calls == [
@@ -3036,13 +3224,106 @@ def test_sshd_container_cleanup_verifies_removal_even_after_partial_startup(monk
         ["docker", "image", "inspect", image],
     ]
 
+    # Object still present -> reported as still existing.
     monkeypatch.setattr(
         subprocess,
         "run",
         lambda argv, **_kw: subprocess.CompletedProcess(argv, 0, "still-here", ""),
     )
+    still_there = _cleanup_sshd_container(tag, image)
+    assert len(still_there) == 2 and "container" in still_there[0] and "image" in still_there[1]
+
+    # Failed docker inspect (daemon unreachable or empty stderr) is treated as unknown, not removed.
+    for bad_stderr in ("Cannot connect to the Docker daemon", ""):
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda argv, err=bad_stderr, **_kw: subprocess.CompletedProcess(
+                argv,
+                1 if argv[1:3] in (["container", "inspect"], ["image", "inspect"]) else 0,
+                "",
+                err if argv[1:3] in (["container", "inspect"], ["image", "inspect"]) else "",
+            ),
+        )
+        unknown_errors = _cleanup_sshd_container(tag, image)
+        assert len(unknown_errors) == 2, f"expected 2 unknown-removal errors for {bad_stderr!r}"
+
+
+def test_sshd_cleanup_still_removes_image_when_container_remove_raises(monkeypatch):
+    seen: list[list[str]] = []
+
+    def rm_raises_then_continues(argv, **_kwargs):
+        words = [str(w) for w in argv]
+        seen.append(words)
+        if words[:3] == ["docker", "rm", "-f"]:
+            raise RuntimeError("rm exploded")
+        is_inspect = words[1:3] in (["container", "inspect"], ["image", "inspect"])
+        return subprocess.CompletedProcess(
+            words, 1 if is_inspect else 0, "", "No such object" if is_inspect else ""
+        )
+
+    monkeypatch.setattr(subprocess, "run", rm_raises_then_continues)
+    tag = "ragon-sshd-test-01234567"
+    image = f"{tag}:latest"
     errors = _cleanup_sshd_container(tag, image)
-    assert len(errors) == 2 and "container" in errors[0] and "image" in errors[1]
+    assert any("rm exploded" in err for err in errors)
+    assert ["docker", "rmi", "-f", image] in seen
+    assert ["docker", "image", "inspect", image] in seen
+
+
+@pytest.mark.skipif(os.name != "posix", reason="real_sshd_container teardown requires POSIX")
+def test_real_sshd_container_teardown_removes_resources_when_earlier_step_raises(
+    request, tmp_path, monkeypatch
+):
+    fixture_docker_calls: list[list[str]] = []
+
+    def fake_fixture_docker(argv, **_kwargs):
+        words = [str(w) for w in argv]
+        if Path(words[0]).name == "docker":
+            fixture_docker_calls.append(words)
+            if len(words) >= 4 and words[2] == "inspect":
+                return subprocess.CompletedProcess(words, 1, "", "No such object")
+            return subprocess.CompletedProcess(words, 0, "", "")
+        return subprocess.CompletedProcess(words, 0, "$6$salt$hash\n", "")
+
+    class _ExplodingRelay:
+        def __init__(self, _container: str) -> None:
+            self.port = 43333
+
+        def start(self) -> None:
+            return None
+
+        def close(self) -> None:
+            raise RuntimeError("relay close exploded")
+
+    monkeypatch.setenv(SSHD_CONTAINER_ENV, "1")
+    monkeypatch.setattr(sys.modules[__name__], "_enforce_sshd_container_gate", lambda: None)
+    monkeypatch.setattr(sys.modules[__name__], "_build_sshd_rootfs", lambda *_a: b"tar")
+    monkeypatch.setattr(sys.modules[__name__], "_wait_for_ssh_banner", lambda *_a: None)
+    monkeypatch.setattr(sys.modules[__name__], "_LoopbackSshdRelay", _ExplodingRelay)
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "_make_password_setter",
+        lambda *_a: (
+            lambda _s: None,
+            lambda: 0,
+            lambda: (_ for _ in ()).throw(RuntimeError("askpass cleanup exploded")),
+        ),
+    )
+    monkeypatch.setattr(subprocess, "run", fake_fixture_docker)
+
+    fake_req = _FakeSshdRequest(request.config, "sshd_container", "loopback_ssh")
+    fn = (
+        getattr(real_sshd_container, "__wrapped__", None)
+        or getattr(real_sshd_container, "_get_wrapped_function", lambda: real_sshd_container)()
+    )
+    params = inspect.signature(fn).parameters
+    gen = fn(fake_req, tmp_path, monkeypatch) if "request" in params else fn(tmp_path, monkeypatch)
+    info = next(gen)
+    with pytest.raises(RuntimeError):
+        next(gen)
+    assert ["docker", "rm", "-f", info["container"]] in fixture_docker_calls
+    assert ["docker", "rmi", "-f", f"{info['container']}:latest"] in fixture_docker_calls
 
 
 def test_release_build_workflow_requires_sshd_container_tests():

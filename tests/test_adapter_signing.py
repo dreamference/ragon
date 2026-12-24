@@ -2126,6 +2126,21 @@ def _calls_missing_utf8_encoding(source: str, label: str) -> list[str]:
 
 
 def test_every_text_read_and_write_in_this_suite_names_utf8_encoding(tmp_path: Path) -> None:
+    module = ROOT / "dreamference" / "hardware" / "adapter_catalog.py"
+    utf8_source = "# Rust 🔍 specialist\n" + module.read_text(encoding="utf-8")
+    copy_file = tmp_path / "adapter_catalog.py"
+    copy_file.write_text(utf8_source, encoding="utf-8")
+    entry_file = tmp_path / "entry.json"
+    entry_file.write_text(json.dumps(entry("1.0.0", PUBLISHED)), encoding="utf-8")
+    assert signer.main(["catalog", str(entry_file), "--catalog-file", str(copy_file)]) == 0
+    assert copy_file.read_text(encoding="utf-8").startswith("# Rust 🔍 specialist\n")
+
+    source = Path(__file__).read_text(encoding="utf-8")
+    assert _calls_missing_utf8_encoding(source, Path(__file__).name) == []
+
+    # The manifest's digests are read through symbolic links: an account that may not make them
+    # skips here, with what needs none already checked.
+    (tmp_path / "may-link").symlink_to(tmp_path / "probe")
     probe = subprocess.run(
         [
             sys.executable,
@@ -2151,15 +2166,3 @@ def test_every_text_read_and_write_in_this_suite_names_utf8_encoding(tmp_path: P
         check=False,
     )
     assert probe.returncode == 0, probe.stderr
-
-    module = ROOT / "dreamference" / "hardware" / "adapter_catalog.py"
-    utf8_source = "# Rust 🔍 specialist\n" + module.read_text(encoding="utf-8")
-    copy_file = tmp_path / "adapter_catalog.py"
-    copy_file.write_text(utf8_source, encoding="utf-8")
-    entry_file = tmp_path / "entry.json"
-    entry_file.write_text(json.dumps(entry("1.0.0", PUBLISHED)), encoding="utf-8")
-    assert signer.main(["catalog", str(entry_file), "--catalog-file", str(copy_file)]) == 0
-    assert copy_file.read_text(encoding="utf-8").startswith("# Rust 🔍 specialist\n")
-
-    source = Path(__file__).read_text(encoding="utf-8")
-    assert _calls_missing_utf8_encoding(source, Path(__file__).name) == []

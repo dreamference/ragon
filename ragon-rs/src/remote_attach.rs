@@ -209,7 +209,15 @@ impl Pin {
 /// Reads the pin of `node_id`. Never creates one: a missing pin is [`Refusal::NotPinned`], so this
 /// path has no trust on first use.
 pub fn load_pin(host: Host, ragon_home: &Path, node_id: &str) -> Result<Pin, Refusal> {
-    let ca_path = crate::auth::pin::path(ragon_home, node_id);
+    read_pin(host, crate::auth::pin::path(ragon_home, node_id), node_id)
+}
+
+/// [`load_pin`] for a connection to `url`: at the primary's proven door the authority kept for it.
+pub fn load_pin_at(host: Host, ragon_home: &Path, node_id: &str, url: &str) -> Result<Pin, Refusal> {
+    read_pin(host, crate::auth::pin::path_at(ragon_home, node_id, url), node_id)
+}
+
+fn read_pin(host: Host, ca_path: PathBuf, node_id: &str) -> Result<Pin, Refusal> {
     // The path rule is the running system's: a Windows path is meaningless on a Linux test host,
     // where the rule itself is exercised through `pin_path_ok` alone.
     if Host::current().ok() == Some(host) {
@@ -257,7 +265,7 @@ pub fn prepare(os: &str, ragon_home: &Path, node_id: &str, address: &str, bearer
     if !target.secure && !target.loopback {
         return Err(Refusal::BearerOverPlain);
     }
-    let pin = load_pin(host, ragon_home, node_id)?;
+    let pin = load_pin_at(host, ragon_home, node_id, &target.http_url())?;
     if let Some(seen) = presented
         && fingerprint(seen)? != pin.fingerprint
     {

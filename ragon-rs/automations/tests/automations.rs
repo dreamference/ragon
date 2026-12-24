@@ -1365,3 +1365,12 @@ fn a_run_never_sees_a_persons_claim_that_is_taken_back() {
         assert!(runner.unwrap().join().unwrap());
     });
 }
+
+#[test]
+fn au4_attempts_default_to_one_unless_best_of_is_set() {
+    let plain = Sidecar::default();
+    assert!(Sidecar::parse("best_of = 33").is_err());
+    assert!(Sidecar::parse("best_of = 32").is_ok());
+    assert_eq!(plain.effective_attempts(), 1);
+    assert_eq!(Sidecar { best_of: Some(4), ..plain.clone() }.effective_attempts(), 4);
+}

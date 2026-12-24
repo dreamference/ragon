@@ -206,3 +206,23 @@ def test_the_databases_of_codex_are_the_ones_that_a_rollback_knows():
     assert len(codex) >= 7
     known = _known_stores()
     assert {name: known.get(name) for name in codex} == codex
+
+
+@pytest.mark.parametrize(
+    ("system", "installer", "listed"),
+    [
+        (
+            "MAC",
+            "install.sh",
+            r'(?m)^(?:\[ "\$\(uname -s\)" = Darwin \] && )?OPTIONAL="(?:\$OPTIONAL )?([^"$]+)"',
+        ),
+        ("WINDOWS", "install.ps1", r"(?m)^\s*\$Optional = @\(([^)]+)\)"),
+    ],
+)
+def test_an_update_brings_every_program_that_the_installer_puts_there(system, installer, listed):
+    """A program that only the installer knows stays old in every update, and refuses the set-up."""
+    update = (ROOT / "ragon-rs/src/update.rs").read_text(encoding="utf-8")
+    ours = re.search(rf"const {system}: \[&str; \d+\] = \[([^\]]+)\]", update).group(1)
+    theirs = " ".join(re.findall(listed, (ROOT / installer).read_text(encoding="utf-8")))
+    names = r"[a-z][a-z-]+"
+    assert sorted(re.findall(names, ours)) == sorted(re.findall(names, theirs))

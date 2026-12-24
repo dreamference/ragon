@@ -178,11 +178,32 @@ def test_checking_the_pins_closes_every_stamp_it_reads(pinned):
     # A stamp opened and left to the collector is a ResourceWarning on every check, which
     # `missing_ocr()`, the same check for OCR's files, never had.
     assert DocsIndexSetup.install("aarch64") is True
+    gc.collect()  # What earlier tests left open is told before the check, not during it.
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         assert DocsIndexSetup.missing("aarch64") == []
         gc.collect()
-    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+    # Another thread's file may still be dropped meanwhile: only the check's own folder counts.
+    own = str(pinned[0])
+    assert not [
+        w for w in caught if issubclass(w.category, ResourceWarning) and own in str(w.message)
+    ]
+
+
+def test_the_stamp_check_does_not_count_another_tests_unclosed_file(pinned, tmp_path_factory):
+    """An open file in a reference cycle is told at the next collection, whoever runs it."""
+    other = tmp_path_factory.mktemp("another-test") / "left-open"
+    other.write_text("")
+    enabled = gc.isenabled()
+    gc.disable()  # Nothing collects the cycle before the check does.
+    try:
+        cycle = [other.open()]
+        cycle.append(cycle)
+        del cycle
+        test_checking_the_pins_closes_every_stamp_it_reads(pinned)
+    finally:
+        if enabled:
+            gc.enable()
 
 
 def test_a_failed_ocr_download_leaves_the_index_installed(pinned):

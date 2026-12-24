@@ -617,14 +617,17 @@ async fn primary_distribution(
             gate.context("no primary is configured; connect to a primary or use --download-url")?;
         return Ok((primary_installers(gate)?, None));
     };
-    let pin = Some(crate::auth::pin::path(home, &primary)).filter(|pin| pin.is_file());
+    let pin_at = |url: &str| {
+        Some(crate::auth::pin::path_at(home, &primary, url)).filter(|pin| pin.is_file())
+    };
     if let Some(url) = gate.and_then(|gate| installer_url(gate).ok())
-        && let Ok(client) = installer_client(&url, home, pin.as_deref(), IDENTITY_TIMEOUT)
+        && let Ok(client) =
+            installer_client(&url, home, pin_at(url.as_str()).as_deref(), IDENTITY_TIMEOUT)
         && let Some(info) =
             crate::auth::fetch_info(&client, &url.origin().ascii_serialization()).await
         && info.node_id == primary
     {
-        return Ok((primary_installers(url.as_str())?, pin));
+        return Ok((primary_installers(url.as_str())?, pin_at(url.as_str())));
     }
     // The search blocks: off the runtime's thread.
     let (find, id) = (find.clone(), primary.clone());
@@ -634,7 +637,7 @@ async fn primary_distribution(
             "your primary {primary} was not found on the network, and only it serves the desktop installer: run ragon node use <primary address>, or use --download-url"
         )
     })?;
-    Ok((primary_installers(&found)?, pin))
+    Ok((primary_installers(&found)?, pin_at(&found)))
 }
 
 async fn install_desktop(
@@ -1159,11 +1162,16 @@ mod tests {
     /// Writes a stand-in app that prints its arguments, one to a line. A child writes it: a file
     /// this process had open for writing could still be busy in another test's fork (ETXTBSY).
     #[cfg(unix)]
-    fn put_app(app: &Path) {
-        let script = r#"mkdir -p "$(dirname "$1")" && printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$@\"" > "$1" && chmod 700 "$1""#;
+    fn put_app(app: &Path, slow_start: bool) {
+        let delay = if slow_start { "sleep 6\n" } else { "" };
+        let body = format!(
+            "#!/bin/sh\n{delay}printf '%s\\n' \"$@\" && : > \"${{0%/*}}/started\"\n"
+        );
+        let script = r#"mkdir -p "$(dirname "$1")" && printf '%s' "$2" > "$1" && chmod 700 "$1""#;
         let status = Command::new("/bin/sh")
             .args(["-c", script, "sh"])
             .arg(app)
+            .arg(body)
             .status()
             .unwrap();
         assert!(status.success());
@@ -1177,6 +1185,7 @@ mod tests {
         arch: &'static str,
         /// The primary's gate as the network search finds it.
         primary: Option<String>,
+        slow_start: bool,
         searches: Requests,
         /// The text of each installer that ran.
         installs: std::sync::Mutex<Vec<String>>,
@@ -1200,6 +1209,7 @@ mod tests {
                 os,
                 arch,
                 primary: None,
+                slow_start: false,
                 searches: Requests::default(),
                 installs: Default::default(),
             }
@@ -1243,7 +1253,7 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push(std::fs::read_to_string(installer).unwrap());
-                put_app(app);
+                put_app(app, self.slow_start);
             };
             let dmg = std::sync::Mutex::new(PathBuf::new());
             let desktop = Desktop {
@@ -1289,7 +1299,17 @@ mod tests {
         }
 
         /// The app started once, on the project.
-        fn assert_project_opened(&self) {
+        async fn assert_project_opened(&self) {
+            // The launcher can return while the detached app is still starting. Wait for the
+            // stand-in to finish writing its arguments before reading the log.
+            let started = self.app().parent().unwrap().join("started");
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while !started.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{} app did not log its arguments", self.os));
             let project = self.dir.path().join("test project").canonicalize().unwrap();
             assert_eq!(
                 std::fs::read_to_string(self.dir.path().join(LOG_FILE)).unwrap(),
@@ -1328,7 +1348,7 @@ mod tests {
             assert_eq!(machine.installs(), [installer]);
             assert_eq!(machine.searches(), [PRIMARY]);
             assert!(!asked_for_an_installer(&asked), "{asked:?}");
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1345,7 +1365,7 @@ mod tests {
             assert_eq!(machine.open(&[]).await, 0, "{os}");
             assert_eq!(machine.installs(), [installer]);
             assert!(machine.searches().is_empty());
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1387,7 +1407,7 @@ mod tests {
             assert_eq!(machine.open(&["--download-url", &url]).await, 0, "{os}");
             assert_eq!(machine.installs(), [installer]);
             assert!(asked.lock().unwrap().is_empty() && machine.searches().is_empty());
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1405,7 +1425,7 @@ mod tests {
             let three = ["SHA256SUMS", "SHA256SUMS.sig", installer].map(|name| format!("/override/{name}"));
             assert_eq!(*asked.lock().unwrap(), three);
             assert_eq!(*served.lock().unwrap(), three);
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1475,10 +1495,12 @@ mod tests {
             assert_eq!((record.path, record.version.as_str()), (app, "v0.9.12"));
 
             // An app whose record cannot be written is still installed and opened.
-            let machine = Machine::new(os, arch, true, &primary);
+            let mut machine = Machine::new(os, arch, true, &primary);
+            // The app may first run after the launcher's startup watch has elapsed.
+            machine.slow_start = true;
             std::fs::create_dir(machine.dir.path().join("ragon/desktop-app")).unwrap();
             assert_eq!(machine.open(&[]).await, 0, "{os}");
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1488,11 +1510,11 @@ mod tests {
         for (os, arch, _) in INSTALLERS {
             let (gate, asked) = node(None, release(PRIMARY_INSTALLERS)).await;
             let machine = Machine::new(os, arch, true, &gate);
-            put_app(&machine.app());
+            put_app(&machine.app(), false);
             let url = format!("--download-url={gate}/ragon/v1/desktop/unused");
             assert_eq!(machine.open(&[&url]).await, 0, "{os}");
             assert!(machine.installs().is_empty() && asked.lock().unwrap().is_empty());
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1506,11 +1528,11 @@ mod tests {
             let url = format!("--download-url={gate}/ragon/v1/desktop/unused");
             assert_eq!(machine.open(&[&url]).await, 2, "unknown option: {os}");
             machine.assert_nothing_opened();
-            put_app(&machine.app());
+            put_app(&machine.app(), false);
             assert_eq!(machine.open(&[]).await, 0, "{os}");
             assert!(machine.installs().is_empty() && machine.searches().is_empty());
             assert!(asked.lock().unwrap().is_empty());
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 

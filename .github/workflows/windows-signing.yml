@@ -56,9 +56,21 @@ jobs:
           python -m pip install --only-binary=:all: pyyaml
           target=x86_64-pc-windows-msvc
           gh release download --repo dreamference/ragon --dir clients --pattern "*-$target.gz" --pattern "ragon-$target.sha256sums"
-          (cd clients && sha256sum -c "ragon-$target.sha256sums")
+          # ragon-$target.sha256sums also lists ragon-desk-$target.tar.zst, which this check does
+          # not download; check every *-$target.gz line in it and refuse any unlisted .gz archive.
+          (
+            cd clients
+            shopt -s nullglob
+            grep -E " [ *][^[:space:]]+-$target\\.gz$" "ragon-$target.sha256sums" | sha256sum --strict -c -
+            for file in *.gz; do
+              [[ "$file" == *-"$target.gz" ]] && awk -v file="$file" \
+                '{ f = $2; sub(/^\*/, "", f); if (f == file) found = 1 } END { exit !found }' \
+                "ragon-$target.sha256sums" \
+                || { echo "::error::ragon-$target.sha256sums does not list $file"; exit 1; }
+            done
+          )
           mkdir -p programs desktop/electron/resources
-          for file in clients/*.gz; do
+          for file in clients/*-"$target.gz"; do
             gunzip -c "$file" > "programs/$(basename "$file" "-$target.gz").exe"
           done
           cp programs/ragon.exe programs/codex-code-mode-host.exe desktop/electron/resources/

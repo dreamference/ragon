@@ -10,6 +10,7 @@ import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import { ScriptedServer } from "./scripted-server";
 import { initialState, reduce, type TurnView } from "./store";
+import { repoRoot } from "./worktrees";
 
 const root = "/work/documents";
 const file = (fileName: string) => ({ fileName, isFile: true, isDirectory: false });
@@ -187,6 +188,17 @@ describe("the plain Work view", () => {
     expect(await ensureDeskFolder(server.client, "/example")).toBe("/example/Documents/Ragon");
     expect(await ensureDeskFolder(server.client, "/example")).toBe("/example/Documents/Ragon");
     expect(server.methods().filter((method) => method === "command/exec")).toHaveLength(1);
+  });
+
+  it.each([
+    ["D:\\p", "D:\\p\\Documents\\Ragon"],
+    ["D:/p/", "D:\\p\\Documents\\Ragon"],
+    ["\\\\host\\share\\p", "\\\\host\\share\\p\\Documents\\Ragon"],
+  ])("finds the default folder below %s in its repository on Windows", async (home, root) => {
+    const server = new ScriptedServer({ "fs/readDirectory": () => ({ entries: [] }) });
+    const folder = await ensureDeskFolder(server.client, home);
+    expect(folder).toBe(root);
+    expect(repoRoot(folder, [root])).toBe(root);
   });
 });
 

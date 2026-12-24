@@ -614,8 +614,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
     # #885 alone (owner, 2026-12-22): the shared local daemon goes past the cap by its size.
     assert sizes.pop("0053-ragon-implicit-daemon.patch") <= 5_216
-    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
-    assert sizes.pop("0056-turn-trace.patch") <= 1_337
+    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends, and
+    # (#185) in which folder its thread works, so that a turn under the air gap never leaves (1,451).
+    assert sizes.pop("0056-turn-trace.patch") <= 1_451
     # 0054 keeps a cloud attempt's number when an earlier attempt has no patch.
     assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_290
     # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
@@ -637,6 +638,18 @@ def test_the_patches_stay_small():
     # Tracker #1260: 0063 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
     # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
     assert sizes.pop("0063-node-silence-in-transcript.patch") <= 397
+    # Tracker #1972: 0065 reads a file again after a write that failed, so that a refused first
+    # attempt which changed nothing does not cost the turn its diff. Its allowance is its own size.
+    assert sizes.pop("0065-failed-write-delta.patch") <= 3_827
+    # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
+    # `apply_patch` replaces or deletes it. Its allowance is its own size.
+    assert sizes.pop("0066-move-to-the-same-file.patch") <= 7_813
+    # Tracker #1371: 0067 gives the terminal app the key that skips an advisor's wait (two hooks
+    # into ragon-rs/src/advise.rs). Its allowance is its own size.
+    assert sizes.pop("0067-advisor-skip-key.patch") <= 1_218
+    # Tracker #2009: 0068 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
+    # ignored settings. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0068-ragon-home-settings.patch") <= 360
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
@@ -2740,3 +2753,177 @@ def test_a_standalone_rustc_works_without_a_rustup_home(tmp_path, monkeypatch):
     monkeypatch.setenv("RUSTUP_HOME", str(tmp_path / "no-such-home"))
     assert _rustc_works()
     assert not (tmp_path / "no-such-home").exists()
+
+
+@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+def test_missing_bubblewrap_gives_no_bundled_copy_warning_and_approval_names_ragon(
+    tmp_path, monkeypatch
+):
+    # Tracker #1359: without bubblewrap on Linux, Codex's startup check claimed a bundled
+    # bubblewrap was used while Ragon's own session note truthfully said Ragon ships no copy and
+    # named `sudo apt install bubblewrap`; the approval prompt also named Codex instead of Ragon.
+    from dreamference.runner.codex_test_runner import CodexTestRunner
+
+    if Path(RUSTUP_HOME).is_dir():
+        monkeypatch.setenv("RUSTUP_HOME", RUSTUP_HOME)
+    export = tmp_path / "src"
+    assert CodexBrandedBuilder.prepare_source(str(export))
+
+    if sys.platform == "linux" and RUSTC_WORKS:
+        bwrap_src = (export / "codex-rs" / "sandboxing" / "src" / "bwrap.rs").read_text(
+            encoding="utf-8"
+        )
+        userns_src = (export / "codex-rs" / "ragon" / "src" / "userns.rs").read_text(
+            encoding="utf-8"
+        )
+        bwrap_prod = bwrap_src[: bwrap_src.index("\n#[cfg(test)]")].replace(
+            "use codex_protocol::", "use crate::codex_protocol::"
+        )
+        userns_prod = userns_src[: userns_src.index("\n#[cfg(test)]")]
+        (tmp_path / "bwrap_real.rs").write_text(
+            "use crate::{libc, which};\n" + bwrap_prod, encoding="utf-8"
+        )
+        (tmp_path / "userns_real.rs").write_text(userns_prod, encoding="utf-8")
+        harness = tmp_path / "sandbox_notice_probe.rs"
+        harness.write_text(
+            """
+pub mod codex_protocol {
+    pub mod models {
+        pub struct PermissionProfile;
+        impl PermissionProfile {
+            pub fn to_runtime_permissions(&self) -> ((), ()) {
+                ((), ())
+            }
+        }
+    }
+}
+pub mod policy_transforms {
+    pub fn should_require_platform_sandbox(_fs: &(), _net: (), _managed: bool) -> bool {
+        true
+    }
+}
+pub mod libc {
+    pub const F_GETFL: i32 = 3;
+    pub const F_SETFL: i32 = 4;
+    pub const O_NONBLOCK: i32 = 0o4000;
+    unsafe extern "C" {
+        pub fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+}
+pub mod which {
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    pub fn which_in_all(
+        name: &str,
+        paths: Option<OsString>,
+        _cwd: &Path,
+    ) -> Result<std::vec::IntoIter<PathBuf>, ()> {
+        let found: Vec<PathBuf> = paths
+            .map(|joined| {
+                std::env::split_paths(&joined)
+                    .map(|dir| dir.join(name))
+                    .filter(|cand| {
+                        cand.is_file()
+                            && cand
+                                .metadata()
+                                .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(found.into_iter())
+    }
+}
+pub mod airgapped {
+    pub const ENV_VAR: &str = "DREAMFERENCE_AIRGAPPED";
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Level {
+        Off,
+        On,
+    }
+}
+#[allow(dead_code)]
+#[path = "bwrap_real.rs"]
+mod bwrap;
+#[allow(dead_code)]
+#[path = "userns_real.rs"]
+mod userns;
+
+fn main() {
+    let profile = codex_protocol::models::PermissionProfile;
+    let upstream_warning = bwrap::system_bwrap_warning(&profile);
+    let ragon_lines = userns::startup_lines_now(false);
+    println!("UPSTREAM={upstream_warning:?}");
+    for line in &ragon_lines {
+        println!("RAGON={line}");
+    }
+}
+""",
+            encoding="utf-8",
+        )
+        binary = tmp_path / "sandbox_notice_probe"
+        build = subprocess.run(
+            ["rustc", "--edition", "2024", str(harness), "-o", str(binary)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert build.returncode == 0, build.stderr[-2000:]
+
+        empty_bin = tmp_path / "empty-bin"
+        empty_bin.mkdir()
+        clean_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("CODEX_THREAD_ID", "CODEX_SANDBOX", "RAGON_UPSTREAM_TESTS")
+        }
+        clean_env["PATH"] = str(empty_bin)
+        run = subprocess.run(
+            [str(binary)],
+            cwd=str(tmp_path),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert run.returncode == 0, run.stderr[-2000:]
+        assert "UPSTREAM=None" in run.stdout, run.stdout
+        assert "bundled bubblewrap" not in run.stdout
+        assert (
+            "ragon's sandbox cannot start on this machine: bubblewrap is not installed."
+            in run.stdout
+        )
+        assert "Ragon ships no copy" in run.stdout
+        assert "sudo apt install bubblewrap" in run.stdout
+
+        # Upstream Codex test runs (`RAGON_UPSTREAM_TESTS=1`) keep the probe helper active so
+        # `exec-server` skips its bubblewrap tests on hosts without bubblewrap.
+        upstream_test_env = {**clean_env, "RAGON_UPSTREAM_TESTS": "1"}
+        upstream_run = subprocess.run(
+            [str(binary)],
+            cwd=str(tmp_path),
+            env=upstream_test_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert upstream_run.returncode == 0, upstream_run.stderr[-2000:]
+        assert "UPSTREAM=Some(" in upstream_run.stdout
+
+    approval = (
+        export / "codex-rs" / "tui" / "src" / "bottom_pane" / "approval_overlay.rs"
+    ).read_text(encoding="utf-8")
+    for fn_name in ("fn exec_options(", "fn patch_options("):
+        body = approval[approval.index(fn_name) :]
+        body = body[: body.index("\n}\n")]
+        assert '"No, and tell Ragon what to do differently"' in body, fn_name
+        assert '"No, and tell Codex what to do differently"' not in body, fn_name
+
+    assert CodexTestRunner.apply_test_overlay(str(export))
+    offending_snaps = [
+        str(snap.relative_to(export / "codex-rs"))
+        for snap in (export / "codex-rs" / "tui").rglob("*.snap")
+        if "tell Codex what to do" in snap.read_text(encoding="utf-8")
+    ]
+    assert offending_snaps == []

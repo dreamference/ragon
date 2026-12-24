@@ -112,6 +112,8 @@ function Get-NodePaths([string]$ProgramFiles, [string]$ProgramData, [string]$Lin
         Advert = (Join-Path $State "advert"); Jobs = (Join-Path $State "jobs"); NodeId = (Join-Path $State "node-id")
         Rescue = (Join-Path $ProgramFiles "Ragon-Generations\ragon-rescue.exe")
         UpdateRecord = (Join-Path $ProgramData "Ragon-Update\record.json")
+        Watchdog = (Join-Path $ProgramFiles "Ragon-Primary-Watchdog\ragon-primary-watchdog.exe")
+        WatchdogState = (Join-Path $ProgramData "Ragon-Primary-Watchdog")
         LinkRoot = $LinkRoot; LinkBin = $(if ($LinkRoot) { Join-Path $LinkRoot "bin" } else { "" })
     }
 }
@@ -1245,8 +1247,73 @@ function Remove-NodeRollback($Paths, $Tools) {
     throw "update rollback is set up on this machine and could not be taken back ($Said). Nothing was removed."
 }
 
-function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData) {
+# Removes the primary's watchdog (ragon-rs/watchdog) that watches this node's services: its service, the
+# program in its own closed folder and, with $RemoveData, its key and records. Its own `uninstall` stops the
+# service first; sc.exe is the fallback when the program is gone or that fails. A service of the name that
+# runs another program stays. Returns whether something was removed; what stays is said, with the way to
+# remove it, and the node's uninstall goes on.
+function Remove-NodeWatchdog($Paths, $Tools, $Hooks, [bool]$RemoveData) {
+    $Name = "ragon-primary-watchdog"
+    $Folder = Split-Path -Parent $Paths.Watchdog
+    # The service of the name is ours only when it runs this very program. A path that only begins with ours is another one.
+    $Ran = {
+        $Service = & $Hooks.JobService $Name
+        if (-not $Service) { "" }
+        elseif ($Service.Line -match '^\s*(?:"([^"]+)"|([^\s"]+))(?:\s|$)') { "$($Matches[1])$($Matches[2])" }
+        else { "an unreadable command ($($Service.Line))" }
+    }
+    $IsOurs = { (& $Ran) -eq $Paths.Watchdog }
+    $Other = & $Ran
+    if ($Other -and $Other -ne $Paths.Watchdog) {
+        # Neither the watchdog's own uninstall nor sc.exe may touch it. Only the watchdog's own files go.
+        Write-Host "The service $Name stays: it runs $Other, which is not the watchdog's program."
+        $Own = @("", ".old", ".new" | ForEach-Object { if ($_) { [IO.Path]::ChangeExtension($Paths.Watchdog, $_) } else { $Paths.Watchdog } })
+        $Left = @($Own) + @(if ($RemoveData) { $Paths.WatchdogState }) | Where-Object { Test-Path -LiteralPath $_ }
+        foreach ($Path in $Left) {
+            try { Remove-NodeTree $Path } catch { Write-Host "WARNING: $Path stays: $($_.Exception.Message)" }
+        }
+        if ((Test-Path -LiteralPath $Folder) -and -not (Get-ChildItem -Force -LiteralPath $Folder)) { Remove-NodeTree $Folder }
+        return ([bool]$Left -and -not ($Left | Where-Object { Test-Path -LiteralPath $_ }))
+    }
+    $Found = (& $IsOurs) -or (Test-Path -LiteralPath $Folder)
+    $Why = ""
+    if (Test-Path -LiteralPath $Paths.Watchdog) {
+        $Words = @("uninstall") + @(if ($RemoveData) { "--purge" })
+        if ((Invoke-NodeNative $Paths.Watchdog $Words) -ne 0) { $Why = $script:NodeNativeOutput -join " " }
+    }
+    if (& $IsOurs) {
+        Invoke-NodeNative $Tools.Sc @("stop", $Name) | Out-Null
+        Start-Sleep -Seconds 2
+        if ((Invoke-NodeNative $Tools.Sc @("delete", $Name)) -ne 0) { $Why = $script:NodeNativeOutput -join " " }
+    }
+    $Stays = @()
+    if (& $IsOurs) { $Stays += "the service $Name" }
+    else {
+        # Nothing runs from the folder now. The program that ran its own uninstall is still in it, as .old.
+        $Left = @($Folder) + @(if ($RemoveData) { $Paths.WatchdogState })
+        foreach ($Dir in $Left) {
+            for ($Try = 1; (Test-Path -LiteralPath $Dir) -and $Try -le 4; $Try++) {
+                try { Remove-NodeTree $Dir } catch { $Why = $_.Exception.Message; Start-Sleep -Seconds 1 }
+            }
+        }
+    }
+    foreach ($Dir in @($Folder) + @(if ($RemoveData) { $Paths.WatchdogState })) { if (Test-Path -LiteralPath $Dir) { $Stays += $Dir } }
+    if ($Stays.Count -gt 0) {
+        Write-Host "WARNING: the primary's watchdog was not removed whole: $($Stays -join ' and ') stays. $Why To remove it as administrator: sc.exe stop $Name, sc.exe delete $Name, then delete $Folder."
+        return $false
+    }
+    if (-not $RemoveData -and (Test-Path -LiteralPath $Paths.WatchdogState)) {
+        Write-Host "The key and the records of the primary's watchdog stay in $($Paths.WatchdogState); -RemoveData removes them too."
+    }
+    return $Found
+}
+
+# $WithWatchdog: also remove the primary's watchdog. The clean-up of an install that failed leaves it: it
+# did not come with that install.
+function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData, [bool]$WithWatchdog = $false) {
     Remove-NodeRollback $Paths $Tools
+    # Before the services it watches: it would start them again.
+    $NoWatchdog = $WithWatchdog -and (Remove-NodeWatchdog $Paths $Tools $Hooks $RemoveData)
     $Created = ""
     $Choice = ""
     $UsedConsent = $false
@@ -1262,7 +1329,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Remove-NodeSshConsent $Paths.SshConsent $Hooks.SshControl
         $UsedConsent = $true
     }
-    $Removed = @()
+    $Removed = @(if ($NoWatchdog) { "watchdog" })
     # The supervisor's own uninstall stops the service and removes it and its firewall rules;
     # sc.exe is the fallback when the binary is gone or that fails.
     $Ragon = Join-Path $Paths.Bin "ragon.exe"
@@ -1783,7 +1850,7 @@ try {
             return
         }
         if ($Uninstall) {
-            $Gone = Uninstall-RagonNode $NodePaths $NodeTools $NodeHooks $NodeSshdConfig ([bool]$RemoveData)
+            $Gone = Uninstall-RagonNode $NodePaths $NodeTools $NodeHooks $NodeSshdConfig ([bool]$RemoveData) $true
             Remove-Item -Force -LiteralPath $NodeKindFile, $NodeJoinFile -ErrorAction SilentlyContinue
             Say "Removed the node: $($Gone -join ', ')."
             if (-not $RemoveData) { Say "Weights and the forge's data under $($NodePaths.State) were kept; -RemoveData removes them too." }
@@ -1812,7 +1879,7 @@ try {
     }
 
     $Required = @("ragon", "codex-code-mode-host")
-    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog", "codex-windows-sandbox-setup", "codex-command-runner")
+    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog", "ragon-telemetry-export", "codex-windows-sandbox-setup", "codex-command-runner")
     $SumsName = "ragon-$Target.sha256sums"
     foreach ($Name in $Required) {
         if (-not $Assets.ContainsKey("$Name-$Target.gz")) { Fail "release $Tag carries no $Name for $Target." }

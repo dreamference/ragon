@@ -989,6 +989,97 @@ pub fn sealed_at(ids: &[&str], cwd: &Path) -> bool {
     resolve_in(ids, std::env::var(ENV_VAR).ok(), cwd).level == Level::On
 }
 
+/// The state of one file of the level: when it was written, its size and, where there is one, its
+/// inode; `None` for a file that is not there.
+type FileState = Option<(std::time::SystemTime, u64, u64)>;
+
+fn file_states(files: impl IntoIterator<Item = PathBuf>) -> Vec<FileState> {
+    let state = |file: PathBuf| {
+        let meta = std::fs::metadata(file).ok()?;
+        #[cfg(unix)]
+        let id = std::os::unix::fs::MetadataExt::ino(&meta);
+        #[cfg(not(unix))]
+        let id = 0;
+        Some((meta.modified().ok()?, meta.len(), id))
+    };
+    files.into_iter().map(state).collect()
+}
+
+/// The state of the folder that holds, or would hold, `file`: a file that came and went changes when it
+/// was written. The nearest one above stands for a folder that is not there; `None` if that cannot be
+/// read.
+fn folder_state(file: &Path) -> FileState {
+    let file = std::path::absolute(file).ok()?;
+    for folder in file.ancestors().skip(1) {
+        match std::fs::metadata(folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+            Ok(_) => return file_states([folder.to_path_buf()]).pop()?,
+        }
+    }
+    None
+}
+
+/// A session whose level was `off`, with nothing unclear about it. [`Open::still`] says whether that
+/// held ever since: a file that was changed and changed back counts as `on`.
+#[derive(Clone, Debug)]
+pub struct Open {
+    ids: Vec<String>,
+    folders: Vec<PathBuf>,
+    states: Vec<FileState>,
+    /// Of the folders with the projects' own configuration files.
+    around: Vec<FileState>,
+}
+
+impl Open {
+    /// `None` unless the level is `off` for the first of `ids` that has one, in this process's folder
+    /// and in each of `folders`, where the session works.
+    pub fn now(ids: &[&str], folders: &[&Path]) -> Option<Open> {
+        let here = std::env::current_dir().ok()?;
+        let mut open = Open {
+            ids: ids.iter().map(ToString::to_string).collect(),
+            folders: folders.iter().map(|folder| folder.to_path_buf()).chain([here]).collect(),
+            states: Vec::new(),
+            around: Vec::new(),
+        };
+        // Before the level is read, so that a change in between shows at the next look.
+        open.around = open.folder_states();
+        open.states = file_states(open.files());
+        (open.around.iter().all(Option::is_some) && open.is_off()).then_some(open)
+    }
+
+    pub fn still(&self) -> bool {
+        file_states(self.files()) == self.states
+            && self.folder_states() == self.around
+            && self.is_off()
+    }
+
+    fn folder_states(&self) -> Vec<FileState> {
+        let project = |folder: &PathBuf| folder_state(config_files(folder).first()?);
+        self.folders.iter().map(project).collect()
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        let sessions = self.ids.iter().filter_map(|id| session_file(id));
+        let seals = runtime_dir().map(|dir| dir.join(SEAL_DIR));
+        let seals = self
+            .ids
+            .iter()
+            .filter(|id| seal_file_name(id))
+            .filter_map(|id| Some(seals.as_ref()?.join(id)));
+        let configs = self.folders.iter().flat_map(|folder| config_files(folder));
+        sessions.chain(seals).chain(configs).collect()
+    }
+
+    fn is_off(&self) -> bool {
+        let ids: Vec<&str> = self.ids.iter().map(String::as_str).collect();
+        self.folders.iter().all(|folder| {
+            let resolved = resolve_in(&ids, std::env::var(ENV_VAR).ok(), folder);
+            resolved.level == Level::Off && resolved.invalid.is_empty()
+        })
+    }
+}
+
 /// Resolves the level for a command the agent runs, from the ids Codex puts in its environment:
 /// the thread's own, then the root session's, so a subagent without a file of its own takes its
 /// parent's.
@@ -1318,6 +1409,63 @@ pub fn private_ip(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_was_air_gapped_in_between_is_not_open_any_more() {
+        let dir = std::env::temp_dir().join(format!("ragon-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dreamference.toml");
+        let level = |text: &str| {
+            std::fs::write(dir.join("new"), text).unwrap();
+            std::fs::rename(dir.join("new"), &file).unwrap();
+        };
+        let now = || Open::now(&["thread-of-no-session"], &[&dir]);
+        level("ragon_airgapped = \"on\"\n");
+        assert!(now().is_none());
+        level("ragon_airgapped = \"of\"\n");
+        assert!(now().is_none(), "a value nobody can read");
+        level("ragon_airgapped = \"off\"\n");
+        // The machine that runs the test may be air-gapped itself.
+        if let Some(open) = now() {
+            assert!(open.still());
+            level("ragon_airgapped = \"on\"\n");
+            assert!(!open.still());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            level("ragon_airgapped = \"off\"\n");
+            assert!(!open.still(), "it was on in between");
+            assert!(now().is_some());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1561: neither snapshot sees the file that was there in between.
+    #[test]
+    fn a_policy_file_that_came_and_went_in_between_ends_open() {
+        let dir = std::env::temp_dir().join(format!("ragon-open-gone-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("here")).unwrap();
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
+        let now = |folder: &str| Open::now(&["thread-of-no-session"], &[&dir.join(folder)]);
+        // The machine that runs the test may be air-gapped itself.
+        if let Some(open) = now("here") {
+            assert!(open.still());
+            tick();
+            let file = dir.join("here/dreamference.toml");
+            std::fs::write(&file, "ragon_airgapped = \"on\"\n").unwrap();
+            assert!(!open.still());
+            std::fs::remove_file(&file).unwrap();
+            assert!(!open.still(), "it was on in between");
+            assert!(now("here").is_some());
+        }
+        // The folder itself may come and go with the file: the nearest one above it tells.
+        if let Some(open) = now("later") {
+            assert!(open.still());
+            tick();
+            std::fs::create_dir(dir.join("later")).unwrap();
+            std::fs::remove_dir(dir.join("later")).unwrap();
+            assert!(!open.still(), "a folder with a policy may have been there");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_bridge_mark_holds_its_proof_until_the_turn_ends() {

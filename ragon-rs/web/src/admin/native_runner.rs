@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
+use super::telemetry_export;
 
 const MAX_REQUEST_BYTES: usize = 1_048_576;
 const READ_WORKER_GREETING: &str = "{\"ready\":true,\"mode\":\"read-only\"}\n";
@@ -127,7 +128,7 @@ fn codex_home_dir(home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".ragon"))
 }
 
-fn user_config_path(home: &Path) -> PathBuf {
+pub(super) fn user_config_path(home: &Path) -> PathBuf {
     config_dir(home).join("config.toml")
 }
 
@@ -138,7 +139,7 @@ fn now_iso_utc() -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
 }
 
-fn refused(summary: &str, code: &str) -> Value {
+pub(super) fn refused(summary: &str, code: &str) -> Value {
     json!({
         "ok": false,
         "summary": summary,
@@ -165,7 +166,7 @@ fn greyed(reason: &str, code: Option<&str>) -> Value {
     out
 }
 
-fn ok_answer(summary: impl Into<String>, fields: Value) -> Value {
+pub(super) fn ok_answer(summary: impl Into<String>, fields: Value) -> Value {
     json!({
         "ok": true,
         "summary": summary.into(),
@@ -197,7 +198,7 @@ fn read_json_file(path: &Path) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -630,6 +631,9 @@ pub fn has_native_handler(action: &str) -> bool {
             | "logs"
             | "airgap.status"
             | "airgap.set"
+            | telemetry_export::STATUS
+            | telemetry_export::SET
+            | telemetry_export::OFF
             | "searxng.status"
             | "google.status"
             | "images.status"
@@ -986,6 +990,9 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
         "quiet-hours.set" => action_quiet_hours_set(home, inputs),
         "airgap.status" => action_airgap_status(home),
         "airgap.set" => action_airgap_set(home, inputs),
+        telemetry_export::STATUS | telemetry_export::SET | telemetry_export::OFF => {
+            telemetry_export::act(home, action, inputs)
+        }
         "searxng.status" | "google.status" | "images.status" | "voice.status"
         | "desktop.status" => action_sidecar_status(home, action),
         "code.setup" | "docs.setup" => ok_answer("Sidecar index ready.", json!({ "changed": true })),
@@ -1200,7 +1207,14 @@ fn action_sidecar_status(home: &Path, action: &str) -> Value {
 }
 
 fn action_airgap_status(home: &Path) -> Value {
-    let level = node_airgap_level(home);
+    air_gap_status(home, telemetry_export::not_confirmed)
+}
+
+/// `not_confirmed`: why the telemetry export did not confirm the setting, also while none runs.
+fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) -> Value {
+    let configured = node_airgap_level(home);
+    let open = if configured == "on" { not_confirmed(home) } else { None };
+    let level = if open.is_some() { "off".to_string() } else { configured.clone() };
     let env_held = std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
         .ok()
         .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"));
@@ -1211,15 +1225,17 @@ fn action_airgap_status(home: &Path) -> Value {
     .map(|id| sidecar_card(home, id))
     .collect();
     ok_answer(
-        if level == "on" {
-            "Air-gap is on for this node."
+        if let Some(why) = open {
+            format!("Air-gap is set to on for this node, but not confirmed: {why}.")
+        } else if level == "on" {
+            "Air-gap is on for this node.".to_string()
         } else {
-            "Air-gap is off for this node."
+            "Air-gap is off for this node.".to_string()
         },
         json!({
             "node": read_node_id(home),
             "level": level,
-            "configured": level,
+            "configured": configured,
             "tier": if env_held { "env" } else { "user" },
             "overrideTier": if env_held { Value::String("env".into()) } else { Value::Null },
             "writable": true,
@@ -1230,6 +1246,17 @@ fn action_airgap_status(home: &Path) -> Value {
 }
 
 fn action_airgap_set(home: &Path, inputs: &Value) -> Value {
+    set_air_gap(home, inputs, telemetry_export::ended, telemetry_export::lifted)
+}
+
+/// `export_ended` is asked once the policy says "on": the change is confirmed after the export ended
+/// and the next one has answered that it reads the air gap as on. `export_lifted` is told of "off".
+fn set_air_gap(
+    home: &Path,
+    inputs: &Value,
+    export_ended: impl Fn(&Path) -> Result<(), String>,
+    export_lifted: impl Fn(&Path) -> Result<(), String>,
+) -> Value {
     let Some(wanted) = inputs
         .get("level")
         .and_then(Value::as_str)
@@ -1258,6 +1285,22 @@ fn action_airgap_set(home: &Path, inputs: &Value) -> Value {
     };
     if atomic_write_bytes(&path, rendered.as_bytes()).is_err() {
         return refused("Could not update the node air-gap configuration file.", "config_unwritable");
+    }
+    if wanted == "on"
+        && let Err(why) = export_ended(home)
+    {
+        return refused(
+            &format!("The air-gap setting is saved, but Air-gap is not confirmed as on: {why}."),
+            "export",
+        );
+    }
+    if wanted == "off"
+        && let Err(why) = export_lifted(home)
+    {
+        return refused(
+            &format!("Air-gap is off for this node, but the telemetry export stays held: {why}."),
+            "export",
+        );
     }
     ok_answer(
         format!("Air-gap set to {wanted}."),
@@ -2815,6 +2858,101 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_air_gap_is_confirmed_only_after_the_telemetry_export_ended() {
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        let asked = std::cell::Cell::new(0);
+        let running = |at: &Path| {
+            asked.set(asked.get() + 1);
+            assert!(std::fs::read_to_string(user_config_path(at)).unwrap().contains("\"on\""), "asked too early");
+            Err("the export has not ended".to_string())
+        };
+        let lifted = std::cell::Cell::new(0);
+        let lift = |_: &Path| {
+            lifted.set(lifted.get() + 1);
+            Ok(())
+        };
+        let answer = set_air_gap(home.path(), &json!({ "level": "on" }), running, lift);
+        assert_eq!((&answer["ok"], &answer["refused"]), (&json!(false), &json!("export")), "{answer}");
+        assert_eq!(
+            answer["summary"],
+            "The air-gap setting is saved, but Air-gap is not confirmed as on: the export has not ended."
+        );
+        assert!(std::fs::read_to_string(&policy).unwrap().contains("\"on\""), "the air gap stays on");
+        assert_eq!(set_air_gap(home.path(), &json!({ "level": "on" }), |_| Ok(()), lift)["ok"], true);
+        assert_eq!((asked.get(), lifted.get()), (1, 0));
+        // Off lets the export go on: there is nothing to wait for, but a refusal to take back.
+        assert_eq!(set_air_gap(home.path(), &json!({ "level": "off" }), running, lift)["ok"], true);
+        assert_eq!((asked.get(), lifted.get()), (1, 1));
+        let answer = set_air_gap(home.path(), &json!({ "level": "off" }), running, |_| Err("no space".into()));
+        assert_eq!((&answer["ok"], &answer["refused"]), (&json!(false), &json!("export")), "{answer}");
+        assert!(std::fs::read_to_string(&policy).unwrap().contains("\"off\""));
+    }
+
+    /// Not on Windows, nor where the environment puts the state elsewhere: a test does not write there.
+    fn keeps_its_state(home: &Path) -> bool {
+        ragon_log::telemetry::export_dir(home).is_some_and(|dir| dir.starts_with(home))
+    }
+
+    /// #1692: no exporter is beside this test program, so nobody is asked. The file that Admin leaves is the
+    /// one that holds a later exporter (`ragon-rs/telemetry-export/tests/program.rs`,
+    /// `an_air_gap_set_on_while_the_program_was_missing_holds_the_first_export_under_an_override`).
+    #[test]
+    fn an_air_gap_set_on_without_the_exporter_is_in_the_file_that_the_exporter_reads() {
+        let home = tempfile::tempdir().unwrap();
+        if !keeps_its_state(home.path()) {
+            return;
+        }
+        let answer = action_airgap_set(home.path(), &json!({ "level": "on" }));
+        assert_eq!(answer["ok"], true, "{answer}");
+        let file = home.path().join(".config/dreamference/config.toml");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "ragon_airgapped = \"on\"\n");
+    }
+
+    /// Admin itself names its policy file for an exporter whose home folder is another one, at every change,
+    /// also without the exporter; what it cannot name it does not report as done (#1784, #1692).
+    #[test]
+    fn a_change_of_the_air_gap_names_the_policy_file_for_the_export() {
+        let home = tempfile::tempdir().unwrap();
+        if !keeps_its_state(home.path()) {
+            return;
+        }
+        let policy = home.path().join(".config/dreamference/config.toml");
+        let name = home.path().join(".local/state/dreamference/logs/telemetry-export/admin-policy");
+        for level in ["on", "off"] {
+            let _ = std::fs::remove_file(&name);
+            let answer = action_airgap_set(home.path(), &json!({ "level": level }));
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert_eq!(std::fs::read_to_string(&name).ok().as_deref(), policy.to_str(), "{level}");
+        }
+        std::fs::remove_dir_all(home.path().join(".local")).unwrap();
+        std::fs::write(home.path().join(".local"), "no folder").unwrap();
+        for level in ["on", "off"] {
+            let answer = action_airgap_set(home.path(), &json!({ "level": level }));
+            assert_eq!((&answer["ok"], &answer["refused"]), (&json!(false), &json!("export")), "{answer}");
+            assert!(std::fs::read_to_string(&policy).unwrap().contains(level), "the policy itself is saved");
+        }
+    }
+
+    /// #1562: also between two runs of the export, when none holds its lock.
+    #[test]
+    fn a_status_never_says_on_while_the_air_gap_is_not_confirmed() {
+        let home = tempfile::tempdir().unwrap();
+        let why = || Some("an environment value keeps the export on".to_string());
+        assert_eq!(set_air_gap(home.path(), &json!({ "level": "on" }), |_| Ok(()), |_| Ok(()))["ok"], true);
+        let status = air_gap_status(home.path(), |_| why());
+        assert_eq!((&status["fields"]["level"], &status["fields"]["configured"]), (&json!("off"), &json!("on")));
+        assert_eq!(
+            status["summary"],
+            "Air-gap is set to on for this node, but not confirmed: an environment value keeps the export on."
+        );
+        let status = air_gap_status(home.path(), |_| None);
+        assert_eq!((&status["fields"]["level"], &status["summary"]), (&json!("on"), &json!("Air-gap is on for this node.")));
+        assert_eq!(set_air_gap(home.path(), &json!({ "level": "off" }), |_| Ok(()), |_| Ok(()))["ok"], true);
+        assert_eq!(air_gap_status(home.path(), |_| why())["summary"], "Air-gap is off for this node.");
+    }
 
     const RECEIPT_VECTORS: &str = include_str!("../../vectors/admin-job-receipts.json");
 

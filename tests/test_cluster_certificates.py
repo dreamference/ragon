@@ -327,6 +327,36 @@ def test_the_node_port_accepts_only_its_primary(port, nodes, tmp_path):
     assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")
 
 
+def _primary_names():
+    leaf = x509.load_pem_x509_certificate((ClusterTls.directory() / "primary.pem").read_bytes())
+    names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    return names.get_values_for_type(x509.DNSName)
+
+
+@pytest.mark.usefixtures("primary")
+def test_the_primarys_certificate_names_its_own_id():
+    """#2095: a machine that joins compares it with the id that the primary says."""
+    own = ClusterTls.node_name(NodeIdentity.read())
+    path = ClusterTls.directory() / "primary.pem"
+    # One from before: only the door's names.
+    key = NodeCertificateReceiver.new_key()
+    ClusterAuthority.ensure()
+    signed = ClusterAuthority.sign_primary(["lab.local"], NodeCertificateReceiver.request_for(key))
+    ClusterTls.write(path, key + signed.encode())
+    NodeCertificate.ensure_primary()
+    assert _primary_names() == ["lab.local", own], "signed again, its door's names kept"
+    for names in (None, ["lab.local"]):
+        before = path.read_bytes()
+        NodeCertificate.ensure_primary(names)
+        assert path.read_bytes() == before, "one that has it stays"
+    NodeCertificate.ensure_primary(["ragon.local", "box.local"])
+    assert _primary_names() == ["ragon.local", "box.local", own]
+    # A restored backup brings the id of the machine it was made on.
+    NodeIdentity.path().write_text(OTHER + "\n")
+    NodeCertificate.ensure_primary()
+    assert _primary_names() == ["ragon.local", "box.local", ClusterTls.node_name(OTHER)]
+
+
 def test_the_primary_refuses_a_revoked_node_and_one_that_answers_for_another(port, nodes):
     context = ClusterTls.primary_client_context()
     assert port.call(context, ClusterTls.node_name(OTHER))[0] is None
@@ -579,6 +609,11 @@ def test_a_request_decides_nothing_but_the_key(authority, tmp_path):
         ["sign-primary", "ragon.local\nother"],
         ["sign-primary", "*.local"],
         ["sign-primary", f"{NODE}.node.ragon.internal"],
+        ["sign-primary", f"{NODE}.node.ragon.internal", "ragon.local"],
+        ["sign-primary", "ragon.local", *[f"{NODE}.node.ragon.internal"] * 2],
+        ["sign-primary", "ragon.local", f"a.{NODE}.node.ragon.internal"],
+        ["sign-primary", "ragon.local", ".node.ragon.internal"],
+        ["sign-primary", "ragon.local", f"{'a' * 64}.node.ragon.internal"],
         ["revoke-node"],
         ["revoke-primary", NODE],
     ],

@@ -67,7 +67,8 @@ def test_package_script_stages_every_node_binary():
     gated = re.search(r"^for name in ([a-z][^;]*);", text, re.M)
     assert fixed and gated, "package_ragon.sh no longer lists its archives this way"
     staged = _words(fixed.group(1)) | _words(gated.group(1))
-    assert staged == NODE_BINARIES
+    # The exporter is built where the supervisor in Rust runs; on Linux the script skips it.
+    assert staged == NODE_BINARIES | {"ragon-telemetry-export"}
 
 
 def test_build_clients_linux_target_packages_with_package_script():

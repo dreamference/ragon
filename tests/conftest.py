@@ -453,6 +453,7 @@ def _refuse_real_docker(monkeypatch, request):
             args, kwargs = _windows_call(program, args, kwargs)
             _check_overlay_docker_daemon(request, program, argv, kwargs.get("env"))
             _check_night_systemd_docker_daemon(request, program, argv, kwargs.get("env"))
+            _check_remote_revoke_docker_daemon(request, program, argv, kwargs.get("env"))
             if (
                 Path(str(program)).name == "docker"
                 and _changes_something(argv)
@@ -491,10 +492,9 @@ def _refuse_real_docker(monkeypatch, request):
             # machine's network, which a benchmark night or an SSH session depends on.
             if Path(str(program)).name in ("nmcli", "iw") and _changes_network(argv):
                 raise AssertionError(f"a test tried to change the network: {argv!r}; mock it")
-            loopback_ssh = (
-                Path(str(program)).name == "ssh"
-                and bool(request.node.get_closest_marker("loopback_ssh"))
-                and _is_loopback_ssh(argv)
+            _check_sshd_docker_daemon(request, program, argv, kwargs.get("env"))
+            loopback_ssh = Path(str(program)).name == "ssh" and _allowed_loopback_ssh(
+                request, argv, kwargs.get("env")
             )  # `ssh -G <host>` prints config; live connections may target loopback only
             if (
                 Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg")
@@ -1213,13 +1213,15 @@ def _is_loopback_ssh(argv) -> bool:
 
 
 # The throwaway OpenSSH sshd container of tests/test_node_pairing.py: a test marked
-# `sshd_container` may import, start (`--network none` only), exec and remove disposable
-# containers/images whose target resource matches `ragon-sshd-test-<id>`, never pulling from the
-# network or touching another container or image.
+# `sshd_container`, run only when RAGON_SSHD_CONTAINER_TESTS=1, must register an active
+# SshdFixtureLease binding its loopback listener, isolated ssh client config, container/image
+# resources, read-only mount sources and local dockerd.
 SSHD_CONTAINER_MARK: str = "sshd_container"
+SSHD_CONTAINER_ENV: str = "RAGON_SSHD_CONTAINER_TESTS"
 THROWAWAY_SSHD_PREFIX: str = "ragon-sshd-test-"
-_SSHD_NAME_RE = __import__("re").compile(r"^ragon-sshd-test-[a-z0-9-]+$")
-_SSHD_IMAGE_RE = __import__("re").compile(r"^ragon-sshd-test-[a-z0-9-]+:latest$")
+THROWAWAY_SSHD_OWNER_LABEL: str = "com.dreamference.sshd-test.owner"
+MIN_SSHD_RUN_HEX_LEN: int = 8
+MIN_SSHD_OWNER_HEX_LEN: int = 16
 _SSHD_RUN_BOOL_FLAGS: frozenset[str] = frozenset(
     {"-d", "--detach", "--rm", "--read-only", "--init"}
 )
@@ -1251,6 +1253,187 @@ _SSHD_EXEC_BOOL_FLAGS: frozenset[str] = frozenset(
     {"-i", "--interactive", "-t", "--tty", "-d", "--detach"}
 )
 _SSHD_EXEC_ARG_FLAGS: frozenset[str] = frozenset({"-u", "--user", "-e", "--env", "-w", "--workdir"})
+_SSHD_FORBIDDEN_SSH_OPTS: frozenset[str] = frozenset("DJLRWw")
+
+
+@dataclass(frozen=True)
+class SshdFixtureLease:
+    run_id: str
+    image: str
+    container: str
+    ssh_user: str
+    listen_port: int
+    ssh_config: Path
+    ssh_wrapper: Path
+    owned_roots: tuple[Path, ...]
+    allowed_ro_mounts: frozenset[str]
+    owner_label: str
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        run_id: str,
+        ssh_endpoint: tuple[str, int, Path, Path],
+        owned_roots: tuple[Path, ...],
+        allowed_ro_mounts: tuple[str, ...],
+        owner_token: str,
+    ) -> "SshdFixtureLease":
+        ssh_user, listen_port, ssh_config, ssh_wrapper = ssh_endpoint
+        return cls(
+            run_id=run_id,
+            image=f"{run_id}:latest",
+            container=run_id,
+            ssh_user=ssh_user,
+            listen_port=listen_port,
+            ssh_config=Path(ssh_config).resolve(),
+            ssh_wrapper=Path(ssh_wrapper).resolve(),
+            owned_roots=tuple(Path(root).resolve() for root in owned_roots),
+            allowed_ro_mounts=frozenset(allowed_ro_mounts),
+            owner_label=f"{THROWAWAY_SSHD_OWNER_LABEL}={owner_token}",
+        )
+
+
+_ACTIVE_SSHD_LEASES: WeakKeyDictionary[object, SshdFixtureLease] = WeakKeyDictionary()
+
+
+def _sshd_container_enabled(request) -> bool:
+    return (
+        os.environ.get(SSHD_CONTAINER_ENV) == "1"
+        and request.node.get_closest_marker(SSHD_CONTAINER_MARK) is not None
+    )
+
+
+def _active_sshd_lease(request) -> SshdFixtureLease | None:
+    return _ACTIVE_SSHD_LEASES.get(request.node)
+
+
+def _sshd_valid_run_id(value: str) -> bool:
+    return value.startswith(THROWAWAY_SSHD_PREFIX) and _night_systemd_valid_hex(
+        value.removeprefix(THROWAWAY_SSHD_PREFIX), MIN_SSHD_RUN_HEX_LEN
+    )
+
+
+def _sshd_valid_owner_label(label: str) -> bool:
+    key, sep, token = label.partition("=")
+    return (
+        key == THROWAWAY_SSHD_OWNER_LABEL
+        and bool(sep)
+        and _night_systemd_valid_hex(token, MIN_SSHD_OWNER_HEX_LEN)
+    )
+
+
+def _validate_sshd_ro_mount_spec(spec: str) -> bool:
+    parts = spec.split(":")
+    if len(parts) != 3 or not parts[0].startswith("/") or parts[1] != parts[0] or parts[2] != "ro":
+        return False
+    src = Path(parts[0]).resolve()
+    real_home = Path(REAL_HOME).resolve()
+    if src == Path("/") or str(src) in REAL_DOCKER_SOCKETS or real_home.is_relative_to(src):
+        return False
+    for dot_dir in (".ssh", ".docker", ".config", ".ragon", ".gnupg"):
+        protected = (real_home / dot_dir).resolve()
+        if src.is_relative_to(protected) or protected.is_relative_to(src):
+            return False
+    return True
+
+
+def _validate_sshd_lease_identity(lease: SshdFixtureLease) -> None:
+    if not _sshd_valid_run_id(lease.run_id):
+        raise AssertionError(f"invalid sshd run_id: {lease.run_id!r}")
+    if lease.container != lease.run_id or lease.image != f"{lease.run_id}:latest":
+        raise AssertionError(f"invalid sshd container/image: {lease.container!r} / {lease.image!r}")
+    if not _sshd_valid_owner_label(lease.owner_label):
+        raise AssertionError(f"invalid sshd owner_label: {lease.owner_label!r}")
+    if not _SSH_USER_RE.fullmatch(lease.ssh_user):
+        raise AssertionError(f"invalid sshd ssh_user: {lease.ssh_user!r}")
+    if (
+        not isinstance(lease.listen_port, int)
+        or isinstance(lease.listen_port, bool)
+        or not (1024 <= lease.listen_port <= 65535)
+        or lease.listen_port in MODEL_SERVER_PORTS
+    ):
+        raise AssertionError(f"invalid sshd listen_port: {lease.listen_port!r}")
+
+
+def _validate_sshd_lease_paths(request, lease: SshdFixtureLease) -> None:
+    if not lease.owned_roots:
+        raise AssertionError("sshd lease requires at least one owned_root")
+    for root in lease.owned_roots:
+        _validate_night_systemd_owned_root(request, root)
+    if (
+        lease.ssh_config != lease.ssh_config.resolve()
+        or not lease.ssh_config.is_file()
+        or not _path_under_owned_roots(str(lease.ssh_config), lease.owned_roots)
+    ):
+        raise AssertionError(f"invalid sshd ssh_config: {lease.ssh_config}")
+    if (
+        lease.ssh_wrapper != lease.ssh_wrapper.resolve()
+        or not lease.ssh_wrapper.is_file()
+        or not os.access(lease.ssh_wrapper, os.X_OK)
+        or not _path_under_owned_roots(str(lease.ssh_wrapper), lease.owned_roots)
+    ):
+        raise AssertionError(f"invalid sshd ssh_wrapper: {lease.ssh_wrapper}")
+    if not lease.allowed_ro_mounts or not all(
+        _validate_sshd_ro_mount_spec(spec) for spec in lease.allowed_ro_mounts
+    ):
+        raise AssertionError(f"invalid sshd allowed_ro_mounts: {lease.allowed_ro_mounts}")
+
+
+@contextlib.contextmanager
+def register_sshd_fixture(request, lease: SshdFixtureLease) -> Iterator[SshdFixtureLease]:
+    if not _sshd_container_enabled(request):
+        raise AssertionError(
+            f"sshd fixture requires @{SSHD_CONTAINER_MARK} and {SSHD_CONTAINER_ENV}=1"
+        )
+    if request.node in _ACTIVE_SSHD_LEASES:
+        raise AssertionError("an sshd fixture lease is already active for this test")
+    _validate_sshd_lease_identity(lease)
+    _validate_sshd_lease_paths(request, lease)
+    _ACTIVE_SSHD_LEASES[request.node] = lease
+    try:
+        yield lease
+    finally:
+        _ACTIVE_SSHD_LEASES.pop(request.node, None)
+
+
+def _sshd_local_docker_env(lease: SshdFixtureLease, env: Mapping[str, str] | None = None) -> bool:
+    effective = os.environ if env is None else env
+    if not isinstance(effective, Mapping):
+        return False
+    host = str(effective.get("DOCKER_HOST", "")).strip()
+    if host and (
+        not host.startswith("unix:///")
+        or Path(host.removeprefix("unix://")).resolve() not in _local_unix_docker_sockets()
+    ):
+        return False
+    context = str(effective.get("DOCKER_CONTEXT", "")).strip()
+    if (
+        context not in ("", "default")
+        or str(effective.get("DOCKER_TLS_VERIFY", "")).strip()
+        or str(effective.get("DOCKER_CERT_PATH", "")).strip()
+    ):
+        return False
+    docker_cfg = str(effective.get("DOCKER_CONFIG", "")).strip()
+    if docker_cfg:
+        return _path_under_owned_roots(docker_cfg, lease.owned_roots)
+    return _path_under_owned_roots(str(effective.get("HOME", "")).strip(), lease.owned_roots)
+
+
+def _sshd_local_docker_invocation(
+    lease: SshdFixtureLease, argv, env: Mapping[str, str] | None = None
+) -> bool:
+    if not isinstance(argv, (list, tuple)) or len(argv) < 2 or str(argv[1]).startswith("-"):
+        return False
+    return _sshd_local_docker_env(lease, env)
+
+
+def _check_sshd_docker_daemon(request, program, argv, env: Mapping[str, str] | None = None) -> None:
+    if Path(str(program)).name != "docker":
+        return
+    lease = _active_sshd_lease(request)
+    if lease is not None and not _sshd_local_docker_invocation(lease, argv, env):
+        raise AssertionError(f"sshd fixture tried to leave the local docker daemon: {argv!r}")
 
 
 def _consume_docker_flag(
@@ -1267,42 +1450,52 @@ def _consume_docker_flag(
     return None
 
 
-def _valid_sshd_ro_mount(spec: str) -> bool:
-    parts = spec.split(":")
-    if len(parts) != 3 or not parts[0] or not parts[1]:
-        return False
-    modes = set(parts[2].split(","))
-    if "ro" not in modes or "rw" in modes:
-        return False
-    return os.path.realpath(parts[0]) not in REAL_DOCKER_SOCKETS
+def _sshd_check_run_kv(
+    lease: SshdFixtureLease, opt: str, val: str, state: dict[str, object]
+) -> bool:
+    if opt == "--name":
+        state["name"] = val
+        return True
+    if opt in ("--network", "--net"):
+        state["network"] = val
+        return True
+    if opt == "--pull":
+        state["pull"] = val
+        return True
+    if opt in ("-l", "--label"):
+        labels = state["labels"]
+        assert isinstance(labels, set)
+        labels.add(val)
+        return True
+    if opt in ("-v", "--volume"):
+        return val in lease.allowed_ro_mounts and _validate_sshd_ro_mount_spec(val)
+    return True
 
 
-def _valid_sshd_docker_run(words: list[str]) -> bool:
-    name = ""
-    network = ""
+def _valid_sshd_docker_run(lease: SshdFixtureLease, words: list[str]) -> bool:
+    state: dict[str, object] = {"name": "", "network": "", "pull": "", "labels": set()}
     index = 2
     while index < len(words) and words[index].startswith("-"):
         parsed = _consume_docker_flag(words, index, _SSHD_RUN_BOOL_FLAGS, _SSHD_RUN_ARG_FLAGS)
         if parsed is None:
             return False
         index, opt, val = parsed
-        if opt == "--name":
-            name = val
-        elif opt in ("--network", "--net"):
-            network = val
-        elif opt in ("-v", "--volume") and not _valid_sshd_ro_mount(val):
+        if opt and not _sshd_check_run_kv(lease, opt, val, state):
             return False
+    labels = state["labels"]
+    assert isinstance(labels, set)
     image = words[index] if index < len(words) else ""
-    has_command = index + 1 < len(words)
     return (
-        bool(_SSHD_NAME_RE.fullmatch(name))
-        and network == "none"
-        and image == f"{name}:latest"
-        and has_command
+        state["name"] == lease.container
+        and state["network"] == "none"
+        and state["pull"] == "never"
+        and lease.owner_label in labels
+        and image == lease.image
+        and index + 1 < len(words)
     )
 
 
-def _valid_sshd_docker_exec(words: list[str]) -> bool:
+def _valid_sshd_docker_exec(lease: SshdFixtureLease, words: list[str]) -> bool:
     index = 2
     while index < len(words) and words[index].startswith("-"):
         parsed = _consume_docker_flag(words, index, _SSHD_EXEC_BOOL_FLAGS, _SSHD_EXEC_ARG_FLAGS)
@@ -1310,54 +1503,221 @@ def _valid_sshd_docker_exec(words: list[str]) -> bool:
             return False
         index = parsed[0]
     container = words[index] if index < len(words) else ""
-    return bool(_SSHD_NAME_RE.fullmatch(container)) and index + 1 < len(words)
+    return container == lease.container and index + 1 < len(words)
 
 
-def _valid_sshd_remove_targets(args: list[str], flags: frozenset[str], pattern) -> bool:
-    targets: list[str] = []
-    after_dashdash = False
-    for word in args:
-        if not after_dashdash and word == "--":
-            after_dashdash = True
-        elif not after_dashdash and word.startswith("-"):
-            if word not in flags:
-                return False
-        else:
-            targets.append(word)
-    return bool(targets) and all(pattern.fullmatch(target) for target in targets)
-
-
-def _valid_sshd_docker_import(words: list[str]) -> bool:
-    return len(words) == 4 and words[2] == "-" and bool(_SSHD_IMAGE_RE.fullmatch(words[3]))
-
-
-def _valid_sshd_docker_rm(words: list[str]) -> bool:
-    return _valid_sshd_remove_targets(
-        words[2:], frozenset({"-f", "--force", "-v", "--volumes"}), _SSHD_NAME_RE
+def _valid_sshd_docker_import(lease: SshdFixtureLease, words: list[str]) -> bool:
+    return (
+        len(words) == 6
+        and words[2] == "--change"
+        and words[3] == f"LABEL {lease.owner_label}"
+        and words[4] == "-"
+        and words[5] == lease.image
     )
 
 
-def _valid_sshd_docker_rmi(words: list[str]) -> bool:
-    return _valid_sshd_remove_targets(words[2:], frozenset({"-f", "--force"}), _SSHD_IMAGE_RE)
+def _valid_sshd_docker_logs(lease: SshdFixtureLease, words: list[str]) -> bool:
+    return _valid_night_systemd_targets(words[2:], frozenset(), lease.container)
+
+
+def _valid_sshd_docker_rm(lease: SshdFixtureLease, words: list[str]) -> bool:
+    return _valid_night_systemd_targets(
+        words[2:], frozenset({"-f", "--force", "-v", "--volumes"}), lease.container
+    )
+
+
+def _valid_sshd_docker_rmi(lease: SshdFixtureLease, words: list[str]) -> bool:
+    return _valid_night_systemd_targets(words[2:], frozenset({"-f", "--force"}), lease.image)
 
 
 _SSHD_DOCKER_VERBS = {
     "import": _valid_sshd_docker_import,
     "run": _valid_sshd_docker_run,
     "exec": _valid_sshd_docker_exec,
+    "logs": _valid_sshd_docker_logs,
     "rm": _valid_sshd_docker_rm,
     "rmi": _valid_sshd_docker_rmi,
 }
 
 
-def _throwaway_sshd(request, argv) -> bool:
-    if not request.node.get_closest_marker(SSHD_CONTAINER_MARK) or not isinstance(
-        argv, (list, tuple)
-    ):
+def _throwaway_sshd(request, argv, env: Mapping[str, str] | None = None) -> bool:
+    if not _sshd_container_enabled(request) or not isinstance(argv, (list, tuple)):
+        return False
+    lease = _active_sshd_lease(request)
+    if lease is None or not _sshd_local_docker_invocation(lease, argv, env):
         return False
     words = [str(w) for w in argv]
     validator = _SSHD_DOCKER_VERBS.get(words[1] if len(words) > 1 else "")
-    return validator(words) if validator is not None else False
+    return validator(lease, words) if validator is not None else False
+
+
+def _valid_sshd_ssh_client_env(
+    lease: SshdFixtureLease, program: str, env: Mapping[str, str] | None
+) -> bool:
+    effective = os.environ if env is None else env
+    if not isinstance(effective, Mapping):
+        return False
+    for forbidden in ("SSH_AUTH_SOCK", "GIT_SSH", "GIT_SSH_COMMAND"):
+        if str(effective.get(forbidden, "")).strip():
+            return False
+    resolved = (
+        shutil.which("ssh", path=str(effective.get("PATH", ""))) if program == "ssh" else program
+    )
+    return bool(resolved) and Path(resolved).resolve() == lease.ssh_wrapper
+
+
+def _record_sshd_ssh_o_option(raw: str, state: dict[str, list[str]]) -> bool:
+    stripped = raw.strip()
+    if "=" in stripped:
+        key, _, val = stripped.partition("=")
+    else:
+        parts = stripped.split(None, 1)
+        key = parts[0] if parts else ""
+        val = parts[1] if len(parts) > 1 else ""
+    opt_key = key.strip().lower()
+    opt_val = val.strip().strip('"')
+    if opt_key == "include" or not _valid_ssh_o_option(raw):
+        return False
+    mapping = {
+        "port": "ports",
+        "user": "users",
+        "controlpath": "ctl_paths",
+        "identityfile": "key_files",
+        "userknownhostsfile": "key_files",
+    }
+    bucket = mapping.get(opt_key)
+    if bucket is not None:
+        state[bucket].append(opt_val)
+    return True
+
+
+def _record_sshd_ssh_arg_opt(flag: str, arg: str, state: dict[str, list[str]]) -> bool:
+    if flag == "o":
+        return _record_sshd_ssh_o_option(arg, state)
+    buckets = {
+        "p": "ports",
+        "l": "users",
+        "F": "configs",
+        "O": "ctl_cmds",
+        "S": "ctl_paths",
+        "i": "key_files",
+    }
+    bucket = buckets.get(flag)
+    if bucket is not None:
+        state[bucket].append(arg.strip().strip('"'))
+    return bool(arg)
+
+
+def _consume_sshd_ssh_word(
+    words: list[str], index: int, state: dict[str, list[str]]
+) -> tuple[int, bool]:
+    word = words[index]
+    pos = 1
+    while pos < len(word):
+        flag = word[pos]
+        if flag in _SSHD_FORBIDDEN_SSH_OPTS:
+            return index, False
+        if flag == "G":
+            state["print_cfg"].append("1")
+            pos += 1
+            continue
+        if flag in _SSH_BOOL_OPTS:
+            pos += 1
+            continue
+        if flag not in _SSH_OPTS_WITH_ARG:
+            return index, False
+        rest = word[pos + 1 :]
+        if rest:
+            return index + 1, _record_sshd_ssh_arg_opt(flag, rest, state)
+        if index + 1 >= len(words):
+            return index, False
+        return index + 2, _record_sshd_ssh_arg_opt(flag, words[index + 1], state)
+    return index + 1, True
+
+
+def _valid_sshd_ssh_paths(lease: SshdFixtureLease, state: dict[str, list[str]]) -> bool:
+    real_ssh_dir = (Path(REAL_HOME) / ".ssh").resolve()
+    for cfg in state["configs"]:
+        if cfg != "none" and (not cfg or Path(cfg).resolve() != lease.ssh_config):
+            return False
+    for path_text in state["key_files"]:
+        if path_text in ("none", "/dev/null"):
+            continue
+        if not path_text or Path(path_text).resolve().is_relative_to(real_ssh_dir):
+            return False
+    return True
+
+
+def _valid_sshd_ssh_target(
+    lease: SshdFixtureLease, destination: str, state: dict[str, list[str]]
+) -> bool:
+    if state["print_cfg"]:
+        return True
+    user, sep, host = destination.rpartition("@")
+    users = [user, *state["users"]] if sep else list(state["users"])
+    if host != "127.0.0.1" or not users or any(u != lease.ssh_user for u in users):
+        return False
+    expected_port = str(lease.listen_port)
+    if state["ctl_cmds"]:
+        valid_cmds = all(c in ("check", "exit", "stop", "cancel") for c in state["ctl_cmds"])
+        ctl_paths = [p for p in state["ctl_paths"] if p and p != "none"]
+        real_home = Path(REAL_HOME).resolve()
+        valid_ctl = bool(ctl_paths) and all(
+            _path_under_owned_roots(p, lease.owned_roots)
+            or not Path(p).resolve().is_relative_to(real_home)
+            for p in ctl_paths
+        )
+        return valid_cmds and valid_ctl and all(p == expected_port for p in state["ports"])
+    return bool(state["ports"]) and all(p == expected_port for p in state["ports"])
+
+
+def _allowed_sshd_fixture_ssh(
+    lease: SshdFixtureLease, argv, env: Mapping[str, str] | None = None
+) -> bool:
+    if not _is_loopback_ssh(argv):
+        return False
+    words = [str(w) for w in argv]
+    if not _valid_sshd_ssh_client_env(lease, words[0], env):
+        return False
+    state: dict[str, list[str]] = {
+        "print_cfg": [],
+        "ports": [],
+        "users": [],
+        "configs": [],
+        "ctl_cmds": [],
+        "ctl_paths": [],
+        "key_files": [],
+    }
+    destination = ""
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            destination = words[index + 1] if index + 1 < len(words) else ""
+            break
+        if word.startswith("-") and word != "-":
+            index, ok = _consume_sshd_ssh_word(words, index, state)
+            if not ok:
+                return False
+            continue
+        destination = word
+        break
+    return (
+        bool(destination)
+        and _valid_sshd_ssh_paths(lease, state)
+        and _valid_sshd_ssh_target(lease, destination, state)
+    )
+
+
+def _allowed_loopback_ssh(request, argv, env: Mapping[str, str] | None = None) -> bool:
+    if not request.node.get_closest_marker("loopback_ssh") or not _is_loopback_ssh(argv):
+        return False
+    if request.node.get_closest_marker(SSHD_CONTAINER_MARK) is None:
+        return True
+    if not _sshd_container_enabled(request):
+        return False
+    lease = _active_sshd_lease(request)
+    return lease is not None and _allowed_sshd_fixture_ssh(lease, argv, env)
 
 
 from dreamference.remote.remote_settings import (  # noqa: E402
@@ -1365,22 +1725,21 @@ from dreamference.remote.remote_settings import (  # noqa: E402
 )
 
 # The throwaway NetBird overlay of tests/test_remote_revoke_wire.py (REMOTE_ACCESS §9.3): a test
-# marked `remote_container`, run only when RAGON_REMOTE_CONTAINER_TESTS=1, may start, exec into,
-# inspect and remove containers (and create/remove internal networks) of its own prefix, never
-# pulling and never touching the node's control plane (`dreamference-remote`).
+# marked `remote_container`, run only when RAGON_REMOTE_CONTAINER_TESTS=1, must register an active
+# RemoteRevokeFixtureLease binding exact container names, network, mount sources and local dockerd.
 REMOTE_CONTAINER_MARK: str = "remote_container"
 REMOTE_CONTAINER_ENV: str = "RAGON_REMOTE_CONTAINER_TESTS"
 THROWAWAY_REMOTE_PREFIX: str = "ragon-remote-test-"
+THROWAWAY_REMOTE_OWNER_LABEL: str = "com.dreamference.remote-revoke-test.owner"
+MIN_REMOTE_RUN_HEX_LEN: int = 8
+MIN_REMOTE_OWNER_HEX_LEN: int = 16
 REMOTE_CLIENT_IMAGE: str = "python:3.12-slim"
-REMOTE_NETBIRD_MOUNT: str = "/usr/local/bin/netbird:/usr/local/bin/netbird:ro"
+REMOTE_NETBIRD_CONTAINER_PATH: str = "/usr/local/bin/netbird"
 REMOTE_CA_MOUNT_DEST: str = "/usr/local/share/ca-certificates/ragon-node-ca.crt"
-_REMOTE_NETWORK_RE: re.Pattern[str] = re.compile(r"ragon-remote-test-[a-z0-9]+-net")
-_REMOTE_CONTAINER_RE: re.Pattern[str] = re.compile(
-    r"ragon-remote-test-[a-z0-9]+-(server|node|peer)"
-)
 _REMOTE_RUN_VALUE_FLAGS: frozenset[str] = frozenset(
     {
         "--pull",
+        "--label",
         "--name",
         "--network",
         "--network-alias",
@@ -1394,45 +1753,191 @@ _REMOTE_RUN_VALUE_FLAGS: frozenset[str] = frozenset(
 )
 
 
-def _is_remote_fixture_network(name: str) -> bool:
-    return _REMOTE_NETWORK_RE.fullmatch(name) is not None
+@dataclass(frozen=True)
+class RemoteRevokeFixtureLease:
+    run_id: str
+    network: str
+    server_container: str
+    node_container: str
+    peer_container: str
+    server_dir: Path
+    ca_cert: Path
+    netbird_binary: Path
+    owned_roots: tuple[Path, ...]
+    owner_label: str
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        run_id: str,
+        mounts: tuple[Path, Path, Path],
+        owned_roots: tuple[Path, ...],
+        owner_token: str,
+    ) -> "RemoteRevokeFixtureLease":
+        server_dir, ca_cert, netbird_binary = mounts
+        return cls(
+            run_id=run_id,
+            network=f"{run_id}-net",
+            server_container=f"{run_id}-server",
+            node_container=f"{run_id}-node",
+            peer_container=f"{run_id}-peer",
+            server_dir=Path(server_dir).resolve(),
+            ca_cert=Path(ca_cert).resolve(),
+            netbird_binary=Path(netbird_binary).resolve(),
+            owned_roots=tuple(Path(root).resolve() for root in owned_roots),
+            owner_label=f"{THROWAWAY_REMOTE_OWNER_LABEL}={owner_token}",
+        )
+
+    @property
+    def owned_containers(self) -> frozenset[str]:
+        return frozenset({self.server_container, self.node_container, self.peer_container})
+
+    @property
+    def client_containers(self) -> frozenset[str]:
+        return frozenset({self.node_container, self.peer_container})
 
 
-def _is_remote_fixture_container(name: str) -> bool:
-    return _REMOTE_CONTAINER_RE.fullmatch(name) is not None
+_ACTIVE_REMOTE_REVOKE_LEASES: WeakKeyDictionary[object, RemoteRevokeFixtureLease] = (
+    WeakKeyDictionary()
+)
 
 
-def _remote_temp_roots(request) -> tuple[Path, ...]:
-    roots: list[Path] = []
-    config = getattr(request, "config", None)
-    factory = getattr(config, "_tmp_path_factory", None)
-    getbasetemp = getattr(factory, "getbasetemp", None)
-    if callable(getbasetemp):
-        roots.append(Path(getbasetemp()).resolve())
-    env_home = os.environ.get("HOME", "")
-    if env_home:
-        home = Path(env_home).resolve()
-        real_home = Path(REAL_HOME).resolve()
-        system_tmp = Path(tempfile.gettempdir()).resolve()
-        if home != real_home and home.is_relative_to(system_tmp):
-            roots.append(home)
-    return tuple(roots)
-
-
-def _remote_mount_allowed(request, spec: str, *, server: bool) -> bool:
-    if not server and spec == REMOTE_NETBIRD_MOUNT:
-        return True
-    parts = spec.split(":")
-    expected = ["/nb"] if server else [REMOTE_CA_MOUNT_DEST, "ro"]
-    if len(parts) != 1 + len(expected) or not parts[0] or parts[1:] != expected:
-        return False
-    source = Path(parts[0]).resolve()
-    real_home = Path(REAL_HOME).resolve()
-    if source == real_home or real_home.is_relative_to(source):
-        return False
-    return any(
-        source == root or source.is_relative_to(root) for root in _remote_temp_roots(request)
+def _remote_revoke_enabled(request) -> bool:
+    return (
+        os.environ.get(REMOTE_CONTAINER_ENV) == "1"
+        and request.node.get_closest_marker(REMOTE_CONTAINER_MARK) is not None
     )
+
+
+def _active_remote_revoke_lease(request) -> RemoteRevokeFixtureLease | None:
+    return _ACTIVE_REMOTE_REVOKE_LEASES.get(request.node)
+
+
+def _remote_valid_run_id(value: str) -> bool:
+    return value.startswith(THROWAWAY_REMOTE_PREFIX) and _overlay_valid_hex(
+        value.removeprefix(THROWAWAY_REMOTE_PREFIX), MIN_REMOTE_RUN_HEX_LEN
+    )
+
+
+def _remote_valid_owner_label(label: str) -> bool:
+    key, sep, token = label.partition("=")
+    return (
+        key == THROWAWAY_REMOTE_OWNER_LABEL
+        and bool(sep)
+        and _overlay_valid_hex(token, MIN_REMOTE_OWNER_HEX_LEN)
+    )
+
+
+def _validate_remote_revoke_names(lease: RemoteRevokeFixtureLease) -> None:
+    expected = (
+        f"{lease.run_id}-net",
+        f"{lease.run_id}-server",
+        f"{lease.run_id}-node",
+        f"{lease.run_id}-peer",
+    )
+    actual = (
+        lease.network,
+        lease.server_container,
+        lease.node_container,
+        lease.peer_container,
+    )
+    if not _remote_valid_run_id(lease.run_id) or actual != expected:
+        raise AssertionError(f"invalid remote revoke resource names: {lease.run_id!r} {actual!r}")
+    if not _remote_valid_owner_label(lease.owner_label):
+        raise AssertionError(f"invalid remote revoke owner_label: {lease.owner_label!r}")
+
+
+def _validate_remote_revoke_mounts(request, lease: RemoteRevokeFixtureLease) -> None:
+    if not lease.owned_roots:
+        raise AssertionError("remote revoke lease requires at least one owned_root")
+    for root in lease.owned_roots:
+        _validate_overlay_owned_root(request, root)
+    if (
+        lease.server_dir != lease.server_dir.resolve()
+        or not lease.server_dir.is_dir()
+        or not _path_under_roots(str(lease.server_dir), lease.owned_roots)
+    ):
+        raise AssertionError(f"invalid remote revoke server_dir: {lease.server_dir}")
+    if (
+        lease.ca_cert != lease.ca_cert.resolve()
+        or not lease.ca_cert.is_file()
+        or not _path_under_roots(str(lease.ca_cert), lease.owned_roots)
+    ):
+        raise AssertionError(f"invalid remote revoke ca_cert: {lease.ca_cert}")
+    binary = lease.netbird_binary
+    if (
+        not binary.is_absolute()
+        or binary != binary.resolve()
+        or not binary.is_file()
+        or not os.access(binary, os.X_OK)
+        or bool(_installed_binary(str(binary)))
+    ):
+        raise AssertionError(f"invalid remote revoke netbird_binary: {binary}")
+
+
+@contextlib.contextmanager
+def register_remote_revoke_fixture(
+    request, lease: RemoteRevokeFixtureLease
+) -> Iterator[RemoteRevokeFixtureLease]:
+    if not _remote_revoke_enabled(request):
+        raise AssertionError(
+            f"remote revoke fixture requires @{REMOTE_CONTAINER_MARK} and {REMOTE_CONTAINER_ENV}=1"
+        )
+    if request.node in _ACTIVE_REMOTE_REVOKE_LEASES:
+        raise AssertionError("a remote revoke fixture lease is already active for this test")
+    _validate_remote_revoke_names(lease)
+    _validate_remote_revoke_mounts(request, lease)
+    _ACTIVE_REMOTE_REVOKE_LEASES[request.node] = lease
+    try:
+        yield lease
+    finally:
+        _ACTIVE_REMOTE_REVOKE_LEASES.pop(request.node, None)
+
+
+def _remote_local_docker_env(
+    lease: RemoteRevokeFixtureLease, env: Mapping[str, str] | None = None
+) -> bool:
+    effective = os.environ if env is None else env
+    if not isinstance(effective, Mapping):
+        return False
+    host = str(effective.get("DOCKER_HOST", "")).strip()
+    if host and (
+        not host.startswith("unix:///")
+        or Path(host.removeprefix("unix://")).resolve() not in _local_unix_docker_sockets()
+    ):
+        return False
+    context = str(effective.get("DOCKER_CONTEXT", "")).strip()
+    if (
+        context not in ("", "default")
+        or str(effective.get("DOCKER_TLS_VERIFY", "")).strip()
+        or str(effective.get("DOCKER_CERT_PATH", "")).strip()
+    ):
+        return False
+    docker_cfg = str(effective.get("DOCKER_CONFIG", "")).strip()
+    if docker_cfg:
+        return _path_under_roots(docker_cfg, lease.owned_roots)
+    return _path_under_roots(str(effective.get("HOME", "")).strip(), lease.owned_roots)
+
+
+def _remote_local_docker_invocation(
+    lease: RemoteRevokeFixtureLease, argv, env: Mapping[str, str] | None = None
+) -> bool:
+    if not isinstance(argv, (list, tuple)) or len(argv) < 2 or str(argv[1]).startswith("-"):
+        return False
+    return _remote_local_docker_env(lease, env)
+
+
+def _check_remote_revoke_docker_daemon(
+    request, program, argv, env: Mapping[str, str] | None = None
+) -> None:
+    if Path(str(program)).name != "docker":
+        return
+    lease = _active_remote_revoke_lease(request)
+    if lease is not None and not _remote_local_docker_invocation(lease, argv, env):
+        raise AssertionError(
+            f"remote revoke fixture tried to leave the local docker daemon: {argv!r}"
+        )
 
 
 def _parse_docker_flags(
@@ -1469,7 +1974,7 @@ def _parse_docker_flags(
 
 
 def _remote_run_role_allowed(
-    request,
+    lease: RemoteRevokeFixtureLease,
     *,
     server: bool,
     image: str,
@@ -1482,22 +1987,26 @@ def _remote_run_role_allowed(
     if server:
         return (
             image == REMOTE_SERVER_IMAGE
+            and aliases in ([], ["box.test"])
             and not caps
             and not devices
-            and len(volumes) == 1
-            and _remote_mount_allowed(request, volumes[0], server=True)
+            and volumes == [f"{lease.server_dir}:/nb"]
         )
+    expected_volumes = {
+        f"{lease.netbird_binary}:{REMOTE_NETBIRD_CONTAINER_PATH}:ro",
+        f"{lease.ca_cert}:{REMOTE_CA_MOUNT_DEST}:ro",
+    }
     return (
         image == REMOTE_CLIENT_IMAGE
         and not aliases
-        and all(cap == "NET_ADMIN" for cap in caps)
-        and all(dev == "/dev/net/tun" for dev in devices)
-        and bool(volumes)
-        and all(_remote_mount_allowed(request, vol, server=False) for vol in volumes)
+        and caps == ["NET_ADMIN"]
+        and devices == ["/dev/net/tun"]
+        and len(volumes) == len(expected_volumes)
+        and set(volumes) == expected_volumes
     )
 
 
-def _remote_run_allowed(request, args: list[str]) -> bool:
+def _remote_run_allowed(lease: RemoteRevokeFixtureLease, args: list[str]) -> bool:
     parsed_pair = _parse_docker_flags(
         args,
         frozenset({"-d", "--detach"}),
@@ -1510,83 +2019,70 @@ def _remote_run_allowed(request, args: list[str]) -> bool:
     detached = bool(opts.get("-d") or opts.get("--detach"))
     names = opts.get("--name", [])
     networks = opts.get("--network", [])
+    labels = opts.get("--label", [])
     if (
         not detached
         or opts.get("--pull") != ["never"]
+        or labels != [lease.owner_label]
         or len(names) != 1
-        or len(networks) != 1
+        or networks != [lease.network]
         or not positionals
-        or not _is_remote_fixture_container(names[0])
-        or not _is_remote_fixture_network(networks[0])
+        or names[0] not in lease.owned_containers
     ):
         return False
-    if names[0].rsplit("-", 1)[0] != networks[0].removesuffix("-net"):
-        return False
     return _remote_run_role_allowed(
-        request,
-        server=names[0].endswith("-server"),
+        lease,
+        server=names[0] == lease.server_container,
         image=positionals[0],
         opts=opts,
     )
 
 
-def _remote_network_allowed(args: list[str]) -> bool:
+def _remote_network_allowed(lease: RemoteRevokeFixtureLease, args: list[str]) -> bool:
     if not args:
         return False
     action, rest = args[0], args[1:]
     if action == "create":
-        parsed = _parse_docker_flags(rest, frozenset({"--internal"}), frozenset())
+        parsed = _parse_docker_flags(rest, frozenset({"--internal"}), frozenset({"--label"}))
         return (
             parsed is not None
             and "--internal" in parsed[0]
-            and len(parsed[1]) == 1
-            and _is_remote_fixture_network(parsed[1][0])
+            and parsed[0].get("--label") == [lease.owner_label]
+            and parsed[1] == [lease.network]
         )
     if action == "rm":
         parsed = _parse_docker_flags(rest, frozenset({"-f", "--force"}), frozenset())
-        return (
-            parsed is not None
-            and bool(parsed[1])
-            and all(_is_remote_fixture_network(target) for target in parsed[1])
-        )
+        return parsed is not None and parsed[1] == [lease.network]
     return False
 
 
-def _remote_container_op_allowed(subcmd: str, args: list[str]) -> bool:
+def _remote_container_op_allowed(
+    lease: RemoteRevokeFixtureLease, subcmd: str, args: list[str]
+) -> bool:
     if subcmd == "exec":
         parsed = _parse_docker_flags(
             args, frozenset({"-i", "-d"}), frozenset(), stop_at_positional=True
         )
-        return (
-            parsed is not None
-            and len(parsed[1]) >= 2
-            and _is_remote_fixture_container(parsed[1][0])
-        )
+        return parsed is not None and len(parsed[1]) >= 2 and parsed[1][0] in lease.owned_containers
     if subcmd in ("rm", "stop"):
-        flags = frozenset({"-f", "--force"}) if subcmd == "rm" else frozenset()
+        flags = frozenset({"-f", "--force", "-v", "--volumes"}) if subcmd == "rm" else frozenset()
         parsed = _parse_docker_flags(args, flags, frozenset())
         return (
             parsed is not None
             and bool(parsed[1])
-            and all(_is_remote_fixture_container(target) for target in parsed[1])
+            and all(target in lease.owned_containers for target in parsed[1])
         )
     if subcmd == "logs":
         parsed = _parse_docker_flags(args, frozenset(), frozenset({"--tail"}))
-        return (
-            parsed is not None
-            and len(parsed[1]) == 1
-            and _is_remote_fixture_container(parsed[1][0])
-        )
+        return parsed is not None and parsed[1] == [lease.server_container]
     return False
 
 
-def _throwaway_remote(request, argv) -> bool:
-    if (
-        not request.node.get_closest_marker(REMOTE_CONTAINER_MARK)
-        or os.environ.get(REMOTE_CONTAINER_ENV) != "1"
-        or not isinstance(argv, (list, tuple))
-        or len(argv) < 2
-    ):
+def _throwaway_remote(request, argv, env: Mapping[str, str] | None = None) -> bool:
+    if not _remote_revoke_enabled(request) or not isinstance(argv, (list, tuple)):
+        return False
+    lease = _active_remote_revoke_lease(request)
+    if lease is None or not _remote_local_docker_invocation(lease, argv, env):
         return False
     words = [str(w) for w in argv]
     if Path(words[0]).name != "docker" or any(
@@ -1595,10 +2091,10 @@ def _throwaway_remote(request, argv) -> bool:
         return False
     subcmd, rest = words[1], words[2:]
     if subcmd == "run":
-        return _remote_run_allowed(request, rest)
+        return _remote_run_allowed(lease, rest)
     if subcmd == "network":
-        return _remote_network_allowed(rest)
-    return _remote_container_op_allowed(subcmd, rest)
+        return _remote_network_allowed(lease, rest)
+    return _remote_container_op_allowed(lease, subcmd, rest)
 
 
 # The throwaway overlay of tests/test_remote_overlay_live.py: a test marked `overlay_containers`, run
@@ -2495,7 +2991,10 @@ def _no_real_psi_guard_unit(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_leaked_watchdog():
+def _no_leaked_watchdog(monkeypatch):
+    from dreamference.vllm_server import psi_watchdog
+
+    monkeypatch.setattr(psi_watchdog, "which", lambda command: None)
     # A background `start_server` leaves its PSI watchdog running. One test did so against the
     # real /proc/pressure/memory, and the thread's `docker inspect` retries were counted by a
     # later test's fake `subprocess.run`, which then failed only when run after it.
@@ -2894,7 +3393,10 @@ LINUX_ONLY_TESTS = {
     ),
     "test_remote_revoke_wire.py": (
         "the relay fixture runs on a local Docker daemon",
-        ("test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands",),
+        (
+            "test_revoke_overlay_teardown_removes_only_recorded_resources",
+            "test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands",
+        ),
         "darwin",
     ),
     "test_admin_backups.py": (

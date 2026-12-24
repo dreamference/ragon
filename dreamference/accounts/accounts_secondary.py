@@ -13,6 +13,7 @@ the primary unreachable, a forwarded route answers 503 and an uncached live chec
 import base64
 import hashlib
 import json
+import socket
 import ssl
 import time
 import urllib.error
@@ -31,6 +32,8 @@ from dreamference.accounts.accounts_source import (
     AccountsSource,
 )
 from dreamference.node.join_transport import PAIRING_PATH
+from dreamference.node.primary_connection import PrimaryConnection
+from dreamference.node.primary_door import PrimaryDoor
 from dreamference.node.service_key import ServiceKey
 
 CACHE_TTL_S: Final[float] = 60.0
@@ -108,6 +111,7 @@ class AccountsSecondary:
         ca_file: Path | None = None,
         transport: Transport | None = None,
         clock: Callable[[], float] = time.monotonic,
+        node_id: str | None = None,
     ) -> None:
         """Binds the service to its pinned primary.
 
@@ -116,7 +120,10 @@ class AccountsSecondary:
             ca_file: The primary's CA, pinned at first contact; the system store when None.
             transport: Replaces the HTTPS call (tests); raises OSError when the primary is down.
             clock: A monotonic clock in seconds.
+            node_id: The primary's id. With it and `ca_file` the primary is asked at its door while
+                its model port is closed.
         """
+        self.node_id = node_id
         self.primary_url = primary_url.rstrip("/")
         self.ca_file = ca_file
         self.transport = transport or self._https
@@ -158,7 +165,8 @@ class AccountsSecondary:
 
         Fetched without verification (there is nothing to verify against yet, as the launcher's
         first contact); the gate's own certificate must then verify against the CA it served, and
-        the gate must say, over that CA, that it is `node_id` (`identify`).
+        the gate must say, over that CA, that it is `node_id` (`identify`). A primary whose model
+        port is closed is met at its door (`fetch_ca_at_door`).
 
         Raises:
             OSError: The gate is unreachable, served no certificate, its certificate does not
@@ -176,6 +184,8 @@ class AccountsSecondary:
             ) as reply:
                 pem = reply.read()
         except (urllib.error.URLError, ssl.SSLError, TimeoutError) as error:
+            if cls.port_is_closed(address, port):
+                return cls.fetch_ca_at_door(address, node_id)
             raise OSError(f"its gate did not answer ({error})") from error
         if not pem.lstrip().startswith(b"-----BEGIN CERTIFICATE-----"):
             raise OSError("its gate served no CA certificate")
@@ -183,6 +193,36 @@ class AccountsSecondary:
             raise OSError("its gate's certificate does not chain to the CA it served")
         cls.identify(address, port, pem, node_id)
         return pem
+
+    @classmethod
+    def port_is_closed(cls, address: str, port: str | int | None) -> bool:
+        """Whether nobody takes a connection at a primary's model port."""
+        try:
+            with socket.create_connection((address, int(port or 8000)), FETCH_TIMEOUT_S):
+                return False
+        except OSError:
+            return True
+
+    @classmethod
+    def fetch_ca_at_door(cls, address: str, node_id: str) -> bytes:
+        """The CA to pin for the primary `node_id` while only its door answers.
+
+        One that is pinned already stays, once the door has proven itself under it. Else it is the
+        cluster's authority, which `ragon-admin node primary` on the primary prints too.
+
+        Raises:
+            OSError: No door answers, or it is not this primary's.
+        """
+        door = PrimaryDoor(address, node_id, FETCH_TIMEOUT_S)
+        kept = cls.ca_path(node_id)
+        try:
+            if not kept.is_file():
+                return door.first_contact()
+            pinned = kept.read_bytes()
+            door.connect(pinned).close()
+        except (OSError, ValueError) as error:
+            raise OSError(f"its model port is closed, and at its door: {error}") from error
+        return pinned
 
     @classmethod
     def identify(cls, address: str, port: str | int | None, pem: bytes, node_id: str) -> None:
@@ -228,18 +268,28 @@ class AccountsSecondary:
 
         With a pinned CA only the chain counts: the advertisement gives an address, while the
         node's certificate names only its DNS names, and the CA is that one node's alone (§6).
+        At the door, where the CA is the whole cluster's, the certificate has to name the primary
+        (`PrimaryDoor`).
         """
+        opener = None
         if self.ca_file:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             context.load_verify_locations(cafile=str(self.ca_file))
             context.check_hostname = False
+            if self.node_id:
+                pinned = self.ca_file.read_bytes()
+                opener = PrimaryConnection.opener(context, self.node_id, pinned)
         else:
             context = ssl.create_default_context()
         request = urllib.request.Request(url, data=body or None, headers=headers, method=method)
         wait = None
         try:
             try:
-                reply = urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_S, context=context)
+                reply = (
+                    opener.open(request, timeout=FETCH_TIMEOUT_S)
+                    if opener
+                    else urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_S, context=context)
+                )
             except urllib.error.HTTPError as error:
                 reply = error
                 wait = error.headers.get("Retry-After") if error.headers else None

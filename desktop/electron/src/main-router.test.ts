@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +12,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { binName } from "../e2e/node-bin";
 import { AdminForwarder, type AdminTransport } from "./admin-forward";
 import { AdminSession } from "./admin-connection";
+import { closeLocalWebSession } from "./automations";
 import { SPEECH_URL } from "./voice";
 import { INCOGNITO_MARK } from "./ask";
 import { hardenedArgs } from "./git";
@@ -20,6 +22,7 @@ import { CompanyLogin } from "./company-login";
 import { writeEnvironment } from "./environments";
 import { createMessageHandler } from "./main";
 import { McpSignin } from "./mcp-signin";
+import { MONITOR_PATH } from "./monitor";
 import { Nodes } from "./nodes";
 import { PetStatus } from "./pet";
 import { Prefs } from "./prefs";
@@ -199,6 +202,7 @@ function fixture() {
   const mcpSignin = new McpSignin(() => agent, () => findRagon(null), { request }, async () => {}, desktop.openExternal);
   const remoteAwake = { available: true, setPreference: vi.fn() };
   const remoteSessions = { closeAll: vi.fn(), handle: vi.fn(async (): Promise<unknown> => ({ on: false })) };
+  const renewSignIn = vi.fn(async () => {});
   const sshProjects = new Map<number, SshProject>();
   const closeSshProject = vi.fn((id: number) => void sshProjects.delete(id));
   const handle = createMessageHandler({
@@ -208,13 +212,13 @@ function fixture() {
     session: new WindowSession(path.join(home, "windows.json")),
     offline, paintTheme: vi.fn(), send,
     sendPet, sendWindows: vi.fn(), syncNight: vi.fn(), syncPet: vi.fn(), syncQuick: vi.fn(),
-    syncRecall: vi.fn(), quickStatus: () => quick, saveWindowState: false, renewSignIn: vi.fn(async () => {}),
+    syncRecall: vi.fn(), quickStatus: () => quick, saveWindowState: false, renewSignIn,
     startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake, remoteSessions,
   });
   return {
     home, agent, ask, file, server, nodes, target, window, own, handle, prefs, terminals, openWindow,
     newWindow, showThread, sendTerminals, offline, deliver, hub, send, sendPet, petStatus, syncHost,
-    taskEvent, adminTransport, request, remoteAwake, remoteSessions, sshProjects, closeSshProject,
+    taskEvent, adminTransport, request, remoteAwake, remoteSessions, renewSignIn, sshProjects, closeSshProject,
   };
 }
 
@@ -269,11 +273,103 @@ const ofChat = (cwd: string) => ({ cwd, env: expect.objectContaining({ CODEX_THR
 
 const cloudTask = { environmentId: "env-fixture", environmentLabel: "Fixture", branch: "topic", prompt: "Fix it" };
 let cloudNode: http.Server | null = null;
+let localWeb: https.Server | null = null;
+let renewalClock = 0;
 
-afterEach(() => {
+function der(tag: number, ...parts: Buffer[]): Buffer {
+  const body = Buffer.concat(parts);
+  const length = body.length < 128 ? [body.length]
+    : body.length < 256 ? [0x81, body.length]
+    : [0x82, body.length >> 8, body.length & 0xff];
+  return Buffer.concat([Buffer.from([tag, ...length]), body]);
+}
+
+/** A self-signed certificate for `ragon-desktop.localhost`, built in memory without spawning `openssl`. */
+const localWebTls = (() => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const spki = publicKey.export({ type: "spki", format: "der" });
+  const alg = der(0x30, Buffer.from([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+  const host = Buffer.from("ragon-desktop.localhost", "ascii");
+  const name = der(0x30, der(0x31, der(0x30, Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]), der(0x0c, host))));
+  const validity = der(0x30, der(0x17, Buffer.from("250101000000Z")), der(0x17, Buffer.from("491231235959Z")));
+  const san = der(0x30, Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11]), der(0x04, der(0x30, der(0x82, host))));
+  const tbs = der(0x30,
+    der(0xa0, Buffer.from([0x02, 0x01, 0x02])),
+    Buffer.from([0x02, 0x01, 0x01]),
+    alg, name, validity, name, spki,
+    der(0xa3, der(0x30, san)),
+  );
+  const signature = sign("sha256", tbs, privateKey);
+  const certDer = der(0x30, tbs, alg, der(0x03, Buffer.from([0x00]), signature));
+  const lines = certDer.toString("base64").match(/.{1,64}/g) ?? [];
+  return {
+    key: privateKey.export({ type: "pkcs8", format: "pem" }),
+    cert: `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----\n`,
+  };
+})();
+
+afterEach(async () => {
   cloudNode?.close();
   cloudNode = null;
+  closeLocalWebSession();
+  if (localWeb) {
+    const closing = localWeb;
+    localWeb = null;
+    closing.closeAllConnections();
+    await new Promise<void>((resolve) => { closing.close(() => resolve()); });
+  }
 });
+
+/**
+ * A stand-in local `ragon web` that answers 401 on the first `routePath` call, refuses a fresh
+ * `/login` with 403 until `renewSignIn` runs, and answers 200 on the renewed session.
+ */
+async function stubLocalWeb(f: Fixture, routePath: string, answer: unknown) {
+  renewalClock += 61_000;
+  vi.spyOn(performance, "now").mockReturnValue(renewalClock);
+  const webDir = path.join(f.agent, "web");
+  fs.mkdirSync(webDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(webDir, 0o700);
+  fs.writeFileSync(path.join(webDir, "token"), "fixture\n", { mode: 0o600 });
+  const cookies: (string | undefined)[] = [];
+  let signIns = 0;
+  let stale = false;
+  let renewed = false;
+  f.renewSignIn.mockImplementation(async () => {
+    renewed = true;
+  });
+  const server = https.createServer(localWebTls, (req, res) => {
+    if (req.url === routePath) {
+      cookies.push(req.headers.cookie);
+      if (!renewed || req.headers.cookie === "ragon_app_session=s1") {
+        stale = true;
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(answer));
+      return;
+    }
+    signIns += 1;
+    if (stale && !renewed) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "wrong_account", error_description: "Sign in to the app." }));
+      return;
+    }
+    res.writeHead(200, { "Set-Cookie": `ragon_app_session=s${signIns}; HttpOnly` });
+    res.write("{}\n");
+  });
+  localWeb = server;
+  await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+  const { port } = server.address() as AddressInfo;
+  fs.writeFileSync(
+    path.join(webDir, "server.json"),
+    JSON.stringify({ port, desktop_certificate: localWebTls.cert }),
+    { mode: 0o600 },
+  );
+  return cookies;
+}
 
 /** A primary node on the loopback address that gives one answer to every request, and what it was asked. */
 async function stubCloud(agent: string, answer: unknown) {
@@ -668,7 +764,13 @@ const cases = {
       expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(admin, ["night", "run"], { detached: true, stdio: "ignore" });
     })];
   },
-  "automations/request": () => [{ method: "GET", path: "/api/automations" }, value(expect.objectContaining({ automations: [] }))],
+  "automations/request": async (f) => {
+    const cookies = await stubLocalWeb(f, "/api/automations", { automations: [{ id: relative }] });
+    return [{ method: "GET", path: "/api/automations" }, value({ automations: [{ id: relative }] }, () => {
+      expect(f.renewSignIn).toHaveBeenCalledOnce();
+      expect(cookies).toEqual(["ragon_app_session=s1", "ragon_app_session=s3"]);
+    })];
+  },
   "notify/test": () => [{}, value(null, () => expect(desktop.notify).toHaveBeenCalledOnce())],
   "insights": () => [{}, value(expect.objectContaining({ sessions: 0 }))],
   "personal/read": ({ agent }) => [{}, value({ path: path.join(agent, "AGENTS.md"), text: "" })],
@@ -689,7 +791,13 @@ const cases = {
     })];
   },
   "recall/prune": () => [{ keep: [thread] }, value(0)],
-  "monitor/status": () => [{}, value({ state: "unknown", lines: [] })],
+  "monitor/status": async (f) => {
+    const cookies = await stubLocalWeb(f, MONITOR_PATH, { node: { state: "ok" }, items: [] });
+    return [{}, value({ state: "ok", lines: [] }, () => {
+      expect(f.renewSignIn).toHaveBeenCalledOnce();
+      expect(cookies).toEqual(["ragon_app_session=s1", "ragon_app_session=s3"]);
+    })];
+  },
   "voice/transcribe": () => [{ mime: "audio/webm", data }, value({ text: "fixture transcript" })],
   "app/language": () => [{ locale: null }, value(null)],
   "app/menu": ({ own }) => [{ name: "File", x: 1, y: 2 }, value(null, () => {

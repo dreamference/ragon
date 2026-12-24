@@ -17,7 +17,7 @@ use crate::env::{browser_declaration, run_env};
 use crate::limits::Limits;
 use crate::permissions::SKIP_NO_LIVE_APP_SERVER;
 use crate::limits::scope_unit;
-use crate::run::{Host, RunInput, SystemHost, ragon_program, run};
+use crate::run::{Host, RunInput, SystemHost, ragon_program, run_attempts};
 
 /// Parsed arguments of `run-one`.
 #[derive(Debug, PartialEq, Eq)]
@@ -184,7 +184,7 @@ pub fn main_with(args: &[String]) -> i32 {
     let linux = cfg!(target_os = "linux");
     let unit = scope_unit(&input.run_id);
     let spawned_scope = Cell::new(false);
-    let record = run(&input, &host, |cwd, airgapped, unattended_browser| {
+    let record = run_attempts(&input, &host, |cwd, airgapped, unattended_browser| {
         if is_heartbeat {
             // A heartbeat never spawns a private app-server: it could not see another process's
             // live turn on the bound thread and would write into a rollout in use.
@@ -201,6 +201,13 @@ pub fn main_with(args: &[String]) -> i32 {
         // On Linux the memory and time limits are not optional: without a scope no run starts.
         if linux && !scope_works() {
             return Err("systemd-run --user --scope is not available; refusing to run without limits".to_owned());
+        }
+        if spawned_scope.get() {
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "stop", &format!("{unit}.scope")])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
         }
         spawned_scope.set(linux);
         // BR-2: an automation may read pages in the clean browser, read-only, unless the run is

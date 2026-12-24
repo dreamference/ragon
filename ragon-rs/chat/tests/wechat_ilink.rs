@@ -1328,7 +1328,7 @@ fn a_vendor_file_name_is_stripped_of_invisible_characters_and_fits_a_file_system
 //
 // The poller, hub and renderer run for real against the iLink stand-in; the agent is the fake in
 // `rig`, which answers `turn/start` at once and then says nothing until the test sends its events.
-// Each stage is timed from the step that causes it. Bounds are 500 ms or more and best of three.
+// The first two cases freeze Tokio time to check delivery despite a scheduler stall (#1627).
 
 const BOUND: Duration = Duration::from_millis(500);
 
@@ -1342,36 +1342,84 @@ async fn took(what: &str, mut check: impl FnMut() -> bool) -> Duration {
     started.elapsed()
 }
 
-#[tokio::test]
-async fn latency_a_polled_message_becomes_a_turn_inside_the_bound() {
-    let mut best = Duration::MAX;
-    for n in 0..3u64 {
-        let mut rig = rig("lat-turn", false, false).await;
+// A scheduler stall longer than the old latency budget, without loading the host.
+fn stall_runtime() {
+    std::thread::sleep(Duration::from_millis(650));
+}
+
+// Keep Tokio from auto-advancing while the loopback socket is waiting for I/O.
+// Dropping the sender releases the blocking task before the test runtime shuts down.
+fn stop_clock() -> std::sync::mpsc::Sender<()> {
+    tokio::time::pause();
+    let (hold, release) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || release.recv());
+    hold
+}
+
+// A real-time watchdog only diagnoses a stuck stage. The paused Tokio clock
+// prevents a sleep or delayed tick on the message path from satisfying it.
+async fn without_timer(what: &str, action: impl std::future::Future) {
+    let watchdog = async {
         let started = std::time::Instant::now();
-        rig.poll(batch("c1", vec![msg(1 + n, USER, "hello", "ctx-1")])).await;
-        took("turn/start", || !rig.turn_starts().is_empty()).await;
-        best = best.min(started.elapsed());
+        while started.elapsed() < Duration::from_secs(30) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        _ = action => {}
+        _ = watchdog => panic!("waits on a timer or never happens: {what}"),
     }
-    assert!(best < BOUND, "poll -> turn/start took {best:?}, budget {BOUND:?}");
+}
+
+async fn reached(what: &str, mut check: impl FnMut() -> bool) {
+    without_timer(what, async {
+        while !check() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+async fn poll_hello(rig: &mut Rig) {
+    without_timer(
+        "the poll round",
+        rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])),
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn latency_the_first_output_is_typing_and_the_working_line_soon_after_the_message() {
-    let mut typing_best = Duration::MAX;
-    let mut line_best = Duration::MAX;
-    for _ in 0..3 {
-        let mut rig = rig("lat-first", false, false).await;
-        let started = std::time::Instant::now();
-        rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
-        // The agent has said nothing; the hub's own draft is what shows the turn is alive.
-        took("typing", || !rig.stand.calls_to("/ilink/bot/sendtyping").is_empty()).await;
-        typing_best = typing_best.min(started.elapsed());
-        took("the working line", || rig.stand.sent_texts().first().is_some_and(|t| t == "working…")).await;
-        line_best = line_best.min(started.elapsed());
-        assert_eq!(rig.stand.sent_texts().len(), 1, "one progress line, not one per refresh");
-    }
-    assert!(typing_best < BOUND, "message -> typing took {typing_best:?}, budget {BOUND:?}");
-    assert!(line_best < BOUND, "message -> working line took {line_best:?}, budget {BOUND:?}");
+async fn latency_a_polled_message_becomes_a_turn_after_a_scheduler_stall() {
+    let mut rig = rig("lat-turn", false, false).await;
+    let _clock = stop_clock();
+    stall_runtime();
+    poll_hello(&mut rig).await;
+    reached("turn/start", || !rig.turn_starts().is_empty()).await;
+}
+
+#[tokio::test]
+async fn latency_typing_and_the_working_line_appear_after_a_scheduler_stall() {
+    let mut rig = rig("lat-first", false, false).await;
+    let _clock = stop_clock();
+    stall_runtime();
+    poll_hello(&mut rig).await;
+    // The agent has said nothing; the hub's own draft is what shows the turn is alive.
+    reached("typing", || {
+        !rig.stand.calls_to("/ilink/bot/sendtyping").is_empty()
+    })
+    .await;
+    reached("the working line", || {
+        rig.stand
+            .sent_texts()
+            .first()
+            .is_some_and(|t| t == "working…")
+    })
+    .await;
+    assert_eq!(
+        rig.stand.sent_texts().len(),
+        1,
+        "one progress line per turn"
+    );
 }
 
 #[tokio::test]

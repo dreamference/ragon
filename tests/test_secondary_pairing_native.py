@@ -32,14 +32,16 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+from dreamference.node.cluster_tls import PRIMARY_FILE, ClusterTls
 from dreamference.node.join_transport import PAIRING_APPROVE_PATH, PAIRING_REQUESTS_PATH
+from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_requests import PENDING_TTL_S, PairingRequests
 from dreamference.node.secondary_pairing import KEY_GONE
-from dreamference.vllm_server.model_gate_tls import ModelGateTls
+from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, SERVER_KEY, ModelGateTls
 from tests import test_install_mac_node as mac
 from tests.test_cluster_certificates import authority  # noqa: F401 - the real certificate authority
 from tests.test_e2e_node_request import LOOPBACK, PASSWORD, SWITCH, _gate
@@ -96,7 +98,7 @@ class Pair:
         self.service = AccountsService.build(store)
         self.clock = [time.time()]
         self.service.pairing = PairingRequests(store, now=lambda: self.clock[0])
-        accounts = AccountsService.server(self.service, port=0)
+        self.accounts = accounts = AccountsService.server(self.service, port=0)
         threading.Thread(target=accounts.serve_forever, daemon=True).start()
         stack.callback(accounts.server_close)
         stack.callback(accounts.shutdown)
@@ -106,7 +108,8 @@ class Pair:
         assert ModelGateTls.stage(tls, state)
         info = {"node_id": self.id, "name": "box", "primary_id": self.id}
         (state / "node.json").write_text(json.dumps(info))
-        self.port = stack.enter_context(_gate(state, accounts.server_address[1]))
+        self.accounts_port = accounts.server_address[1]
+        self.port = stack.enter_context(_gate(state, self.accounts_port))
         login = {
             "grant_type": "password",
             "client_id": "fixture",
@@ -122,7 +125,9 @@ class Pair:
     def ask(self, method, path, fields=None):
         headers = {"content-type": "application/json", "authorization": f"Bearer {self.token}"}
         body = json.dumps(fields or {}).encode()
-        status, _, answer = self.service.handle(method, path, headers, body)
+        # The server answers the node on its own thread; a request of this thread takes the same turn.
+        with self.accounts.account_request(callback=False):
+            status, _, answer = self.service.handle(method, path, headers, body)
         assert status == HTTPStatus.OK, answer
         return answer
 
@@ -209,6 +214,35 @@ def test_an_approved_request_makes_the_node_a_member(pair):
     own = x509.load_pem_x509_certificate((pair.home / CERTIFICATE).read_bytes())
     names = own.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert any(NODE in name for name in names.get_values_for_type(x509.DNSName))
+
+
+def _gate_as_the_door(pair, tmp_path):
+    """A gate that shows what the primary's door shows: the certificate the root helper signed."""
+    NodeCertificate.ensure_primary(["ragon.local"])
+    own = (ClusterTls.directory() / PRIMARY_FILE).read_bytes()
+    for name, data in (
+        (CA_CERT, ClusterTls.authority_pem().encode()),
+        (SERVER_KEY, own),
+        (SERVER_CERT, own),
+    ):
+        (tmp_path / "tls" / name).write_bytes(data)
+    assert ModelGateTls.stage(tmp_path / "tls", tmp_path / "gate")
+    return _gate(tmp_path / "gate", pair.accounts_port)
+
+
+def test_the_doors_certificate_counts_only_while_it_names_the_primarys_id(pair, tmp_path):
+    """#2095, with the names as the root helper writes them."""
+    with _gate_as_the_door(pair, tmp_path) as pair.port:
+        command = pair.requested()
+        assert pair.approve() in _end(command)[1]
+    assert pair.follows() == pair.id
+    # The certificate of a former primary, under the same authority.
+    (pair.home / ".config/dreamference/primary-jwt.pub.pem").unlink()
+    NodeIdentity.path().write_text(OTHER + "\n")
+    with _gate_as_the_door(pair, tmp_path) as pair.port:
+        code, text = _end(pair.command(), "1\n")
+    assert code == 1 and f"does not name node {pair.id}" in text, text
+    assert pair.waiting() == []
 
 
 def test_ctrl_c_withdraws_the_request(pair):

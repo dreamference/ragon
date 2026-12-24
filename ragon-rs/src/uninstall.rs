@@ -11,8 +11,9 @@
 //!   cannot delete itself, so a detached PowerShell waits for this process to end and removes the
 //!   rest. The desktop app has its own uninstaller (Settings, Apps), and while it is installed its
 //!   firewall rules stay; the sandbox accounts stay too, since upstream Codex may use them.
+//!   The plugin mirror beside `bin` goes too.
 //! - **Linux and macOS** (`install.sh`'s client): the binaries in
-//!   `~/.local/share/dreamference/ragon/bin`, its `VERSION`, and the links in `~/.local/bin`
+//!   `~/.local/share/dreamference/ragon/bin`, its `VERSION`, the plugin mirror, and the links in `~/.local/bin`
 //!   that point there (on a Mac the desktop app install.sh put in Applications stays, as on
 //!   Windows; the installers' record of it goes once the app is gone). `install.sh` writes no PATH line into a shell's rc file, so there is none to
 //!   take out. A node's `ragon` is part of the node (Night Shift, jobs, the web UI), so a node is
@@ -25,7 +26,7 @@
 //! `server remove`),
 //! then `ragon-admin`'s venv (`RAGON_VENV` or `~/.local/share/dreamference/venv`), its link in
 //! `~/.local/bin`, node identity and advertisement state, docs and code runtimes, and the installer
-//! and admin logs and log salt. The release's plugin mirror is removed along with the binaries.
+//! and admin logs and log salt.
 //! The model weights and caches (`~/.cache/dreamference`), the Docker images and the host settings
 //! `sudo ragon-admin node prepare` made stay: they are not Ragon's alone. On Windows the node is
 //! `install.ps1 -Role node -Uninstall`'s (a service, accounts and ACLs: an elevated shell); the
@@ -269,6 +270,12 @@ pub fn elevation_script(command: &str) -> String {
     )
 }
 
+/// Whether `--purge` may remove this `CODEX_HOME`: only `~/.ragon` itself is Ragon's alone. A folder
+/// that the variable names, or that a link leads to, may be Codex's own, or shared (tracker #1722).
+pub fn is_ragons_home(home: Option<&Path>, codex_home: &Path) -> bool {
+    home.is_some_and(|home| codex_home == home.join(".ragon")) && !codex_home.is_symlink()
+}
+
 /// The PowerShell a detached process runs once `pid` (this `ragon`) has exited: it removes the
 /// files left in `dir` (the running `ragon.exe` at least), `dir` and `parent` when empty, and
 /// `purge` with everything in it, and writes what it could not remove to `log`.
@@ -338,6 +345,14 @@ pub fn app_record(bin: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
 #[cfg(windows)]
 pub fn registered_app_dir() -> Option<PathBuf> {
     platform::app_dir()
+}
+
+/// The plugin mirror the installers and the updater put beside `bin`, and a copy that a cut-off one
+/// left there (tracker #1673).
+fn mirror_files(bin: &Path) -> Vec<PathBuf> {
+    let mirror = crate::update::PLUGIN_MIRROR_ASSET;
+    let beside = |name: String| bin.parent().map(|dir| dir.join(name)).filter(|file| file.is_file());
+    [mirror.to_string(), format!(".{mirror}.new")].into_iter().filter_map(beside).collect()
 }
 
 /// The release files present in `dir`, by file name, sorted.
@@ -678,6 +693,7 @@ mod platform {
         let present = release_files_in(bin, &files);
         let install_dir = bin.parent().map(Path::to_path_buf);
         let version = install_dir.as_ref().map(|dir| dir.join("VERSION")).filter(|file| file.is_file());
+        let mirror = mirror_files(bin);
         let link_dir = home.map(|home| home.join(".local").join("bin"));
         let links = link_dir.as_ref().map(|dir| links_into(dir, bin, &files)).unwrap_or_default();
         let record = app_record(bin);
@@ -714,8 +730,6 @@ mod platform {
                         node_trees.push(parent.join(name));
                     }
                 }
-                let mirror = crate::update::PLUGIN_MIRROR_ASSET;
-                node_files.extend([dir.join(mirror), dir.join(format!(".{mirror}.new"))]);
             }
         }
         if let Ok(Some(logs)) = &logs {
@@ -735,9 +749,7 @@ mod platform {
             println!("Kept: the model weights and caches (~/.cache/dreamference), Docker images and the host settings `ragon-admin node prepare` made.");
         }
         plan.push(format!("{} ({} file(s): {})", bin.display(), present.len(), present.join(", ")));
-        if let Some(version) = &version {
-            plan.push(version.display().to_string());
-        }
+        plan.extend(version.iter().chain(&mirror).map(|file| file.display().to_string()));
         match &record {
             Some((_, Some(app))) => println!("{}", kept_app_line(app)),
             Some((file, None)) => plan.push(format!("{} (the record of a desktop app that is gone)", file.display())),
@@ -804,7 +816,7 @@ mod platform {
         {
             left.push(format!("the primary's CA in the system store: {error}; take it out with: {by_hand}"));
         }
-        for path in links.iter().cloned().chain(present.iter().map(|file| bin.join(file))).chain(version).chain(stale_record) {
+        for path in links.iter().cloned().chain(present.iter().map(|file| bin.join(file))).chain(version).chain(mirror).chain(stale_record) {
             if let Err(error) = std::fs::remove_file(&path) {
                 left.push(format!("{}: {error}", path.display()));
             }
@@ -907,6 +919,8 @@ mod platform {
     pub fn run(options: &Options, exe: &Path, bin: &Path, codex_home: Option<&Path>) -> i32 {
         let files = release_files(".exe");
         let present = release_files_in(bin, &files);
+        let own_home = codex_home.filter(|dir| is_ragons_home(ragon_node_locator::home_dir().as_deref(), dir));
+        let purge = own_home.filter(|_| options.purge);
         let app = app_dir();
         let app_installed = app.as_ref().is_some_and(|dir| dir.join("Ragon.exe").is_file());
         // The app's rules go only with the app; while it is installed it still listens.
@@ -930,7 +944,12 @@ mod platform {
         if let Some(file) = &stale_record {
             plan.push(format!("{} (the record of a desktop app that is gone)", file.display()));
         }
+        let mirror = mirror_files(bin);
+        plan.extend(mirror.iter().map(|file| file.display().to_string()));
         match (options.purge, codex_home) {
+            (_, Some(dir)) if own_home.is_none() => {
+                println!("Kept: {} (it may not be Ragon's alone: --purge removes only ~/.ragon, when that is a real folder and CODEX_HOME names no other).", dir.display());
+            }
             (true, Some(home)) => plan.push(format!("{} (--purge: sessions, settings, the remembered node)", home.display())),
             (false, Some(home)) => println!("Kept: {} (sessions, settings; --purge removes it).", home.display()),
             _ => {}
@@ -977,10 +996,14 @@ mod platform {
         if let Some(file) = &stale_record {
             let _ = std::fs::remove_file(file);
         }
+        for file in &mirror {
+            if let Err(error) = std::fs::remove_file(file) {
+                left.push(format!("{}: {error}", file.display()));
+            }
+        }
         let remaining = release_files_in(bin, &files);
         let log = std::env::temp_dir().join("ragon-uninstall-left.txt");
         let _ = std::fs::remove_file(&log);
-        let purge = if options.purge { codex_home } else { None };
         let script = cleanup_script(std::process::id(), bin, &remaining, parent.as_deref(), purge, &log);
         let spawn = |flags: u32| {
             std::process::Command::new("powershell.exe")
@@ -1315,6 +1338,31 @@ mod tests {
         assert!(!kept.contains("$Home2") && !kept.contains("$Parent"));
     }
 
+    /// Tracker #1722: `--purge` on Windows removed whatever folder `CODEX_HOME` named.
+    #[test]
+    fn only_the_ragon_folder_of_this_home_is_ragons_to_purge() {
+        let home = std::env::temp_dir().join(format!("ragon-purge-home-{}", std::process::id()));
+        let own = home.join(".ragon");
+        assert!(is_ragons_home(Some(&home), &own));
+        for other in [home.join(".codex"), home.clone(), own.join("sessions"), home.join("elsewhere").join(".ragon"), PathBuf::from(".ragon")] {
+            assert!(!is_ragons_home(Some(&home), &other), "{} is not Ragon's alone", other.display());
+        }
+        assert!(!is_ragons_home(None, &own), "without a home folder nothing shows whose it is");
+    }
+
+    /// `~/.ragon` that is a link to Codex's folder: what it leads to is not Ragon's.
+    #[cfg(unix)]
+    #[test]
+    fn a_ragon_folder_that_is_a_link_is_not_purged() {
+        let home = std::env::temp_dir().join(format!("ragon-purge-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::os::unix::fs::symlink(home.join(".codex"), home.join(".ragon")).unwrap();
+        let ours = is_ragons_home(Some(&home), &home.join(".ragon"));
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(!ours, "the link leads to Codex's folder");
+    }
+
     #[test]
     fn verbatim_paths_are_written_as_install_ps1_wrote_them() {
         assert_eq!(strip_verbatim(Path::new(r"\\?\C:\Users\Jane\ragon.exe")), PathBuf::from(r"C:\Users\Jane\ragon.exe"));
@@ -1574,8 +1622,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// A client as install.sh leaves it (tracker #700): the binary, `VERSION`, its link and
-    /// `~/.ragon` with a session in it.
+    /// A client as install.sh leaves it (tracker #700): the binary, `VERSION`, the plugin mirror (and
+    /// one of a cut-off update, #1673), its link and `~/.ragon` with a session in it.
     #[cfg(unix)]
     fn client_home(name: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::symlink;
@@ -1587,6 +1635,9 @@ mod tests {
         }
         std::fs::write(bin.join("ragon"), "client").unwrap();
         std::fs::write(bin.parent().unwrap().join("VERSION"), "0.9.12\n").unwrap();
+        for mirror in ["plugins-mirror.tar.zst", ".plugins-mirror.tar.zst.new"] {
+            std::fs::write(bin.parent().unwrap().join(mirror), "m").unwrap();
+        }
         symlink(bin.join("ragon"), home.join(".local/bin/ragon")).unwrap();
         std::fs::write(home.join(".ragon/config.toml"), "c").unwrap();
         std::fs::write(home.join(".ragon/sessions/one.jsonl"), "{}").unwrap();

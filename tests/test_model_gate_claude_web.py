@@ -5,6 +5,7 @@ engine (`fixtures/recorded_engine.py`), `ragon-search`, `ragon-fetch` and `ragon
 """
 
 import asyncio
+import atexit
 import http.client
 import json
 import os
@@ -30,6 +31,8 @@ from test_model_gate import _quiet_start
 from test_model_gate_claude import ASK, OLD, Gate
 from test_model_gate_claude_stream import assembled, kinds, stream
 
+from dreamference.chat.api_sidecars import ApiSidecars
+from dreamference.config import airgapped_resolver
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.mcp_server import web_tools
 from dreamference.node import gate_web_service
@@ -74,18 +77,38 @@ READ = {
 class Node:
     """A gate with its web service and the programs that service runs."""
 
+    _PROGRAMS = ("ragon", "ragon-search", "ragon-fetch")
+    _standins: Path | None = None
+
+    @classmethod
+    def _standin_bin(cls) -> Path:
+        """One wrapper folder for the module so macOS scans each executable inode once."""
+        if cls._standins is None or not cls._standins.is_dir():
+            folder = Path(tempfile.mkdtemp(prefix="q3w-bin-", dir="/tmp"))
+            for name in cls._PROGRAMS:
+                wrapper = folder / name
+                wrapper.write_text(
+                    f'#!/bin/sh\nexec /bin/sh "$RAGON_TEST_NODE_DIR/{name}.sh" "$@"\n',
+                    encoding="utf-8",
+                )
+                wrapper.chmod(0o700)
+            atexit.register(shutil.rmtree, folder, True)
+            cls._standins = folder
+        return cls._standins
+
     def __init__(self, monkeypatch, switched_on=True):
         # A Unix socket's path has a small limit, which a test folder's could pass.
         self.folder = Path(tempfile.mkdtemp(prefix="q3w-", dir="/tmp"))
-        self.bin = self.folder / "bin"
-        self.bin.mkdir()
+        self.bin = self._standin_bin()
         self.gate = Gate(self.folder / "gate", claude_api=switched_on)
         self.engine = self.gate.engine
         self.level("off")
         self.program("ragon-search", {"query": "q", "answers": [], "results": FOUND})
         self.program("ragon-fetch", READ)
+        monkeypatch.setenv("RAGON_TEST_NODE_DIR", str(self.folder))
         monkeypatch.setenv("PATH", f"{self.bin}:/usr/bin:/bin")
         monkeypatch.setattr(web_tools, "BINARY_DIRS", ())
+        monkeypatch.setattr(airgapped_resolver, "RESOLVE_TIMEOUT_SECONDS", 15.0)
         monkeypatch.setattr(
             AirgappedResolver, "binary", classmethod(lambda cls: str(self.bin / "ragon"))
         )
@@ -102,9 +125,9 @@ class Node:
             self.service = serving.result(10)
 
     def script(self, name, body):
-        path = self.bin / name
-        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        staging = self.folder / f".{name}.sh.tmp"
+        staging.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        staging.replace(self.folder / f"{name}.sh")
 
     def level(self, level):
         self.script("ragon", f"echo '{json.dumps({'level': level})}'")
@@ -445,10 +468,29 @@ def test_a_smaller_limit_is_asked_for_when_the_results_took_the_room(node, strea
 )
 def test_the_domain_lists_hold_for_a_search(node, lists, kept):
     body = message(node, False, calls(search("rain")), completion(), tools=[{**SEARCH, **lists}])
-    assert [row["url"] for row in body["content"][1]["content"]] == kept
+    rows = body["content"][1]["content"]
+    assert isinstance(rows, list), rows
+    assert [row["url"] for row in rows] == kept
     asked = node.ran("ragon-search")[0][-1]
     sites = [entry.partition("/")[0] for entry in lists.get("allowed_domains", [])]
     assert asked == "rain" + "".join(f" site:{site}" for site in sites)
+
+
+def test_the_domain_lists_hold_for_a_search_under_slow_level_resolution(monkeypatch):
+    first = Node(monkeypatch)
+    try:
+        first_inodes = [(first.bin / name).stat().st_ino for name in Node._PROGRAMS]
+        first.script("ragon", f"sleep 5.2; echo '{json.dumps({'level': 'off'})}'")
+        test_the_domain_lists_hold_for_a_search(
+            first, {"allowed_domains": ["example.com/lis*"]}, [PAGE]
+        )
+    finally:
+        first.close()
+    second = Node(monkeypatch)
+    try:
+        assert [(second.bin / name).stat().st_ino for name in Node._PROGRAMS] == first_inodes
+    finally:
+        second.close()
 
 
 def test_the_domain_lists_hold_for_a_fetch_and_for_where_it_leads(node):
@@ -1027,6 +1069,8 @@ def systemd(units, monkeypatch):
     monkeypatch.setattr(NodeSettings, "claude_api", classmethod(lambda cls: True))
     monkeypatch.setattr(model_gate.ModelGate, "stop", classmethod(lambda cls, port: None))
     monkeypatch.setattr(model_gate.ModelGate, "stop_accounts", classmethod(lambda cls: True))
+    # The same switch asks docker for the API's side services (#921): none runs here.
+    monkeypatch.setattr(ApiSidecars, "state", classmethod(lambda cls, sidecar: ""))
     assert model_gate.ModelGate.start_web() and machine.runs
     return machine
 

@@ -29,10 +29,12 @@ def test_release_build_runs_remote_conform_and_control_with_zero_skips_enforced(
     assert env.get("RAGON_CONFORM_HERMETIC_PRIMARY") == "1"
     run_script = step["run"]
     assert 'export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"' in run_script
+    assert 'export RAGON_TEST_EXEC_REGISTRY_BINARY="$bin/ragon"' in run_script
     assert 'test -x "$RAGON_CONFORM_RAGON"' in run_script
     assert "tests/test_remote_conform_t*.py" in run_script
     assert "tests/test_remote_control_t15.py" in run_script
     assert "tests/test_remote_control_box_proof.py" in run_script
+    assert "tests/test_model_gate_exec_registry.py" in run_script
     assert '--junitxml="$junit"' in run_script
     assert "junit_counts(Path(sys.argv[1]))" in run_script
     assert "if tests == 0 or skipped or bad:" in run_script

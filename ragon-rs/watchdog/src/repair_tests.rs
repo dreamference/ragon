@@ -121,13 +121,24 @@ impl Machine for Hands {
         RequestResult::Submitted
     }
     fn finish(&mut self, sample: &mut Observation) {
-        if self.0.borrow().updating {
-            sample.window = RecoveryWindow::ManualUpdate;
-        }
+        let updating = self.0.borrow().updating;
+        crate::local::finish_with(sample, Some(updating), self);
     }
     fn escalate(&mut self, action: Action) -> RequestResult {
         self.0.borrow_mut().calls.push(format!("{action:?}"));
         RequestResult::Submitted
+    }
+}
+
+/// No rollback was ever set up on this computer: neither its program nor its record is there.
+impl crate::rollback::Rescue for Hands {
+    fn installed(&mut self) -> bool {
+        false
+    }
+    fn run(&mut self, arguments: &[&str]) -> Option<(i32, String)> {
+        let mut computer = self.0.borrow_mut();
+        computer.calls.push(format!("ragon-rescue {arguments:?}"));
+        None
     }
 }
 
@@ -227,6 +238,31 @@ fn a_service_that_stays_dead_gets_one_restart_and_then_an_alert() {
     bench.fail(Service::NodeMonitor, Unit::Dead);
     assert_eq!(bench.run(3600), Outcome::AlertOnly);
     assert_eq!(bench.calls(), ["restart ragon-node-monitor.service"]);
+}
+
+/// The switch `update_rollback` is off, as it is by default, and nothing of the rollback is there.
+#[test]
+fn without_the_rollback_every_service_is_repaired_and_the_rollback_is_never_called() {
+    for platform in PLATFORMS {
+        for service in SERVICES {
+            let restart = format!("restart {}", manifest::identity(platform, service).name);
+            let bench = Bench::new(platform);
+            let unit = Unit::Dead;
+            bench
+                .computer
+                .borrow_mut()
+                .units
+                .insert(index(service), unit);
+            assert_eq!(bench.run(700), Outcome::Healthy, "{platform:?} {service:?}");
+            assert_eq!(bench.calls(), std::slice::from_ref(&restart));
+
+            // Also not where a rollback would be the next step.
+            let bench = Bench::new(platform);
+            bench.fail(service, Unit::Dead);
+            assert_eq!(bench.run(3600), Outcome::AlertOnly);
+            assert!(bench.calls().iter().all(|call| *call == restart));
+        }
+    }
 }
 
 #[test]

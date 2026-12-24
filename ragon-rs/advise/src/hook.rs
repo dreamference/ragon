@@ -155,9 +155,7 @@ impl Env {
         let millis = |name: &str| var(name).and_then(|v| v.parse::<u64>().ok()).map(Duration::from_millis);
         env.wait = millis("RAGON_ADVISOR_WAIT_MS").unwrap_or(env.wait);
         env.queue_wait = millis("RAGON_ADVISOR_QUEUE_WAIT_MS").unwrap_or(env.queue_wait);
-        if let Some(path) = var("RAGON_ADVISOR_SKIP_FILE") {
-            env.skip_file = PathBuf::from(path);
-        }
+        env.skip_file = skip_file(lookup);
         env.note_old_skip();
         env
     }
@@ -201,6 +199,22 @@ impl Env {
     pub fn hook_timeout_secs(&self) -> u64 {
         self.wait_limit().as_secs() + 30
     }
+}
+
+/// The skip file of a session with this environment: the hook that waits and the key that ends the
+/// wait both take it from here.
+pub fn skip_file(lookup: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
+    var("RAGON_ADVISOR_SKIP_FILE").map(PathBuf::from).unwrap_or_else(|| advisor_home(&var).join("skip"))
+}
+
+/// The user's skip: creates the skip file, or writes it again when it is there. It is never empty,
+/// so that writing it again changes its time on every system.
+pub fn press_skip(file: &Path) -> std::io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(file, "skip\n")
 }
 
 /// How a consult ended when it gave no answer.

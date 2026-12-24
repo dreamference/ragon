@@ -9,10 +9,10 @@
 //! node id (the `ragon` binary's real finder and its id matching are tested in ragon-rs/src/web.rs),
 //! so nothing is advertised on or looked up from the machine's network.
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,24 @@ const CHILD_HOME: &str = "RAGON_WEB_PRIMARY_TEST_HOME";
 const CHILD_ARGS: &str = "RAGON_WEB_PRIMARY_TEST_ARGS";
 const CHILD_PAGES: &str = "RAGON_WEB_PRIMARY_TEST_PAGES";
 const PRIMARY_ID: &str = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
+const SERVE_ATTEMPTS: usize = 8;
+
+fn pick_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn port_was_taken(log: &str, port: u16) -> bool {
+    let prefix = format!("Could not listen on port {port}: ");
+    log.lines().any(|line| {
+        // The test harness of the child writes "test node_child ... " in front, on the same line.
+        let Some((_, code)) = line.split_once(&prefix).and_then(|(_, error)| error.rsplit_once(" (os error ")) else {
+            return false;
+        };
+        code.strip_suffix(')')
+            .and_then(|code| code.parse().ok())
+            .is_some_and(|code| io::Error::from_raw_os_error(code).kind() == io::ErrorKind::AddrInUse)
+    })
+}
 
 /// A node: `ragon web <CHILD_ARGS>` in CHILD_HOME. Does nothing unless the variables are set.
 #[test]
@@ -68,6 +86,8 @@ struct Node {
     port: u16,
     /// The folder of the supervisor that starts this server, if one does.
     node_dir: Option<PathBuf>,
+    /// What a supervisor gives this server besides that.
+    given: Vec<(String, String)>,
 }
 
 impl Drop for Node {
@@ -87,8 +107,7 @@ impl Node {
         if let Some(text) = advertise {
             std::fs::write(home.join(".config/dreamference/node-advertise.json"), text).unwrap();
         }
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Node { log: dir.join(format!("{name}.log")), home, child: None, port, node_dir: None }
+        Node { log: dir.join(format!("{name}.log")), home, child: None, port: pick_port(), node_dir: None, given: Vec::new() }
     }
 
     fn command(&self, args: &str, pages: &str) -> Command {
@@ -101,6 +120,8 @@ impl Node {
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env_remove("RAGON_NODE_DIR")
+            .env_remove("RAGON_NODE_STATE_DIR")
+            .envs(self.given.iter().cloned())
             .stdin(Stdio::null());
         if let Some(dir) = &self.node_dir {
             command.env("RAGON_NODE_DIR", dir);
@@ -108,8 +129,23 @@ impl Node {
         command
     }
 
-    /// `ragon web serve --port <port>` in the background.
+    /// Starts `ragon web serve` and waits until it is ready, retrying if another process took the port.
     fn serve(&mut self, pages: &str) {
+        for attempt in 1..=SERVE_ATTEMPTS {
+            self.spawn(pages);
+            let Err(status) = self.wait_serving() else {
+                return;
+            };
+            self.child = None; // try_wait already reaped the child.
+            let log = self.output();
+            if attempt == SERVE_ATTEMPTS || !port_was_taken(&log, self.port) {
+                panic!("serving: the node ended at start ({status}) on attempt {attempt}\n{log}");
+            }
+            self.port = pick_port();
+        }
+    }
+
+    fn spawn(&mut self, pages: &str) {
         let log = std::fs::File::create(&self.log).unwrap();
         let child = self
             .command(&format!("serve --port {}", self.port), pages)
@@ -130,28 +166,28 @@ impl Node {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
 
-    /// Waits until `ready` holds, failing with the node's output if it ends or takes a minute.
-    fn wait(&mut self, what: &str, ready: impl Fn(&Node) -> bool) {
+    /// Waits for the page server's start line or, on a secondary, its one line; both write the
+    /// server record (the gate's HTTPS restart reads it). A listening socket alone can belong to
+    /// the process that took the port.
+    fn wait_serving(&mut self) -> Result<(), ExitStatus> {
         let started = Instant::now();
-        while !ready(self) {
-            if let Some(status) = self.child.as_mut().and_then(|child| child.try_wait().unwrap()) {
-                panic!("{what}: the node ended at start ({status})\n{}", self.output());
+        let record = auth::state_dir(&self.home.join(".ragon")).join("server.json");
+        loop {
+            if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                return Err(status);
             }
-            assert!(started.elapsed() < Duration::from_secs(60), "{what}: not ready after 60 s\n{}", self.output());
+            let said = self.output();
+            if record.exists()
+                && (said.contains("Ragon web server on")
+                    || said.contains("This node is not the primary")
+                    || said.contains("is not paired"))
+                && TcpStream::connect(("127.0.0.1", self.port)).is_ok()
+            {
+                return Ok(());
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "serving: not ready after 60 s\n{said}");
             std::thread::sleep(Duration::from_millis(50));
         }
-    }
-
-    /// Waits for the page server's start line or, on a secondary, its one line; both write the
-    /// server record (the gate's HTTPS restart reads it).
-    fn wait_serving(&mut self) {
-        let record = auth::state_dir(&self.home.join(".ragon")).join("server.json");
-        self.wait("serving", |node| {
-            let said = node.output();
-            record.exists() && (said.contains("Ragon web server on") || said.contains("This node is not the primary") || said.contains("is not paired"))
-        });
-        let port = self.port;
-        self.wait("listening", |_| TcpStream::connect(("127.0.0.1", port)).is_ok());
     }
 }
 
@@ -213,12 +249,10 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
     let dir = scratch("two");
     let mut primary = Node::new(&dir, "primary", Some(r#"{"advertise": true, "auth": "primary"}"#));
     let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+    primary.serve("");
     let primary_url = format!("http://127.0.0.1:{}", primary.port);
     let pages = format!("{PRIMARY_ID}={primary_url}");
-    primary.serve(&pages);
     secondary.serve(&pages);
-    primary.wait_serving();
-    secondary.wait_serving();
 
     // The primary serves the page and answers.
     let page = request(primary.port, "GET", "/");
@@ -284,7 +318,6 @@ fn a_secondary_whose_primary_cannot_be_found_says_so_in_one_plain_line() {
     let dir = scratch("lost");
     let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"primary": "{PRIMARY_ID}"}}"#)));
     secondary.serve("");
-    secondary.wait_serving();
     assert!(secondary.output().contains("cannot be found"), "{}", secondary.output());
     let answer = request(secondary.port, "GET", "/");
     assert_eq!(answer.status, 503, "{}", answer.body);
@@ -298,13 +331,27 @@ fn a_secondary_whose_primary_cannot_be_found_says_so_in_one_plain_line() {
 }
 
 #[test]
+fn a_single_node_retries_when_its_port_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = Node::new(dir.path(), "single", None);
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken_port = occupied.local_addr().unwrap().port();
+    node.port = taken_port;
+
+    node.serve("");
+
+    assert_ne!(node.port, taken_port);
+    assert_eq!(request(node.port, "GET", "/").status, 401);
+    drop(occupied);
+}
+
+#[test]
 fn a_single_node_serves_its_own_page_as_before() {
     let dir = scratch("single");
     // No settings file at all, and a lone advertised node: both are single.
     for (name, advertise) in [("bare", None), ("advertised", Some(r#"{"advertise": true}"#))] {
         let mut single = Node::new(&dir, name, advertise);
         single.serve(&format!("{PRIMARY_ID}=http://127.0.0.1:9"));
-        single.wait_serving();
         assert!(single.output().contains("Ragon web server on"), "{}", single.output());
         assert_eq!(request(single.port, "GET", "/").status, 401, "{name}: the sign-in page");
         assert_eq!(request(single.port, "GET", "/healthz").status, 401, "{name}");
@@ -320,7 +367,6 @@ fn an_unpaired_node_serves_nothing_and_says_how_to_pair_until_it_is_paired() {
     let pages = format!("{PRIMARY_ID}=http://192.0.2.7:3100");
     let mut node = Node::new(&dir, "node", Some(r#"{"advertise": true, "unpaired": true}"#));
     node.serve(&pages);
-    node.wait_serving();
     assert!(!node.output().contains("Ragon web server on"), "{}", node.output());
     for (method, path) in [("GET", "/"), ("GET", "/healthz"), ("POST", "/api/threads"), ("GET", "/bridge.js"), ("GET", "/api/automations"), ("POST", "/pair")] {
         let answer = request(node.port, method, path);
@@ -359,7 +405,6 @@ fn a_page_that_already_runs_closes_when_its_machine_starts_to_wait() {
     let dir = scratch("waits");
     let mut node = Node::new(&dir, "node", None);
     node.serve("");
-    node.wait_serving();
     assert!(node.output().contains("Ragon web server on"), "{}", node.output());
     assert_eq!(request(node.port, "GET", "/pair.css").status, 200);
     let settings = node.home.join(".config/dreamference/node-advertise.json");
@@ -469,7 +514,6 @@ fn a_node_that_its_service_paired_is_closed_too() {
     std::fs::create_dir_all(&folder).unwrap();
     node.node_dir = Some(dir.clone());
     node.serve("");
-    node.wait_serving();
     let open = |node: &Node| assert_eq!(request(node.port, "GET", "/").status, 401, "it shows its sign-in page");
     open(&node);
     std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
@@ -505,9 +549,48 @@ fn a_node_that_its_service_paired_is_closed_too() {
     let mut later = Node::new(&dir, "web", None);
     later.node_dir = Some(dir.clone());
     later.serve("");
-    later.wait_serving();
     closed(&later);
     drop(later);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tracker #1968: two services keep their folders in one, and the server took the one with the usual
+/// name for its own. Each server gets what the supervisor of its service gives a sidecar.
+#[test]
+fn a_server_goes_by_the_pairing_of_the_service_that_started_it() {
+    use ragon_remote_node::primary_pin;
+    use ragon_supervisor::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
+    let dir = scratch("two-services");
+    let policy = Policy::parse(include_str!("../../supervisor/sidecars/policy.json"), "policy").unwrap();
+    let mut wrong = Vec::new();
+    for (case, paired) in ["node", "two"].into_iter().enumerate() {
+        let root = dir.join(format!("root-{case}"));
+        let state = root.join(paired);
+        let (pin, folder) = (primary_pin::path(&state), cluster_certificate::directory(&state));
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+        for file in [TRUST_FILE, NODE_FILE] {
+            std::fs::write(folder.join(file), "x").unwrap();
+        }
+        for service in ["node", "two"] {
+            let own = root.join(service);
+            std::fs::create_dir_all(&own).unwrap();
+            // A sidecar of a descriptor, and one that the launcher hands over: its folder is the service's own.
+            for data_root in [&root, &own] {
+                let folders = Folders { install: PathBuf::new(), data_root: data_root.clone(), state: own.clone() };
+                let plan = Descriptor::process("web", &["ragon".into()]).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders);
+                let mut node = Node::new(&dir, &format!("web-{case}-{service}-{}", data_root == &root), None);
+                node.given = ragon_supervisor::sidecar_run::base_env(&plan.unwrap());
+                node.serve("");
+                let status = request(node.port, "GET", "/").status;
+                if status != if service == paired { 403 } else { 401 } {
+                    wrong.push(format!("{paired} is paired, {service} started it in {data_root:?}: {status}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -522,8 +605,6 @@ fn a_real_node_sends_browsers_to_the_primary_and_refuses_programs() {
     let mut later = Node::new(&dir, "later", Some(r#"{"advertise": true}"#));
     node.serve(&pages);
     later.serve(&pages);
-    node.wait_serving();
-    later.wait_serving();
     assert_eq!(request(later.port, "GET", "/").status, 401, "a single box shows its sign-in page");
     pair(&later.home);
 

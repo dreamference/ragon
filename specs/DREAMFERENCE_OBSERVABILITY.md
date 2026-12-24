@@ -52,6 +52,34 @@ with unknown fields or invalid types. The local writer may project the approved 
 into the existing readable format; its OpenTelemetry library stays behind the typed writer.
 The feature switch is `[features] telemetry`, off by default. O-B0 exercises both
 states: off creates no telemetry socket or file, and on exercises the local writer.
+Export (O6, O7) has a switch of its own, `[features] telemetry_export`, also off by default. It needs
+`telemetry` on, a collector set with the admin action `telemetry.export.set`, and the air gap off.
+`ragon-telemetry-export` is the only program that connects; the supervisor starts it with an empty
+environment. This first version sends over HTTPS only, also on the home LAN, and it runs where the
+supervisor in Rust runs the writer: on a Mac or a Windows node. The gauges of the node monitor stay on
+the machine.
+
+A record leaves only with `exportable: true`, the optional field its producer sets when it knew the
+session and the folders of the turn and the air gap was off there from the turn's beginning until the
+record was made. The web service and the launcher set it; records of messengers, the desktop app and
+the gate stay local until they do. Setting the collector looks its name up once and stores the
+addresses as approved: an answer with any other address ends the export until the collector is set
+again. It is refused, and nothing is looked up, while the air gap would hold an export. A batch counts
+as sent only when the collector's whole answer was read and refuses no record. A file created, removed
+or renamed in the folder of the project's policy file during a turn keeps
+that turn local too: a policy may have come and gone. Admin reports the air gap as on after the next
+exporter has answered that it reads it as on. A refusal is written down beside the collector's settings:
+until an exporter gives that answer or the admin sets the air gap off, Admin says "not confirmed",
+nothing is exported, and the supervisor starts an exporter only to answer a new request. With a switch off
+or without a collector no exporter can answer, and Admin reports the air gap as on; the question is kept,
+and the next exporter answers it before it may connect; if the policy files say off again by then, the
+question is moot. An exporter sends nothing while the policy files say on, also when
+`DREAMFERENCE_RAGON_AIRGAPPED` says off where it runs: for the export the variable can only tighten.
+The exporter's home folder may be another one than Admin's. So Admin writes the path of its policy file to
+`admin-policy` in the folder of the collector's settings at every change of the air gap, also where the
+exporter is not installed, and reports no success without it; setting a collector writes it too where
+none is and the policy file exists. Nothing removes it. The exporter reads that file beside its own policy files and sends only when all of them
+allow it; one that is missing or cannot be read counts as on.
 
 | Field | Type and scope |
 |---|---|

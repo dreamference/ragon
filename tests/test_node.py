@@ -1114,7 +1114,9 @@ def test_every_program_that_looks_for_the_node_asks_the_nodes_service(entry):
     # Tracker #1821: a Mac or Windows node's service keeps the pin, and no person's home names the
     # primary. A program that does not ask it takes this machine's own server.
     repo = Path(__file__).resolve().parent.parent
-    assert ASKS_THE_SERVICE[entry] in (repo / entry).read_text(encoding="utf-8")
+    # rustfmt may break the call over several lines and then ends its arguments with a comma.
+    code = re.sub(r"\s+", "", (repo / entry).read_text(encoding="utf-8")).replace(",)", ")")
+    assert re.sub(r"\s+", "", ASKS_THE_SERVICE[entry]) in code
 
 
 def test_no_other_crate_looks_for_the_node():

@@ -67,11 +67,15 @@ class SpeechSidecar:
         Returns:
             List[str]: The argv: on the sidecar network, published on loopback only.
         """
+        # Imported here: the web tools load this module without the model server's.
+        from dreamference.vllm_server.vllm_server_manager import TELEMETRY_OPT_OUT_ARGS
+
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("speech"), "--name", STT_CONTAINER_NAME,
             *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             "-p", f"127.0.0.1:{STT_HOST_PORT}:8000",
             "-v", f"{STT_CACHE_VOLUME}:/home/ubuntu/.cache/huggingface",
+            *TELEMETRY_OPT_OUT_ARGS,
             STT_IMAGE,
         ]  # fmt: skip
 
@@ -199,6 +203,23 @@ class SpeechSidecar:
         return True
 
     @classmethod
+    def fetch_script(cls, model: str) -> str:
+        """The shell script that, inside the server's container, fetches a model it does not list.
+
+        Args:
+            model (str): The model's id.
+
+        Returns:
+            str: The script: it waits for the server and asks for the model at most once.
+        """
+        wait = " ".join(cls._until_it_listens())
+        return (
+            f"models=$(curl -sSf {wait} {STT_MODELS_URL}) || exit 1; "
+            f"case $models in *'\"{model}\"'*) exit 0;; esac; "
+            f"exec curl -sSf --max-time {STT_FETCH_LIMIT_S} -X POST {STT_MODELS_URL}/{model}"
+        )
+
+    @classmethod
     def _fetch_model_in_background(cls) -> bool:
         """Leaves `_fetch_model`'s steps in the container, to run there by themselves.
 
@@ -208,12 +229,7 @@ class SpeechSidecar:
         Returns:
             bool: True once Docker started it; its own outcome is not known here.
         """
-        wait = " ".join(cls._until_it_listens())
-        script = (
-            f"models=$(curl -sSf {wait} {STT_MODELS_URL}) || exit 1; "
-            f"case $models in *'\"{STT_MODEL}\"'*) exit 0;; esac; "
-            f"exec curl -sSf --max-time {STT_FETCH_LIMIT_S} -X POST {STT_MODELS_URL}/{STT_MODEL}"
-        )
+        script = cls.fetch_script(STT_MODEL)
         started = subprocess.run(
             ["docker", "exec", "-d", STT_CONTAINER_NAME, "sh", "-c", script],
             capture_output=True,

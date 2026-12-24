@@ -25,13 +25,7 @@ PLACEHOLDER = re.compile(r"[\[\]{}…]|\.\.\.")
 SHELL = {"", "sh", "bash", "shell", "console", "zsh"}
 # Documented but not in the launcher yet (ticket in the rel11 cli-docs-parity report).
 KNOWN_GAPS = {("ide", "install")}
-UNLISTED = [
-    ("login", "sessions"),
-    ("login", "status"),
-    ("login", "--reset-pin"),
-    ("ide-bridge", "--features"),
-]
-# `ragon login` looks for a node before it prints its help: this address spares it the search.
+# No command here may search the network for a node: this address spares it that.
 NODE = {"DREAMFERENCE_VLLM_HOST": "http://127.0.0.1:9"}
 # `ragon server` is the Windows and Mac node's supervisor: the Linux launcher refuses it by design.
 PLATFORM_ONLY = {"server": "darwin"}
@@ -290,14 +284,12 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
 def refusals(
     binary: str,
     commands: list[tuple[str, int, list[str]]],
-    gaps: set[tuple[str, ...]] | None = None,
 ) -> list[str]:
     """Documented commands whose subcommand path or flags the real launcher does not know."""
     bad = []
-    gaps = KNOWN_GAPS | set(UNLISTED) if gaps is None else gaps
     for name, number, argv in commands:
         if (
-            tuple(argv[:2]) in gaps
+            tuple(argv[:2]) in KNOWN_GAPS
             or PLATFORM_ONLY.get(argv[0], sys.platform) != sys.platform
             or argv[0] in NEEDS_SETUP
         ):
@@ -354,19 +346,24 @@ def test_every_documented_command_and_flag_is_known_to_the_real_launcher() -> No
 
 
 @pytest.mark.installed_binary
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #1504: usage omits documented commands and flags",
+@pytest.mark.parametrize(
+    "words",
+    [["login"], ["login", "sessions"], ["logout"], ["sessions"], ["ide-bridge"]],
+    ids=" ".join,
 )
-@pytest.mark.parametrize("start", UNLISTED, ids=" ".join)
-def test_the_usage_names_the_documented_command(start: tuple[str, str]) -> None:
-    """When one passes, take it out of UNLISTED: the documented commands are then checked again."""
-    shown = [c for c in documented_commands() if tuple(c[2][:2]) == start]
-    if not shown:
-        raise LookupError(f"no page shows `ragon {' '.join(start)}`")
-    bad = refusals(launcher(), shown, gaps=set())
-    assert not bad, bad
+@pytest.mark.parametrize("flag", ["--help", "-h"])
+def test_help_is_there_without_a_node(words: list[str], flag: str, tmp_path: Path) -> None:
+    """Bug #1504: a new home and no node address. The usage is the launcher's own, not Codex's."""
+    run = subprocess.run(
+        [launcher(), *words, flag],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+        env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]},
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith(f"usage: ragon {words[0]}"), run.stdout + run.stderr
 
 
 @pytest.mark.installed_binary

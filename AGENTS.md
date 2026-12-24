@@ -11,7 +11,7 @@ ragon-search "your query here"              # search; -n N for more results (def
 ragon-fetch "https://example.com"           # fetch a page as readable text
 ```
 
-Prefer them to `curl` or `wget` for reading the web; sandboxed commands have the network unless `/airgapped on`. There is no web search *tool*; search is a shell command. The full instructions are appended to the system prompt by the `ragon` launcher (`WEB_ACCESS_INSTRUCTIONS` in `ragon-rs/src/lib.rs`), so they apply in every workspace; this section is a pointer, not a copy.
+Prefer them to `curl` or `wget` for reading the web; sandboxed commands have the network unless `/airgapped on`. There is no web search *tool*; search is a shell command. The full instructions are appended to the system prompt by the `ragon` launcher (`WEB_ACCESS_INSTRUCTIONS` in `ragon-rs/src/lib.rs`); this section is only a pointer.
 
 ## Project
 
@@ -25,7 +25,7 @@ The venv is at `.venv/`. Use `.venv/bin/python` explicitly; there is no activati
 # Install (editable)
 .venv/bin/pip install -e .
 
-# Full test suite (~2 min, no GPU, Docker or model server: every hardware, subprocess and server call is mocked)
+# Full test suite (~2 min, offline: every hardware, subprocess and server call is mocked)
 .venv/bin/python -m pytest tests/ -q
 
 # Single file / single test
@@ -35,7 +35,7 @@ The venv is at `.venv/`. Use `.venv/bin/python` explicitly; there is no activati
 # Build and install ragon, ragon-search/ragon-fetch, ragon-code and ragon-docs (stamped; --force rebuilds)
 ragon-admin codex build
 
-# Docs (mkdocs-material; CI publishes to GitHub Pages on push to main)
+# Docs (mkdocs-material; CI publishes on push to main)
 mkdocs serve
 ```
 
@@ -48,11 +48,11 @@ Rust and TypeScript tests, each in its own place:
 - `desktop/electron` and `desktop/ui`: `npm test`; `npm run e2e` in `desktop/electron` needs a display and `npm run package` first.
 - Codex's own tests on the patched tree: `ragon-admin codex test`.
 
-ruff and mypy (pinned in setup.py's `dev` extra: `.venv/bin/pip install -e .[dev]`) run inside the suite as a ratchet, `tests/test_code_quality.py` and `tests/test_typing.py`: no count per file and rule may rise, and a new file must be formatted and clean (`.venv/bin/ruff format <file> && .venv/bin/ruff check --fix <file>` fixes most findings). Details: [docs/dev/testing.md](docs/dev/testing.md#the-code-standard-ratchet).
+ruff and mypy (pinned in setup.py's `dev` extra: `.venv/bin/pip install -e .[dev]`) run inside the suite as a ratchet, `tests/test_code_quality.py` and `tests/test_typing.py`: no count may rise, and a new file must be formatted and clean (`.venv/bin/ruff format <file> && .venv/bin/ruff check --fix <file>` fixes most). Details: [docs/dev/testing.md](docs/dev/testing.md#the-code-standard-ratchet).
 
 ## Gotchas: the hard rules
 
-- **Tests never touch the real machine.** `tests/conftest.py` gives every test its own `HOME`, re-points every `dreamference` module path computed at import under the real home into the test's home, fails any real `docker` command that changes something (reads like `docker info` stay allowed), fails any spawn of the installed `ragon` (or anything under `~/.local/bin` and the install directory) and any connection to the model server's ports (8000, 18000), and stubs `GoogleService.start` (restore it from the `REAL_*` name in conftest to test it). Stand-ins, the one `installed_binary` test and opt-ins: testing.md. Details and history: [docs/dev/testing.md](docs/dev/testing.md).
+- **Tests never touch the real machine.** `tests/conftest.py` gives every test its own `HOME`, re-points module paths computed at import into it, fails any real `docker` command that changes something (reads like `docker info` stay allowed), fails any spawn of the installed `ragon` (or anything under `~/.local/bin` and the install directory) and any connection to the model server's ports (8000, 18000), and stubs `GoogleService.start` (restore it from the `REAL_*` name in conftest to test it). Stand-ins, the one `installed_binary` test and opt-ins: testing.md. Details and history: [docs/dev/testing.md](docs/dev/testing.md).
 - **`codex/` is never modified, and cargo never runs inside it**: even `cargo tree` rewrites the submodule's `Cargo.lock`. Changes to Codex are small numbered patches in `codex-patches/` under a size cap (`test_the_patches_stay_small`, raised only explicitly) or code in `ragon-rs/`. No `--locked` for the Codex build. Details: [docs/dev/codex-build.md](docs/dev/codex-build.md).
 - **`ragon` is never upstream `codex`.** `CodexInstaller` resolves the built path only; a fallback to a `codex` on PATH would silently bring back the unbranded agent.
 - **Host safety.** On unified memory a model load can freeze the whole host. Keep both layers, `check_host_safety()` before a load and the PSI watchdog during it, when touching `start_server()`; anything that runs beside a resident model server (indexing, sidecars) must bound its memory. Details: [docs/dev/host-safety.md](docs/dev/host-safety.md).
@@ -178,6 +178,7 @@ Use `rg -n "^class Foo"` for a definition and `ast-grep` for call sites by shape
 - [airgapped.md](docs/dev/airgapped.md): `/airgapped`
 - [skills.md](docs/dev/skills.md): skills from other agents
 - [night-shift.md](docs/dev/night-shift.md): Night Shift
+- [automations.md](docs/dev/automations.md): scheduled automations, sidecar, admission and the `night` kind
 - [swe-bench.md](docs/dev/swe-bench.md): the SWE-bench harness
 - [node.md](docs/dev/node.md): clients, nodes, pairing and jobs
 - [desktop.md](docs/dev/desktop.md): the Electron desktop app

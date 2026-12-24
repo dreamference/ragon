@@ -1,8 +1,9 @@
 # Scheduled tasks
 
 Run a prompt on a calendar, such as a dependency check every Monday, and read the results in one
-**Scheduled** inbox. Scheduled tasks run on Linux only: on a Mac or on Windows the desktop app does
-not save a new one, and marks those already saved as not running.
+**Scheduled** inbox. Automations created in Codex run in Ragon too. Scheduled tasks run on Linux
+only: on a Mac or on Windows the desktop app does not save a new one, and marks those already saved
+as not running.
 
 ## Create one
 
@@ -14,9 +15,18 @@ ragon automations add --name "Monday check" --cwd ~/code/shop \
 ragon automations list
 ```
 
-The calendar is written as an `RRULE`, the format calendar applications use. Each run works in a
-fresh git worktree, so your checkout is not touched. Add `--local` to work in the folder itself.
-A run stops after 30 minutes; `--max-minutes` sets 1 to 90.
+The calendar is written as an `RRULE`, the format calendar applications use (`MINUTELY`, `HOURLY`,
+`DAILY`, `WEEKLY`, `MONTHLY` or `YEARLY`, with the usual `BY*` parts; heartbeats fire at least
+5 minutes apart). Each run works in a fresh git worktree, so your checkout is not touched. Add
+`--local` to work in the folder itself; a folder that is not a git repository always runs locally.
+
+- `--cwd` repeats for up to ten projects; each project gets its own run in turn.
+- `--prompt-file <path>` reads a long prompt from a file instead of `--prompt`.
+- `--model` and `--effort` pick the model and reasoning effort; without them the node's default
+  model runs it.
+- `--notify findings|always|never` sets when a notification is sent, and `--paused` creates the
+  automation paused.
+- A run stops after 30 minutes; `--max-minutes` sets 1 to 90.
 
 In the desktop app, **Scheduled** in the sidebar shows the same tasks and their results once you
 [switch automations on](../apps/desktop/automations.md).
@@ -28,18 +38,37 @@ Scheduled tasks cannot open web pages unless
 
 ```bash
 ragon automations show <id>     # settings, next runs and history
+ragon automations edit <id>     # open the TOML in $VISUAL or $EDITOR and validate on close
 ragon automations run <id>      # run it now
 ragon automations pause <id>
-ragon automations resume <id>
-ragon automations rm <id>       # kept in the trash for 30 days
-ragon automations doctor        # why nothing ran
+ragon automations resume <id>   # restarts scheduling without catching up missed times
+ragon automations rm <id>       # kept in ~/.ragon/automations-trash/ for 30 days
+ragon automations import        # copy ~/.codex/automations in as PAUSED
+ragon automations doctor        # last scheduler tick, invalid files and blockers
 ```
+
+Add `--json` to `list`, `show`, `pause`, `resume`, `run`, `rm`, `import` or `doctor` for scripts.
+
+`ragon automations import` copies your automations from `~/.codex/automations` (or `--from <dir>`)
+without changing the originals. Every imported automation arrives **PAUSED**: read it first, then
+resume it when you want it to run.
 
 Tasks fire while `ragon web` is running. Without it, run `ragon automations serve`.
 
 On Linux, `ragon automations enable` keeps that loop running as a user service; `--dry-run` shows
 what it would write and run. It is off until `config.toml` has `automations_wave2 = true` under
 `[features]`.
+
+## What a run may do
+
+A run uses the permissions your default already gives you, not more. Codex's recommended setting
+for unattended work is `workspace-write`, which lets a run edit files in its project and nothing
+outside it; if your default is full access, unattended runs have full access too and the create
+form says so.
+
+At `/airgapped` `on`, a run's sandbox has no network. A run whose default is full access is skipped
+and the run record says why; a run that tries a web search or external connection notes the failure
+in its output; and the scheduler sends no notifications while `/airgapped` is `on`.
 
 ## Get results on your phone
 
@@ -55,6 +84,31 @@ bridge = true
 and the number of changed files, never the answer or file contents. Nothing is sent while
 `/airgapped` is on. Remove the line to stop the messages.
 
+From a paired messenger bridge you can also manage automations directly:
+
+- `/auto list` — list automations and their state
+- `/auto show <id>`, `/auto pause <id>`, `/auto resume <id>`, `/auto run <id>`
+
+When Ragon asks to confirm an action from the phone, reply `YES` to allow it or `NO` to refuse.
+
 For work that should only happen while you sleep, use [Night Shift](overview.md). If you set up Night
-Shift repeats before and want to see them in Scheduled, run `ragon-admin night migrate`
-(`--undo` reverses it).
+Shift repeats before and want to see them in Scheduled, convert them and undo losslessly at any
+time when a night is not running:
+
+```bash
+ragon-admin night migrate
+ragon-admin night migrate --undo
+```
+
+## When a run does not happen
+
+- **The machine was off.** A standalone automation catches up once when the machine returns if it
+  is less than 12 hours late (or one period, if shorter); older misses are recorded as `missed`.
+- **A benchmark or GPU job is running.** The run is skipped with "benchmark running" and caught up
+  afterwards.
+- **The model server is down.** Ragon retries every 5 minutes for up to 30 minutes, then skips with
+  "model down".
+- **The project folder is gone.** The run is skipped with "project not found".
+
+Every skip is recorded in the run's history, and three skips in a row put one item in the
+**Scheduled** inbox so you know. Run `ragon automations doctor` first when nothing seems to fire.

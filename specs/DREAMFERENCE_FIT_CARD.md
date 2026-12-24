@@ -217,7 +217,7 @@ Ragon fit check (release 0.9.11)
   Next: install the node:  curl -fsSL …/install.sh | sh -s -- --role node
 ```
 
-A "client only" answer names the next step as installing the client and, where a node is on the network, using it; it never suggests forcing a node install.
+A "client only" answer names the next step as installing the client and, where a node is on the network, using it; it never suggests forcing a node install. One exception (decision of 2026-12-24): on an M5 or later Mac with 16 GB to less than 48 GB the answer stays "client only" and adds that the Mac can be installed as a node by hand with `install.sh --role node`, for one short conversation at a time; the installer then installs the node and says that the fit check counts this Mac as a client.
 
 ### 6.4 In the installer
 
