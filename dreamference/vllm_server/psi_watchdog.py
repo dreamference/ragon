@@ -37,6 +37,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from shutil import which
 from typing import Final
 
 PSI_MEMORY_PATH: Final[str] = "/proc/pressure/memory"
@@ -78,6 +79,8 @@ HTTP_STATUS_PARTS: Final[int] = 2
 HTTP_OK_MIN: Final[int] = 200
 HTTP_OK_END: Final[int] = 300
 DOCKER_KILL_TIMEOUT_S: Final[float] = 10.0
+DOCKER_KILL_ACTION: Final[str] = "kill?signal=SIGKILL"
+DOCKER_NOT_RUNNING: Final[str] = "false"
 
 # How many times to try turning the container name into a cgroup path before settling for the
 # `docker kill` fallback. Resolution costs a fork, and the loop runs for the life of the server —
@@ -152,7 +155,7 @@ class MemoryPressureWatchdog:
             sustained_pct (float): `full avg60` percentage that trips on sight.
             sample_interval_s (float): Delay between samples.
             on_trip (Optional[Callable[[str, float, float], None]]): Called with (reason, pressure,
-                seconds held) when the watchdog fires, before the container is killed. `reason` is
+                seconds held) after the watchdog successfully kills the container. `reason` is
                 one of TRIP_REASON_SPIKE or TRIP_REASON_SUSTAINED.
         """
         self.container_name = container_name
@@ -339,10 +342,34 @@ class MemoryPressureWatchdog:
         """
         self.tripped = True
 
-        # Kill before reporting. Printing means acquiring a lock and touching stdout, and under
-        # this much stall that can take seconds the host does not have; the memory has to come
-        # back first and the explanation can follow.
-        self.killed = self._kill()
+        line = (
+            f"memory stalled {pressure:.0f}% of the last {held_for_s:.0f}s ({reason}); "
+            f"kill requested for '{self.container_name}'"
+        )
+        with contextlib.suppress(OSError, ValueError):
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+        with contextlib.suppress(OSError, RuntimeError):
+            path = pathlib.Path.home() / ".local/state/ragon/psi-trips.log"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as log:
+                log.write(line + "\n")
+
+        # Start delivery now, but do not wait for the coordinator's inbox before killing.
+        inbox = None
+        with contextlib.suppress(OSError):
+            if executable := which("coord-inbox"):
+                inbox = subprocess.Popen(
+                    [executable, "add", f"psi-watchdog: {line}"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        try:
+            self.killed = self._kill()
+        finally:
+            if inbox is not None:
+                self._reap_inbox(inbox)
 
         if self.killed and self._on_trip is not None:
             with contextlib.suppress(Exception):
@@ -359,6 +386,17 @@ class MemoryPressureWatchdog:
                     f"     docker kill {self.container_name}\n"
                     "\n"
                 )
+                sys.stdout.flush()
+
+    @staticmethod
+    def _reap_inbox(inbox: subprocess.Popen[bytes]) -> None:
+        """Reaps the best-effort inbox child without waiting indefinitely."""
+        try:
+            inbox.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                inbox.kill()
+                inbox.wait(timeout=1)
 
     def _kill(self) -> bool:
         """Frees the container's memory as fast as the host allows.
@@ -438,9 +476,9 @@ class MemoryPressureWatchdog:
         """Asks dockerd to SIGKILL the container over its unix socket, without forking.
 
         Returns:
-            bool: True if dockerd acknowledged the kill (204, or 2xx generally).
+            bool: True if dockerd acknowledged the kill or inspect confirmed it stopped.
         """
-        return self._docker_api("kill?signal=SIGKILL")
+        return self._docker_api(DOCKER_KILL_ACTION)
 
     def _docker_api(self, action: str, body: bytes = b"") -> bool:
         """Sends one POST about the container to dockerd over its unix socket, without forking.
@@ -481,9 +519,18 @@ class MemoryPressureWatchdog:
                 sock.settimeout(DOCKER_KILL_TIMEOUT_S)
                 sock.connect(sock_path)
                 sock.sendall(request)
-                status = sock.recv(64)
-        except (TimeoutError, OSError):
+                try:
+                    status = sock.recv(64)
+                except TimeoutError:
+                    status = None
+        except OSError:
             return False
+
+        if status is None:
+            # sendall completed. Dockerd may have stopped the container before its reply stalled.
+            return action == DOCKER_KILL_ACTION and self._docker_container_stopped(
+                sock_path, target
+            )
 
         # b'HTTP/1.1 204 No Content' on a kill; 404 if it already exited, which is not a failure
         # of this watchdog but is not a kill either.
@@ -491,6 +538,28 @@ class MemoryPressureWatchdog:
         if len(parts) < HTTP_STATUS_PARTS or not parts[1].isdigit():
             return False
         return HTTP_OK_MIN <= int(parts[1]) < HTTP_OK_END
+
+    @staticmethod
+    def _docker_container_stopped(sock_path: str, target: str) -> bool:
+        """Checks the same container after a sent kill request timed out awaiting its reply."""
+        try:
+            result = subprocess.run(
+                [
+                    "docker",
+                    "--host",
+                    f"unix://{sock_path}",
+                    "inspect",
+                    "--format",
+                    "{{.State.Running}}",
+                    target,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=DOCKER_KILL_TIMEOUT_S,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return result.returncode == 0 and result.stdout.strip() == DOCKER_NOT_RUNNING
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -502,8 +571,6 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         int: 0 when stopped, 1 when the watchdog fired, 2 on a usage error or without PSI.
     """
-    import sys
-
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
         sys.stdout.write("usage: python -m dreamference.vllm_server.psi_watchdog CONTAINER\n")

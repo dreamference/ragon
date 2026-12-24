@@ -42,7 +42,13 @@ class PsiGuardUnit:
         Returns:
             str: The unit file.
         """
-        words = [sys.executable, "-m", "dreamference.vllm_server.psi_watchdog", container_name]
+        words = [
+            sys.executable,
+            "-u",
+            "-m",
+            "dreamference.vllm_server.psi_watchdog",
+            container_name,
+        ]
         command = " ".join(
             '"' + w.replace("\\", "\\\\").replace('"', '\\"') + '"'
             if any(c.isspace() or c in QUOTED for c in w)

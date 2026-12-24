@@ -30,7 +30,7 @@ def test_start_writes_and_enables_a_boot_unit(monkeypatch, tmp_path):
     assert PsiGuardUnit.start("c1") is True
     text = unit.read_text()
     assert "WantedBy=default.target" in text
-    assert "dreamference.vllm_server.psi_watchdog c1" in text
+    assert " -u -m dreamference.vllm_server.psi_watchdog c1" in text
     assert "Restart=on-failure" in text
     assert calls[0] == ["systemctl", "--user", "stop", PSI_GUARD_UNIT]
     assert ["systemctl", "--user", "enable", PSI_GUARD_UNIT] in calls
