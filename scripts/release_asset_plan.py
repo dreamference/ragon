@@ -1,0 +1,337 @@
+"""Check, before anything is built, that a release's jobs build every file it must carry.
+
+The release job checks its files against the previous release's and a list of required names, after
+hours of builds: a required file that no job builds is found only then (0.9.11, run 51446428378: the
+Windows sidecar archive). ``release.yml`` runs this in its first job. It reads from the build
+workflows and packing scripts which files this dispatch will build, writes a placeholder for each
+one, and runs the release job's own step "Check the assets against the previous release" over them.
+That step stays the only list of what a release must carry.
+
+Usage: release_asset_plan.py --version V [--skip-release-notes true] [--mode shadow]
+with INPUTS (the dispatch's inputs as JSON), GH_TOKEN and GITHUB_REPOSITORY in the environment.
+
+The mode is the repository variable ``RELEASE_ASSET_PLAN``. ``live`` stops the run on a missing file,
+``off`` checks nothing, and ``shadow`` (the default, also for an empty or unknown value) prints a
+warning with what ``live`` would have done. Standard library only.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+
+import mac_clients_stage
+import mac_engine_stage
+import release_asset_check
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS = ".github/workflows"
+CHECK_STEP = "Check the assets against the previous release"
+OFF, SHADOW, LIVE = "off", "shadow", "live"
+_TIMEOUT = 120
+_EXPRESSION = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+_MAC_ENGINE = "ragon-engine-macos-arm64-{}.tar.gz"
+_TRUE = "true"
+
+# The text each job makes its files with: a file is planned only while its text stands in the job.
+_WHEEL = "python -m build"
+_FIT = "scripts/fit_embed.py"
+_NOTES = "dist/ragon-$VERSION-release-notes.json"
+_SUMS = '> "ragon-$target.sha256sums"'
+_PLUGINS = "verify dist/plugins-mirror.tar.zst"
+_DEB = "desktop/electron/out/make/deb/*/*.deb"
+_WINDOWS_PACK = "package_ragon.py"
+_WINDOWS_ENGINE = "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip"
+_WINDOWS_SETUP = "Ragon-Setup-$env:RAGON_VERSION-"
+_WINDOWS_SIDECARS = "ragon-sidecars-$version-windows-x86_64.zip"
+# The commands package_ragon.sh packs where they were built, and a Mac build makes.
+_ON_A_MAC = ("ragon-primary-watchdog",)
+
+
+class PlanError(Exception):
+    """The plan or the check step could not be read from the workflow files."""
+
+
+def _say(line: str) -> None:
+    sys.stdout.write(f"{line}\n")
+
+
+def _words(text: str, pattern: str) -> list[str]:
+    """The words of the first group of ``pattern`` in ``text``, quotes and commas dropped."""
+    found = re.search(pattern, text, re.MULTILINE)
+    return re.findall(r"[\w.-]+", found.group(1)) if found else []
+
+
+class _Sources:
+    """The files that say what a release builds, under one checkout."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def text(self, path: str) -> str:
+        """A file's text without its comment lines, empty when the file is gone."""
+        file = self.root / path
+        if not file.is_file():
+            return ""
+        lines = file.read_text(encoding="utf-8").splitlines()
+        return "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+
+    def called(self, workflow: str, caller: str) -> str:
+        """The text of a workflow that ``caller`` calls, empty when it does not."""
+        uses = rf"^\s+uses: \./{re.escape(WORKFLOWS)}/{re.escape(workflow)}\s*$"
+        if not re.search(uses, self.text(f"{WORKFLOWS}/{caller}"), re.MULTILINE):
+            return ""
+        return self.text(f"{WORKFLOWS}/{workflow}")
+
+
+def _python_files(build: str, version: str, skip_notes: bool) -> set[str]:
+    names = set(re.findall(r"^\s+cp (install\.\w+) dist/", build, re.MULTILINE))
+    if _WHEEL in build:
+        spelled = release_asset_check._pep440(version)
+        names |= {f"dreamference-{spelled}-py3-none-any.whl", f"dreamference-{spelled}.tar.gz"}
+    if _FIT in build:
+        names |= {"fit.sh", "fit.ps1"}
+    if not skip_notes and _NOTES in build:
+        names.add(f"ragon-{version}-release-notes.json")
+    return names
+
+
+def _primary_files(build: str, target: str) -> set[str]:
+    """What the ``ragon`` job packs, in release-build.yml itself."""
+    names = {f"{n}-{target}.gz" for n in re.findall(r'> "dist/([\w-]+)-\$target\.gz"', build)}
+    names |= set(re.findall(r"dist/(THIRD-PARTY-[\w-]+\.txt)", build))
+    if _SUMS in build:
+        names.add(f"ragon-{target}.sha256sums")
+    if _PLUGINS in build:
+        names.add("plugins-mirror.tar.zst")
+    return names
+
+
+def _debs(build: str, version: str, inputs: Mapping[str, object]) -> set[str]:
+    if _DEB not in build:
+        return set()
+    arches = ["amd64"]
+    if str(inputs["desktop_runner"]).endswith("-arm"):
+        arches = ["arm64", "amd64"] if inputs["build_clients"] else ["arm64"]
+    spelled = release_asset_check._deb_published(version)
+    return {f"ragon_{spelled}_{arch}.deb" for arch in arches}
+
+
+def _client_files(sources: _Sources, version: str, inputs: Mapping[str, object]) -> set[str]:
+    """The Linux and Mac clients and the Mac dmgs, built by this run or staged by the pin."""
+    pin_file = sources.root / ".github/release-clients-macos.json"
+    pin = json.loads(pin_file.read_text(encoding="utf-8")) if pin_file.is_file() else None
+    decided = mac_clients_stage.decide(pin, version, str(inputs["mac_clients"]))
+    names = set()
+    if sources.called("build-clients.yml", "release-build.yml"):
+        script = sources.text("scripts/package_ragon.sh")
+        everywhere = _words(script, r"^names=\((.*?)\)")
+        where_built = _words(script, r"^for name in (ragon-docs .*?); do")
+        for target in decided["targets"]:
+            linux = target == mac_clients_stage.LINUX
+            more = where_built if linux else [n for n in where_built if n in _ON_A_MAC]
+            names |= {f"{name}-{target}.gz" for name in [*everywhere, *more]}
+            names.add(f"ragon-{target}.sha256sums")
+    if inputs["build_mac_preview"] and sources.called("mac-preview.yml", "release-build.yml"):
+        names |= {mac_clients_stage.dmg(version, arch) for arch in decided["arches"]}
+    if decided["staged"]:
+        staged = set(pin["files"])
+        if not inputs["build_mac_preview"]:
+            staged = {name for name in staged if not name.endswith(".dmg")}
+        names |= staged
+    return names
+
+
+def _windows_files(sources: _Sources, version: str) -> set[str]:
+    windows = sources.called("windows.yml", "release-build.yml")
+    names = set()
+    if _WINDOWS_PACK in windows:
+        script = sources.text(".github/scripts/package_ragon.py")
+        tuples = ("REQUIRED", "OPTIONAL", "WINDOWS_REQUIRED", "WINDOWS_ONLY")
+        commands = [n for t in tuples for n in _words(script, rf"^{t} = \((.*?)\)")]
+        for target in set(
+            re.findall(r"^\s+target: ([\w-]+-pc-windows-msvc)$", windows, re.MULTILINE)
+        ):
+            names |= {f"{command}-{target}.gz" for command in commands}
+            names.add(f"ragon-{target}.sha256sums")
+    if _WINDOWS_ENGINE in windows:
+        names.add(f"ragon-engine-{version}-windows-gfx1151.zip")
+        names.add("ragon-engine-windows-gfx1151.sha256sums")
+    if _WINDOWS_SETUP in windows:
+        arches = set(re.findall(r"^\s+arch: (arm64|x64)$", windows, re.MULTILINE))
+        names |= {f"Ragon-Setup-{version}-{arch}.exe" for arch in arches}
+    if _WINDOWS_SIDECARS in sources.called("windows-sidecars.yml", "windows.yml"):
+        names.add(f"ragon-sidecars-{version}-windows-x86_64.zip")
+        names.add("ragon-sidecars-windows-x86_64.sha256sums")
+    return names
+
+
+def planned_assets(
+    root: Path, version: str, inputs: Mapping[str, object], skip_notes: bool = False
+) -> set[str]:
+    """The files the jobs of this dispatch build, by the name the release would give them.
+
+    Args:
+        root: the checkout to be released.
+        version: the version, without a ``v``.
+        inputs: the inputs of ``release.yml``.
+        skip_notes: whether the release goes out without its own notes.
+    """
+    sources = _Sources(root)
+    build = sources.called("release-build.yml", "release.yml")
+    names = _python_files(build, version, skip_notes)
+    if inputs["build_ragon"]:
+        machine = "aarch64" if str(inputs["ragon_runner"]).endswith("-arm") else "x86_64"
+        names |= _primary_files(build, f"{machine}-unknown-linux-gnu")
+        if inputs["build_desktop"]:
+            names |= _debs(build, version, inputs)
+    if inputs["build_clients"]:
+        names |= _client_files(sources, version, inputs)
+    if inputs["build_windows"]:
+        names |= _windows_files(sources, version)
+    elif inputs["prerelease"]:
+        # release.yml's step "Leave the Windows scripts out of a Linux and Mac pre-release".
+        names = {name for name in names if not name.endswith(".ps1")}
+    engine_pin = root / ".github/release-engine-macos.json"
+    staged = engine_pin.is_file() and mac_engine_stage.load_pin(engine_pin)["version"] == version
+    if staged or sources.called("mac-engine.yml", "release-build.yml"):
+        names.add(_MAC_ENGINE.format(version))
+    if inputs["build_desk"]:
+        desk = sources.called("desk-bundles.yml", "release-build.yml")
+        for target in re.findall(r"^\s+- target: ([\w-]+)$", desk, re.MULTILINE):
+            # The release job leaves out the archive of a target it has no client for.
+            if f"ragon-{target}.sha256sums" in names:
+                names.add(f"ragon-desk-{target}.tar.zst")
+    return names
+
+
+def check_step(workflow: str) -> tuple[dict[str, str], str]:
+    """The release job's asset check in release.yml's text: its environment and its bash."""
+    lines = workflow.splitlines()
+    try:
+        start = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {CHECK_STEP}")
+    except StopIteration:
+        raise PlanError(f'release.yml has no step "{CHECK_STEP}"') from None
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    body = []
+    for line in lines[start + 1 :]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        body.append(line[indent + 2 :])
+    blocks: dict[str, list[str]] = {}
+    for line in body:
+        if line and not line.startswith((" ", "#")):
+            block = blocks.setdefault(line, [])
+        elif blocks:
+            block.append(line[2:])
+    pairs = (line.partition(":") for line in blocks.get("env:", []) if not line.startswith("#"))
+    env = {name: value.strip() for name, _, value in pairs if name}
+    script = blocks.get("run: |")
+    if not script:
+        raise PlanError(f'the step "{CHECK_STEP}" has no "run: |" block')
+    return env, "\n".join(script) + "\n"
+
+
+def _fill(text: str, values: Mapping[str, str]) -> str:
+    """The text with each ``${{ }}`` expression replaced by its value, as GitHub does."""
+
+    def value(match: re.Match) -> str:
+        if match.group(1) not in values:
+            raise PlanError(f"the asset check uses {match.group(0)}, which has no value here")
+        return values[match.group(1)]
+
+    return _EXPRESSION.sub(value, text)
+
+
+def run_check(
+    root: Path, version: str, inputs: Mapping[str, object], skip_notes: bool, names: set[str]
+) -> subprocess.CompletedProcess:
+    """Run the release job's asset check over a placeholder file for each name.
+
+    Raises:
+        PlanError: when the step is not in release.yml or uses a value unknown here.
+    """
+    env, script = check_step((root / WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
+    values = {
+        f"inputs.{name}": json.dumps(value) if isinstance(value, bool) else str(value)
+        for name, value in inputs.items()
+    }
+    values["needs.validate.outputs.skip_release_notes"] = json.dumps(skip_notes)
+    values["github.token"] = os.environ.get("GH_TOKEN", "")
+    filled = {name: _fill(value, values) for name, value in env.items()}
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        (work / "source").symlink_to(root.resolve())
+        (work / "artifacts").mkdir()
+        sums = []
+        for name in sorted(names):
+            (work / "artifacts" / name).write_text(name, encoding="utf-8")
+            sums.append(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n")
+        (work / "SHA256SUMS").write_text("".join(sums), encoding="utf-8")
+        (work / "SHA256SUMS.sig").write_text("placeholder", encoding="utf-8")
+        return subprocess.run(
+            ["bash", "-e", "-o", "pipefail", "-c", _fill(script, values)],
+            cwd=work,
+            env={**os.environ, **filled, "VERSION": version},
+            capture_output=True,
+            text=True,
+            timeout=_TIMEOUT,
+            check=False,
+        )
+
+
+def _problem(root: Path, version: str, skip_notes: bool) -> str:
+    """What is wrong with the plan of this dispatch, empty when nothing is."""
+    inputs = json.loads(os.environ["INPUTS"])
+    names = planned_assets(root, version, inputs, skip_notes)
+    done = run_check(root, version, inputs, skip_notes, names)
+    _say(f"This dispatch builds {len(names)} release files by its workflow files.")
+    if done.returncode == 0:
+        # A warning here is the check's own (allow_fewer_assets names what is missing).
+        _say(done.stdout.strip())
+        return ""
+    # The check's words, without its annotation mark: this script decides warning or error.
+    said = " ".join((done.stdout + done.stderr).replace("::error::", "").split())
+    return f"The release's asset check would refuse what this dispatch builds: {said}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the check; exit 1 in ``live`` when a file is missing or the plan cannot be made."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--skip-release-notes", default="false")
+    parser.add_argument("--mode", default=SHADOW)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    args = parser.parse_args(argv)
+    mode = args.mode if args.mode in (OFF, SHADOW, LIVE) else SHADOW
+    if mode == OFF:
+        _say("RELEASE_ASSET_PLAN is off: the files to be built were not checked.")
+        return 0
+    try:
+        problem = _problem(args.root, args.version, args.skip_release_notes == _TRUE)
+    except (
+        PlanError,
+        KeyError,
+        ValueError,
+        OSError,
+        SystemExit,
+        subprocess.SubprocessError,
+    ) as error:
+        problem = f"The files to be built could not be checked: {type(error).__name__}: {error}"
+    if not problem:
+        return 0
+    if mode == LIVE:
+        _say(f"::error::{problem}")
+        return 1
+    _say(f"::warning::{problem} Shadow: the run goes on; live would have stopped it here.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
