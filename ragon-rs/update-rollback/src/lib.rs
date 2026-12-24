@@ -180,6 +180,17 @@ pub trait Host {
     fn boot(&self) -> Result<String>;
     /// Whether the image with this local ID is present. Never pulls.
     fn image_present(&self, id: &str) -> bool;
+    /// Write down how the containers of `generation` run, before that version is left (§3). Called when
+    /// the folder of its saved copies is there.
+    fn keep_containers(&mut self, _layout: &Layout, _generation: &Generation) -> Result<()> {
+        Ok(())
+    }
+    /// What was written down; `None` if this version was never left, or has no containers.
+    fn kept_launch(&self, _layout: &Layout, _generation: &Generation) -> Result<Option<Launch>> {
+        Ok(None)
+    }
+    /// Give up what is held for the containers of every version but `previous`.
+    fn forget_containers(&mut self, _layout: &Layout, _previous: Option<&Generation>) {}
     /// Every live store and its format, opened read-only. An unreadable store is an error.
     fn stores(&self) -> Result<BTreeMap<String, String>>;
     /// An error names the running job or open session that [`Host::hold`] would refuse for. Asked before

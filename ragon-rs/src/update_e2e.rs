@@ -716,7 +716,7 @@ mod through_the_record {
         assert_eq!(node.files(), both);
         let folders = Folders { generations: node.at("generations"), state: node.at("state") };
         let place = Place::new(ragon_update_rollback::Installed::default(), None);
-        assert!(Machine::new(&folders, &place).can_set_up().unwrap_err().contains("guarded containers"));
+        assert!(Machine::new(&folders, &place).can_set_up().unwrap_err().contains(ragon_update_rollback::machine::MISSING));
     }
 
     #[test]
