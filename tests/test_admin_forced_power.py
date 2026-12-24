@@ -422,6 +422,27 @@ def test_failed_update_with_unavailable_copy_leaves_recovery_pending(
     assert restarted and not marker(node).exists()
 
 
+def test_an_undo_that_a_later_try_can_still_do_does_not_ask_to_install_again(
+    node: Path, programs: Path, half_done: subprocess.Popen[bytes], restarted: list[str]
+) -> None:
+    """The copies are all there. A mark without a time is undone too."""
+    os.killpg(half_done.pid, signal.SIGKILL)
+    half_done.wait()
+    mark = json.loads(marker(node).read_text(encoding="utf-8"))
+    del mark["at"]
+    marker(node).write_text(json.dumps(mark), encoding="utf-8")
+    programs.chmod(0o555)
+    try:
+        summary = run("update.run")["summary"]
+    finally:
+        programs.chmod(0o755)
+    assert "not undone yet" in summary and "Install Ragon again" not in summary
+    started(node, ragon_web=3600)
+    (node / "hold").unlink()
+    assert run("update.run")["ok"] is True  # it undoes the old update, then does its own
+    assert restarted == [] and not marker(node).exists()
+
+
 @pytest.mark.parametrize("lost", ["ragon", "codex-code-mode-host"])
 def test_no_update_starts_without_a_copy_to_go_back_to(
     node: Path, programs: Path, monkeypatch: pytest.MonkeyPatch, lost: str
