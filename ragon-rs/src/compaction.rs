@@ -39,6 +39,7 @@ use toml_edit::ArrayOfTables;
 use toml_edit::DocumentMut;
 use toml_edit::Item;
 use toml_edit::Table;
+use toml_edit::TableLike;
 use toml_edit::value;
 
 use crate::ServedModel;
@@ -101,12 +102,14 @@ pub const DROP_SETTING: &str = "ragon_drop_old_outputs";
 pub const DROP_DEFAULT: bool = false;
 
 /// A hook the launcher registers in `config.toml`: `<this binary> <subcommand>` for `event`,
-/// under `matcher`, waited for `timeout` seconds. The trust hash covers every field. The ledger
+/// under `matcher`, waited for `timeout` seconds. The trust hash covers what Codex reads. The ledger
 /// and the notice are `SessionStart` hooks; refine mode's is a `UserPromptSubmit` one (refine.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionHook {
     /// The subcommand's word or words, which the launcher uses to recognise its own group.
     pub subcommand: &'static str,
+    /// Whether the launcher writes one more word after the subcommand (`notice <hash>`).
+    pub takes_argument: bool,
     /// Empty for an event Codex matches nothing against (`UserPromptSubmit`): no `matcher` key.
     pub matcher: &'static str,
     pub timeout: i64,
@@ -122,7 +125,7 @@ pub struct SessionHook {
 impl SessionHook {
     /// A `SessionStart` hook with no status message and Codex's context limit.
     pub const fn session_start(subcommand: &'static str, matcher: &'static str, timeout: i64) -> SessionHook {
-        SessionHook { subcommand, matcher, timeout, event: "SessionStart", status_message: "", context_limit: None }
+        SessionHook { subcommand, takes_argument: false, matcher, timeout, event: "SessionStart", status_message: "", context_limit: None }
     }
 
     /// The event's name in Codex's trust keys and hashes: `session_start`, `user_prompt_submit`.
@@ -444,6 +447,19 @@ pub(crate) fn powershell_literal(text: &str) -> String {
     quoted
 }
 
+/// The text between the quotes of a [`powershell_literal`]: each doubled quotation mark is one.
+fn unquote_powershell(quoted: &str) -> String {
+    let mut text = String::new();
+    let mut chars = quoted.chars();
+    while let Some(ch) = chars.next() {
+        text.push(ch);
+        if matches!(ch, '\'' | '‘' | '’' | '‚' | '‛') {
+            chars.next();
+        }
+    }
+    text
+}
+
 const WINDOWS_HOOK_INVOKE: &str = "$ErrorActionPreference='Stop'; & ";
 const WINDOWS_HOOK_EXIT: &str = "; exit $LASTEXITCODE";
 const WINDOWS_POWERSHELL: &str = r"System32\WindowsPowerShell\v1.0\powershell.exe";
@@ -536,13 +552,21 @@ pub(crate) fn windows_hook_line_in(shell: &str, line: &str, folder: &Path) -> Op
 pub(crate) fn windows_hook_script_command(script: &str, is_permission_guard: bool) -> String {
     // Resolve the system executable before running in the workspace. In particular, cmd searches
     // the working directory for a bare program name, including for a trusted hook.
-    let system_root = std::env::var("SystemRoot").ok().filter(|root| {
-        let bytes = root.as_bytes();
-        bytes.first().is_some_and(u8::is_ascii_alphabetic)
-            && bytes.get(1..3) == Some(b":\\")
-            && bytes[3..].iter().all(|byte| byte.is_ascii_alphanumeric() || b"\\_.-".contains(byte))
-    });
-    let root = system_root.as_deref().unwrap_or(r"C:\Windows").trim_end_matches('\\');
+    let system_root = std::env::var("SystemRoot").ok().filter(|root| is_windows_root(root));
+    let root = system_root.as_deref().unwrap_or(r"C:\Windows");
+    windows_hook_script_command_in(root, script, is_permission_guard)
+}
+
+/// A folder the launcher takes Windows to be installed in: a drive's absolute path in plain characters.
+fn is_windows_root(root: &str) -> bool {
+    let bytes = root.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1..3) == Some(b":\\")
+        && bytes[3..].iter().all(|byte| byte.is_ascii_alphanumeric() || b"\\_.-".contains(byte))
+}
+
+fn windows_hook_script_command_in(root: &str, script: &str, is_permission_guard: bool) -> String {
+    let root = root.trim_end_matches('\\');
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let comment = if is_permission_guard { WINDOWS_HOOK_GUARD_COMMENT } else { "" };
     format!(
@@ -551,20 +575,26 @@ pub(crate) fn windows_hook_script_command(script: &str, is_permission_guard: boo
     )
 }
 
+/// The script in a command of [`windows_hook_script_command`], whichever folder Windows was in then.
+/// The whole command is written again and has to be the same, so one with anything of the user's
+/// before, inside or after it is not the launcher's.
 pub(crate) fn decode_windows_hook_script(command: &str) -> Option<String> {
     let (program, script) = command.split_once(WINDOWS_HOOK_COMMAND)?;
-    if !program.ends_with(WINDOWS_POWERSHELL) {
+    let root = program.strip_suffix(WINDOWS_POWERSHELL)?.strip_suffix('\\')?;
+    // The writer drops a separator at the end, so a drive's own root is left as `C:`.
+    if !is_windows_root(&format!(r"{root}\")) {
         return None;
     }
-    let script = script.strip_prefix(WINDOWS_HOOK_GUARD_COMMENT).unwrap_or(script);
-    let encoded = script.strip_prefix(WINDOWS_HOOK_DECODE)?.strip_suffix(WINDOWS_HOOK_SUFFIX)?;
+    let unmarked = script.strip_prefix(WINDOWS_HOOK_GUARD_COMMENT);
+    let encoded = unmarked.unwrap_or(script).strip_prefix(WINDOWS_HOOK_DECODE)?.strip_suffix(WINDOWS_HOOK_SUFFIX)?;
     let bytes = STANDARD.decode(encoded).ok()?;
     let (words, remainder) = bytes.as_chunks::<2>();
     if !remainder.is_empty() {
         return None;
     }
     let utf16: Vec<u16> = words.iter().copied().map(u16::from_le_bytes).collect();
-    String::from_utf16(&utf16).ok()
+    let script = String::from_utf16(&utf16).ok()?;
+    (windows_hook_script_command_in(root, &script, unmarked.is_some()) == command).then_some(script)
 }
 
 /// The hash Codex compares with `hooks.state.<key>.trusted_hash` before it runs a hook
@@ -614,9 +644,76 @@ pub fn with_ledger_hook(existing: &str, config_path: &Path, command: &str, enabl
     with_session_hook(existing, config_path, command, &LEDGER_HOOK, enabled)
 }
 
+/// The file name of the program of a command line the launcher could have written for `hook`:
+/// `<program> <subcommand>`, with one plain argument when the hook takes one. The program is a single
+/// path written exactly as the launcher writes it, so neither `python3 /opt/ragon guard` nor
+/// `format-report|/opt/ragon guard` is one. On Windows that is the PowerShell script of
+/// [`windows_hook_command`], or the double-quoted path an earlier version wrote.
+fn registered_program(command: &str, hook: &SessionHook, windows: bool) -> Option<String> {
+    let script = if windows { decode_windows_hook_script(command) } else { None };
+    let invocation = match &script {
+        Some(script) => script.strip_prefix(WINDOWS_HOOK_INVOKE)?.strip_suffix(WINDOWS_HOOK_EXIT)?,
+        None => command,
+    };
+    let before = |text: &str| Some(text.strip_suffix(hook.subcommand)?.strip_suffix(' ')?.to_string());
+    let plain = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    let program = before(invocation).or_else(|| {
+        let (head, argument) = invocation.rsplit_once(' ')?;
+        if hook.takes_argument && plain(argument) { before(head) } else { None }
+    })?;
+    let within = |quote: char| program.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote));
+    // Writing the path again must give the same text: whatever else a shell would read in it (an
+    // operator, a second word, a substitution) comes back quoted, and so differs.
+    let path = if script.is_some() {
+        let path = unquote_powershell(within('\'')?);
+        (powershell_literal(&path) == program).then_some(path)?
+    } else if let Some(path) = within('"').filter(|_| windows) {
+        (!path.contains('"')).then(|| path.to_string())?
+    } else {
+        // Single quotes are the POSIX form; on Windows only a plain path goes without quotes.
+        let path = within('\'').filter(|_| !windows).map_or_else(|| program.clone(), |path| path.replace(r"'\''", "'"));
+        (quote_program(&path) == program).then_some(path)?
+    };
+    let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+    let name = path.rsplit(separators).next()?;
+    // Only Windows runs the same program under another case or without `.exe`; elsewhere `RAGON` and
+    // `ragon.exe` are other files than `ragon`.
+    let name = if windows {
+        let lower = name.to_ascii_lowercase();
+        lower.strip_suffix(".exe").map(str::to_string).unwrap_or(lower)
+    } else {
+        name.to_string()
+    };
+    (!name.is_empty()).then_some(name)
+}
+
+/// Takes the trust and on/off entries of the removed group `removed` out of `[hooks.state]` and moves
+/// those of the groups after it to their new position. Codex finds an entry by the group's position,
+/// so without this the user's own hook would no longer run.
+fn close_state_gap(state: &mut dyn TableLike, prefix: &str, removed: usize) {
+    let mut entries: Vec<(usize, String, String)> = state
+        .iter()
+        .filter_map(|(key, _)| {
+            let (group, handler) = key.strip_prefix(prefix)?.split_once(':')?;
+            Some((group.parse().ok()?, handler.to_string(), key.to_string()))
+        })
+        .filter(|(group, ..)| *group >= removed)
+        .collect();
+    // In order, so that each place is empty before the next group's entry moves into it.
+    entries.sort();
+    for (group, handler, key) in entries {
+        if let Some(entry) = state.remove(&key)
+            && group > removed
+        {
+            state.insert(&format!("{prefix}{}:{handler}", group - 1), entry);
+        }
+    }
+}
+
 /// [`with_ledger_hook`] for any of the launcher's hooks. Each is recognised as the group whose
-/// matcher is the hook's and whose only handler's command ends with the hook's whole subcommand, or
-/// with it and one argument, so two of them live side by side.
+/// matcher is the hook's and whose only handler runs a program of this launcher's name, wherever it
+/// is installed, with exactly the hook's subcommand (and argument, for a hook that takes one), so
+/// two of them live side by side and a command of the user's is never taken for one.
 pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook: &SessionHook, enabled: bool) -> anyhow::Result<String> {
     let mut doc: DocumentMut = existing.parse().context("config.toml is not valid TOML")?;
     let has_hooks = doc.get("hooks").is_some();
@@ -635,16 +732,11 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
     let groups = hooks[hook.event].or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
     let Some(groups) = groups.as_array_of_tables_mut() else { return Ok(existing.to_string()) };
 
-    // Ours is the group whose only handler runs `<something> <subcommand>[ <argument>]` under the
-    // hook's matcher.
-    let ends_with_it = |text: &str| text.strip_suffix(hook.subcommand).is_some_and(|program| program.is_empty() || program.ends_with(' '));
-    let runs_ours = |text: &str| {
-        let script = decode_windows_hook_script(text);
-        let invocation = script.as_deref()
-            .and_then(|script| script.strip_prefix(WINDOWS_HOOK_INVOKE)?.strip_suffix(WINDOWS_HOOK_EXIT))
-            .unwrap_or(text);
-        ends_with_it(invocation) || invocation.rsplit_once(' ').is_some_and(|(head, _)| ends_with_it(head))
-    };
+    // On Windows the launcher always writes the encoded form, so the command itself says whose rules hold.
+    let windows = decode_windows_hook_script(command).is_some();
+    let program_of = |text: &str| registered_program(text, hook, windows);
+    let launcher = program_of(command);
+    let runs_ours = |text: &str| launcher.is_some() && program_of(text) == launcher;
     let is_ours = |group: &Table| {
         group.get("matcher").and_then(Item::as_str).unwrap_or_default() == hook.matcher
             && group
@@ -712,13 +804,21 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
     if groups.is_empty() {
         hooks.remove(hook.event);
     }
-
-    // The trust entries that are ours carry the hash of our command, the one in the file until
-    // now or the one written now. They go, and the one for the group's position is written.
     let prefix = format!("{}:{}:", config_path.display(), hook.event_label());
+    if let Some(removed) = found.filter(|_| !enabled)
+        && let Some(state) = hooks.get_mut("state").and_then(Item::as_table_like_mut)
+    {
+        close_state_gap(state, &prefix, removed);
+    }
+
+    // The trust entries that are ours carry the hash of our command, the one in the file until now or
+    // the one written now. One is kept at the group's position; the others go.
     let ours: Vec<String> = old_command.iter().map(|old| hook_hash_for(old, hook)).chain([hook_hash_for(command, hook)]).collect();
-    if let Some(state) = hooks.get_mut("state").and_then(Item::as_table_mut) {
-        let stale: Vec<String> = state
+    let own_key = position.map(|position| format!("{prefix}{position}:0"));
+    // Off, for a handler the user switched off: Codex keeps that beside the hash.
+    let mut enablement = None;
+    if let Some(state) = hooks.get_mut("state").and_then(Item::as_table_like_mut) {
+        let mut stale: Vec<String> = state
             .iter()
             .filter(|(key, entry)| {
                 key.starts_with(&prefix)
@@ -729,19 +829,40 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
             })
             .map(|(key, _)| key.to_string())
             .collect();
+        // Codex goes by the position, so the entry there speaks for the group that was there already,
+        // whatever hash it carries. A group added now takes over nothing from an entry left behind.
+        let speaks = match &own_key {
+            Some(own) if stale.contains(own) => Some(own),
+            Some(own) if stale.is_empty() && found.is_some() => Some(own),
+            _ => stale.first(),
+        };
+        enablement = speaks.and_then(|key| state.get(key)?.get("enabled")?.as_bool());
+        stale.retain(|key| Some(key) != own_key.as_ref());
         for key in stale {
             state.remove(&key);
         }
     }
-    if let Some(position) = position {
+    if let Some(own_key) = own_key {
         let state = hooks["state"].or_insert(Item::Table(Table::new()));
         if let Some(state) = state.as_table_mut() {
             state.set_implicit(true);
-            let mut entry = Table::new();
-            entry.insert("trusted_hash", value(hook_hash_for(command, hook)));
-            state.insert(&format!("{prefix}{position}:0"), Item::Table(entry));
         }
-    } else if hooks.get("state").and_then(Item::as_table).is_some_and(Table::is_empty) {
+        // `state = { … }` is as good to Codex as a table of its own: the entry is written in that form.
+        if let Some(state) = state.as_table_like_mut() {
+            let hash = hook_hash_for(command, hook);
+            let unchanged = state.get(&own_key).is_some_and(|entry| {
+                entry.get("trusted_hash").and_then(Item::as_str) == Some(hash.as_str())
+            });
+            if !unchanged {
+                let mut entry = Table::new();
+                if let Some(enabled) = enablement {
+                    entry.insert("enabled", value(enabled));
+                }
+                entry.insert("trusted_hash", value(hash));
+                state.insert(&own_key, Item::Table(entry));
+            }
+        }
+    } else if hooks.get("state").and_then(Item::as_table_like).is_some_and(TableLike::is_empty) {
         hooks.remove("state");
     }
     if hooks.is_empty() {
@@ -1022,6 +1143,236 @@ mod tests {
         let parsed: toml::Table = off.parse().unwrap_or_default();
         assert_eq!(parsed["hooks"]["SessionStart"].as_array().map(Vec::len), Some(1));
         assert_eq!(parsed["hooks"]["state"].as_table().map(toml::Table::len), Some(1));
+    }
+
+    /// Codex looks a hook's trust up by its group's position, so when ours goes, the entries of the
+    /// user's hooks behind it follow them.
+    #[test]
+    fn removing_our_group_moves_the_trust_of_the_users_groups_behind_it() {
+        let path = Path::new("/h/config.toml");
+        let ours = with_ledger_hook("", path, "/old/ragon ledger", true).unwrap();
+        let user = |name: &str, handlers: usize| {
+            let handler = format!("[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"{name}\"\n");
+            format!("\n[[hooks.SessionStart]]\nmatcher = \"startup\"\n{}", handler.repeat(handlers))
+        };
+        let state = |key: &str, entry: &str| format!("\n[hooks.state.\"{key}\"]\n{entry}\n");
+        let existing = [
+            ours,
+            user("one", 1),
+            user("two", 2),
+            state("/h/config.toml:session_start:2:1", "enabled = false\ntrusted_hash = \"sha256:two-b\""),
+            state("/h/config.toml:session_start:1:0", "trusted_hash = \"sha256:one\""),
+            state("/h/config.toml:session_start:2:0", "trusted_hash = \"sha256:two-a\""),
+            state("/h/config.toml:stop:1:0", "trusted_hash = \"sha256:stop\""),
+            state("/other/config.toml:session_start:1:0", "trusted_hash = \"sha256:other\""),
+        ]
+        .concat();
+
+        let off = with_ledger_hook(&existing, path, "/opt/ragon ledger", false).unwrap();
+
+        let parsed: toml::Table = off.parse().unwrap();
+        let commands: Vec<_> = parsed["hooks"]["SessionStart"].as_array().unwrap().iter().map(|g| g["hooks"][0]["command"].as_str().unwrap()).collect();
+        assert_eq!(commands, ["one", "two"]);
+        let expected: toml::Table = "\"/h/config.toml:session_start:0:0\" = { trusted_hash = \"sha256:one\" }\n\
+             \"/h/config.toml:session_start:1:0\" = { trusted_hash = \"sha256:two-a\" }\n\
+             \"/h/config.toml:session_start:1:1\" = { enabled = false, trusted_hash = \"sha256:two-b\" }\n\
+             \"/h/config.toml:stop:1:0\" = { trusted_hash = \"sha256:stop\" }\n\
+             \"/other/config.toml:session_start:1:0\" = { trusted_hash = \"sha256:other\" }\n"
+            .parse()
+            .unwrap();
+        assert_eq!(parsed["hooks"]["state"].as_table(), Some(&expected), "{off}");
+        // Nothing of ours is left to remove: a second launch changes nothing.
+        assert_eq!(with_ledger_hook(&off, path, "/opt/ragon ledger", false).unwrap(), off);
+    }
+
+    #[test]
+    fn only_a_command_the_launcher_could_have_written_names_its_program() {
+        let advise = SessionHook { subcommand: "advise --hook Stop", ..LEDGER_HOOK };
+        let guard = SessionHook { subcommand: "guard", takes_argument: true, ..LEDGER_HOOK };
+        for (command, hook, program) in [
+            ("/opt/ragon ledger", &LEDGER_HOOK, Some("ragon")),
+            ("ragon ledger", &LEDGER_HOOK, Some("ragon")),
+            (r"'/home/o'\''b c/ragon' ledger", &LEDGER_HOOK, Some("ragon")),
+            ("'/opt/a|b/ragon' ledger", &LEDGER_HOOK, Some("ragon")),
+            ("/opt/ragon guard", &guard, Some("ragon")),
+            ("/opt/ragon guard tests.finish", &guard, Some("ragon")),
+            ("/opt/ragon advise --hook Stop", &advise, Some("ragon")),
+            ("/opt/formatter advise --hook Stop", &advise, Some("formatter")),
+            // Another name is another program: the case and `.exe` count here.
+            ("/opt/RAGON advise --hook Stop", &advise, Some("RAGON")),
+            ("/opt/ragon.exe advise --hook Stop", &advise, Some("ragon.exe")),
+            // Not an argument of ours, not the subcommand, or not one program.
+            ("/opt/ragon ledger k1", &LEDGER_HOOK, None),
+            ("/opt/ragon advise --hook Stop --check", &advise, None),
+            ("/opt/ragon guard a;b", &guard, None),
+            ("/opt/ragon guard one two", &guard, None),
+            ("/opt/ragonledger", &LEDGER_HOOK, None),
+            ("ledger", &LEDGER_HOOK, None),
+            (" ledger", &LEDGER_HOOK, None),
+            ("python3 /opt/ragon ledger", &LEDGER_HOOK, None),
+            ("'/bin/a' '/opt/ragon' ledger", &LEDGER_HOOK, None),
+            (r"'/bin/a'|'/opt/ragon' ledger", &LEDGER_HOOK, None),
+            (r#""/bin/a" "/opt/ragon" ledger"#, &LEDGER_HOOK, None),
+            // Quoted otherwise than the launcher does: double quotes still substitute.
+            ("'/opt/ragon' ledger", &LEDGER_HOOK, None),
+            (r#""$(choose)/ragon" ledger"#, &LEDGER_HOOK, None),
+        ] {
+            assert_eq!(registered_program(command, hook, false).as_deref(), program, "{command}");
+        }
+        for operator in ["|", "||", ";", "&", "&&", ">", "<", "$(x)", "`x`", "*", "~", "#", "="] {
+            let command = format!("report{operator}/opt/ragon advise --hook Stop");
+            assert_eq!(registered_program(&command, &advise, false), None, "{command}");
+        }
+        for (command, program) in [
+            (r#""C:\Program Files\Ragon\ragon.exe" ledger"#, Some("ragon")),
+            (r#""C:\Program Files\Ragon\RAGON.EXE" ledger"#, Some("ragon")),
+            (r#""C:\Program Files\Ragon\Ragon" ledger"#, Some("ragon")),
+            (r"C:\Ragon\ragon.exe ledger", None),
+            (r#""C:\a.exe" | "C:\Ragon\ragon.exe" ledger"#, None),
+            (r"'C:\Ragon\ragon.exe' ledger", None),
+        ] {
+            assert_eq!(registered_program(command, &LEDGER_HOOK, true).as_deref(), program, "{command}");
+        }
+        let encoded = |script: &str| windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{script}{WINDOWS_HOOK_EXIT}"), false);
+        for (script, program) in [
+            (r"'C:\Ragon''s bin\Ragon.EXE' ledger", Some("ragon")),
+            (r"'C:\O’’Brien\ragon.exe' ledger", Some("ragon")),
+            (r"'C:\bin\formatter.exe' ledger", Some("formatter")),
+            (r"'C:\a.exe' | & 'C:\Ragon\ragon.exe' ledger", None),
+            (r"'C:\a.exe' 'C:\Ragon\ragon.exe' ledger", None),
+            (r"'C:\Ragon\ragon.exe' ledger --check", None),
+        ] {
+            assert_eq!(registered_program(&encoded(script), &LEDGER_HOOK, true).as_deref(), program, "{script}");
+            // Elsewhere the launcher never writes this form.
+            assert_eq!(registered_program(&encoded(script), &LEDGER_HOOK, false), None, "{script}");
+        }
+    }
+
+    /// `RAGON` and `ragon.exe` are other programs than `ragon`, so the user's hook that runs one stays
+    /// as it is, with the launcher's own switched on or off.
+    #[test]
+    fn a_program_whose_name_differs_only_in_case_or_exe_is_the_users() {
+        let path = Path::new("/h/config.toml");
+        let stop = SessionHook { subcommand: "advise --hook Stop", event: "Stop", matcher: "", ..LEDGER_HOOK };
+        for program in ["/opt/RAGON", "/opt/Ragon", "/opt/ragon.exe"] {
+            let theirs = format!("[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"{program} advise --hook Stop\"\n");
+            let groups = |text: &str| text.parse::<toml::Table>().unwrap()["hooks"]["Stop"].as_array().unwrap().clone();
+            let register = |text: &str, enabled| with_session_hook(text, path, "/opt/ragon advise --hook Stop", &stop, enabled).unwrap();
+            assert_eq!(register(&theirs, false), theirs, "{program}");
+            let on = register(&theirs, true);
+            assert_eq!((groups(&on).len(), &groups(&on)[0]), (2, &groups(&theirs)[0]), "{on}");
+            assert_eq!(groups(&register(&on, false)), groups(&theirs), "{program}");
+        }
+    }
+
+    /// The group of a user's own pipeline that ends in the launcher is theirs, switched on or off, and
+    /// a launcher that moved is still found.
+    #[test]
+    fn a_users_pipeline_is_kept_and_a_moved_launcher_is_found() {
+        let path = Path::new("/h/config.toml");
+        let new_place = format!("{} ledger", quote_program("/new place/ragon"));
+        for operator in ["|", ";", "&&", " | "] {
+            let theirs = format!(
+                "[[hooks.SessionStart]]\nmatcher = \"compact\"\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"report{operator}/opt/ragon ledger\"\n"
+            );
+            let before: toml::Table = theirs.parse().unwrap();
+            let groups = |text: &str| text.parse::<toml::Table>().unwrap()["hooks"]["SessionStart"].as_array().unwrap().clone();
+            assert_eq!(with_ledger_hook(&theirs, path, "/opt/ragon ledger", false).unwrap(), theirs);
+            let on = with_ledger_hook(&theirs, path, "/opt/ragon ledger", true).unwrap();
+            let moved = with_ledger_hook(&on, path, &new_place, true).unwrap();
+            for (text, command) in [(&on, "/opt/ragon ledger"), (&moved, new_place.as_str())] {
+                let now = groups(text);
+                assert_eq!(now.len(), 2, "{text}");
+                assert_eq!(now[0], before["hooks"]["SessionStart"][0]);
+                assert_eq!(now[1]["hooks"][0]["command"].as_str(), Some(command));
+            }
+            assert_eq!(groups(&with_ledger_hook(&moved, path, "/opt/ragon ledger", false).unwrap()).len(), 1);
+        }
+    }
+
+    /// The hooks page writes `enabled = false` beside the hash. A restart, an update, a moved launcher
+    /// and a repaired hash leave the handler off; only the hash follows the command.
+    #[test]
+    fn a_handler_the_user_switched_off_stays_off() {
+        let path = Path::new("/h/config.toml");
+        let key = "/h/config.toml:session_start:0:0";
+        let hash = |command: &str| hook_hash(command);
+        let on = with_ledger_hook("", path, "/opt/ragon ledger", true).unwrap();
+        let off = on.replace("trusted_hash", "enabled = false\ntrusted_hash");
+        let entry = |text: &str| text.parse::<toml::Table>().unwrap()["hooks"]["state"].clone();
+        let expected = |command: &str| toml::Value::Table(format!("\"{key}\" = {{ enabled = false, trusted_hash = \"{}\" }}", hash(command)).parse().unwrap());
+
+        // Unchanged: not a byte differs.
+        assert_eq!(with_ledger_hook(&off, path, "/opt/ragon ledger", true).unwrap(), off);
+        // An update that changes a field of the handler, and so its hash.
+        let older = off.replace("timeout = ", "timeout = 9").replace(&hash("/opt/ragon ledger"), "sha256:before");
+        assert_ne!(older, off);
+        assert_eq!(entry(&with_ledger_hook(&older, path, "/opt/ragon ledger", true).unwrap()), expected("/opt/ragon ledger"));
+        // A moved launcher.
+        assert_eq!(entry(&with_ledger_hook(&off, path, "/new/ragon ledger", true).unwrap()), expected("/new/ragon ledger"));
+        // Repair: a hash that is wrong, and one that is missing.
+        let hash_line = format!("trusted_hash = \"{}\"\n", hash("/opt/ragon ledger"));
+        assert!(off.contains(&hash_line), "{off}");
+        for broken in ["trusted_hash = \"sha256:old\"\n", ""] {
+            let repaired = with_ledger_hook(&off.replace(&hash_line, broken), path, "/opt/ragon ledger", true).unwrap();
+            assert_eq!(entry(&repaired), expected("/opt/ragon ledger"), "{repaired}");
+        }
+        // The user put a hook of theirs before ours: the choice is found by our hash and moves along.
+        let theirs = "[[hooks.SessionStart]]\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"echo hi\"\n\n";
+        let shifted = with_ledger_hook(&format!("{theirs}{off}"), path, "/opt/ragon ledger", true).unwrap();
+        let state = entry(&shifted);
+        assert_eq!(state.as_table().map(toml::Table::len), Some(1), "{shifted}");
+        assert_eq!(state["/h/config.toml:session_start:1:0"]["enabled"].as_bool(), Some(false));
+
+        // A handler that is on stays on, and an entry of a hook that is gone says nothing about ours.
+        assert_eq!(entry(&with_ledger_hook(&on, path, "/new/ragon ledger", true).unwrap())[key].get("enabled"), None);
+        let left = format!("[hooks.state.\"{key}\"]\nenabled = false\ntrusted_hash = \"sha256:theirs\"\n");
+        assert_eq!(entry(&with_ledger_hook(&left, path, "/opt/ragon ledger", true).unwrap())[key].get("enabled"), None);
+    }
+
+    /// `[hooks]` with `state = { … }` holds the same entries as tables of their own: ours is written,
+    /// kept and removed there, and the user's hook behind it keeps its trust under its new key.
+    #[test]
+    fn an_inline_state_is_kept_up_like_a_table() {
+        let path = Path::new("/h/config.toml");
+        let (first, second) = ("/h/config.toml:session_start:0:0", "/h/config.toml:session_start:1:0");
+        // The user's own group, as Codex hashes it.
+        let theirs = SessionHook { matcher: "startup", timeout: 600, status_message: "", context_limit: None, ..LEDGER_HOOK };
+        let their_hash = hook_hash_for("echo hi", &theirs);
+        let group = "\n[[hooks.SessionStart]]\nmatcher = \"startup\"\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"echo hi\"\n";
+        let state_of = |text: &str| text.parse::<toml::Table>().unwrap()["hooks"]["state"].as_table().unwrap().clone();
+
+        // Theirs alone, trusted: ours is added with its trust, in the same form.
+        let inline = |key: &str| format!("[hooks]\nstate = {{ \"{key}\" = {{ trusted_hash = \"{their_hash}\" }} }}\n");
+        let added = with_ledger_hook(&format!("{}{group}", inline(first)), path, "/opt/ragon ledger", true).unwrap();
+        let state = state_of(&added);
+        assert_eq!(state.len(), 2, "{added}");
+        assert_eq!(state[first]["trusted_hash"].as_str(), Some(their_hash.as_str()));
+        assert_eq!(state[second]["trusted_hash"].as_str(), Some(hook_hash("/opt/ragon ledger").as_str()));
+        assert!(added.contains("state = {"), "{added}");
+        assert_eq!(with_ledger_hook(&added, path, "/opt/ragon ledger", true).unwrap(), added);
+
+        // Ours before theirs, off by the user's choice: a moved launcher keeps that, and once ours goes
+        // the user's group is found under its new place with its own hash.
+        let ours = with_ledger_hook("", path, "/old/ragon ledger", true).unwrap();
+        let ours = ours.split("[hooks.state.").next().unwrap();
+        let both = format!(
+            "[hooks]\nstate = {{ \"{first}\" = {{ enabled = false, trusted_hash = \"{}\" }}, \"{second}\" = {{ trusted_hash = \"{their_hash}\" }} }}\n\n{ours}{group}",
+            hook_hash("/old/ragon ledger")
+        );
+        let moved = with_ledger_hook(&both, path, "/new/ragon ledger", true).unwrap();
+        let state = state_of(&moved);
+        assert_eq!(state[first]["trusted_hash"].as_str(), Some(hook_hash("/new/ragon ledger").as_str()), "{moved}");
+        assert_eq!(state[first]["enabled"].as_bool(), Some(false));
+        assert_eq!(state[second]["trusted_hash"].as_str(), Some(their_hash.as_str()));
+        let off = with_ledger_hook(&moved, path, "/new/ragon ledger", false).unwrap();
+        let parsed: toml::Table = off.parse().unwrap();
+        assert_eq!(parsed["hooks"]["SessionStart"].as_array().map(Vec::len), Some(1));
+        assert_eq!(parsed["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str(), Some("echo hi"));
+        let state = state_of(&off);
+        assert_eq!(state.len(), 1, "{off}");
+        assert_eq!(state[first]["trusted_hash"].as_str(), Some(their_hash.as_str()));
+        assert_eq!(state[first].get("enabled"), None);
     }
 
     #[test]

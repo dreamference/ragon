@@ -43,13 +43,9 @@ pub enum Item {
 }
 
 impl Item {
-    /// The exit code in a command's output (`Process exited with code N`).
     pub fn exit_code(&self) -> Option<i64> {
-        const MARKER: &str = "Process exited with code ";
         let Item::Command { output: Some(output), .. } = self else { return None };
-        let rest = &output[output.find(MARKER)? + MARKER.len()..];
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
-        digits.parse().ok()
+        exit_code_in(output)
     }
 
     pub fn failed(&self) -> bool {
@@ -70,6 +66,16 @@ impl Item {
     }
 }
 
+/// The exit code in a command's output (`Process exited with code N`), which Codex writes above what the
+/// command printed.
+fn exit_code_in(output: &str) -> Option<i64> {
+    const MARKER: &str = "Process exited with code ";
+    let head = output.split("Output:").next()?;
+    let rest = &head[head.find(MARKER)? + MARKER.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+    digits.parse().ok()
+}
+
 fn message_text(payload: &Value) -> String {
     match &payload["content"] {
         Value::String(text) => text.clone(),
@@ -78,21 +84,97 @@ fn message_text(payload: &Value) -> String {
     }
 }
 
-pub fn parse(rollout: &str) -> Vec<Item> {
-    let mut items: Vec<Item> = Vec::new();
-    for line in rollout.lines() {
-        let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
-        if record["type"].as_str() != Some("response_item") {
-            continue;
+/// What the rollout holds, and in which order its commands ended.
+#[derive(Debug, Default)]
+pub struct Rollout {
+    pub items: Vec<Item>,
+    /// The indices of the commands whose exit code is known, in the order they ended. Commands overlap,
+    /// so this is not the order of their calls.
+    pub ended: Vec<usize>,
+}
+
+impl Rollout {
+    /// The newest command with this call id.
+    pub fn command(&self, id: &str) -> Option<usize> {
+        self.items.iter().rposition(|item| matches!(item, Item::Command { id: call, .. } if call == id))
+    }
+
+    /// The commands that had ended when the one at `index` did, itself last.
+    pub fn ended_by(&self, index: usize) -> Option<&[usize]> {
+        let place = self.ended.iter().position(|ended| *ended == index)?;
+        Some(&self.ended[..=place])
+    }
+
+    /// Gives the command at `index` a result. One that says how the command ended is not replaced by one
+    /// that does not (a call still running is answered before the command ends).
+    fn set_output(&mut self, index: usize, text: String) {
+        let Item::Command { output, .. } = &mut self.items[index] else { return };
+        let known = output.as_deref().and_then(exit_code_in).is_some();
+        let ends = exit_code_in(&text).is_some();
+        if ends || !known {
+            *output = Some(text);
         }
+        if ends && !known {
+            self.ended.push(index);
+        }
+    }
+
+    /// Takes in the record Codex writes as a command ends (`item_completed`). During the command's own
+    /// PostToolUse hook only this record says how it ended: the output for the model comes after the hook,
+    /// and a command run inside code mode has no call or output of its own at all, so there the record is
+    /// the command. The user's own `!` commands and commands that were not allowed to run are left out.
+    fn end_command(&mut self, payload: &Value) {
+        let done = &payload["item"];
+        let (Some("item_completed"), Some("CommandExecution")) = (payload["type"].as_str(), done["type"].as_str()) else { return };
+        let (Some(id), Some(code)) = (done["id"].as_str(), done["exit_code"].as_i64()) else { return };
+        if done["source"] == "user_shell" || done["status"] == "declined" {
+            return;
+        }
+        let index = match (self.command(id), shell_text(&done["command"])) {
+            (Some(index), _) => index,
+            (None, Some(command)) => {
+                self.items.push(Item::Command { id: id.to_string(), command, output: None });
+                self.items.len() - 1
+            }
+            (None, None) => return,
+        };
+        if self.items[index].exit_code().is_none() {
+            let text = done["aggregated_output"].as_str().unwrap_or_default();
+            self.set_output(index, format!("Process exited with code {code}\nOutput:\n{text}"));
+        }
+    }
+}
+
+/// The command a recorded argument list runs: the script handed to the shell, else all its words.
+fn shell_text(command: &Value) -> Option<String> {
+    let words: Vec<&str> = command.as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
+    match words.as_slice() {
+        [] => None,
+        [_, .., "-c" | "-lc" | "-Command" | "/c", script] => Some(script.to_string()),
+        words => Some(words.join(" ")),
+    }
+}
+
+pub fn parse(text: &str) -> Rollout {
+    let mut rollout = Rollout::default();
+    for line in text.lines() {
+        let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
         let payload = &record["payload"];
+        match record["type"].as_str() {
+            Some("response_item") => {}
+            Some("event_msg") => {
+                rollout.end_command(payload);
+                continue;
+            }
+            _ => continue,
+        }
         let id = payload["call_id"].as_str().unwrap_or_default().to_string();
         match payload["type"].as_str() {
             Some("message") => {
                 let text = message_text(payload);
                 match payload["role"].as_str() {
-                    Some("user") if !text.trim().is_empty() => items.push(Item::User(text)),
-                    Some("assistant") if !text.trim().is_empty() => items.push(Item::Assistant(text)),
+                    Some("user") if !text.trim().is_empty() => rollout.items.push(Item::User(text)),
+                    Some("assistant") if !text.trim().is_empty() => rollout.items.push(Item::Assistant(text)),
                     _ => {}
                 }
             }
@@ -106,14 +188,14 @@ pub fn parse(rollout: &str) -> Vec<Item> {
                     }
                     _ => continue,
                 };
-                items.push(Item::Command { id, command, output: None });
+                rollout.items.push(Item::Command { id, command, output: None });
             }
             Some("custom_tool_call") => {
                 let text = payload["input"].as_str().unwrap_or_default().to_string();
                 if payload["name"].as_str() == Some("apply_patch") {
-                    items.push(Item::Patch { text });
+                    rollout.items.push(Item::Patch { text });
                 } else {
-                    items.push(Item::Command { id, command: text, output: None });
+                    rollout.items.push(Item::Command { id, command: text, output: None });
                 }
             }
             Some("function_call_output" | "custom_tool_call_output") => {
@@ -121,19 +203,14 @@ pub fn parse(rollout: &str) -> Vec<Item> {
                     Value::String(text) => text.clone(),
                     other => other.to_string(),
                 };
-                for item in items.iter_mut().rev() {
-                    if let Item::Command { id: call, output, .. } = item
-                        && *call == id
-                    {
-                        *output = Some(text);
-                        break;
-                    }
+                if let Some(index) = rollout.command(&id) {
+                    rollout.set_output(index, text);
                 }
             }
             _ => {}
         }
     }
-    items
+    rollout
 }
 
 /// Index of the turn's first item: the last user message (0 when there is none).

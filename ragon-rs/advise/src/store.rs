@@ -23,7 +23,7 @@ pub fn slot(command: &str) -> String {
 }
 
 /// Creates the folder 0700 and makes an existing one 0700 (the advisor's records are the user's own).
-fn private_dir(dir: &Path) {
+pub(crate) fn private_dir(dir: &Path) {
     let _ = fs::create_dir_all(dir);
     set_mode(dir, 0o700);
 }
@@ -37,7 +37,7 @@ fn set_mode(path: &Path, mode: u32) {
 fn set_mode(_path: &Path, _mode: u32) {}
 
 /// Opens `path` for writing as a 0600 file, whatever the umask and whatever mode an older file had.
-fn private_file(path: &Path, append: bool) -> Option<fs::File> {
+pub(crate) fn private_file(path: &Path, append: bool) -> Option<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.create(true).write(true);
     if append { options.append(true); } else { options.truncate(true); }

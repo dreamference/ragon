@@ -114,6 +114,7 @@ pub const HOOK_TIMEOUT_S: i64 = 30 * 24 * 3600;
 /// Codex would otherwise move anything over 2,500 tokens to a file.
 pub const REFINE_HOOK: SessionHook = SessionHook {
     subcommand: "refine",
+    takes_argument: true,
     matcher: "",
     timeout: HOOK_TIMEOUT_S,
     event: "UserPromptSubmit",

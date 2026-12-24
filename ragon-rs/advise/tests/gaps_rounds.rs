@@ -2,11 +2,16 @@
 //! resort, apply_patch and non-string outputs in the rollout, name matching, hook timeouts, and a
 //! state file written by an older build or torn.
 use ragon_advise::Level;
-use ragon_advise::gate::{Consult, stuck};
+use ragon_advise::gate::{self, Consult};
 use ragon_advise::packet::{Inputs, build};
 use ragon_advise::resolve::{Inputs as ResolveInputs, Peer, Source, hook_registration, recall, resolve};
 use ragon_advise::rollout::{Item, parse};
 use ragon_advise::store::{CommandState, State, Store};
+
+/// The gate for commands that ended in the order they were called.
+fn stuck(items: &[Item], state: &State) -> Option<Consult> {
+    gate::stuck(items, &(0..items.len()).collect::<Vec<_>>(), state)
+}
 
 fn failing(n: usize) -> Vec<Item> {
     (0..n)
@@ -65,7 +70,7 @@ fn apply_patch_and_other_custom_tools_and_non_string_outputs_are_read() {
         r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"   "}}"#,
         "not json at all",
     ];
-    let items = parse(&lines.join("\n"));
+    let items = parse(&lines.join("\n")).items;
     assert_eq!(items.len(), 2, "a call with no command, a non-response record and a blank message add nothing: {items:?}");
     assert_eq!(items[0], Item::Patch { text: "*** Begin Patch".into() });
     assert_eq!(items[1], Item::Command { id: "c".into(), command: "ls -l".into(), output: Some(r#"{"exit":0}"#.into()) });
