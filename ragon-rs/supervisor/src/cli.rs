@@ -1776,7 +1776,7 @@ mod mac {
             Err(e) => println!("power settings not restored: {}: {e}", opts.state_dir.display()),
         }
         // The pairing stays in the state folder; its service says it again when it is installed again.
-        common_folder::forget(Path::new(launchd::NODE_HOME))
+        common_folder::uninstalled(Path::new(launchd::NODE_HOME), &opts.state_dir)
             .map_err(|e| format!("cannot delete {} in {}: {e}", launchd::FACT_FILE, launchd::COMMON_DIR))?;
         println!("removed {}; the state directory {} is kept", launchd::label_for(&opts.name), opts.state_dir.display());
         if restored { Ok(()) } else { Err("done, but for the power settings".into()) }
