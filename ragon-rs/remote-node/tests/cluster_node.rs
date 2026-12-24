@@ -21,6 +21,9 @@ use ragon_remote_node::link_report::Identity;
 #[cfg(unix)]
 use ragon_remote_node::node_account::{NodeFiles, NodeKeeper, SOCKET_NAME, ServiceNode, administers};
 use ragon_remote_node::node_doors::{NodeDoors, Ports};
+use ragon_remote_node::primary_only::{FACT_FILE, Places, publish};
+#[cfg(unix)]
+use ragon_remote_node::primary_only::{LOOKUP, certified};
 use ragon_remote_node::primary_pin;
 use ragon_supervisor::json::{self, Value};
 use rcgen::{
@@ -133,10 +136,14 @@ impl Primary {
     }
 
     fn package(&self, node_id: &str, certificate: &str, trust: &str) -> String {
+        self.package_as(PRIMARY, node_id, certificate, trust)
+    }
+
+    fn package_as(&self, primary: &str, node_id: &str, certificate: &str, trust: &str) -> String {
         let end = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 60;
         let digest = sent_digest(certificate, trust).unwrap();
         let claims = format!(
-            r#"{{"iss":"ragon-primary","purpose":"ragon-cluster-certificate-v1","primary":"{PRIMARY}","node":"{node_id}","digest":"{digest}","exp":{end}}}"#
+            r#"{{"iss":"ragon-primary","purpose":"ragon-cluster-certificate-v1","primary":"{primary}","node":"{node_id}","digest":"{digest}","exp":{end}}}"#
         );
         let signed = format!("{}.{}", base64(br#"{"alg":"RS256"}"#, b"-_"), base64(claims.as_bytes(), b"-_"));
         let mut signature = vec![0; self.0.public_modulus_len()];
@@ -698,6 +705,43 @@ fn a_node_whose_pin_cannot_be_read_stays_closed_and_says_why() {
     }
 }
 
+/// What an account that reaches the service's state folder reads there.
+fn published(state: &Path) -> Option<Result<String, String>> {
+    ragon_remote_node::primary_only::published(&Places::only(state))
+}
+
+/// What the service tells the other accounts here, without a secret, follows the pairing.
+#[test]
+fn the_service_says_to_every_account_whom_the_node_serves_alone() {
+    let (home, _primary, _authority) = paired("told");
+    let state = Folder::new("told-state");
+    let fact = state.0.join(FACT_FILE);
+    let (node, pin) = (directory(&home.0).join("node.pem"), primary_pin::path(&home.0));
+    let (quiet, _ports) = doors(&home.0, 1, |_, _| false);
+    assert!(!fact.exists());
+    let mut doors = quiet.told_in(Places::only(&state.0));
+    assert_eq!(published(&state.0), Some(Ok(PRIMARY.into())), "at once, before the engine starts");
+    assert_eq!(fs::read_to_string(&fact).unwrap().replace(' ', ""), format!(r#"{{"primary":"{PRIMARY}"}}"#), "and nothing else");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&fact).unwrap().permissions().mode() & 0o777, 0o644);
+    }
+    fs::write(&fact, "x").unwrap();
+    assert!(published(&state.0).unwrap().unwrap_err().contains(FACT_FILE), "damaged");
+    doors.follow(true);
+    assert_eq!(published(&state.0), Some(Ok(PRIMARY.into())), "written again");
+
+    let held = fs::read(&pin).unwrap();
+    fs::write(&pin, "not a pin").unwrap();
+    doors.follow(true);
+    assert_eq!(published(&state.0), Some(Ok(String::new())), "closed, by a primary that is not known");
+    fs::write(&pin, held).unwrap();
+    fs::remove_file(&node).unwrap();
+    doors.follow(false);
+    assert!(published(&state.0).is_none() && fact.exists(), "open, and said so");
+}
+
 /// The service was registered again under another account: its own folders are closed to it. A test
 /// that runs as root reads them all the same, and finds the node closed too.
 #[cfg(unix)]
@@ -870,6 +914,171 @@ fn a_node_that_runs_as_a_service_account_answers_its_primary_and_refuses_the_oth
     assert_eq!(said, serve(&node.state.0, INSTALL_OPERATION, &foreign).unwrap_err());
     node.serve(INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
     assert_eq!(doors.engine_port(), None, "detached");
+}
+
+/// The package with which the primary installs a certificate for the key that the node holds now.
+#[cfg(unix)]
+fn certificate_for(node: &Installed, (primary, id): (&Primary, &str), authority: &Authority) -> String {
+    let asked = json::parse(&node.serve(READ_OPERATION, "").unwrap()).unwrap();
+    let certificate = authority.node(asked.get("request").and_then(Value::as_str).unwrap(), NODE, 1, 40);
+    primary.package_as(id, NODE, &certificate, &authority.trust(1, &[]))
+}
+
+/// #1738: a paired node is uninstalled, and one that is not paired is installed with another account
+/// and a state folder that no other account reaches. The former service's word stands for nothing.
+#[cfg(unix)]
+#[test]
+fn a_new_service_with_a_private_state_folder_is_not_taken_for_the_former_one() {
+    use ragon_supervisor::common_folder::{forget, give};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let home = Folder::new("another-account");
+    fs::create_dir_all(&home.0).unwrap();
+    let (private, common) = (home.0.join("private"), home.0.join(".config/dreamference"));
+    let (former, new) = (home.0.join("former"), private.join("new"));
+    [&former, &new, &common].iter().for_each(|folder| fs::create_dir_all(folder).unwrap());
+    let account = fs::metadata(&home.0).unwrap().uid();
+    let mode = |mode| fs::set_permissions(&private, fs::Permissions::from_mode(mode)).unwrap();
+    let from_outside = |places: &Places| {
+        mode(0);
+        let said = ragon_remote_node::primary_only::published(places);
+        assert!(fs::metadata(&new).is_err(), "this test needs an account that is not root");
+        mode(0o700);
+        said
+    };
+    let places = |state: &Path| Places { state: state.into(), common: Some(common.clone()) };
+    for uninstalled in [true, false] {
+        publish(&places(&former), Some(&Ok(PRIMARY.into()))).unwrap();
+        assert_eq!(from_outside(&places(&new)), Some(Ok(PRIMARY.into())), "the former service's word");
+        if uninstalled {
+            forget(&home.0).unwrap();
+        }
+        give(&home.0, account + 1, |_, _| Ok(())).unwrap();
+        assert!(from_outside(&places(&new)).unwrap().unwrap_err().contains("is missing"), "nobody has said it yet");
+        publish(&places(&new), None).unwrap();
+        assert_eq!(from_outside(&places(&new)), None, "the new node is not paired");
+    }
+}
+
+/// Nobody calls `NodeDoors::follow` here: what a web server of another account reads is said when
+/// the command answers, not at the service's next look.
+#[cfg(unix)]
+#[test]
+fn a_pairing_is_told_to_the_other_accounts_before_the_command_answers() {
+    let node = Installed::new("told-now", administers);
+    let (first, second, authority) = (Primary::new(), Primary::new(), Authority::new());
+    let told = || published(&node.state.0);
+    let files = NodeFiles::Service(node.service.clone());
+    for (primary, id) in [(&first, PRIMARY), (&second, OTHER)] {
+        node.service.keep(&primary.pairing_key(id, NODE), || Ok(())).unwrap();
+        assert_eq!(told(), None, "it holds no certificate yet");
+        node.serve(INSTALL_OPERATION, &certificate_for(&node, (primary, id), &authority)).unwrap();
+        assert_eq!(told(), Some(Ok(id.into())), "the certificate is answered for");
+        // The same primary pairs again, and its key is not authorised: nothing opens.
+        node.service.keep(&primary.pairing_key(id, NODE), || Err("no space".into())).unwrap_err();
+        node.serve(INSTALL_OPERATION, "{}").unwrap_err();
+        assert_eq!(told(), Some(Ok(id.into())));
+        node.serve(INSTALL_OPERATION, &primary.package_as(id, NODE, "", "")).unwrap();
+        files.leave().unwrap();
+        assert_eq!(told(), None, "removed");
+        assert!(node.state.0.join(FACT_FILE).exists(), "said, not left out");
+    }
+
+    // The pairing that a Windows account kept itself, handed over.
+    let (earlier, _primary, _authority) = paired("told-earlier");
+    assert_eq!(node.service.take_over(&earlier.0).unwrap(), "");
+    assert_eq!(told(), Some(Ok(PRIMARY.into())), "taken over");
+}
+
+/// The service's state folder is below one that it alone enters. This process stands for both
+/// accounts: `private` is closed while the other one reads.
+#[cfg(unix)]
+#[test]
+fn an_account_that_cannot_reach_the_state_folder_still_learns_whom_the_node_follows() {
+    use std::os::unix::fs::PermissionsExt;
+    let private = Folder::new("unreached");
+    let (state, common) = (private.0.join("state"), Folder::new("unreached-common"));
+    fs::create_dir_all(&state).unwrap();
+    let places = Places { state: state.clone(), common: Some(common.0.clone()) };
+    let mode = |mode| fs::set_permissions(&private.0, fs::Permissions::from_mode(mode)).unwrap();
+    let from_outside = || {
+        mode(0);
+        let (reached, said) = (fs::metadata(&state).is_ok(), ragon_remote_node::primary_only::published(&places));
+        mode(0o700);
+        assert!(!reached, "this test needs an account that is not root");
+        said
+    };
+    mode(0);
+    assert!(published(&state).is_some_and(|said| said.is_err()), "without a second place it is not known either");
+    mode(0o700);
+    assert!(from_outside().unwrap().unwrap_err().contains("is missing"), "nothing was said: not known, so closed");
+
+    let id = state.join("node-id");
+    fs::write(&id, format!("{NODE}\n")).unwrap();
+    let socket = Path::new("/tmp").join(format!("ragon-unreached-{}", std::process::id()));
+    fs::create_dir_all(&socket).unwrap();
+    let installed = std::time::Instant::now();
+    NodeKeeper::new(&state, &id, administers).told_in(places.clone()).open(&socket.join(SOCKET_NAME)).unwrap();
+    let node = Installed { home: Folder::new("unreached-home"), state: Folder(state.clone()), service: ServiceNode::new(&socket) };
+    let (quiet, _ports) = doors(&state, 1, |_, _| false);
+    drop(quiet.told_in(places.clone()));
+    assert_eq!(from_outside(), None, "not paired, and said so");
+
+    let (primary, authority) = (Primary::new(), Authority::new());
+    node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
+    let package = certificate_for(&node, (&primary, PRIMARY), &authority);
+    // The one place that such an account reaches cannot be written: no pairing.
+    let fact = common.0.join(FACT_FILE);
+    fs::remove_file(&fact).unwrap();
+    fs::create_dir_all(fact.join("in the way")).unwrap();
+    assert!(node.serve(INSTALL_OPERATION, &package).unwrap_err().contains(fact.to_str().unwrap()));
+    assert!(!certified(&state));
+    fs::remove_dir_all(&fact).unwrap();
+    node.serve(INSTALL_OPERATION, &package).unwrap();
+    assert!(installed.elapsed() > LOOKUP, "a web server may have looked just before the installation");
+    assert_eq!(from_outside(), Some(Ok(PRIMARY.into())), "paired");
+
+    // An account that reaches the state folder goes by it alone.
+    fs::write(&fact, "x").unwrap();
+    assert_eq!(ragon_remote_node::primary_only::published(&places), Some(Ok(PRIMARY.into())));
+    assert!(from_outside().unwrap().unwrap_err().contains("is damaged"));
+    fs::remove_dir_all(&socket).unwrap();
+}
+
+/// The other accounts cannot be told: then the node is not paired either.
+#[cfg(unix)]
+#[test]
+fn a_pairing_that_cannot_be_told_is_refused() {
+    let node = Installed::new("told-not", administers);
+    let (primary, authority, fact) = (Primary::new(), Authority::new(), node.state.0.join(FACT_FILE));
+    node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
+    let package = certificate_for(&node, (&primary, PRIMARY), &authority);
+    let _ = fs::remove_file(&fact);
+    fs::create_dir_all(fact.join("in the way")).unwrap(); // stops root too
+    let refused = node.serve(INSTALL_OPERATION, &package).unwrap_err();
+    assert!(refused.contains(FACT_FILE), "{refused}");
+    assert!(!certified(&node.state.0));
+    fs::remove_dir_all(&fact).unwrap();
+    assert_eq!(node.serve(INSTALL_OPERATION, &package).unwrap(), "installed\n", "the primary asks again");
+    assert_eq!(published(&node.state.0), Some(Ok(PRIMARY.into())));
+}
+
+/// A paired node starts and cannot replace the file, which says "not paired" from before.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_replaced_never_says_that_a_paired_node_is_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, _primary, _authority) = paired("told-stale");
+    let state = Folder::new("told-stale-state");
+    publish(&Places::only(&state.0), None).unwrap();
+    let mode = |mode| fs::set_permissions(&state.0, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    assert!(fs::write(state.0.join("probe"), "").is_err(), "this test needs an account that is not root");
+    let (quiet, _ports) = doors(&home.0, 1, |_, _| false);
+    let mut doors = quiet.told_in(Places::only(&state.0));
+    assert!(matches!(published(&state.0), Some(Err(_))), "{:?}", published(&state.0));
+    mode(0o755);
+    doors.follow(true);
+    assert_eq!(published(&state.0), Some(Ok(PRIMARY.into())), "the next look names it");
 }
 
 #[cfg(unix)]

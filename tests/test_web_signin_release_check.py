@@ -134,7 +134,7 @@ def test_a_browser_node_runs_the_built_ragon_in_a_home_of_its_own(browsers, tmp_
     node = tmp_path / "node"
     node.mkdir()
     env = browsers.node_env(node, ragon, 1234)
-    assert (node / "no-ragon").resolve() == ragon
+    assert (node / "no-ragon").samefile(ragon)
     assert env["HOME"] == env["CODEX_HOME"] == str(node / "home")
     assert env["DREAMFERENCE_VLLM_HOST"] == "127.0.0.1:1234"
     with pytest.raises(FileNotFoundError):

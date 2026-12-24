@@ -45,6 +45,13 @@ export const FOLLOWED: ReadonlySet<string> = new Set([
   "error",
 ]);
 
+/** How the launcher's line begins when it stops a turn whose model node fell silent (`STOPPED` in ragon-rs/src/node_silence.rs). */
+const STOPPED = "The turn was stopped: ";
+
+/** Whether a notification is passed on: a followed one, or the one warning another device needs, why its turn was stopped. */
+const followed = (method: string, params: Json): boolean =>
+  FOLLOWED.has(method) || (method === "warning" && typeof params.message === "string" && params.message.startsWith(STOPPED));
+
 /** The server requests another device may answer: the two approvals (`sync_live::ANSWERABLE`). */
 export const ANSWERABLE: ReadonlySet<string> = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval"]);
 
@@ -653,7 +660,7 @@ export class SyncHost {
         if ("requestId" in params) this.asked.delete(JSON.stringify(params.requestId));
         break;
     }
-    if (thread && FOLLOWED.has(method)) this.publish(thread, message);
+    if (thread && followed(method, params)) this.publish(thread, message);
     return false;
   };
 

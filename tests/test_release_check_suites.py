@@ -239,6 +239,8 @@ def _suite_run(tmp_path: Path, monkeypatch, body: str, capsys) -> tuple[int, str
     """Run main() end to end (pytest, junit, verdict) on one stand-in suite file."""
     target = tmp_path / "test_standin.py"
     target.write_text(body)
+    # Else pytest walks down from the temp folder, where other tests' files come and go.
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
     monkeypatch.setattr(rcs, "SUITES", (rcs.Suite("standin", (str(target),)),))
     code = rcs.main([])
     return code, capsys.readouterr().out

@@ -390,13 +390,23 @@ class ModelGate:
 
     @classmethod
     def telemetry_mounts(cls) -> list[str]:
-        """The telemetry writer's directory, read-only, while `[features] telemetry` is on.
-
-        The gate needs the socket in it, which a restarted writer makes anew, so a mount of the
-        socket alone would go stale. An empty folder covers the stored traces.
+        """What the gate's container gets while `[features] telemetry` is on: the folder and its name.
 
         Returns:
             list[str]: Volume and environment flags, or empty while telemetry is off.
+        """
+        volumes = cls.telemetry_volumes()
+        return volumes and [*volumes, "-e", f"RAGON_TELEMETRY_DIR={CONTAINER_TELEMETRY_DIR}"]
+
+    @classmethod
+    def telemetry_volumes(cls) -> list[str]:
+        """The telemetry writer's directory, read-only, while `[features] telemetry` is on.
+
+        A container needs the socket in it, which a restarted writer makes anew, so a mount of the
+        socket alone would go stale. An empty folder covers the stored traces.
+
+        Returns:
+            list[str]: Volume flags, or empty while telemetry is off or the folder cannot be made.
         """
         from dreamference.config.setup_logging import telemetry_dir, telemetry_enabled
 
@@ -414,7 +424,6 @@ class ModelGate:
         return [
             *("-v", f"{host_dir}:{CONTAINER_TELEMETRY_DIR}:ro"),
             *("--tmpfs", f"{mounted}:ro,size=4k"),
-            *("-e", f"RAGON_TELEMETRY_DIR={CONTAINER_TELEMETRY_DIR}"),
         ]
 
     @classmethod

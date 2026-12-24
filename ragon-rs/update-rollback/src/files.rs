@@ -243,15 +243,29 @@ pub(crate) fn build_from_old(
     launch: &Launch,
     stores: &BTreeMap<String, Vec<String>>,
 ) -> Result<Generation> {
-    let mut entries = Vec::new();
-    for old in &layout.old {
-        entries.extend(walk_old(old).map_err(|error| at(&old.path, error))?);
-    }
-    build_entries(layout, id, version, entries, launch, stores)
+    build_entries(layout, id, version, all_old(layout)?, launch, stores)
 }
 
-/// The source, the name in the generation and the metadata of everything at one old path.
+/// The source, the name in the generation and the metadata of a file or a folder.
 type Source = (PathBuf, String, fs::Metadata);
+
+/// Everything at the old paths, a folder before what is in it.
+fn all_old(layout: &Layout) -> Result<Vec<Source>> {
+    let mut found: Vec<Source> = Vec::new();
+    for old in &layout.old {
+        // Of the folder around such a part nothing else belongs to a version.
+        let around = Path::new(&old.name).parent().and_then(Path::to_str);
+        let around = around.filter(|name| !name.is_empty());
+        if let (Some(name), Some(folder)) = (around, old.path.parent())
+            && !found.iter().any(|(_, known, _)| known == name)
+        {
+            let data = fs::metadata(folder).map_err(|error| at(folder, error))?;
+            found.push((folder.into(), name.into(), data));
+        }
+        found.extend(walk_old(old).map_err(|error| at(&old.path, error))?);
+    }
+    Ok(found)
+}
 
 fn walk_old(old: &Old) -> io::Result<Vec<Source>> {
     // The path itself may be a link, as the one to the Mac engine.
@@ -275,20 +289,18 @@ fn walk_old(old: &Old) -> io::Result<Vec<Source>> {
 /// The old paths hold the files of the first generation, with the same content, and no others.
 pub(crate) fn compare_old(layout: &Layout, generation: &Generation) -> Result<()> {
     let mut expected = manifest(layout, generation)?.files;
-    for old in &layout.old {
-        for (path, name, _) in walk_old(old).map_err(|error| at(&old.path, error))? {
-            let found = describe(&path).map_err(|error| at(&path, error))?;
-            let same = match (expected.remove(&name), found) {
-                (Some(Entry::File { sha256: left, .. }), Entry::File { sha256: right, .. }) => {
-                    left == right
-                }
-                (Some(Entry::Folder { .. }), Entry::Folder { .. }) => true,
-                (Some(left @ Entry::Link { .. }), right) => left == right,
-                _ => false,
-            };
-            if !same {
-                return Err(changed(&path));
+    for (path, name, _) in all_old(layout)? {
+        let found = describe(&path).map_err(|error| at(&path, error))?;
+        let same = match (expected.remove(&name), found) {
+            (Some(Entry::File { sha256: left, .. }), Entry::File { sha256: right, .. }) => {
+                left == right
             }
+            (Some(Entry::Folder { .. }), Entry::Folder { .. }) => true,
+            (Some(left @ Entry::Link { .. }), right) => left == right,
+            _ => false,
+        };
+        if !same {
+            return Err(changed(&path));
         }
     }
     expected

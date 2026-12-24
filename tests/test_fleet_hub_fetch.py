@@ -5,7 +5,9 @@ No network, ssh or rsync: the session is a stand-in holding the "remote" files a
 
 import hashlib
 import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import ClassVar
 
@@ -15,6 +17,7 @@ from dreamference.node import node_provisioner
 from dreamference.node.fleet_hub_fetch import HF_ATTEMPTS, FleetHubFetch
 from dreamference.node.fleet_model_plan import FleetModelPlan
 from dreamference.node.node_provisioner import NodeProvisioner
+from dreamference.node.node_serve import NodeServe
 
 REVISION = "a" * 40
 FOLDER = "models--org--m"
@@ -593,3 +596,41 @@ def test_fleet_hub_fetch_ensure_reports_an_uncached_folder_and_a_failed_copy(hub
     monkeypatch.setattr(fetch, "send", lambda *a, **k: False)
     failed = fetch.ensure(FOLDER)
     assert failed == {"ok": False, "hub_failed": False, "sent": 0, "why": "the copy failed"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the commands of a POSIX donor")
+@pytest.mark.parametrize("tool", ["flock", "perl"])
+@pytest.mark.parametrize("change", ["authorise", "remove"])
+def test_the_lan_copy_changes_the_donors_keys_only_while_nobody_else_does(
+    hub, tmp_path, tool, change
+):
+    """#1443: a pairing on the donor that read the file before wrote it back without the key."""
+    if shutil.which(tool) is None:
+        pytest.skip(f"no {tool} here")
+    home = Path.home()
+    keys = NodeServe.authorized_keys()
+    keys.parent.mkdir(mode=0o700, exist_ok=True)
+    keys.write_text("ssh-ed25519 AAAAmine owner@laptop\n", encoding="utf-8")
+    fetch, _, donor = lan_sessions(hub, home=home)
+    assert fetch.lan_copy(FOLDER, donor, "spark-1a2b.local", "owner", "/donor/hub")
+    authorise = authorised_lines(donor)[0]
+    remove = next(command for command in donor.commands if "sed -i.bak" in command)
+    if change == "remove":
+        keys.write_text(donor.keys[0], encoding="utf-8")
+    before = keys.read_text(encoding="utf-8")
+    # A Mac has perl and no `flock` command.
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    for name in ("mkdir", "tail", "date", "sed", "rm", tool):
+        (programs / name).symlink_to(shutil.which(name))
+    env = {"PATH": str(programs), "HOME": str(home)}
+    with NodeServe.keys_lock():
+        running = subprocess.Popen(
+            ["/bin/sh", "-c", authorise if change == "authorise" else remove], env=env
+        )
+        with pytest.raises(subprocess.TimeoutExpired):
+            running.wait(0.7)
+        assert keys.read_text(encoding="utf-8") == before
+    assert running.wait(20) == 0
+    assert ("ragon-lan-copy-" in keys.read_text(encoding="utf-8")) == (change == "authorise")
+    assert "AAAAmine" in keys.read_text(encoding="utf-8")

@@ -127,6 +127,34 @@ describe("SyncedView", () => {
     expect(title.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("says once why Ragon stopped the turn it follows, also when the transcript has taken the turn over", async () => {
+    const reason = "The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume t1";
+    const events = [
+      { method: "turn/started", params: { threadId: "t1", turn: { id: "u" } } },
+      { method: "warning", params: { threadId: "t1", message: reason } },
+      { method: "turn/completed", params: { threadId: "t1", turn: { id: "u", status: "interrupted" } } },
+    ].map((message, index) => ({ seq: index + 2, message }));
+    const live = { events: [], next: 1, reset: false, running: true, turn: "u", pending: [], queued: [], owner: "laptop", owner_name: "Laptop", online: true, last_seen: 0, models: [] };
+    const answered = globalThis.fetch;
+    let ended = false;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/sync/threads/t1") return reply({ thread: THREADS[0], items: ended ? [{ kind: "turn", text: "Turn stopped (interrupted)" }] : [] });
+      if (url === "/api/sync/live/t1?after=0&wait=0") return reply(live);
+      if (url === "/api/sync/live/t1?after=1&wait=25") {
+        ended = true;
+        return reply({ ...live, events, next: 4, running: false, turn: null });
+      }
+      if (url.startsWith("/api/sync/live/")) return new Promise(() => {});
+      return answered(input, init);
+    });
+    await render("control");
+    await act(async () => { buttons("Fix the build")[0].click(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(host.textContent).toContain("Turn stopped (interrupted)");
+    expect(host.textContent!.split(reason).length - 1).toBe(1);
+  });
+
   it("tells the user so when no other device has synced a chat", async () => {
     vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
       const url = String(input);

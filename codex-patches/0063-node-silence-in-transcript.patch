@@ -1,0 +1,8 @@
+diff --git a/codex-rs/tui/src/history_cell/notices.rs b/codex-rs/tui/src/history_cell/notices.rs
+--- a/codex-rs/tui/src/history_cell/notices.rs
++++ b/codex-rs/tui/src/history_cell/notices.rs
+@@ -99,3 +99,3 @@
+         server_version_notice: false,
+-        visible_in_transcript: false,
++        visible_in_transcript: ragon_launcher::node_silence::shown(&message),
+         key: message.clone(),

@@ -493,14 +493,27 @@ pub(crate) fn direct_windows_hook(command: &str) -> Option<Invocation> {
     WINDOWS_HOOK_LINES.lock().unwrap_or_else(PoisonError::into_inner).get(command).cloned()
 }
 
-/// Runs the script in `$ragon` as a script block, see [`windows_hook_line_in`].
+/// Runs the script in `$ragon` as a script block, see [`windows_hook_line_in`]. The script sees the
+/// variables set here, so all but `$ragon` stay in a block of their own.
 const WINDOWS_USER_HOOK: &str = concat!(
     "; $ragon = $(try { [scriptblock]::Create($ragon + '\nif (!$?) { exit 1 }') } ",
     "catch { try { [scriptblock]::Create($ragon) } catch { throw } }); ",
-    "if ($ragon.Ast.Find({ $args[0] -is [Management.Automation.Language.VariableExpressionAst] ",
-    "-and $args[0].VariablePath.UserPath -eq 'input' }, $false)) ",
+    "if (& { $isInput = { $args[0] -is [Management.Automation.Language.VariableExpressionAst] ",
+    "-and $args[0].VariablePath.UserPath -eq 'input' }; ",
+    "$first = $ragon.Ast.Find($isInput, $false); ",
+    "$first -and !($first.Parent -is [Management.Automation.Language.AssignmentStatementAst] ",
+    "-and !$first.Parent.Right.Find($isInput, $true)) }) ",
     "{ & { while ($null -ne ($line = [Console]::In.ReadLine())) { $line } } | . $ragon } else { . $ragon }",
 );
+
+/// Whether PowerShell source seems to assign `$input`; the parser decides in [`WINDOWS_USER_HOOK`].
+fn assigns_input(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    line.match_indices("input").any(|(at, word)| {
+        let rest = &line[at + word.len()..];
+        line[..at].ends_with(['$', '{', ':']) && rest.strip_prefix('}').unwrap_or(rest).trim_start().starts_with('=')
+    })
+}
 
 /// The line Codex's hook runner gives the shell instead of `line` (patch 0061), or None for `line`
 /// itself. Windows PowerShell 5.1 reads the name of the folder it is started in as a pattern: with
@@ -513,13 +526,24 @@ const WINDOWS_USER_HOOK: &str = concat!(
 /// that, so a check follows the text on a line of its own. A script of `begin` and `end` blocks takes
 /// no such line and runs as it is. A script that itself uses `$input` gets the standard input there,
 /// as `-Command` gives it; for any other the standard input stays unread.
+///
+/// Both versions empty the standard input for `$input` as soon as a script names it, also when it
+/// only assigns it: `$input = [Console]::In.ReadToEnd()` would read an empty event. Such a script runs
+/// the same way in every folder, and its standard input stays unread.
 pub(crate) fn windows_hook_line_in(shell: &str, line: &str, folder: &Path) -> Option<String> {
     let program = shell.rsplit(['\\', '/']).next().unwrap_or(shell).to_ascii_lowercase();
-    let folder = folder.to_str().filter(|folder| folder.contains(['[', ']', '`']))?;
-    if !matches!(program.as_str(), "powershell.exe" | "powershell") || direct_windows_hook(line).is_some() {
+    let windows_powershell = matches!(program.as_str(), "powershell.exe" | "powershell");
+    if !windows_powershell && !matches!(program.as_str(), "pwsh.exe" | "pwsh") || direct_windows_hook(line).is_some() {
         return None;
     }
-    Some(format!("Set-Location -LiteralPath {}; $ragon = {}{WINDOWS_USER_HOOK}", powershell_literal(folder), powershell_literal(line)))
+    let go = match folder.to_str() {
+        Some(folder) if windows_powershell && folder.contains(['[', ']', '`']) => {
+            format!("Set-Location -LiteralPath {}; ", powershell_literal(folder))
+        }
+        _ if assigns_input(line) => String::new(),
+        _ => return None,
+    };
+    Some(format!("{go}$ragon = {}{WINDOWS_USER_HOOK}", powershell_literal(line)))
 }
 
 /// One command line for Windows PowerShell, pwsh and cmd. Encode the script before either parser
@@ -1582,35 +1606,106 @@ mod tests {
         assert_eq!(windows_hook_line_in(SHELL, &ours, Path::new(r"C:\w\[x]")), None);
     }
 
+    /// Hooks that put the event in `$input` themselves (ragon-tracker#1546).
+    const ASSIGNS_INPUT: [&str; 5] = [
+        "$input = [Console]::In.ReadToEnd(); $input.Trim()",
+        "using namespace System.IO\n${INPUT}=[Console]::In.ReadToEnd(); $input.Trim()",
+        "if ($true) { $input = [Console]::In.ReadToEnd() | ConvertFrom-Json }; if ($input.tool -eq 1) { '{\"tool\": 1}' }",
+        "$input = $input | ConvertFrom-Json; if ($input.tool -eq 1) { '{\"tool\": 1}' }",
+        // It counts on names nobody has set (ragon-tracker#1803).
+        "$input = [Console]::In.ReadToEnd(); if (!$first -and !$isInput) { $input.Trim() }",
+    ];
+
+    #[test]
+    fn the_wrapper_sets_no_variable_of_a_users_hook() {
+        let mut depth = 0;
+        for (at, sign) in WINDOWS_USER_HOOK.match_indices(['{', '}', '$']) {
+            match sign {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {
+                    let set = WINDOWS_USER_HOOK[at + 1..].split_once(" = ").map_or("", |(name, _)| name);
+                    let name = set.chars().all(|c| c.is_ascii_alphanumeric());
+                    assert!(depth > 0 || !name || matches!(set, "" | "ragon"), "${set}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hook_that_assigns_input_is_wrapped_in_every_folder() {
+        let folder = Path::new(r"C:\w\plain");
+        for shell in ["powershell.exe", r"C:\Program Files\PowerShell\7\pwsh.exe", "pwsh"] {
+            for line in ASSIGNS_INPUT {
+                let sent = windows_hook_line_in(shell, line, folder).unwrap();
+                assert!(sent.starts_with("$ragon = '") && sent.ends_with(WINDOWS_USER_HOOK), "{sent}");
+            }
+            for line in ["$input | findstr tool", "$x = $input", "$input_text = 1", "input = 1", "'ü$input'", "$input.tool -eq 1"] {
+                assert_eq!(windows_hook_line_in(shell, line, folder), None, "{line}");
+            }
+        }
+        assert_eq!(windows_hook_line_in("cmd.exe", ASSIGNS_INPUT[0], folder), None);
+        // PowerShell 7 starts in the right folder, whatever its name is.
+        let sent = windows_hook_line_in("pwsh.exe", ASSIGNS_INPUT[0], Path::new(r"C:\w\[x]")).unwrap();
+        assert!(!sent.contains("Set-Location"), "{sent}");
+    }
+
+    /// Runs `line` as Codex's hook runner does; its exit code, output and error text.
+    #[cfg(windows)]
+    fn run_powershell(shell: &str, line: &str, folder: &Path) -> (Option<i32>, String, String) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new(shell)
+            .args(["-NoProfile", "-Command", line])
+            .current_dir(folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A hook that reads nothing may be gone before its input is written.
+        let _ = child.stdin.take().unwrap().write_all(b"{\"tool\": 1}\n");
+        let output = child.wait_with_output().unwrap();
+        // On a UTF-8 console (code page 65001) PowerShell itself puts a byte-order mark before what it
+        // pipes into a program.
+        let text = |bytes: &[u8]| {
+            let text = String::from_utf8_lossy(bytes);
+            text.trim_start_matches('\u{feff}').trim().to_string()
+        };
+        (output.status.code(), text(&output.stdout), text(&output.stderr))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_users_windows_hook_that_assigns_input_gets_the_event() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["plain", "b's [x]"].map(|name| root.path().join(name)) {
+            std::fs::create_dir(&folder).unwrap();
+            for shell in ["powershell.exe", "pwsh.exe"] {
+                if shell == "pwsh.exe" && std::process::Command::new(shell).arg("-Version").output().is_err() {
+                    continue; // PowerShell 7 is not part of Windows.
+                }
+                for line in ASSIGNS_INPUT {
+                    let sent = windows_hook_line_in(shell, line, &folder).unwrap_or(line.to_string());
+                    let (code, printed, error) = run_powershell(shell, &sent, &folder);
+                    assert_eq!((code, printed.as_str()), (Some(0), "{\"tool\": 1}"), "{shell}: {line}: {error}");
+                }
+            }
+        }
+    }
+
     /// A user's hook in a folder with brackets in its name prints and ends as the same hook does in
     /// a plain folder, under the real Windows PowerShell.
     #[cfg(windows)]
     #[test]
     fn a_users_windows_hook_keeps_its_output_and_exit_code_in_a_folder_with_brackets() {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-
         let root = tempfile::tempdir().unwrap();
         let (plain, brackets) = (root.path().join("plain"), root.path().join("b's [x]"));
         for folder in [&plain, &brackets] {
             std::fs::create_dir(folder).unwrap();
             std::fs::write(folder.join("answer"), "deny\r\n").unwrap();
         }
-        let run = |line: &str, folder: &Path| {
-            let mut child = Command::new("powershell.exe")
-                .args(["-NoProfile", "-Command", line])
-                .current_dir(folder)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            // A hook that reads nothing may be gone before its input is written.
-            let _ = child.stdin.take().unwrap().write_all(b"{\"tool\": 1}\n");
-            let output = child.wait_with_output().unwrap();
-            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
-            (output.status.code(), text(&output.stdout), text(&output.stderr))
-        };
         for (line, code, printed) in [
             ("findstr deny answer", 0, "deny"),
             ("using namespace System.IO; [Path]::GetFileName('a/b'); Get-Content answer", 0, "b\r\ndeny"),
@@ -1633,7 +1728,7 @@ mod tests {
             ("findstr tool", 0, "{\"tool\": 1}"),
         ] {
             let sent = windows_hook_line_in("powershell.exe", line, &brackets).unwrap();
-            let (own, ours) = (run(line, &plain), run(&sent, &brackets));
+            let (own, ours) = (run_powershell("powershell.exe", line, &plain), run_powershell("powershell.exe", &sent, &brackets));
             for (status, stdout, stderr) in [&own, &ours] {
                 assert_eq!((*status, stdout.as_str()), (Some(code), printed), "{line}: {stderr}");
             }

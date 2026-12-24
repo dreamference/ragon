@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin")
 VERSION = "0.9.12"
 
 
+@unittest.skipUnless(shutil.which("jq"), "the script needs jq")
 class HomebrewReleaseTest(unittest.TestCase):
     """Run the release script against an isolated, recording gh stub."""
 

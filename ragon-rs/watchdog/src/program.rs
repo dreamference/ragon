@@ -1,16 +1,15 @@
 //! The program `ragon-primary-watchdog` (tracker #200): the setup of the watchdog's folder, and the
 //! loop that sends the alerts and serves the status page.
 //!
-//! On Linux it reads and repairs through `linux`. On a Mac and on Windows no such part exists yet
-//! (#197): every reading is `Unknown`, so the policy waits and never says "healthy" of what it did not
-//! see. A program that the node's account can write runs only with that account's rights.
+//! It reads and repairs through `linux` or `mac`. On Windows no such part exists yet (#197): every
+//! reading is `Unknown`, so the policy waits and never says "healthy" of what it did not see. A program that the node's account can write runs only with that account's rights.
 
 use crate::alert::{Loopback, Paths, Provision, read_private, write_private};
 use crate::console::Console;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 use crate::repair::{CONTROLS, Report};
 use crate::status::outcome_text;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 use crate::{
     Action, ModelSafety, Observation, Probes, Readiness, RecoveryWindow, RequestResult,
     ServiceManager,
@@ -29,13 +28,13 @@ ragon-primary-watchdog: alerts and a status page on the primary, with no other R
 
   setup [--home DIR]  write the sender key and the recipient list, given as JSON on standard input;
                       the first setup needs both, and the home folder of the node's account
-  run                 watch, repair on Linux, send the alerts and serve http://127.0.0.1:3197/
-                      (the service runs this)
-  install             on Linux, as root, after `setup`: copy this program to /usr/local/lib/ragon and
-                      start its service; only on the primary with the switch primary_watchdog on.
-                      Run it again after an update of Ragon
-  uninstall [--purge] on Linux, as root: remove the service and that copy; --purge removes the key,
-                      the recipient list and the record of repairs too
+  run                 watch, repair, send the alerts and serve http://127.0.0.1:3197/ (the service
+                      runs this; on Windows it only alerts yet)
+  install             as root, after `setup`: copy this program to /usr/local/lib/ragon and start
+                      its service; only on the primary with the switch primary_watchdog on. Run it
+                      again after an update of Ragon
+  uninstall [--purge] as root: remove the service and that copy; --purge removes the key, the
+                      recipient list and the record of repairs too
   test-alert          ask the running watchdog for one test alert
   --help, --version
 ";
@@ -157,7 +156,7 @@ pub fn main() -> ExitCode {
 }
 
 /// The folder is the service's, never one that the environment names.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn install() -> io::Result<()> {
     let home = Folder(FOLDER.into()).install()?.home;
     crate::install::install(settings(&home), role(&home))?;
@@ -165,7 +164,7 @@ fn install() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn uninstall(purge: bool) -> io::Result<()> {
     crate::install::uninstall(purge.then_some(Path::new(FOLDER)))?;
     if purge || !Path::new(FOLDER).exists() {
@@ -178,7 +177,7 @@ fn uninstall(purge: bool) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn install() -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -186,7 +185,7 @@ fn install() -> io::Result<()> {
     ))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn uninstall(_purge: bool) -> io::Result<()> {
     install()
 }
@@ -229,8 +228,12 @@ fn setup(folder: &Folder, home: Option<&Path>) -> io::Result<()> {
 fn run(folder: &Folder) -> io::Result<()> {
     let home = folder.install()?.home;
     let mut console = Console::new(folder.ledger(), folder.paths(&home), Loopback);
+    #[cfg(target_os = "macos")]
+    let machine = crate::mac::Mac::new(home.clone());
     #[cfg(target_os = "linux")]
-    let repairs = crate::repair::Repairs::new(crate::linux::Linux::new(home.clone()));
+    let machine = crate::linux::Linux::new(home.clone());
+    #[cfg(unix)]
+    let repairs = crate::repair::Repairs::new(machine);
     let mut said = "";
     loop {
         let settings = settings(&home);
@@ -243,9 +246,9 @@ fn run(folder: &Folder) -> io::Result<()> {
         {
             fs::remove_file(folder.request())?;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let outcome = console.step(settings, &mut &repairs, &mut &repairs, now);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         let outcome = console.step(settings, &mut AlertOnly(&home), &mut Refuse, now);
         let state = outcome_text(outcome);
         if state != said {
@@ -285,10 +288,10 @@ pub(crate) fn role(home: &Path) -> Role {
 }
 
 /// The node on a system without repairs: its role, and nothing else that could be read.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 struct AlertOnly<'a>(&'a Path);
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 impl Probes for AlertOnly<'_> {
     fn role(&mut self) -> Role {
         role(self.0)
@@ -321,10 +324,10 @@ impl Probes for AlertOnly<'_> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 struct Refuse;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 impl ServiceManager for Refuse {
     fn request(&mut self, _action: Action) -> RequestResult {
         RequestResult::Refused

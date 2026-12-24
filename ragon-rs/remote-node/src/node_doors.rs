@@ -25,7 +25,7 @@ use crate::cluster_certificate::directory;
 use crate::cluster_port::NodePort;
 use crate::link_report::{Identity, REPORT_PATH, Report, SEEN_HEADER};
 use crate::node_http::{Request, Until, answer, copy, finish};
-use crate::primary_only::{object, own_machine, paired, primary, refusal};
+use crate::primary_only::{Places, object, own_machine, paired, primary, refusal, tell, turn};
 use crate::served_model::renamed;
 
 /// As dreamference/config/ports.py: the engine's port on loopback is the model port plus this, the
@@ -80,6 +80,8 @@ const OPEN_AGAIN: &str = "cluster: this machine follows no primary now. Its mode
 const UNREADABLE: &str = "cluster: this machine is a node of a cluster, but {reason}. It stays closed to other machines; \
     to pair it again, delete that file first.";
 
+const UNTOLD: &str = "cluster: a web server that another account starts here does not learn whom this machine follows: {reason}";
+
 type Say = Box<dyn Fn(&str) + Send>;
 
 /// The node's two ports.
@@ -93,6 +95,10 @@ pub struct NodeDoors {
     said: [String; 2],
     /// Why the pin could not be read, when that was said last.
     unread: String,
+    /// Where the other accounts of this machine read whom the node serves alone.
+    public: Option<Places>,
+    /// Why that could not be written, when it was said last.
+    unwritten: String,
     say: Say,
 }
 
@@ -106,7 +112,29 @@ impl NodeDoors {
             admitting: AtomicBool::new(true),
             silence: ports.silence,
         };
-        NodeDoors { home: home.into(), ports, link: Arc::new(link), link_port: Vec::new(), model_port: Vec::new(), said: Default::default(), unread: String::new(), say }
+        NodeDoors { home: home.into(), ports, link: Arc::new(link), link_port: Vec::new(), model_port: Vec::new(), said: Default::default(), unread: String::new(), public: None, unwritten: String::new(), say }
+    }
+
+    /// Says in the service's `places`, from now on, whom the node serves alone
+    /// ([`tell`]): for a node whose files no other account may read.
+    pub fn told_in(mut self, places: Places) -> NodeDoors {
+        self.public = Some(places);
+        self.tell();
+        self
+    }
+
+    fn tell(&mut self) {
+        let Some(places) = &self.public else { return };
+        let unwritten = {
+            let _turn = turn();
+            tell(&self.home, places).err().unwrap_or_default()
+        };
+        if unwritten != self.unwritten {
+            if !unwritten.is_empty() {
+                (self.say)(&UNTOLD.replace("{reason}", &unwritten));
+            }
+            self.unwritten = unwritten;
+        }
     }
 
     /// Where the engine is to listen, on loopback; None while it serves the network itself.
@@ -123,6 +151,7 @@ impl NodeDoors {
     /// engine is `moved` off it; closes them otherwise.
     pub fn follow(&mut self, moved: bool) {
         self.link.engine.store(if moved { self.ports.engine } else { self.ports.model }, Ordering::SeqCst);
+        self.tell();
         let primary = primary(&self.home);
         let unread = primary.as_ref().and_then(|id| id.as_ref().err()).cloned().unwrap_or_default();
         if unread != self.unread {

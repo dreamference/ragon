@@ -53,6 +53,19 @@ $H hold timing lane-w 10 >/dev/null; $H release lane-w >/dev/null; $H status >/d
 ok "$(kpids lane-x | wc -l | tr -d ' ')" 2 "another state dir's keeper survives sweep and release"
 MAC_HOLD_DIR=$T2/state MAC_HOLD_LEGACY=$T2/other.lock $H release lane-x >/dev/null; rm -rf "$T2"
 
+# 7. The shared keeper started by the first hold serves the second one after the first is released.
+id=$($H hold shared lane-1 10); id2=$($H hold shared lane-2 10); $H release "$id" >/dev/null
+ok "$(lk)" 75 "first shared hold released: lock still held for the second"
+$H release "$id2" >/dev/null; ok "$(lk)" 0 "last shared hold released: lock free"
+
+# 8. A hold until its owner ends has no expiry.
+sleep 600 & op=$!
+id=$($H hold shared lane-u owner --pid $op); ok "$(sed -n 's/^expires=//p' "$MAC_HOLD_DIR/holds/$id.hold")" owner "no expiry stored"
+$H status | grep "lane-u" | grep -q "end of its owner"; ok $? 0 "status says what ends it"; ok "$(lk)" 75 "held while the owner lives"
+kill $op; wait $op 2>/dev/null; sleep 5
+ok "$(lk)" 0 "owner gone: lock released"
+$H hold shared lane-u owner >/dev/null 2>&1; ok $? 2 "refused without --pid"
+
 echo "passed $pass, failed $fail"
 rm -rf "$T"
 [ $fail = 0 ]

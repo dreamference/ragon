@@ -8,7 +8,6 @@ the worker finds itself, a Linux `ragon` in RAGON_BIN and the task image built f
 
 import json
 import os
-import pwd
 import shutil
 import subprocess
 import sys
@@ -16,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from conftest import profile_home
 
 from dreamference.remote.cloud_task_rules import PLACEHOLDER
 from dreamference.remote.cloud_task_worker import RUNTIMES
@@ -41,7 +41,7 @@ def real_task():
     if reason is not None:
         assert not REQUIRED, reason
         pytest.skip(reason)
-    environment = {**os.environ, "HOME": pwd.getpwuid(os.getuid()).pw_dir}
+    environment = {**os.environ, "HOME": str(profile_home())}
     environment.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     done = subprocess.run(
         [sys.executable, str(PROBE)],

@@ -27,7 +27,7 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use ragon_supervisor::job_socket::{current_uid, peer_uid};
@@ -36,7 +36,7 @@ use ragon_supervisor::line_word::{decode, encode};
 
 use crate::cluster_certificate::{ClusterNode, MAX_BYTES, NODE_FILE, OPERATIONS, PENDING_KEY, READ_OPERATION, TRUST_FILE, directory};
 use crate::pairing_request::CERTIFICATE_COMES;
-use crate::primary_only::certified;
+use crate::primary_only::{LOOKUP, Places, certified, primary, tell, turn};
 use crate::primary_pin::{self, Pin};
 
 /// The socket in the service's state folder.
@@ -105,6 +105,10 @@ fn in_admin_group(_uid: u32) -> bool {
 /// The service's side.
 pub struct NodeKeeper {
     home: PathBuf,
+    /// Where it says whom the node serves alone.
+    told: Places,
+    /// From when on every program here knows that this service is installed, and reads `told`.
+    known_from: Option<Instant>,
     id_file: PathBuf,
     #[cfg(unix)]
     admits: fn(u32) -> bool,
@@ -115,14 +119,22 @@ impl NodeKeeper {
     /// `id_file`; `admits` says which accounts may ask ([`administers`]).
     #[cfg(unix)]
     pub fn new(home: &Path, id_file: &Path, admits: fn(u32) -> bool) -> NodeKeeper {
-        NodeKeeper { home: home.into(), id_file: id_file.into(), admits }
+        NodeKeeper { home: home.into(), told: Places::only(home), known_from: None, id_file: id_file.into(), admits }
     }
 
     /// Keeps the files below `home`, a folder of the service's, for the node whose id is in
     /// `id_file`.
     #[cfg(windows)]
     pub fn new(home: &Path, id_file: &Path) -> NodeKeeper {
-        NodeKeeper { home: home.into(), id_file: id_file.into() }
+        NodeKeeper { home: home.into(), told: Places::only(home), known_from: None, id_file: id_file.into() }
+    }
+
+    /// Says whom the node serves alone in `places`, to programs that look up only every [`LOOKUP`]
+    /// which service is installed. This one starts now, so a pairing right after the installation
+    /// is answered when they have looked again.
+    pub fn told_in(self, places: Places) -> NodeKeeper {
+        let known_from = Instant::now() + LOOKUP + Duration::from_secs(1); // The lookup takes a moment itself.
+        NodeKeeper { told: places, known_from: Some(known_from), ..self }
     }
 
     /// Serves the pipe of the service `service` in a thread of its own, for as long as the process
@@ -188,7 +200,24 @@ impl NodeKeeper {
         stream.write_all(format!("{code} {} {}\n", encode(&out), encode(&err)).as_bytes())
     }
 
+    /// What the other accounts read of the pairing ([`crate::primary_only::published`]) is said
+    /// before this answers. A certificate is written only once that file says that the node is
+    /// closed ([`ClusterNode::told_in`]), so whatever fails here leaves at most a node that is
+    /// closed until the service's next look.
     fn answer(&self, what: &str, input: &str) -> (i32, String, String) {
+        let held = turn();
+        let was_open = primary(&self.home).is_none();
+        let answer = self.done(what, input);
+        let _ = tell(&self.home, &self.told);
+        let closes = was_open && primary(&self.home).is_some();
+        drop(held);
+        if let Some(from) = self.known_from.filter(|_| closes) {
+            std::thread::sleep(from.saturating_duration_since(Instant::now()));
+        }
+        answer
+    }
+
+    fn done(&self, what: &str, input: &str) -> (i32, String, String) {
         let id = fs::read_to_string(&self.id_file).ok().map(|id| id.trim().to_string());
         let pin = primary_pin::path(&self.home);
         let done = match what {
@@ -200,7 +229,7 @@ impl NodeKeeper {
             ADMISSIBLE => primary_pin::admissible(&pin, input, id.as_deref()).map(|pin| pin.primary),
             _ => {
                 let (mut out, mut err) = (Vec::new(), Vec::new());
-                let code = ClusterNode::new(&self.home, id).serve(what, &mut input.as_bytes(), &mut out, &mut err);
+                let code = ClusterNode::new(&self.home, id).told_in(&self.told).serve(what, &mut input.as_bytes(), &mut out, &mut err);
                 let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
                 return (code, text(out), text(err));
             }
@@ -219,7 +248,7 @@ impl NodeKeeper {
         let mut said = String::new();
         primary_pin::take_over(pin, field("pin"), id.as_deref(), || {
             if !field("own").is_empty() {
-                said = ClusterNode::new(&self.home, id.clone()).take_over(field("own"), field("trust")).err().unwrap_or_default();
+                said = ClusterNode::new(&self.home, id.clone()).told_in(&self.told).take_over(field("own"), field("trust")).err().unwrap_or_default();
             }
         })?;
         Ok(said)
@@ -268,6 +297,11 @@ impl InstalledNode {
         return Ok(among(&services::command_lines()?)?.map(|(name, state)| InstalledNode { service: ServiceNode::new(&name), state }));
         #[cfg(not(any(target_os = "macos", windows)))]
         Ok(None)
+    }
+
+    /// The state folder of a service that was installed without `--state-dir`.
+    pub fn usual_state() -> PathBuf {
+        ragon_supervisor::cli::default_state_dir()
     }
 
     /// The node among the services of a Mac, whose files are in `daemons`.
@@ -704,6 +738,36 @@ mod files_tests {
         assert!(ask(format!("{ADMISSIBLE} {}\n", encode(PRIMARY))).starts_with("1 "), "no key of a primary");
         assert!(ask(format!("{FOLLOW} {}\n", encode("ssh-ed25519 AAAA somebody"))).starts_with("1 "));
         assert!(!ask("delete-everything \n".into()).starts_with("0 "));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    /// A look of the service that began before a pairing must not say afterwards what it found, so
+    /// each waits for the other's [`turn`], held here.
+    #[test]
+    fn a_look_and_a_pairing_each_wait_until_the_other_has_said_what_is_so() {
+        use crate::link_report::Identity;
+        use crate::node_doors::{NodeDoors, Ports};
+        use std::sync::mpsc::channel;
+        let home = folder("turn");
+        #[cfg(unix)]
+        let keeper = NodeKeeper::new(&home, &home.join("node-id"), administers);
+        #[cfg(windows)]
+        let keeper = NodeKeeper::new(&home, &home.join("node-id"));
+        let identity = Identity { node_id: None, version: String::new(), build: None };
+        let doors = NodeDoors::new(&home, Ports::of(1), identity, Box::new(|_| ()));
+        let (done, ended) = channel();
+        let look = done.clone();
+        let held = turn();
+        let places = Places::only(&home);
+        let threads = [
+            std::thread::spawn(move || look.send(drop(doors.told_in(places))).unwrap()),
+            std::thread::spawn(move || done.send(drop(keeper.answer(FOLLOWS, ""))).unwrap()),
+        ];
+        assert!(ended.recv_timeout(Duration::from_millis(300)).is_err(), "one of them did not wait");
+        assert!(!home.join(crate::primary_only::FACT_FILE).exists());
+        drop(held);
+        threads.into_iter().for_each(|thread| thread.join().unwrap());
+        assert!(home.join(crate::primary_only::FACT_FILE).exists());
         fs::remove_dir_all(home).unwrap();
     }
 

@@ -404,6 +404,12 @@ fn remove_server_file_if_ours(state: &Path, pid: u32) {
     }
 }
 
+/// The process of the server that wrote this file last.
+pub fn server_pid(state: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(server_file(state)).ok()?;
+    u32::try_from(serde_json::from_str::<Value>(&text).ok()?.get("pid")?.as_u64()?).ok()
+}
+
 /// The port of the running server, from what it wrote at start; the default otherwise.
 pub fn running_port(state: &Path) -> u16 {
     std::fs::read_to_string(server_file(state))

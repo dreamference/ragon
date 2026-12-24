@@ -23,6 +23,7 @@ from conftest import (
     own_lan_address,
     reach_own_lan_address,
     register_overlay_fixture,
+    write_python_standin,
 )
 
 
@@ -761,10 +762,9 @@ def test_a_test_sees_no_page_agent_of_this_mac():
 
 def test_a_built_example_runs_from_a_copy_outside_the_install(built_example, tmp_path, monkeypatch):
     """The release build's examples lie in the build's own folder; tests start a copy of them."""
-    built = tmp_path / "target" / "release" / "examples" / "probe"
-    built.parent.mkdir(parents=True)
-    built.write_text("#!/bin/sh\necho started\n")
-    built.chmod(0o755)
+    built = write_python_standin(
+        tmp_path / "target" / "release" / "examples", "probe", "print('started')"
+    )
     monkeypatch.setattr("conftest.INSTALLED_BINARY_DIRS", (os.path.realpath(tmp_path / "target"),))
     with pytest.raises(AssertionError, match="tried to run the installed"):
         subprocess.run([str(built)], check=True)

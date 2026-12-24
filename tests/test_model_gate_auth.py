@@ -162,7 +162,7 @@ def managed_config(live):
     directory = live["state"] / "managed-config"
     directory.mkdir()
     contents = "check_for_update_on_startup = false\n"
-    (directory / f"{user_id}.toml").write_text(contents, encoding="utf-8")
+    (directory / f"{user_id}.toml").write_text(contents, encoding="utf-8", newline="\n")
     return {"Authorization": f"Bearer {tokens['access_token']}"}, user_id, contents
 
 

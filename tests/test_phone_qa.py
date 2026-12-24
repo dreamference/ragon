@@ -18,6 +18,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -774,6 +775,23 @@ def _fixture_web_login(
     return 200, json.dumps(result), headers
 
 
+class _WebStandinServer(ThreadingHTTPServer):
+    """Shares its port with the fixture, which holds it (`_hold_port`)."""
+
+    allow_reuse_port = True
+
+
+def _hold_port() -> socket.socket:
+    """A free port that no other process can take before the web stand-in serves it.
+
+    The socket never listens, so every connection reaches the stand-in.
+    """
+    held = socket.socket()
+    held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    held.bind(("127.0.0.1", 0))
+    return held
+
+
 def _serve_web_standin(mode: str, marker: Path) -> None:
     assert sys.argv[1:4] == ["web", "serve", "--lan"]
     port = int(sys.argv[sys.argv.index("--port") + 1])
@@ -782,7 +800,7 @@ def _serve_web_standin(mode: str, marker: Path) -> None:
     tls = Path.home() / ".local" / "share" / "dreamference" / "tls"
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(tls / "server.pem", tls / "server.key")
-    with ThreadingHTTPServer(
+    with _WebStandinServer(
         ("127.0.0.1", port), _make_web_handler(state / "served-account.json", accounts_port, mode)
     ) as server:
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
@@ -938,9 +956,8 @@ def _synthetic_overlay_env(
     web_key_file = tmp_path / "staging-web.key"
     web_cert_file.write_text(web_cert, encoding="utf-8")
     web_key_file.write_text(web_key, encoding="utf-8")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        web_port = sock.getsockname()[1]
+    held = _hold_port()
+    web_port = held.getsockname()[1]
     mgmt_srv, mgmt_port = _start_https_server(
         tmp_path,
         "mgmt",
@@ -977,6 +994,7 @@ def _synthetic_overlay_env(
         for srv in servers:
             srv.shutdown()
             srv.server_close()
+        held.close()
 
 
 def _configure_synthetic_files(
@@ -1112,6 +1130,7 @@ def _configure_synthetic_files(
         "auth_stamp": auth_stamp,
         "report_dir": report_dir,
         "cli_flags": cli_flags,
+        "web_port": web_port,
         "apk_sha": apk_sha,
         "staging_pem": staging_pem,
         "priv_pem": priv_pem,
@@ -1224,6 +1243,76 @@ def test_overlay_scheduling_stays_disabled_until_staging_run_is_authorised(
     assert "WantedBy=timers.target" in timer_txt
 
 
+def test_no_other_process_can_take_the_web_port_before_the_check_uses_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A port that was only looked up went to a neighbour now and then: every pillar failed (#1883)."""
+    with (
+        _synthetic_overlay_env(tmp_path, monkeypatch) as env,
+        pytest.raises(OSError, match="in use"),
+    ):
+        socket.create_server(("127.0.0.1", env["web_port"])).close()
+
+
+def test_a_web_listener_that_does_not_come_up_says_why(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    phone_qa = _load_module("run_phone_qa", SCRIPTS_QA / "run_phone_qa.py")
+    with _synthetic_overlay_env(tmp_path, monkeypatch) as env:
+        phone_qa.authorise_overlay_schedule(env["auth_stamp"], note="taken-port")
+        with socket.create_server(("127.0.0.1", 0)) as neighbour:
+            port = neighbour.getsockname()[1]
+            flags = ["--overlay-web-port", str(port)]
+            assert phone_qa.main(["overlay", "--scheduled", *env["cli_flags"], *flags]) == 1
+        assert "app=FAIL,overlay=FAIL,staging-cert=FAIL,page=FAIL" in capsys.readouterr().out
+        said = _why_it_failed(env)
+        assert f"ended with exit code 1 before it served port {port}: is the port taken?" in said
+
+
+@pytest.mark.parametrize(
+    ("start", "other_root", "said"),
+    [
+        (40, False, None),
+        (100, False, "did not start within 60 seconds"),
+        (1, True, "has not the expected staging certificate"),
+    ],
+)
+def test_a_busy_node_has_a_minute_to_start_the_web_listener(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start: int, other_root: bool, said: str | None
+) -> None:
+    phone_qa = _load_module("run_phone_qa", SCRIPTS_QA / "run_phone_qa.py")
+    helper: dict[str, Any] = {"__name__": "helper"}
+    exec(phone_qa.OVERLAY_NODE_HELPER_PY, helper)
+    root, cert, key = _generate_ca_and_leaf("(STAGING) Pretend Pear X1", (OVERLAY_HOST,))
+    if other_root:
+        root = _generate_ca_and_leaf("another root", (OVERLAY_HOST,))[0]
+    server, port = _start_https_server(tmp_path, "web", cert, key, _make_cdp_handler())
+    clock = [0.0]
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+        if clock[0] >= start:
+            (tmp_path / "server.json").write_text('{"pid": 7}', encoding="utf-8")
+
+    monkeypatch.setitem(
+        helper, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
+    )
+    web = types.SimpleNamespace(pid=7, poll=lambda: None)
+    try:
+        with contextlib.nullcontext() if said is None else pytest.raises(RuntimeError, match=said):
+            helper["wait_for_web"](web, tmp_path, port, OVERLAY_HOST, root)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _why_it_failed(env: dict[str, Any]) -> str:
+    """What stopped each node's check, or the errors of its pillars: the result line has neither."""
+    report = json.loads((env["report_dir"] / "overlay-latest.json").read_text(encoding="utf-8"))
+    results = report["platforms"]["android"]["results"]
+    return json.dumps([result.get("error") or result["validation"] for result in results], indent=1)
+
+
 def _assert_only_owned_resources_removed(env: dict[str, Any], owned: list[str]) -> None:
     """Whatever the outcome: others' peers and web devices stay, the run's account is gone."""
     peers = json.loads(env["peers_file"].read_text(encoding="utf-8"))
@@ -1252,7 +1341,7 @@ def test_scheduled_overlay_command_passes_end_to_end_with_full_synthetic_fixture
         scheduled_argv = _extract_scheduled_exec_argv(rendered)
         rc = phone_qa.main(scheduled_argv)
         out = capsys.readouterr().out
-        assert rc == 0, out
+        assert rc == 0, _why_it_failed(env)
         assert (
             "PHONE-OVERLAY-QA PASS: "
             "spark-1/android:app=pass,overlay=pass,staging-cert=pass,page=pass; "
@@ -1361,7 +1450,10 @@ def test_scheduled_overlay_preserves_concurrent_peer_without_owned_enrolment(
             pytest.param(
                 overrides,
                 "spark-1/android:app=pass,overlay=pass,staging-cert=FAIL,page=pass",
-                marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads through file modes"),
+                marks=pytest.mark.skipif(
+                    not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="root reads through file modes",
+                ),
             )
             for overrides in (
                 {"broken_store": "unreadable_system_store"},
@@ -1405,7 +1497,7 @@ def test_scheduled_overlay_command_requires_each_independent_evidence_pillar(
         out = capsys.readouterr().out
         assert rc == 1, out
         assert "PHONE-OVERLAY-QA FAIL:" in out
-        assert expected_fragment in out
+        assert expected_fragment in out, _why_it_failed(env)
         assert "iphone=unconfirmed" in out
         if overrides.get("web_mode") == "wrong_account":
             report = json.loads((env["report_dir"] / "overlay-latest.json").read_text())

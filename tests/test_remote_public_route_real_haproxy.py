@@ -193,6 +193,65 @@ def test_both_listeners_share_a_cap_of_fifty_connections(tmp_path, http_first: b
         _assert_shared_cap(stack, tunnel, routes)
 
 
+def _through(
+    stack: ExitStack, tunnel: socket.socket, address: tuple[str, int], source: str
+) -> bool:
+    """Whether a connection that claims `source` reaches the tunnel; it is held open either way."""
+    family = "TCP6" if ":" in source else "TCP4"
+    target = "2001:db8::ffff" if ":" in source else "192.0.2.1"
+    client = stack.enter_context(socket.create_connection(address, timeout=10))
+    with suppress(ConnectionResetError, BrokenPipeError):
+        client.sendall(
+            f"PROXY {family} {source} {target} 1111 80\r\nGET / HTTP/1.0\r\n\r\n".encode()
+        )
+    ready, _, _ = select.select([tunnel, client], [], [], 10)
+    assert ready, f"{source} was neither forwarded nor closed"
+    if tunnel not in ready:
+        return False
+    stack.enter_context(tunnel.accept()[0])
+    return True
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "shared"),
+    [
+        ("2001:db8:1:2::1", "2001:db8:1:2:ffff:ffff:ffff:fffe", True),
+        ("2001:db8:1:2::1", "2001:db8:1:3::1", False),
+        ("203.0.113.1", "203.0.113.2", False),
+    ],
+    ids=["one-ipv6-64", "two-ipv6-64", "two-ipv4"],
+)
+def test_the_cap_is_per_ipv6_64_and_per_ipv4_address(
+    tmp_path, first: str, second: str, shared: bool
+) -> None:
+    """Tracker #1774. The listener takes the source from a PROXY line, so loopback can claim any."""
+    assert HAPROXY, "RAGON_REQUIRE_HAPROXY is set but haproxy is not on PATH"
+    with ExitStack() as stack:
+        tunnel, tls, http = (
+            stack.enter_context(socket.create_server(("127.0.0.1", 0))) for _ in range(3)
+        )
+        path = tmp_path / "haproxy.cfg"
+        # Loopback has one IPv6 address. A PROXY line names the source instead, which haproxy reads
+        # after its `connection` rules, so the cap's own rules run here as `session` rules.
+        config = _loopback_config(tls, http, tunnel).replace(
+            "tcp-request connection ", "tcp-request session "
+        )
+        path.write_text(re.sub(r"(?m)^(    bind fd@\d+)$", r"\1 accept-proxy", config))
+        relay = stack.enter_context(
+            subprocess.Popen(
+                [HAPROXY, "-db", "-f", str(path)], pass_fds=(tls.fileno(), http.fileno())
+            )
+        )
+        stack.callback(relay.terminate)
+        address = http.getsockname()
+        tls.close()
+        http.close()
+        for number in range(1, 51):
+            assert _through(stack, tunnel, address, first), f"connection {number} was refused"
+        assert not _through(stack, tunnel, address, first), "the cap did not hold at all"
+        assert _through(stack, tunnel, address, second) is not shared
+
+
 def _free_port() -> int:
     """A port that is free for IPv4 and IPv6 at once."""
     with socket.create_server(("::", 0), family=socket.AF_INET6, dualstack_ipv6=True) as probe:

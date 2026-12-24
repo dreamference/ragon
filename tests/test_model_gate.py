@@ -829,7 +829,7 @@ def test_a_started_primary_serves_the_distribution_its_operator_staged(live, mon
     environment = dict(value.split("=", 1) for value in flag_values(command, "-e"))
     mounts = {
         target: (source, mode)
-        for source, target, mode in (value.split(":") for value in flag_values(command, "-v"))
+        for source, target, mode in (value.rsplit(":", 2) for value in flag_values(command, "-v"))
     }
     source, mode = mounts[environment["RAGON_DESKTOP_DISTRIBUTION"]]
     assert mode == "ro"
@@ -847,8 +847,9 @@ def test_a_gate_without_a_usable_distribution_starts_without_one(
     monkeypatch, tmp_path, capsys, staged
 ):
     monkeypatch.chdir(tmp_path)
-    for name in ("relative", "with:colon"):
-        (tmp_path / name).mkdir()
+    (tmp_path / "relative").mkdir()
+    if sys.platform != "win32":  # Windows has no such name
+        (tmp_path / "with:colon").mkdir()
     (tmp_path / "file").write_text("", encoding="utf-8")
     if staged is None:
         monkeypatch.delenv("RAGON_DESKTOP_DISTRIBUTION", raising=False)

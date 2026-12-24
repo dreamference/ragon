@@ -49,7 +49,11 @@ pub fn run_cli(args: &[String]) -> i32 {
             Ok(opts) if opts.command == "run" => {
                 ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(&opts))
             }
-            _ => ragon_supervisor::cli::run(&args),
+            Ok(opts) => {
+                let serve = || ragon_supervisor::cli::run(&args);
+                and_the_web_servers(&opts.command, serve, ragon_web_server::old_servers::restart_replaced, &mut std::io::stdout())
+            }
+            Err(_) => ragon_supervisor::cli::run(&args),
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -58,6 +62,20 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("`ragon server` here is the Mac node's supervisor; it runs on macOS only.");
         2
     }
+}
+
+/// Runs `serve`, and after a command that may start this program for the first time since an update also
+/// `restart`, whose lines go to `out`. The updater runs `server start` with the new program even when it
+/// is the version before itself, so the first update restarts the old program's web servers too (#1486).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the rule is tested everywhere, used on macOS"))]
+fn and_the_web_servers(command: &str, serve: impl FnOnce() -> i32, restart: impl FnOnce() -> Vec<String>, out: &mut dyn std::io::Write) -> i32 {
+    let code = serve();
+    if matches!(command, "start" | "install") {
+        for line in restart() {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+    code
 }
 
 /// The web UI's port on a node (`ragon web`'s default).
@@ -234,6 +252,23 @@ mod mac {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_first_start_after_an_update_restarts_the_web_servers() {
+        for (command, wanted) in [("start", "restarted\n"), ("install", "restarted\n"), ("status", ""), ("stop", ""), ("uninstall", "")] {
+            let (mut out, started) = (Vec::new(), std::cell::Cell::new(false));
+            let serve = || {
+                started.set(true);
+                3
+            };
+            let restart = || {
+                assert!(started.get(), "the node comes first");
+                vec!["restarted".to_string()]
+            };
+            assert_eq!(super::and_the_web_servers(command, serve, restart, &mut out), 3, "{command}");
+            assert_eq!(String::from_utf8(out).unwrap(), wanted, "{command}");
+        }
+    }
+
     #[test]
     fn a_bad_call_exits_2_everywhere() {
         // macOS: the usage (`--help` is not a command); elsewhere: the "macOS only" notice.

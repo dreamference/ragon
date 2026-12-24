@@ -494,8 +494,10 @@ def test_a_release_hosted_model_lands_in_the_hub_cache_as_pinned_blobs(monkeypat
     snapshot = folder / "snapshots" / "models-2020-01-01"
     for name, data in (("model.safetensors", b"weights" * 1000), ("config.json", b"{}")):
         link = snapshot / name
-        assert link.is_symlink() and link.read_bytes() == data
-        assert link.resolve() == folder / "blobs" / hashlib.sha256(data).hexdigest()
+        assert link.read_bytes() == data
+        # A hard link where Windows refuses a symbolic one (#1380).
+        assert link.samefile(folder / "blobs" / hashlib.sha256(data).hexdigest())
+        assert link.is_symlink() or sys.platform == "win32"
     assert ModelDownloader.is_model_downloaded(repo) and ReleaseAssetDownloader.is_present(repo)
     # Present files are not fetched again.
     asked.clear()
@@ -567,7 +569,7 @@ def test_a_snapshot_link_another_download_makes_at_the_same_time_does_not_fail_t
     real = Path.symlink_to
 
     def other_run_links_first(self, target, *args, **kwargs):
-        if not final.is_symlink():
+        if not os.path.lexists(final):
             real(final, target)
         real(self, target, *args, **kwargs)
 

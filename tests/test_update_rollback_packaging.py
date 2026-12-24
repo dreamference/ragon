@@ -168,7 +168,7 @@ def test_a_staged_mac_client_has_it_from_the_version_that_brings_it():
 
 
 def test_both_installers_take_it_where_a_release_carries_it():
-    sh = (ROOT / "install.sh").read_text()
+    sh = (ROOT / "install.sh").read_text(encoding="utf-8")
     assert RESCUE in re.search(r'^OPTIONAL="([^"$]*)"$', sh, re.M).group(1).split()
     # It asks for administrator rights at one fixed path, so the copy in the client is not on PATH.
     unlinked = re.search(r'case "\$name" in ([a-z|-]+)\) ;; \*\) link', sh).group(1)
