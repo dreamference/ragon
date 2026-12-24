@@ -2836,6 +2836,8 @@ fn the_tool_text_fields_hide_nothing_from_the_owners_question() {
         "a\u{2028}Schedule: FREQ=SECONDLY",
         "a\u{2029}b",
         "a\u{200b}b",
+        "a\u{e0041}b",
+        "a\u{e007f}",
         "a\u{feff}b",
         "a\u{2066}b",
         "a\u{2069}b",
@@ -2877,7 +2879,29 @@ fn the_tool_folder_and_schedule_are_bounded() {
         }
         ragon_web_server::automation_tool::parse_call(&a, None, None, None)
     };
-    for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
+    for bad in [
+        "../../etc",
+        "relative",
+        "/a/../../etc",
+        "~",
+        "~/x",
+        "/a/~b",
+        "/a\u{202e}b",
+        "/a\u{e0041}b",
+        "/.",
+        "/./",
+        "/./.",
+        "/.//",
+        "C:/.",
+        "C:\\.\\",
+        "/ . ",
+        "/",
+        "//",
+        "/a\\..\\b",
+        "C:\\",
+        "C:",
+        "",
+    ] {
         assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
     }
     for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {
@@ -2924,6 +2948,8 @@ async fn automation_update_in_hub_refuses_hostile_fields_folders_and_subhourly_s
         (702, json!({ "mode": "create", "name": "Escape", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["/srv/../../etc"] })),
         (703, json!({ "mode": "create", "name": "Fast", "prompt": "p", "rrule": "FREQ=MINUTELY;INTERVAL=1", "cwds": ["/srv/p"] })),
         (704, json!({ "mode": "create", "name": "MultiMin", "prompt": "p", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0,1", "cwds": ["/srv/p"] })),
+        (705, json!({ "mode": "create", "name": "DotRoot", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["/."] })),
+        (706, json!({ "mode": "create", "name": "TagName", "prompt": "check\u{e0041}build", "rrule": "FREQ=DAILY", "cwds": ["/srv/p"] })),
     ];
     for (idx, (req_id, arguments)) in rejected_calls.into_iter().enumerate() {
         rig.events
