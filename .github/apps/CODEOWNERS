@@ -1119,7 +1119,9 @@
 /sidecars/notices/                               @dreamference/release
 /scripts/windows/ci-runner/                      @dreamference/release @dreamference/security
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
+/scripts/ci/client_install_container.py          @dreamference/release
 /scripts/ci/node_update_container.py             @dreamference/release
+/tests/test_client_install_container.py          @dreamference/release
 /scripts/ci/primary_watchdog_container.py       @dreamference/nodes
 /scripts/ci/primary_watchdog_mac.py             @dreamference/nodes
 /scripts/ci/primary_watchdog_windows.ps1        @dreamference/nodes
