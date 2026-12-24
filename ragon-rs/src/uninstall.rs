@@ -1345,6 +1345,14 @@ mod tests {
 
     use super::*;
 
+    /// `uninstall --node` on a Mac looks for it there.
+    #[cfg(unix)]
+    #[test]
+    fn a_macs_watchdog_is_in_the_default_prefix() {
+        let expected = Path::new(crate::mac_node_update::DEFAULT_PREFIX).join(mac::WATCHDOG);
+        assert_eq!(expected, Path::new(ragon_primary_watchdog::service::PROGRAM));
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn the_kept_watchdog_is_named_with_how_to_remove_it() {
