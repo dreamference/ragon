@@ -637,6 +637,9 @@ def test_the_patches_stay_small():
     # Tracker #1260: 0063 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
     # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
     assert sizes.pop("0063-node-silence-in-transcript.patch") <= 397
+    # Tracker #1371: 0066 gives the terminal app the key that skips an advisor's wait (two hooks
+    # into ragon-rs/src/advise.rs). Its allowance is its own size.
+    assert sizes.pop("0066-advisor-skip-key.patch") <= 1_218
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
