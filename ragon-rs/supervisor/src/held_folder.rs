@@ -95,25 +95,42 @@ impl Folder {
         &self.0
     }
 
-    /// The text of the file `name` and who owns it; `None` when there is no file of that name, a
-    /// link and a pipe included, which is not waited for.
-    ///
-    /// # Errors
-    /// It could not be opened or read.
-    pub fn read(&self, name: &str) -> io::Result<Option<(String, u32)>> {
+    /// The file `name`, open, and who owns it; `None` when there is no file of that name, a link,
+    /// a socket and a pipe included, which is not waited for.
+    fn file_at(&self, name: &str) -> io::Result<Option<(File, u32)>> {
         let name = c_name(name.as_bytes())?;
-        let mut file = match self.at(&name, O_NONBLOCK, 0) {
+        let file = match self.at(&name, O_NONBLOCK, 0) {
             Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(ELOOP) => return Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error().is_some_and(|code| code == ELOOP || NOT_OPENED.contains(&code)) => {
+                return Ok(None);
+            }
             Err(e) => return Err(e),
         };
         let data = file.metadata()?;
-        if !data.is_file() {
-            return Ok(None);
-        }
+        Ok(data.is_file().then(|| (file, data.uid())))
+    }
+
+    /// The text of the file `name` and who owns it; `None` as [`Folder::file_at`] has it.
+    ///
+    /// # Errors
+    /// It could not be opened or read, or is no text.
+    pub fn read(&self, name: &str) -> io::Result<Option<(String, u32)>> {
+        let Some((mut file, owner)) = self.file_at(name)? else { return Ok(None) };
         let mut text = String::new();
         file.read_to_string(&mut text)?;
-        Ok(Some((text, data.uid())))
+        Ok(Some((text, owner)))
+    }
+
+    /// The bytes of the file `name` when `writer` owns it. Who owns the open file is asked first:
+    /// what another account put there is not read, so nothing in it can stop the reader.
+    ///
+    /// # Errors
+    /// It could not be opened or read.
+    pub fn read_of(&self, name: &str, writer: u32) -> io::Result<Option<Vec<u8>>> {
+        let Some((mut file, _)) = self.file_at(name)?.filter(|(_, owner)| *owner == writer) else { return Ok(None) };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
     }
 
     /// Replaces the file `name` with `bytes`, readable by every account, in one rename: what was at
@@ -141,6 +158,23 @@ impl Folder {
             unsafe { unlinkat(self.0.as_raw_fd(), staging.as_ptr(), 0) };
         }
         written
+    }
+
+    /// Renames a folder at `name` to a name of no meaning, what is in it unread, so that a file can
+    /// take `name`. Anything else there stays.
+    ///
+    /// # Errors
+    /// The folder could not be renamed.
+    pub fn move_folder_aside(&self, name: &str) -> io::Result<()> {
+        let at = c_name(name.as_bytes())?;
+        if self.at(&at, O_DIRECTORY | O_NONBLOCK, 0).is_err() {
+            return Ok(());
+        }
+        let count = STAGED.fetch_add(1, Ordering::Relaxed);
+        let aside = c_name(format!(".{name}.{}.{count}.aside", std::process::id()).as_bytes())?;
+        // SAFETY: the folder is open and both names end with a zero byte.
+        let renamed = unsafe { renameat(self.0.as_raw_fd(), at.as_ptr(), self.0.as_raw_fd(), aside.as_ptr()) };
+        if renamed == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 
     /// Deletes the file or link `name`, never a folder.
@@ -182,6 +216,8 @@ mod numbers {
     pub const O_DIRECTORY: i32 = 0x10_0000;
     pub const O_CLOEXEC: i32 = 0x100_0000;
     pub const ELOOP: i32 = 62;
+    /// What `open` answers for a socket (ENXIO, EOPNOTSUPP): no file.
+    pub const NOT_OPENED: [i32; 2] = [6, 102];
 }
 #[cfg(not(target_os = "macos"))]
 mod numbers {
@@ -198,5 +234,7 @@ mod numbers {
     pub const O_NOFOLLOW: i32 = 0o40_0000;
     pub const O_CLOEXEC: i32 = 0o200_0000;
     pub const ELOOP: i32 = 40;
+    /// What `open` answers for a socket (ENXIO): no file.
+    pub const NOT_OPENED: [i32; 1] = [6];
 }
 use numbers::*;
