@@ -217,6 +217,45 @@ pub fn url_host(address: &str) -> String {
     }
 }
 
+/// Whether a model server URL names this machine. Services that only the machine itself offers are
+/// asked for only then.
+pub fn host_is_local(host: &str) -> bool {
+    let host = host.trim();
+    let rest = ["http://", "https://"]
+        .iter()
+        .find(|scheme| {
+            host.get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+        })
+        .map_or(host, |scheme| &host[scheme.len()..]);
+    let rest = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    // `http://localhost:x@other:8000` connects to `other`: a URL with user info is not this machine.
+    if rest.contains('@') {
+        return false;
+    }
+    let name = if let Some(bracketed) = rest.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or_default()
+    } else {
+        rest.split(['/', ':']).next().unwrap_or_default()
+    };
+    // A final dot only says that the name is whole.
+    let name = name.strip_suffix('.').unwrap_or(name);
+    // Any loopback address (127.0.1.1 is how Debian names the machine itself), or the any-address.
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+/// Tells a child program that the `DREAMFERENCE_VLLM_HOST` it is given is an address saved in a
+/// file, not a typed one. It holds that address, so one typed later is not taken for it.
+pub const SAVED_HOST_ENV: &str = "RAGON_SAVED_VLLM_HOST";
+
+/// Whether the configured host is a saved one, given the two variables' values.
+pub fn is_saved(typed: Option<&str>, marker: Option<&str>) -> bool {
+    typed.is_none_or(|host| host.is_empty() || marker == Some(host))
+}
+
 fn quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');

@@ -1118,14 +1118,7 @@ async fn port_listens(client: &reqwest::Client, host: &str) -> bool {
     }
 }
 
-/// Tells a child `ragon` that the `DREAMFERENCE_VLLM_HOST` it is given is an address saved in a
-/// file, not a typed one. It holds that address, so one typed later is not taken for it.
-pub const SAVED_HOST_ENV: &str = "RAGON_SAVED_VLLM_HOST";
-
-/// Whether the configured host is a saved one, given the two variables' values.
-fn is_saved(typed: Option<&str>, marker: Option<&str>) -> bool {
-    typed.is_none_or(|host| host.is_empty() || marker == Some(host))
-}
+pub use locator::{SAVED_HOST_ENV, is_saved};
 
 /// The configured host for a child `ragon`, with whether it was saved ([`SAVED_HOST_ENV`]).
 pub fn configured_env(inputs: &Inputs) -> Vec<(String, String)> {
