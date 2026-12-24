@@ -1,6 +1,6 @@
 # The engine's real-server contracts and their hand run
 
-The engine's `tiny_*` CTests start the real `ragon-serve` on small generated checkpoints. They need a GB10, and no runner of this repository has one. The work is therefore split in `.github/workflows/engine-chat.yml`:
+The engine's `tiny_*` CTests start the real `ragon-serve` on small generated checkpoints; `tiny_app_server` also starts the real `ragon app-server` and has one of its turns answered by that server. They need a GB10, and no runner of this repository has one. The work is therefore split in `.github/workflows/engine-chat.yml`:
 
 | Job | Where | What it proves |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ The second job reads `.github/engine-hand-runs/<engine commit>/`:
 | --- | --- | --- |
 | `results.xml` | CTest | one row for each contract, with its output |
 | `pytest.json` | pytest itself | for each pytest process its contract, its exit, and every case with its file and the outcome of setup, call and teardown |
-| `record.json` | the script | engine commit, test list, CTest's exit, and `results_sha256`, the SHA-256 of `results.xml` followed by `pytest.json` |
+| `record.json` | the script | engine commit, test list, CTest's exit, the SHA-256 of the server and of the `ragon` program, and `results_sha256`, the SHA-256 of `results.xml` followed by `pytest.json` |
 
 `run` loads `scripts/engine_hand_run_plugin/hand_run_cases.py` into every pytest that CTest starts, through `PYTEST_ADDOPTS`. The plugin writes one file per process. CTest tells a test neither its name nor its row, so `run` finds the contract by the command that CTest has registered for it. What a test prints decides nothing.
 
@@ -35,12 +35,14 @@ A record is one person's statement. The check finds a record that is incomplete,
 
 ## Make the run
 
-On a GB10, in a checkout of this repository whose `ragon-engine/` is at the commit to prove, with Python's `pytest` installed. The tests load only the small checkpoints; a model server may stay up if 17 GB of memory is free (`tiny_memory_gate` holds 6 GB for a moment and keeps 10 GB free).
+On a GB10, in a checkout of this repository whose `ragon-engine/` is at the commit to prove, with Python's `pytest` installed and the `ragon` program of the same checkout built (`ragon-admin codex build`; [codex-build.md](codex-build.md)). The tests load only the small checkpoints; a model server may stay up if 17 GB of memory is free (`tiny_memory_gate` holds 6 GB for a moment and keeps 10 GB free).
 
 ```bash
 bash scripts/engine_server_build.sh ragon-engine ~/engine-hand-run      # no GPU; JOBS=8 for more compilers
-flock ~/.ling-gpu.lock python3 scripts/engine_hand_run.py run ragon-engine ~/engine-hand-run .github/engine-hand-runs
+flock ~/.ling-gpu.lock python3 scripts/engine_hand_run.py run ragon-engine ~/engine-hand-run .github/engine-hand-runs ~/.local/share/dreamference/ragon/bin/ragon
 ```
+
+The last argument is the program. The script hands it to `tiny_app_server` as `RAGON_BIN` and does not start without it. Started without `RAGON_BIN`, for example by a plain `ctest`, that contract is reported as skipped, and a record refuses a skipped contract.
 
 The run stops itself after 570 seconds, and what did not run is then missing from the record. Commit the new folder together with the pin. A run that does not prove every contract writes no record: it leaves what ran in `~/engine-hand-run/attempt/`, and the same command starts again. An existing record is never overwritten; remove its folder first to record that commit again.
 

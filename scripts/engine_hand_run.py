@@ -25,6 +25,7 @@ from pathlib import Path
 # Kept by hand beside the engine's own list, so that a contract deleted there is noticed as well as a new one.
 REQUIRED = frozenset(
     {
+        "tiny_app_server",
         "tiny_chat",
         "tiny_chat_fields",
         "tiny_context_limit",
@@ -277,8 +278,8 @@ def check(
     return problems + verdict(results, runs, source_cases(engine, pin))
 
 
-def run(engine: Path, build: Path, records: Path) -> list[str]:
-    """Run every contract of a finished engine_server_build.sh on this machine's GPU.
+def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
+    """Run every contract of a finished engine_server_build.sh on this machine's GPU, with `program` as the `ragon`.
 
     Only a run that proves them all becomes a record. Another stays in the build directory, and the next run
     replaces it.
@@ -296,6 +297,8 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
         return [
             f"{records / commit} exists already; remove it first to record engine {commit} again"
         ]
+    if not program.is_file():
+        return [f"{program} is no file: name the built ragon program that tiny_app_server starts"]
     # What cannot be checked afterwards is refused before the GPU is used.
     source_cases(engine, commit)
     attempts = build / "attempt"
@@ -315,7 +318,8 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
     output.mkdir()
     server = build / "server"
     started = datetime.now(UTC)
-    code = subprocess.run(command, cwd=server, env=environment(output), check=False).returncode
+    variables = environment(output) | {"RAGON_BIN": str(program.resolve())}
+    code = subprocess.run(command, cwd=server, env=variables, check=False).returncode
     finished = datetime.now(UTC)
     # CTest tells a test neither its name nor its row, so the registered command says whose pytest it was. Two
     # contracts with one command both get its process, and case_problem refuses both.
@@ -349,6 +353,7 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
         "tests": contracts(build / "registered.json"),
         "results_sha256": hashlib.sha256((text + pytests).encode()).hexdigest(),
         "server_sha256": hashlib.sha256((build / "server/ragon-serve").read_bytes()).hexdigest(),
+        "ragon_sha256": hashlib.sha256(program.read_bytes()).hexdigest(),
         "ctest_exit": code,
         "started": started.isoformat(timespec="seconds"),
         "finished": finished.isoformat(timespec="seconds"),
@@ -379,7 +384,10 @@ def main(argv: list[str] | None = None) -> int:
     running.add_argument("engine", type=Path)
     running.add_argument("build", type=Path)
     running.add_argument("records", type=Path)
-    running.set_defaults(action=lambda args: run(args.engine, args.build, args.records))
+    running.add_argument("program", type=Path, help="the ragon program built from this checkout")
+    running.set_defaults(
+        action=lambda args: run(args.engine, args.build, args.records, args.program)
+    )
     checking = commands.add_parser("check", help="check the recorded hand run of an engine commit")
     checking.add_argument("records", type=Path)
     checking.add_argument("pin")

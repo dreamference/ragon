@@ -20,8 +20,10 @@ WORKFLOW = ROOT / ".github/workflows/engine-chat.yml"
 SCRIPT = ROOT / "scripts/engine_hand_run.py"
 PLUGIN = ROOT / "scripts/engine_hand_run_plugin"
 BUILD = ROOT / "scripts/engine_server_build.sh"
+# tiny_chat, whose record the tests below break, stands first.
 CONTRACTS = (
     "tiny_chat",
+    "tiny_app_server",
     "tiny_chat_fields",
     "tiny_context_limit",
     "tiny_drafter",
@@ -296,7 +298,10 @@ BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
         lambda run: run.write(report(PASSES), results_sha256="0" * 64),
         "the record says",
     ),
-    "empty results": (lambda run: run.write(b"<testsuite/>"), "missing in the results: tiny_chat"),
+    "empty results": (
+        lambda run: run.write(b"<testsuite/>"),
+        "missing in the results: tiny_app_server, tiny_chat, ",
+    ),
     "partial list": (
         lambda run: run.write(report(PASSES), tests=CONTRACTS[1:]),
         "missing in the record's test list: tiny_chat",
@@ -397,8 +402,8 @@ UNTRUE: dict[str, tuple[bytes, str]] = {
         "not a CTest report: error in testcase",
     ),
     "CTest counts another row": (
-        edited(lambda suite: suite.set("tests", "11")),
-        "CTest's totals are {'tests': '11'",
+        edited(lambda suite: suite.set("tests", "12")),
+        "CTest's totals are {'tests': '12'",
     ),
     "CTest counts a failure": (
         edited(lambda suite: suite.set("failures", "1")),
@@ -564,6 +569,8 @@ class Build:
         (self.build / "server").mkdir(parents=True)
         (self.build / "server/ragon-serve").write_text("server")
         (self.build / "commit").write_text(self.commit)
+        self.program = root / "ragon"
+        self.program.write_text("program")
         self.register()
 
     def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
@@ -582,7 +589,7 @@ class Build:
         )
 
     def run(self) -> list[str]:
-        return hand_run.run(self.engine, self.build, self.records)
+        return hand_run.run(self.engine, self.build, self.records, self.program)
 
     def gate(self) -> str | None:
         """The workflow's own check of what the last run left, whatever that run itself decided about it."""
@@ -612,11 +619,12 @@ def test_a_complete_hand_run_becomes_the_record(
     folder = built.records / built.commit
     record = json.loads((folder / "record.json").read_text())
     assert record["ctest_exit"] == 0
+    assert record["ragon_sha256"] == hashlib.sha256(b"program").hexdigest()
     results = (folder / "results.xml").read_text()
     runs = json.loads((folder / "pytest.json").read_text())
     names = ['test_reply[<a> "b" & c]', "test_reply[short test summary info]", "test_contract"]
     assert sorted(runs, key=lambda run: run["test"]) == [
-        pytest_run(name, names) for name in CONTRACTS
+        pytest_run(name, names) for name in sorted(CONTRACTS)
     ]
     assert "x" * 2048 in results
     assert str(Path.home()) not in results and socket.gethostname() not in results
@@ -657,7 +665,7 @@ def test_a_hand_run_of_half_the_cases_is_refused(tmp_path: Path) -> None:
     built.register(options="-o python_functions=test_reply")
     problems = built.run()
     assert sorted(problems[:-1]) == [
-        f"{name}: no pass of tests/server/{name}.py::test_contract" for name in CONTRACTS
+        f"{name}: no pass of tests/server/{name}.py::test_contract" for name in sorted(CONTRACTS)
     ]
     assert not built.records.exists()
 
@@ -921,6 +929,27 @@ def test_a_true_pass_is_accepted_whatever_it_prints_and_wherever_it_runs(
     problems = built.run()
     output = "\n".join(problems) if entry == "run" else built.gate()
     assert not output, output
+
+
+@needs_ctest
+def test_the_contracts_get_the_program_of_the_command_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller's own RAGON_BIN is not what the record names."""
+    monkeypatch.setenv("RAGON_BIN", "another")
+    program = str((tmp_path / "ragon").resolve())
+    built = Build(
+        tmp_path,
+        f"import os\n\ndef test_program():\n    assert os.environ['RAGON_BIN'] == {program!r}\n",
+    )
+    assert built.run() == []
+
+
+def test_a_hand_run_without_the_program_does_not_start(tmp_path: Path) -> None:
+    built = Build(tmp_path, CONTRACT)
+    built.program.unlink()
+    assert "name the built ragon program" in built.run()[0]
+    assert not (built.build / "attempt").exists() and not built.records.exists()
 
 
 @needs_ctest
