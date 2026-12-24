@@ -27,13 +27,14 @@ from dreamference.advisor import (
     link_authorization,
 )
 from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
-from dreamference.advisor.link_binding import PEERS_NAME
+from dreamference.advisor.link_binding import LINK_FILES, PEERS_NAME
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.ssh_link_keys import SshLinkKeys
 from dreamference.advisor.ssh_link_probe import SshLinkProbe
 from dreamference.advisor.ssh_reply import SshReply
+from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -1179,7 +1180,7 @@ def test_windows_status_requires_what_setup_recorded(env, windows_scm, windows_s
 def windows_pair(env, windows_scm, windows_setup, monkeypatch):
     """A Windows stage set up with the paired node `stage-peer`, in the box's own advisor folder."""
     env.root = Path.home() / STATE_REL
-    record = {"name": "stage-peer", "node": "a" * 32}
+    record = {"name": "stage-peer", "node": "a" * 32, "old_way": False}
     env.peer_id = lambda peer: record["node"]
     assert run(env, *windows_setup) == 0
     NodePairing._save(record)
@@ -1267,7 +1268,7 @@ def test_windows_setup_that_stops_halfway_is_still_found_by_an_unpairing(
     assert run(env, *windows_setup) == 1
     assert windows_scm.image is not None and not AdvisorState.read(env.root).installed
     windows_scm.fail = None
-    record = {"name": "renamed since", "node": "a" * 32}
+    record = {"name": "renamed since", "node": "a" * 32, "old_way": False}
     NodePairing._save(record)
     assert NodePairing.forget(record, ask_node=False) == ""
     assert windows_scm.image is None
@@ -1389,7 +1390,7 @@ def test_without_proof_no_command_acts_on_the_stage_or_ends_a_pairing(
 ):
     """Half, peer, folder and program are all this profile's own; they prove nothing."""
     NO_PROOF[missing](env, windows_scm)
-    NodePairing._save({"name": "bystander", "node": "b" * 32})
+    NodePairing._save({"name": "bystander", "node": "b" * 32, "old_way": False})
     auth = _let_in("ssh-ed25519 AAAApeer")
     asked = []
     monkeypatch.setattr(NodePairing, "run", lambda *a, **k: asked.append(a))
@@ -1405,14 +1406,14 @@ def test_without_proof_no_command_acts_on_the_stage_or_ends_a_pairing(
     assert len(NodePairing.paired()) == 2
     assert run(env, "remove") == 0
     assert NodeServe.serve("unpair", PEER_TAG) == 0
-    peer = {"name": "stage-peer", "node": "a" * 32}
+    peer = {"name": "stage-peer", "node": "a" * 32, "old_way": False}
     assert NodePairing.forget(peer, ask_node=False) == ""
 
 
 def test_the_name_of_a_removed_peer_does_not_pass_its_stage_on(env, windows_scm, windows_pair):
     """Another node took the name that the setup was given; only the recorded id counts."""
     NodePairing._save({**windows_pair, "name": "new name"})
-    other = {"name": "stage-peer", "node": "b" * 32}
+    other = {"name": "stage-peer", "node": "b" * 32, "old_way": False}
     NodePairing._save(other)
     assert NodePairing.forget(other, ask_node=False) == ""
     assert run(env, "status") == 0
@@ -1656,7 +1657,7 @@ def test_an_older_setup_whose_peer_is_not_one_paired_node_keeps_the_pairing(
     """The name is all that the older record has, and a name proves nothing."""
     _as_the_last_release_wrote_it(env.root)
     for name, node in zip(names, ("a" * 32, "b" * 32), strict=False):
-        NodePairing._save({"name": name, "node": node})
+        NodePairing._save({"name": name, "node": node, "old_way": False})
     asked = []
     monkeypatch.setattr(
         NodePairing,
@@ -1693,7 +1694,7 @@ def test_an_incoming_unpair_of_an_older_setup_tells_how_to_finish(
     monkeypatch.setattr(
         NodePairing, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, "", said)
     )
-    far = {"name": "stage box", "node": "c" * 32}
+    far = {"name": "stage box", "node": "c" * 32, "old_way": False}
     NodePairing._save(far)
     capsys.readouterr()
     (env.root / "state.json").rename(env.root / "kept")
@@ -1735,7 +1736,7 @@ def cluster(env, windows_pair, monkeypatch):
 
 def test_a_primary_stops_the_stage_of_the_node_it_removes(env, windows_scm, cluster):
     """The node leaves the cluster on a path of its own, which does not go through `forget`."""
-    NodePairing._save({"name": "bystander", "node": "b" * 32})
+    NodePairing._save({"name": "bystander", "node": "b" * 32, "old_way": False})
     assert NodeRemove.remove("bystander", None)["removed"]
     assert windows_scm.running and AdvisorState.read(env.root).peer == "stage-peer"
     assert NodeRemove.remove("stage-peer", None)["removed"]
@@ -1755,7 +1756,7 @@ def test_a_primary_revokes_nothing_while_it_is_not_known_whose_stage_runs(
     env, windows_scm, cluster, wipe
 ):
     _as_the_last_release_wrote_it(env.root)
-    NodePairing._save({"name": "renamed since", "node": "a" * 32})
+    NodePairing._save({"name": "renamed since", "node": "a" * 32, "old_way": False})
     result = NodeRemove.remove("renamed since", None, wipe=wipe)
     assert not result["removed"] and "ragon-admin advisor remove" in result["message"]
     assert cluster == [] and RemovedNodes.all() == []
@@ -2040,6 +2041,7 @@ PEER_RECORD = {
     "user": "u",
     "address": "localhost",
     "address_fixed": True,
+    "old_way": False,
 }
 
 
@@ -2049,7 +2051,7 @@ def watch(env, windows_scm, windows_setup, member, monkeypatch, tmp_path_factory
     # The wipe below is real.
     assert Path.home().is_relative_to(tmp_path_factory.getbasetemp())
     NodePairing._save({**PEER_RECORD, "wipe_token": "token"})
-    NodePairing._save({**PEER_RECORD, "name": "bystander", "node": "b" * 32})
+    NodePairing._save({**PEER_RECORD, "name": "bystander", "node": "b" * 32, "old_way": False})
     monkeypatch.setattr(NodeCertificateReceiver, "_authorised", lambda sent: ("", ""))
     monkeypatch.setattr(NodeCertificate, "signed", lambda *_: "signed")
     monkeypatch.setattr(
@@ -2326,7 +2328,7 @@ def test_a_wipe_that_failed_after_the_stage_ended_can_be_asked_again(watch, monk
 def test_removing_an_unrelated_pairing_tells_of_another_profiles_stage(
     env, windows_scm, other_profile, capsys
 ):
-    record = {"name": "unrelated", "node": "c" * 32}
+    record = {"name": "unrelated", "node": "c" * 32, "old_way": False}
     NodePairing._save(record)
     capsys.readouterr()
     assert NodePairing.forget(record, ask_node=False) == ""
@@ -2504,7 +2506,7 @@ def _open_files() -> list[Path]:
 def test_a_pairing_that_the_node_does_not_confirm_ends_the_stage_of_the_earlier_one(
     env, windows_scm, windows_pair
 ):
-    NodePairing._drop_unconfirmed({"name": "bystander", "node": "b" * 32})
+    NodePairing._drop_unconfirmed({"name": "bystander", "node": "b" * 32, "old_way": False})
     assert windows_scm.running
     windows_scm.fail = "Stop-Service"
     NodePairing._drop_unconfirmed(windows_pair)
@@ -2592,7 +2594,7 @@ def test_a_pairing_leaves_alone_what_a_cut_off_end_left_here(
         "wipe_token": "later",
     }
     if asker == "another node":
-        later = {**later, "name": "bystander", "node": "b" * 32}
+        later = {**later, "name": "bystander", "node": "b" * 32, "old_way": False}
     NodePairing.publish(later)  # nothing holds up a new pairing
     left = _contents(env.root)
     capsys.readouterr()
@@ -2620,18 +2622,108 @@ def test_an_approved_pairing_leaves_alone_what_a_cut_off_end_left_here(
     assert run(env, "remove") == 0 and not (env.root / "link.peers").exists()
 
 
+FULL = "No space left on device"
+
+
+def _full(*_, **__):
+    raise OSError(errno.ENOSPC, FULL)
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (OSError(errno.ENOSPC, FULL), FULL),
+        (PermissionError(errno.EACCES, "Permission denied"), "Permission denied"),
+        (BlockingIOError(errno.EWOULDBLOCK, "held"), link_authorization.BUSY),
+        # What Windows answers after it waited 10 seconds for a lock.
+        (OSError(errno.EDEADLK, "Resource deadlock avoided"), link_authorization.BUSY),
+    ],
+)
+@pytest.mark.parametrize("wait_s", [None, 0.0])
+def test_only_a_lock_that_is_held_is_said_to_be_held(error, said, wait_s, monkeypatch, tmp_path):
+    """#1454: every failure to take a lock was put down to another command."""
+
+    @contextlib.contextmanager
+    def pairing():
+        raise error
+        yield
+
+    def refuse(*_, **__):
+        raise error
+
+    with pytest.raises(StageStopError) as first, LinkAuthorization.or_busy(pairing()):
+        pytest.fail("the lock was not taken")
+    monkeypatch.setattr(FileLock, "lock", refuse)
+    with (tmp_path / "lock").open("a+b") as handle, pytest.raises(StageStopError) as second:
+        LinkAuthorization._take(handle, wait_s)
+    for refusal in (first, second):
+        assert said in str(refusal.value)
+        assert (said == link_authorization.BUSY) == (link_authorization.BUSY in str(refusal.value))
+
+
+def test_a_wait_for_the_box_ends_at_once_when_the_disk_is_full(monkeypatch, tmp_path):
+    """#1454: it tried again for a minute before it answered."""
+    monkeypatch.setattr(FileLock, "lock", _full)
+    monkeypatch.setattr(link_authorization.time, "sleep", lambda _: pytest.fail("it waits"))
+    with (tmp_path / "lock").open("a+b") as handle, pytest.raises(StageStopError, match=FULL):
+        LinkAuthorization._take(handle, 60.0)
+
+
+def test_a_full_disk_is_not_taken_for_a_missing_right(windows_pair, monkeypatch):
+    """#1454: the lock file of the Windows box could not be made."""
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(_full))
+    with pytest.raises(StageStopError, match=FULL):
+        LinkAuthorization._box(installing=True)
+
+
+def test_unpair_on_a_full_disk_names_the_disk(windows_pair, monkeypatch, capsys):
+    """#1454: nothing else runs here, and a person was told to wait for another command."""
+    path = NodePairing.record_path(windows_pair["node"]).with_name(f".{windows_pair['node']}.lock")
+    path.unlink(missing_ok=True)
+    real = io.open
+
+    def opened(file, *args, **kwargs):
+        return _full() if file == path else real(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", opened)
+    done = subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: done)
+    assert not NodePairing.remove("stage-peer")
+    said = "".join(capsys.readouterr())
+    assert FULL in said and "Another command" not in said
+
+
 @pytest.fixture
 def closed(monkeypatch):
     """Paths whose files cannot be opened. `chmod(0)` leaves a file readable on Windows."""
-    paths, real = set(), io.open
+    paths, real, unlink, replace_path = set(), io.open, Path.unlink, Path.replace
 
     def opened(file, *args, **kwargs):
         if file in paths:
             raise PermissionError(errno.EACCES, "Permission denied", str(file))
         return real(file, *args, **kwargs)
 
+    def unlinked(path, missing_ok=False):
+        paths.discard(path)
+        return unlink(path, missing_ok=missing_ok)
+
+    def replaced(src, target):
+        paths.discard(Path(target))
+        return replace_path(src, target)
+
     monkeypatch.setattr(io, "open", opened)
+    monkeypatch.setattr(Path, "unlink", unlinked)
+    monkeypatch.setattr(Path, "replace", replaced)
     return paths
+
+
+def _unreadable(path: Path, closed: set[Path]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("stale")
+    if os.name == "posix":
+        path.chmod(0)
+    if os.name != "posix" or os.access(path, os.R_OK):
+        closed.add(path)
 
 
 @pytest.fixture
@@ -2657,6 +2749,34 @@ def test_unpair_can_leave_an_unused_peer_file_in_place(inert, closed, capsys, av
     assert PEER_TAG not in NodeServe.authorized_keys().read_text()
     closed.clear()
     assert inert.read_text() == "ssh-ed25519 AAAApeer"
+
+
+@pytest.mark.parametrize("name", [*LINK_FILES, "state.json"])
+def test_setup_replaces_an_unreadable_unused_link_file(env, closed, name):
+    """#1588: a new setup replaces an earlier setup's unreadable left-over file."""
+    stale = env.root / name
+    _unreadable(stale, closed)
+    with pytest.raises(PermissionError):
+        stale.read_bytes()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    assert AdvisorState.read(env.root).installed
+    assert (env.root / "link.key").read_text() == "PRIVATE-OWN"
+    assert (env.root / PEERS_NAME).read_text() == "ssh-ed25519 AAAApeer\n"
+    assert (env.root / "link.bind").read_text().strip()
+    if os.name == "posix":
+        assert (stale.stat().st_mode & 0o777) == 0o600
+
+
+def test_a_failed_setup_clears_an_unreadable_left_over_link_file(env, closed):
+    """#1588: an unused link file is not put back when a new setup fails."""
+    assert run(env, "text-only", "on") == 0
+    (env.root / "link.key").write_text("stale")
+    _unreadable(env.root / PEERS_NAME, closed)
+    _unreadable(env.root / "link.bind", closed)
+    env.engine = FailingEngine()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert recorded(env) == {"state.json"}
+    assert AdvisorState.read(env.root).previous_target == DESKTOP
 
 
 @pytest.mark.parametrize("request_line", ["revoke-push", "cluster-leave", "certificate", "wipe"])
@@ -2741,7 +2861,7 @@ def test_operator_sees_recovery_command_after_successful_unpair(
     """#1554: the person sits at this box, also when the other one has the left-over."""
     here, there = tmp_path / "primary", tmp_path / "secondary"
     _live_in(monkeypatch, here)
-    record = {"name": "peer-fixture", "node": "a" * 32}
+    record = {"name": "peer-fixture", "node": "a" * 32, "old_way": False}
     NodePairing.publish(record)
     left = (there if where == "remote" else here) / STATE_REL / PEERS_NAME
     left.parent.mkdir(parents=True)

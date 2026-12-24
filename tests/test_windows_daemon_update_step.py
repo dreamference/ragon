@@ -39,7 +39,8 @@ sys.meta_path.insert(0, Missing())
 
 def step() -> str:
     jobs = yaml.safe_load((ROOT / ".github/workflows/windows.yml").read_text("utf-8"))["jobs"]
-    found = [s["run"] for job in jobs.values() for s in job["steps"] if s.get("name") == STEP]
+    steps = [step for job in jobs.values() for step in job.get("steps", [])]
+    found = [step["run"] for step in steps if step.get("name") == STEP]
     assert len(found) == 1
     return found[0]
 

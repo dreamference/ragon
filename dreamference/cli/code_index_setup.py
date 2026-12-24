@@ -356,7 +356,18 @@ class CodeIndexSetup:
                 if not hasattr(os, "getuid") and os.path.lexists(link):
                     Path(link).unlink()
                 Path(staging).replace(link)
-                print(f"✅ Recorded {name}: {found[name]}")
+                try:
+                    # Windows does not let a program started over ssh follow a junction that an
+                    # ordinary account made (error 448); `ragon-code` would find no toolchain.
+                    os.scandir(link).close()
+                except OSError as error:
+                    print(
+                        f"⚠️ {name} cannot be used from this session: {found[name]} is linked at "
+                        f"{link}, which does not open ({error}). On Windows, turn on Developer "
+                        "Mode or use an elevated shell, then run this set-up again."
+                    )
+                else:
+                    print(f"✅ Recorded {name}: {found[name]}")
             elif is_link(Path(link)):
                 Path(link).unlink()
 

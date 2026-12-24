@@ -15,8 +15,8 @@
 /* The spacer fills the first line; whichever controls wrap below it, the send button alone too, are packed to the right. */
 .composer-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; min-width: 0; }
 .composer-actions .picker-anchor { min-width: 0; max-width: 100%; }
-/* As wide as its name up to 152px; a longer name is cut, its effort is not. */
-.model-chip { min-width: 0; max-width: min(100%, 152px); }
+/* As wide as its name up to 240px; a longer name is cut, its effort is not. */
+.model-chip { min-width: 0; max-width: min(100%, 240px); }
 .model-chip .chip-label { display: flex; gap: 4px; min-width: 0; white-space: nowrap; }
 .model-chip .model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @container thread (max-width: 640px) {

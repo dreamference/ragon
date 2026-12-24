@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "Jumlah sesi terbanyak yang dapat dijalankan satu pengguna secara bersamaan, di semua node. Kosong: tanpa batas, karena klaster tidak memiliki node.",
   "admin.nodes.tableText.saved": "Tersimpan.",
   "admin.nodes.tableText.notSaved": "Perubahan tidak disimpan.",
-  "admin.nodes.tableText.secretsLeft": "{node} sudah dihapus, tetapi rahasia klaster masih ada di dalamnya. Nyalakan dan hubungkan node itu agar node primer dapat menghapusnya."
+  "admin.nodes.tableText.secretsLeft": "{node} sudah dihapus, tetapi belum mengonfirmasi bahwa rahasia klaster sudah dihapusnya. Nyalakan dan hubungkan node itu agar node primer dapat memintanya lagi.",
+  "admin.shell.catalogueText.fields.installed": "Versi terpasang",
+  "admin.shell.catalogueText.fields.previous": "Versi sebelumnya",
+  "admin.updates.updatesText.offer": "{node} menjalankan {installed}. Node ini menyimpan {previous} dan dapat kembali ke versi itu.",
+  "admin.updates.updatesText.button": "Kembalikan",
+  "admin.updates.updatesText.effect": "{node} kembali dari {installed} ke {previous}.",
+  "admin.updates.updatesText.stops": "Berhenti: {services}.",
+  "admin.updates.updatesText.stopsNothing": "Tidak ada layanan yang berhenti.",
+  "admin.updates.updatesText.modelLoads": "Model dimuat lagi. Sampai saat itu node tidak memberi jawaban.",
+  "admin.updates.updatesText.dataStays": "Data dan akun Anda tidak dikembalikan.",
+  "admin.updates.updatesText.command": "Untuk kembali, ketik perintah ini di terminal pada {node}. Perintah ini bertanya sebelum mengubah apa pun.",
+  "admin.updates.updatesText.noPrevious": "Node ini belum menyimpan versi sebelumnya. Pembaruan berikutnya menyimpan versi yang digantikannya.",
+  "admin.updates.updatesText.unfinished": "Pembaruan atau pengembalian node ini belum selesai.",
+  "admin.updates.updatesText.unknown": "Node ini tidak dapat mengetahui versi mana yang disimpannya.",
+  "admin.updates.updatesText.stale": "Versi pada node ini berubah. Tidak ada yang dikembalikan. Periksa kedua versi dan coba lagi.",
+  "admin.updates.updatesText.disabled": "Pengembalian pembaruan dimatikan pada node ini. Tidak ada yang diubah.",
+  "admin.updates.updatesText.conflict": "Pembaruan atau pengembalian node ini belum selesai. Tidak ada yang diubah.",
+  "admin.updates.updatesText.failed": "Pengembalian tidak dimulai."
 }

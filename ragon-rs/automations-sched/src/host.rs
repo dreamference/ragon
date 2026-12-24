@@ -15,7 +15,7 @@ use ragon_automations::{
 use ragon_node_locator::{self as locator, Node};
 use serde_json::{Value, json};
 
-use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_NO_LIVE_APP_SERVER};
+use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_MODEL_DOWN, REASON_NO_LIVE_APP_SERVER};
 use crate::place::{self, Held, Place};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
@@ -33,6 +33,16 @@ pub const RUNNER_NAME: &str = if cfg!(windows) {
 /// Resolves the runner beside the actual launcher, including when the launcher is a symlink.
 pub fn runner_beside_launcher(ragon: &Path) -> PathBuf {
     ragon.canonicalize().unwrap_or_else(|_| ragon.to_path_buf()).with_file_name(RUNNER_NAME)
+}
+
+/// Whether `codex_home` is the user's own home, `~/.ragon`. A path through a link names the folder it
+/// leads to; a folder that is not there yet is compared by the one that would hold it.
+pub fn is_owner_home(codex_home: &Path, home: &Path) -> bool {
+    let real = |path: &Path| {
+        path.canonicalize().ok().or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))
+    };
+    let own = home.join(".ragon");
+    codex_home == own || real(codex_home).is_some_and(|path| Some(path) == real(&own))
 }
 
 /// Whether this user can execute a program; on Windows, whether it is a file. It is not started.
@@ -66,19 +76,25 @@ pub fn machine_name(home: &Path) -> String {
     std::fs::read_to_string(home.join(".config/dreamference/node-id")).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).unwrap_or_else(|| "local".to_string())
 }
 
-/// Why a node of `primary` starts no automation and takes no new one.
+/// Why a node of `primary` starts no automation and takes no new one. The id is empty when it is not
+/// known which primary that is.
 pub fn node_refusal(primary: &str) -> String {
-    format!("an automation cannot run on a node: nodes only compute the model, and automations run on the primary, {primary}, or on your own computer; create it there")
+    let primary = if primary.is_empty() { String::new() } else { format!(" {primary},") };
+    format!("an automation cannot run on a node: nodes only compute the model, and automations run on the primary,{primary} or on your own computer; create it there")
 }
 
-/// The id of the primary this machine is a node of (`primary` in its `node-advertise.json`). None on
-/// a user's own computer, on the primary and when the file cannot be read.
+/// The id of the primary this machine is a node of: what the account of `home` knows of it
+/// (`primary` in its `node-advertise.json`), else what the installed node's service says, which keeps
+/// the pin of a Mac or Windows node in a home of its own (tracker #2003). Empty when the machine is a
+/// node and it cannot be told of whom. None on a user's own computer, on the primary, and when the
+/// file cannot be read and no service is installed.
 pub fn primary_of_node(home: &Path) -> Option<String> {
-    std::fs::read(home.join(".config/dreamference/node-advertise.json"))
+    let named = std::fs::read(home.join(".config/dreamference/node-advertise.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|role| role["primary"].as_str().map(|primary| primary.trim().to_string()))
-        .filter(|primary| !primary.is_empty())
+        .filter(|primary| !primary.is_empty());
+    named.or_else(|| locator::service_says().flatten())
 }
 
 /// The IANA zone of the machine, `UTC` when it cannot be read.
@@ -396,7 +412,7 @@ fn follows(saved: &str, known: &[Option<&Node>]) -> Option<String> {
         let text = answer.and_then(|answer| read_bounded(answer, 64 * 1024));
         let Some(info) = text.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { continue };
         let Some(own) = info["node_id"].as_str().filter(|id| !id.is_empty()) else { continue };
-        return locator::followed(own, info["primary_id"].as_str(), info["follows"].as_str()).map(str::to_string);
+        return locator::followed(own, info["primary_id"].as_str(), info.get("follows").map(|said| said.as_str().unwrap_or_default())).map(str::to_string);
     }
     None
 }
@@ -489,7 +505,7 @@ impl HostMachine {
         let node = match &self.model_host {
             Some(host) if host.saved => {
                 let follows = |_: &Node| follows(&host.url, &[self.remembered().as_ref()]);
-                stands_for(&host.url, locator::own_primary().as_deref(), || self.known_primary(), is_this_machine, follows)
+                stands_for(&host.url, locator::own_role().primary.as_deref(), || self.known_primary(), is_this_machine, follows)
             }
             Some(_) => None,
             None => self.known_primary(),
@@ -811,7 +827,7 @@ impl HostMachine {
         {
             // Match `ragon_web_server::app_server::socket_for`: a second home never shares the
             // machine owner's `$XDG_RUNTIME_DIR/ragon/app-server.sock`.
-            let web_sock = if self.codex_home == self.home.join(".ragon") {
+            let web_sock = if is_owner_home(&self.codex_home, &self.home) {
                 match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
                     Some(dir) => PathBuf::from(dir).join("ragon/app-server.sock"),
                     None => self.codex_home.join("web/run/app-server.sock"),
@@ -957,6 +973,14 @@ impl Machine for HostMachine {
     fn model_up(&self) -> bool {
         let (url, node) = self.model_server();
         model_answers(&url, self.model_port, &[node.as_ref(), self.remembered().as_ref()])
+    }
+
+    /// Names the primary that this machine follows and that nothing here leads to.
+    fn model_down_reason(&self) -> String {
+        match self.model_server().1 {
+            Some(node) if node.leads_nowhere() => format!("{REASON_MODEL_DOWN}: {}", node.name),
+            _ => REASON_MODEL_DOWN.to_string(),
+        }
     }
 
     fn project_problem(&self, file: &AutomationFile) -> Option<String> {
@@ -1548,6 +1572,40 @@ mod tests {
     fn leads_to(saved: &str, primary: Option<&str>, known: Option<Node>) -> Option<String> {
         let follows = |at: &Node| (at.address == "192.0.2.3").then(|| PRIMARY.to_string());
         stands_for(saved, primary, || known, |at| at.address == "192.0.2.2", follows).map(|node| node.address)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_reached_through_a_link_is_the_owners_and_a_second_one_is_not() {
+        const CHILD: &str = "RAGON_TEST_LINKED_HOME";
+        if let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) {
+            // The shared socket is in `XDG_RUNTIME_DIR`, which this process was started with.
+            let shared = dir.join("run/ragon/app-server.sock");
+            assert_eq!(HostMachine::new(&dir.join("link"), &dir.join("user/.ragon")).candidate_app_server_sockets()[0], shared);
+            assert_ne!(HostMachine::new(&dir.join("link"), &dir.join("user/other")).candidate_app_server_sockets()[0], shared);
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (home, link) = (dir.path().join("user"), dir.path().join("link"));
+        std::fs::create_dir(&home).unwrap();
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        // Before the first start `.ragon` is not there, afterwards it is.
+        for made in [false, true] {
+            if made {
+                std::fs::create_dir_all(home.join(".ragon/users/7")).unwrap();
+            }
+            assert!(is_owner_home(&home.join(".ragon"), &link), "made: {made}");
+            assert!(is_owner_home(&link.join(".ragon"), &home), "made: {made}");
+            assert!(!is_owner_home(&home.join(".ragon/users/7"), &link), "made: {made}");
+            assert!(!is_owner_home(&home.join("other"), &link), "made: {made}");
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "host::tests::a_home_reached_through_a_link_is_the_owners_and_a_second_one_is_not"])
+            .env(CHILD, dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path().join("run"))
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

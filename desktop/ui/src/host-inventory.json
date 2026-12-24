@@ -196,6 +196,9 @@
   "handoff/enabled": {
    "ide": "none"
   },
+  "handoff/interrupted": {
+   "ide": "none"
+  },
   "handoff/receive": {
    "ide": "none"
   },

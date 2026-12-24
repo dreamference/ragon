@@ -9,7 +9,7 @@
 //! text inline under `sandbox`, and every other kind (Office files, HTML pages, mail) is a
 //! download, so a saved web page's scripts never run as `ragon web`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -61,7 +61,7 @@ pub async fn locate(launch: &Launch, collection: &str, id: &str) -> Result<Locat
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| "the index gave no answer".to_string())?;
     let text = |key: &str| value.get(key).and_then(|v| v.as_str()).map(str::to_string);
     match (text("path"), text("rel"), text("kind"), value.get("size").and_then(|v| v.as_u64())) {
-        (Some(path), Some(rel), Some(kind), Some(size)) if path.starts_with('/') => Ok(Located { path: PathBuf::from(path), rel, kind, size }),
+        (Some(path), Some(rel), Some(kind), Some(size)) if Path::new(&path).is_absolute() => Ok(Located { path: PathBuf::from(path), rel, kind, size }),
         _ => Err("the index gave no answer".to_string()),
     }
 }

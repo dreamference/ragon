@@ -10,7 +10,7 @@ import { AdminPage } from "../AdminShell";
 import { areas, type Area } from "../english";
 import { presentedActions } from "../production";
 import { mockFleet } from "../pages/dashboard/mockFleet";
-import { mockPrimary, previewActions, type AdminTransport, type NodeInfo, type Result, type Session } from "../transport";
+import { mockPrimary, previewActions, type Action, type AdminTransport, type NodeInfo, type Result, type Session } from "../transport";
 import { anchorLabel, askToDraw, findAnchor, HIGHLIGHT_CLASS, takeMeThere, type AskDestination } from "./anchors";
 import { locateControl } from "./AskBox";
 import { pageRegistrations, type Registration } from "./registrations";
@@ -21,6 +21,14 @@ import { mountedSources } from "./mountedSources";
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
 const KEY = `${"a".repeat(32)}:${"b".repeat(32)}`;
 const BACKUP = "ragon-backup-20261201T023000Z.bak";
+
+/** The way back of an update: the primary keeps a previous version, a member cannot tell which it keeps. */
+const updateRollback: Action = {
+  id: "update.rollback", area: "updates", label: "Roll back an update", risk: "risky", inputs: {}, effect: () => "", command: () => "",
+};
+const rollbackOffer = (primary: boolean) => primary
+  ? { state: "stable", enabled: true, button: true, command: "", installed: { id: "b", version: "0.9.13" }, previous: { id: "a", version: "0.9.12" } }
+  : { state: "unknown", button: false, command: "" };
 
 /** The preview fleet with every presented action in its catalogue and the reads the custom pages load. */
 function loadedFleet(): AdminTransport {
@@ -72,7 +80,7 @@ function loadedFleet(): AdminTransport {
     ...developer,
     catalogue: node => {
       const own = developer.catalogue(node);
-      return [...own, ...[...presentedActions(), ...previewActions()].filter(action => !own.some(entry => entry.id === action.id))];
+      return [...own, ...[...presentedActions(), ...previewActions(), updateRollback].filter(action => !own.some(entry => entry.id === action.id))];
     },
     telemetry: () => true,
     traces: async () => ({ ...traceVector.overview, nodeCharts: null }),
@@ -82,7 +90,12 @@ function loadedFleet(): AdminTransport {
     read: (node, action, args) => action === "night.status" ? Promise.resolve({
       enabled: true, window: "22:00-06:00", queue: [], finished: [], reports: [], ...(node === developer.primary ? {} : { pausedUntil: "1h" }),
     }) : action in accounts ? Promise.resolve(accounts[action]) : developer.read(node, action, args),
-    run: (request, token) => request.action in backups ? Promise.resolve(backups[request.action]) : developer.run(request, token),
+    run: async (request, token) => {
+      if (request.action in backups) return backups[request.action];
+      const answer = await developer.run(request, token);
+      return request.action === "host.check" && !("stepUp" in answer) && !answer.greyed
+        ? { ...answer, fields: { ...answer.fields, rollback: rollbackOffer(request.node === developer.primary) } } : answer;
+    },
   };
 }
 

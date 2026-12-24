@@ -47,7 +47,7 @@ esac
         gh.chmod(0o755)
         self.env = {
             "HOME": str(self.root),
-            "PATH": f"{self.root}{os.pathsep}{os.defpath}",
+            "PATH": f"{self.root}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
             "LATEST": f"v{VERSION}",
             "TREE": '{"truncated": false, "tree": [{"path": "README.md", "sha": "readme"}]}',
             "HOMEBREW_TAP_TOKEN": "fixture",

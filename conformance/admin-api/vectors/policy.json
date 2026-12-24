@@ -262,7 +262,7 @@
  {"action": "update.full", "cancellable": true, "confirm": false, "risk": "read", "scope": null},
  {"action": "update.restart", "cancellable": true, "confirm": false, "risk": "risky", "scope": "operate"},
  {"action": "update.roll", "cancellable": true, "confirm": false, "risk": "risky", "scope": "operate"},
- {"action": "update.rollback", "cancellable": true, "confirm": false, "risk": "risky", "scope": "operate"},
+ {"action": "update.rollback", "cancellable": true, "confirm": false, "risk": "risky", "scope": "operate", "when": [{"confirm": true, "field": "installed", "present": true, "risk": "danger", "scope": null}, {"confirm": true, "field": "previous", "present": true, "risk": "danger", "scope": null}]},
  {"action": "update.run", "cancellable": true, "confirm": false, "risk": "risky", "scope": "operate"},
  {"action": "voice.start", "cancellable": true, "confirm": false, "risk": "change", "scope": "operate"},
  {"action": "voice.status", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},

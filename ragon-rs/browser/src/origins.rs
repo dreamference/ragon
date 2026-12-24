@@ -2634,10 +2634,16 @@ mod tests {
             }
         }
         assert!(silent.is_empty(), "read without a prompt: {silent:?}");
-        // an ordinary public site is still read silently
+        // An ordinary public site is still read silently, except where no policy reader can
+        // allow it: there it is asked for as well.
         let (verdict, asked) = rt_visit(&g, "https://new-site.example/");
-        assert_eq!(verdict, OriginVerdict::Allow(AllowSource::NewSiteReadDefault));
-        assert!(!asked);
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            assert_eq!(verdict, OriginVerdict::Allow(AllowSource::NewSiteReadDefault));
+            assert!(!asked);
+        } else {
+            assert!(matches!(verdict, OriginVerdict::Deny { .. }), "{verdict:?}");
+            assert!(asked);
+        }
     }
 
     #[test]

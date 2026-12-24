@@ -2401,6 +2401,33 @@ sys.exit(2)
     assert_ne!(jw["result"]["summary"], j1["result"]["summary"]);
 }
 
+/// Tracker #1913: the records are what the node's `job.status` answers, with `changed` inside `fields`.
+#[tokio::test]
+async fn a_failed_rollback_says_whether_the_version_changed() {
+    let (env, board) = with_board("rollback-changed").await;
+    let line = "The previous version is installed, but version 0.9.12 failed its health check.";
+    let id = "eeeeeeeeeeeeeeee";
+    for (action, fields, expected) in [
+        ("update.rollback", json!({ "changed": true }), json!({ "summary": line, "changed": true })),
+        ("update.rollback", json!({ "changed": false }), json!({ "summary": line, "changed": false })),
+        // Not known, so nothing is claimed.
+        ("update.rollback", json!({}), Value::Null),
+        ("update.run", json!({ "changed": true }), Value::Null),
+    ] {
+        let mut record = entry(id, N1, action, "failed", "2026-12-01T11:00:00Z");
+        record["result"] = json!({ "ok": false, "summary": line, "fields": fields });
+        {
+            let mut entries = board.entries.lock().unwrap();
+            entries.retain(|entry| entry["id"] != id);
+            entries.push(record);
+        }
+        let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/{id}"))).await;
+        let shown = json_of(&body);
+        assert_eq!((status, &shown["state"]), (StatusCode::OK, &json!("failed")), "{body}");
+        assert_eq!((&shown["result"], &shown["error"]["message"]), (&expected, &json!(line)), "{action} {fields}");
+    }
+}
+
 #[tokio::test]
 async fn operations_list_newest_first_read_by_node_and_refuse_what_they_do_not_know() {
     let (env, _board) = with_board("operations").await;

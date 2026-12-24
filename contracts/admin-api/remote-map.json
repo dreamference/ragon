@@ -976,7 +976,11 @@
    "model-upload": "local",
    "model-download": "local",
    "pair": [
-    "info"
+    "info",
+    "unpair"
+   ],
+   "unpair": [
+    "unpair"
    ],
    "authorize": "bootstrap",
    "unauthorize": "local",

@@ -21,6 +21,7 @@ from typing import ClassVar
 import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 RAGON = (
     os.environ.get("RAGON_E2E_RAGON")
@@ -32,7 +33,7 @@ MODEL = "stand-in-model"
 TOOL = "lookup_widget"
 RESULT = "widget-alpha-weighs-42-grams"
 
-pytestmark = [pytest.mark.installed_binary]
+pytestmark = [pytest.mark.installed_binary, built_here(RAGON)]
 
 MCP_SERVER = f"""
 import json, sys

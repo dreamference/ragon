@@ -23,6 +23,7 @@ from typing import Any, Final
 
 from dreamference import toml_reader
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
@@ -263,8 +264,7 @@ class ModelGate:
             cls.container_name(port),
             "--network",
             "host",
-            "--restart",
-            "unless-stopped",
+            *ContainerRestart.args(),
             f"--memory={GATE_MEMORY}",
             f"--memory-swap={GATE_MEMORY}",
             f"--cpus={GATE_CPUS}",

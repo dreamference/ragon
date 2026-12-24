@@ -168,6 +168,74 @@ test("R26: the avatar menu holds the account line, Settings, Help and Log out; H
   }
 });
 
+test("the title row, the rail and the account menu have the measured look (tracker #79)", async () => {
+  const { page, close } = await open();
+  const box = async (selector: string) => (await page.locator(selector).first().boundingBox())!;
+  const css = (selector: string, name: string) => page.locator(selector).first().evaluate((element, property) => getComputedStyle(element).getPropertyValue(property), name);
+  try {
+    const [toggle, back, forward] = [await box(".title-row .sidebar-toggle"), await box(".title-row .nav-button >> nth=0"), await box(".title-row .nav-button >> nth=1")];
+    expect([back.x - toggle.x - toggle.width, forward.x - back.x - back.width], "the gaps of the title row's buttons").toEqual([6, 6]);
+    expect((await box(".title-row .sidebar-toggle svg")).width).toBe(16);
+    expect(await css(".title-menus button", "padding-left")).toBe("10px");
+    for (const selector of [".rail-button", ".mode-button"]) expect(await css(selector, "border-top-left-radius"), selector).toBe("12.5px");
+    expect(await css(".sidebar-foot", "border-top-width"), "a line over the sidebar's foot").toBe("0px");
+    // The tile of the open place: #e8e8e8 over the window's frame (the canvas paints both, so any colour notation reads as numbers).
+    await page.mouse.move(700, 500);
+    await expect.poll(() => page.evaluate(() => {
+      const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+      for (const selector of [".rail", ".rail-button.active"]) { context.fillStyle = getComputedStyle(document.querySelector(selector)!).backgroundColor; context.fillRect(0, 0, 1, 1); }
+      return Math.max(...[...context.getImageData(0, 0, 1, 1).data].slice(0, 3).map((value) => Math.abs(value - 232)));
+    }), "the open place's tile is 232 grey").toBeLessThanOrEqual(3);
+    await page.getByRole("button", { name: "Account" }).click();
+    const menu = await box(".avatar-menu");
+    expect(Math.abs(menu.x - 49), `the account menu's left edge is ${menu.x}`).toBeLessThanOrEqual(1);
+  } finally { await close(); }
+});
+
+test("a button's hint is the app's own tooltip, on hover and on keyboard focus, and goes with the click (ruling 12-21/6, tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    const button = page.locator(".title-row .sidebar-toggle");
+    const hint = (await button.getAttribute("title"))!;
+    expect(hint).toBeTruthy();
+    await button.hover();
+    const tip = page.locator(".title-tip");
+    await expect(tip).toHaveText(hint);
+    await expect(tip).toBeVisible();
+    // The system's own tooltip would come on top of it: the title is away while ours shows.
+    expect(await button.getAttribute("title")).toBeNull();
+    const [look, at, edge] = [await tip.evaluate((element) => { const s = getComputedStyle(element); return [s.fontSize, s.padding, s.backgroundColor, s.pointerEvents]; }), (await tip.boundingBox())!, page.viewportSize() ?? { width: 1440, height: 900 }];
+    expect(look).toEqual(["13px", "5px 12px", "rgb(26, 28, 31)", "none"]);
+    expect(at.x >= 4 && at.x + at.width <= edge.width - 4 && at.y >= 0, `inside the window: ${JSON.stringify(at)}`).toBe(true);
+    await page.mouse.move(700, 500);
+    await expect(tip).toBeHidden();
+    expect(await button.getAttribute("title")).toBe(hint);
+    // A click takes the hint away, though the pointer stays on the button: also the sidebar's own.
+    const search = page.locator(".sidebar-header .tip-button").first();
+    await search.hover();
+    await expect(search.locator(".tip")).toBeVisible();
+    await search.click();
+    await expect(search.locator(".tip")).toBeHidden();
+    await page.mouse.move(700, 500);
+    await button.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(tip).toHaveText(hint);
+    await page.keyboard.press("Escape");
+    await expect(tip).toBeHidden();
+  } finally { await close(); }
+});
+
+test("a key in the search palette stands on a grey tile (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    await page.locator(".sidebar-header .tip-button").last().click();
+    const key = page.locator(".palette-option kbd").first();
+    await key.waitFor();
+    expect(await key.evaluate((element) => { const s = getComputedStyle(element); return [s.height, s.borderTopLeftRadius, s.paddingLeft, s.fontSize, s.backgroundColor === "rgba(0, 0, 0, 0)"]; })).toEqual(["18px", "10px", "6px", "12px", false]);
+  } finally { await close(); }
+});
+
 test("R27: hovering a chat shows Pin and Archive; the selected row shows neither; right-click opens its menu", async () => {
   const { page, close } = await open();
   try {

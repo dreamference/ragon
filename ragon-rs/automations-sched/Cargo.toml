@@ -28,6 +28,8 @@ iana-time-zone = "0.1.64"
 ragon-automations = { path = "../automations" }
 ragon-node-locator = { path = "../node-locator" }
 ragon-safegit = { path = "../safegit" }
+# Whom the installed node's service follows (its followed_primary), and the Windows service.
+ragon-supervisor = { path = "../supervisor" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -40,6 +42,3 @@ libc = "0.2.182"
 rcgen = { version = "0.14.7", default-features = false, features = ["ring", "pem"] }
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std"] }
 tempfile = "3.23.0"
-
-[target.'cfg(windows)'.dependencies]
-ragon-supervisor = { path = "../supervisor" }

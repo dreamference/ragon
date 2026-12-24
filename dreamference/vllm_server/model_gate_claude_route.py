@@ -452,6 +452,7 @@ class ModelGateClaudeRoute:
             raise ClaudeError(
                 claude.INVALID, f"The model this node serves on {system} does not take images."
             )
+        self.images.refuse_gif(chat)
         # Last: a request that is refused fetches nothing. With calls still to run, their results
         # come first (`with_results`), and the images are in what is made then.
         if not call.web.pending:

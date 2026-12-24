@@ -281,35 +281,66 @@ def used(tasks, user):
     return len(json.dumps(mine))
 
 
-def test_one_members_large_prompts_leave_room_for_the_others(tmp_path):
-    tasks, env = store(tmp_path)
-    for _ in range(180):  # each character is six in the stored JSON
-        code, made = create(tasks, env, "alice", "\x01" * (mgc.PROMPT_LIMIT - 1) + "x")
+@pytest.fixture
+def small_store(tmp_path, monkeypatch):
+    # Exercise eviction with KiB-sized snapshots instead of rewriting MiB-sized files.
+    monkeypatch.setattr(mgc, "STATE_LIMIT", 32 * 1024)
+    monkeypatch.setattr(mgc, "USER_LIMIT", 8 * 1024)
+    monkeypatch.setattr(mgc, "PROMPT_LIMIT", 512)
+    monkeypatch.setattr(mgc, "DIFF_LIMIT", 6 * 1024)
+    return store(tmp_path)
+
+
+def test_one_members_large_prompts_leave_room_for_the_others(small_store):
+    tasks, env = small_store
+    prompt = "\x01" * (mgc.PROMPT_LIMIT - 1) + "x"  # six bytes per control character in JSON
+    identifiers = []
+    for _ in range(6):
+        code, made = create(tasks, env, "alice", prompt)
         assert code == 200, made
+        identifiers.append(made["id"])
         state = tasks.load()
         state["tasks"][made["id"]]["status"] = mgc.COMPLETED
         tasks.save(state)
+    stored = tasks.load()["tasks"]
+    assert identifiers[0] not in stored
+    assert stored[identifiers[-1]]["prompt"] == prompt
     assert used(tasks, "alice") <= mgc.USER_LIMIT
     assert create(tasks, env, "bob")[0] == 200
 
 
-def test_one_members_large_results_leave_room_for_the_others(tmp_path):
-    tasks, env = store(tmp_path)
-    for _ in range(10):
-        identifier = create(tasks, env, "alice")[1]["id"]
-        assert finish(tasks, identifier, "+" * (mgc.DIFF_LIMIT - 1))[0] == 200
+def test_one_members_large_results_leave_room_for_the_others(small_store):
+    tasks, env = small_store
+    diff = "+" * (mgc.DIFF_LIMIT - 1)
+    identifiers = []
+    for _ in range(3):
+        code, made = create(tasks, env, "alice")
+        assert code == 200, made
+        identifiers.append(made["id"])
+        code, result = finish(tasks, made["id"], diff)
+        assert code == 200, result
+    stored = tasks.load()["tasks"]
+    assert identifiers[0] not in stored
+    assert stored[identifiers[-1]]["diff"] == diff
     assert used(tasks, "alice") <= mgc.USER_LIMIT
     assert create(tasks, env, "bob")[0] == 200
 
 
-def test_a_result_that_cannot_fit_ends_the_task_with_a_clear_message(tmp_path, monkeypatch):
+def test_a_result_that_cannot_fit_keeps_the_diff_and_reports_its_location(tmp_path, monkeypatch):
     tasks, env = store(tmp_path)
     monkeypatch.setattr(mgc, "USER_LIMIT", 4096, raising=False)
     identifier = create(tasks, env, "alice")[1]["id"]
-    assert finish(tasks, identifier, "+" * 8192)[0] == 200  # the node stops resending
+    diff = "+" * 8192
+    assert finish(tasks, identifier, diff)[0] == mgc.HTTP_OK
     task = tasks.load()["tasks"][identifier]
-    assert task["status"] == mgc.FAILED and task["diff"] == ""
-    assert "storage limit" in task["error"]
+    assert task["status"] == mgc.COMPLETED and task["diff"] == ""
+    kept = f"{mgc.DIFFS_DIR}/{identifier}{mgc.DIFF_SUFFIX}"
+    assert "storage limit" in task["error"] and kept in task["error"]
+    assert (tmp_path / kept).read_text() == diff
+    assert used(tasks, "alice") <= mgc.USER_LIMIT
+    retry = tasks.report("S", identifier, "s", {"status": mgc.COMPLETED, "diff": "another diff"})
+    assert retry == tasks.not_running()
+    assert (tmp_path / kept).read_text() == diff
 
 
 def test_a_member_whose_open_tasks_use_the_whole_limit_is_told_so(tmp_path, monkeypatch):

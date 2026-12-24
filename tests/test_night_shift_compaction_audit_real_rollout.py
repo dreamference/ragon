@@ -20,12 +20,14 @@ from typing import ClassVar
 import pytest
 
 from dreamference.night_shift import NightShiftCompactionAudit
+from tests.built_ragon import built_here
 
 MODEL = "stand-in/compact-model"
 SUMMARY = "## Handoff\nCreated util.py."
 
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(shutil.which("ragon")),
     pytest.mark.skipif(sys.platform == "win32", reason="the scripted command is POSIX shell"),
 ]
 

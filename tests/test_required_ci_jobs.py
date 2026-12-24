@@ -440,6 +440,8 @@ class TestRequiredCIJobs(unittest.TestCase):
             inputs, mac_engine_staged="false", windows_runner_configured=True
         )
         self.assertIn("build / windows / Node engine - windows-gfx1151", expected)
+        for part in ("Forge", "Voice", "Programs", "Archive"):
+            self.assertIn(f"build / windows / Sidecar archive / {part}", expected)
         self.assertIn("build / mac-engine / Mac engine (Apple silicon)", expected)
         self.assertIn("build / desktop-mac / Mac preview - arm64", expected)
         self.assertIn("build / ide-extension / vsix", expected)

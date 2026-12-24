@@ -619,9 +619,10 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
     }
 }
 
-/// Whether the job's action is readable and may stop half-way.
+/// Whether the job's action is readable and may stop half-way, and the node said nothing else of this job.
 pub(super) fn may_cancel(found: &Value) -> bool {
-    found.get("action").and_then(Value::as_str).is_some_and(|action| !NO_CANCEL.contains(&action))
+    found.get("cancellable") != Some(&Value::Bool(false))
+        && found.get("action").and_then(Value::as_str).is_some_and(|action| !NO_CANCEL.contains(&action))
 }
 
 /// The part of a cancel behind its claim: one ticket to the board, the unit stopped, the ended
@@ -998,6 +999,19 @@ mod tests {
         }
         assert!(jobs.note_log_audited("u", "j0"), "the oldest entry was evicted");
         assert!(!jobs.note_log_audited("u", "overflow"), "a recent entry is still remembered");
+    }
+
+    /// Tracker #1835: a rollback to a kept version goes on without its job.
+    #[test]
+    fn a_job_its_node_calls_not_cancellable_is_not_cancelled() {
+        let job = |more: Value| {
+            let mut job = json!({ "action": "update.rollback" });
+            job.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            job
+        };
+        assert!(may_cancel(&job(json!({}))));
+        assert!(may_cancel(&job(json!({ "cancellable": true }))));
+        assert!(!may_cancel(&job(json!({ "cancellable": false }))));
     }
 
     #[test]

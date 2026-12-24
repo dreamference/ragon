@@ -1,11 +1,10 @@
-"""The Windows files the release's asset check demands, and the node's sidecar archive it does not yet.
+"""The Windows files the release's asset check demands, the node's sidecar archive among them.
 
-`install.ps1 -Role node` and `ragon update` fetch `ragon-sidecars-<version>-windows-x86_64.zip` when a
-release carries it and set the node up without sidecars when it does not. No workflow builds the
-archive yet, so a release without it passes with a warning (tracker #1446); once one release has
-carried it, the next is refused without it. This runs the release workflow's own "Check the assets"
-step (its bash, extracted from release.yml) with the real `scripts/release_asset_check.py` over a
-folder of artifacts.
+`install.ps1 -Role node` and `ragon update` fetch `ragon-sidecars-<version>-windows-x86_64.zip` when
+a release carries it and set the node up without sidecars when it does not, so a release that builds
+Windows is refused without it (windows-sidecars.yml builds it, bug #1467). This runs the release
+workflow's own "Check the assets" step (its bash, extracted from release.yml) with the real
+`scripts/release_asset_check.py` over a folder of artifacts.
 """
 
 import hashlib
@@ -83,16 +82,9 @@ def test_a_release_without_a_file_the_windows_node_needs_is_refused(tmp_path):
     assert f"Missing against v0.9.10: {RESCUE}." in done.stdout
 
 
-def test_a_release_without_the_sidecar_archive_passes_with_a_warning(tmp_path):
-    """Bug #1446: no workflow builds the archive, so demanding it stopped every release."""
+def test_a_release_without_the_sidecar_archive_is_refused(tmp_path):
+    """Bug #1467: such a release gave Windows nodes no web search, voice, image search or forge."""
     done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, RESCUE], prerelease="false")
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert f"::warning::This release has no {SIDECARS}" in done.stdout
-
-
-def test_once_a_release_carried_the_archive_the_next_one_must(tmp_path):
-    before = SIDECARS.replace(VERSION, "0.9.10")
-    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, RESCUE], prerelease="false", previous=(before,))
     assert done.returncode != 0, done.stdout
     assert f"Missing against v0.9.10: {SIDECARS}." in done.stdout
 

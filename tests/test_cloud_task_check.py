@@ -9,7 +9,9 @@ from dreamference.remote import cloud_task_check as check
 from dreamference.remote import cloud_task_worker as worker
 
 __all__ = ["tools"]  # the fixture
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the worker runs on Linux")
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the worker runs on Linux"
+)
 SETTING = "apparmor_restrict_unprivileged_userns"
 
 

@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "一位用户在所有节点上合计可同时运行的最多会话数。留空：没有上限，因为集群没有节点。",
   "admin.nodes.tableText.saved": "已保存。",
   "admin.nodes.tableText.notSaved": "更改未保存。",
-  "admin.nodes.tableText.secretsLeft": "{node} 已移除，但集群的机密仍留在上面。请开机并接入网络，以便主节点将其删除。"
+  "admin.nodes.tableText.secretsLeft": "{node} 已移除，但尚未确认已删除集群的机密。请开机并接入网络，以便主节点再次向它发出请求。",
+  "admin.shell.catalogueText.fields.installed": "已安装的版本",
+  "admin.shell.catalogueText.fields.previous": "上一个版本",
+  "admin.updates.updatesText.offer": "{node} 正在运行 {installed}。它保留了 {previous}，可以回到该版本。",
+  "admin.updates.updatesText.button": "回滚",
+  "admin.updates.updatesText.effect": "{node} 从 {installed} 回到 {previous}。",
+  "admin.updates.updatesText.stops": "将停止：{services}。",
+  "admin.updates.updatesText.stopsNothing": "没有服务会停止。",
+  "admin.updates.updatesText.modelLoads": "模型会重新加载。在此之前，该节点不会回答。",
+  "admin.updates.updatesText.dataStays": "您的数据和账户不会回滚。",
+  "admin.updates.updatesText.command": "要回到上一个版本，请在 {node} 的终端中输入此命令。它在更改任何内容之前会先询问。",
+  "admin.updates.updatesText.noPrevious": "此节点还没有保留上一个版本。下次更新会保留被替换的版本。",
+  "admin.updates.updatesText.unfinished": "此节点的更新或回滚尚未完成。",
+  "admin.updates.updatesText.unknown": "此节点无法说明它保留了哪些版本。",
+  "admin.updates.updatesText.stale": "此节点上的版本已更改。没有回滚任何内容。请检查这两个版本，然后重试。",
+  "admin.updates.updatesText.disabled": "此节点上的更新回滚已关闭。没有更改任何内容。",
+  "admin.updates.updatesText.conflict": "此节点的更新或回滚尚未完成。没有更改任何内容。",
+  "admin.updates.updatesText.failed": "回滚未能开始。"
 }

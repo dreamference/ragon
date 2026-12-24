@@ -1,17 +1,22 @@
-//! Other programs and local ports, each asked within a fixed time and with a bounded answer.
+//! Other programs and local ports, each asked within a fixed time and with a bounded answer. Windows
+//! has its own way to run a program (`windows::child`).
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// More than any answer the watchdog reads.
-const OUTPUT_LIMIT: usize = 64 * 1024;
+pub const OUTPUT_LIMIT: usize = 64 * 1024;
 
 /// Run a fixed command, without a shell and with nothing of the watchdog's environment: its exit code
 /// and its output, or `None` without an answer in time. What it started ends with it at the deadline.
+#[cfg(unix)]
 pub fn run(command: &[String], limit: Duration) -> Option<(i32, String)> {
     let (program, arguments) = command.split_first()?;
     let mut child = Command::new(program)
@@ -40,6 +45,7 @@ pub fn run(command: &[String], limit: Duration) -> Option<(i32, String)> {
     answer
 }
 
+#[cfg(unix)]
 fn wait(child: &mut Child, limit: Duration) -> Option<(i32, String)> {
     let end = Instant::now() + limit;
     let mut pipe = child.stdout.take()?;
@@ -89,7 +95,8 @@ pub fn get(port: u16, path: &str, bytes: usize, limit: Duration) -> Answer {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = match TcpStream::connect_timeout(&address, limit) {
         Ok(stream) => stream,
-        Err(error) if error.kind() == ErrorKind::TimedOut => return Answer::Silent,
+        // A full queue. Windows refuses then, and needs seconds to say that a port is closed.
+        Err(error) if cfg!(unix) && error.kind() == ErrorKind::TimedOut => return Answer::Silent,
         Err(_) => return Answer::Closed,
     };
     let request =

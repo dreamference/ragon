@@ -25,7 +25,9 @@ from dreamference.remote.cloud_task_sandbox import (
 )
 from dreamference.remote.cloud_task_space import Space
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the worker runs on Linux")
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the worker runs on Linux"
+)
 TOKEN = "ragon-task-" + "a" * 43
 
 

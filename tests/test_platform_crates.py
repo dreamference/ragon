@@ -26,6 +26,22 @@ def ungated_modules(source: str) -> set[str]:
     return {m[2] for m in found if "#[cfg" not in m[1]}
 
 
+def without_gated_blocks(source: str) -> str:
+    """`source` without the modules written out in it (`mod x { ... }`) that have a `#[cfg]` above them."""
+    block = re.compile(
+        r"^((?:#\[.*\]\n)+)(?:pub(?:\(crate\))? )?mod \w+ \{\n(?:(?!\}).*\n)*\}\n", re.M
+    )
+    return block.sub(lambda m: "" if "#[cfg" in m[1] else m[0], source)
+
+
+def test_a_module_written_out_under_a_cfg_is_not_searched():
+    gated = "#[cfg(windows)]\nmod platform {\n    use a::b;\n\n    fn f() {\n    }\n}\n"
+    open_to_all = gated.replace("#[cfg(windows)]", "#[allow(dead_code)]")
+    after = "fn g() {\n    a::c();\n}\n"
+    assert without_gated_blocks(gated + after) == after
+    assert without_gated_blocks(open_to_all + after) == open_to_all + after
+
+
 def test_a_crate_of_one_platform_is_used_only_in_modules_with_a_cfg():
     crates = platform_crates()
     assert "ragon_sync" in crates
@@ -38,7 +54,7 @@ def test_a_crate_of_one_platform_is_used_only_in_modules_with_a_cfg():
         file = LAUNCHER / "src" / f"{name}.rs"
         if not file.exists():
             continue
-        source = file.read_text(encoding="utf-8")
+        source = without_gated_blocks(file.read_text(encoding="utf-8"))
         for match in use.finditer(source):
             before = source[: match.start()].rstrip().rsplit("\n", 1)[-1]
             if "#[cfg" not in before:

@@ -18,14 +18,18 @@ class NightRuns:
 
     @classmethod
     def places(cls) -> list[tuple[int, int]]:
-        """The memory limit and the present use of each running task; none outside a night run."""
+        """The memory limit and the present use of each running task; none outside a night run.
+
+        Raises:
+            OSError: When a task cannot be read now: more may run than are known.
+        """
         folder = NightShiftQueue.night_dir()
         if not NightShiftQueue.runner_active(folder):
             return []
         limit = NightShiftHost.parse_size(NightShiftSettings().task_memory)
         return [
             (limit, cls._used(str(task.get("id"))))
-            for task in NightShiftQueue.tasks(folder)
+            for task in NightShiftQueue.every_task(folder)
             if task.get("status") == RUNNING
         ]
 

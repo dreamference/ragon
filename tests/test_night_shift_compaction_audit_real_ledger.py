@@ -17,9 +17,10 @@ from pathlib import Path
 import pytest
 
 from dreamference.night_shift import NightShiftCompactionAudit
+from tests.built_ragon import built_here
 from tests.test_night_shift_compaction_audit import PATCH, call, compacted
 
-pytestmark = pytest.mark.installed_binary
+pytestmark = [pytest.mark.installed_binary, built_here(shutil.which("ragon"))]
 
 
 def _binary() -> str:
