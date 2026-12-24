@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 try:
     import pexpect
@@ -42,6 +43,7 @@ ROWS, COLS = 60, 220
 
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(RAGON),
     pytest.mark.skipif(os.name == "nt", reason="needs a POSIX pseudo-terminal"),
 ]
 

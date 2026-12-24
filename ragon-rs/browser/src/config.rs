@@ -23,7 +23,7 @@ pub enum ApprovalLifetime {
 
 #[derive(Default, Deserialize)]
 struct UserDocument {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_user_features")]
     features: Features,
     #[serde(default)]
     browser_use: UserConfig,
@@ -396,6 +396,29 @@ where
     D: Deserializer<'de>,
 {
     Ok(toml::Value::deserialize(deserializer)?.as_bool())
+}
+
+/// The switches that are off unless the user turns them on.
+const OPT_IN_SWITCHES: [&str; 5] = [
+    "browser_idle_close",
+    "browser_firefox",
+    "browser_user_rules",
+    "browser_summaries",
+    "browser_attach_windows",
+];
+
+/// The user's `[features]`: one of [`OPT_IN_SWITCHES`] that is no boolean counts as not set, so it
+/// does not make the whole file unreadable. In the requirements file such a value stays an error:
+/// there it may be a denial.
+fn deserialize_user_features<'de, D>(deserializer: D) -> Result<Features, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let mut features = toml::Table::deserialize(deserializer)?;
+    features.retain(|key, value| value.is_bool() || !OPT_IN_SWITCHES.contains(&key));
+    toml::Value::Table(features)
+        .try_into()
+        .map_err(de::Error::custom)
 }
 
 fn deserialize_origins<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
@@ -915,6 +938,56 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+    }
+
+    #[test]
+    fn a_quoted_opt_in_switch_counts_as_off_and_leaves_the_rest_of_the_file() {
+        let files = tempfile::tempdir().unwrap();
+        let home = files.path();
+        let user = home.join("config.toml");
+        let requirements = home.join("requirements.toml");
+        for switch in OPT_IN_SWITCHES {
+            for value in ["\"true\"", "\"false\"", "1", "[]"] {
+                let text = format!(
+                    "[features]\n{switch} = {value}\nbridge_browser = true\n[browser_use.default_origin_policy]\naccess = 'deny'\n"
+                );
+                std::fs::write(&user, &text).unwrap();
+                let config = BrowserConfig::load(home, &requirements)
+                    .unwrap_or_else(|error| panic!("{switch} = {value}: {error}"));
+                assert!(config.bridge_browser_enabled(), "{switch} = {value}");
+                let access = config.origin_policy("https://example.com").access;
+                assert_eq!(access, Some(Access::Deny), "{switch} = {value}");
+                assert!(!config.idle_close_enabled(), "{switch} = {value}");
+                assert!(!config.windows_attach_enabled(), "{switch} = {value}");
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    assert!(!config.browser_firefox_enabled(), "{switch} = {value}");
+                    assert!(!config.browser_user_rules_enabled(), "{switch} = {value}");
+                    assert!(!config.summaries_enabled(), "{switch} = {value}");
+                }
+            }
+        }
+        // What decides whether browsing is on at all is still checked.
+        std::fs::write(&user, "[features]\nbrowser_use = \"false\"\n").unwrap();
+        assert!(BrowserConfig::load(home, &requirements).is_err());
+    }
+
+    #[test]
+    fn a_quoted_switch_in_the_requirements_is_no_permission() {
+        let files = tempfile::tempdir().unwrap();
+        let home = files.path();
+        let requirements = home.join("requirements.toml");
+        std::fs::write(
+            home.join("config.toml"),
+            "[features]\nbrowser_idle_close = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &requirements,
+            "[features]\nbrowser_idle_close = \"false\"\n",
+        )
+        .unwrap();
+        assert!(BrowserConfig::load(home, &requirements).is_err());
     }
 
     #[test]

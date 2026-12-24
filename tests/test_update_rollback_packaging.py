@@ -127,7 +127,7 @@ def test_a_windows_client_is_not_packaged_without_it(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["package_ragon.py", str(tmp_path / "out")])
     with pytest.raises(SystemExit, match=RESCUE):
         package.main()
-    _bin(tmp_path, [RESCUE], ".exe")
+    _bin(tmp_path, [RESCUE, "ragon-primary-watchdog"], ".exe")
     package.main()
     assert f"{RESCUE}-{target}.gz" in (tmp_path / "out" / f"ragon-{target}.sha256sums").read_text()
 

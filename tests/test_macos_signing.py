@@ -582,3 +582,112 @@ def test_the_unsigned_preview_proves_the_assessment_refuses_it() -> None:
     run = str(refusal["run"])
     assert run.index('codesign --verify --deep --strict "$APP"') < run.index("assess_app.sh")
     assert 'if scripts/macos/assess_app.sh "$APP"; then' in run and "exit 1" in run
+
+
+# A dmg that is a folder, marks kept in files, and a macOS whose `open` starts nothing from an app
+# that carries the mark and is not notarised and waits on its dialog, the app's process held. PLAIN_STATUS
+# is how the app ends when it runs; OPEN_WORKS=0 is an app that `open` does not start at all.
+_DOWNLOAD_STUBS = {
+    "hdiutil": '[[ "$1" == attach ]] || exit 0\nfor last; do :; done\n'
+    'while [[ "$1" != -mountpoint ]]; do shift; done\ncp -R "$last"/. "$2"/\n',
+    "ditto": 'cp -R "$1" "$2"\n',
+    "uuidgen": "echo 00000000-0000-0000-0000-000000000000\n",
+    "xattr": 'for last; do :; done\ncase "$1" in\n'
+    '  -dr) rm "$STATE/marked" ;;\n  -p) cat "$STATE/marked" ;;\n'
+    '  -r) echo "$4" > "$STATE/marked" ;;\n  -w) [[ "$last" == *.dmg ]] && echo "$3" > "$STATE/dmg" ;;\n'
+    "  *) exit 64 ;;\nesac\n",
+    "codesign": "exit 0\n",
+    "spctl": '[[ "${SPCTL:-$NOTARISED}" == 1 ]] && { echo "$5: accepted"; exit 0; }\n'
+    'echo "$5: rejected"; exit 3\n',
+    # A refused open leaves the app's process held and waits on the dialog; an allowed one also has
+    # the app's helper.
+    "open": 'if [[ -e "$STATE/marked" && "$BLOCKS" == 1 && "$NOTARISED" != 1 ]]; then\n'
+    '  sleep 90 > /dev/null 2>&1 &\n  echo $! > "$STATE/app"\n'
+    "  exec sleep 90 > /dev/null 2>&1\nfi\n"
+    '[[ "$OPEN_WORKS" == 1 ]] || exit 0\n'
+    'sleep 90 > /dev/null 2>&1 &\necho $! > "$STATE/app"\ntouch "$STATE/helper"\n',
+    "killall": "exit 0\n",
+    # The looks for what `open` made are answered from the state, so no other test's process is found
+    # or stopped; the audit session's look is the real one.
+    "pgrep": 'live() { [[ -e "$STATE/app" ]] && kill -0 "$(cat "$STATE/app")" 2>/dev/null; }\n'
+    'case "$2" in\n'
+    '  "Ragon.app/Contents/Frameworks/Ragon Helper") live && [[ -e "$STATE/helper" ]] ;;\n'
+    '  Ragon.app/Contents/) live && cat "$STATE/app" ;;\n'
+    '  *) exec /usr/bin/pgrep "$@" ;;\nesac\n',
+}
+_DOWNLOADED_APP = (
+    '[[ -e "$STATE/marked" && "${SPCTL:-}" == 1 && "$NOTARISED" != 1 ]] && kill -9 $$\n'
+    '"${0%/MacOS/*}/Resources/ragon" &\nsleep 2\nexit "$PLAIN_STATUS"\n'
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+@pytest.mark.parametrize(
+    "expected,facts,passes,says",
+    [
+        ("opens", {"NOTARISED": "1"}, True, "The downloaded app opens."),
+        ("opens", {}, False, "Gatekeeper refuses"),
+        ("opens", {"SPCTL": "1"}, False, "did not open (exit 137)"),
+        ("refused", {}, True, "refused, and only for its mark"),
+        ("refused", {"NOTARISED": "1"}, False, "accepted an app that is not notarised"),
+        ("refused", {"BLOCKS": "0"}, False, "not notarised opened"),
+        ("refused", {"PLAIN_STATUS": "1"}, False, "the refusal proves nothing"),
+        ("refused", {"OPEN_WORKS": "0"}, False, "does not open without the mark"),
+    ],
+)
+def test_quarantined_browser_download_opens(
+    tmp_path: Path, expected: str, facts: dict[str, str], passes: bool, says: str
+) -> None:
+    """Row #68: open_quarantined.sh's verdicts. mac-preview.yml runs it on the real dmg and macOS."""
+    stubs, state, dmg = tmp_path / "stubs", tmp_path / "state", tmp_path / "Ragon.dmg.d"
+    contents = dmg / "Ragon.app" / "Contents"
+    for folder in (stubs, state, contents / "MacOS", contents / "Resources"):
+        folder.mkdir(parents=True)
+    # `cp <dmg>` copies a file, so the image is a file here that the attach stand-in swaps for the folder.
+    image = tmp_path / "Ragon.dmg"
+    image.write_text("image")
+    programs = {stubs / name: body for name, body in _DOWNLOAD_STUBS.items()}
+    programs[stubs / "hdiutil"] = _DOWNLOAD_STUBS["hdiutil"].replace('"$last"/.', f'"{dmg}"/.')
+    programs[contents / "MacOS" / "Ragon"] = _DOWNLOADED_APP
+    programs[contents / "Resources" / "ragon"] = "sleep 3\n"
+    for path, body in programs.items():
+        path.write_text("#!/usr/bin/env bash\n" + body)
+        path.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}:{os.environ['PATH']}",
+        "STATE": str(state),
+        "TMPDIR": str(tmp_path),
+        "NOTARISED": "0",
+        "BLOCKS": "1",
+        "PLAIN_STATUS": "0",
+        "OPEN_WORKS": "1",
+        "OPEN_WAIT_S": "2",
+        **facts,
+    }
+    done = subprocess.run(
+        [str(MACOS / "open_quarantined.sh"), str(image), expected],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (done.returncode == 0) is passes, done.stdout + done.stderr
+    assert says in done.stdout, done.stdout + done.stderr
+    assert (state / "dmg").read_text().startswith("0081;")
+
+
+def test_the_dmg_is_opened_as_a_download_before_it_is_uploaded() -> None:
+    order = names("mac-preview.yml")
+    title = "The dmg as a browser download"
+    opened = step("mac-preview.yml", title)
+    assert opened["env"] == {
+        "EXPECTED": "${{ steps.apple.outputs.sign == 'true' && 'opens' || 'refused' }}"
+    }
+    assert opened["run"] == 'scripts/macos/open_quarantined.sh "dist/$DMG" "$EXPECTED"'
+    upload = next(
+        i for i, s in enumerate(steps("mac-preview.yml")) if "upload-artifact" in str(s.get("uses"))
+    )
+    assert order.index("Sign, notarise and staple the dmg") < order.index(title) < upload
+    # It packages over the good app, so nothing may come after it.
+    assert order[-1] == "A build that throws before its first render fails the session"

@@ -194,6 +194,30 @@ def test_toolchains_are_recorded_without_the_symlink_privilege(tmp_path, monkeyp
     assert (tmp_path / "jdk-21" / "bin" / "javac").is_file()
 
 
+def test_a_toolchain_that_cannot_be_opened_is_not_said_to_be_recorded(
+    tmp_path, monkeypatch, capsys
+):
+    """Bug #1489: Windows refuses a program started over ssh a junction an ordinary account made."""
+    indexers = tmp_path / "indexers"
+    monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(indexers))
+    scandir = os.scandir
+
+    def refuse_java(path):
+        if Path(path) == indexers / "java":
+            raise OSError(22, "Invalid argument", str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(code_setup.os, "scandir", refuse_java)
+    for name in ("go", "java"):
+        (tmp_path / name).mkdir()
+    CodeIndexSetup.record_toolchains({n: str(tmp_path / n) for n in ("go", "java")})
+    said = capsys.readouterr().out
+    assert "Recorded go" in said
+    assert "Recorded java" not in said
+    assert "java cannot be used from this session" in said
+    assert "Invalid argument" in said
+
+
 def test_no_node_keeps_python_on_the_universal_layer(tmp_path, monkeypatch):
     monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
     monkeypatch.setattr(code_setup.shutil, "which", lambda name: None)
@@ -531,6 +555,28 @@ def test_tests_cannot_reach_the_user_systemd():
         subprocess.run(["systemctl", "--user", "stop", "ragon-index-*"])
     with pytest.raises(AssertionError, match="real systemd command"):
         subprocess.run(["systemd-run", "--user", "--scope", "true"])
+
+
+def test_only_the_web_service_test_may_start_a_user_manager_of_its_own():
+    import conftest
+
+    def asked(name, argv):
+        request = SimpleNamespace(node=SimpleNamespace(path=Path(name)))
+        return conftest._throwaway_user_manager(request, argv)
+
+    own = [
+        *("systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes", "env"),
+        *("XDG_RUNTIME_DIR=/tmp/rws-ab12_x", "SYSTEMD_UNIT_PATH=/t/home/.config/user:/t/stock"),
+        *("/usr/lib/systemd/systemd", "--user", "--unit=basic.target", "--log-target=console"),
+    ]
+    file = "test_web_user_service.py"
+    assert asked(file, own)
+    assert not asked("test_other.py", own)
+    assert not asked(file, [*own, "extra"])
+    assert not asked(file, [*own[:6], "XDG_RUNTIME_DIR=/run/user/1000", *own[7:]])
+    assert not asked(file, [*own[:8], "/bin/sh", *own[9:]])
+    assert not asked(file, " ".join(own))
+    assert not asked(file, ["systemctl", "--user", "stop", "ragon-index-*"])
 
 
 def _setup_fixture_indexer(tmp_path, monkeypatch):

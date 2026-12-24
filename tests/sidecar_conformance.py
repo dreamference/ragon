@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import ipaddress
 import itertools
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -31,6 +34,7 @@ from email.parser import BytesParser
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
@@ -803,7 +807,7 @@ class LivePlatform:
         except psutil.AccessDenied:
             sockets = None
         if self.seen is None:
-            self.seen = self._look(system, set(pids.values()))
+            self.seen = self._look(system, pids, process)
         proxies, unread, published, named = self.seen
         if pid in proxies:
             of_container = [at for at, container in published if container == proxies[pid][0]]
@@ -837,24 +841,24 @@ class LivePlatform:
                 unread.add(found.pid)
         return proxies, unread
 
-    def _look(self, system, pids: set[int]):
+    def _look(self, system, pids: dict[str, int], process=None):
         """One look at every listening socket of the machine, whatever kind of process `pids` are.
 
         A socket belongs to its owner, or to the container of the proxy that names its address and
         port. One that nothing owns fails the scan when it is open beyond loopback and may be a
-        sidecar's: on a recorded sidecar port, on a port that a container of `pids` publishes, or
+        sidecar's: on a scanned sidecar's port, on a port that a container of `pids` publishes, or
         on any port while a port proxy cannot be read. Any other is named in a warning.
 
         Returns:
             The port proxies and the unread ones (`_port_proxies`), the containers' sockets as
             (address and port, container), and the names of the sockets nothing owns.
         """
+        import psutil
+
         proxies, unread = self._port_proxies(system)
         claimed = {at: container for container, at in proxies.values()}
         published, unowned = [], set()
-        for c in system.net_connections(kind="tcp"):
-            if c.status != "LISTEN":
-                continue
+        for c in _tcp_listeners(system, process or psutil.Process):
             at = (c.laddr.ip, c.laddr.port)
             container = proxies[c.pid][0] if c.pid in proxies else claimed.get(at)
             if container is not None:
@@ -862,9 +866,11 @@ class LivePlatform:
             elif c.pid is None or c.pid in unread:
                 unowned.add(at)
         named = ", ".join(f"{address} port {port}" for address, port in sorted(unowned)) or "none"
-        scanned = {proxies[pid][0] for pid in pids if pid in proxies}
+        scanned = {proxies[pid][0] for pid in pids.values() if pid in proxies}
         ports = {at[1] for container, at in proxies.values() if container in scanned}
-        ports |= {self.port(name) for name in self.data["sidecars"]}
+        ports |= {self.port(name) for name in pids}
+        if "forge" in pids:
+            ports.add(self.port("forge-ssh"))
         if any(unread or at[1] in ports for at in non_loopback(sorted(unowned))):
             raise ValueError(
                 "a socket open beyond loopback may be a sidecar's; "
@@ -873,6 +879,107 @@ class LivePlatform:
         if unowned:
             warnings.warn(f"listening sockets whose owner cannot be told: {named}", stacklevel=3)
         return proxies, unread, published, named
+
+
+_NETSTAT_TCP_PROTOS = ("tcp", "tcp4", "tcp6", "tcp46")
+
+
+def _socket_key(ip: str, port: int) -> tuple[str, int]:
+    """Canonical `(address, port)` key, clearing IPv6 link-local zone suffixes and embedded IDs."""
+    text = ip.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return (text, port)
+    if isinstance(addr, ipaddress.IPv6Address) and addr.packed[:2] == b"\xfe\x80":
+        addr = ipaddress.IPv6Address(b"\xfe\x80\x00\x00" + addr.packed[4:])
+    return (str(addr), port)
+
+
+def _parse_macos_netstat_listen(raw: str) -> tuple[str, int] | None:
+    """One LISTEN `(ip, port)` from BSD/macOS `netstat -an -l -p tcp`, or None; raises on bad lines."""
+    fields = raw.split()
+    if not fields or not fields[0].startswith("tcp"):
+        return None
+    if fields[0] not in _NETSTAT_TCP_PROTOS or len(fields) < 5:
+        raise ValueError(f"unreadable netstat line: {raw.strip()[:80]}")
+    if len(fields) < 6 or fields[5] != "LISTEN":
+        return None
+    host, sep, port_text = fields[3].rpartition(".")
+    if not sep or not host or not (port_text.isascii() and port_text.isdigit()):
+        raise ValueError(f"unreadable netstat line: {raw.strip()[:80]}")
+    port = int(port_text)
+    if not 0 < port < 65536:
+        raise ValueError(f"unreadable netstat line: {raw.strip()[:80]}")
+    if host == "*":
+        return ("0.0.0.0" if fields[0] in ("tcp", "tcp4") else "::", port)
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError as err:
+        raise ValueError(f"unreadable netstat line: {raw.strip()[:80]}") from err
+    return (host, port)
+
+
+def _macos_netstat_listeners(netstat=None) -> list[tuple[str, int]]:
+    """Every listening TCP socket on macOS without root, from `netstat -an -l -p tcp`."""
+    if netstat is None:
+        binary = shutil.which("netstat") or (
+            "/usr/sbin/netstat" if Path("/usr/sbin/netstat").is_file() else None
+        )
+        if binary is None:
+            raise ValueError("cannot list listening TCP sockets without root: netstat not found")
+        done = subprocess.run(
+            [binary, "-an", "-l", "-p", "tcp"],  # -l: IPv6 addresses in full
+            capture_output=True,
+            text=True,
+            env={**os.environ, "LC_ALL": "C"},
+            check=False,
+            timeout=30,
+        )
+        if done.returncode != 0:
+            raise ValueError(
+                f"cannot list listening TCP sockets without root: netstat exited {done.returncode}"
+            )
+        output = done.stdout
+    else:
+        output = netstat()
+    if not any(line.split()[:1] == ["Proto"] for line in output.splitlines()):
+        raise ValueError("unreadable netstat output: missing Proto header")
+    found = [_parse_macos_netstat_listen(line) for line in output.splitlines()]
+    return [at for at in found if at is not None]
+
+
+def _tcp_listeners(system, process) -> list[Any]:
+    """Every listening TCP connection on the machine, falling back on macOS without root."""
+    import psutil
+
+    try:
+        return [c for c in system.net_connections(kind="tcp") if c.status == "LISTEN"]
+    except psutil.AccessDenied:
+        pass
+    machine = _macos_netstat_listeners(getattr(system, "netstat", None))
+    candidate_pids = (
+        system.pids()
+        if hasattr(system, "pids")
+        else [found.pid for found in system.process_iter(["name", "cmdline"])]
+    )
+    connections, owned = [], set()
+    for candidate_pid in candidate_pids:
+        try:
+            conns = process(candidate_pid).net_connections(kind="tcp")
+        except psutil.Error:
+            continue
+        for conn in conns:
+            if conn.status == "LISTEN":
+                connections.append(
+                    SimpleNamespace(status="LISTEN", laddr=conn.laddr, pid=candidate_pid)
+                )
+                owned.add(_socket_key(conn.laddr.ip, conn.laddr.port))
+    for ip, port in machine:
+        if _socket_key(ip, port) not in owned:
+            laddr = SimpleNamespace(ip=ip, port=port)
+            connections.append(SimpleNamespace(status="LISTEN", laddr=laddr, pid=None))
+    return connections
 
 
 # Live searches reach public engines (rule I4 PACING): at most one request per engine every 10 s,

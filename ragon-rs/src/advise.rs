@@ -5,7 +5,7 @@
 //! `ragon advise --hook <PostToolUse|Stop>` is a hook command: JSON on stdin, JSON on stdout, exit 0
 //! always, so a failing advisor never shows up in a session. `ragon advise "<question>"` asks once.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::node::Advert;
@@ -41,6 +41,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     env.set_time_limit(&settings, started);
     env.set_short_context(&settings);
     env.set_effort_rule(&settings);
+    env.stream = stream_enabled_in(&settings);
     match first {
         Some("--hook") => {
             let Some(event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
@@ -63,13 +64,15 @@ pub fn run_cli(args: &[String]) -> i32 {
         Some(question) if !question.starts_with("--") => {
             bind_record(&mut env, &recorded, config.as_deref(), discover);
             let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-            match ragon_advise::ask(&env, &args.join(" "), &cwd) {
-                Ok(advice) => {
-                    println!("{advice}");
-                    0
-                }
+            let answered = ragon_advise::terminal::stdout()
+                .map_err(|error| error.to_string())
+                .and_then(|out| manual(&env, &args.join(" "), &cwd, out));
+            match answered {
+                Ok(()) => 0,
                 Err(reason) => {
-                    eprintln!("ragon advise: no advice: {reason}");
+                    // A stderr that nobody reads must not hold up the end of the command.
+                    ragon_advise::terminal::Terminal::new(&env, std::io::stderr())
+                        .last(&format!("ragon advise: no advice: {reason}\n"));
                     1
                 }
             }
@@ -149,6 +152,119 @@ fn answer_hook(
     };
     let find = |env: &mut ragon_advise::Env| bind_record(env, setup, config, discover);
     ragon_advise::run_hook_finding(event, input, env, &find, &ledger)
+}
+
+fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: impl Write + Send + 'static) -> Result<(), String> {
+    let terminal = ragon_advise::terminal::Terminal::new(env, out);
+    let mut failed = None;
+    let answer = ragon_advise::hook::ask_answer(env, question, cwd, |text| {
+        terminal.put(text).inspect_err(|error| failed = Some(error.to_string()))
+    });
+    let shown = terminal.line_is_open();
+    let mut answer = match failed.map_or(answer, Err) {
+        Ok(answer) => answer,
+        Err(reason) => {
+            // The line end never lands on half a text.
+            if shown { terminal.last("\n"); }
+            return Err(reason);
+        }
+    };
+    if shown { answer.next_step.clear(); }
+    let remaining = answer.render();
+    let end = match (shown, remaining.is_empty()) {
+        (true, true) => "\n".to_string(),
+        (true, false) => format!("\n{remaining}\n"),
+        (false, _) => format!("{remaining}\n"),
+    };
+    terminal.put(&end).map_err(|error| error.to_string())
+}
+
+pub fn session_stream_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(stream_enabled)
+}
+
+fn stream_enabled() -> bool {
+    stream_enabled_in(&crate::compaction::dreamference_settings())
+}
+
+/// The switch as a command started in `cwd` reads it.
+fn stream_enabled_at(cwd: &Path) -> bool {
+    crate::config_file_at(cwd)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|settings| stream_enabled_in(&settings))
+}
+
+fn stream_enabled_in(settings: &toml::Table) -> bool {
+    settings.get("features")
+        .and_then(|features| features.get("advisor_stream")).and_then(toml::Value::as_bool) == Some(true)
+}
+
+/// The hook protocol reserves stdout for its final JSON. While the hook runs, the
+/// terminal reads the in-progress advice belonging to its own session.
+pub fn hook_preview<T: std::fmt::Display>(thread: Option<T>) -> Option<String> {
+    let session = thread?.to_string();
+    advisor_store().current_preview(&session)
+}
+
+fn advisor_store() -> ragon_advise::store::Store {
+    let home = ragon_advise::hook::advisor_home(&|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
+    ragon_advise::store::Store::new(&home)
+}
+
+/// The app-server listener owns one preview for its subscribed thread. A terminal
+/// turn event clears it even when the interrupted hook never sends a completion.
+pub struct HookPreview {
+    turn: String,
+    run: String,
+    previous: String,
+}
+
+impl HookPreview {
+    pub fn next(&mut self, thread: impl std::fmt::Display) -> Option<(String, String, String)> {
+        self.next_from(&advisor_store(), &thread.to_string())
+    }
+
+    fn next_from(
+        &mut self,
+        store: &ragon_advise::store::Store,
+        thread: &str,
+    ) -> Option<(String, String, String)> {
+        let text = store.current_preview(thread)?;
+        if text.trim().is_empty() || self.previous == text {
+            return None;
+        }
+        self.previous.clone_from(&text);
+        Some((self.turn.clone(), self.run.clone(), text))
+    }
+}
+
+pub fn track_hook_preview(
+    preview: &mut Option<HookPreview>,
+    event: &codex_protocol::protocol::EventMsg,
+    cwd: &Path,
+) {
+    use codex_protocol::protocol::EventMsg;
+
+    match event {
+        EventMsg::HookStarted(event)
+            if event.run.status_message.as_deref().is_some_and(|text| text.starts_with("Advisor on ")) =>
+        {
+            *preview = event.turn_id.as_ref()
+                .filter(|_| stream_enabled_at(cwd))
+                .map(|turn| HookPreview {
+                    turn: turn.clone(),
+                    run: event.run.id.clone(),
+                    previous: String::new(),
+                });
+        }
+        EventMsg::HookCompleted(event) if preview.as_ref().is_some_and(|active| active.run == event.run.id) => {
+            *preview = None;
+        }
+        EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_) => *preview = None,
+        _ => {}
+    }
 }
 
 /// Whether air-gap is on for this process, from the canonical reader of a command's level.
@@ -801,3 +917,6 @@ mod tests {
         assert_eq!(with_advisor_hooks("model = \"m\"\n", config, Path::new("/bin/ragon"), &[], true, false).unwrap(), "model = \"m\"\n");
     }
 }
+
+#[cfg(test)]
+mod stream_tests;

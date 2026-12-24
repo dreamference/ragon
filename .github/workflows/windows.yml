@@ -131,6 +131,14 @@ jobs:
           cp -r ragon-rs/log ragon-rs/vectors "$tree/ragon-rs/"
           cp specs/DREAMFERENCE_OBSERVABILITY.md "$tree/specs/"
           cd "$tree/ragon-rs/log" && cargo test --release --test behaviour --test telemetry --test content_debug
+      # It names its neighbours by path, so it stays in the checkout.
+      - name: Test the primary's watchdog
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
+          trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
+          cargo test --release --manifest-path ragon-rs/watchdog/Cargo.toml
       - name: Test the Windows sidecars for the nightly gate
         if: github.workflow == 'Release dry run' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: bash
@@ -233,6 +241,7 @@ jobs:
           "$bin/ragon-code.exe" --help > /dev/null
           # It has no installation to act on here, and says so.
           { "$bin/ragon-rescue.exe" --status || true; } | grep "not set up"
+          "$bin/ragon-primary-watchdog.exe" --version
       - name: Sign and verify Windows client programs
         shell: pwsh
         env:
@@ -267,6 +276,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # `ragon server start|status|stop` and the restarts, the supervisor over its stand-in engine.
           cargo test --release -p ragon-supervisor --test drills
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Who may read or write the hooks secret: a Windows access list, so only this job compiles the test.
+          cargo test --release -p ragon-chat --lib hooks::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The desk PATH through a real Windows sandbox (tracker #277). The gate fails the test instead of
       # skipping it when there is no ragon.
@@ -368,6 +380,15 @@ jobs:
             if ($null -ne $savedPath) { $envKey.SetValue("Path", "$savedPath;$($env:RAGON_INSTALL_DIR)", $savedKind) }
             $envKey.Close()
           }
+      # Killed, hung, off and foreign services under Ragon's own names, about five minutes. Only on a
+      # disposable computer: the script refuses one that has anything of Ragon's.
+      - name: The primary's watchdog against the service manager
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          $watchdog = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon-primary-watchdog.exe"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ci\primary_watchdog_windows.ps1 $watchdog
+          if ($LASTEXITCODE -ne 0) { throw "the watchdog failed" }
       # The signed path of install.ps1 (Test-Signature -> ssh-keygen.exe -Y verify, under 5.1): the
       # stand-in release is signed with a key made here, and a copy of install.ps1 trusts that key.
       # A signed release installs; the same release with SHA256SUMS changed after signing does not.
@@ -751,9 +772,13 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "ragon-install\bin"
           $program = Join-Path $dir "ragon.exe"
+          # A release's plugin mirror, beside the folder where install.ps1 puts it (#1673).
+          $mirror = Join-Path (Split-Path $dir) "plugins-mirror.tar.zst"
+          Set-Content -Path $mirror -Value "mirror"
           & $program uninstall --yes
           if ($LASTEXITCODE -ne 0) { throw "ragon uninstall failed (exit $LASTEXITCODE)" }
           $ErrorActionPreference = "Stop"
+          if (Test-Path $mirror) { throw "$mirror is still there" }
           # The detached removal waits for ragon.exe to exit, then starts a PowerShell, which can take
           # a while on a fresh runner ("Preparing modules for first use").
           for ($i = 0; $i -lt 90 -and (Test-Path $dir); $i++) { Start-Sleep -Seconds 1 }
@@ -911,6 +936,15 @@ jobs:
           Write-Output "engine-pin removed; work tree not sparse: $PWD"
           # `git config --get` of an unset key leaves $LASTEXITCODE at 1, which pwsh would return.
           exit 0
+
+  # The node's sidecars with their models, for a release and a dry run: install.ps1 and `ragon update`
+  # fetch the archive beside the engine's.
+  sidecars:
+    name: Sidecar archive
+    if: ${{ inputs.version != '' }}
+    uses: ./.github/workflows/windows-sidecars.yml
+    with:
+      version: ${{ inputs.version }}
 
   # The desktop app for Windows (DESKTOP_PARITY Phase 3 item 12; WINDOWS_ARM §11, superseded by
   # Electron): desktop/electron packaged natively on each runner with this run's ragon.exe and

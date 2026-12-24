@@ -206,6 +206,10 @@ pub trait SessionOutput: Send + Sync {
 impl SessionOutput for std::os::unix::net::UnixStream {
     fn try_write(&self, bytes: &[u8]) -> std::io::Result<usize> {
         // Per-send nonblocking mode leaves the reader's file description alone.
+        // macOS waits for room in spite of it, so there the wait itself gets an end; a send
+        // that runs into it reports WouldBlock like any other full socket.
+        #[cfg(target_os = "macos")]
+        self.set_write_timeout(Some(Duration::from_millis(1)))?;
         rustix::net::send(self, bytes, rustix::net::SendFlags::DONTWAIT).map_err(Into::into)
     }
 

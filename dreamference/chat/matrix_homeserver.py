@@ -33,6 +33,7 @@ import urllib.request
 from typing import Any, Final
 
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.unit_log_directives import UnitLogDirectives
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -382,8 +383,7 @@ class MatrixHomeserver:
             *ContainerLogOptions.args("matrix"),
             "--name",
             MATRIX_CONTAINER,
-            "--restart",
-            "unless-stopped",
+            *ContainerRestart.args(),
             *network,
             f"--memory={MEMORY_LIMIT}",
             f"--memory-swap={MEMORY_LIMIT}",
@@ -823,7 +823,7 @@ class MatrixHomeserver:
         """Turns the homeserver off until the next `start`.
 
         `tailscale serve` no longer offers it, the proxy socket is disabled (so a reboot does not
-        listen again) and the container is stopped (`unless-stopped` keeps it stopped). The
+        listen again) and the container is stopped, and stays stopped after a reboot. The
         accounts and messages stay in the volume.
         """
         cls._take_down_front()

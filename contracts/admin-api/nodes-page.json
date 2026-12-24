@@ -22,7 +22,7 @@
   "seats": "seats of its hardware tier, null when it is not known",
   "cap": "the lowered cap, null when it is not lowered; above `seats` it changes nothing",
   "lastError": "{when: UTC time, text} or null",
-  "secretsLeft": "true: the node is removed and the cluster's secrets are still on it",
+  "secretsLeft": "true: the node is removed and has not confirmed that it deleted the cluster's secrets",
   "addCommand": "with the reason `no-primary-id` of an `old-way` node: the command for the primary that adds the node again, because `node.upgrade` can only fail; else null"
  },
  "answer": {

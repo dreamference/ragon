@@ -181,3 +181,77 @@ def test_the_command_line_asks_first(monkeypatch: pytest.MonkeyPatch) -> None:
     assert steps == ["asked", "ran"]
     cli.main(["server", "status"])
     assert steps == ["asked", "ran", "ran"]
+
+
+REMOVED = "❌ The current folder was removed: change to another folder and run this again.\n"
+MAIN = "from dreamference.cli import main\nmain()\n"
+
+
+def from_a_removed_folder(
+    tmp_path: Path, program: Path, *arguments: str
+) -> subprocess.CompletedProcess[str]:
+    """Runs a typed program from a folder that was deleted meanwhile."""
+    folder = tmp_path / "removed"
+    folder.mkdir()
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    env["HOME"] = str(tmp_path)
+    env.pop("DREAMFERENCE_CONFIG_PATH", None)
+    shell = 'cd "$1" && rmdir "$1" && shift && exec "$@"'
+    return subprocess.run(
+        ["sh", "-c", shell, "sh", str(folder), sys.executable, str(program), *arguments],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env=env,
+    )
+
+
+@pytest.fixture
+def typed_admin(tmp_path: Path) -> Path:
+    """A `ragon-admin` that runs the whole command line, as the installed script does."""
+    program = tmp_path / "ragon-admin"
+    program.write_text(MAIN, encoding="utf-8")
+    return program
+
+
+def test_help_works_from_a_removed_folder(tmp_path: Path, typed_admin: Path) -> None:
+    """`--help` needs no current folder (tracker #1650)."""
+    done = from_a_removed_folder(tmp_path, typed_admin, "--help")
+    assert done.returncode == 0, done.stderr
+    assert "usage:" in done.stdout
+    assert "Traceback" not in done.stderr
+
+
+@pytest.mark.parametrize("command", [("remote", "status"), ("night", "status"), ("status",)])
+def test_a_command_that_needs_the_folder_says_so_in_one_line(
+    tmp_path: Path, typed_admin: Path, command: tuple[str, ...]
+) -> None:
+    """One line and no traceback (tracker #1650)."""
+    done = from_a_removed_folder(tmp_path, typed_admin, *command)
+    assert (done.returncode, done.stderr) == (1, REMOVED)
+
+
+def test_a_removed_folder_still_hands_over(tmp_path: Path, machine: Machine) -> None:
+    """With an update record, a program typed by its full path needs no current folder."""
+    machine.set_up(json.dumps([sys.executable, str(machine.new)]))
+    done = from_a_removed_folder(tmp_path, machine.admin, "--help")
+    assert (done.returncode, done.stdout) == (0, "new version ['--help']\n"), done.stderr
+
+
+@pytest.mark.parametrize("folder_gone", [False, True])
+def test_another_missing_file_is_not_blamed_on_the_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, folder_gone: bool
+) -> None:
+    """An absolute path, or a folder that is there, leaves the error as it is."""
+    from dreamference.cli import dreamference_cli_controller as cli
+
+    name = str(tmp_path / "no-such-file") if folder_gone else "no-such-file"
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise FileNotFoundError(2, "No such file or directory", name)
+
+    monkeypatch.setattr(cli, "_current_folder_is_gone", lambda: folder_gone)
+    monkeypatch.setattr(cli.DreamferenceCLIController, "run_cli", fail)
+    with pytest.raises(FileNotFoundError):
+        cli.main(["server", "status"])

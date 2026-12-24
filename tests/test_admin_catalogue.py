@@ -195,7 +195,11 @@ def test_action_safe_offers_no_action_that_grants_access_or_can_reach_danger():
                 SECTION,
             )
     for name, action in actions.items():
-        refused = action["risk"] == "danger" or action.get("noKey") or action.get("when")
+        rules = action.get("when", [])
+        # Such a rule refuses the call that it raises to every key, so the others may stay in a key.
+        raised = [rule for rule in rules if not rule.get("keyRefused")]
+        assert all(rule["risk"] == "danger" for rule in rules if rule.get("keyRefused")), name
+        refused = action["risk"] == "danger" or action.get("noKey") or raised
         refused = refused or action.get("inherit")
         inputs = {"name": "monitor", "actions": [name], "expires": "1d"}
         if refused:

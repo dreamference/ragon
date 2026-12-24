@@ -107,7 +107,9 @@ pub mod node_command;
 #[cfg(any(target_os = "macos", windows, all(test, unix)))]
 mod node_link;
 mod node_model_transfer;
+mod node_pair_ends;
 pub mod node_pairing;
+mod node_records;
 pub mod node_request;
 pub mod node_silence;
 pub mod notice;
@@ -509,6 +511,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if no_new_privs::starts_agents(&args) {
         no_new_privs::set().map_err(anyhow::Error::msg)?;
     }
+    // Before anything asks whom this machine follows (#1744).
+    ragon_node_locator::set_service_primary(ragon_web_server::primary_only::service_primary);
     // The environment as the terminal gave it, before anything below changes it (#885).
     daemon_env::note();
     // `--refine`/`--no-refine` are Ragon's (refine.rs), already turned into its variable.
@@ -1948,12 +1952,17 @@ fn vllm_host_from_toml(text: &str) -> Option<String> {
 
 /// `DREAMFERENCE_CONFIG_PATH`, then `./dreamference.toml`, then `~/.config/dreamference/config.toml`.
 pub(crate) fn config_file() -> Option<PathBuf> {
+    config_file_at(Path::new(""))
+}
+
+/// Resolve the same config as a command started in this working directory.
+pub(crate) fn config_file_at(cwd: &Path) -> Option<PathBuf> {
     if let Ok(path) = std::env::var("DREAMFERENCE_CONFIG_PATH")
         && !path.is_empty()
     {
-        return Some(PathBuf::from(path));
+        return Some(cwd.join(path));
     }
-    let local = PathBuf::from("dreamference.toml");
+    let local = cwd.join("dreamference.toml");
     if local.is_file() {
         return Some(local);
     }
@@ -2734,6 +2743,11 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
     if !overrides(&base_key) {
         injected.extend(["-c".into(), format!("{base_key}={}", quoted(format!("{gate}/v1"))).into()]);
     }
+    // Codex refuses a provider without a name, and may read this line without `config.toml`.
+    let name_key = format!("model_providers.{PROVIDER}.name");
+    if !overrides(&name_key) {
+        injected.extend(["-c".into(), format!("{name_key}={}", quoted(auth::node_label(&gate))).into()]);
+    }
     if !overrides("chatgpt_base_url") {
         injected.extend(["-c".into(), format!("chatgpt_base_url={}", quoted(format!("{gate}/backend-api/"))).into()]);
     }
@@ -3038,6 +3052,13 @@ mod tests {
         let out: Vec<String> =
             with_configured_model(flagged, "served").iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert_eq!(&out[1..3], &strings(&["-c", "model=\"mine\""])[..]);
+    }
+
+    /// Tracker #1744: a shell of another account than the service's learns its primary from there.
+    #[test]
+    async fn every_start_can_ask_the_nodes_service_whom_it_follows() {
+        prepare_args(&codex_like(), ["ragon", "--version"].iter().map(OsString::from).collect()).await.unwrap();
+        assert!(ragon_node_locator::asks_service());
     }
 
     #[test]
@@ -3386,6 +3407,23 @@ mod tests {
         // The any-address gate is pinned as loopback.
         let any = text(with_endpoint_args(args(&["ragon"]), "http://0.0.0.0:8000"));
         assert!(any.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://127.0.0.1:8000/v1\""), "{any:?}");
+    }
+
+    /// Codex can read the command line without `config.toml`: when the file has `[permissions]` and no
+    /// `default_permissions`, `exec -s workspace-write` did, and refused a provider without a name.
+    #[test]
+    fn the_provider_on_the_command_line_has_a_name() {
+        let named = |list: &[&str]| -> Vec<String> {
+            with_endpoint_args(list.iter().map(OsString::from).collect(), "http://one:8000")
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .filter(|arg| arg.starts_with("model_providers.ragon.name"))
+                .collect()
+        };
+        assert_eq!(named(&["ragon", "exec", "hi"]), ["model_providers.ragon.name=\"one\""]);
+        // Their own name is left alone, and a base URL of their own needs one too.
+        assert_eq!(named(&["ragon", "-c", "model_providers.ragon.name=mine"]), ["model_providers.ragon.name=mine"]);
+        assert_eq!(named(&["ragon", "-c", "model_providers.ragon.base_url=\"http://m/v1\""]).len(), 1);
     }
 
     #[test]

@@ -21,13 +21,20 @@ class SetupSnapshot:
     @classmethod
     def take(cls, root: Path, system: HostSystem | None) -> "SetupSnapshot":
         """Records them; `system` is None when the setup does not switch the boot target."""
-        files = {}
-        for name in (*LINK_FILES, STATE_NAME):
-            path = root / name
-            files[name] = path.read_bytes() if path.is_file() else None
-        return cls(
-            root, AdvisorState.read(root), files, system.default_target() if system else None
-        )
+        state = AdvisorState.read(root)
+        kept = (*LINK_FILES, STATE_NAME) if state.installed else (STATE_NAME,)
+        files = {
+            name: cls._read(root / name) if name in kept else None
+            for name in (*LINK_FILES, STATE_NAME)
+        }
+        return cls(root, state, files, system.default_target() if system else None)
+
+    @staticmethod
+    def _read(path: Path) -> bytes | None:
+        try:
+            return path.read_bytes() if path.is_file() else None
+        except OSError:
+            return None
 
     @staticmethod
     def write_private(path: Path, data: bytes) -> None:

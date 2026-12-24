@@ -18,8 +18,8 @@ from dreamference.runner.codex_branded_builder import EXE_SUFFIX, IS_WINDOWS, Co
 
 REQUIRED = ("ragon", "codex-code-mode-host")
 OPTIONAL = ("ragon-search", "ragon-fetch", "ragon-code")
-# The update rollback cannot be set up without it.
-WINDOWS_REQUIRED = ("ragon-rescue",)
+# The update rollback cannot be set up without the first, nor the primary's watchdog without the second.
+WINDOWS_REQUIRED = ("ragon-rescue", "ragon-primary-watchdog")
 WINDOWS_ONLY = ("codex-windows-sandbox-setup", "codex-command-runner")
 
 

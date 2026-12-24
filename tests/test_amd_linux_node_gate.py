@@ -371,6 +371,12 @@ def _base_env(tmp_path: Path, spec: _StubSpec | None = None) -> dict[str, str]:
     }
 
 
+# A hang guard for one gate run, not a speed bound: a run is hundreds of short processes, which a
+# loaded macOS host stretches past a minute. It must stay above the gate's own G1 health limit, so a
+# gate that is waiting for the engine still writes its report.
+GATE_RUN_TIMEOUT_S = 600
+
+
 def _run_gate(
     tmp_path: Path,
     *args: str,
@@ -387,7 +393,7 @@ def _run_gate(
         env=env,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=GATE_RUN_TIMEOUT_S,
         check=False,
     )
     text = report.read_text(encoding="utf-8") if report.is_file() else ""
@@ -699,6 +705,24 @@ def test_usage_and_non_linux_refusal(tmp_path: Path) -> None:
 
     non_linux = _run_gate(tmp_path, stub_spec=_StubSpec(os_name="Darwin"))
     assert non_linux[0] == 2
+
+
+def test_a_gate_run_is_not_cut_off_before_the_gates_own_health_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tracker #1633: a slow run on a loaded host must end with the gate's answer, not TimeoutExpired."""
+    limit = re.search(r"^G1_HEALTH_LIMIT_S=(\d+)", REAL_GATE.read_text(encoding="utf-8"), re.M)
+    assert limit
+    real_run = subprocess.run
+    bounds: list[float] = []
+
+    def run(*args, **kwargs):
+        bounds.append(kwargs["timeout"])
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert _run_gate(tmp_path, "--bogus")[0] == 2
+    assert bounds[0] > int(limit.group(1))
 
 
 def _gate_with_evidence_file(

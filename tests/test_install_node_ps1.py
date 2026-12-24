@@ -466,10 +466,10 @@ def test_the_node_installer_asks_the_question_of_every_installer_in_the_same_wor
 def test_the_question_comes_after_the_checks_and_the_request_after_the_install() -> None:
     order = [
         "if ($Uninstall) {",
+        # Complete but for the pairing: goes on before the checks, which refuse an installed node (#1572).
+        'Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl',
         '"the node cannot be installed: "',
-        "$NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile",
-        # Complete but for the pairing: an install over a recorded SSH consent is refused.
-        'if ($NodeKind -eq "join" -and (Test-Path -LiteralPath $NodePaths.SshConsent)) {',
+        "$NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile (",
         '$Required = @("ragon", "codex-code-mode-host")',
         '$PairingV2 = $NodeKind -eq "join" -or (Test-NodeSshConsentEnabled',
         "$Healthy = Install-RagonNode ",

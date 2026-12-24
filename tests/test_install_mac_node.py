@@ -56,11 +56,18 @@ esac
     "launchctl": r"""echo "launchctl $*" >> "$HOME/launchctl.log"
 [ "$1 $2" = "print-disabled system" ] && echo '"com.openssh.sshd" => enabled'
 exit 0""",
-    # flock(1) on the open descriptor is the same kernel lock as the Mac's `lockf -s -t 0 FD`.
-    "lockf": r"""
-[ -x /usr/bin/lockf ] && exec /usr/bin/lockf "$@"
+    # The installer owns the descriptor. Use the same flock operation as the competing test.
+    "lockf": f"""
 [ "$1 $2 $3" = "-s -t 0" ] || exit 64
-PATH=/usr/bin:/bin exec flock -n "$4"
+exec {shlex.quote(sys.executable)} -c '
+import fcntl
+import sys
+
+try:
+    fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+' "$4"
 """,
     "xcode-select": r'[ -n "$FAKE_NO_CLT" ] && exit 2; echo /Library/Developer/CommandLineTools',
     "pmset": r"""echo "Now drawing from 'AC Power'" """,
@@ -476,6 +483,55 @@ def test_below_48_gb_an_older_mac_is_a_client_for_both(tmp_path, release_server,
     assert fit_check(tmp_path, f"Apple {chip}", gb)["tier"] == "client"
 
 
+@pytest.mark.parametrize("chip", ["M5", "M5 Max"])
+@pytest.mark.parametrize("gb", [8, 16, 24, 32, 35, 36, 40, 48, 64])
+def test_a_small_m5_hears_the_same_from_the_fit_check_and_the_installer(
+    tmp_path, release_server, chip, gb
+):
+    """Below 48 GB both say: counted as a client, installable by hand (tracker #1422)."""
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB=str(gb))
+    assert result.returncode == 0, result.stdout + result.stderr
+    fit = fit_check(tmp_path, f"Apple {chip}", gb)
+    text = fit_check_text(tmp_path)
+    small = gb < 48
+    assert (fit["tier"] == "client") == small
+    assert (installer_constant("MAC_CLIENT_NOTE") in result.stdout) == small
+    # Under 16 GB, the smallest size the fit check names, it does not offer the install by hand.
+    offered = "This Mac can still be installed as a node by hand (install.sh --role node)" in text
+    assert offered == (16 <= gb < 48)
+    assert ("Tier: client only" in text) == small
+    if small:
+        assert "client only" in installer_constant("MAC_CLIENT_NOTE")
+        assert "Next: install the client" in text
+    if offered:
+        for answer in (text, installer_constant("MAC_CLIENT_NOTE")):
+            assert "one short conversation at a time" in answer
+
+
+@pytest.mark.parametrize("chip", ["M1", "M3", "M4 Pro"])
+def test_an_older_small_mac_is_not_offered_the_install_by_hand(tmp_path, release_server, chip):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB="32")
+    assert result.returncode == 1
+    assert installer_constant("MAC_CLIENT_NOTE") not in result.stdout
+    assert fit_check(tmp_path, f"Apple {chip}", 32)["tier"] == "client"
+    assert "by hand" not in fit_check_text(tmp_path)
+
+
+def fit_check_text(tmp_path):
+    """The fit check's text answer for the Mac the last `fit_check` described."""
+    return subprocess.run(
+        ["sh", str(REPO_ROOT / "scripts/fit/fit.sh")],
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "RAGON_FIT_FIXTURES": str(tmp_path / "fit"),
+            "HOME": str(tmp_path),
+        },
+        check=True,
+    ).stdout
+
+
 def fit_check(tmp_path, chip, gb):
     """The fit check's JSON answer, from its own embedded table, for a Mac of this chip and size."""
     facts = tmp_path / "fit"
@@ -777,6 +833,15 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     assert home == root
     supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text(encoding="utf-8")
     assert 'self.home.join(".config/dreamference/node-id")' in supervisor
+
+
+def test_a_manual_run_opens_the_pairing_socket_only_once_it_is_allowed():
+    """A refused `sudo ragon server run` leaves the running daemon's socket alone (tracker #2002)."""
+    supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text(encoding="utf-8")
+    makes_the_hooks = "mac::MacNode::new(&opts)"
+    assert supervisor.count(makes_the_hooks) == 1
+    allowed = r"serve_if_allowed\(&opts, \|\| \{\s*ragon_supervisor::cli::run_with\(&args, &mut "
+    assert re.search(allowed + re.escape(makes_the_hooks), supervisor)
 
 
 def test_no_advertise_writes_no_node_id(tmp_path, release_server):

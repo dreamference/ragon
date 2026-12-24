@@ -96,7 +96,7 @@ class Pair:
         self.service = AccountsService.build(store)
         self.clock = [time.time()]
         self.service.pairing = PairingRequests(store, now=lambda: self.clock[0])
-        accounts = AccountsService.server(self.service, port=0)
+        self.accounts = accounts = AccountsService.server(self.service, port=0)
         threading.Thread(target=accounts.serve_forever, daemon=True).start()
         stack.callback(accounts.server_close)
         stack.callback(accounts.shutdown)
@@ -122,7 +122,9 @@ class Pair:
     def ask(self, method, path, fields=None):
         headers = {"content-type": "application/json", "authorization": f"Bearer {self.token}"}
         body = json.dumps(fields or {}).encode()
-        status, _, answer = self.service.handle(method, path, headers, body)
+        # The server answers the node on its own thread; a request of this thread takes the same turn.
+        with self.accounts.account_request(callback=False):
+            status, _, answer = self.service.handle(method, path, headers, body)
         assert status == HTTPStatus.OK, answer
         return answer
 
