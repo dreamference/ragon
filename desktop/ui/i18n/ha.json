@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "Mafi yawan zaman da mai amfani ɗaya zai iya gudanarwa a lokaci guda, a dukkan nodes tare. Babu komai: babu iyaka, saboda cluster ba shi da node.",
   "admin.nodes.tableText.saved": "An ajiye.",
   "admin.nodes.tableText.notSaved": "Ba a ajiye canjin ba.",
-  "admin.nodes.tableText.secretsLeft": "An cire {node}, amma sirrukan cluster har yanzu suna kansa. Kunna shi ka haɗa shi, don babban node ya iya goge su.",
+  "admin.nodes.tableText.secretsLeft": "An cire {node}, amma har yanzu bai tabbatar da cewa ya goge sirrukan cluster ba. Kunna shi ka haɗa shi, don babban node ya iya sake tambayarsa.",
   "admin.shell.catalogueText.fields.installed": "Sigar da aka shigar",
   "admin.shell.catalogueText.fields.previous": "Sigar da ta gabata",
   "admin.updates.updatesText.offer": "{node} tana aiki da {installed}. Tana ajiye da {previous} kuma tana iya komawa gare ta.",

@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "Máximo de sesiones que un usuario puede ejecutar a la vez, en todos los nodos juntos. Vacío: sin límite, porque el clúster no tiene nodos.",
   "admin.nodes.tableText.saved": "Guardado.",
   "admin.nodes.tableText.notSaved": "El cambio no se guardó.",
-  "admin.nodes.tableText.secretsLeft": "{node} se quitó, pero los secretos del clúster siguen en él. Enciéndalo y conéctelo para que el primario pueda borrarlos.",
+  "admin.nodes.tableText.secretsLeft": "{node} se quitó, pero aún no ha confirmado que haya borrado los secretos del clúster. Enciéndalo y conéctelo para que el primario pueda pedírselo de nuevo.",
   "admin.shell.catalogueText.fields.installed": "Versión instalada",
   "admin.shell.catalogueText.fields.previous": "Versión anterior",
   "admin.updates.updatesText.offer": "{node} ejecuta {installed}. Conserva {previous} y puede volver a ella.",

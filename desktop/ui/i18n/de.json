@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "So viele Sitzungen kann ein Benutzer höchstens gleichzeitig auf allen Knoten zusammen ausführen. Leer: kein Limit, weil der Cluster keine Knoten hat.",
   "admin.nodes.tableText.saved": "Gespeichert.",
   "admin.nodes.tableText.notSaved": "Die Änderung wurde nicht gespeichert.",
-  "admin.nodes.tableText.secretsLeft": "{node} wurde entfernt, aber die Geheimnisse des Clusters sind noch darauf. Schalten Sie ihn ein und verbinden Sie ihn, damit der Primärknoten sie löschen kann.",
+  "admin.nodes.tableText.secretsLeft": "{node} wurde entfernt, hat aber noch nicht bestätigt, dass die Geheimnisse des Clusters darauf gelöscht sind. Schalten Sie ihn ein und verbinden Sie ihn, damit der Primärknoten ihn erneut dazu auffordern kann.",
   "admin.shell.catalogueText.fields.installed": "Installierte Version",
   "admin.shell.catalogueText.fields.previous": "Vorherige Version",
   "admin.updates.updatesText.offer": "{node} läuft mit {installed}. Der Knoten behält {previous} und kann darauf zurückgehen.",

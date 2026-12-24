@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "Số phiên tối đa một người dùng có thể chạy cùng lúc, tính trên tất cả các nút. Để trống: không giới hạn, vì cụm không có nút nào.",
   "admin.nodes.tableText.saved": "Đã lưu.",
   "admin.nodes.tableText.notSaved": "Thay đổi chưa được lưu.",
-  "admin.nodes.tableText.secretsLeft": "{node} đã bị gỡ, nhưng các bí mật của cụm vẫn còn trên đó. Hãy bật và kết nối nút để nút chính có thể xóa chúng.",
+  "admin.nodes.tableText.secretsLeft": "{node} đã bị gỡ, nhưng chưa xác nhận rằng nó đã xóa các bí mật của cụm. Hãy bật và kết nối nút để nút chính có thể yêu cầu lại.",
   "admin.shell.catalogueText.fields.installed": "Phiên bản đã cài đặt",
   "admin.shell.catalogueText.fields.previous": "Phiên bản trước",
   "admin.updates.updatesText.offer": "{node} đang chạy {installed}. Nút giữ lại {previous} và có thể quay về phiên bản đó.",

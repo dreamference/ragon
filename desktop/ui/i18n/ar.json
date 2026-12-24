@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "أقصى عدد من الجلسات يمكن لمستخدم واحد تشغيلها في الوقت نفسه على جميع العُقد معًا. فارغ: لا يوجد حد، لأن المجموعة ليس فيها عقد.",
   "admin.nodes.tableText.saved": "تم الحفظ.",
   "admin.nodes.tableText.notSaved": "لم يُحفظ التغيير.",
-  "admin.nodes.tableText.secretsLeft": "أُزيلت {node}، لكن أسرار المجموعة ما زالت عليها. شغِّلها وصِلها بالشبكة لتتمكن العُقدة الأساسية من حذفها.",
+  "admin.nodes.tableText.secretsLeft": "أُزيلت {node}، لكنها لم تؤكد بعد أنها حذفت أسرار المجموعة. شغِّلها وصِلها بالشبكة لتتمكن العُقدة الأساسية من أن تطلب منها ذلك مجددًا.",
   "admin.shell.catalogueText.fields.installed": "الإصدار المثبت",
   "admin.shell.catalogueText.fields.previous": "الإصدار السابق",
   "admin.updates.updatesText.offer": "تعمل {node} بالإصدار {installed}. وهي تحتفظ بالإصدار {previous} ويمكنها العودة إليه.",

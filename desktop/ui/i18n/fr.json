@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "Nombre maximal de sessions qu’un utilisateur peut exécuter en même temps, tous nœuds confondus. Vide : aucune limite, car le cluster n'a aucun nœud.",
   "admin.nodes.tableText.saved": "Enregistré.",
   "admin.nodes.tableText.notSaved": "La modification n’a pas été enregistrée.",
-  "admin.nodes.tableText.secretsLeft": "{node} a été retiré, mais les secrets du cluster s’y trouvent encore. Allumez-le et connectez-le pour que le nœud principal puisse les supprimer.",
+  "admin.nodes.tableText.secretsLeft": "{node} a été retiré, mais n’a pas encore confirmé avoir supprimé les secrets du cluster. Allumez-le et connectez-le pour que le nœud principal puisse le lui redemander.",
   "admin.shell.catalogueText.fields.installed": "Version installée",
   "admin.shell.catalogueText.fields.previous": "Version précédente",
   "admin.updates.updatesText.offer": "{node} exécute {installed}. Il conserve {previous} et peut y revenir.",

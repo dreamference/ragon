@@ -2084,7 +2084,7 @@
   "admin.nodes.tableText.userCapNone": "The most sessions one user can run at the same time, on all nodes together. Empty: no cap, because the cluster has no nodes.",
   "admin.nodes.tableText.saved": "Saved.",
   "admin.nodes.tableText.notSaved": "The change was not saved.",
-  "admin.nodes.tableText.secretsLeft": "{node} was removed, but the cluster's secrets are still on it. Switch it on and connect it, so that the primary can delete them.",
+  "admin.nodes.tableText.secretsLeft": "{node} was removed, but has not confirmed that it deleted the cluster's secrets. Switch it on and connect it, so that the primary can ask it again.",
   "admin.nodes.tableText.failed": "The nodes could not be read. Rows shown are from the last answer. Refresh to try again.",
   "admin.nodes.tableText.undrainNode": "Undrain {node}",
   "admin.shell.catalogueText.actions.node.upgrade": "Pair a node of an older release",

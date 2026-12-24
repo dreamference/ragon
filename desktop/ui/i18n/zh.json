@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "一位用户在所有节点上合计可同时运行的最多会话数。留空：没有上限，因为集群没有节点。",
   "admin.nodes.tableText.saved": "已保存。",
   "admin.nodes.tableText.notSaved": "更改未保存。",
-  "admin.nodes.tableText.secretsLeft": "{node} 已移除，但集群的机密仍留在上面。请开机并接入网络，以便主节点将其删除。",
+  "admin.nodes.tableText.secretsLeft": "{node} 已移除，但尚未确认已删除集群的机密。请开机并接入网络，以便主节点再次向它发出请求。",
   "admin.shell.catalogueText.fields.installed": "已安装的版本",
   "admin.shell.catalogueText.fields.previous": "上一个版本",
   "admin.updates.updatesText.offer": "{node} 正在运行 {installed}。它保留了 {previous}，可以回到该版本。",

@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "ఒక వినియోగదారు అన్ని నోడ్లలో కలిపి ఒకేసారి నడపగల గరిష్ఠ సెషన్లు. ఖాళీ: పరిమితి లేదు, ఎందుకంటే క్లస్టర్‌లో నోడ్‌లు లేవు.",
   "admin.nodes.tableText.saved": "సేవ్ అయింది.",
   "admin.nodes.tableText.notSaved": "మార్పు సేవ్ కాలేదు.",
-  "admin.nodes.tableText.secretsLeft": "{node} తొలగించబడింది, కానీ క్లస్టర్ రహస్యాలు ఇంకా దానిపై ఉన్నాయి. ప్రైమరీ వాటిని తొలగించేందుకు దాన్ని ఆన్ చేసి కనెక్ట్ చేయండి.",
+  "admin.nodes.tableText.secretsLeft": "{node} తొలగించబడింది, కానీ క్లస్టర్ రహస్యాలను తొలగించినట్లు అది ఇంకా నిర్ధారించలేదు. ప్రైమరీ దాన్ని మళ్లీ అడగగలిగేలా దాన్ని ఆన్ చేసి కనెక్ట్ చేయండి.",
   "admin.shell.catalogueText.fields.installed": "ఇన్‌స్టాల్ చేసిన వెర్షన్",
   "admin.shell.catalogueText.fields.previous": "మునుపటి వెర్షన్",
   "admin.updates.updatesText.offer": "{node}లో {installed} నడుస్తోంది. ఇది {previous}ను ఉంచుకుంది, దానికి తిరిగి వెళ్లగలదు.",

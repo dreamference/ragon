@@ -2088,7 +2088,7 @@
   "admin.nodes.tableText.userCapNone": "एक उपयोगकर्ता सभी नोड मिलाकर एक साथ अधिकतम इतने सेशन चला सकता है। खाली: कोई सीमा नहीं, क्योंकि क्लस्टर में कोई नोड नहीं है।",
   "admin.nodes.tableText.saved": "सहेजा गया।",
   "admin.nodes.tableText.notSaved": "बदलाव सहेजा नहीं गया।",
-  "admin.nodes.tableText.secretsLeft": "{node} हटा दिया गया, लेकिन क्लस्टर के गोपनीय डेटा अब भी उस पर हैं। उसे चालू करके जोड़ें, ताकि प्राइमरी उन्हें मिटा सके।",
+  "admin.nodes.tableText.secretsLeft": "{node} हटा दिया गया, लेकिन उसने अभी तक पुष्टि नहीं की है कि उसने क्लस्टर के गोपनीय डेटा मिटा दिए हैं। उसे चालू करके जोड़ें, ताकि प्राइमरी उससे फिर से कह सके।",
   "admin.shell.catalogueText.fields.installed": "इंस्टॉल किया गया संस्करण",
   "admin.shell.catalogueText.fields.previous": "पिछला संस्करण",
   "admin.updates.updatesText.offer": "{node} पर {installed} चल रहा है। इसके पास {previous} रखा है और यह उस पर वापस जा सकता है।",
