@@ -103,7 +103,7 @@ A session belongs to the pairing it started under. After this box is set up with
 
 - Text only. Images are a later release.
 - One conversation at a time first. Context: TODO(P-speed report): context length supported at launch.
-- Interactive wait: Ragon waits for a limited time, then continues alone. A skip key is shown while waiting.
+- Interactive wait: Ragon waits for a limited time, then continues alone. While a session in the terminal waits, its status line begins with “Alt+S to skip”, and Alt+S ends the wait at once: Ragon goes on without the advice. When other hooks run at the same time the line reads “Running hooks”, and Alt+S works there too. With `advisor_stream` on, the advice takes the place of the line as it arrives, and Alt+S still ends the wait. On a Mac the terminal must send Option as Alt, as for Alt+, and Alt+. (the reasoning effort). A session on another machine (`--remote`) does not show the key, because the wait is there. The desktop and web windows have no skip key.
   TODO(P-speed report): the wait limit as shipped (planned: a few minutes).
 - Night Shift: a capped amount of advisor time per failed task. TODO(P-load report): the cap as shipped.
 - Advice that is followed and still fails gets one more round; then Ragon stops and tells the user. After a pass the count starts again. A run that was started before the last answer about its command never counts for a later round, whatever happened in between: a pass, an answer about another command, a resumed session or an update of Ragon.

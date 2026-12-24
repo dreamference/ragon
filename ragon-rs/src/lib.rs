@@ -555,6 +555,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    advise::note_remote(&user_args);
     // In the compatibility mode, `-p` is Claude Code's print mode (compat_print.rs): the task runs
     // as a child `ragon exec --json` and its events are written in the format asked for.
     if compat::mode_now() == compat::Mode::Claude
