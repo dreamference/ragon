@@ -101,7 +101,7 @@ fn a_long_session_id_is_cut_at_eighty_characters_and_a_second_store_sees_the_fir
     let d = dir("long");
     let id = "a".repeat(120);
     let first = Store::new(&d);
-    first.save(&id, &State { consult_at: 4, ..State::default() });
+    first.update(&id, "", |saved| *saved = State { consult_at: 4, ..State::default() });
     assert!(d.join(format!("{}.state.json", "a".repeat(80))).exists());
     let second = Store::new(&d);
     assert_eq!(second.load(&"a".repeat(80)).unwrap().consult_at, 4, "a restart finds the state under the cut name");

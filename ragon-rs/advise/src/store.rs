@@ -3,14 +3,18 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Session files older than this are removed when the advisor next saves (retention: 30 days; the
 /// call record, which holds no content, stays).
 pub const RETENTION: Duration = Duration::from_secs(30 * 86_400);
 const TRANSCRIPT_LIMIT_MARKER: &str = ".transcript-limit";
+const LOCK: &str = ".state.lock";
+/// How long a hook waits for its turn to change the session's state. A change takes some milliseconds;
+/// a hook that waits longer goes on without saving, because it holds up a tool call.
+pub const LOCK_LIMIT: Duration = Duration::from_secs(2);
 
 /// The name a failing command goes by in the saved state: a hash, never the command text, which may
 /// carry a secret (AD1 F4). The text is kept in memory only, for the question to the advisor.
@@ -41,6 +45,10 @@ pub(crate) fn private_file(path: &Path, append: bool) -> Option<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.create(true).write(true);
     if append { options.append(true); } else { options.truncate(true); }
+    open_private(path, &mut options)
+}
+
+fn open_private(path: &Path, options: &mut fs::OpenOptions) -> Option<fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -150,20 +158,57 @@ impl Store {
         Some(State::from_json(&serde_json::from_str(&text).ok()?, written))
     }
 
-    pub fn save(&self, session: &str, state: &State) {
+    /// The one way to change a session's state: load, change, save under the session's exclusive lock, so of
+    /// two hooks that save at the same moment each keeps what the other one saved. `change` gets the state as
+    /// it is now (a new one that starts at `head` when there is none) and changes only what its event knows; it
+    /// must not wait for anything. `None` when nothing was saved, which the session's log then says.
+    pub fn update<T>(&self, session: &str, head: &str, change: impl FnOnce(&mut State) -> T) -> Option<T> {
+        let saved = self.lock(session).and_then(|_held| {
+            let mut state = self.load(session).unwrap_or_else(|| State { head: head.into(), ..State::default() });
+            let result = change(&mut state);
+            self.save(session, &state).map(|()| result)
+        });
+        if let Err(why) = &saved {
+            self.log(session, "state", "not-saved", &why.to_string());
+        }
+        self.prune(RETENTION);
+        saved.ok()
+    }
+
+    /// The session's lock, held until the file is closed; the system closes it for a hook that is killed. It is
+    /// a file of its own, because a save replaces the state file. Taking it renews its age, so [`Store::prune`]
+    /// leaves the lock of a session in use alone.
+    fn lock(&self, session: &str) -> io::Result<fs::File> {
         private_dir(&self.root);
+        // Neither appending (Windows locks no such file) nor cutting it (another hook may hold it).
+        let path = self.root.join(format!("{}{LOCK}", safe(session)));
+        let file = open_private(&path, fs::OpenOptions::new().create(true).write(true).truncate(false)).ok_or_else(|| io::Error::other("the lock file cannot be opened"))?;
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+                Err(fs::TryLockError::WouldBlock) if started.elapsed() >= LOCK_LIMIT => {
+                    return Err(io::Error::other(format!("another hook held the session's state for {} s", LOCK_LIMIT.as_secs())));
+                }
+                Err(fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        file.set_modified(SystemTime::now())?;
+        Ok(file)
+    }
+
+    /// Only under the session's lock ([`Store::update`]).
+    fn save(&self, session: &str, state: &State) -> io::Result<()> {
         let path = self.root.join(format!("{}.state.json", safe(session)));
         // Written beside it and renamed over it, so a hook that reads at the same moment (the next tool
         // call's) sees the old state or the new one, never a cut-off file that resets the session.
-        static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let staging = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        let written = private_file(&staging, false).ok_or(()).and_then(|mut file| {
-            file.write_all(state.to_json().to_string().as_bytes()).and_then(|()| file.sync_all()).map_err(|_| ())
+        let staging = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        let written = private_file(&staging, false).ok_or_else(|| io::Error::other("the state file cannot be written")).and_then(|mut file| {
+            file.write_all(state.to_json().to_string().as_bytes())?;
+            file.sync_all()
         });
-        if written.and_then(|()| fs::rename(&staging, &path).map_err(|_| ())).is_err() {
-            let _ = fs::remove_file(&staging);
-        }
-        self.prune(RETENTION);
+        written.and_then(|()| fs::rename(&staging, &path)).inspect_err(|_| drop(fs::remove_file(&staging)))
     }
 
     /// Removes session records not touched for `age` (never `calls.jsonl`).
@@ -171,7 +216,7 @@ impl Store {
         let Ok(entries) = fs::read_dir(&self.root) else { return };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if !(name.ends_with(".state.json") || name.ends_with(".log") || name.ends_with(TRANSCRIPT_LIMIT_MARKER)) {
+            if !(name.ends_with(".state.json") || name.ends_with(LOCK) || name.ends_with(".log") || name.ends_with(TRANSCRIPT_LIMIT_MARKER)) {
                 continue;
             }
             let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e > age);
@@ -181,10 +226,12 @@ impl Store {
         }
     }
 
+    /// One write for the whole line with its end: the system appends each write as one piece, so records
+    /// that hooks write at the same moment never share a line.
     fn append(&self, name: &str, line: &str) {
         private_dir(&self.root);
         if let Some(mut file) = private_file(&self.root.join(name), true) {
-            let _ = writeln!(file, "{line}");
+            let _ = file.write_all(format!("{line}\n").as_bytes());
         }
     }
 
@@ -261,14 +308,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-advise-store-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let store = std::sync::Arc::new(Store::new(&dir));
+        private_dir(&dir);
         let mut state = State::default();
         for n in 0..400 {
             state.commands.insert(format!("pytest tests/test_{n}.py"), CommandState { rounds: 1, at: n, at_ms: n as u64, advice: "x".repeat(300), told: false });
         }
-        store.save("s", &state);
+        store.save("s", &state).unwrap();
         let writer = {
             let (store, state) = (store.clone(), state.clone());
-            std::thread::spawn(move || (0..300).for_each(|_| store.save("s", &state)))
+            std::thread::spawn(move || (0..300).for_each(|_| store.save("s", &state).unwrap()))
         };
         let mut torn = 0;
         while !writer.is_finished() {

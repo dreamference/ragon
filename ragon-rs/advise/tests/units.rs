@@ -98,12 +98,12 @@ fn the_state_file_round_trips_and_a_session_id_cannot_leave_the_directory() {
     state.commands.insert(ragon_advise::store::slot("cargo test"), CommandState { rounds: 2, at: 5, advice: "try".into(), told: true, ..CommandState::default() });
     state.blocked_turns = vec![1, 4];
     state.pending = Some(("call".into(), "cargo test".into(), 9));
-    store.save("../../evil/id", &state);
+    store.update("../../evil/id", "", |saved| *saved = state.clone());
     assert_eq!(store.load("../../evil/id"), Some(state.clone()));
     assert_eq!(store.load("evilid"), Some(state), "the separators are dropped, the rest names the file");
     assert!(dir.join("evilid.state.json").exists());
     assert_eq!(store.load("never-saved"), None);
-    store.save("", &State::default());
+    store.update("", "", |saved| *saved = State::default());
     assert!(dir.join("session.state.json").exists(), "an empty id falls back to a fixed name");
     std::fs::write(dir.join("bad.state.json"), "{not json").unwrap();
     assert_eq!(store.load("bad"), None);
