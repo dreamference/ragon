@@ -1456,6 +1456,13 @@ fn spawn_gated_scheduler(
     GatedScheduler { stop_tx, task }
 }
 
+/// Whether a program other than this user's running server listens on `port` here. launchd would start
+/// the new server over and over, and the caller be told that it runs.
+fn taken_by_another(state: &Path, port: u16) -> bool {
+    let busy = std::net::TcpListener::bind(("127.0.0.1", port)).is_err_and(|err| err.kind() == std::io::ErrorKind::AddrInUse);
+    busy && !(running_port(state) == port && probe(state, port).is_some())
+}
+
 fn start(args: &[String], environment: &Environment) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
     let port = match flag_value(args, "--port").map(str::parse::<u16>) {
@@ -1468,6 +1475,13 @@ fn start(args: &[String], environment: &Environment) -> i32 {
     };
     if lan && !advertised_web(&environment.home) {
         eprintln!("{}", lan_refusal(cfg!(windows)));
+        return 1;
+    }
+    if !cfg!(target_os = "linux") && taken_by_another(&environment.state_dir(), port) {
+        eprintln!(
+            "Port {port} is taken by another program (a node's own page has {DEFAULT_PORT}). Choose another: `ragon web start --port {}`.",
+            port.checked_add(1).unwrap_or(DEFAULT_PORT)
+        );
         return 1;
     }
     if let Err(err) = install_and_restart(environment, lan, port) {
@@ -2114,6 +2128,17 @@ mod tests {
         let urls = serde_json::from_str::<Value>(&text).unwrap()["urls"].clone();
         assert_eq!(urls, json!(["http://127.0.0.1:0/"]), "{text}");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_port_another_program_holds_is_told_before_the_server_is_installed() {
+        let state = scratch("port-taken");
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert!(taken_by_another(&state, port));
+        drop(held);
+        assert!(!taken_by_another(&state, port));
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]
