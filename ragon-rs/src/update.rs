@@ -1064,9 +1064,12 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
     let sibling_missing = any_binary_sibling_missing_beside(install_dir) || mirror_missing;
     let version_decision = decide(source.running, latest);
+    // The release that `VERSION` names afterwards. With nothing due that is the running one: no signature
+    // is checked yet, and the tag may be another spelling of the version.
+    let named = source.running.filter(|_| version_decision == Decision::UpToDate).unwrap_or(latest);
     if stage.is_none() && version_decision == Decision::UpToDate {
         // An updater from before `record_version` left the file at the release it replaced.
-        record_version(install_dir, tag);
+        record_version(install_dir, named);
     }
     if should_short_circuit_before_manifest(
         &version_decision,
@@ -1338,7 +1341,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
     if stage.is_none() {
-        record_version(install_dir, tag);
+        record_version(install_dir, named);
         println!("✅ Ragon {latest} installed in {}", install_dir.display());
     }
     let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
@@ -1347,21 +1350,38 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
 }
 
 /// Names the installed release in the `VERSION` file that `install.sh` leaves beside the install folder.
-/// An install without the file (install.ps1 writes none) gets none. The programs are in place by now, so
-/// a failure is only said.
-fn record_version(install_dir: &Path, tag: &str) {
-    let Some(file) = install_dir.parent().map(|root| root.join("VERSION")).filter(|file| file.is_file()) else {
-        return;
-    };
-    let line = format!("{tag}\n");
-    if std::fs::read_to_string(&file).is_ok_and(|current| current == line) {
+/// An install without the file (install.ps1 writes none) gets none, and a link stays as it is. The programs
+/// are in place by now, so a failure is only said.
+fn record_version(install_dir: &Path, version: &str) {
+    let Some(file) = install_dir.parent().map(|root| root.join("VERSION")) else { return };
+    let line = format!("v{version}\n");
+    if !std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file())
+        || std::fs::read_to_string(&file).is_ok_and(|current| current == line)
+    {
         return;
     }
-    let stage = file.with_file_name(".VERSION.new");
-    if let Err(error) = std::fs::write(&stage, line).and_then(|()| std::fs::rename(&stage, &file)) {
-        let _ = std::fs::remove_file(&stage);
+    if let Err(error) = replace_version(&file, &line) {
         println!("⚠️  {} still names the previous release: {error}", file.display());
     }
+}
+
+/// Notes the new `VERSION` in the install record, as [`note_installed`] does for the programs, and puts it in
+/// place. A `VERSION` that a whole record does not name is another package's: it stays.
+fn replace_version(file: &Path, line: &str) -> std::io::Result<()> {
+    use crate::install_record::{self, Record};
+    let path = file.with_file_name(install_record::NAME);
+    let mut sums = vec![hex_sha256(line.as_bytes())];
+    let record = std::fs::read_to_string(&path).ok().and_then(|text| Record::parse(&text).ok());
+    if let Some(record) = record.filter(|record| !record.made(Path::new("")).contains_key(Path::new("VERSION"))) {
+        if record.value_of("older").is_none() {
+            return Ok(());
+        }
+        // The first line for it: the content that is there is Ragon's too, should the replacing fail.
+        sums.insert(0, install_record::sha256(file)?);
+    }
+    let lines: Vec<_> = sums.into_iter().map(|sum| ("file", sum, "VERSION".to_string())).collect();
+    install_record::note(&path, &lines)?;
+    install_record::put(file, line)
 }
 
 /// The release asset with the plugin mirror the primary serves (V18, S26).
