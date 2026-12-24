@@ -824,7 +824,6 @@ impl HostMachine {
         std::env::join_paths(entries).unwrap_or_else(|_| OsString::from("/usr/local/bin:/usr/bin:/bin"))
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn require_executable_runner(&self) -> std::io::Result<()> {
         match self.run_one.first() {
             Some(program) if runner_is_executable(Path::new(program)) => Ok(()),
@@ -1172,7 +1171,9 @@ impl Machine for HostMachine {
     }
 
     fn benchmark(&self) -> Option<String> {
-        benchmark_reason(&self.night_dir, &self.home, crate::service::wave2_enabled(&self.codex_home))
+        // A Mac's GPU lock is a file only the wave 2 probe reads; without it a run would start beside a benchmark.
+        let probe_locks = cfg!(target_os = "macos") || crate::service::wave2_enabled(&self.codex_home);
+        benchmark_reason(&self.night_dir, &self.home, probe_locks)
     }
 
     fn session_pool(&self) -> SessionPool {

@@ -185,7 +185,6 @@ async fn run_machine_until_stopped(
     stop: impl std::future::Future<Output = std::io::Result<()>>,
 ) -> std::io::Result<()> {
     let settings = Settings::load(&codex_home, crate::host::machine_name(home), crate::host::local_timezone());
-    #[cfg(target_os = "linux")]
     machine.require_executable_runner()?;
     let handle = Handle::default();
     let task = spawn_with_handle(codex_home, settings, machine, handle.clone());
@@ -249,7 +248,7 @@ mod tests {
         let home = tempfile::TempDir::new().unwrap();
         let codex = home.path().join(".ragon");
         let runner = tempfile::NamedTempFile::new_in(home.path()).unwrap();
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             runner.as_file().set_permissions(std::fs::Permissions::from_mode(0o700)).unwrap();
