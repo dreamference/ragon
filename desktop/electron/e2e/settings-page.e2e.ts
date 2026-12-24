@@ -34,6 +34,25 @@ test("R17: Ctrl+, shows the Settings navigation in the sidebar, grouped, and its
   }
 });
 
+test("Settings' text fields hold 13 px text, and the shortcuts' search field is 32 px high with its button inside it (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    await page.keyboard.press("ControlOrMeta+,");
+    const go = async (name: string) => { await page.locator(".settings-nav").getByRole("button", { name, exact: true }).click(); };
+    for (const name of ["Git", "Personalization"]) {
+      await go(name);
+      const fields = page.locator(".setting-control :is(input:not([type]), input[type=text], textarea)");
+      await fields.first().waitFor();
+      expect([...new Set(await fields.evaluateAll((all) => all.map((one) => getComputedStyle(one).fontSize)))], name).toEqual(["13px"]);
+    }
+    await go("Keyboard shortcuts");
+    const field = (await page.locator(".shortcut-find input").boundingBox())!;
+    const button = (await page.locator(".shortcut-find > button").first().boundingBox())!;
+    const icon = (await page.locator(".shortcut-find > svg").first().boundingBox())!;
+    expect([field.height, button.y - field.y, icon.y + icon.height / 2 - field.y]).toEqual([32, 2, 16]);
+  } finally { await close(); }
+});
+
 test("R17: the rail stays beside Settings, its menu opens over the page, and a tile leaves Settings", async () => {
   const { page, close } = await open();
   try {
