@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::sync::atomic::AtomicUsize;
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 
 use super::*;
@@ -645,8 +645,19 @@ fn authority() -> Authority {
 /// A gate whose certificate `signer` made for another name, and which answers as `node`. It shows
 /// `shown` as its CA; every request it got is kept.
 fn gate(signer: &Authority, shown: &str, node: &str, primary: &str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    certified(signer, None, shown, node, primary)
+}
+
+/// [`gate`], its certificate naming this organization.
+fn certified(signer: &Authority, organization: Option<&str>, shown: &str, node: &str, primary: &str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
     let key = KeyPair::generate().unwrap();
-    let certificate = CertificateParams::new(vec!["some-other-name.local".to_string()]).unwrap().signed_by(&key, &signer.issuer).unwrap();
+    let mut params = CertificateParams::new(vec!["some-other-name.local".to_string()]).unwrap();
+    params.distinguished_name = DistinguishedName::new();
+    params.distinguished_name.push(DnType::CommonName, organization.unwrap_or("some-other-name.local"));
+    if let Some(organization) = organization {
+        params.distinguished_name.push(DnType::OrganizationName, organization);
+    }
+    let certificate = params.signed_by(&key, &signer.issuer).unwrap();
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -707,6 +718,24 @@ fn only_a_primary_that_answers_under_its_own_ca_gets_a_request() {
     // A bundle could verify under a certificate whose fingerprint is not the one shown.
     let (port, _) = gate(&own, &format!("{}{}", other.pem, own.pem), PRIMARY, PRIMARY);
     assert_eq!(refused(port, None, None), "primary CA unavailable");
+}
+
+/// #2095: the cluster's authority certifies every member, so its signature alone is no proof.
+#[test]
+fn another_member_of_the_cluster_is_not_taken_for_its_primary() {
+    let (machine, cluster) = (Machine::new(), authority());
+    for known in [false, true] {
+        if known {
+            std::fs::write(machine.home.join(format!("{PRIMARY}.pem")), &cluster.pem).unwrap();
+        }
+        let expected = known.then_some(PRIMARY);
+        let (port, asked) = certified(&cluster, Some("ragon-node"), &cluster.pem, PRIMARY, PRIMARY);
+        let refused = connect(&machine, port, expected, None).err().expect("refused").to_string();
+        assert!(refused.contains("not a primary's"), "{refused}");
+        assert!(!asked.lock().unwrap().iter().any(|line| line.contains("info")), "nothing is asked of it");
+        let (port, _) = certified(&cluster, Some("ragon-primary"), &cluster.pem, PRIMARY, PRIMARY);
+        assert!(connect(&machine, port, expected, None).is_ok(), "the door's own certificate");
+    }
 }
 
 #[test]
