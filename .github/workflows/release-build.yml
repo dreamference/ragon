@@ -97,7 +97,7 @@ on:
         type: string
         default: ""
       dmg_arches:
-        description: "JSON list of the Mac dmgs mac-preview.yml builds (arm64, x64); empty: both. release.yml's mac-clients job leaves out a staged dmg"
+        description: "JSON list of the Mac dmgs mac-preview.yml builds (arm64, x64); empty: both. release.yml's mac-clients job leaves out a staged dmg. The macOS Stop and Revert job needs the arm64 dmg in this run (artifact desktop-mac-arm64): a caller that leaves arm64 out must stage it, or that job fails"
         type: string
         default: ""
       build_mac_engine:
