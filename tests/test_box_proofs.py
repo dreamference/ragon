@@ -327,7 +327,8 @@ printf 'ragon-link-tests: LINK\\nbench-fixture: LINK\\nlink_tests.o: CXX\\n'
 """
 # CMake as the engine uses it: without OpenSSL it drops the link's targets, unless OpenSSL is required.
 # `slow` is a compiler that runs on when its parent ends and does not answer a polite stop. Its shell
-# answers one by starting another such compiler and leaving it behind.
+# answers one by starting another such compiler and leaving it behind. `ninja` is Ninja with a rule that
+# runs such a compiler, and one that leaves such a compiler behind while the build goes on.
 NIGHTLY_CMAKE = """#!/bin/sh
 if [ "$1" = --build ]; then
   case "$*" in *" -- -k 0") ;; *) exit 9 ;; esac
@@ -337,6 +338,7 @@ if [ "$1" = --build ]; then
     sh -c "$compiler" &
     while :; do wait; done
   fi
+  [ "$ENGINE" = ninja ] && exec $REAL_NINJA "$HOME/rules"
   asked=no; case "$*" in *" bench-fixture "*) asked=yes ;; esac
   [ $asked = no ] || [ "$ENGINE" = unbuilt ] || { echo > "$2/bench-fixture"; chmod +x "$2/bench-fixture"; }
   [ "$ENGINE" = red ] && echo "$MAC_NIGHTLY_DIR/engine/tests/link_tests.cpp:1163:44: error: no SOCK_CLOEXEC" && exit 1
@@ -362,10 +364,33 @@ exec flock -w 5 "$@"
 # Two runs in one minute; the time limit of 180 minutes comes when the slow compiler runs.
 NIGHTLY_DATE = """#!/bin/sh
 case "$*" in
-  *%s*) [ -s "$HOME/compilers" ] && echo 11800 || echo 1000 ;;
+  *%s*)
+    n=$(cat "$HOME/compilers" 2>/dev/null | wc -l)
+    [ "$n" -ge "${COMPILERS:-1}" ] && echo "${LATER:-11800}" || echo 1000 ;;
   *%S*) echo 20270101T040000 ;;
   *) echo 20270101T0400 ;;
 esac
+"""
+
+
+# What Ninja does with its commands: each gets a process group of its own, and a TERM goes on to them.
+NINJA_LIKE = """import os, signal, subprocess, sys
+rules = open(sys.argv[1] + "/build.ninja").read().split("command = ")[1:]
+runs = [subprocess.Popen(["/bin/sh", "-c", r.splitlines()[0].replace("$$", "$")], process_group=0) for r in rules]
+def stop(*_):
+    for run in runs:
+        os.killpg(run.pid, signal.SIGTERM)
+    os._exit(2)
+signal.signal(signal.SIGTERM, stop)
+while True:
+    signal.pause()
+"""
+NINJA_RULES = """rule compile
+  command = sh $home/compiler
+rule leave
+  command = sh -c 'sh $home/compiler & sleep 3'
+build a: compile
+build b: leave
 """
 
 
@@ -493,12 +518,28 @@ def test_the_engine_by_hand_leaves_a_running_nights_checkout_alone(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
-def test_the_time_limit_stops_the_compilers_before_the_hold_ends(tmp_path):
-    """With the real mac-hold and its keeper: while a compiler lives, also a late one, so does the hold."""
+@pytest.mark.parametrize("later", ["11800", "300000"], ids=["at the limit", "after days of sleep"])
+@pytest.mark.parametrize("build", ["slow", "ninja", "real ninja"])
+def test_the_time_limit_stops_the_compilers_before_the_hold_ends(tmp_path, build, later):
+    """With the real mac-hold and its keeper: while a compiler lives, so does the hold.
+
+    Also a late compiler, one in a process group of Ninja's, and after a jump past every deadline.
+    """
+    ninja = shutil.which("ninja")
+    if build == "real ninja" and not ninja:
+        pytest.skip("needs ninja")
+    rules = tmp_path / "home" / "rules"
+    rules.mkdir(parents=True)
+    (tmp_path / "home" / "compiler").write_text(
+        'trap "" TERM\necho $$ >> "$HOME/compilers"\nwhile :; do sleep 0.2; done\n'
+    )
+    (rules / "build.ninja").write_text(NINJA_RULES.replace("$home", str(tmp_path / "home")))
+    (rules / "ninja.py").write_text(NINJA_LIKE)
+    like = f"{sys.executable} {rules / 'ninja.py'}"
     holds, legacy, seen = tmp_path / "mac-hold", tmp_path / "gpu.lock", []
     legacy.touch()
     if sys.platform != "darwin":
-        (tmp_path / "bin").mkdir()
+        (tmp_path / "bin").mkdir(exist_ok=True)
         (tmp_path / "bin" / "lockf").write_text(NIGHTLY_LOCKF)
         (tmp_path / "bin" / "lockf").chmod(0o755)
     compilers, over = tmp_path / "home" / "compilers", threading.Event()
@@ -518,7 +559,10 @@ def test_the_time_limit_stops_the_compilers_before_the_hold_ends(tmp_path):
     try:
         done = _nightly(
             tmp_path,
-            ENGINE="slow",
+            ENGINE=build.split()[-1],
+            REAL_NINJA=f"{ninja} -C" if build == "real ninja" else like,
+            COMPILERS="1" if build == "slow" else "2",
+            LATER=later,
             MAC_HOLD_BIN=str(ROOT / "scripts" / "macos" / "mac-hold" / "mac-hold"),
             MAC_HOLD_DIR=str(holds),
             MAC_HOLD_LEGACY=str(legacy),
