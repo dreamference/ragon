@@ -1029,8 +1029,8 @@ pub enum OverlayProof {
     Outdated,
     /// The overlay name has no address: the node is off, or its peer was removed.
     Unresolved,
-    /// The name resolves but the node did not give its info under the pin (nothing answered, or a status such
-    /// as 503): not an accusation, and never a reason to try another way.
+    /// The name resolves but the node did not give its info under the pin (nothing answered, a status such
+    /// as 503, or a silent model port and another certificate at port 443): not an accusation, and never a reason to try another way.
     NoAnswer(String),
     /// A CA is pinned and the machine did not prove it holds it; the text says what happened.
     Failed(String),
@@ -1070,7 +1070,8 @@ pub struct ProvenOverlay {
 /// proves again. Where nobody answers at `port`, the same proof is asked for at the machine's door:
 /// a primary may have closed its model port to the network (tracker #2186), and for this name its
 /// door shows the model port's certificate. A machine that answers at `port` and fails the proof is
-/// refused there, and its door is not asked.
+/// refused there, and its door is not asked. Another certificate at the door after that silence is
+/// refused as no answer: nothing is sent there or kept, and the next try proves again.
 pub async fn prove_overlay(resolver: Resolver<'_>, overlay: &str, port: u16, codex_home: &Path, node_id: &str) -> Result<ProvenOverlay, OverlayProof> {
     use crate::remote_attach::Refusal;
     let pin = held_pin(codex_home, node_id).map_err(|refusal| match refusal {
@@ -1106,10 +1107,12 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
     let info_at = |port: u16| format!("https://{overlay}:{port}/ragon/v1/info");
     let mut port = port;
     let mut answer = probe(&client(&binding, false)?, &info_at(port)).await;
+    let mut model_port_silent = false;
     if matches!(answer, Probe::Silent) && port != ragon_node_locator::DOOR_PORT {
         let addresses = resolver(overlay, ragon_node_locator::DOOR_PORT);
         if !addresses.is_empty() {
             port = ragon_node_locator::DOOR_PORT;
+            model_port_silent = true;
             binding.addresses = addresses;
             answer = probe(&client(&binding, false)?, &info_at(port)).await;
         }
@@ -1129,10 +1132,19 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
         Probe::Certificate => {
             // Held the node's key but not the overlay name in its certificate: not updated yet (T17).
             let named = matches!(probe(&client(&binding, true)?, &info_at(port)).await, Probe::Body(text) if parse_info(&text).is_some_and(|info| info.node_id == node_id));
+            // The node's gate is silent, and what is at port 443 may be a door from before #2186 or another web
+            // server of that machine: it is not used and was sent nothing, and it accuses nobody.
+            if !named && model_port_silent {
+                return Err(OverlayProof::NoAnswer(NOT_AT_THE_DOOR.to_string()));
+            }
             Err(if named { OverlayProof::Outdated } else { failed(format!("does not present a certificate of the CA pinned for node {node_id}")) })
         }
     }
 }
+
+/// What a node did whose model port is silent, when the certificate at port 443 of its VPN name is not of
+/// its pin (tracker #2401): "the node ... on port 8000".
+const NOT_AT_THE_DOOR: &str = "did not prove itself at port 443 and did not answer";
 
 /// What asking for a document at the overlay name came to.
 enum Probe {
