@@ -1,0 +1,524 @@
+//! Notifications of the phone page for sessions on this node and on linked hosts, and the tap that
+//! opens them (src/phone_push.rs, src/phone_hosts.rs). Nothing here leaves loopback: the accounts
+//! service, the gate, the hosts' app-servers and the push service are stand-ins. The gate's stand-in
+//! attaches to any host it is asked for, so what refuses a wrong one is this node's own check.
+#![cfg(unix)]
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use aws_lc_rs::aead;
+use aws_lc_rs::agreement;
+use aws_lc_rs::hmac;
+use axum::Json;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::extract::ws::Message as GateMessage;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::http::HeaderMap;
+use axum::http::Request;
+use axum::http::StatusCode;
+use axum::http::header;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use axum::routing::any;
+use axum::routing::get;
+use futures::SinkExt;
+use futures::StreamExt;
+use ragon_web_server::auth;
+use ragon_web_server::phone;
+use ragon_web_server::phone_push::PushRequest;
+use ragon_web_server::server;
+use ragon_web_server::server::Config;
+use ragon_web_server::server::Server;
+use serde_json::Value;
+use serde_json::json;
+use tokio::sync::broadcast;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tower::ServiceExt;
+
+/// The node's own sign-in, and the sign-in cookie of the browser.
+const NODE_TOKEN: &str = "h.eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6MX19.node";
+const BROWSER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// One app-server, this node's or a host's: what it was asked, and a way to say something.
+#[derive(Clone)]
+struct App {
+    seen: Arc<Mutex<Vec<Value>>>,
+    says: broadcast::Sender<Value>,
+}
+
+impl App {
+    fn new() -> App {
+        App { seen: Arc::default(), says: broadcast::channel(64).0 }
+    }
+    /// The answer to one message; the thread's name says what is special about it.
+    fn hear(&self, message: Value) -> Option<Value> {
+        let thread = message.pointer("/params/threadId").and_then(Value::as_str).unwrap_or_default().to_string();
+        let result = match message["method"].as_str() {
+            Some("thread/loaded/list") => json!({ "data": ["running"] }),
+            Some("thread/read") => json!({ "thread": {
+                "id": thread, "ephemeral": false, "preview": "SECRET TEXT", "cwd": "/SECRET/project", "parentThreadId": (thread == "child").then_some("t1"),
+                "status": { "type": "active", "activeFlags": [] },
+            } }),
+            Some("thread/turns/list") => json!({ "data": [{ "status": if thread == "stopped" { "interrupted" } else { "completed" } }] }),
+            _ => json!({}),
+        };
+        let answer = message.get("id").filter(|_| message.get("method").is_some()).map(|id| json!({ "id": id, "result": result }));
+        self.seen.lock().unwrap().push(message);
+        answer
+    }
+    fn status(&self, thread: &str, kind: &str, flags: &[&str]) {
+        let _ = self.says.send(json!({ "method": "thread/status/changed", "params": { "threadId": thread, "status": { "type": kind, "activeFlags": flags } } }));
+    }
+    fn asks_approval(&self, thread: &str) {
+        self.status(thread, "active", &["waitingOnApproval"]);
+    }
+    fn methods(&self) -> Vec<String> {
+        self.seen.lock().unwrap().iter().filter_map(|m| m["method"].as_str().map(str::to_string)).collect()
+    }
+    async fn heard(&self, method: &str, thread: Option<&str>) {
+        until(&format!("{method} {thread:?}"), || {
+            self.seen.lock().unwrap().iter().any(|m| m["method"] == method && thread.is_none_or(|thread| m["params"]["threadId"] == thread))
+        }).await;
+    }
+}
+
+async fn until(what: &str, met: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if met() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never: {what}");
+}
+
+/// What the stand-ins say now.
+struct World {
+    /// The hosts of the account the gate lists as linked, and those it was asked to attach to.
+    linked: Mutex<Vec<&'static str>>,
+    attached: Mutex<Vec<String>>,
+    host: App,
+    /// The browser sign-ins the accounts service knows; None: it does not answer.
+    browsers: Mutex<Option<HashSet<String>>>,
+    push_status: Mutex<u16>,
+}
+
+fn signed(headers: &HeaderMap, token: &str) -> bool {
+    headers.get(header::AUTHORIZATION).is_some_and(|value| value.to_str().unwrap() == format!("Bearer {token}"))
+}
+
+async fn accounts(State(world): State<Arc<World>>, request: Request<Body>) -> Response {
+    if request.uri().path() != "/oauth/browser/session" {
+        return if signed(request.headers(), NODE_TOKEN) {
+            Json(json!({ "username": "ada", "user_id": "u1", "role": "user" })).into_response()
+        } else {
+            StatusCode::UNAUTHORIZED.into_response()
+        };
+    }
+    match &*world.browsers.lock().unwrap() {
+        None => StatusCode::BAD_GATEWAY.into_response(),
+        Some(known) if known.iter().any(|cookie| signed(request.headers(), cookie)) => Json(json!({ "user_id": "u1" })).into_response(),
+        Some(_) => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+
+async fn hosts(State(world): State<Arc<World>>, headers: HeaderMap) -> Response {
+    if !signed(&headers, NODE_TOKEN) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let hosts: Vec<Value> = world.linked.lock().unwrap().iter()
+        .map(|id| json!({ "server_id": id, "name": "SECRET NAME", "linked": true, "paired": false, "device_only": false })).collect();
+    Json(json!({ "hosts": hosts })).into_response()
+}
+
+/// An attach to a host: any host, as the gate does for an administrator.
+async fn attach(State(world): State<Arc<World>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    if !signed(&headers, NODE_TOKEN) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    world.attached.lock().unwrap().push(headers["ragon-watch"].to_str().unwrap().to_string());
+    let app = world.host.clone();
+    let mut says = app.says.subscribe();
+    upgrade.on_upgrade(async move |mut socket| {
+        loop {
+            let out = tokio::select! {
+                said = says.recv() => said.ok(),
+                got = socket.recv() => match got {
+                    Some(Ok(GateMessage::Text(text))) => app.hear(serde_json::from_str(text.as_str()).unwrap()),
+                    _ => return,
+                },
+            };
+            if let Some(out) = out && socket.send(GateMessage::Text(out.to_string().into())).await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
+async fn stand_in(router: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    address
+}
+
+/// This node, served, with its stand-ins; `sent` is what reached the push service.
+struct Node {
+    dir: PathBuf,
+    port: u16,
+    world: Arc<World>,
+    local: App,
+    server: Arc<Server>,
+    sent: mpsc::UnboundedReceiver<PushRequest>,
+    key: agreement::PrivateKey,
+    _stop: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Node {
+    async fn start() -> Node {
+        let dir = std::env::temp_dir().join(format!("lw-push-{}", auth::random_hex(8)));
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        let record = json!({ "version": 2, "active": "p", "entries": { "p": { "tokens": { "account_id": "u1", "access_token": NODE_TOKEN } } } });
+        std::fs::write(dir.join("home/auth.json"), record.to_string()).unwrap();
+        let world = Arc::new(World {
+            linked: Mutex::new(vec!["h1"]),
+            attached: Mutex::default(),
+            host: App::new(),
+            browsers: Mutex::new(Some(HashSet::from([BROWSER.to_string()]))),
+            push_status: Mutex::new(201),
+        });
+        let accounts_addr = stand_in(Router::new().fallback(any(accounts)).with_state(world.clone())).await;
+        let gate = stand_in(Router::new().route("/ragon/v1/relay/hosts", get(hosts)).route("/", get(attach)).with_state(world.clone())).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let lan_names = vec!["home.example.org".to_string()];
+        let config = Config { accounts_addr, accounts_url: Some(format!("http://{gate}")), lan_names, ..Config::for_test(&dir, dir.join("home"), port) };
+        let local = App::new();
+        let app_server = ragon_web_server::app_server::TestListener::bind(&config.socket).unwrap();
+        let app = local.clone();
+        tokio::spawn(async move {
+            while let Ok(stream) = app_server.accept().await {
+                let app = app.clone();
+                let mut says = app.says.subscribe();
+                tokio::spawn(async move {
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    loop {
+                        let out = tokio::select! {
+                            said = says.recv() => said.ok(),
+                            got = socket.next() => match got {
+                                Some(Ok(Message::Text(text))) => app.hear(serde_json::from_str(text.as_str()).unwrap()),
+                                _ => return,
+                            },
+                        };
+                        if let Some(out) = out && socket.send(Message::text(out.to_string())).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let server = Server::new(config).unwrap();
+        let (push, sent) = mpsc::unbounded_channel();
+        let service = world.clone();
+        server.push.set_transport(Arc::new(move |request| {
+            let _ = push.send(request);
+            let status = *service.push_status.lock().unwrap();
+            Box::pin(async move { Ok(status) })
+        }));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+            let _ = stopped.await;
+        }));
+        let node = Node { dir, port, world, local, server, sent, key: agreement::PrivateKey::generate(&agreement::ECDH_P256).unwrap(), _stop: stop };
+        node.switch("true");
+        phone::set_page(&node.server.config.state_dir, true).unwrap();
+        node
+    }
+
+    /// A node a browser is subscribed on, listening to itself and to h1.
+    async fn listening() -> Node {
+        let node = Node::start().await;
+        assert_eq!(node.call("POST", "", Some(node.subscription("https://fcm.googleapis.com/fcm/send/1"))).await.0, StatusCode::OK);
+        node.world.host.heard("thread/read", Some("running")).await;
+        node.local.heard("thread/read", Some("running")).await;
+        node
+    }
+
+    fn switch(&self, value: &str) {
+        std::fs::write(self.server.config.codex_home.join("config.toml"), format!("[features]\nremote_sessions = {value}\n")).unwrap();
+    }
+
+    fn subscription(&self, endpoint: &str) -> Value {
+        json!({ "endpoint": endpoint, "keys": { "p256dh": base64url(self.key.compute_public_key().unwrap().as_ref()), "auth": base64url(&[7; 16]) } })
+    }
+
+    async fn call(&self, method: &str, query: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.call_as(method, query, body, &format!("ragon_browser_device={BROWSER}"), false).await
+    }
+
+    async fn call_as(&self, method: &str, query: &str, body: Option<Value>, cookie: &str, internet: bool) -> (StatusCode, Value) {
+        let host = format!("{}:{}", if internet { "home.example.org" } else { "127.0.0.1" }, self.port);
+        let mut request = Request::builder().method(method).uri(format!("/api/phone/push{query}"))
+            .header(header::HOST, &host).header(header::ORIGIN, format!("http://{host}")).header(header::COOKIE, cookie);
+        if internet {
+            request = request.header("x-forwarded-for", "203.0.113.9");
+        }
+        let request = request.body(body.map_or_else(Body::empty, |body| Body::from(body.to_string()))).unwrap();
+        let response = server::router(self.server.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    /// The next message at the push service, as the browser reads it.
+    async fn pushed(&mut self) -> Value {
+        let request = tokio::time::timeout(Duration::from_secs(10), self.sent.recv()).await.expect("no push").unwrap();
+        let clear = open(&self.key, &request.body);
+        assert!(!clear.contains("SECRET"), "ids only: {clear}");
+        serde_json::from_str(&clear).unwrap()
+    }
+
+    /// That what was just said on `app` about `thread` reaches nobody.
+    async fn silent(&mut self, app: &App, thread: &str, why: &str) {
+        app.heard("thread/read", Some(thread)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(self.sent.try_recv().is_err(), "{why}");
+    }
+
+    async fn page(&self) -> Page {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let mut upgrade = format!("ws://127.0.0.1:{}/ws", self.port).into_client_request().unwrap();
+        upgrade.headers_mut().insert(header::ORIGIN, format!("http://127.0.0.1:{}", self.port).parse().unwrap());
+        upgrade.headers_mut().insert(header::COOKIE, format!("ragon_browser_device={BROWSER}").parse().unwrap());
+        Page { socket: tokio_tungstenite::client_async(upgrade, tcp).await.unwrap().0, calls: 0, early: Vec::new() }
+    }
+}
+
+struct Page {
+    socket: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    calls: u64,
+    /// Frames that came while another one was waited for: a host may answer before `work/send` does.
+    early: Vec<Value>,
+}
+
+impl Page {
+    async fn call(&mut self, message: Value) -> Value {
+        self.calls += 1;
+        self.socket.send(Message::text(json!({ "call": self.calls, "message": message }).to_string())).await.unwrap();
+        let call = self.calls;
+        self.frame(|frame| frame["answer"] == call).await
+    }
+    async fn frame(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        if let Some(at) = self.early.iter().position(&wanted) {
+            return self.early.remove(at);
+        }
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(10), self.socket.next()).await.unwrap().unwrap().unwrap();
+            if let Message::Text(text) = frame {
+                let value = serde_json::from_str::<Value>(text.as_str()).unwrap();
+                if wanted(&value) {
+                    return value;
+                }
+                self.early.push(value);
+            }
+        }
+    }
+    async fn work(&mut self, message: Value) -> Value {
+        self.call(json!({ "type": "work/send", "message": message })).await
+    }
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let bits: String = bytes.iter().map(|byte| format!("{byte:08b}")).collect();
+    bits.as_bytes().chunks(6).map(|six| LETTERS[usize::from_str_radix(&format!("{:0<6}", std::str::from_utf8(six).unwrap()), 2).unwrap()] as char).collect()
+}
+
+/// Decrypts a message as the browser does (RFC 8291).
+fn open(key: &agreement::PrivateKey, body: &[u8]) -> String {
+    let mac = |key: &[u8], parts: &[&[u8]]| hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), &parts.concat()).as_ref().to_vec();
+    let (salt, sender, sealed) = (&body[..16], &body[21..86], &body[86..]);
+    let mine = key.compute_public_key().unwrap();
+    let extracted = agreement::agree(key, agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, sender), (), |shared| Ok(mac(&[7; 16], &[shared]))).unwrap();
+    let prk = mac(salt, &[&mac(&extracted, &[b"WebPush: info\0", mine.as_ref(), sender, &[1]])]);
+    let nonce = mac(&prk, &[b"Content-Encoding: nonce\0\x01"]);
+    let content = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, &mac(&prk, &[b"Content-Encoding: aes128gcm\0\x01"])[..16]).unwrap());
+    let mut clear = sealed.to_vec();
+    let clear = content.open_in_place(aead::Nonce::try_assume_unique_for_key(&nonce[..12]).unwrap(), aead::Aad::empty(), &mut clear).unwrap();
+    String::from_utf8(clear.strip_suffix(&[2]).unwrap().to_vec()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_on_a_linked_host_is_pushed_with_its_host_and_its_thread() {
+    let mut node = Node::listening().await;
+    let (host, local) = (node.world.host.clone(), node.local.clone());
+    host.asks_approval("t1");
+    assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "approval" }));
+    host.status("t1", "active", &[]);
+    host.status("t1", "idle", &[]);
+    assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "t1", "kind": "turn" }));
+    // A turn that ran before the node listened.
+    host.status("running", "idle", &[]);
+    assert_eq!(node.pushed().await, json!({ "v": 1, "host": "h1", "thread": "running", "kind": "turn" }));
+    local.asks_approval("t1");
+    assert_eq!(node.pushed().await, json!({ "v": 1, "host": null, "thread": "t1", "kind": "approval" }));
+    // A sub-agent's thread, and a turn the person stopped.
+    host.asks_approval("child");
+    node.silent(&host, "child", "a sub-agent's thread").await;
+    host.status("stopped", "active", &[]);
+    host.status("stopped", "idle", &[]);
+    host.heard("thread/turns/list", Some("stopped")).await;
+    node.silent(&host, "stopped", "an interrupted turn").await;
+    assert_eq!(*node.world.attached.lock().unwrap(), ["h1"], "one connection, to the account's host");
+    assert!(!host.methods().iter().any(|method| method == "thread/resume"), "the listener follows no thread");
+}
+
+/// Each reason not to notify, taken alone after a message that did arrive.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_refusal_stops_the_next_message() {
+    type Change = fn(&Node);
+    let changes: [(&str, Change); 5] = [
+        ("remote_sessions is off", |node| node.switch("false")),
+        ("the page is off", |node| phone::set_page(&node.server.config.state_dir, false).unwrap()),
+        ("the browser was signed out", |node| node.world.browsers.lock().unwrap().as_mut().unwrap().clear()),
+        ("the sign-in cannot be checked", |node| *node.world.browsers.lock().unwrap() = None),
+        ("the host is not linked to the account any more", |node| node.world.linked.lock().unwrap().clear()),
+    ];
+    let runs = changes.into_iter().map(|(why, change)| async move {
+        let mut node = Node::listening().await;
+        let host = node.world.host.clone();
+        host.asks_approval("before");
+        assert_eq!(node.pushed().await["thread"], "before", "{why}");
+        change(&node);
+        host.asks_approval("after");
+        node.silent(&host, "after", why).await;
+    });
+    futures::future::join_all(runs).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_did_not_ask_or_asked_to_stop_gets_nothing() {
+    let mut node = Node::start().await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(node.world.attached.lock().unwrap().is_empty() && node.local.methods().is_empty(), "nobody asked: nothing is even listened to");
+    assert_eq!(node.call("POST", "", Some(node.subscription("https://fcm.googleapis.com/fcm/send/1"))).await.0, StatusCode::OK);
+    let host = node.world.host.clone();
+    host.heard("thread/read", Some("running")).await;
+    host.asks_approval("t1");
+    node.pushed().await;
+    // Its push service ended the subscription: the next message is the last one tried.
+    *node.world.push_status.lock().unwrap() = 410;
+    host.asks_approval("t2");
+    node.pushed().await;
+    host.asks_approval("t3");
+    node.silent(&host, "t3", "the push service ended the subscription").await;
+    *node.world.push_status.lock().unwrap() = 201;
+    assert_eq!(node.call("POST", "", Some(node.subscription("https://fcm.googleapis.com/fcm/send/2"))).await.0, StatusCode::OK);
+    host.asks_approval("t4");
+    assert_eq!(node.pushed().await["thread"], "t4");
+    assert_eq!(node.call("DELETE", "", None).await.0, StatusCode::OK);
+    host.asks_approval("t5");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(node.sent.try_recv().is_err(), "switched off in the browser");
+}
+
+/// Run by the next test in a process of its own, where `/airgapped` is on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by with_airgapped_on_nothing_leaves"]
+async fn airgapped_child() {
+    let mut node = Node::start().await;
+    let refused = node.call("POST", "", Some(node.subscription("https://fcm.googleapis.com/fcm/send/1"))).await;
+    println!("subscribed: {}", refused.0);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(node.world.attached.lock().unwrap().is_empty() && node.sent.try_recv().is_err());
+}
+
+#[test]
+fn with_airgapped_on_nothing_leaves() {
+    for (level, expected) in [("on", "subscribed: 403"), ("off", "subscribed: 200")] {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "airgapped_child", "--ignored", "--nocapture"])
+            .env(ragon_airgapped::ENV_VAR, level)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout).into_owned();
+        assert!(said.contains(expected), "{level}: {said}");
+        assert_eq!(run.status.success(), level == "on", "{level}: {said}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_needs_the_persons_own_sign_in_near_the_node_and_a_known_push_service() {
+    let node = Node::start().await;
+    let good = || Some(node.subscription("https://fcm.googleapis.com/fcm/send/1"));
+    let owner = format!("{}={}", auth::SESSION_COOKIE, node.server.mint_internal_session());
+    assert_eq!(node.call_as("POST", "", good(), &owner, false).await.0, StatusCode::FORBIDDEN, "a program's session");
+    assert_eq!(node.call_as("POST", "", good(), "", false).await.0, StatusCode::UNAUTHORIZED);
+    let browser = format!("ragon_browser_device={BROWSER}");
+    std::fs::write(node.server.config.state_dir.join(phone::INTERNET_MARKER), "").unwrap();
+    assert_eq!(node.call_as("POST", "", good(), &browser, true).await.0, StatusCode::FORBIDDEN, "the internet route");
+    for bad in ["https://127.0.0.1/x", "http://fcm.googleapis.com/x", "https://push.example.org/x"] {
+        assert_eq!(node.call("POST", "", Some(node.subscription(bad))).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let huge = json!({ "endpoint": "x".repeat(5000) });
+    assert_eq!(node.call("POST", "", Some(huge)).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    // What the page and the worker ask before they open or show a session.
+    let (status, own) = node.call("GET", "", None).await;
+    assert_eq!((status, &own["allowed"]), (StatusCode::OK, &json!(true)));
+    assert_eq!(own["key"].as_str().unwrap().len(), 87, "a P-256 point");
+    assert_eq!(node.call("GET", "?host=h1", None).await.1["allowed"], true);
+    assert_eq!(node.call("GET", "?host=h2", None).await.1["allowed"], false);
+    assert_eq!(node.call("GET", "", None).await.1["key"], own["key"], "one key");
+    for off in ["false", "\"true\""] {
+        node.switch(off);
+        for (method, body) in [("GET", None), ("POST", good()), ("DELETE", None)] {
+            assert_eq!(node.call(method, "", body).await.0, StatusCode::NOT_FOUND, "{method} {off}");
+        }
+    }
+}
+
+/// The tap: the page opened on the linked host reaches exactly that host's thread and answers there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_opens_the_thread_on_its_own_linked_host_and_on_no_other() {
+    let node = Node::start().await;
+    let host = node.world.host.clone();
+    let mut page = node.page().await;
+    let refused = page.call(json!({ "type": "work/start", "host": "h2" })).await;
+    assert!(refused["error"].is_string(), "{refused}");
+    assert!(node.world.attached.lock().unwrap().is_empty(), "the gate was never asked for another account's host");
+    assert!(page.call(json!({ "type": "work/start", "host": "h1" })).await.get("error").is_none());
+    assert_eq!(*node.world.attached.lock().unwrap(), ["h1"]);
+    page.work(json!({ "id": 1, "method": "thread/resume", "params": { "threadId": "t1", "sandbox": "danger-full-access" } })).await;
+    page.frame(|frame| frame["event"]["payload"]["id"] == 1).await;
+    host.says.send(json!({ "id": 5, "method": "item/tool/call", "params": { "threadId": "t1" } })).unwrap();
+    host.says.send(json!({ "id": "ap", "method": "item/commandExecution/requestApproval", "params": { "threadId": "t1", "command": "make" } })).unwrap();
+    let shown = page.frame(|frame| frame["event"]["payload"]["method"].is_string()).await;
+    assert_eq!(shown["event"]["payload"]["id"], "ap", "another client's request is not shown");
+    assert!(page.work(json!({ "id": "other", "result": { "decision": "accept" } })).await["error"].is_string());
+    assert!(page.work(json!({ "id": 2, "method": "config/read" })).await["error"].is_string());
+    assert!(page.work(json!({ "id": "ap", "result": { "decision": "accept" } })).await.get("error").is_none());
+    until("the answer", || host.seen.lock().unwrap().iter().any(|m| m["result"]["decision"] == "accept")).await;
+    assert_eq!(host.methods(), ["thread/resume"]);
+    assert_eq!(host.seen.lock().unwrap()[0]["params"], json!({ "threadId": "t1" }));
+    assert!(node.local.methods().is_empty(), "nothing went to this node's own app-server");
+    // A tab stays on its computer.
+    assert!(page.call(json!({ "type": "work/start" })).await["error"].is_string());
+    // Switched off while the page is open.
+    node.switch("false");
+    assert!(page.work(json!({ "id": 3, "method": "thread/list" })).await["error"].is_string());
+    assert!(node.page().await.call(json!({ "type": "work/start", "host": "h1" })).await["error"].is_string());
+}

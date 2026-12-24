@@ -244,6 +244,11 @@ pub fn cloud_primary(state: &Path, accounts_url: Option<&str>) -> Option<String>
 /// POSTs the create call to the primary on loopback and returns its status and JSON answer.
 /// `credential` is the node's own `Authorization` value ([`crate::server::Server::primary_credential`]).
 pub async fn post_to_primary(authority: &str, credential: HeaderValue, payload: &Value) -> Result<(u16, Value), String> {
+    ask_primary("POST", "/backend-api/wham/tasks", authority, credential, Some(payload)).await
+}
+
+/// One call to the primary on loopback, signed as this node: its status and JSON answer.
+pub(crate) async fn ask_primary(method: &str, path: &str, authority: &str, credential: HeaderValue, payload: Option<&Value>) -> Result<(u16, Value), String> {
     use axum::body::Body;
     use hyper_util::rt::TokioIo;
     let wait = std::time::Duration::from_secs(10);
@@ -257,12 +262,12 @@ pub async fn post_to_primary(authority: &str, credential: HeaderValue, payload: 
         let _ = connection.await;
     });
     let request = axum::http::Request::builder()
-        .method("POST")
-        .uri("/backend-api/wham/tasks")
+        .method(method)
+        .uri(path)
         .header(header::HOST, authority)
         .header(header::AUTHORIZATION, credential)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(payload.to_string()))
+        .body(payload.map_or_else(Body::empty, |payload| Body::from(payload.to_string())))
         .map_err(|_| "bad request".to_string())?;
     let response = tokio::time::timeout(wait, sender.send_request(request))
         .await

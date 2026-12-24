@@ -17,6 +17,8 @@ path = "src/lib.rs"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form"] }
+# Web Push's encryption and signature (phone_push.rs); the node's CA already builds it.
+aws-lc-rs = "1"
 hmac = "0.12"
 # Port 80 for several names hands a request to the router of its own name (public_names.rs).
 tower = { version = "0.5", default-features = false, features = ["util"] }
