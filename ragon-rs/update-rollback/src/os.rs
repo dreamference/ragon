@@ -83,6 +83,13 @@ mod unix {
             .open(path)
     }
 
+    /// To write, and made if it is not there. A pipe does not wait for its other end.
+    pub(crate) fn open_or_make_not_followed(path: &Path) -> io::Result<File> {
+        private(OpenOptions::new().create(true).truncate(false).write(true))
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+    }
+
     /// As [`open_not_followed`], for a path whose folders belong to a user: on a Mac no link in it is
     /// followed, and a pipe does not wait for its other end.
     pub(crate) fn open_foreign(path: &Path) -> io::Result<File> {
@@ -795,6 +802,16 @@ mod windows {
     }
 
     pub(crate) use open_not_followed as open_foreign;
+
+    /// To write, and made if it is not there. A link is opened itself, and that is no plain file.
+    pub(crate) fn open_or_make_not_followed(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
 
     /// Owner, group and access list as text (SDDL).
     pub(crate) fn access(path: &Path, _data: &Metadata) -> io::Result<String> {

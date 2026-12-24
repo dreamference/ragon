@@ -1335,6 +1335,59 @@ fn a_list_that_is_there_and_not_trusted_is_an_error() {
     assert_eq!(fs::read(&undone).unwrap(), before);
 }
 
+/// Somebody can have put anything at the name of the lock before the folder was closed. It is refused before a
+/// byte is written, by each of the runs that take the lock.
+#[test]
+fn a_lock_that_leads_to_another_file_is_refused_and_that_file_is_kept() {
+    fn not_the_list(path: &Path) -> Result<()> {
+        if path.ends_with("containers.json") {
+            return Err(format!("{} is open", path.display()));
+        }
+        there(path)
+    }
+    type Put = fn(&Path, &Path);
+    let puts: [Put; 2] = [
+        |other, lock| symlink(other, lock).unwrap(),
+        |other, lock| fs::hard_link(other, lock).unwrap(),
+    ];
+    for (which, put) in puts.into_iter().enumerate() {
+        let linux = before_the_last_run();
+        let (base, layout) = (linux.base(), linux.layout());
+        let undone = layout.state.join("containers.undone");
+        let before = fs::read(&undone).unwrap();
+        let (other, lock) = (base.join("other"), layout.state.join("containers.lock"));
+        fs::write(&other, "somebody's work").unwrap();
+        fs::remove_file(&lock).unwrap();
+        put(&other, &lock);
+        let kept = |run: &str| {
+            let now = fs::read_to_string(&other).unwrap();
+            assert_eq!(now, "somebody's work", "{which} {run}");
+            assert_eq!(fs::read(&undone).unwrap(), before, "{which} {run}");
+        };
+        // The list is somebody's too, or it is ours.
+        for trusted in [not_the_list, there] {
+            let (code, said) = by_hand(&linux, trusted, &|machine| replaced(&base, machine));
+            kept("by hand");
+            assert!(
+                code == 1 && said.contains("containers.lock"),
+                "{which} {said}"
+            );
+            assert_eq!(STARTED.take(), Vec::<String>::new());
+        }
+        for (run, said) in [
+            ("undo", linux.machine().start_containers()),
+            ("prepare", linux.machine().prepare_rescue(&layout)),
+            ("guard", linux.machine().guard_starts(true)),
+            ("restore", linux.machine().guard_starts(false)),
+        ] {
+            kept(run);
+            let why = said.unwrap_err();
+            assert!(why.contains("containers.lock"), "{which} {run}: {why}");
+        }
+        assert!(linux.policy("b1").contains("\"no\""));
+    }
+}
+
 /// From the look at the list until the end nobody else gets the lock.
 #[test]
 fn the_containers_are_locked_from_the_first_look_at_the_list() {

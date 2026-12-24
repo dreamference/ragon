@@ -567,8 +567,14 @@ pub(crate) fn lock(path: &Path) -> Result<Lock> {
     take(open_lock(path).map_err(|error| at(path, error))?, path)
 }
 
+/// The file of a lock, made if it is not there. What somebody has put there before the folder was closed is
+/// refused: a link is not followed, and a pipe is not waited for.
 pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
-    os::private(OpenOptions::new().create(true).truncate(false).write(true)).open(path)
+    let file = os::open_or_make_not_followed(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a plain file"));
+    }
+    Ok(file)
 }
 
 /// The lock at `path`, when whoever has it is done. After `patience` it refuses and names that program,
@@ -576,6 +582,13 @@ pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
 #[cfg(target_os = "linux")]
 pub(crate) fn wait(path: &Path, patience: std::time::Duration) -> Result<Lock> {
     let mut file = open_lock(path).map_err(|error| at(path, error))?;
+    // The number is written into it, and by another name it can be anybody's file.
+    let names = file
+        .metadata()
+        .map(|data| std::os::unix::fs::MetadataExt::nlink(&data));
+    if names.map_err(|error| at(path, error))? != 1 {
+        return Err(at(path, "is another file as well"));
+    }
     let end = std::time::Instant::now() + patience;
     loop {
         match file.try_lock() {
@@ -751,5 +764,29 @@ mod tests {
         fs::write(&path, "{}").unwrap();
         assert!(!is_gone(&path));
         assert!(!is_gone(&path.join("below")), "not looked at");
+    }
+
+    /// Each lock is opened this way, also `update.lock` and those of the services.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_is_a_plain_file_or_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let (other, path) = (folder.path().join("other"), folder.path().join("lock"));
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        open_lock(&path).unwrap_err();
+        assert!(!other.exists(), "made through the link");
+        fs::write(&other, "kept").unwrap();
+        lock(&path).map(drop).unwrap_err();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "kept");
+        fs::remove_file(&path).unwrap();
+        let pipe = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(pipe.unwrap().success());
+        open_lock(&path).unwrap_err();
+        // Also when somebody reads from it.
+        let _reader = os::open_foreign(&path).unwrap();
+        open_lock(&path).unwrap_err();
+        fs::remove_file(&path).unwrap();
+        drop(lock(&path).unwrap());
+        drop(lock(&path).unwrap());
     }
 }
