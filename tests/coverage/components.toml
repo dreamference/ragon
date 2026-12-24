@@ -286,6 +286,12 @@ teams = ["agent"]
 package = "ragon-safegit"
 paths = ["ragon-rs/safegit/src/"]
 
+[rust."rust:ragon-same-file"]
+class = "S"
+teams = ["agent"]
+package = "ragon-same-file"
+paths = ["ragon-rs/same-file/src/"]
+
 [rust."rust:ragon-search-service"]
 class = "P"
 teams = ["web"]
