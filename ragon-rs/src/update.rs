@@ -116,7 +116,7 @@ pub const DELEGATE_COMMAND: &str = "ragon-delegate";
 /// `~/.local/bin`, so it is linked onto PATH.
 pub const MONITOR_COMMAND: &str = "ragon-node-monitor";
 
-/// Scheduled automations' standalone runner (`ragon-rs/automations-runner/`, Linux and macOS). The scheduler in `ragon web` and `ragon automations serve` starts it beside `ragon`
+/// Scheduled automations' standalone runner (`ragon-rs/automations-runner/`, on every system). The scheduler in `ragon web` and `ragon automations serve` starts it beside `ragon`
 /// (`automations_sched::host::HostMachine::new`). Never linked onto PATH: the user commands are
 /// `ragon automations …`.
 pub const AUTOMATIONS_RUNNER_COMMAND: &str = "ragon-automation-run-one";
@@ -167,8 +167,6 @@ fn optional_on(os: &str) -> Vec<&'static str> {
         | DELEGATE_COMMAND
         | MONITOR_COMMAND
         | AUTOMATIONS_CLI_COMMAND => os == "linux",
-        // The `ragon web` of a Mac's user starts it too.
-        AUTOMATIONS_RUNNER_COMMAND => os != "windows",
         // Linux releases do not carry it.
         EXPORT_COMMAND => os != "linux",
         _ => true,
@@ -229,7 +227,7 @@ pub struct DestinationLock {
 /// `ragon-automation-run-one`, so upgrading from one of those builds leaves the new `ragon` at
 /// `latest` without its sibling runner.
 pub fn runner_missing_beside(install_dir: &Path) -> bool {
-    sibling_missing_beside(install_dir, ragon_automations_sched::host::RUNNER_NAME)
+    sibling_missing_beside(install_dir, AUTOMATIONS_RUNNER_COMMAND)
 }
 
 /// Whether the Linux automations CLI sibling `ragon-automations` is absent or not executable beside `ragon`.
@@ -256,9 +254,9 @@ fn sibling_built_here(command: &str) -> bool {
     optional_on(std::env::consts::OS).contains(&command)
 }
 
-fn sibling_missing_beside(install_dir: &Path, binary_name: &str) -> bool {
-    sibling_built_here(binary_name)
-        && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(binary_name))
+fn sibling_missing_beside(install_dir: &Path, command: &str) -> bool {
+    sibling_built_here(command)
+        && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(installed_name(command)))
 }
 
 fn mac_node_older(mac: &crate::mac_node_update::MacNode, tag: &str) -> bool {
@@ -3006,10 +3004,11 @@ mod tests {
             "ragon-primary-watchdog",
             "ragon-telemetry-export",
         ];
-        const WINDOWS: [&str; 8] = [
+        const WINDOWS: [&str; 9] = [
             "ragon-search",
             "ragon-fetch",
             "ragon-code",
+            "ragon-automation-run-one",
             "ragon-rescue",
             "ragon-primary-watchdog",
             "ragon-telemetry-export",
@@ -3331,9 +3330,18 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_s_release_brings_the_runner_and_no_other_linux_sibling() {
+    fn every_release_brings_the_runner_and_only_linux_the_other_siblings() {
         let linux = cfg!(target_os = "linux");
-        assert_eq!(sibling_built_here(AUTOMATIONS_RUNNER_COMMAND), linux || cfg!(target_os = "macos"));
+        assert!(sibling_built_here(AUTOMATIONS_RUNNER_COMMAND));
+        let dir = install_scratch("runner-beside");
+        assert!(runner_missing_beside(&dir));
+        // Its file on Windows has `.exe`, the name the scheduler starts.
+        let runner = dir.join(ragon_automations_sched::host::RUNNER_NAME);
+        std::fs::write(&runner, "runner").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&runner, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(!runner_missing_beside(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(sibling_built_here(AUTOMATIONS_CLI_COMMAND), linux);
         assert_eq!(sibling_built_here(MONITOR_COMMAND), linux);
     }
