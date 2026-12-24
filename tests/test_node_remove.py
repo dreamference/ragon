@@ -428,7 +428,8 @@ def test_a_wipe_names_what_links_inside_the_data_folders_lead_to(monkeypatch, ca
 
 @pytest.mark.parametrize("code", [0, 1])
 def test_the_primary_shows_what_a_wiped_node_says_is_left(paired, monkeypatch, capsys, code):
-    said = f"{'wiped' if code == 0 else 'not wiped'}; left: /mnt/models"
+    long = ", ".join(f"/home/fixture/.cache/dreamference/hub/weights-{n}" for n in range(10))
+    said = f"{'wiped' if code == 0 else 'not wiped'}; left: {long}, /mnt/models"
     monkeypatch.setattr(
         NodePairing,
         "run",
@@ -438,6 +439,71 @@ def test_the_primary_shows_what_a_wiped_node_says_is_left(paired, monkeypatch, c
     answer = NodeRemove._confirm_wipe(record, "spark-2")
     shown = answer["message"] if code else capsys.readouterr().err
     assert "/mnt/models" in shown
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid") or os.getuid() == 0, reason="root reads it all")
+@pytest.mark.parametrize("closed", [".cache", ".cache/dreamference", ".cache/dreamference/hub"])
+def test_a_wipe_names_data_in_a_folder_it_cannot_look_into(monkeypatch, capsys, closed):
+    """#1451: the data below a closed folder was taken for deleted, and the answer was "wiped"."""
+    auth, program, token = _installed(monkeypatch)
+    data = Path.home() / ".cache/dreamference/hub/weights"
+    data.parent.mkdir(parents=True)
+    data.touch()
+    other = Path.home() / ".ragon/sessions"
+    other.mkdir(parents=True)
+    folder = Path.home() / closed
+    folder.chmod(0)
+    try:
+        assert _wipe(token, TAG) == 1
+    finally:
+        folder.chmod(0o700)
+    named = folder / "dreamference" if closed == ".cache" else folder
+    assert capsys.readouterr().out == f"not wiped: could not delete {named}; retry wipe\n"
+    assert data.is_file() and not other.exists()  # one refusal does not stop the rest
+    assert TAG in auth.read_text() and program.is_file()
+    assert _wipe(token, TAG) == 0
+    assert not data.exists() and auth.read_text() == ""
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_wipe_sees_data_that_was_made_again_meanwhile(monkeypatch, capsys, linked):
+    """#1452: a folder that was written again after its turn counted as deleted."""
+    if linked:
+        _linked(".config/dreamference", "disk/dreamference")
+    auth, program, token = _installed(monkeypatch)
+    state = Path.home() / ".config/dreamference/saved-state"
+    later = Path.home() / ".ragon"
+    later.mkdir(exist_ok=True)
+    remove_all = shutil.rmtree
+
+    def written_again(path, *args, **options):
+        remove_all(path, *args, **options)
+        if Path(path) == later:
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.touch()
+
+    with monkeypatch.context() as context:
+        context.setattr(shutil, "rmtree", written_again)
+        assert _wipe(token, TAG) == 1
+    real = state.resolve()
+    assert real.is_file()
+    assert capsys.readouterr().out == f"not wiped: could not delete {real}; retry wipe\n"
+    assert TAG in auth.read_text() and program.is_file()
+    assert _wipe(token, TAG) == 0
+    assert not real.exists() and auth.read_text() == ""
+
+
+def test_a_wipe_names_a_few_of_many_files_that_are_left(monkeypatch, capsys):
+    _, _, token = _installed(monkeypatch)
+    data = Path.home() / ".cache/dreamference/hub"
+    data.mkdir(parents=True)
+    for number in range(25):
+        (data / f"{number:02}").touch()
+    _refusing(monkeypatch, monkeypatch, data.resolve())
+    assert _wipe(token, TAG) == 1
+    out = capsys.readouterr().out
+    assert f"{data / '00'}, " in out and f"{data / '09'} and 15 more; retry wipe" in out
+    assert str(data / "10") not in out
 
 
 def test_a_wipe_that_cannot_delete_the_program_says_what_is_left(monkeypatch, capsys):
