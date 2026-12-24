@@ -1614,3 +1614,4 @@
 /tests/test_cloud_task_check.py @dreamference/nodes @dreamference/security
 /tests/test_cloud_task_endings.py @dreamference/nodes @dreamference/security
 /tests/test_container_telemetry_opt_out.py  @dreamference/quality
+/tests/test_siglip_replaced_on_update.py  @dreamference/quality
