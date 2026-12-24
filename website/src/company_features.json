@@ -1,0 +1,37 @@
+{
+  "_about": "Rows of the feature table on the For companies page. A planned row names its tracker issue and the release of that issue's milestone; tests/test_site_companies.py fails when the two differ. plans = community, business, enterprise.",
+  "groups": [
+    {"id": "signin", "rows": [
+      {"id": "accounts", "plans": [1, 1, 1]},
+      {"id": "oidc", "plans": [1, 1, 1]},
+      {"id": "scim", "plans": [1, 1, 1], "issue": 2232, "release": "0.9.13"},
+      {"id": "saml", "plans": [1, 1, 1], "issue": 2237, "release": "0.9.14"},
+      {"id": "kerberos", "plans": [1, 1, 1], "issue": 2238, "release": "0.9.15"}
+    ]},
+    {"id": "admin", "rows": [
+      {"id": "admin", "plans": [1, 1, 1]},
+      {"id": "roles", "plans": [1, 1, 1]},
+      {"id": "group_roles", "plans": [1, 1, 1], "issue": 2233, "release": "0.9.13"},
+      {"id": "limits", "plans": [1, 1, 1], "issue": 2242, "release": "0.9.13"},
+      {"id": "standby", "plans": [1, 1, 1], "issue": 2244, "release": "0.9.14"},
+      {"id": "windows_rollout", "plans": [1, 1, 1], "issue": 2250, "release": "0.9.15"},
+      {"id": "other_rollout", "plans": [1, 1, 1], "issue": 2251, "release": "0.9.16"},
+      {"id": "policy", "plans": [1, 1, 1], "issue": 2265, "release": "0.9.16"}
+    ]},
+    {"id": "data", "rows": [
+      {"id": "local", "plans": [1, 1, 1]},
+      {"id": "telemetry", "plans": [1, 1, 1]},
+      {"id": "audit", "plans": [1, 1, 1]},
+      {"id": "airgap", "plans": [1, 1, 1]},
+      {"id": "backups", "plans": [1, 1, 1], "issue": 2246, "release": "0.9.14"},
+      {"id": "retention", "plans": [1, 1, 1], "issue": 2258, "release": "0.9.15"}
+    ]},
+    {"id": "support", "rows": [
+      {"id": "tracker", "plans": [1, 1, 1]},
+      {"id": "email", "plans": [0, 1, 1], "release": "0.9.13"},
+      {"id": "notices", "plans": [0, 1, 1], "release": "0.9.13"},
+      {"id": "lts", "plans": [1, 1, 1], "issue": 2272, "release": "1.0"},
+      {"id": "custom", "plans": [0, 0, 1], "release": "0.9.13"}
+    ]}
+  ]
+}

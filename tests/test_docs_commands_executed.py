@@ -71,12 +71,13 @@ def test_the_docs_show_install_commands():
     # A parser that matches nothing would make the checks below pass on nothing.
     assert len(_install_lines()) >= 6
     assert len(_script_lines()) >= 8
-    assert "README.md" in {page for page, *_rest in _install_lines()}
+    # The README sends the reader to the install page for the command.
+    assert "docs/get-started/installation.md" in {page for page, *_rest in _install_lines()}
 
 
-def test_a_wrong_install_flag_in_the_readme_is_caught(tmp_path, monkeypatch):
-    copy = tmp_path / "README.md"
-    text = README.read_text(encoding="utf-8")
+def test_a_wrong_install_flag_in_the_docs_is_caught(tmp_path, monkeypatch):
+    copy = tmp_path / "updating.md"
+    text = (DOCS / "get-started" / "updating.md").read_text(encoding="utf-8")
     assert "bash -s -- --role node\n" in text
     copy.write_text(text.replace("--role node\n", "--role node --no-such-flag\n"), encoding="utf-8")
     monkeypatch.setattr(sys.modules[__name__], "README", copy)

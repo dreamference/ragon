@@ -97,7 +97,9 @@ def test_site_root_has_robots_txt_that_allows_all_and_names_both_sitemaps() -> N
 def test_site_root_sitemap_lists_every_language_front_page() -> None:
     sitemap = (WEBSITE / "sitemap.xml").read_text(encoding="utf-8")
     assert sitemap == BUILDER.sitemap(LANGUAGES, privacy=True)
-    locs = [loc for loc in re.findall(r"<loc>([^<]+)</loc>", sitemap) if "/privacy/" not in loc]
+    found = re.findall(r"<loc>([^<]+)</loc>", sitemap)
+    assert sum(loc.endswith("/companies/") for loc in found) == len(CODES)
+    locs = [loc for loc in found if "/privacy/" not in loc and "/companies/" not in loc]
     assert sorted(locs) == sorted(f"{SITE}{BUILDER.page_path(code)}" for code in CODES)
     assert len(set(locs)) == len(CODES) == 20
     assert f"{SITE}/" in locs

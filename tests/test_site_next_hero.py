@@ -190,6 +190,7 @@ MACHINES_HTML = WEBSITE / "src" / "next" / "sections" / "hero-machines.html"
 MACHINES_CSS = WEBSITE / "src" / "next" / "css" / "hero-machines.css"
 MACHINES_EN = WEBSITE / "i18n" / "next" / "hero-machines" / "en.json"
 MAKERS = ["NVIDIA", "ASUS", "Dell", "Acer", "Gigabyte", "HP", "Lenovo", "MSI"]
+MAKERS += ["ACEMAGIC", "BOSGAME"]  # Apple and AMD are also platform names in running text
 
 
 def _machines_strings() -> dict[str, str]:
