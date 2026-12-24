@@ -1,15 +1,20 @@
 """Secondary installer pairing against isolated primary fixtures."""
 
 import base64
+import datetime
+import http.server
 import json
 import ssl
 import sys
+import threading
 from contextlib import closing
 from http import HTTPStatus
 from pathlib import Path
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
@@ -49,7 +54,7 @@ from dreamference.node.secondary_pairing import (
     SecondaryPairing,
 )
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
-from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
+from dreamference.vllm_server.model_gate_tls import CA_CERT, CA_KEY, ModelGateTls
 
 PRIMARY = {
     "name": "Fixture primary",
@@ -700,6 +705,92 @@ def test_a_certificate_kept_from_before_counts_at_the_door_too(
         assert _ask(command, choice, monkeypatch) == 1
         assert f"delete {pin}" in capsys.readouterr().out
     assert ports.requested() == []
+
+
+@pytest.fixture
+def certified(tmp_path):
+    """Starts a server that says it is the primary, with a certificate of this subject."""
+    tls = ModelGateTls.ensure(tmp_path / "authority", ["primary.example"])
+    pem = (tls / CA_CERT).read_bytes()
+    servers = []
+
+    def start(subject):
+        authority = x509.load_pem_x509_certificate(pem)
+        key = ec.generate_private_key(ec.SECP256R1())
+        now = datetime.datetime.now(datetime.UTC)
+        leaf = (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name.from_rfc4514_string(subject))
+            .issuer_name(authority.subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(authority.public_key()),
+                critical=False,
+            )
+            .sign(
+                serialization.load_pem_private_key((tls / CA_KEY).read_bytes(), None),
+                hashes.SHA256(),
+            )
+        )
+        chain = tmp_path / "leaf.pem"
+        chain.write_bytes(
+            leaf.public_bytes(Encoding.PEM)
+            + key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+        )
+        asked = []
+
+        class Answers(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                info = {
+                    "node_id": PRIMARY["node"],
+                    "primary_id": PRIMARY["node"],
+                    "ca_fingerprint_sha256": ModelGateTls.fingerprint(pem),
+                }
+                body = pem if self.path == CA_PATH else json.dumps(info).encode()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answers)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(chain)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return server.server_address[1], asked
+
+    yield start, pem
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.usefixtures("secondary")
+@pytest.mark.parametrize("known", [False, True])
+def test_another_member_of_the_cluster_is_not_taken_for_its_primary(certified, known):
+    """#2095: the cluster's authority certifies every member, so its signature alone is no proof."""
+    start, pem = certified
+    if known:
+        pin = AccountsSecondary.ca_path(PRIMARY["node"])
+        pin.parent.mkdir(parents=True)
+        pin.write_bytes(pem)
+    expected = PRIMARY["node"] if known else None
+    port, asked = start("CN=node-b,O=ragon-node")
+    with pytest.raises(OSError, match="not a primary's"):
+        SecondaryPairing._connect("127.0.0.1", port, expected)
+    assert asked == ([] if known else [CA_PATH]), "nothing is asked of it"
+    # The door's own certificate, and one that a machine's own authority made for its model port.
+    for subject in ("CN=ragon-primary,O=ragon-primary", "CN=primary.example"):
+        port, _ = start(subject)
+        assert SecondaryPairing._connect("127.0.0.1", port, expected).node == PRIMARY["node"]
 
 
 @COMMANDS
