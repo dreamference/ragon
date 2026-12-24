@@ -1366,7 +1366,7 @@ pub(crate) fn client_left() -> bool {
 
 /// Whether nothing accepts a connection at `host`, a primary. What it answers, and with which
 /// certificate, is for the steps after this one.
-async fn silent(host: &str) -> bool {
+pub(crate) async fn silent(host: &str) -> bool {
     if crate::proxy::overlay_binding().is_some_and(|bound| bound.covers(host)) {
         return false;
     }
