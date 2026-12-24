@@ -134,6 +134,17 @@ fn update_with(
     offer_prerelease: bool,
     here: Option<crate::update_rollback::Here>,
 ) -> anyhow::Result<()> {
+    update_with_probe(release, bin, signer, offer_prerelease, here, || false)
+}
+
+fn update_with_probe(
+    release: &Served,
+    bin: &Path,
+    signer: &SigningKey,
+    offer_prerelease: bool,
+    here: Option<crate::update_rollback::Here>,
+    app_running: fn() -> bool,
+) -> anyhow::Result<()> {
     let source = ReleaseSource {
         api: release.api.clone(),
         install_dir: Some(bin.to_path_buf()),
@@ -141,6 +152,7 @@ fn update_with(
         offer_prerelease,
         running: Some(OLD),
         here,
+        app_running,
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -917,6 +929,106 @@ mod through_the_record {
     }
 }
 
+/// An isolated process named `Ragon` so `app_is_running()` sees a live desktop app on the host.
+#[cfg(unix)]
+struct RunningRagon {
+    child: std::process::Child,
+    _dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl RunningRagon {
+    fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Ragon");
+        // A link, not a copy: macOS kills a copied system program as it starts.
+        std::os::unix::fs::symlink("/bin/sleep", &exe).unwrap();
+        let child = std::process::Command::new(&exe).arg("60").spawn().unwrap();
+        let running = Self { child, _dir: dir };
+        assert!(app_is_running(), "the host process probe sees the running Ragon process");
+        running
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RunningRagon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn another_running_ragon_app_does_not_stop_the_app_update_tests() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    const NEW: &str = "0.9.11";
+    let _running = RunningRagon::start();
+    let deb_arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => panic!("unsupported Linux architecture: {other}"),
+    };
+    let scratch = tempfile::tempdir().unwrap();
+    let pkg_root = scratch.path().join("pkg");
+    let debian = pkg_root.join("DEBIAN");
+    let usr_app = pkg_root.join("usr/lib/ragon");
+    std::fs::create_dir_all(&debian).unwrap();
+    std::fs::create_dir_all(&usr_app).unwrap();
+    std::fs::set_permissions(&debian, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let control = format!(
+        "Package: ragon\nVersion: {NEW}\nSection: devel\nPriority: optional\n\
+         Architecture: all\nMaintainer: test <test@example.invalid>\n\
+         Description: test desktop app\n"
+    );
+    std::fs::write(debian.join("control"), control).unwrap();
+    std::fs::write(usr_app.join("Ragon"), program(&format!("Ragon {NEW}"))).unwrap();
+    std::fs::set_permissions(usr_app.join("Ragon"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let deb_name = format!("ragon_{NEW}_{deb_arch}.deb");
+    let out_deb = scratch.path().join(&deb_name);
+    let built = Command::new("/usr/bin/dpkg-deb")
+        .args(["--root-owner-group", "-Zgzip", "-b"])
+        .args([&pkg_root, &out_deb])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "dpkg-deb: {}", String::from_utf8_lossy(&built.stderr));
+
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let release = serve_with(&format!("v{NEW}"), false, &key, None, Some((deb_name, std::fs::read(out_deb).unwrap())));
+    let make_client = || {
+        let (root, bin) = installed_old();
+        let app = root.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("Ragon"), program(&format!("Ragon {OLD}"))).unwrap();
+        std::fs::set_permissions(app.join("Ragon"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let record = AppRecord { path: app.clone(), version: format!("v{OLD}") };
+        std::fs::write(root.path().join(APP_RECORD), format_app_record(&record)).unwrap();
+        (root, bin, app)
+    };
+    let app_version = |app: &Path| {
+        let out = Command::new(app.join("Ragon")).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let recorded_version = |root: &Path| {
+        parse_app_record(&std::fs::read_to_string(root.join(APP_RECORD)).unwrap()).unwrap().version
+    };
+
+    let (root, bin, app) = make_client();
+    update_with_probe(&release, &bin, &key, false, None, app_is_running).expect("ragon updates while its app stays");
+    assert_eq!(version_of(&bin), NEW);
+    assert_eq!(app_version(&app), format!("Ragon {OLD}"));
+    assert_eq!(recorded_version(root.path()), format!("v{OLD}"));
+
+    assert!(app_is_running());
+    let (root, bin, app) = make_client();
+    update(&release, &bin, &key, false).expect("the release installs with the stand-in probe");
+    assert_eq!(version_of(&bin), NEW);
+    assert_eq!(app_version(&app), format!("Ragon {NEW}"));
+    assert_eq!(recorded_version(root.path()), format!("v{NEW}"));
+}
+
 /// The desktop app of a Mac client: a real disk image, mounted and copied by the system's own tools.
 #[cfg(target_os = "macos")]
 mod mac_app {
@@ -926,7 +1038,7 @@ mod mac_app {
 
     const NEW: &str = "0.9.11";
 
-    /// Each test starts a program named `Ragon`, and the updater leaves the app alone while one runs.
+    /// Serialize disk-image attach and detach across the Mac app tests.
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A `Ragon.app` in `dir` whose program prints its version.
@@ -963,7 +1075,6 @@ mod mac_app {
 
     /// Release 0.9.10 as the installer leaves it on a Mac: `ragon`, the app and the app's record.
     fn installed_client() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        assert!(!app_is_running(), "quit Ragon first: its app is not updated while it runs");
         let (root, bin) = installed_old();
         let applications = root.path().join("Applications");
         let app = app_in(&applications, OLD);
@@ -1010,5 +1121,26 @@ mod mac_app {
             assert_eq!(app_version(&app), format!("Ragon {OLD}"), "{tampered:?}");
             assert_eq!(recorded_version(root.path()), format!("v{OLD}"), "{tampered:?}");
         }
+    }
+
+    #[test]
+    fn another_running_ragon_app_does_not_stop_the_mac_app_update_tests() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner());
+        let _running = RunningRagon::start();
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let release = serve_with(&format!("v{NEW}"), false, &key, None, Some(disk_image(NEW)));
+
+        let (root, bin, app) = installed_client();
+        update_with_probe(&release, &bin, &key, false, None, app_is_running).expect("ragon updates while its app stays");
+        assert_eq!(version_of(&bin), NEW);
+        assert_eq!(app_version(&app), format!("Ragon {OLD}"));
+        assert_eq!(recorded_version(root.path()), format!("v{OLD}"));
+
+        assert!(app_is_running());
+        let (root, bin, app) = installed_client();
+        update(&release, &bin, &key, false).expect("the release installs with the stand-in probe");
+        assert_eq!(version_of(&bin), NEW);
+        assert_eq!(app_version(&app), format!("Ragon {NEW}"));
+        assert_eq!(recorded_version(root.path()), format!("v{NEW}"));
     }
 }
