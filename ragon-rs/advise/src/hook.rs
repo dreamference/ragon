@@ -54,6 +54,8 @@ pub struct Env {
     /// The paired node's pinned CA (a PEM file the launcher exports); an `https` address is called
     /// only with it, and trusts nothing else.
     pub ca_file: Option<PathBuf>,
+    /// The id of the paired node `ca_file` is the pin of; the launcher sets the two together.
+    pub node: Option<String>,
     pub level: Level,
     /// Air-gap is `on` for this session (the launcher resolves it): the request goes to the paired
     /// local node only, never to an address that is merely reachable (AD1 F3).
@@ -93,6 +95,7 @@ impl Env {
             url: None,
             token: None,
             ca_file: None,
+            node: None,
             level: Level::Auto,
             airgap: false,
             paired: false,

@@ -615,6 +615,8 @@ mod tests {
             (env.paired, env.url.as_deref(), env.ca_file.as_deref()),
             (true, Some("https://two.invalid:9443"), Some(home.path().join("device-b.pem").as_path()))
         );
+        // The client holds the certificate to that node's id (tracker #2534).
+        assert_eq!(env.node.as_deref(), Some("device-b"));
     }
 
     #[test]
