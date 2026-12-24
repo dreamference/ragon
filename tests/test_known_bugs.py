@@ -342,7 +342,7 @@ def test_the_index_decides_whether_there_is_a_list(
     merged.commit({LIST: KEPT + STALE, "tests/test_kept.py": PY_MARK + "def test_kept(): pass\n"})
     put(merged, LIST, how)
     if not tracked:
-        merged.git("rm", "-q", "--cached", "--sparse", "--", LIST)
+        merged.git("update-index", "--force-remove", "--", LIST)
     index, before = merged.git("ls-files", "-s"), on_disk(merged, LIST)
     done = merged.drop_stale()
     works = tracked and how == "file"
@@ -360,7 +360,7 @@ def test_the_index_decides_which_marks_count(merged: Checkout, tracked: bool, ho
     merged.commit({LIST: KEPT, name: PY_MARK + "def test_kept(): pass\n"})
     put(merged, name, how)
     if not tracked:
-        merged.git("rm", "-q", "--cached", "--sparse", "--", name)
+        merged.git("update-index", "--force-remove", "--", name)
     done = merged.drop_stale()
     readable = how in ("file", "link")
     assert done.returncode == (0 if readable or not tracked else known_bugs.UNREADABLE)
