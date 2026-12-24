@@ -211,7 +211,11 @@ def test_the_databases_of_codex_are_the_ones_that_a_rollback_knows():
 @pytest.mark.parametrize(
     ("system", "installer", "listed"),
     [
-        ("MAC", "install.sh", r'(?m)^(?:\[ "\$\(uname -s\)" = Darwin \] && )?OPTIONAL="(?:\$OPTIONAL )?([^"$]+)"'),
+        (
+            "MAC",
+            "install.sh",
+            r'(?m)^(?:\[ "\$\(uname -s\)" = Darwin \] && )?OPTIONAL="(?:\$OPTIONAL )?([^"$]+)"',
+        ),
         ("WINDOWS", "install.ps1", r"(?m)^\s*\$Optional = @\(([^)]+)\)"),
     ],
 )
