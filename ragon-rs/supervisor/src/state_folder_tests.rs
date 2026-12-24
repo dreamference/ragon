@@ -360,6 +360,100 @@ fn a_right_a_folder_above_hands_down_counts_where_it_arrives() {
     refusal(close(&between.join("state"), me(), None), &between, &["group 20", "in place of"]);
 }
 
+const STAFF: &str = "group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000014:staff:20";
+const EVERYBODY: &str = "group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12";
+const PERSON: &str = "user:FFFFEEEE-DDDD-CCCC-BBBB-AAAA000001F5:person:501";
+
+/// Whether a list of these entries is refused on a folder above the state folder, and in it.
+fn list_is_refused(entries: &[(&str, &str)]) -> (bool, bool) {
+    let text: String = entries.iter().map(|(who, what)| format!("{who}:{what}\n")).collect();
+    let refused = |above| nobody_else_writes(&acl_entries(&text, above), &["uid 0"]).is_err();
+    (refused(true), refused(false))
+}
+
+/// Tracker #1838: the first entry that names a right decides.
+#[test]
+fn a_right_denied_before_it_is_allowed_is_not_there() {
+    for right in ["delete_child", "delete", "writesecurity", "chown"] {
+        let (deny, allow) = (format!("deny:{right}"), format!("allow,inherited:{right}"));
+        for (first, second) in [(STAFF, STAFF), (EVERYBODY, STAFF), (EVERYBODY, EVERYBODY), (EVERYBODY, PERSON), (PERSON, PERSON)] {
+            assert_eq!(list_is_refused(&[(first, &deny), (second, &allow)]), (false, false), "{first} {second} {right}");
+            assert_eq!(list_is_refused(&[(second, &allow), (first, &deny)]), (true, true), "allowed first: {first} {second} {right}");
+        }
+    }
+    assert_eq!(list_is_refused(&[(STAFF, "deny:write"), (STAFF, "allow:write")]), (false, false));
+    // Right by right, from as many entries as there are.
+    let both = (STAFF, "allow:delete_child,chown");
+    assert_eq!(list_is_refused(&[(STAFF, "deny:delete_child"), both]), (true, true));
+    assert_eq!(list_is_refused(&[(STAFF, "deny:delete_child"), (EVERYBODY, "deny:chown"), both]), (false, false));
+    assert_eq!(list_is_refused(&[(STAFF, "deny:delete_child"), both, (STAFF, "deny:chown")]), (true, true));
+}
+
+#[test]
+fn a_deny_that_does_not_cover_all_whom_a_later_entry_allows_does_not_count() {
+    let again = "group:FFFFEEEE-DDDD-CCCC-BBBB-AAAA00000014:other:20";
+    for (denied, allowed) in [(STAFF, EVERYBODY), (PERSON, EVERYBODY), (PERSON, STAFF), (STAFF, PERSON), (again, STAFF), ("user:::", "user:::")] {
+        let list = [(denied, "deny:delete_child"), (allowed, "allow:delete_child")];
+        assert_eq!(list_is_refused(&list), (true, true), "{denied} {allowed}");
+    }
+    // What is not known here is no help.
+    for deny in ["deny,newflag:delete_child", "deny:delete_child,newright"] {
+        assert_eq!(list_is_refused(&[(STAFF, deny), (STAFF, "allow:delete_child")]), (true, true), "{deny}");
+    }
+}
+
+/// In the state folder an entry also counts for what is made there later.
+#[test]
+fn a_deny_counts_where_it_is_and_as_far_as_it_is_handed_down() {
+    let down = "allow,file_inherit,directory_inherit:delete_child";
+    for (denies, allow, refused) in [
+        (&["deny,file_inherit,directory_inherit,only_inherit:delete_child"][..], "allow:delete_child", (true, true)),
+        (&["deny,file_inherit,directory_inherit,only_inherit:delete_child"], down, (true, true)),
+        (&["deny:delete_child"], down, (false, true)),
+        (&["deny,file_inherit:delete_child"], down, (false, true)),
+        (&["deny,file_inherit:delete_child", "deny,directory_inherit:delete_child"], down, (false, true)),
+        (&["deny,file_inherit,directory_inherit,limit_inherit:delete_child"], down, (false, true)),
+        (&["deny,file_inherit,directory_inherit:delete_child"], down, (false, false)),
+        (&["deny:delete_child", "deny,file_inherit,directory_inherit,only_inherit:delete_child"], down, (false, false)),
+        (&["deny:delete_child"], "allow,file_inherit,only_inherit:delete_child", (false, true)),
+    ] {
+        let list: Vec<_> = denies.iter().map(|deny| (STAFF, *deny)).chain([(STAFF, allow)]).collect();
+        assert_eq!(list_is_refused(&list), refused, "{denies:?} {allow}");
+    }
+}
+
+/// The same with real lists: the upgrade of the issue, and the Mac's own answer to a deletion.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_access_list_is_read_in_the_order_the_mac_reads_it() {
+    let node = paired("order");
+    run("/bin/chmod", &["+a", "staff deny delete_child"], &node.base);
+    run("/bin/chmod", &["+ai", "staff allow delete_child"], &node.base);
+    assert_eq!(look(&node.base, true).unwrap().aces.len(), 2, "both entries are there");
+    assert_eq!(close(&node.state, me(), None), Ok(()), "an upgrade");
+    run("/bin/chmod", &["+ai", "everyone allow delete_child"], &node.base);
+    refused(&node, &node.base, &["another account (group 12) may change it", "in place of"]);
+    run("/bin/chmod", &["-N"], &node.base);
+    // The pin, and the state folder: a list that lets nobody write is kept.
+    for (path, right) in [(&node.pin, "write"), (&node.state, "add_file")] {
+        run("/bin/chmod", &["+a", &format!("everyone deny {right}")], path);
+        run("/bin/chmod", &["+a", &format!("staff allow {right}")], path);
+        assert_eq!(close(&node.state, me(), None), Ok(()), "{right}");
+        assert_eq!(access(path).unwrap().aces.len(), 2, "{right}");
+        run("/bin/chmod", &["-N"], path);
+    }
+    for denied_first in [true, false] {
+        let folder = node.base.join("folder");
+        std::fs::create_dir_all(folder.join("next")).unwrap();
+        run("/bin/chmod", &["+a", "everyone allow delete_child"], &folder);
+        run("/bin/chmod", &["+a#", if denied_first { "0" } else { "1" }, "everyone deny delete_child"], &folder);
+        let judged = nobody_else_writes(&look(&folder, true).unwrap().aces, &["uid 0"]);
+        let deleted = std::fs::remove_dir(folder.join("next"));
+        assert_eq!((judged.is_ok(), deleted.is_err()), (denied_first, denied_first), "{judged:?} {deleted:?}");
+        run("/bin/chmod", &["-N"], &folder);
+    }
+}
+
 /// The folders above the default state folder, and others that macOS or Homebrew leaves to root.
 /// This reads the Mac the test runs on and changes nothing.
 #[cfg(target_os = "macos")]
