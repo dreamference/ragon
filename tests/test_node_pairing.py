@@ -3647,3 +3647,37 @@ def test_a_machine_that_became_another_node_is_not_paired_under_the_first_ones_l
     monkeypatch.setattr(NodePairing, "ensure_key", classmethod(lambda cls: "ssh-ed25519 AAAA"))
     assert NodePairing.pair_over_session(Session(), held=NODE.replace("1", "9")) is None
     assert "another node than a moment ago. Run this again." in capsys.readouterr().out
+
+
+# -- a refused key says why (#1766) ------------------------------------------------------------------
+
+
+REASON = f"This node follows {PUSH_PRIMARY}. Run `ragon-admin node primary {NODE}` here first."
+
+
+@pytest.mark.parametrize("stream", ["out", "err"])
+def test_a_pairing_by_address_shows_why_the_node_refused_the_key(pairing, capsys, stream):
+    """#1766: a Linux node gives its reason on standard output, and only its errors were shown."""
+    told = f"❌ {REASON}{' The new pairing removes a key.' * 20}\n"
+    refused = answer(1, **{stream: f"{node_pairing.WIPE_TOKEN_PREFIX}secret\n{told}\x1b[2Jcut"})
+    if stream == "err":
+        refused = answer(1, err=told)
+    assert NodePairing.pair_over_session(Session(answer(0, f"{NODE}\nbox\n"), refused)) is None
+    said = capsys.readouterr().out
+    assert "box did not authorise the key" in said and REASON in said
+    assert "secret" not in said and "\x1b" not in said
+
+
+def test_a_push_shows_why_the_secondary_refused_the_key(push_recording, monkeypatch, capsys):
+    from dreamference.node.node_push_session import NodePushSession
+
+    run = NodePushSession.run
+
+    def refuses(self, command, *args, **options):
+        if command.endswith("node authorize"):
+            return answer(1, f"❌ {REASON}\n")
+        return run(self, command, *args, **options)
+
+    monkeypatch.setattr(NodePushSession, "run", refuses)
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert REASON in capsys.readouterr().out
