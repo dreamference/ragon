@@ -1,0 +1,139 @@
+# The cross-check of a published release whose Mac clients and dmgs were built on our own Mac
+# (.github/release-clients-macos.json): GitHub's macOS runners build the same files from the same
+# commit, unsigned, and the last job compares them with the published ones. It publishes nothing;
+# the files stay artifacts of the run.
+#
+# Runs on a push to mac-crosscheck/<version>, a branch that is the release's commit plus this file:
+# release.yml stops once the tag exists, and build-clients.yml on its own stamps no version.
+#
+# The bytes may differ (another Xcode, another build folder) and are only reported. The program
+# files' names, version, architecture, minimum macOS and linked libraries, and the dmgs' file lists,
+# must be the same.
+name: Mac cross-check
+
+on:
+  push:
+    branches: ["mac-crosscheck/**"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          version="${GITHUB_REF_NAME#mac-crosscheck/}"
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]] || { echo "::error::no version in $GITHUB_REF_NAME"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  clients:
+    needs: version
+    uses: ./.github/workflows/build-clients.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      macos_runner: github
+      targets: '["aarch64-apple-darwin","x86_64-apple-darwin"]'
+      sign: false
+
+  dmgs:
+    needs: [version, clients]
+    uses: ./.github/workflows/mac-preview.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      client_run_id: this
+      sign: false
+
+  compare:
+    needs: [version, clients, dmgs]
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: hosted-raw
+      - name: Compare with the published files
+        run: |
+          set -uo pipefail
+          mkdir hosted published
+          find hosted-raw -type f -exec mv {} hosted/ \;
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -D published \
+            -p '*-apple-darwin.gz' -p 'ragon-*-apple-darwin.sha256sums' -p '*-preview.dmg' || exit 1
+          bad=0
+          # same WHAT HOSTED PUBLISHED: one row; an empty or different value fails the job.
+          same() {
+            if [[ -n "$2" && "$2" == "$3" ]]; then echo "| $1 | same | $(head -c 90 <<< "$2" | tr '\n' ' ') |"
+            else echo "| $1 | **DIFFERENT** | hosted: $(tr '\n' ' ' <<< "$2" | head -c 600) / published: $(tr '\n' ' ' <<< "$3" | head -c 600) |"; bad=1; fi
+          }
+          digest() { shasum -a 256 "$1" | cut -d' ' -f1; }
+          bytes() {
+            if [[ "$(digest "hosted/$1")" == "$(digest "published/$1")" ]]; then echo "| $1 bytes | same | |"
+            else echo "| $1 bytes | differ | $(stat -f %z "hosted/$1") / $(stat -f %z "published/$1") |"; fi
+          }
+          # The minimum macOS, from either of the two load commands that can hold it.
+          minimum() { otool -l "$1" | awk '/LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX/{f=1} f&&($1=="minos"||$1=="version"){print $2; exit}'; }
+          libraries() { otool -L "$1" | tail -n +2 | awk '{print $1}' | sort -u; }
+          program() { # NAME HOSTED PUBLISHED
+            same "$1 architecture" "$(lipo -archs "$2")" "$(lipo -archs "$3")"
+            same "$1 minimum macOS" "$(minimum "$2")" "$(minimum "$3")"
+            same "$1 libraries" "$(libraries "$2")" "$(libraries "$3")"
+          }
+          compare() {
+            echo "| point | result | value (hosted / published where they differ) |"
+            echo "|---|---|---|"
+            same "file names" "$(cd hosted && ls | sort)" "$(cd published && ls | sort)"
+            local f name side mount
+            for f in $(cd published && ls *.gz); do
+              [[ -f "hosted/$f" ]] || continue
+              name="${f%.gz}"
+              bytes "$f"
+              for side in hosted published; do gunzip -c "$side/$f" > "$side-$name"; chmod +x "$side-$name"; done
+              program "$name" "hosted-$name" "published-$name"
+              if [[ "$name" == ragon-aarch64-apple-darwin || "$name" == ragon-x86_64-apple-darwin ]]; then
+                same "$name --version" "$("./hosted-$name" --version 2>&1)" "$("./published-$name" --version 2>&1)"
+              fi
+            done
+            for f in $(cd published && ls *.sha256sums); do
+              [[ -f "hosted/$f" ]] || continue
+              same "$f names" "$(awk '{print $2}' "hosted/$f" | sort)" "$(awk '{print $2}' "published/$f" | sort)"
+            done
+            for f in $(cd published && ls *.dmg); do
+              [[ -f "hosted/$f" ]] || continue
+              bytes "$f"
+              for side in hosted published; do
+                mount="$PWD/mnt-$side-$f"; mkdir "$mount"
+                hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$side/$f" >&2 || bad=1
+                (cd "$mount" && find . -not -path './.*' | sort) > "$side-$f.files"
+              done
+              same "$f number of files" "$(wc -l < "hosted-$f.files")" "$(wc -l < "published-$f.files")"
+              if diff "hosted-$f.files" "published-$f.files" > "$f.diff"; then echo "| $f file list | same | |"
+              else echo "| $f file list | **DIFFERENT** | $(head -20 "$f.diff" | tr '\n|' '  ') |"; bad=1; fi
+              h="$(echo "$PWD/mnt-hosted-$f"/*.app)"; p="$(echo "$PWD/mnt-published-$f"/*.app)"
+              for key in CFBundleShortVersionString LSMinimumSystemVersion CFBundleIdentifier; do
+                same "$f $key" "$(plutil -extract "$key" raw "$h/Contents/Info.plist")" "$(plutil -extract "$key" raw "$p/Contents/Info.plist")"
+              done
+              for name in $(cd "$p/Contents" && find MacOS Resources -type f -perm -u+x -exec sh -c 'file -b "$1" | grep -q Mach-O && echo "$1"' _ {} \; | tr ' ' '?'); do
+                same "$f $name architecture" "$(lipo -archs "$h/Contents/"$name)" "$(lipo -archs "$p/Contents/"$name)"
+                same "$f $name minimum macOS" "$(minimum "$h/Contents/"$name)" "$(minimum "$p/Contents/"$name)"
+              done
+              hdiutil detach -quiet "$PWD/mnt-hosted-$f" >&2; hdiutil detach -quiet "$PWD/mnt-published-$f" >&2
+            done
+          }
+          compare > crosscheck.md
+          { echo "Hosted build of $VERSION at $GITHUB_SHA, $(xcodebuild -version | tr '\n' ' ')"; echo; cat crosscheck.md; } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$bad"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mac-crosscheck
+          path: |
+            crosscheck.md
+            *.files
+            *.diff
