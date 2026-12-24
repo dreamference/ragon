@@ -496,7 +496,7 @@ def test_pair_reuses_a_working_record_and_records_the_overlay_name(prov, monkeyp
         pin_host_keys=lambda c, i, k: True,
         run=lambda c, r, *a: SimpleNamespace(returncode=0),
         is_overlay_name=lambda c, a: True,
-        _update=lambda c, r: saved.append(r) or True,
+        _update=lambda c, r, *_fields: saved.append(r) or True,
     )
     prov.bundle = None
     assert prov._step_pair(NODE, _Session()) is True
@@ -514,7 +514,7 @@ def test_pair_over_the_session_when_no_record_and_when_it_fails(prov, monkeypatc
         monkeypatch,
         pair_over_session=lambda c, s, held: record,
         is_overlay_name=lambda c, a: False,
-        _update=lambda c, r: True,
+        _update=lambda c, r, *_fields: True,
     )
     assert prov._step_pair(NODE, _Session()) is True
     assert prov.results[NODE]["paired_record"] is record
