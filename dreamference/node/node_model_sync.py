@@ -26,6 +26,8 @@ from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Final
 
+from dreamference.link_or_copy import link_or_copy
+
 SYNC_PROTOCOL: Final[bytes] = b"RAGON-MODEL-SYNC 2"
 REFUSED: Final[int] = 2
 GIT_HASH_LENGTH: Final[int] = 40
@@ -44,7 +46,7 @@ SNAPSHOTS: Final[str] = "snapshots"
 PARENT: Final[str] = ".."
 _SLASH: Final[str] = "/"
 _BACKSLASH: Final[str] = "\\"
-WINDOWS_OS_NAME: Final[str] = "nt"
+_WINDOWS_PATH: Final[re.Pattern] = re.compile(r"[\\:]")  # one name in a tar, a path on Windows
 
 
 def _say(text: str) -> None:
@@ -503,23 +505,27 @@ class NodeModelSync:
     def _extract_all(
         cls, archive: tarfile.TarFile, staging: Path, root: Path, allowed: set, size: int
     ) -> str | None:
-        """Extracts each member that passes `_refusal`; returns the first refusal, if any."""
+        """Extracts each member that passes `_refusal`; returns the first refusal, if any.
+
+        The links are made last: where an account may make none, the file itself gets the second
+        name, and in the stream a snapshot comes before its blobs.
+        """
         carried = 0
+        links = []
         for member in archive:
             carried += member.size if member.isreg() else 0
             refusal = cls._refusal(member, carried, size, root, allowed)
             if refusal:
                 return refusal
-            # `data` also refuses devices and odd modes.
-            archive.extract(member, staging, filter="data")
-            if os.name == WINDOWS_OS_NAME and member.issym() and _SLASH in member.linkname:
-                extracted = staging.joinpath(*PurePosixPath(member.name).parts)
-                target_rel = Path(member.linkname)
-                extracted.unlink()
-                extracted.symlink_to(
-                    target_rel,
-                    target_is_directory=(extracted.parent / target_rel).is_dir(),
-                )
+            if member.issym():
+                links.append(tarfile.data_filter(member, str(staging)))
+            else:
+                # `data` also refuses devices and odd modes.
+                archive.extract(member, staging, filter="data")
+        for member in links:
+            link = staging.joinpath(*PurePosixPath(member.name).parts)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link_or_copy(link, Path(member.linkname))
         return None
 
     @classmethod
@@ -567,6 +573,7 @@ class NodeModelSync:
                 or not rest[1:]
                 or target[:-1] != (PARENT,) * len(rest) + (BLOBS,)
                 or target[-1] in (".", PARENT)
+                or _WINDOWS_PATH.search(target[-1])
             ):
                 return False
         place = root.joinpath(*parts)

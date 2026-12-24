@@ -593,6 +593,10 @@ def test_the_patches_stay_small():
     # Tracker #310 adds another 579 bytes to 0042 for the optional replacement password.
     # Keep the allowance specific to 0042 so it gives the rest of the series no extra room.
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
+    # The terminal reads the active advisor hook status while its final JSON is pending.
+    assert sizes.pop("0062-advisor-stream.patch") <= 1020
+    # The app-server sends the hook's preview to the thread's subscribed windows.
+    assert sizes.pop("0064-advisor-ui-progress.patch") <= 4600
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
     assert sign_in_growth <= 1_417
     # #878: 0049 also keeps both cloud task loggers' file under CODEX_HOME, out of the user's checkout.
@@ -2736,3 +2740,177 @@ def test_a_standalone_rustc_works_without_a_rustup_home(tmp_path, monkeypatch):
     monkeypatch.setenv("RUSTUP_HOME", str(tmp_path / "no-such-home"))
     assert _rustc_works()
     assert not (tmp_path / "no-such-home").exists()
+
+
+@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+def test_missing_bubblewrap_gives_no_bundled_copy_warning_and_approval_names_ragon(
+    tmp_path, monkeypatch
+):
+    # Tracker #1359: without bubblewrap on Linux, Codex's startup check claimed a bundled
+    # bubblewrap was used while Ragon's own session note truthfully said Ragon ships no copy and
+    # named `sudo apt install bubblewrap`; the approval prompt also named Codex instead of Ragon.
+    from dreamference.runner.codex_test_runner import CodexTestRunner
+
+    if Path(RUSTUP_HOME).is_dir():
+        monkeypatch.setenv("RUSTUP_HOME", RUSTUP_HOME)
+    export = tmp_path / "src"
+    assert CodexBrandedBuilder.prepare_source(str(export))
+
+    if sys.platform == "linux" and RUSTC_WORKS:
+        bwrap_src = (export / "codex-rs" / "sandboxing" / "src" / "bwrap.rs").read_text(
+            encoding="utf-8"
+        )
+        userns_src = (export / "codex-rs" / "ragon" / "src" / "userns.rs").read_text(
+            encoding="utf-8"
+        )
+        bwrap_prod = bwrap_src[: bwrap_src.index("\n#[cfg(test)]")].replace(
+            "use codex_protocol::", "use crate::codex_protocol::"
+        )
+        userns_prod = userns_src[: userns_src.index("\n#[cfg(test)]")]
+        (tmp_path / "bwrap_real.rs").write_text(
+            "use crate::{libc, which};\n" + bwrap_prod, encoding="utf-8"
+        )
+        (tmp_path / "userns_real.rs").write_text(userns_prod, encoding="utf-8")
+        harness = tmp_path / "sandbox_notice_probe.rs"
+        harness.write_text(
+            """
+pub mod codex_protocol {
+    pub mod models {
+        pub struct PermissionProfile;
+        impl PermissionProfile {
+            pub fn to_runtime_permissions(&self) -> ((), ()) {
+                ((), ())
+            }
+        }
+    }
+}
+pub mod policy_transforms {
+    pub fn should_require_platform_sandbox(_fs: &(), _net: (), _managed: bool) -> bool {
+        true
+    }
+}
+pub mod libc {
+    pub const F_GETFL: i32 = 3;
+    pub const F_SETFL: i32 = 4;
+    pub const O_NONBLOCK: i32 = 0o4000;
+    unsafe extern "C" {
+        pub fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+}
+pub mod which {
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    pub fn which_in_all(
+        name: &str,
+        paths: Option<OsString>,
+        _cwd: &Path,
+    ) -> Result<std::vec::IntoIter<PathBuf>, ()> {
+        let found: Vec<PathBuf> = paths
+            .map(|joined| {
+                std::env::split_paths(&joined)
+                    .map(|dir| dir.join(name))
+                    .filter(|cand| {
+                        cand.is_file()
+                            && cand
+                                .metadata()
+                                .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(found.into_iter())
+    }
+}
+pub mod airgapped {
+    pub const ENV_VAR: &str = "DREAMFERENCE_AIRGAPPED";
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Level {
+        Off,
+        On,
+    }
+}
+#[allow(dead_code)]
+#[path = "bwrap_real.rs"]
+mod bwrap;
+#[allow(dead_code)]
+#[path = "userns_real.rs"]
+mod userns;
+
+fn main() {
+    let profile = codex_protocol::models::PermissionProfile;
+    let upstream_warning = bwrap::system_bwrap_warning(&profile);
+    let ragon_lines = userns::startup_lines_now(false);
+    println!("UPSTREAM={upstream_warning:?}");
+    for line in &ragon_lines {
+        println!("RAGON={line}");
+    }
+}
+""",
+            encoding="utf-8",
+        )
+        binary = tmp_path / "sandbox_notice_probe"
+        build = subprocess.run(
+            ["rustc", "--edition", "2024", str(harness), "-o", str(binary)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert build.returncode == 0, build.stderr[-2000:]
+
+        empty_bin = tmp_path / "empty-bin"
+        empty_bin.mkdir()
+        clean_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("CODEX_THREAD_ID", "CODEX_SANDBOX", "RAGON_UPSTREAM_TESTS")
+        }
+        clean_env["PATH"] = str(empty_bin)
+        run = subprocess.run(
+            [str(binary)],
+            cwd=str(tmp_path),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert run.returncode == 0, run.stderr[-2000:]
+        assert "UPSTREAM=None" in run.stdout, run.stdout
+        assert "bundled bubblewrap" not in run.stdout
+        assert (
+            "ragon's sandbox cannot start on this machine: bubblewrap is not installed."
+            in run.stdout
+        )
+        assert "Ragon ships no copy" in run.stdout
+        assert "sudo apt install bubblewrap" in run.stdout
+
+        # Upstream Codex test runs (`RAGON_UPSTREAM_TESTS=1`) keep the probe helper active so
+        # `exec-server` skips its bubblewrap tests on hosts without bubblewrap.
+        upstream_test_env = {**clean_env, "RAGON_UPSTREAM_TESTS": "1"}
+        upstream_run = subprocess.run(
+            [str(binary)],
+            cwd=str(tmp_path),
+            env=upstream_test_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert upstream_run.returncode == 0, upstream_run.stderr[-2000:]
+        assert "UPSTREAM=Some(" in upstream_run.stdout
+
+    approval = (
+        export / "codex-rs" / "tui" / "src" / "bottom_pane" / "approval_overlay.rs"
+    ).read_text(encoding="utf-8")
+    for fn_name in ("fn exec_options(", "fn patch_options("):
+        body = approval[approval.index(fn_name) :]
+        body = body[: body.index("\n}\n")]
+        assert '"No, and tell Ragon what to do differently"' in body, fn_name
+        assert '"No, and tell Codex what to do differently"' not in body, fn_name
+
+    assert CodexTestRunner.apply_test_overlay(str(export))
+    offending_snaps = [
+        str(snap.relative_to(export / "codex-rs"))
+        for snap in (export / "codex-rs" / "tui").rglob("*.snap")
+        if "tell Codex what to do" in snap.read_text(encoding="utf-8")
+    ]
+    assert offending_snaps == []

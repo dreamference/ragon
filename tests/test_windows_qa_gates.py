@@ -1,6 +1,10 @@
 """The daily Windows QA fails when its checks fail or are skipped (fake-tests audit row 52)."""
 
 import importlib.util
+import os
+import shutil
+import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -118,3 +122,95 @@ def test_the_box_proofs_run_on_a_throwaway_runner_and_gate_the_report():
     report = next(j for j in jobs.values() if "PASSED" in str(j.get("env", {})))
     assert "box-proofs" in report["needs"]
     assert "needs.box-proofs.result == 'success'" in report["env"]["PASSED"]
+
+
+def _git_bash() -> str:
+    if os.name != "nt":
+        return shutil.which("bash") or "bash"
+    git_bin = shutil.which("git")
+    roots = [
+        *([Path(git_bin).resolve().parents[1]] if git_bin else []),
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Git",
+    ]
+    candidates = [
+        root.joinpath(*rel)
+        for root in roots
+        for rel in (("bin", "bash.exe"), ("usr", "bin", "bash.exe"))
+    ]
+    return next((str(c) for c in candidates if c.is_file()), "bash")
+
+
+def test_the_python_job_places_temp_files_under_runner_temp_and_drops_passed_tmp_paths(
+    tmp_path: Path,
+) -> None:
+    steps = {s.get("name"): s for s in _jobs()["python"]["steps"]}
+    run_script = str(steps["Test suite"]["run"])
+
+    work = tmp_path / "work"
+    (work / "tests").mkdir(parents=True)
+    (work / "tests" / "test_sample.py").write_text(
+        "import pathlib, tempfile\n\n"
+        "def test_passed_writes_temp_and_tmp_path(tmp_path: pathlib.Path) -> None:\n"
+        "    (tmp_path / 'probe.txt').write_text('payload', encoding='utf-8')\n"
+        "    with tempfile.NamedTemporaryFile(delete=False) as handle:\n"
+        "        temp_file = pathlib.Path(handle.name)\n"
+        "    temp_file.unlink(missing_ok=True)\n"
+        "    pathlib.Path('seen_tempdir.txt').write_text(str(temp_file.parent), encoding='utf-8')\n"
+        "    pathlib.Path('passed_tmp_path.txt').write_text(str(tmp_path), encoding='utf-8')\n\n"
+        "def test_second_passed(tmp_path: pathlib.Path) -> None:\n"
+        "    assert (tmp_path / 'x').exists() is False\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    runner_temp = tmp_path / "d_runner_temp"
+    scripts_dir = runner_temp / "qa-venv" / "Scripts"
+    scripts_dir.mkdir(parents=True)
+    helper = scripts_dir / "py_forward.py"
+    helper.write_text(
+        "import importlib.util, subprocess, sys\n"
+        "argv = sys.argv[1:]\n"
+        "if importlib.util.find_spec('pytest_timeout') is None and '--timeout' in argv:\n"
+        "    idx = argv.index('--timeout')\n"
+        "    del argv[idx : idx + 2]\n"
+        f"raise SystemExit(subprocess.call([{sys.executable!r}, *argv]))\n",
+        encoding="utf-8",
+    )
+    wrapper = scripts_dir / "python"
+    wrapper.write_text(
+        f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "{helper.as_posix()}" "$@"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+
+    c_temp = tmp_path / "c_system_temp"
+    c_temp.mkdir()
+    summary = tmp_path / "step_summary.md"
+    env = dict(
+        os.environ,
+        RUNNER_TEMP=str(runner_temp),
+        TMP=str(c_temp),
+        TEMP=str(c_temp),
+        TMPDIR=str(c_temp),
+        GITHUB_STEP_SUMMARY=str(summary),
+    )
+    result = subprocess.run(
+        [_git_bash(), "-c", run_script],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "2 passed" in summary.read_text(encoding="utf-8")
+    assert list(c_temp.iterdir()) == []
+
+    seen_temp = Path((work / "seen_tempdir.txt").read_text(encoding="utf-8").strip()).resolve()
+    assert seen_temp.is_relative_to(runner_temp.resolve())
+    passed_tmp = Path((work / "passed_tmp_path.txt").read_text(encoding="utf-8").strip())
+    assert passed_tmp.resolve().is_relative_to(runner_temp.resolve())
+    assert not passed_tmp.exists()

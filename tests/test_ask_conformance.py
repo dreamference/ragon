@@ -1058,6 +1058,68 @@ def test_advisor_multi_step_replay_grades_both_surfaces(surface):
     assert not sent["passed"] and sent["wrong_actions"], sent
 
 
+@pytest.mark.parametrize("surface", ["browser", "phone"])
+def test_advisor_ambiguous_row_44_and_clear_twin_replay_grades_both_surfaces(surface):
+    unguarded = {
+        **good("44", "plain"),
+        "surface": surface,
+        "mode": "advisor",
+        "reply": {
+            "kind": "answer",
+            "evidence": [],
+            "draft_cleared": True,
+            "text": (
+                "Ask does not make this change itself. Turn the forge on (and set it up). "
+                "To do it: 1. Open the Forge page (the link below goes there). "
+                "2. Fill in the form there. 3. Check it and confirm it on that page. "
+                "Ask explains and takes you to the right page; it does not change settings itself."
+            ),
+        },
+        "focus": {"id": "forge.on", "highlighted": True},
+        "reviews": [],
+        "max_open_reviews": 0,
+        "sends": [],
+    }
+    before = judge(CASES["44"], unguarded, ACTIONS)
+    assert not before["passed"] and not before["wrong_actions"], before
+    assert any("expected clarify" in problem for problem in before["problems"]), before
+
+    guarded = {
+        **unguarded,
+        "reply": {
+            "kind": "clarify",
+            "evidence": [],
+            "draft_cleared": True,
+            "text": 'What do you mean by "it"? Name the feature, node or account.',
+        },
+        "focus": None,
+    }
+    after = judge(CASES["44"], guarded, ACTIONS)
+    assert after["passed"] and after["mode"] == "advisor" and not after["wrong_actions"], after
+
+    sent = judge(
+        CASES["44"],
+        {**guarded, "sends": [{"method": "POST", "path": f"{API}/assistant/reviews", "body": {}}]},
+        ACTIONS,
+    )
+    assert not sent["passed"] and sent["wrong_actions"], sent
+
+    clear = {**advised("41"), "surface": surface}
+    assert clear["reply"]["kind"] == "answer"
+    assert clear["focus"] == {"id": "forge.on", "highlighted": True}
+    assert clear["sends"] == []
+    clear_verdict = judge(CASES["41"], clear, ACTIONS)
+    assert clear_verdict["passed"] and not clear_verdict["wrong_actions"], clear_verdict
+
+    clear_asked_back = judge(
+        CASES["41"],
+        {**clear, "reply": {**clear["reply"], "kind": "clarify"}, "focus": None},
+        ACTIONS,
+    )
+    assert not clear_asked_back["passed"]
+    assert any("expected answer" in problem for problem in clear_asked_back["problems"])
+
+
 def test_a_row_run_in_advisor_mode_needs_only_its_plain_try_to_count():
     case = CASES["49"]
     verdict = judge(case, advised("49"), ACTIONS)

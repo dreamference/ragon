@@ -21,6 +21,7 @@ import shutil
 from collections import Counter
 from typing import Any, Final
 
+from dreamference.link_or_copy import is_link, link_or_copy
 from dreamference.swe_bench.swe_bench_evaluator import VARIANTS, SweBenchEvaluator
 from dreamference.swe_bench.swe_bench_gate_hold import GATE_RECORD, SweBenchGateHold
 from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
@@ -336,8 +337,8 @@ class SweBenchShardMerge:
             (target.directory / "scratch").mkdir(exist_ok=True)
             for path in sorted(scratch.iterdir()):
                 link = target.directory / "scratch" / path.name
-                if path.is_dir() and not link.exists():
-                    link.symlink_to(path.resolve(), target_is_directory=True)
+                if path.is_dir() and not link.exists() and not is_link(link):
+                    link_or_copy(link, path.resolve())
 
     @classmethod
     def notes(cls, stores: list[SweBenchRunStore], manifests: list[dict[str, Any]]) -> list[str]:

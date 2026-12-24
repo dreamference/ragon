@@ -124,9 +124,13 @@ impl Session {
         fs::write(&transcript, self.lines.join("\n")).unwrap();
         let told = json!({"home": self.dir.join("advisor"), "url": self.node.url(), "said": said,
             "input": {"session_id": "s1", "transcript_path": transcript, "cwd": self.dir, "tool_use_id": id}});
+        // Only the test that counts git's starts puts a program there.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&path))).unwrap();
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "a_hook_process_when_told_to"])
             .env(HOOK, told.to_string())
+            .env("PATH", path)
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
@@ -376,4 +380,24 @@ fn a_pass_that_could_not_be_saved_is_recorded_by_the_next_hook() {
     s.runs("ls", 0);
     s.runs("ls", 0);
     assert_eq!(s.retries(), 1);
+}
+
+/// Bug #1479: Codex runs the hook after every tool. The first one saves the session's start; the later ones
+/// that ask nothing start no git.
+#[test]
+fn only_the_first_hook_of_a_session_starts_git() {
+    let mut s = Session::new();
+    let started = s.dir.join("git-started");
+    let script = s.dir.join("bin/git");
+    fs::create_dir(s.dir.join("bin")).unwrap();
+    fs::write(&script, format!("#!/bin/sh\necho \"$*\" >>'{}'\necho 1111\n", started.display())).unwrap();
+    fs::set_permissions(&script, Permissions::from_mode(0o755)).unwrap();
+    s.runs("ls", 0);
+    let first = fs::read_to_string(&started).unwrap();
+    assert!(first.contains("rev-parse HEAD"), "{first}");
+    assert_eq!(s.state()["head"], "1111");
+    for _ in 0..3 {
+        s.runs("ls", 0);
+    }
+    assert_eq!(fs::read_to_string(&started).unwrap(), first);
 }

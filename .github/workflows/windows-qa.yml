@@ -140,7 +140,11 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          "$RUNNER_TEMP/qa-venv/Scripts/python" -m pytest tests/ -q -rfE -p no:cacheprovider --timeout 300 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+          # Hosted Windows runners have ~25 GB free on C: (shared with the runner's _diag blocks)
+          # and ~219 GB free on D: ($RUNNER_TEMP): keep pytest and tempfile off C: and drop passed tmp_paths.
+          tmp_dir="$("$RUNNER_TEMP/qa-venv/Scripts/python" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pytest-tmp"; p.mkdir(parents=True, exist_ok=True); print(p)')" || exit 1
+          export TMP="$tmp_dir" TEMP="$tmp_dir" TMPDIR="$tmp_dir"
+          "$RUNNER_TEMP/qa-venv/Scripts/python" -m pytest tests/ -q -rfE -p no:cacheprovider -o tmp_path_retention_policy=failed --timeout 300 2>&1 | tee "$RUNNER_TEMP/pytest.log"
           code=${PIPESTATUS[0]}
           {
             echo "### Python test suite on Windows (exit $code; gating)"

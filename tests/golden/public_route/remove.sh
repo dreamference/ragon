@@ -44,6 +44,12 @@ if [ -f "$state/original/fresh" ] && [ -f "$manifest" ]; then
     if grep -Fq "ragon-public-route" "$cfg.ragon-orig" 2>/dev/null; then rm "$cfg.ragon-orig"; fi
 elif [ -d "$state/original" ]; then
     restore cfg "$cfg"
+    # Remote access, when it is set up here, still has its own lines to keep.
+    if [ ! -f "$manifest" ]; then
+        rm -f /etc/systemd/system/haproxy.service.d/ragon-ipv6.conf
+        rmdir /etc/systemd/system/haproxy.service.d 2>/dev/null || true
+        systemctl daemon-reload
+    fi
     if [ -f "$state/original/active" ]; then
         haproxy -c -q -f "$cfg"
         systemctl restart haproxy

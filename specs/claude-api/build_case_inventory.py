@@ -248,6 +248,19 @@ CLAUDE_KNOWN = (
         r"messages\.<\w+MessageParam>\.content\.<(ContainerUpload|Fallback)BlockParam>.*",
         UNSUPPORTED,
     ),
+    (
+        r"messages\.<\w+MessageParam>\.content\.((<(Request)?Document(Block|BlockParam)>"
+        r"|<WebFetchToolResultBlockParam>\.content\.<WebFetchBlockParam>\.content)\.source"
+        r"\.<ContentBlockSource>\.content\.)?<ImageBlockParam>\.source\.<Base64ImageSource>"
+        r"\.media_type\.=image/gif",
+        UNSUPPORTED,
+    ),
+    (
+        r"messages\.<\w+MessageParam>\.content\.<WebFetchToolResultBlockParam>\.content"
+        r"\.<WebFetchBlockParam>\.content\.source\.<ContentBlockSource>\.content"
+        r"\.<ImageBlockParam>.*",
+        UNSUPPORTED,
+    ),
     (r"400:(available_tools_limit_exceeded|image_dimensions_too_large)", UNSUPPORTED),
     (rf"<Message>(\.<Raw\w+Event>({STREAM_PARTS})?)?", WORKS),
     (r"<Message>\.<RawContentBlockDeltaEvent>\.delta\.<SignatureDelta>(\.signature)?", PARTLY),

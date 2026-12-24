@@ -2025,13 +2025,30 @@ fn advertised_by(host: &str, own_id: Option<&str>, browser: &dyn Browser) -> Opt
 
 /// How long each node took to list its model on `/v1/models`, asked of all at once; `None` for
 /// one that did not answer within two seconds. A node busy with other sessions answers later, so
-/// this is the load the client can see: nothing that changes minute to minute is advertised.
-async fn answer_times(adverts: &[Advert]) -> Vec<Option<Duration>> {
+/// this is the load the client can see: nothing that changes minute to minute is advertised. With
+/// each comes whether the node refuses turns now ([`refuses_turns`]).
+async fn answer_times(adverts: &[Advert]) -> Vec<(Option<Duration>, bool)> {
     let asks = adverts.iter().map(|advert| async move {
-        let started = Instant::now();
-        listed(&advert.node).await.0.map(|_| started.elapsed())
+        let host = advert.node.model_url();
+        let timed = async {
+            let started = Instant::now();
+            listed(&advert.node).await.0.map(|_| started.elapsed())
+        };
+        futures::join!(timed, refuses_turns(&host))
     });
     futures::future::join_all(asks).await
+}
+
+/// Whether the node's gate says that it refuses turns (`closed`: a benchmark holds the model),
+/// though it still lists its model. No clear answer, as from a node without a gate, is no refusal.
+async fn refuses_turns(host: &str) -> bool {
+    let ask = async {
+        let route = crate::destination::require_direct(host, &locator::codex_home()?).ok()?;
+        let client = route.apply(crate::proxy::direct_client_builder(Duration::from_secs(2))).build().ok()?;
+        let answer = client.get(format!("{}/ragon-gate", host.trim_end_matches('/'))).send().await.ok()?;
+        answer.json::<serde_json::Value>().await.ok()
+    };
+    ask.await.is_some_and(|gate| gate["state"] == "closed")
 }
 
 /// The least loaded of `adverts`, given how long each took to answer ([`answer_times`]): the
@@ -2047,9 +2064,12 @@ pub fn pick_least_loaded(adverts: &[Advert], timings: &[Option<Duration>]) -> Op
 }
 
 /// What the session uses of `adverts` given their answer times: the least loaded, for this
-/// session only (never remembered), with the line that says so; `None` when none answered.
-fn session_pick(adverts: &[Advert], timings: &[Option<Duration>]) -> Option<Resolution> {
-    let advert = pick_least_loaded(adverts, timings)?;
+/// session only (never remembered), with the line that says so; `None` when none answered. One that
+/// refuses turns is used only when every other one does too: its answer says until when.
+fn session_pick(adverts: &[Advert], answers: &[(Option<Duration>, bool)]) -> Option<Resolution> {
+    let taking: Vec<_> = answers.iter().map(|(took, refuses)| took.filter(|_| !refuses)).collect();
+    let all: Vec<_> = answers.iter().map(|(took, _)| *took).collect();
+    let advert = pick_least_loaded(adverts, &taking).or_else(|| pick_least_loaded(adverts, &all))?;
     let note = least_loaded_note(&advert.node, adverts.len());
     Some(Resolution::Found { advert, remember: false, note: Some(note) })
 }
@@ -3604,12 +3624,44 @@ mod tests {
         ));
         // The pick is used for the session only, never remembered, and says so.
         let ms = |n| Some(Duration::from_millis(n));
-        let Some(Resolution::Found { advert, remember, note: Some(note) }) = session_pick(&[spark1(), spark2()], &[ms(30), ms(5)]) else {
+        let Some(Resolution::Found { advert, remember, note: Some(note) }) = session_pick(&[spark1(), spark2()], &[(ms(30), false), (ms(5), false)]) else {
             panic!("no pick")
         };
         assert_eq!((advert, remember), (spark2(), false));
         assert!(note.contains("spark-2") && note.contains("for this session") && note.contains("ragon node use"));
-        assert_eq!(session_pick(&[spark1(), spark2()], &[None, None]), None);
+        assert_eq!(session_pick(&[spark1(), spark2()], &[(None, false), (None, true)]), None);
+    }
+
+    #[test]
+    async fn a_node_that_refuses_turns_is_not_picked_while_another_takes_them() {
+        // tracker #1679: it lists its model all the same, and the first turn ended with a 503.
+        let gate = |state: &str| serde_json::json!({ "gate": { "gate": "ragon", "state": state } });
+        let (closed, asked) = machine(gate("closed")).await;
+        let (open, _) = machine(gate("open")).await;
+        let (paused, _) = machine(gate("paused")).await; // a paused run lets the others in
+        let (gateless, _) = machine(serde_json::Value::Null).await;
+        let at = |advert: Advert, on: &Node| up_and_off(&advert, on).0;
+        let picked = |adverts: &[Advert], answers: &[(Option<Duration>, bool)]| match session_pick(adverts, answers) {
+            Some(Resolution::Found { advert, .. }) => advert.node.model_port,
+            other => panic!("{other:?}"),
+        };
+        for takes in [&open, &paused, &gateless] {
+            // Either of the two may answer first, and either has the smaller id.
+            for adverts in [[at(spark1(), &closed), at(spark2(), takes)], [at(spark1(), takes), at(spark2(), &closed)]] {
+                let mut answers = answer_times(&adverts).await;
+                assert!(answers.iter().all(|(took, _)| took.is_some()), "{answers:?}");
+                assert_eq!(picked(&adverts, &answers), takes.model_port);
+                // Also when the one that refuses is by far the quickest.
+                for (answer, advert) in answers.iter_mut().zip(&adverts) {
+                    answer.0 = Some(Duration::from_millis(if advert.node.model_port == closed.model_port { 1 } else { 900 }));
+                }
+                assert_eq!(picked(&adverts, &answers), takes.model_port);
+            }
+        }
+        assert!(asked.lock().unwrap().iter().any(|path| path == "/ragon-gate"));
+        // Every one refuses: one is used all the same, and its refusal names the benchmark.
+        let both = [at(spark1(), &closed), at(spark2(), &closed)];
+        assert_eq!(picked(&both, &answer_times(&both).await), closed.model_port);
     }
 
     #[test]
@@ -3985,6 +4037,7 @@ mod tests {
     }
 
     /// A machine that says who it is and serves a model; it records the path of every request.
+    /// `info["gate"]` is what its gate says of itself; without it there is none.
     async fn machine(info: serde_json::Value) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         machine_at(0, info)
     }
@@ -4010,6 +4063,7 @@ mod tests {
                     "/ragon/v1/info" if info == "refused" => ("403 Forbidden", "{}".to_string()),
                     "/ragon/v1/info" if !info.is_null() => ("200 OK", info.to_string()),
                     "/v1/models" => ("200 OK", r#"{"data":[{"id":"m","max_model_len":32768}]}"#.to_string()),
+                    "/ragon-gate" if info["gate"].is_object() => ("200 OK", info["gate"].to_string()),
                     _ => ("404 Not Found", "{}".to_string()),
                 };
                 let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -5877,7 +5931,7 @@ mod tests {
                 assert!(holds("machine.pem") && door_holds("cluster.pem"));
             }
             "found" => {
-                assert!(answer_times(std::slice::from_ref(&advert)).await[0].is_some(), "it serves");
+                assert!(answer_times(std::slice::from_ref(&advert)).await[0].0.is_some(), "it serves");
                 let (model, door) = listed(&node).await;
                 let line = list_lines_at(&Inputs::default(), std::slice::from_ref(&advert), &[model], &[door]).remove(0);
                 assert!(line.starts_with("  fixture  https://fixture.local/v1  stub (4096 tokens)  Ragon "), "{line}");
@@ -5936,7 +5990,7 @@ mod tests {
                 hold("machine.pem");
                 let (model, door) = listed(&node).await;
                 assert!(model.is_none() && door.is_none(), "a list shows no model of a machine that is not the paired one");
-                assert!(answer_times(std::slice::from_ref(&advert)).await[0].is_none(), "nor does it count as answering");
+                assert!(answer_times(std::slice::from_ref(&advert)).await[0].0.is_none(), "nor does it count as answering");
                 let refused = search(&remembered, &nobody, true).await.unwrap_err();
                 assert!(refused.is::<crate::auth::pin::Replaced>(), "{refused}");
                 assert!(holds("machine.pem") && !at_door.exists());
@@ -5948,7 +6002,7 @@ mod tests {
                 crate::auth::pin::meet(&home, "fixture.local", "former-id", &former).unwrap();
                 let (model, door) = listed(&node).await;
                 assert!(model.is_none() && door.is_none(), "a list shows no model of it");
-                assert!(answer_times(std::slice::from_ref(&advert)).await[0].is_none(), "nor does it count as answering");
+                assert!(answer_times(std::slice::from_ref(&advert)).await[0].0.is_none(), "nor does it count as answering");
                 let refused = search(&remembered, &nobody, true).await.unwrap_err();
                 let replaced = refused.downcast_ref::<crate::auth::pin::Replaced>().unwrap_or_else(|| panic!("{refused}"));
                 assert_eq!(replaced.former.as_deref(), Some("former-id"));
@@ -5959,7 +6013,7 @@ mod tests {
                 hold("machine.pem");
                 let refused = search(&remembered, &nobody, true).await.unwrap_err();
                 assert!(refused.is::<Down>(), "{refused}");
-                assert!(answer_times(&[advert]).await[0].is_none() && holds("machine.pem"));
+                assert!(answer_times(&[advert]).await[0].0.is_none() && holds("machine.pem"));
             }
         }
     }

@@ -565,9 +565,7 @@ pub struct OwnRole {
 
 /// This machine's [`OwnRole`]. Both parts come from one question to the service.
 pub fn own_role() -> OwnRole {
-    own_role_beside(is_node(), home_dir().as_deref(), || {
-        SERVICE_PRIMARY.get().and_then(|ask| ask())
-    })
+    own_role_beside(is_node(), home_dir().as_deref(), service_says)
 }
 
 static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> ServiceSays> = std::sync::OnceLock::new();
@@ -577,6 +575,11 @@ static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> ServiceSays> = std::sync::On
 /// it says is read by a crate that is too large for this one (`ragon_supervisor::followed_primary`).
 pub fn set_service_primary(ask: fn() -> ServiceSays) {
     let _ = SERVICE_PRIMARY.set(ask);
+}
+
+/// What the installed node's service says; `None` also in a program that cannot ask it.
+pub fn service_says() -> ServiceSays {
+    SERVICE_PRIMARY.get().and_then(|ask| ask())
 }
 
 /// Whether this program can ask the node's service ([`set_service_primary`]).
@@ -2500,16 +2503,35 @@ mod tests {
     fn a_machine_says_which_primary_it_follows() {
         let answer =
             |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
-        let serve = |answer: String| {
+        let serve_with = |answer: String, spawn_delay: Duration, chunk: usize| {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let model_port = listener.local_addr().unwrap().port();
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(0);
             let served = std::thread::spawn(move || {
+                if !spawn_delay.is_zero() {
+                    std::thread::sleep(spawn_delay);
+                }
+                ready_tx.send(()).unwrap();
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0u8; 1024];
-                let read = stream.read(&mut request).unwrap();
+                let _ = stream.set_read_timeout(Some(WHO_WAIT));
+                let mut request = Vec::new();
+                let mut part = vec![0u8; chunk];
+                loop {
+                    let read = stream.read(&mut part).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&part[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
                 stream.write_all(answer.as_bytes()).unwrap();
-                String::from_utf8_lossy(&request[..read]).to_string()
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.read(&mut [0u8; 64]);
+                String::from_utf8_lossy(&request).to_string()
             });
+            ready_rx.recv().unwrap();
             let at = Node {
                 address: "127.0.0.1".to_string(),
                 model_port,
@@ -2524,10 +2546,21 @@ mod tests {
             );
             said
         };
+        let serve = |answer: String| serve_with(answer, Duration::ZERO, 1024);
         let member = answer(
             r#"{"node_id": "b", "primary_id": null, "accounts": false, "follows": "11111111-aaaa"}"#,
         );
-        assert_eq!(serve(member).as_deref(), Some("11111111-aaaa"));
+        assert_eq!(serve(member.clone()).as_deref(), Some("11111111-aaaa"));
+        assert_eq!(
+            serve_with(member.clone(), Duration::ZERO, 32).as_deref(),
+            Some("11111111-aaaa"),
+            "segmented request read must not reset the answer on Windows"
+        );
+        assert_eq!(
+            serve_with(member, WHO_WAIT + Duration::from_millis(200), 1024).as_deref(),
+            Some("11111111-aaaa"),
+            "slow OS thread startup before accept must not eat WHO_WAIT"
+        );
         // A node older than `follows`: its accounts are another machine's.
         let older = answer(r#"{"node_id": "b", "primary_id": "11111111-aaaa"}"#);
         assert_eq!(serve(older).as_deref(), Some("11111111-aaaa"));
