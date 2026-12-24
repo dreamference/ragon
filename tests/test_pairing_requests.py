@@ -1322,7 +1322,9 @@ class PushSession:
     def host_key_lines(self) -> list[str]:
         return [self.host_key]
 
-    def run(self, _command: str, input_text: str = "") -> subprocess.CompletedProcess:
+    def run(
+        self, _command: str, input_text: str = "", timeout: float | None = None
+    ) -> subprocess.CompletedProcess:
         self.during()
         return subprocess.CompletedProcess([], 0, "", "")
 
