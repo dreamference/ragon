@@ -1036,7 +1036,7 @@ class CloudTasks:
             return None
         if task["status"] != RUNNING:
             return NOT_TAKEN if self._ran(task, now) >= JOB_LIMIT_S else None
-        # The spool first: a job leaves it only after its unit was seen.
+        # The spool first: a job leaves it only when its worker takes it, and its hour begins.
         spooled = (self.state_dir / SPOOL_DIR / (identifier + ".json")).exists()
         start, before = self._start_of(identifier, task)
         known = start >= float(task["created_at"])
