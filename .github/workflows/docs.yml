@@ -33,11 +33,26 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: ${{ github.event_name == 'release' && format('pages-release-dispatch-{0}', github.run_id) || 'pages' }}
   cancel-in-progress: false
 
 jobs:
+  # A release event runs on the tag ref, where docs/facts.json may predate main and github-pages
+  # refuses tag deployments: dispatch docs.yml on main instead of building or deploying from the tag.
+  dispatch-release:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Start site build on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docs.yml --repo "${GITHUB_REPOSITORY}" --ref main
+
   build:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     outputs:
       pages: ${{ steps.pages.outputs.enabled }}
