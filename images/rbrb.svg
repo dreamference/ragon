@@ -27,8 +27,8 @@
 <circle class="hollow" cx="432.0" cy="203.9" r="5"/>
 <line class="ln" x1="240.0" y1="139.1" x2="496.0" y2="190.5" stroke-width="1.5" stroke-dasharray="4 3"/>
 <circle class="hollow" cx="496.0" cy="190.5" r="5"/>
-<line class="ln" x1="240.0" y1="139.1" x2="560.0" y2="202.7" stroke-width="1.5" stroke-dasharray="4 3"/>
-<circle class="hollow" cx="560.0" cy="202.7" r="5"/>
+<line class="ln" x1="240.0" y1="139.1" x2="560.0" y2="202.6" stroke-width="1.5" stroke-dasharray="4 3"/>
+<circle class="hollow" cx="560.0" cy="202.6" r="5"/>
 <polyline class="tg" points="304.0,146.4 368.0,146.4 432.0,146.4 496.0,146.4 560.0,146.4" fill="none" stroke-width="1.5" stroke-dasharray="2 3"/>
 <text class="hd" x="56" y="246" font-size="14" font-weight="bold">Ragon tasks landed per week</text>
 <line class="gr" x1="56" y1="340.0" x2="616" y2="340.0"/>
@@ -72,7 +72,7 @@
 <text class="hd" x="368.0" y="220.8" text-anchor="middle" font-size="12" font-weight="bold">2026-W49 so far 0.81 %</text>
 <text class="hd" x="432.0" y="225.9" text-anchor="middle" font-size="12" font-weight="bold">2026-W50 so far 0.01 %</text>
 <text class="hd" x="496.0" y="212.5" text-anchor="middle" font-size="12" font-weight="bold">2026-W51 so far 2.10 %</text>
-<text class="hd" x="560.0" y="224.7" text-anchor="end" font-size="12" font-weight="bold">2026-W52 so far 0.20 %</text>
+<text class="hd" x="560.0" y="224.6" text-anchor="end" font-size="12" font-weight="bold">2026-W52 so far 0.22 %</text>
 <text class="hd" x="56" y="386" font-size="14" font-weight="bold">Quality band: revert rate (%), Ragon vs others</text>
 <line class="gr" x1="56" y1="560.0" x2="616" y2="560.0"/>
 <text class="tx" x="50" y="564.0" text-anchor="end">0</text>
