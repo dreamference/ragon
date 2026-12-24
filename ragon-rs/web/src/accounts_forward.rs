@@ -450,6 +450,35 @@ mod tests {
         assert!(upstream(&home, &codex).is_err());
     }
 
+    /// Tracker #2476: a node that first met its primary at the door holds the cluster's authority as
+    /// the pin and the machine's own beside it, which the model port shows.
+    #[test]
+    fn the_authority_is_the_one_that_the_port_shows() {
+        let dir = scratch("by-port");
+        let (home, codex) = (dir.join("home"), dir.join("codex"));
+        let advert = home.join(".config/dreamference");
+        let node = codex.join("nodes/node-p1");
+        std::fs::create_dir_all(&advert).unwrap();
+        std::fs::create_dir_all(&node).unwrap();
+        let pem = |body: &str| format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
+        for (file, body) in [("ca.pem", "cluster"), ("machine-ca.pem", "machine"), ("door-ca.pem", "door")] {
+            std::fs::write(node.join(file), pem(body)).unwrap();
+        }
+        let at = |url: &str| {
+            let text = format!(r#"{{"primary":"node-p1","primary_url":"{url}"}}"#);
+            std::fs::write(advert.join("node-advertise.json"), text).unwrap();
+            upstream(&home, &codex).unwrap().ca_pem
+        };
+        assert_eq!(at("https://primary.test:8000"), pem("machine"));
+        assert_eq!(at("https://primary.test:443"), pem("door"));
+        // Without the machine's own authority the pin counts, as before; and without the pin nothing does.
+        std::fs::remove_file(node.join("machine-ca.pem")).unwrap();
+        assert_eq!(at("https://primary.test:8000"), pem("cluster"));
+        std::fs::write(node.join("machine-ca.pem"), pem("machine")).unwrap();
+        std::fs::remove_file(node.join("ca.pem")).unwrap();
+        assert!(upstream(&home, &codex).unwrap_err().contains("not pinned"));
+    }
+
     #[test]
     fn the_head_goes_on_with_the_primarys_host_and_one_answer() {
         let head = "POST /oauth/token HTTP/1.1\r\nHost: 127.0.0.1:18100\r\nConnection: keep-alive\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\nX-Forwarded-For: 192.0.2.9\r\nCookie: s=1\r\nAuthorization: Bearer t";
