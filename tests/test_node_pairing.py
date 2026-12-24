@@ -4182,6 +4182,29 @@ def test_a_removal_asks_each_account_and_says_what_each_confirmed(monkeypatch, s
     assert {user for user, _ in asked} == silent, "who confirmed takes no request any more"
 
 
+def test_each_account_is_asked_itself_while_the_node_has_a_new_name(monkeypatch):
+    """#1756: the new name was saved, and the request to one account went to the record's own one."""
+    NodePairing.publish(
+        {"node": NODE, "name": "old", "user": "owner", "other_accounts": {"guest": "", "x": ""}}
+    )
+    shown = {"name": "new", "address": "192.0.2.7"}
+    monkeypatch.setattr(NodePairing, "_advertised", classmethod(lambda _cls, _node: shown))
+    monkeypatch.setattr(NodePairing, "_reused", classmethod(lambda _cls, _node: None))
+    reached = []
+
+    def ssh(argv, **_):
+        if argv[0] == "ssh" and argv[-1] == "unpair":
+            reached.append(argv[-2])
+        return answer(255, "", "No route to host")
+
+    monkeypatch.setattr(node_pairing.subprocess, "run", ssh)
+    assert "may still have" in NodePairing.forget(NodePairing.stored(NODE))
+    assert sorted(reached) == [f"{user}@192.0.2.7" for user in ("guest", "owner", "x")]
+    kept = NodePairing.stored(NODE)
+    assert kept["name"] == "new" and kept["user"] == "owner"
+    assert KeyAccounts.may_have(kept).keys() == {"owner", "guest", "x"}
+
+
 @pytest.mark.usefixtures("advertised", "pairing")
 def test_a_key_sent_again_to_an_account_that_gave_it_back_is_on_record(monkeypatch):
     """#1756: the record went on saying that the account does not have the key."""
