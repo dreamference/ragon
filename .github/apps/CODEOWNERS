@@ -453,6 +453,7 @@
 /ragon-rs/tests/direct_executor.rs @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
+/ragon-rs/web/src/admin/messages.rs               @dreamference/web
 /ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
 /ragon-rs/web/src/admin/rest_adapters.rs          @dreamference/web
 /ragon-rs/web/src/admin/surfaces.rs               @dreamference/web
