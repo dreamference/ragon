@@ -30,6 +30,7 @@ from dreamference.cli.dreamference_cli_controller import DreamferenceCLIControll
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node import secondary_pairing as flow
 from dreamference.node.cluster_join import ClusterJoin
+from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
     PAIRING_COMPLETE_PATH,
@@ -311,7 +312,7 @@ def test_only_verified_primary_receives_the_receipt(scenario, tmp_path, monkeypa
     fingerprint = ModelGateTls.fingerprint(pem)
     calls = []
 
-    def send(address, port, context, method, path, fields=None):
+    def send(address, port, context, method, path, fields=None, _holder=None):
         calls.append(path)
         assert address == PRIMARY["address"] and port == 8080
         if path == CA_PATH:
@@ -597,7 +598,7 @@ class Ports:
         monkeypatch.setattr(SecondaryPairing, "_decide", self.decide)
         self.records = []
 
-    def send(self, address, port, context, method, path, _fields=None):
+    def send(self, address, port, context, method, path, _fields=None, _holder=None):
         self.asked.append((address, port, method, path))
         if port in self.other:
             return self.other[port]
@@ -716,15 +717,19 @@ def test_a_certificate_kept_from_before_counts_at_the_door_too(
 
 @pytest.fixture
 def certified(tmp_path):
-    """Starts a server that says it is the primary, with a certificate of this subject."""
+    """Starts a server that says it is the primary.
+
+    It shows one certificate, of a subject and DNS names, on each connection; the last one stays.
+    """
     tls = ModelGateTls.ensure(tmp_path / "authority", ["primary.example"])
     pem = (tls / CA_CERT).read_bytes()
     servers = []
 
-    def start(subject):
+    def chain(subject, names):
         authority = x509.load_pem_x509_certificate(pem)
         key = ec.generate_private_key(ec.SECP256R1())
         now = datetime.datetime.now(datetime.UTC)
+        alternatives = x509.SubjectAlternativeName([x509.DNSName(name) for name in names])
         leaf = (
             x509.CertificateBuilder()
             .subject_name(x509.Name.from_rfc4514_string(subject))
@@ -737,16 +742,23 @@ def certified(tmp_path):
                 x509.AuthorityKeyIdentifier.from_issuer_public_key(authority.public_key()),
                 critical=False,
             )
+            .add_extension(alternatives, critical=False)
             .sign(
                 serialization.load_pem_private_key((tls / CA_KEY).read_bytes(), None),
                 hashes.SHA256(),
             )
         )
-        chain = tmp_path / "leaf.pem"
-        chain.write_bytes(
+        path = tmp_path / "leaf.pem"
+        path.write_bytes(
             leaf.public_bytes(Encoding.PEM)
             + key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
         )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(path)
+        return context
+
+    def start(*shown):
+        contexts = [chain(*one) for one in shown]
         asked = []
 
         class Answers(http.server.BaseHTTPRequestHandler):
@@ -763,12 +775,18 @@ def certified(tmp_path):
                 self.end_headers()
                 self.wfile.write(body)
 
+            do_POST = do_GET  # noqa: N815 (the name http.server calls)
+
             def log_message(self, *_args):
                 pass
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answers)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(chain)
+
+        def select(link, _name, _context):
+            link.context = contexts.pop(0) if len(contexts) > 1 else contexts[0]
+
+        context.sni_callback = select
         server.socket = context.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
@@ -780,24 +798,75 @@ def certified(tmp_path):
         server.server_close()
 
 
+KNOWN = pytest.mark.parametrize("known", [False, True])
+OWN_NAME = ClusterTls.node_name(PRIMARY["node"])
+OTHER_NAME = ClusterTls.node_name("22222222-2222-4333-8444-555555555555")
+AS_PRIMARY = "CN=ragon-primary,O=ragon-primary"
+DOOR = (AS_PRIMARY, ["ragon.local", OWN_NAME])
+
+
+def _expected(known, pem):
+    """The id of the primary that was chosen, its authority pinned; None at a first contact."""
+    if not known:
+        return None
+    pin = AccountsSecondary.ca_path(PRIMARY["node"])
+    pin.parent.mkdir(parents=True)
+    pin.write_bytes(pem)
+    return PRIMARY["node"]
+
+
 @pytest.mark.usefixtures("secondary")
-@pytest.mark.parametrize("known", [False, True])
+@KNOWN
 def test_another_member_of_the_cluster_is_not_taken_for_its_primary(certified, known):
     """#2095: the cluster's authority certifies every member, so its signature alone is no proof."""
     start, pem = certified
-    if known:
-        pin = AccountsSecondary.ca_path(PRIMARY["node"])
-        pin.parent.mkdir(parents=True)
-        pin.write_bytes(pem)
-    expected = PRIMARY["node"] if known else None
-    port, asked = start("CN=node-b,O=ragon-node")
+    expected = _expected(known, pem)
+    port, asked = start(("CN=node-b,O=ragon-node", [OTHER_NAME]))
     with pytest.raises(OSError, match="not a primary's"):
         SecondaryPairing._connect("127.0.0.1", port, expected)
     assert asked == ([] if known else [CA_PATH]), "nothing is asked of it"
     # The door's own certificate, and one that a machine's own authority made for its model port.
-    for subject in ("CN=ragon-primary,O=ragon-primary", "CN=primary.example"):
-        port, _ = start(subject)
+    for shown in (DOOR, ("CN=primary.example", ["primary.example"])):
+        port, _ = start(shown)
         assert SecondaryPairing._connect("127.0.0.1", port, expected).node == PRIMARY["node"]
+
+
+@pytest.mark.usefixtures("secondary")
+@KNOWN
+@pytest.mark.parametrize("names", [["ragon.local", OTHER_NAME], ["ragon.local"]])
+def test_a_primary_whose_certificate_is_of_another_id_is_refused(certified, known, names):
+    """#2095: a former primary keeps a primary's certificate and can say the present one's id."""
+    start, pem = certified
+    expected = _expected(known, pem)
+    port, asked = start((AS_PRIMARY, names))
+    with pytest.raises(OSError, match=f"does not name node {PRIMARY['node']}"):
+        SecondaryPairing._connect("127.0.0.1", port, expected)
+    assert asked == ([] if known else [CA_PATH, INFO_PATH]), "nothing but the first reads"
+
+
+@pytest.mark.usefixtures("secondary")
+@KNOWN
+def test_every_request_checks_whose_certificate_its_own_connection_shows(certified, known):
+    start, pem = certified
+    expected = _expected(known, pem)
+    reads = [INFO_PATH] if known else [CA_PATH, INFO_PATH]
+    port, asked = start(*[DOOR] * len(reads), (AS_PRIMARY, ["ragon.local", OTHER_NAME]))
+    link = SecondaryPairing._connect("127.0.0.1", port, expected)
+    with pytest.raises(OSError, match="does not name node"):
+        link.call("POST", PAIRING_REQUESTS_PATH, {"receipt": "a" * 64})
+    assert asked == reads, "the receipt was not sent"
+
+
+@pytest.mark.usefixtures("secondary")
+def test_at_the_doors_port_a_certificate_without_a_role_has_to_name_the_primary_too(
+    certified, monkeypatch
+):
+    start, _pem = certified
+    port, asked = start(("CN=primary.example", ["primary.example"]))
+    monkeypatch.setattr(flow, "DOOR_PORT", port)
+    with pytest.raises(OSError, match="does not name node"):
+        SecondaryPairing._connect("127.0.0.1", port, None)
+    assert asked == [CA_PATH, INFO_PATH]
 
 
 @COMMANDS

@@ -645,15 +645,15 @@ fn authority() -> Authority {
 /// A gate whose certificate `signer` made for another name, and which answers as `node`. It shows
 /// `shown` as its CA; every request it got is kept.
 fn gate(signer: &Authority, shown: &str, node: &str, primary: &str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
-    certified(signer, None, shown, node, primary)
+    certified(signer, &[(None, "some-other-name.local")], shown, node, primary)
 }
 
-/// [`gate`], its certificate naming this organization.
-fn certified(signer: &Authority, organization: Option<&str>, shown: &str, node: &str, primary: &str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+/// The TLS of a server whose certificate names this organization and this DNS name.
+fn tls_of(signer: &Authority, organization: Option<&str>, name: &str) -> Arc<rustls::ServerConfig> {
     let key = KeyPair::generate().unwrap();
-    let mut params = CertificateParams::new(vec!["some-other-name.local".to_string()]).unwrap();
+    let mut params = CertificateParams::new(vec!["ragon.local".to_string(), name.to_string()]).unwrap();
     params.distinguished_name = DistinguishedName::new();
-    params.distinguished_name.push(DnType::CommonName, organization.unwrap_or("some-other-name.local"));
+    params.distinguished_name.push(DnType::CommonName, organization.unwrap_or(name));
     if let Some(organization) = organization {
         params.distinguished_name.push(DnType::OrganizationName, organization);
     }
@@ -664,7 +664,14 @@ fn certified(signer: &Authority, organization: Option<&str>, shown: &str, node: 
         .with_no_client_auth()
         .with_single_cert(vec![certificate.der().clone()], PrivatePkcs8KeyDer::from(key.serialize_der()).into())
         .unwrap();
-    let (config, listener) = (Arc::new(config), TcpListener::bind("127.0.0.1:0").unwrap());
+    Arc::new(config)
+}
+
+/// [`gate`] with one certificate, of an organization and a DNS name, for each connection; the last
+/// one stays.
+fn certified(signer: &Authority, holders: &[(Option<&str>, &str)], shown: &str, node: &str, primary: &str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    let configs: Vec<_> = holders.iter().map(|(organization, name)| tls_of(signer, *organization, name)).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (seen, ca) = (asked.clone(), shown.to_string());
@@ -672,9 +679,9 @@ fn certified(signer: &Authority, organization: Option<&str>, shown: &str, node: 
     let print = print.as_bytes().chunks(2).map(|pair| std::str::from_utf8(pair).unwrap()).collect::<Vec<_>>().join(":");
     let info = format!(r#"{{"node_id":"{node}","primary_id":"{primary}","ca_fingerprint_sha256":"{print}"}}"#);
     std::thread::spawn(move || {
-        for socket in listener.incoming() {
+        for (index, socket) in listener.incoming().enumerate() {
             let mut socket = socket.unwrap();
-            let mut link = rustls::ServerConnection::new(config.clone()).unwrap();
+            let mut link = rustls::ServerConnection::new(configs[index.min(configs.len() - 1)].clone()).unwrap();
             let mut stream = rustls::Stream::new(&mut link, &mut socket);
             let mut head = Vec::new();
             let mut part = [0u8; 4096];
@@ -720,21 +727,70 @@ fn only_a_primary_that_answers_under_its_own_ca_gets_a_request() {
     assert_eq!(refused(port, None, None), "primary CA unavailable");
 }
 
+const ROLE: Option<&str> = Some("ragon-primary");
+const READS: [&str; 2] = ["GET /ragon/v1/ca.pem HTTP/1.1", "GET /ragon/v1/info HTTP/1.1"];
+
+fn name_of(node: &str) -> String {
+    crate::cluster_certificate::node_name(node).unwrap()
+}
+
+/// The id of the primary that was chosen, its authority pinned; None at a first contact.
+fn expected(machine: &Machine, known: bool, cluster: &Authority) -> Option<&'static str> {
+    if known {
+        std::fs::write(machine.home.join(format!("{PRIMARY}.pem")), &cluster.pem).unwrap();
+    }
+    known.then_some(PRIMARY)
+}
+
+/// What was asked before the certificate was refused; a broken handshake leaves "refused".
+fn heard(asked: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+    asked.lock().unwrap().iter().filter(|line| *line != "refused").cloned().collect()
+}
+
 /// #2095: the cluster's authority certifies every member, so its signature alone is no proof.
 #[test]
 fn another_member_of_the_cluster_is_not_taken_for_its_primary() {
     let (machine, cluster) = (Machine::new(), authority());
     for known in [false, true] {
-        if known {
-            std::fs::write(machine.home.join(format!("{PRIMARY}.pem")), &cluster.pem).unwrap();
-        }
-        let expected = known.then_some(PRIMARY);
-        let (port, asked) = certified(&cluster, Some("ragon-node"), &cluster.pem, PRIMARY, PRIMARY);
+        let expected = expected(&machine, known, &cluster);
+        let (port, asked) = certified(&cluster, &[(Some("ragon-node"), &name_of(NODE))], &cluster.pem, PRIMARY, PRIMARY);
         let refused = connect(&machine, port, expected, None).err().expect("refused").to_string();
         assert!(refused.contains("not a primary's"), "{refused}");
-        assert!(!asked.lock().unwrap().iter().any(|line| line.contains("info")), "nothing is asked of it");
-        let (port, _) = certified(&cluster, Some("ragon-primary"), &cluster.pem, PRIMARY, PRIMARY);
+        assert_eq!(heard(&asked), READS[..usize::from(!known)], "nothing is asked of it");
+        let (port, _) = certified(&cluster, &[(ROLE, &name_of(PRIMARY))], &cluster.pem, PRIMARY, PRIMARY);
         assert!(connect(&machine, port, expected, None).is_ok(), "the door's own certificate");
+    }
+}
+
+/// #2095: a former primary keeps a primary's certificate and can say the present one's id.
+#[test]
+fn a_primary_whose_certificate_is_of_another_id_is_refused() {
+    let (machine, cluster) = (Machine::new(), authority());
+    for known in [false, true] {
+        let expected = expected(&machine, known, &cluster);
+        for name in [name_of(NODE), "box.local".into()] {
+            let (port, asked) = certified(&cluster, &[(ROLE, &name)], &cluster.pem, PRIMARY, PRIMARY);
+            let refused = connect(&machine, port, expected, None).err().expect("refused").to_string();
+            assert!(refused.contains(&format!("does not name node {PRIMARY}")), "{refused}");
+            assert_eq!(heard(&asked), READS[..if known { 0 } else { 2 }], "nothing but the first reads");
+        }
+    }
+}
+
+#[test]
+fn every_request_checks_whose_certificate_its_own_connection_shows() {
+    let (machine, cluster) = (Machine::new(), authority());
+    for known in [false, true] {
+        let expected = expected(&machine, known, &cluster);
+        let (own, other) = (name_of(PRIMARY), name_of(NODE));
+        let reads = &READS[usize::from(known)..];
+        let mut holders = vec![(ROLE, own.as_str()); reads.len()];
+        holders.push((ROLE, &other));
+        let (port, asked) = certified(&cluster, &holders, &cluster.pem, PRIMARY, PRIMARY);
+        let link = connect(&machine, port, expected, None).unwrap_or_else(|fault| panic!("{fault}"));
+        let sent = link.call("POST", wire::REQUESTS_PATH, &object(&[("receipt", "aa")]));
+        assert!(sent.is_err_and(|fault| fault.to_string().contains("does not name node")));
+        assert_eq!(heard(&asked), reads, "the receipt was not sent");
     }
 }
 
