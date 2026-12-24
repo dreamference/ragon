@@ -1345,7 +1345,6 @@ fn a_persons_claim_is_taken_back_only_when_its_own_delivery_failed() {
 }
 
 /// The run that comes while the delivery fails waits for the outcome instead of being refused.
-#[cfg(unix)]
 #[test]
 fn a_run_never_sees_a_persons_claim_that_is_taken_back() {
     let dir = TempDir::new().unwrap();
@@ -1364,4 +1363,48 @@ fn a_run_never_sees_a_persons_claim_that_is_taken_back() {
         assert!(!given.unwrap());
         assert!(runner.unwrap().join().unwrap());
     });
+}
+
+/// The child of the next test: takes the store's lock, says so and keeps it until it is killed.
+#[test]
+#[ignore = "started by a_second_process_waits_for_the_lock_and_a_killed_holder_leaves_none"]
+fn lock_holder_process() {
+    let home = std::path::PathBuf::from(std::env::var_os("RAGON_TEST_LOCK_HOME").unwrap());
+    let store = AutomationStore::new(&home);
+    let _ = store.give_turn_to_person(&[("beat", "run-1")], "t1", "a", || {
+        fs::write(home.join("held"), "").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        true
+    });
+}
+
+#[test]
+fn a_second_process_waits_for_the_lock_and_a_killed_holder_leaves_none() {
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::{Duration, Instant};
+
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    fs::create_dir_all(store.automation_dir("beat")).unwrap();
+    let mut run = RunRecord::starting("run-1", "beat", 1, 1, None);
+    store.save_run(&run).unwrap();
+    let mut holder = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "lock_holder_process", "--ignored"])
+        .env("RAGON_TEST_LOCK_HOME", dir.path())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while !dir.path().join("held").exists() && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let held = dir.path().join("held").exists();
+
+    let (claimed, outcome) = std::sync::mpsc::channel();
+    std::thread::spawn(move || claimed.send(store.claim_turn(&mut run, "t2").unwrap()));
+    let while_held = outcome.recv_timeout(Duration::from_millis(500));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    assert!(held, "the other process never took the lock");
+    assert_eq!(while_held, Err(RecvTimeoutError::Timeout), "the lock kept nobody out");
+    assert_eq!(outcome.recv_timeout(Duration::from_secs(30)), Ok(true), "the lock outlived its holder");
 }
