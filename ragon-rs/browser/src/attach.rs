@@ -27,6 +27,10 @@ use std::time::{Duration, Instant};
 
 /// The longest wait for the person to answer the browser's dialog.
 pub const DEFAULT_CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a loopback TCP connect waits before treating an unanswering port as unreachable.
+/// A running browser accepts the TCP connection at once and holds the WebSocket upgrade while its
+/// consent prompt is open.
+const LOOPBACK_DIAL_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_LOCAL_STATE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ENDPOINT_BYTES: u64 = 4096;
 const PATH_PREFIX: &str = "/devtools/browser/";
@@ -548,16 +552,19 @@ fn attach_consented(options: &AttachOptions) -> Result<AttachedBrowser, AttachEr
 /// Connects to one endpoint and asks `Browser.getVersion` under the consent deadline.
 fn connect(endpoint: &Endpoint, consent: Duration) -> Result<(DevToolsPipe, String), AttachError> {
     let deadline = Instant::now() + consent;
-    let socket = WebSocket::connect(endpoint.port, &endpoint.path, deadline)
-        .map_err(|error| classify(error, true))?;
+    if consent.is_zero() {
+        return Err(AttachError::ConsentTimedOut);
+    }
+    let stream = WebSocket::dial(endpoint.port, consent.min(LOOPBACK_DIAL_TIMEOUT))
+        .map_err(AttachError::Unreachable)?;
+    let socket = WebSocket::upgrade(stream, endpoint.port, &endpoint.path, deadline)
+        .map_err(classify)?;
     let mut pipe = DevToolsPipe::from_socket(socket);
     let id = pipe
         .send("Browser.getVersion", json!({}), None, deadline)
-        .map_err(|error| classify(error, false))?;
+        .map_err(classify)?;
     loop {
-        let message = pipe
-            .receive(deadline)
-            .map_err(|error| classify(error, false))?;
+        let message = pipe.receive(deadline).map_err(classify)?;
         if message["id"].as_u64() != Some(id) {
             continue;
         }
@@ -572,19 +579,17 @@ fn connect(endpoint: &Endpoint, consent: Duration) -> Result<(DevToolsPipe, Stri
     }
 }
 
-fn classify(error: io::Error, connecting: bool) -> AttachError {
+fn classify(error: io::Error) -> AttachError {
     use io::ErrorKind::{
-        BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, InvalidData,
-        TimedOut, UnexpectedEof, WouldBlock,
+        BrokenPipe, ConnectionAborted, ConnectionReset, InvalidData, TimedOut, UnexpectedEof,
+        WouldBlock,
     };
     match error.kind() {
         TimedOut | WouldBlock => AttachError::ConsentTimedOut,
-        ConnectionRefused if connecting => AttachError::Unreachable(error),
         UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe => {
             AttachError::ConsentDenied
         }
         InvalidData => AttachError::Protocol(error.to_string()),
-        _ if connecting => AttachError::Unreachable(error),
         _ => AttachError::Protocol(error.to_string()),
     }
 }
@@ -1082,6 +1087,63 @@ mod tests {
         handle.join().unwrap();
         let only_stale = options(first.path(), Duration::from_secs(10));
         assert!(matches!(attach(&only_stale), Err(AttachError::Unreachable(_))));
+    }
+
+    /// A loopback port whose TCP SYNs receive neither `SYN-ACK` nor `RST` (as when a packet
+    /// filter drops closed ports, or a socket is bound without listening on macOS).
+    #[cfg(unix)]
+    fn unanswering_port() -> (Vec<std::os::fd::OwnedFd>, u16) {
+        use rustix::net::{
+            AddressFamily, SocketAddrV4, SocketFlags, SocketType, bind, getsockname, listen,
+            socket_with,
+        };
+        use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+        let listener = socket_with(
+            AddressFamily::INET,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .unwrap();
+        bind(&listener, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = match SocketAddr::try_from(getsockname(&listener).unwrap()).unwrap() {
+            SocketAddr::V4(addr) => addr.port(),
+            SocketAddr::V6(_) => unreachable!(),
+        };
+        #[cfg(not(target_os = "macos"))]
+        listen(&listener, 0).unwrap();
+        let mut held = vec![listener];
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        for _ in 0..8 {
+            match TcpStream::connect_timeout(&addr, Duration::from_millis(50)) {
+                Ok(stream) => held.push(stream.into()),
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => return (held, port),
+                Err(error) => panic!("expected silent drop on {port}, got {error:?}"),
+            }
+        }
+        panic!("port {port} still accepted connections after filling backlog 0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unanswering_endpoint_falls_through_to_the_next_browser() {
+        let (_held, silent) = unanswering_port();
+        let (port, handle) = mock_browser(Duration::ZERO, true);
+        let (first, second) = (browser_dir(silent), browser_dir(port));
+        let mut both = options(first.path(), Duration::from_secs(2));
+        both.candidates.push(Candidate {
+            browser: "Second".into(),
+            root: second.path().to_owned(),
+        });
+        let started = Instant::now();
+        assert_eq!(attach(&both).unwrap().browser, "Second");
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        handle.join().unwrap();
+        let only_silent = options(first.path(), Duration::from_secs(2));
+        assert!(matches!(
+            attach(&only_silent),
+            Err(AttachError::Unreachable(_))
+        ));
     }
 
     #[test]
