@@ -46,6 +46,7 @@ from dreamference.vllm_server import model_gate, model_gate_service
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from tests.test_cluster_certificates import Authority, authority, primary, pytestmark  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[1]
@@ -221,10 +222,11 @@ class Door:
         )
         self.relays = {}
 
-    def connect(self, address=None):
-        context = ssl.create_default_context(cafile=str(ClusterTls.directory() / "trust.pem"))
+    def connect(self, address=None, name=HOST, trust=None):
+        trust = trust or ClusterTls.directory() / "trust.pem"
+        context = ssl.create_default_context(cafile=str(trust))
         raw = socket.create_connection(("127.0.0.1", self.relay(address or self.address)), WAIT_S)
-        return context.wrap_socket(raw, server_hostname=HOST)
+        return context.wrap_socket(raw, server_hostname=name)
 
     def relay(self, address):
         """The loopback port from which a process of its own connects to the door at `address`."""
@@ -343,6 +345,29 @@ def test_the_gate_at_the_door_shows_the_clusters_authority(door):
     assert re.search(rb"X-Ragon-Lan-Web: https://[a-z0-9-]+\.local\r\n", head)
     # On its own port the gate shows its own certificate's, as before.
     assert door.gate.node_info()["ca_fingerprint_sha256"] is None
+
+
+def test_a_client_that_knows_only_the_model_ports_authority_gets_its_proof_at_the_door(door):
+    """Tracker #2047: with the model port closed, the door is all that a client from before can reach."""
+    own = ModelGateTls.ensure(names=["spark-1.local", "localhost"])
+
+    def ask(path):
+        with door.connect(name="localhost", trust=own / "ca.pem") as link:
+            link.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
+            return door.read(link)
+
+    status, body = ask("/ragon/v1/info")
+    assert (status, json.loads(body)["node_id"]) == (200, NodeIdentity.read())
+    assert ask("/ragon/v1/ca.pem") == (200, ClusterTls.authority_pem().encode())
+    # For that one name alone: every name of the cluster keeps the cluster's certificate.
+    assert door.ask("/ragon/v1/info")[0] == 200
+    with pytest.raises(ssl.SSLCertVerificationError):
+        door.connect(name="spark-1.local", trust=own / "ca.pem")
+    # One that is not there yet costs nobody the door.
+    (own / "server.key").unlink()
+    with pytest.raises(ssl.SSLCertVerificationError):
+        door.connect(name="localhost", trust=own / "ca.pem")
+    assert door.ask("/ragon/v1/info")[0] == 200
 
 
 def test_only_the_user_reaches_the_gates_side_of_the_door(door):
