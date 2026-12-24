@@ -46,6 +46,9 @@ MERGE_GROUP: Final = "merge_group"
 CHECK: Final = "check"
 CHECK_KNOWN_BUGS: Final = "check-known-bugs"
 KNOWN_BUGS: Final = "tests/known_bugs.txt"
+HUNK: Final = re.compile(
+    rb"^@@ -(?P<start>[0-9]+)(?:,(?P<size>[0-9]+))? \+[0-9,]+ @@(?P<function>.*)$", re.MULTILINE
+)
 
 
 class QueueCheckError(ValueError):
@@ -133,8 +136,34 @@ def known_bug_entries(revision: str) -> set[str]:
     }
 
 
+def fix_places(patch: bytes) -> list[str]:
+    """Name where each hunk of a patch is, which its patch id leaves out.
+
+    A place is the file, the function text of the hunk header and, when the file held the hunk's
+    old lines more than once, which of them it changed. Line numbers are no place: a copy moves.
+    """
+    places = []
+    for part in re.split(rb"^diff --git ", patch, flags=re.MULTILINE)[1:]:
+        name = part.partition(b"\n")[0]
+        blob = re.search(rb"^index ([0-9a-f]+)\.\.\S+(?P<submodule> 160000)?", part, re.MULTILINE)
+        hunks = list(HUNK.finditer(part))
+        if blob is None or not hunks:
+            continue
+        lines: list[bytes] = []
+        if blob[1].strip(b"0") and not blob["submodule"]:
+            show = ["git", "--no-replace-objects", "cat-file", "blob", blob[1].decode()]
+            lines = subprocess.run(show, capture_output=True, check=True).stdout.split(b"\n")
+        for hunk in hunks:
+            start, size = int(hunk["start"]) - 1, int(hunk["size"] or 1)
+            old = lines[start : start + size] if size else []
+            same = [at for at in range(len(lines)) if old and lines[at : at + size] == old]
+            which = f"{same.index(start) + 1} of {len(same)}" if same else ""
+            places.append(f"{name!r} {hunk['function']!r} {which}")
+    return places
+
+
 def fix_name(commit: str) -> str:
-    """Name a fix so that only its copies share the name: author, date, title and patch id.
+    """Name a fix so that only its copies share the name: author, date, title, patch id and places.
 
     The patch id is of the whole commit, whitespace included. The register is read without the
     rows around the change, which differ where another row was added. A commit without a patch id
@@ -146,7 +175,7 @@ def fix_name(commit: str) -> str:
         ("-U3", commit, "--", ".", f":(exclude){KNOWN_BUGS}"),
         ("-U0", commit, "--", KNOWN_BUGS),
     )
-    patch = b"".join(
+    code, register = (
         subprocess.run(
             ["git", "--no-replace-objects", *diff, *plain, *part], capture_output=True, check=True
         ).stdout
@@ -154,19 +183,19 @@ def fix_name(commit: str) -> str:
     )
     # Not `--stable` alone: it takes two changes that differ in indentation only for one.
     found = subprocess.run(
-        ["git", "patch-id", "--verbatim"], input=patch, capture_output=True, check=True
+        ["git", "patch-id", "--verbatim"], input=code + register, capture_output=True, check=True
     ).stdout.split()
     title = git("show", "-s", "--format=%ae %at %s", commit).strip()
-    return f"{title} {found[0].decode() if found else commit}"
+    return " ".join([title, found[0].decode() if found else commit, *fix_places(code)])
 
 
 def known_bug_history(base: str, side: str, entry: str) -> tuple[bool | None, Counter[str]]:
     """What one side did to the entry: its newest edit (True: added) and how often each fix is in it.
 
     Merge commits are left out: a union there revives an entry that nobody asked for. A fix is
-    named by its author, date, title and change, which a cherry-pick keeps. It counts again only when it
-    follows an added entry on the same path of commits: copies on parallel paths, or twice in a
-    row, are one fix that came in on two ways.
+    named by its author, date, title, change and place, which a cherry-pick keeps. It counts again
+    only when it follows an added entry on the same path of commits: copies on parallel paths, or
+    twice in a row, are one fix that came in on two ways.
     """
     newest: bool | None = None
     paths: dict[str, tuple[bool, Counter[str]]] = {}
