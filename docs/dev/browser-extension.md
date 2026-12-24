@@ -10,7 +10,9 @@ puts the browser tools behind it; `ext_broker.rs` and `ext_pair.rs` connect `rag
 `[features] browser_firefox = true` in Ragon's `config.toml` turns on `ragon browser pair` and the
 Firefox route of `ragon browser serve`. It is off by default. A managed `browser_firefox = false`
 wins, a managed `true` alone turns nothing on, `browser_use = false` and the air gap still apply.
-The package is not published in any store.
+The extension is unsigned and unpublished. In regular Firefox, load the package as a temporary
+add-on from `about:debugging` under **This Firefox**. Firefox removes it when you quit. Load it
+again and pair with a new code after each restart.
 
 ## Shape
 
@@ -85,7 +87,9 @@ it answers `None` for a conversation that is not on it.
   pairing does not move one to another browser (it gets a fixed error and must start anew). A
   socket directory or file that is not private to the user is an error, never a fallback. While
   the pairing still waits for its code, a call answers "paste the pairing code first" and picks
-  nothing, so the next call chooses again.
+  nothing, so the next call chooses again. The server remembers up to 64 conversation choices
+  for its lifetime. New conversations use the native browser once that table fills, and existing
+  conversations keep their choice.
 - **At most 64 conversations at a time** use one pairing. One whose server has closed makes room
   for the next; the 65th open one is told the limit and the others go on.
 - **Checks kept in the server:** `validate_navigation_url` and the origin gate before every open,
