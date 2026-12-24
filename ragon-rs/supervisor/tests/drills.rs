@@ -487,6 +487,22 @@ mod registered {
         assert_eq!(query.status.code(), Some(1060), "the service is still registered");
     }
 
+    /// Gives everyone all rights to what an open handle leads to.
+    fn admit_everyone(held: &std::fs::File) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetKernelObjectSecurity};
+        let everyone: Vec<u16> = "D:P(A;;FA;;;WD)".encode_utf16().chain(Some(0)).collect();
+        let mut sd = std::ptr::null_mut();
+        // SAFETY: a NUL-terminated string and an open handle; the descriptor is freed after use.
+        unsafe {
+            assert_ne!(ConvertStringSecurityDescriptorToSecurityDescriptorW(everyone.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()), 0);
+            SetKernelObjectSecurity(held.as_raw_handle() as _, DACL_SECURITY_INFORMATION, sd);
+            LocalFree(sd as _);
+        }
+    }
+
     /// Tracker #1520. The pin in the state folder says which primary the node follows. Below
     /// ProgramData, where these drills are, every user may add files to a new folder.
     #[test]
@@ -516,12 +532,27 @@ mod registered {
         std::fs::create_dir_all(&settings).unwrap();
         let pin = settings.join("primary-jwt.pub.pem").display().to_string();
         std::fs::write(&pin, "Primary-Node: drill").unwrap();
+        // Tracker #2144: opened to change the access lists before the installs, and open after them.
+        let held = [&pin, &state].map(|place| {
+            std::os::windows::fs::OpenOptionsExt::custom_flags(std::os::windows::fs::OpenOptionsExt::access_mode(&mut std::fs::OpenOptions::new(), 0x0004_0000), 0x0200_0000)
+                .open(place)
+                .unwrap()
+        });
         let service = format!("NT SERVICE\\{}", setup.name);
         icacls(&[&pin, "/setowner", &service]);
         icacls(&[&pin, "/inheritance:r", "/grant:r", &format!("{service}:F")]);
         setup.ok("uninstall", false);
         setup.ok("install", true);
+        let of_the_state = icacls(&[&state]);
+        held.iter().for_each(admit_everyone);
+        let read = std::fs::read(&pin).map_err(|e| e.kind());
+        assert_eq!(read, Err(std::io::ErrorKind::PermissionDenied), "the service's pin still admits the service alone");
+        assert_eq!(icacls(&[&state]), of_the_state, "the state folder keeps its access list");
+        drop(held);
         setup.ok("uninstall", false);
+        let taken = Command::new("takeown").args(["/F", &pin, "/A"]).output().unwrap();
+        assert!(taken.status.success(), "takeown: {taken:?}");
+        assert!(icacls(&[&pin]).contains(&format!("{service}:(F)")), "the new pin admits the service");
         let refused = |by: &str, at: &str| {
             let out = setup.run("install", true);
             let said = String::from_utf8_lossy(&out.stderr).into_owned();

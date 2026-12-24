@@ -47,6 +47,8 @@ pub mod sidecar_run;
 pub mod seatbelt;
 #[cfg(unix)]
 pub mod state_folder;
+#[cfg(windows)]
+pub mod state_renewal;
 pub mod telemetry;
 pub mod telemetry_export;
 #[cfg(windows)]
