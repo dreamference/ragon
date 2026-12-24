@@ -461,7 +461,9 @@ fn no_check_is_started_on_a_node_or_without_an_older_pairing() {
         homes.push(home);
     }
     let _monitors: Vec<Monitor> = homes.iter().map(|home| monitor(home.path(), &[])).collect();
-    wait_for("not all sample", || homes.iter().all(|home| samples(home.path())));
+    wait_for("not all sample", || {
+        homes.iter().all(|home| samples(home.path()))
+    });
     std::thread::sleep(Duration::from_secs(3));
     for home in &homes {
         assert_eq!(checks(home.path()), 0);
