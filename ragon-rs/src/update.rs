@@ -107,6 +107,10 @@ pub const DOCS_COMMAND: &str = "ragon-docs";
 /// `ragon signal …`.
 pub const SIGNAL_COMMAND: &str = "ragon-signal";
 
+/// The delegation plugin's server (`ragon-rs/delegate/`, Linux only). The plugin runs it by its name, so
+/// it is linked onto PATH.
+pub const DELEGATE_COMMAND: &str = "ragon-delegate";
+
 /// The node monitor (`ragon-rs/node-monitor/`, Linux only). `ragon-node-monitor.service` runs the
 /// installed copy, and `ragon-admin monitor`, `ragon web` and the public-web notices run it from
 /// `~/.local/bin`, so it is linked onto PATH.
@@ -137,13 +141,14 @@ pub const EXPORT_COMMAND: &str = "ragon-telemetry-export";
 
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 11] {
+pub fn optional_commands() -> [&'static str; 12] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
         CODE_COMMAND,
         DOCS_COMMAND,
         SIGNAL_COMMAND,
+        DELEGATE_COMMAND,
         MONITOR_COMMAND,
         AUTOMATIONS_RUNNER_COMMAND,
         AUTOMATIONS_CLI_COMMAND,
@@ -158,9 +163,12 @@ pub fn optional_commands() -> [&'static str; 11] {
 fn optional_on(os: &str) -> Vec<&'static str> {
     let mut names = optional_commands().to_vec();
     names.retain(|&name| match name {
-        DOCS_COMMAND | SIGNAL_COMMAND | MONITOR_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND => {
-            os == "linux"
-        }
+        DOCS_COMMAND
+        | SIGNAL_COMMAND
+        | DELEGATE_COMMAND
+        | MONITOR_COMMAND
+        | AUTOMATIONS_RUNNER_COMMAND
+        | AUTOMATIONS_CLI_COMMAND => os == "linux",
         // Linux releases do not carry it.
         EXPORT_COMMAND => os != "linux",
         _ => true,
@@ -470,7 +478,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 11] {
+pub fn optional_asset_names(target: &str) -> [String; 12] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -3027,6 +3035,7 @@ mod tests {
                 "ragon-code-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-docs-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-delegate-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
@@ -3047,11 +3056,29 @@ mod tests {
         assert!(!linked_onto_path("ragon-telemetry-export"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
+        assert!(linked_onto_path("ragon-delegate"));
         assert!(!linked_onto_path("ragon-automations"));
         // The launcher finds the router and the file index by these names beside `ragon`
         // (code_index::binary, docs_index::binary).
         assert!(optional_commands().contains(&"ragon-code"));
         assert!(optional_commands().contains(&"ragon-docs"));
+    }
+
+    /// tests/test_shipped_programs.py compares this list with the installer and the packages.
+    #[test]
+    fn an_update_on_linux_brings_the_programs_that_only_linux_has() {
+        const LINUX_ONLY: [&str; 6] = [
+            "ragon-docs",
+            "ragon-signal",
+            "ragon-delegate",
+            "ragon-node-monitor",
+            "ragon-automation-run-one",
+            "ragon-automations",
+        ];
+        let elsewhere = [optional_on("macos"), optional_on("windows")].concat();
+        let mut only = optional_on("linux");
+        only.retain(|name| !elsewhere.contains(name));
+        assert_eq!(only, LINUX_ONLY);
     }
 
     #[test]

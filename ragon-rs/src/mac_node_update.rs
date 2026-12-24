@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 
+use crate::mac_engine::ENGINE_BIN;
+
 /// The install prefix `install.sh` uses (`RAGON_MAC_PREFIX` there too).
 pub const DEFAULT_PREFIX: &str = "/usr/local/lib/ragon";
 const ENGINE_PREFIX: &str = "engine-";
@@ -207,13 +209,13 @@ fn note_update(node: &MacNode, new_version: &str) -> std::io::Result<()> {
 }
 
 /// Swaps the staged `ragon` and engine folder in. The staging is `bin/.ragon.new` and
-/// `.engine-<new_version>.new` (holding `ragon-serve`). Stops when a job is running or queued.
+/// `.engine-<new_version>.new` (as the release packs it, with [`ENGINE_BIN`]). Stops when a job is running or queued.
 pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Result<Outcome> {
     if !node.staged_ragon().is_file() {
         bail!("the staged update has no ragon; nothing was changed");
     }
-    if !node.staged_engine(new_version).join("ragon-serve").is_file() {
-        bail!("the staged update has no engine/ragon-serve; nothing was changed");
+    if !node.staged_engine(new_version).join(ENGINE_BIN).is_file() {
+        bail!("the staged update has no engine/{ENGINE_BIN}; nothing was changed");
     }
     let running = host.jobs_in_flight().context("could not tell whether a job is running; nothing was changed")?;
     if running > 0 {
@@ -510,14 +512,14 @@ mod tests {
         if user == "0" { OWNER.to_string() } else { format!("{user}:{}", id("-g")) }
     }
 
-    /// A node at 0.9.10 with a staged 0.9.11 (`ragon` "new", engine folder holding `ragon-serve`).
+    /// A node at 0.9.10 with a staged 0.9.11 (`ragon` "new", engine folder holding `bin/ragon-serve`).
     fn node(name: &str) -> (tempfile::TempDir, MacNode) {
         let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
         let prefix = dir.path().to_path_buf();
         std::fs::create_dir_all(prefix.join("bin")).unwrap();
         std::fs::write(prefix.join("bin/ragon"), "old").unwrap();
-        std::fs::create_dir_all(prefix.join("engine-0.9.10")).unwrap();
-        std::fs::write(prefix.join("engine-0.9.10/ragon-serve"), "old").unwrap();
+        std::fs::create_dir_all(prefix.join("engine-0.9.10/bin")).unwrap();
+        std::fs::write(prefix.join("engine-0.9.10/bin/ragon-serve"), "old").unwrap();
         symlink("engine-0.9.10", &prefix.join("engine")).unwrap();
         let node = node_at(&prefix).unwrap();
         assert_eq!(node.owner, "root:wheel", "an installed node's engine belongs to root");
@@ -527,8 +529,8 @@ mod tests {
 
     fn stage(node: &MacNode, version: &str) {
         std::fs::write(node.staged_ragon(), "new").unwrap();
-        std::fs::create_dir_all(node.staged_engine(version)).unwrap();
-        std::fs::write(node.staged_engine(version).join("ragon-serve"), "new").unwrap();
+        std::fs::create_dir_all(node.staged_engine(version).join("bin")).unwrap();
+        std::fs::write(node.staged_engine(version).join("bin/ragon-serve"), "new").unwrap();
     }
 
     struct Fake<'a> {
@@ -559,7 +561,7 @@ mod tests {
             // What the daemon would run: the ragon in bin and the engine the link names.
             let ragon = std::fs::read_to_string(self.node.ragon()).unwrap_or_default();
             let engine = std::fs::read_link(self.node.engine_link()).map(|p| p.display().to_string()).unwrap_or_default();
-            let serve = std::fs::read_to_string(self.node.engine_link().join("ragon-serve")).unwrap_or_default();
+            let serve = std::fs::read_to_string(self.node.engine_link().join("bin/ragon-serve")).unwrap_or_default();
             self.calls.borrow_mut().push(format!("start {ragon} {engine} {serve}"));
             if self.failing_starts.contains(&number) { bail!("not healthy") } else { Ok(()) }
         }
@@ -602,7 +604,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(node.previous_ragon()).unwrap(), "old");
         assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.11"));
-        assert!(node.engine_dir("0.9.10").join("ragon-serve").is_file(), "the old engine is the rollback");
+        assert!(node.engine_dir("0.9.10").join("bin/ragon-serve").is_file(), "the old engine is the rollback");
         assert_eq!(node_at(&node.prefix).unwrap().version, "0.9.11");
     }
 
@@ -652,7 +654,7 @@ mod tests {
     #[test]
     fn a_staged_tree_without_the_engine_is_refused_untouched() {
         let (_dir, node) = node("mac-nostage");
-        std::fs::remove_file(node.staged_engine("0.9.11").join("ragon-serve")).unwrap();
+        std::fs::remove_file(node.staged_engine("0.9.11").join("bin/ragon-serve")).unwrap();
         let host = Fake::new(&node);
         assert!(swap(&node, &host, "0.9.11").is_err());
         assert!(calls(&host).is_empty());
@@ -666,7 +668,7 @@ mod tests {
         let mut host = Fake::new(&node);
         host.failing_starts = vec![1];
         assert!(matches!(swap(&node, &host, "0.9.10").unwrap(), Outcome::RolledBack { restarted: true, .. }));
-        assert_eq!(std::fs::read_to_string(node.engine_dir("0.9.10").join("ragon-serve")).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(node.engine_dir("0.9.10").join("bin/ragon-serve")).unwrap(), "old");
         assert!(!node.aside_engine("0.9.10").exists());
     }
 
@@ -745,10 +747,10 @@ mod tests {
     /// A real engine tarball, its signed-sums line, and the assets of a release carrying it.
     fn release(dir: &Path) -> (Vec<u8>, String) {
         let src = dir.join("tarsrc");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("ragon-serve"), "new").unwrap();
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        std::fs::write(src.join("bin/ragon-serve"), "new").unwrap();
         let tarball = dir.join("e.tar.gz");
-        assert!(std::process::Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&src).arg("ragon-serve").status().unwrap().success());
+        assert!(std::process::Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&src).arg("bin").status().unwrap().success());
         let bytes = std::fs::read(&tarball).unwrap();
         let sums = format!("{}  {}\n", crate::update::hex_sha256(&bytes), engine_asset("v0.9.11"));
         (bytes, sums)
@@ -788,7 +790,7 @@ mod tests {
         assert_eq!(calls[..2], ["old job list", "old stop"]);
         assert!(calls[2].starts_with("new start") && calls[3] == "new status", "{calls:?}");
         assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.11"));
-        assert_eq!(std::fs::read_to_string(node.engine_dir("0.9.11").join("ragon-serve")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(node.engine_dir("0.9.11").join("bin/ragon-serve")).unwrap(), "new");
         assert!(std::fs::read_to_string(node.previous_ragon()).unwrap().contains("# old"));
         assert!(!node.staged_ragon().exists() && !node.staged_engine("0.9.11").exists());
     }
