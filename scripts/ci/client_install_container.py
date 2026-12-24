@@ -26,7 +26,7 @@ DOCKERFILE: Final[str] = """FROM ubuntu:24.04
 RUN apt-get update -q \\
     && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends openssh-client \\
     && rm -rf /var/lib/apt/lists/* \\
-    && useradd -m -s /bin/bash client
+    && useradd -m -s /bin/bash user
 """
 
 
@@ -162,24 +162,24 @@ def _container_script(version: str, target: str) -> str:
         'test ! -e "$bad_home/.local/bin/ragon"\n'
         'test ! -e "$bad_home/.local/share/dreamference/ragon"\n'
         'rm -rf "$bad_home"\n'
-        "test ! -e /home/client/.local/bin/ragon\n"
-        "test ! -e /home/client/.local/share/dreamference/ragon\n"
-        "HOME=/home/client bash /installer/install.sh --role client --from /release\n"
-        "test -L /home/client/.local/bin/ragon\n"
-        "test -x /home/client/.local/share/dreamference/ragon/bin/ragon\n"
-        'version_out="$(HOME=/home/client PATH="/home/client/.local/bin:$PATH" ragon --version)"\n'
+        "test ! -e /home/user/.local/bin/ragon\n"
+        "test ! -e /home/user/.local/share/dreamference/ragon\n"
+        "HOME=/home/user bash /installer/install.sh --role client --from /release\n"
+        "test -L /home/user/.local/bin/ragon\n"
+        "test -x /home/user/.local/share/dreamference/ragon/bin/ragon\n"
+        'version_out="$(HOME=/home/user PATH="/home/user/.local/bin:$PATH" ragon --version)"\n'
         'printf "%s\\n" "$version_out"\n'
         f'test "$version_out" = {expected}\n'
         "while read -r _ archive; do\n"
         '  archive="${archive#\\*}"\n'
         f'  name="${{archive%-{target}.gz}}"\n'
-        '  test -x "/home/client/.local/share/dreamference/ragon/bin/$name"\n'
+        '  test -x "/home/user/.local/share/dreamference/ragon/bin/$name"\n'
         f"done < /release/ragon-{target}.sha256sums\n"
-        "if HOME=/home/client bash /installer/install.sh --role client --from /tampered >/dev/null 2>&1; then\n"
+        "if HOME=/home/user bash /installer/install.sh --role client --from /tampered >/dev/null 2>&1; then\n"
         '  echo "tampered update unexpectedly succeeded over working install" >&2\n'
         "  exit 1\n"
         "fi\n"
-        'still_out="$(HOME=/home/client PATH="/home/client/.local/bin:$PATH" ragon --version)"\n'
+        'still_out="$(HOME=/home/user PATH="/home/user/.local/bin:$PATH" ragon --version)"\n'
         f'test "$still_out" = {expected}\n'
         'prev_home="$(mktemp -d)"\n'
         'prev_dir="$prev_home/.local/share/dreamference/ragon"\n'
@@ -195,8 +195,8 @@ def _container_script(version: str, target: str) -> str:
         f'test "$new_out" = {expected}\n'
         f'test "$(cat "$prev_dir/VERSION")" = {expected_tag}\n'
         'rm -rf "$prev_home"\n'
-        "HOME=/home/client bash /installer/install.sh --role client --from /release >/dev/null\n"
-        'again_out="$(HOME=/home/client PATH="/home/client/.local/bin:$PATH" ragon --version)"\n'
+        "HOME=/home/user bash /installer/install.sh --role client --from /release >/dev/null\n"
+        'again_out="$(HOME=/home/user PATH="/home/user/.local/bin:$PATH" ragon --version)"\n'
         f'test "$again_out" = {expected}\n'
     )
 
@@ -245,7 +245,7 @@ def run_check(*, installer: Path, dist: Path, version: str, target: str) -> None
                     "--platform",
                     platform_arg,
                     "--user",
-                    "client",
+                    "user",
                     "-v",
                     f"{installer_dir}:/installer:ro",
                     "-v",
