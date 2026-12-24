@@ -35,6 +35,9 @@ NODE_PAIRING_V2: Final[str] = "node_pairing_v2"
 PAIRING_ID: Final[str] = "pairing"
 # This machine is to be a node and waits for its primary (unpaired_node.py).
 UNPAIRED: Final[str] = "unpaired"
+LINUX: Final[str] = "linux"
+# How a platform is named to a caller whose request it has no service for.
+PLATFORM_NAMES: Final[dict[str, str]] = {"darwin": "macOS", "win32": "Windows"}
 # The three pairing entry points of 0.9.11 that leave in 0.9.13, each with what replaces it.
 LEGACY_PAIRING_NOTICES: Final[dict[str, str]] = {
     "node add": (
@@ -414,10 +417,13 @@ class NodeSettings:
     def api_services(cls) -> dict[str, dict[str, object]]:
         """Where this node's own services listen on loopback, for the gate's three API routes.
 
-        Speech to text is the node's own, on its own port. An embedding and a text-to-speech service
-        are the user's: `embeddings_port` and `speech_port` of `[api_services]` in the user-level
-        `config.toml`. A value that is not a port is named on the console of the start and left out.
+        Speech to text is the node's own, on its own port, and so are the embedding and the
+        text-to-speech service on Linux (`ApiSidecars`). `embeddings_port` and `speech_port` of
+        `[api_services]` in the user-level `config.toml` name a service of the user's instead. A value
+        that is not a port is named on the console of the start and left out. Where Ragon has no such
+        service yet, the entry names the platform instead of a port.
         """
+        from dreamference.chat.api_sidecar import SIDECARS
         from dreamference.chat.speech_sidecar import STT_HOST_PORT, STT_MODEL
         from dreamference.night_shift.night_shift_settings import NightShiftSettings
 
@@ -426,7 +432,8 @@ class NodeSettings:
         found: dict[str, dict[str, object]] = {
             "transcriptions": {"port": STT_HOST_PORT, "model": STT_MODEL}
         }
-        for name in ("embeddings", "speech"):
+        own = {each.name: {"port": each.port, "model": each.model} for each in SIDECARS}
+        for name in own:
             port = settings.get(f"{name}_port")
             if type(port) is int and 0 < port <= MAX_PORT:
                 found[name] = {"port": port}
@@ -435,7 +442,24 @@ class NodeSettings:
                     f"warning: [api_services] {name}_port = {str(port)[:40]!r} in {path} is not a "
                     f"port number (1 to {MAX_PORT}, without quotes); the route stays off\n"
                 )
+            elif sys.platform == LINUX:
+                found[name] = own[name]
+            else:
+                found[name] = {"platform": PLATFORM_NAMES.get(sys.platform, sys.platform)}
         return found
+
+    @classmethod
+    def names_api_service(cls, name: str) -> bool:
+        """Whether the user names a port, good or not, for a service of their own.
+
+        Args:
+            name: `embeddings` or `speech`.
+        """
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        path = Path("~/.config/dreamference/config.toml").expanduser()
+        settings = NightShiftSettings.read_table(path, section="api_services")
+        return settings.get(f"{name}_port") is not None
 
     @classmethod
     def openai_api_gaps(cls) -> bool:

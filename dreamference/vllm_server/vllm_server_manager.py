@@ -1735,15 +1735,18 @@ class VLLMServerManager:
     def side_service_allowance(cls) -> list[tuple[str, float]]:
         """List the capped services beside the model server that the pre-load check sets aside.
 
-        Specs/DREAMFERENCE_RAGON_FORGEJO.md §2.6: today the node's forge.
+        Specs/DREAMFERENCE_RAGON_FORGEJO.md §2.6: the node's forge, and the embedding and
+        text-to-speech services of its API (RAGON_CLAUDE_API CL-60).
 
         Returns:
             list[tuple[str, float]]: (name, GB) for each running one; empty when none runs.
         """
+        from dreamference.chat.api_sidecars import ApiSidecars
         from dreamference.forge.forge_service import ForgeService
 
         forge_gb = ForgeService.memory_allowance_gb()
-        return [("the forge, ragon-forge", forge_gb)] if forge_gb > 0 else []
+        forge = [("the forge, ragon-forge", forge_gb)] if forge_gb > 0 else []
+        return forge + ApiSidecars.allowances()
 
     @classmethod
     def load_transient_gb(cls, model: str, weights_gb: float) -> tuple[float, str]:
