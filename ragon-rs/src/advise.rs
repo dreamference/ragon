@@ -382,6 +382,7 @@ fn on_this_box(setup: &ragon_advise::setup::Setup) -> bool {
 pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Setup, config: Option<&str>, discover: impl FnOnce() -> Discovery) {
     env.paired = false;
     env.ca_file = None;
+    env.node = None;
     env.url = None;
     env.set_up = env.set_up && setup.installed && setup.pair.is_some();
     if !env.set_up {
@@ -396,6 +397,7 @@ pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Set
     let Some(selected) = bound_peer(&found, setup, &env.home, config) else { return };
     env.url = Some(setup.url.clone());
     env.ca_file = Some(selected.pin.clone());
+    env.node = Some(selected.advert.node.node.clone());
     env.paired = true;
 }
 
