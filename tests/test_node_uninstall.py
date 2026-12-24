@@ -590,7 +590,9 @@ def test_mac_node_uninstall_keeps_what_a_person_put_under_the_nodes_names(mac_no
     by_hand = [
         shlex.split(line.partition(HAND)[2]) for line in result.stdout.splitlines() if HAND in line
     ]
-    kept = {str(mac / "lib/ragon/notes.txt"), *map(str, mine)}
+    # The highest folder that is not the installer's stands for what is in it.
+    folders = (mine[0].parent, state / "speech", mac / "lib/ragon/engine-9.9.9/sidecars")
+    kept = {str(mac / "lib/ragon/notes.txt"), *map(str, folders)}
     assert len(by_hand) == 2, result.stdout
     assert by_hand[0][:3] == ["sudo", "rm", "-rf"] and set(by_hand[0][3:]) == kept
     assert by_hand[1] == ["rm", "-f", str(home / INSTALL / "bin/ragon-search")]
