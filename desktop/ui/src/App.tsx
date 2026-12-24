@@ -2597,8 +2597,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [remoteHandoff, setRemoteHandoff] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   useEffect(() => {
-    if (state.server === "ready" && HOST === "electron") void bridge.chatHandoff.enabled().then(setRemoteHandoff);
-  }, [state.server]);
+    if (state.server !== "ready" || HOST !== "electron") return;
+    void bridge.chatHandoff.enabled().then(setRemoteHandoff);
+    bridge.chatHandoff.interrupted().then((told) => told?.forEach(notice)).catch(notice);
+  }, [state.server, notice]);
   const transferChat = async (direction: "send" | "receive") => {
     setHandoffBusy(true);
     try {
