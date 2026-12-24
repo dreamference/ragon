@@ -122,18 +122,41 @@ describe.each([
   });
 });
 
+/** The sessions of a person who has paired the device `host`. */
+function paired(origin: string): RemoteSessions {
+  const folder = home(origin);
+  const scope = JSON.stringify([origin, PINNED, "account"]);
+  fs.writeFileSync(path.join(folder, "desktop-paired-devices.json"), JSON.stringify({ [scope]: { [host]: `cli_0123456789abcdef01234567.${"s3cr-t_Z".repeat(5)}` } }));
+  return new RemoteSessions(() => folder, async () => {}, vi.fn(), true);
+}
+
 it.each([["the pinned primary", true], ["a former primary", false]])("opens a remote session's socket to %s only when it is the pinned one", async (_who, isPinned) => {
   // The name answers the question for the hosts as the pinned primary, then shows another certificate.
   const primary = await serve(pinned, () => {
     if (!isPinned) primary.server.setSecureContext(former);
     return { hosts: [{ server_id: host, connected: true, name: "other" }] };
   });
-  const folder = home(primary.origin);
-  const scope = JSON.stringify([primary.origin, PINNED, "account"]);
-  fs.writeFileSync(path.join(folder, "desktop-paired-devices.json"), JSON.stringify({ [scope]: { [host]: `cli_0123456789abcdef01234567.${"s3cr-t_Z".repeat(5)}` } }));
-  const sessions = new RemoteSessions(() => folder, async () => {}, vi.fn(), true);
-  await expect(sessions.handle(1, { action: "open", device: host })).rejects.toThrow();
+  await expect(paired(primary.origin).handle(1, { action: "open", device: host })).rejects.toThrow();
   expect(primary.seen).toEqual(["GET /ragon/v1/control/hosts", ...(isPinned ? ["UPGRADE /"] : [])]);
+});
+
+it("gives up a remote session whose primary never answers the upgrade", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const primary = await serve(pinned, () => ({ hosts: [{ server_id: host, connected: true, name: "other" }] }));
+    let left = false;
+    primary.server.removeAllListeners("upgrade").on("upgrade", (_req, socket) => {
+      primary.seen.push("UPGRADE");
+      socket.on("error", () => {}).on("close", () => { left = true; }).resume();
+    });
+    const opened = paired(primary.origin).handle(1, { action: "open", device: host }).then(() => "open", (error: Error) => error.message);
+    await vi.waitFor(() => expect(primary.seen).toContain("UPGRADE"));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() => expect(left).toBe(true));
+    expect(await opened).toBe("The paired device could not be reached");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 // The table of the launcher's own test (`only_the_primary_of_that_id_passes_with_a_role_or_at_the_door`).
