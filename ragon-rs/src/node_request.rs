@@ -81,6 +81,7 @@ pub fn run(flags: &[String]) -> Option<i32> {
         account,
         found: Cell::new(false),
         files: OnceCell::new(),
+        look_up: node_pairing::node_files,
         joined: Cell::new(false),
         stop: Arc::new(AtomicBool::new(false)),
     };
@@ -125,6 +126,8 @@ struct Machine {
     found: Cell<bool>,
     /// What the request found; asking again could wait for the service again.
     files: OnceCell<NodeFiles>,
+    /// Finds the files of the node on this machine, through its service where there is one.
+    look_up: fn() -> Result<NodeFiles, String>,
     /// Whether the primary's key was let in by this command.
     joined: Cell<bool>,
     stop: Arc<AtomicBool>,
@@ -166,7 +169,7 @@ impl ThisNode for Machine {
         if let Some(files) = self.files.get() {
             return Ok(files.clone());
         }
-        let files = node_pairing::node_files()?;
+        let files = (self.look_up)()?;
         Ok(self.files.get_or_init(|| files).clone())
     }
 
@@ -315,6 +318,10 @@ mod tests {
         OnceCell::from(NodeFiles::Own(home.into(), None))
     }
 
+    fn never_here() -> Result<NodeFiles, String> {
+        panic!("a test asked for the node that is installed on this machine")
+    }
+
     #[test]
     fn the_files_of_the_node_are_looked_up_once() {
         let home = tempfile::tempdir().unwrap();
@@ -327,6 +334,7 @@ mod tests {
             only_looks: false,
             found: Cell::new(false),
             files: own_files(home.path()),
+            look_up: never_here,
             joined: Cell::new(false),
             stop: Arc::new(AtomicBool::new(false)),
         };
@@ -382,6 +390,7 @@ mod tests {
                 only_looks: true,
                 found: Cell::new(false),
                 files: own_files(home.path()),
+                look_up: never_here,
                 joined: Cell::new(false),
                 stop: Arc::new(AtomicBool::new(false)),
             };
@@ -414,6 +423,7 @@ mod tests {
                 only_looks: false,
                 found: Cell::new(false),
                 files: own_files(home.path()),
+                look_up: never_here,
                 joined: Cell::new(false),
                 stop: Arc::new(AtomicBool::new(false)),
             };
