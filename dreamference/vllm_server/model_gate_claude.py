@@ -808,6 +808,8 @@ class ModelGateClaude:
             if block["type"] in server_tools.RESULT_TYPES:
                 if block.get(CACHE_CONTROL):
                     notes.ignore(CACHE_CONTROL)
+                if ClaudeWeb.unread(block):  # Never a 400: the client sends it at every turn.
+                    notes.ignore(DOCUMENT)
                 text = ClaudeWeb.text(block)
                 results.append(
                     {"role": "tool", "tool_call_id": block.get("tool_use_id"), "content": text}
