@@ -1206,6 +1206,8 @@ class EgressAudit:
           reaches the box's relay and the peers.
         - Session placement (`placement.json` in the gate's state folder): the gate dials the other
           nodes on the local network or the overlay.
+        - Phone notifications (`[features] remote_sessions`, the phone page): the web server sends
+          Web Push messages to the push service of each browser that switched them on.
 
         Returns:
             List[str]: One line per enabled exception; empty when there is none.
@@ -1213,7 +1215,8 @@ class EgressAudit:
         if shutil.which("systemctl") is None:
             # No systemd (Windows, macOS): a supervised node's running Telegram bridge still counts.
             telegram = cls.supervised_telegram_running()
-            return ([cls._telegram_line(supervised=True)] if telegram else []) + cls.node_lines()
+            supervised = [cls._telegram_line(supervised=True)] if telegram else []
+            return supervised + cls.node_lines() + cls.phone_push_lines()
         lines = cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
@@ -1227,7 +1230,35 @@ class EgressAudit:
         lines += cls._public_web_exceptions()
         lines += cls.forge_lines()
         lines += cls.node_lines()
+        lines += cls.phone_push_lines()
         return lines
+
+    @classmethod
+    def phone_push_lines(cls) -> list[str]:
+        """Name the phone page's Web Push (SYNC §7.4, O6), sent by `ragon web` itself.
+
+        The web server makes `phone-push-key` when a browser first asks for notifications, and sends
+        nothing while the switch or the page is off. Which browsers asked is in its memory only.
+
+        Returns:
+            list[str]: One line while messages may be sent; empty otherwise.
+        """
+        home = Path(os.environ.get("CODEX_HOME") or Path("~/.ragon").expanduser())
+        state = home / "web"
+        if not ((state / "phone-push-key").is_file() and (state / "phone-page").is_file()):
+            return []
+        try:
+            features = toml_reader.loads((home / "config.toml").read_text("utf-8")).get("features")
+        except (OSError, ValueError):
+            return []
+        if not isinstance(features, dict) or features.get("remote_sessions") is not True:
+            return []
+        return [
+            "Phone notifications enabled: `ragon web` sends encrypted messages without any session "
+            "text to the push service of each browser that switched them on (Google, Mozilla, Apple "
+            "or Microsoft), outside this trace; refused at `/airgapped on`. `ragon web phone off` "
+            "turns them off."
+        ]
 
     @classmethod
     def node_lines(cls) -> list[str]:
