@@ -2734,6 +2734,11 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
     if !overrides(&base_key) {
         injected.extend(["-c".into(), format!("{base_key}={}", quoted(format!("{gate}/v1"))).into()]);
     }
+    // Codex refuses a provider without a name, and may read this line without `config.toml`.
+    let name_key = format!("model_providers.{PROVIDER}.name");
+    if !overrides(&name_key) {
+        injected.extend(["-c".into(), format!("{name_key}={}", quoted(auth::node_label(&gate))).into()]);
+    }
     if !overrides("chatgpt_base_url") {
         injected.extend(["-c".into(), format!("chatgpt_base_url={}", quoted(format!("{gate}/backend-api/"))).into()]);
     }
