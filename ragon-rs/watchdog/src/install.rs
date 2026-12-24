@@ -1,14 +1,15 @@
-//! `install` and `uninstall` of the program on Linux (tracker #200): the root's copy, and the service
+//! `install` and `uninstall` of the program on Linux and on a Mac (tracker #200): the root's copy, and the service
 //! that runs it (`service`). The copy is needed because the node's account can write the release's
 //! program, and the service runs as root.
 
 use crate::child;
-use crate::service::{self, Host, Operation, PROGRAM, Platform, SYSTEMD_SLICE, SYSTEMD_UNIT};
+use crate::local::is_roots;
+use crate::service::{self, Host, Operation, PROGRAM};
 use crate::{Role, Settings};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// `systemctl disable --now` waits for the program's step in hand to end.
@@ -25,30 +26,98 @@ impl Host for System {
         match operation {
             Operation::Create { path, text } => create(Path::new(path), text.as_bytes(), 0o644),
             Operation::Remove { path } => gone(fs::remove_file(path)),
-            // `disable` refuses a unit whose file is gone, which an install that was cut off leaves.
             Operation::Run(command)
-                if command.iter().any(|word| word == "disable") && !self.exists(&unit_file()) =>
+                if command.iter().any(|word| STOPS.contains(&word.as_str())) =>
             {
-                systemctl_stop()
+                manager::stop(command)
             }
             Operation::Run(command) => match child::run(command, LIMIT) {
                 Some((0, _)) => Ok(()),
-                _ => Err(io::Error::other(format!("{} failed", command.join(" ")))),
+                _ => Err(failed(command)),
             },
         }
     }
 }
 
-fn unit_file() -> String {
-    format!("/etc/systemd/system/{SYSTEMD_UNIT}")
+/// The steps on the way back that must also work after an install that was cut off.
+const STOPS: [&str; 2] = ["disable", "bootout"];
+
+fn failed(command: &[String]) -> io::Error {
+    io::Error::other(format!("{} failed", command.join(" ")))
 }
 
-/// A service that systemd does not know (5) is stopped.
-fn systemctl_stop() -> io::Result<()> {
-    let command = ["systemctl", "stop", SYSTEMD_UNIT].map(String::from);
-    match child::run(&command, LIMIT) {
-        Some((0 | 5, _)) => Ok(()),
-        _ => Err(io::Error::other(format!("{} failed", command.join(" ")))),
+#[cfg(target_os = "linux")]
+mod manager {
+    use super::{Host, LIMIT, System, child, failed};
+    use crate::service::{Platform, SYSTEMD_SLICE, SYSTEMD_UNIT};
+    use std::io;
+
+    pub const PLATFORM: Platform = Platform::Linux;
+
+    /// Either file is enough: an earlier removal may have stopped halfway.
+    pub fn is_there() -> bool {
+        [SYSTEMD_UNIT, SYSTEMD_SLICE]
+            .iter()
+            .any(|name| System.exists(&format!("/etc/systemd/system/{name}")))
+    }
+
+    /// `disable` refuses a unit whose file is gone, and a service that systemd does not know (5) is
+    /// stopped.
+    pub fn stop(command: &[String]) -> io::Result<()> {
+        if System.exists(&format!("/etc/systemd/system/{SYSTEMD_UNIT}")) {
+            return match child::run(command, LIMIT) {
+                Some((0, _)) => Ok(()),
+                _ => Err(failed(command)),
+            };
+        }
+        let command = ["systemctl", "stop", SYSTEMD_UNIT].map(String::from);
+        match child::run(&command, LIMIT) {
+            Some((0 | 5, _)) => Ok(()),
+            _ => Err(failed(&command)),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod manager {
+    use super::{Host, LIMIT, System, child, failed};
+    use crate::launchd::NOT_LOADED;
+    use crate::service::{LAUNCHD_LABEL, Platform};
+    use std::io;
+    use std::time::Instant;
+
+    pub const PLATFORM: Platform = Platform::MacOs;
+
+    /// Whether launchd has the service, or `None` without an answer.
+    fn is_loaded() -> Option<bool> {
+        let command = ["launchctl", "print", &format!("system/{LAUNCHD_LABEL}")].map(String::from);
+        match child::run(&command, LIMIT)? {
+            (0, _) => Some(true),
+            (NOT_LOADED, _) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Either is enough: an earlier removal may have stopped halfway.
+    pub fn is_there() -> bool {
+        System.exists(&format!("/Library/LaunchDaemons/{LAUNCHD_LABEL}.plist"))
+            || is_loaded() != Some(false)
+    }
+
+    /// `bootout` may answer before the service is gone, and launchd refuses to load it again until then.
+    pub fn stop(command: &[String]) -> io::Result<()> {
+        if is_loaded() == Some(false) {
+            return Ok(());
+        }
+        let end = Instant::now() + LIMIT;
+        let _ = child::run(command, LIMIT);
+        while is_loaded() != Some(false) {
+            if Instant::now() >= end {
+                return Err(failed(command));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        Ok(())
     }
 }
 
@@ -71,7 +140,7 @@ pub fn install(settings: Settings, role: Role) -> io::Result<()> {
     let program = Path::new(PROGRAM);
     copy_to(program)?;
     let done = remove_service().and_then(|()| {
-        service::install(settings, role, Platform::Linux, PROGRAM, &mut System).map(|_| ())
+        service::install(settings, role, manager::PLATFORM, PROGRAM, &mut System).map(|_| ())
     });
     if done.is_err() {
         let _ = remove_program(program);
@@ -124,11 +193,9 @@ fn create(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Either file is enough: an earlier removal may have stopped halfway.
 fn remove_service() -> io::Result<()> {
-    let files = [SYSTEMD_UNIT, SYSTEMD_SLICE].map(|name| format!("/etc/systemd/system/{name}"));
-    if files.iter().any(|file| System.exists(file)) {
-        service::uninstall(Platform::Linux, PROGRAM, &mut System)
+    if manager::is_there() {
+        service::uninstall(manager::PLATFORM, PROGRAM, &mut System)
     } else {
         Ok(())
     }
@@ -144,12 +211,20 @@ fn remove_program(program: &Path) -> io::Result<()> {
 }
 
 fn only_roots(folder: &Path) -> io::Result<()> {
-    let found = fs::symlink_metadata(folder)?;
-    if found.is_dir() && found.uid() == 0 && found.mode() & 0o022 == 0 {
+    if fs::symlink_metadata(folder)?.is_dir() && is_roots(folder) {
         Ok(())
     } else {
         let folder = folder.display();
         Err(refused(&format!("another account can change {folder}")))
+    }
+}
+
+/// Linux names it even after an update has replaced its file.
+fn running() -> io::Result<PathBuf> {
+    if cfg!(target_os = "linux") {
+        Ok("/proc/self/exe".into())
+    } else {
+        std::env::current_exe()
     }
 }
 
@@ -158,17 +233,22 @@ fn copy_to(program: &Path) -> io::Result<()> {
     let folder = program
         .parent()
         .ok_or_else(|| refused("the program has no folder"))?;
-    // From the root down, so that nothing is made below a folder that is refused.
-    let above: Vec<_> = folder.ancestors().skip(1).collect();
-    above.into_iter().rev().try_for_each(only_roots)?;
-    match DirBuilder::new().mode(0o755).create(folder) {
-        Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
-        _ => {}
+    // From the root down, so that nothing is made below a folder that is refused. A new Mac has no
+    // `/usr/local/lib` yet.
+    let mut parts: Vec<_> = folder.ancestors().collect();
+    parts.reverse();
+    for part in parts {
+        match DirBuilder::new().mode(0o755).create(part) {
+            Ok(()) => fs::set_permissions(part, fs::Permissions::from_mode(0o755))?,
+            // macOS says that the root is a folder.
+            Err(_) if part.is_dir() => {}
+            Err(error) => return Err(error),
+        }
+        only_roots(part)?;
     }
-    only_roots(folder)?;
     let new = program.with_extension("new");
     gone(fs::remove_file(&new))?;
-    let copied = io::copy(&mut File::open("/proc/self/exe")?, &mut {
+    let copied = io::copy(&mut File::open(running()?)?, &mut {
         OpenOptions::new()
             .write(true)
             .create_new(true)

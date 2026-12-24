@@ -1,7 +1,7 @@
 //! The watchdog's own native service (tracker #195): systemd, launchd and Windows SCM definitions,
 //! and the ordered steps that install and remove them. Nothing here touches the machine itself:
-//! [`Host`] does. On Linux the program's own `install` and `uninstall` call this; a Mac and Windows
-//! have no release of it yet.
+//! [`Host`] does. On Linux and on a Mac the program's own `install` and `uninstall` call this; Windows
+//! has no release of it yet.
 //!
 //! What a definition cannot promise is left to the running watchdog, which must lock its memory
 //! and report what is missing (spec W1): launchd has no setting for the kernel's memory-pressure
@@ -14,7 +14,7 @@ use std::io;
 pub const MEMORY_BYTES: u64 = 16 * 1024 * 1024;
 pub const RESTART_DELAY_S: u32 = 5;
 
-/// Root's own copy of the program on Linux: the node's account can write the release's.
+/// Root's own copy of the program on Linux and on a Mac: the node's account can write the release's.
 pub const PROGRAM: &str = "/usr/local/lib/ragon/ragon-primary-watchdog";
 
 pub const SYSTEMD_UNIT: &str = "ragon-primary-watchdog.service";

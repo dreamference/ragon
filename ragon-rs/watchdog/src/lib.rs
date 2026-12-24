@@ -2,14 +2,20 @@
 //! Platform adapters supply trusted local probes and execute typed requests.
 
 pub mod alert;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod child;
 pub mod console;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod install;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod launchd;
 mod ledger;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(unix)]
+mod local;
+#[cfg(target_os = "macos")]
+mod mac;
 pub mod manifest;
 mod policy;
 pub mod program;
