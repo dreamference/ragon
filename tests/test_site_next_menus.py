@@ -52,7 +52,8 @@ def test_each_menu_lists_its_items_with_icon_name_line_and_link() -> None:
         assert re.search(r'<span class="top-item-name">\{\{[a-z_.0-9]+\}\}</span>', item)
         assert re.search(r'<span class="top-item-desc">\{\{[a-z_.0-9]+\}\}</span>', item)
         assert re.search(
-            r'href="(/docs/[a-z/-]*|#[a-z-]+|https://github\.com/dreamference/ragon[^"]*)"', item
+            r'href="(/docs/[a-z/-]*|(?:\[\[home\]\])?#[a-z-]+|https://github\.com/dreamference/ragon[^"]*)"',
+            item,
         )
 
 
