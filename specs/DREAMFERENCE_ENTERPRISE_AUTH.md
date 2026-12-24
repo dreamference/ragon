@@ -313,7 +313,7 @@ A link stays keyed by `(iss, sub)` (§4.1). The connection adds one claim name, 
 
 * **S18.** The join MUST be an exact comparison of that claim with `externalId`, under the configured issuer and client. The same mail address or name with another identifier joins nothing and shows an amber line with both records.
 * **S31.** Until *Test the directory* (below) has matched one real sign-in with one pushed person, pushes MUST only store records: no account is made. After the match Admin lists the accounts that would be made and an admin starts it. Changing the identifier claim needs a new test.
-* **S32.** At a first sign-in the identifier MUST be looked up in the same transaction that makes or joins the account: a live record joins its account; a switched-off, deleted or denied one refuses the sign-in; no record means the ordinary first sign-in (D7). If the token lacks the claim, a first sign-in is refused with a setup error, because a second account could not be ruled out; people already linked go on. The same holds for browser, device and Forge sign-in.
+* **S32.** At a first sign-in the identifier MUST be looked up in the same transaction that makes or joins the account: a live record joins its account, or gets one now if it has none yet; a switched-off, deleted or denied one refuses the sign-in; no record means the ordinary first sign-in (D7). If the token lacks the claim, a first sign-in is refused with a setup error, because a second account could not be ruled out; people already linked go on. The same holds for browser, device and Forge sign-in.
 * **S19.** A person created without `externalId`, or for Entra ID with one that is not a GUID, MUST be refused with 400 `invalidValue` and a sentence naming the mapping to correct. Otherwise every person would arrive and nobody would match.
 * **S20.** Once a sign-in has joined a record, its `externalId` MUST NOT change (400 `mutability`); before that a correction is accepted.
 * **S21.** A push MUST NOT attach to an existing account by name or mail. It attaches by itself only when an existing link already carries the same identifier. Links from 0.9.11 have none stored: the next sign-in or re-check adds it. As long as one link has none, a push for a person nobody matches stores the record and **leaves the account to the first sign-in**, so that no second account appears; Admin names those links.
@@ -336,7 +336,7 @@ A link stays keyed by `(iss, sub)` (§4.1). The connection adds one claim name, 
 
 **Mass switch-off.** One wrong assignment rule can switch off a whole company. Ruling 1 says at once, so access stops at once here too. What waits is everything that cannot be taken back.
 
-* **S26.** When pushes within 60 minutes switch off more than 20 % of the people who were active at the start of that hour and at least three, that push and later ones MUST refuse access at once like any other, but only by the mark: sessions are refused rather than revoked, approvals wait, and the 30 days do not start. Admin and node health show a red line. An admin with the second step confirms (the endings are applied) or releases (the mark goes, and sessions and keys work as before), for all or for one person. The SCIM answers show what the directory sent. The hold survives a restart and a change of mode, and an `active: true` takes that person out of it.
+* **S26.** When pushes within 60 minutes switch off more than 20 % of the people who were active at the start of that hour and at least three, that push and later ones MUST refuse access at once like any other, but only by the mark: sessions are refused rather than revoked, approvals wait, and the 30 days do not start. Admin and node health show a red line. An admin with the second step confirms (the endings are applied) or releases (the mark goes, and sessions and keys work as before), for all or for one person. While such an hour or hold is open, a *No* from a re-check that a push caused (S24) for a person the directory switched off waits with it, so that a release is complete; for anybody else a *No* follows §4.2. The SCIM answers show what the directory sent. The hold survives a restart and a change of mode, and an `active: true` takes that person out of it.
 
 ### 11.6 Limits, audit and modes
 
@@ -388,7 +388,7 @@ The viewer's Admin is a **list of allowed actions**, not "everything marked read
 * **R1.** A viewer MUST be admitted only to those actions, their own account pages and sign-in; any other Admin action answers 403, and a new action is closed to viewers until it is added. Both places that ask for an admin today apply the same list: `ragon web` and the Python Admin backend. Each listed action names the inputs a viewer may use and the fields a viewer gets; phone numbers, channels, key labels, network addresses, audit input texts and links to conversations are not among them.
 * **R2.** The primary MUST refuse a viewer's credentials for work, whenever they were issued, and an older member must not let them through. "Work" is model use, making a key, approving a device, pairing, remote control, jobs and a Forge grant.
 
-**How an older member refuses.** Today a gate asks the primary's `/oauth/userinfo` and takes every 200 as leave to work; the answer names no role. A gate of 0.9.13 says in the question that it knows roles, gets the role and answers a viewer 403 `viewer_no_work`. To a question without that mark the primary answers 403 for a viewer. The gate of an earlier release turns this into its ordinary 401, so it refuses viewers instead of serving them. `ragon web` asks with the mark, so a viewer's own pages work. The 60-second cache of the gate stays the bound after a change. Where a node allows work without any credential, no role applies.
+**How an older member refuses.** Two questions reach the primary today, and every 200 is taken as leave to work, with no role looked at: the primary's own gate asks `/oauth/userinfo`, and a secondary asks `/ragon/v1/users/me` for its gate (`accounts_secondary.py`, `live_check`). From 0.9.13 both take a **mark in the query** that says the asker knows roles. With it the answer holds the role, and a gate then refuses a viewer with 403 `viewer_no_work`. Without it the primary answers 403 for a viewer on both paths, and the gate of an earlier release turns that into a refusal. The mark is never read from a header: an earlier gate and an earlier secondary ask with a fixed path and drop a client's query, so a viewer cannot add it through them, while a header might pass. A secondary of 0.9.13 keeps the role with its cached answer and applies the same rule to its own askers. `ragon web` asks with the mark, so a viewer's own pages work. The 60-second cache stays the bound after a change. Where a node allows work without any credential, no role applies.
 
 When a user becomes a viewer, their terminal and desktop sessions stay but can do no work, waiting approvals are cancelled and Forge grants are revoked. The Forge keeps a login of its own; W4 ends it, or, if that cannot be done, states how long it lasts.
 
@@ -409,6 +409,8 @@ A SCIM deactivation is not refused for the last local administrator, but it can 
 **An admin made by a group has no local password**, and the second step is a password (ruling 8 of §9).
 
 * **R8.** Such an admin MUST be limited to reading Admin until they have set a new password that meets §6.3, in the same browser session as a company sign-in with `max_age=0`, whose issuer, subject and `auth_time` are checked as in §4.1 and whose role is still admin when the password is saved. A password from before, or one somebody else set, does not count.
+
+This password serves only the second step (R6). The company sign-in proves who sets it and does not replace the second step, so ruling 8 of §9 stands.
 
 ### 12.3 The mapping
 
@@ -478,7 +480,7 @@ The claim is read from the validated ID token, and from the userinfo answer when
 
 | Case | What happens | Rule |
 |---|---|---|
-| The SCIM token is stolen | The thief can read the pushed names and mail addresses, switch people off and create plain users. They cannot raise a role, sign in as anyone, or see local accounts. Mass deactivation stops access, but can be released as it was. Rotate, then restart provisioning. | S2, S6, S8, S22, S26, S28 |
+| The SCIM token is stolen | The thief can read the pushed names and mail addresses, switch people off, switch on again those whom only the directory had switched off, and create plain users. A person the provider refuses stays out: the provider's own mark and the sign-in itself do not depend on the token. They cannot raise a role, sign in as anyone, or see local accounts. Mass deactivation stops access, but can be released as it was. Rotate, then restart provisioning. | S2, S6, S8, S22, S26, S28 |
 | Token guessing | 256 bits; blocked after ten wrong ones | S4, S27 |
 | A small wrong assignment rule removes a group of hundreds | The re-checks run as one guarded round | S24 |
 | Someone in the directory changes their mail to a colleague's | Nothing joins by mail or name | S18, S21 |
@@ -506,7 +508,7 @@ The claim is read from the validated ID token, and from the userinfo answer when
 
 ### 15.1 One test for each rule
 
-A test covers every sentence of its rule, both sides of each number and, where two requests can cross, both orders. Files: `tests/test_accounts_scim.py` (S), `tests/test_accounts_roles.py` (R), with a controlled clock and a fake provider. R1 also has a Rust test in `ragon-rs/web`, and R2 one in the gate's tests against the gate of the previous release, under the same name.
+A test covers every sentence of its rule, both sides of each number and, where two requests can cross, both orders. Files: `tests/test_accounts_scim.py` (S), `tests/test_accounts_roles.py` (R), with a controlled clock and a fake provider. R1 also has a Rust test in `ragon-rs/web`, and R2 one in the gate's tests against the gate and the secondary of the previous release, under the same name.
 
 | Rule | Test |
 |---|---|
@@ -600,7 +602,7 @@ In build order. Each row is one issue, three days at most (S: up to one day, M: 
 |---|---|---|---|---|
 | W1 | A suspended person is refused password sign-in (#2236) | S | — | The failing test on #2236 passes; a local administrator still signs in |
 | W2 | Role source, the role `viewer` in the store, the local administrator and its guard, upgrade of a filled database, also one with no local administrator | M | W1 | R3, R4, R6, R7 |
-| W3 | The role-aware question between gate and primary; viewers refused model use | M | W2 | R2 for model use; the gate of the previous release refuses a viewer |
+| W3 | The role-aware question between gate and primary; viewers refused model use | M | W2 | R2 for model use; the gate and the secondary of the previous release refuse a viewer, also one who sends the mark |
 | W4 | Viewers refused at keys, device approval, pairing, remote control, jobs and the Forge; existing credentials suspended | M | W2 | R2 for the rest, with credentials from before the change |
 | W5 | Viewer list with inputs and fields in `ragon web` and the Python Admin backend | M | W2 | R1; every action in `admin_actions.json` tried as a viewer at both |
 | W6 | Viewer's Admin pages: no buttons, idle rule | S | W5 | page tests in both themes and all languages |
