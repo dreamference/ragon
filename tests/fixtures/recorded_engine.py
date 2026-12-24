@@ -7,6 +7,7 @@ and SGLang send. Every request it got is kept in `seen` as (path, headers, body)
 
 import base64
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -148,15 +149,8 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
     @staticmethod
     def pictures_are_read(body):
         """Whether each picture's first bytes, whatever it is called, are a kind the engine reads."""
-        parts = [
-            part
-            for message in (body or {}).get("messages") or []
-            if isinstance(message["content"], list)
-            for part in message["content"]
-            if part["type"] == "image_url"
-        ]
-        data = [base64.b64decode(part["image_url"]["url"].partition(",")[2]) for part in parts]
-        return all(one.startswith(READ_PICTURES) for one in data)
+        data = re.findall(r'"data:image/[^"]*;base64,([^"]*)"', json.dumps(body))
+        return all(base64.b64decode(one).startswith(READ_PICTURES) for one in data)
 
     def answer_response(self, body):
         """A Responses answer: `server.responses(body)` gives its output items."""
