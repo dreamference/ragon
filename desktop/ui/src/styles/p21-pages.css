@@ -100,6 +100,7 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 .page-title p { margin: 4px 0 0; font-size: 14px; line-height: 24px; color: var(--muted); }
 .page-banner { box-sizing: border-box; display: flex; align-items: center; gap: 12px; min-height: 80px; margin-block: 12px; padding: 16px 20px; border-radius: 25px; background: var(--raised); box-shadow: var(--shadow-card); }
 .page-banner-icon { display: inline-flex; color: var(--muted); }
+.page-banner-icon .icon-svg { width: 24px; height: 24px; }
 .page-banner > div { flex: 1; min-width: 0; }
 .page-banner strong { font-weight: 500; }
 .page-banner p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
