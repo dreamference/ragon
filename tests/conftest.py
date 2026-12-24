@@ -3433,6 +3433,40 @@ def _localhost_is_ipv4_first() -> None:
     socket.getaddrinfo = getaddrinfo
 
 
+# The parts of the product that make a symbolic link on Linux and macOS only; tests drive them on
+# Windows too, with the bundle or the units of another system.
+LINKS_ONLY_ELSEWHERE = {
+    "clean_browser_installer.py",  # the Linux and the Mac browser; Windows' runs in place
+    "codex_branded_builder.py",  # the commands in ~/.local/bin; Windows has its folder on PATH
+    "run_phone_qa.py",  # systemd's timer
+}
+
+
+def _a_test_links_where_its_account_may() -> None:
+    """Windows: a test that makes a symbolic link is skipped for an account without that right.
+
+    So is one that drives a part of `LINKS_ONLY_ELSEWHERE`. Any other link the product makes there
+    still fails with WinError 1314.
+    """
+    original = os.symlink
+
+    @functools.wraps(original)
+    def symlink(source, link, *args, **kwargs):
+        try:
+            return original(source, link, *args, **kwargs)
+        except OSError as error:
+            caller = sys._getframe(1)
+            while re.search(r"pathlib|tarfile", caller.f_code.co_filename) and caller.f_back:
+                caller = caller.f_back
+            maker = Path(caller.f_code.co_filename)
+            allowed = maker.parent == Path(__file__).parent or maker.name in LINKS_ONLY_ELSEWHERE
+            if getattr(error, "winerror", None) == 1314 and allowed:
+                pytest.skip("this Windows account may not make symbolic links")
+            raise
+
+    os.symlink = symlink
+
+
 def _home_is_the_profile() -> None:
     """Windows: a test that sets HOME sets USERPROFILE, where Windows looks for the home folder."""
     original = pytest.MonkeyPatch.setenv
@@ -3455,6 +3489,7 @@ def pytest_configure(config):
     """
     if sys.platform == "win32":
         _home_is_the_profile()
+        _a_test_links_where_its_account_may()
         _localhost_is_ipv4_first()
         _bash_and_python3_on_path()
     if sys.platform != "darwin":
