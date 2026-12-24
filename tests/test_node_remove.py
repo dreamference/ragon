@@ -428,7 +428,8 @@ def test_a_wipe_names_what_links_inside_the_data_folders_lead_to(monkeypatch, ca
 
 @pytest.mark.parametrize("code", [0, 1])
 def test_the_primary_shows_what_a_wiped_node_says_is_left(paired, monkeypatch, capsys, code):
-    said = f"{'wiped' if code == 0 else 'not wiped'}; left: /mnt/models"
+    long = ", ".join(f"/home/user/.cache/dreamference/hub/weights-{n}" for n in range(10))
+    said = f"{'wiped' if code == 0 else 'not wiped'}; left: {long}, /mnt/models"
     monkeypatch.setattr(
         NodePairing,
         "run",
@@ -438,6 +439,119 @@ def test_the_primary_shows_what_a_wiped_node_says_is_left(paired, monkeypatch, c
     answer = NodeRemove._confirm_wipe(record, "spark-2")
     shown = answer["message"] if code else capsys.readouterr().err
     assert "/mnt/models" in shown
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid") or os.getuid() == 0, reason="root reads it all")
+@pytest.mark.parametrize("closed", [".cache", ".cache/dreamference", ".cache/dreamference/hub"])
+def test_a_wipe_names_data_in_a_folder_it_cannot_look_into(monkeypatch, capsys, closed):
+    """#1451: the data below a closed folder was taken for deleted, and the answer was "wiped"."""
+    auth, program, token = _installed(monkeypatch)
+    data = Path.home() / ".cache/dreamference/hub/weights"
+    data.parent.mkdir(parents=True)
+    data.touch()
+    other = Path.home() / ".ragon/sessions"
+    other.mkdir(parents=True)
+    folder = Path.home() / closed
+    folder.chmod(0)
+    try:
+        assert _wipe(token, TAG) == 1
+    finally:
+        folder.chmod(0o700)
+    named = folder / "dreamference" if closed == ".cache" else folder
+    assert capsys.readouterr().out == f"not wiped: could not delete {named}; retry wipe\n"
+    assert data.is_file() and not other.exists()  # one refusal does not stop the rest
+    assert TAG in auth.read_text() and program.is_file()
+    assert _wipe(token, TAG) == 0
+    assert not data.exists() and auth.read_text() == ""
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_wipe_sees_data_that_was_made_again_meanwhile(monkeypatch, capsys, linked):
+    """#1452: a folder that was written again after its turn counted as deleted."""
+    if linked:
+        _linked(".config/dreamference", "disk/dreamference")
+    auth, program, token = _installed(monkeypatch)
+    state = Path.home() / ".config/dreamference/saved-state"
+    later = Path.home() / ".ragon"
+    later.mkdir(exist_ok=True)
+    remove_all = shutil.rmtree
+
+    def written_again(path, *args, **options):
+        remove_all(path, *args, **options)
+        if Path(path) == later:
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.touch()
+
+    with monkeypatch.context() as context:
+        context.setattr(shutil, "rmtree", written_again)
+        assert _wipe(token, TAG) == 1
+    real = state.resolve()
+    assert real.is_file()
+    assert capsys.readouterr().out == f"not wiped: could not delete {real}; retry wipe\n"
+    assert TAG in auth.read_text() and program.is_file()
+    assert _wipe(token, TAG) == 0
+    assert not real.exists() and auth.read_text() == ""
+
+
+def test_a_wipe_keeps_the_link_to_data_that_it_could_not_delete(monkeypatch, capsys):
+    """Without the link, a repeat would not find the data and say "wiped"."""
+    link, real = _linked(".cache/dreamference", "disk/dreamference")
+    _, _, token = _installed(monkeypatch)
+    with monkeypatch.context() as context:
+        _refusing(monkeypatch, context, real / "settings")
+        assert _wipe(token, TAG) == 1
+    assert capsys.readouterr().out == f"not wiped: could not delete {real}/settings; retry wipe\n"
+    assert link.is_symlink()
+    assert _wipe(token, TAG) == 0
+    assert not real.exists() and not os.path.lexists(link)
+
+
+def test_a_wipe_goes_on_beside_a_file_that_it_cannot_delete(monkeypatch, capsys):
+    _, program, token = _installed(monkeypatch)
+    data = program.parent.parent
+    refused, beside = data / "a-log", data / "b-log"
+    refused.touch()
+    beside.touch()
+    unlink = Path.unlink
+
+    def refusing(path, *args, **options):
+        if path == refused:
+            raise PermissionError(13, "refused", str(path))
+        unlink(path, *args, **options)
+
+    monkeypatch.setattr(Path, "unlink", refusing)
+    assert _wipe(token, TAG) == 1
+    assert capsys.readouterr().out == f"not wiped: could not delete {refused}; retry wipe\n"
+    assert refused.is_file() and not beside.exists() and program.is_file()
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid") or os.getuid() == 0, reason="root deletes it all")
+def test_a_data_folder_that_stays_empty_is_wiped(monkeypatch, capsys):
+    """The root of a disk, or a folder in one that is not the account's, cannot go itself."""
+    _, _, token = _installed(monkeypatch)
+    data = Path.home() / ".cache/dreamference"
+    data.mkdir(parents=True)
+    (data / "weights").touch()
+    data.parent.chmod(0o500)
+    try:
+        assert _wipe(token, TAG) == 0
+    finally:
+        data.parent.chmod(0o700)
+    assert capsys.readouterr().out == "wiped\n"
+    assert list(data.iterdir()) == []
+
+
+def test_a_wipe_names_a_few_of_many_files_that_are_left(monkeypatch, capsys):
+    _, _, token = _installed(monkeypatch)
+    data = Path.home() / ".cache/dreamference/hub"
+    data.mkdir(parents=True)
+    for number in range(25):
+        (data / f"{number:02}").touch()
+    _refusing(monkeypatch, monkeypatch, data.resolve())
+    assert _wipe(token, TAG) == 1
+    out = capsys.readouterr().out
+    assert f"{data / '00'}, " in out and f"{data / '09'} and 15 more; retry wipe" in out
+    assert str(data / "10") not in out
 
 
 def test_a_wipe_that_cannot_delete_the_program_says_what_is_left(monkeypatch, capsys):
@@ -829,6 +943,56 @@ def test_a_reinstalled_machine_pairs_again_after_the_command_the_refusal_names(
     assert exited.value.code == 0
     assert not NodePairing.record_path(NODE_ID).exists()
     assert NodePairing.pin_host_keys(NODE_ID, [new])
+
+
+def _host_keys(count: int) -> list[str]:
+    head = b"\0\0\0\x0bssh-ed25519\0\0\0 "
+    keys = (base64.b64encode(head + bytes([n]) * 32).decode() for n in range(1, count + 1))
+    return [f"ssh-ed25519 {key}" for key in keys]
+
+
+@pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
+@pytest.mark.parametrize("primary", [True, False])
+@pytest.mark.parametrize("options", [[], ["--local-only"]])
+def test_a_host_pin_without_a_record_goes_with_the_command_the_refusal_names(
+    store, monkeypatch, capsys, primary, options
+):
+    """#1962: the refusal named `node remove <id> --local-only`, which did not know the node."""
+    from dreamference.accounts import accounts_enterprise_admin, accounts_store  # noqa: F401
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    monkeypatch.setattr(accounts_store, "AccountsStore", lambda: store)
+    monkeypatch.setattr(NodeCertificate, "is_primary", lambda: primary)
+    old, new, others = _host_keys(3)
+    other = "0a1b2c3d-0000-4000-8000-00000000abce"
+    assert NodePairing.pin_host_keys(NODE_ID, [old]) and NodePairing.pin_host_keys(other, [others])
+    assert not NodePairing.pin_host_keys(NODE_ID, [new])
+    named = re.search(r"`ragon-admin (node remove [^`]+)`", capsys.readouterr().out)
+    assert named is not None and named[1].endswith(f"{NODE_ID} --local-only")
+    command = ["node", "remove", NODE_ID, *options]
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(command)
+    assert exited.value.code == 0
+    assert "The host key that was saved for" in capsys.readouterr().out
+    assert NodePairing.pin_host_keys(NODE_ID, [new])
+    assert not NodePairing.pin_host_keys(other, [new]), "the pin of another node stays"
+
+
+@pytest.mark.parametrize("kept_by", ["a damaged record", "an open removal", "a wipe"])
+def test_a_host_pin_that_something_may_need_stays(store, monkeypatch, kept_by):
+    monkeypatch.setattr(NodeCertificate, "is_primary", lambda: False)
+    old, new = _host_keys(2)
+    assert NodePairing.pin_host_keys(NODE_ID, [old])
+    paths = {
+        "a damaged record": NodePairing.record_path(NODE_ID),
+        "an open removal": NodePairing.removal_path(NODE_ID),
+    }
+    if path := paths.get(kept_by):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[]" if "record" in kept_by else "{}", encoding="utf-8")
+    result = NodeRemove.remove(NODE_ID, store, wipe=kept_by == "a wipe")
+    assert not result["removed"] and result["revoked"] == []
+    assert not NodePairing.pin_host_keys(NODE_ID, [new])
 
 
 def test_local_only_cannot_be_combined_with_wipe(paired, store, monkeypatch, capsys):

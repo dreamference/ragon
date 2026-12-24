@@ -5,6 +5,7 @@ once its package is installed, the tunnel account once it is made, a firewall ru
 """
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -55,7 +56,13 @@ class Box:
 
     def __init__(self, tmp_path: Path, bare: bool) -> None:
         self.root, self.bin, self.upload = (tmp_path / name for name in ("box", "bin", "upload"))
-        for folder in ("opt", "etc/ssh/sshd_config.d", "var/lib", "var/log"):
+        for folder in (
+            "opt",
+            "etc/ssh/sshd_config.d",
+            "etc/systemd/system",
+            "var/lib",
+            "var/log",
+        ):
             (self.root / folder).mkdir(parents=True)
         self.bin.mkdir()
         self.upload.mkdir()
@@ -70,6 +77,9 @@ class Box:
                 "etc/ssh/sshd_config.d/ragon-tunnel.conf": "their drop-in",
                 "var/lib/ragon-tunnel/.profile": "their account",
                 "opt/ragon-relay/MANIFEST": "haproxy=present\n",
+                "etc/systemd/system/haproxy.service.d/ragon-ipv6.conf": self._here(
+                    RemoteBox.start_drop_in()
+                ),
             }.items():
                 (self.root / path).parent.mkdir(parents=True, exist_ok=True)
                 (self.root / path).write_text(text, encoding="utf-8")
@@ -92,11 +102,16 @@ class Box:
         }
         return found | {"installed": str((self.bin / "haproxy").exists())}
 
-    def _run(self, script: str, fault: str = "none") -> subprocess.CompletedProcess[str]:
-        (self.root / "fault").write_text(fault, encoding="utf-8")
+    def _here(self, text: str) -> str:
+        """A script or a file of the box with this folder's paths in place of the machine's."""
         for path in ("/opt", "/etc", "/var/lib", "/var/log"):
             here = f"{self.root}{path}"
-            script = script.replace(f"{path}/", f"{here}/").replace(f"9<{path}\n", f"9<{here}\n")
+            text = text.replace(f"{path}/", f"{here}/").replace(f"9<{path}\n", f"9<{here}\n")
+        return text
+
+    def _run(self, script: str, fault: str = "none") -> subprocess.CompletedProcess[str]:
+        (self.root / "fault").write_text(fault, encoding="utf-8")
+        script = self._here(script)
         # Not the machine's own PATH: a haproxy installed here must not stand in for the box's.
         env = {
             **os.environ,
@@ -198,6 +213,94 @@ def test_the_relay_gets_the_ipv6_lines_only_when_its_kernel_has_ipv6(
     )
     assert written == (config if ipv6 else ipv4_only)
     assert (NO_IPV6_MARK in done.stdout) is not ipv6
+
+
+def _boot(box: Box, ipv6: bool) -> str:
+    """Starts haproxy as systemd does after a reboot; what its configuration is then."""
+    probe = box.root / "if_inet6"
+    probe.unlink(missing_ok=True)
+    if ipv6:
+        probe.touch()
+    drop_in = box.root / "etc/systemd/system/haproxy.service.d/ragon-ipv6.conf"
+    if drop_in.exists():
+        section, _, commands = drop_in.read_text(encoding="utf-8").partition("[Service]\n")
+        assert section.startswith("# Written by")
+        for line in commands.splitlines():
+            key, _, command = line.partition("=")
+            assert key == "ExecStartPre" and command.startswith("-+/")
+            # systemd's quoting, as far as it is used here, is the shell's.
+            argv = shlex.split(command.removeprefix("-+"))
+            assert not {"%", "$", "\\"} & set(command), "systemd reads those itself"
+            subprocess.run(argv, check=True)
+    return (box.root / "etc/haproxy/haproxy.cfg").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("route", ["public-setup", "remote-setup"])
+def test_a_relay_that_loses_ipv6_after_its_setup_starts_on_ipv4_and_gets_it_back(
+    tmp_path: Path, route: str
+) -> None:
+    """Tracker #1776: booted with `ipv6.disable=1` later, a `:::` line keeps haproxy from starting."""
+    if not linux_box_userland():
+        pytest.skip("the relay box scripts need util-linux flock and GNU mv -T: Linux only")
+    box = Box(tmp_path, bare=True)
+    probe = box.root / "if_inet6"  # the box's /proc/net/if_inet6
+    probe.touch()
+    if route == "public-setup":
+        config = RemotePublicRoute.haproxy_config(
+            "relay.example.org",
+            "home.example.net",
+            box_log=False,
+            route_secret="0123456789abcdef" * 4,
+        )
+        files = {"haproxy.cfg": config.encode(), "sshd-tunnel.conf": b"", "authorized_keys": b"key"}
+        (box.upload / "stage.tgz").write_bytes(RemoteBox.stage(files))
+        script = RemotePublicRoute.setup_script(str(box.upload))
+    else:
+        # Of the whole script the lines about haproxy alone; the relay's binary is 20 MB.
+        config = RemoteBox.haproxy_config("relay.example.org")
+        (box.root / "etc/haproxy").mkdir(parents=True)
+        (box.root / "etc/haproxy/haproxy.cfg").write_text(config, encoding="utf-8")
+        whole = RemoteBox.install_script("amd64", "apt", "folder")
+        start = whole.index("install -d -m 0755 /etc/systemd/system/haproxy.service.d")
+        assert whole.index('"$stage"/haproxy.cfg /etc') < start < whole.index("restart haproxy")
+        script = whole[start : whole.index("systemctl daemon-reload", start)]
+    done = box._run(script.replace("/proc/net/if_inet6", str(probe)))
+    assert done.returncode == 0, done.stderr
+
+    assert _boot(box, ipv6=True) == config
+    for _ in range(2):  # a second start changes nothing more
+        started = _boot(box, ipv6=False)
+        assert [line for line in started.splitlines() if line.startswith("    bind :::")] == []
+        kept = [line for line in config.splitlines() if not line.startswith("    bind :::")]
+        assert [line for line in started.splitlines() if "bind :::" not in line] == kept
+    assert _boot(box, ipv6=True) == config, "the next boot with IPv6 serves it again"
+
+
+def test_the_start_step_is_in_every_script_and_goes_with_the_last_that_needs_it(
+    tmp_path: Path,
+) -> None:
+    step = RemoteBox.start_step()
+    for text in (
+        RemoteBox.install_script("amd64", "apt", "folder"),
+        RemotePublicRoute.setup_script("folder"),
+        RemoteHooks.box_script("folder"),
+    ):
+        assert text.count(step) == 1
+        assert text.index(step) < text.rindex("systemctl restart haproxy")
+    if not linux_box_userland():
+        pytest.skip("the relay box scripts need util-linux flock and GNU mv -T: Linux only")
+    drop_in = "etc/systemd/system/haproxy.service.d/ragon-ipv6.conf"
+    whole = RemoteBox.remove_script()
+    start = whole.index("if [ ! -d /opt/ragon-public-route/original ]")
+    remote_remove = whole[start : whole.index("fi\n", start) + 3]
+    box = Box(tmp_path, bare=True)
+    assert box.setup().returncode == 0
+    assert drop_in in box.state()
+    assert box._run(remote_remove).returncode == 0
+    assert drop_in in box.state(), "the public page's route still needs it"
+    box.remove()
+    assert box._run(remote_remove).returncode == 0, "nothing there to remove"
+    assert "etc/systemd/system/haproxy.service.d" not in box.state()
 
 
 @pytest.mark.parametrize(

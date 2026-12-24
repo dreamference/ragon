@@ -368,6 +368,7 @@ class RemoteHooks:
                 f'install -m 0600 -o {BOX_TUNNEL_USER} "$stage"/authorized_keys '
                 f"/var/lib/{BOX_TUNNEL_USER}/.ssh/authorized_keys",
                 *([keys] if public else []),
+                RemoteBox.start_step(),
                 "systemctl reload haproxy || systemctl restart haproxy",
                 "sleep 1",
                 "systemctl is-active --quiet haproxy",
