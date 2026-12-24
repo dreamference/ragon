@@ -110,7 +110,7 @@ fn answer_hook(
     ragon_advise::run_hook_finding(event, input, env, &find, &ledger)
 }
 
-fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: &mut (impl Write + Send)) -> Result<(), String> {
+fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: &mut impl Write) -> Result<(), String> {
     let mut shown = false;
     let answer = ragon_advise::hook::ask_answer(env, question, cwd, |text| {
         out.write_all(text.as_bytes())?;

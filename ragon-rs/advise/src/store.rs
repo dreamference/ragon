@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -159,11 +159,13 @@ impl Store {
         Store { root: root.to_path_buf() }
     }
 
+    /// Opens the session's preview, or `None` while another process holds one of its locks. It never
+    /// waits: a question's skip and time limit do not depend on who reads the previews.
     pub fn preview(&self, session: &str) -> Option<Preview> {
         private_dir(&self.root);
         let path = self.root.join(format!("{}.preview", safe(session)));
         let registry = open_preview_file(&self.root.join(PREVIEW_REGISTRY), true, true).ok()?;
-        registry.lock().ok()?;
+        registry.try_lock().ok()?;
         let lease = open_preview_file(&path.with_extension("preview-lock"), true, true).ok()?;
         lease.try_lock().ok()?;
         let file = open_preview_file(&path, true, true).ok()?;
@@ -420,6 +422,17 @@ mod tests {
         assert!(store.preview("orphan").is_some());
     }
 
+    #[test]
+    fn a_preview_that_starts_again_shows_only_the_new_words() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let mut preview = store.preview("s").unwrap();
+        preview.append("a long first answer").unwrap();
+        preview.append("\nnew").unwrap();
+        preview.append(" words").unwrap();
+        assert_eq!(store.current_preview("s").as_deref(), Some("new words"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn preview_refuses_symlinks_before_truncating() {
@@ -441,7 +454,16 @@ pub struct Preview {
 }
 
 impl Preview {
+    /// Adds words. After a line break the answer starts again, and only the new one is kept.
     pub fn append(&mut self, text: &str) -> std::io::Result<()> {
+        let text = match text.rsplit_once('\n') {
+            Some((_, again)) => {
+                self.file.set_len(0)?;
+                self.file.rewind()?;
+                again
+            }
+            None => text,
+        };
         self.file.write_all(text.as_bytes())
     }
 }

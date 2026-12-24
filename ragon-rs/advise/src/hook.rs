@@ -219,8 +219,12 @@ struct Ended {
 
 impl Ended {
     fn notice(&self, env: &Env) -> Option<&str> {
-        if self.too_long || (env.stream && self.reason == crate::stream::NO_ANSWER && env.deadline.is_none()) {
+        if self.too_long {
             return Some(&self.reason);
+        }
+        // Words may already be on the screen: their end is said also without the time limit.
+        if env.stream && env.deadline.is_none() && self.outcome != "skipped" {
+            return Some(crate::stream::NO_ANSWER);
         }
         (env.deadline.is_some() && !self.user_skipped).then_some(NO_ANSWER)
     }
@@ -240,7 +244,7 @@ fn consult(
     system: &'static str,
     user: Option<String>,
     effort: &'static str,
-    display: &mut (impl FnMut(&str) -> io::Result<()> + Send),
+    display: &mut impl FnMut(&str) -> io::Result<()>,
 ) -> Result<Answer, Ended> {
     if !env.set_up {
         return Err(ended("skipped", "advisor is not set up"));
@@ -295,6 +299,7 @@ fn consult(
                 skipped_by_user()
             }
             crate::stream::Error::Busy => ended("skipped", "advisor busy: queue wait limit reached"),
+            crate::stream::Error::Invalid { content, .. } => ended("invalid", format!("invalid answer after one retry: {content}")),
             crate::stream::Error::Failed => ended("error", crate::stream::NO_ANSWER),
             crate::stream::Error::Timeout => ended("timeout", crate::stream::NO_ANSWER),
         });
@@ -382,7 +387,7 @@ fn consult_packet(
     items: &[Item],
     question: &str,
     full: impl FnOnce() -> Option<String>,
-    display: &mut (impl FnMut(&str) -> io::Result<()> + Send),
+    display: &mut impl FnMut(&str) -> io::Result<()>,
 ) -> (Result<Answer, Ended>, u128) {
     let (system, user) = if env.short_context {
         let system = if env.stream { crate::stream::PROMPT } else { packet::SHORT_SYSTEM_PROMPT };
@@ -615,9 +620,15 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     // Opened at the first words, after the packet's git commands: a child started while the preview is
     // open would hold its locks, and the terminal would miss the words for that long.
     let mut preview = None;
-    let mut display = |text: &str| match preview.get_or_insert_with(|| store.preview(&session)) {
-        Some(preview) => preview.append(text),
-        None => Ok(()),
+    let mut display = |text: &str| {
+        if preview.is_none() {
+            preview = store.preview(&session);
+        }
+        // Another process holds a lock: the words come later, or not at all.
+        let Some(preview) = &mut preview else { return Err(io::ErrorKind::WouldBlock.into()) };
+        // The preview only shows the answer; one that cannot be written does not end the question.
+        let _ = preview.append(text);
+        Ok(())
     };
     let (result, millis) = consult_packet(env, &items, &question, || packet::build(&Inputs {
         items: &items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
@@ -677,7 +688,7 @@ pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
     ask_answer(env, question, cwd, |_| Ok(())).map(|answer| answer.render())
 }
 
-pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut(&str) -> io::Result<()> + Send) -> Result<Answer, String> {
+pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut(&str) -> io::Result<()>) -> Result<Answer, String> {
     let mut env = env.clone();
     env.note_old_skip();
     let env = &env;

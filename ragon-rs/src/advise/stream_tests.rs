@@ -13,6 +13,7 @@ enum Case {
     CancelSilent,
     Timeout,
     Break,
+    WrongForm,
 }
 
 fn request(socket: &mut TcpStream) -> Vec<u8> {
@@ -117,6 +118,15 @@ fn pair(listener: TcpListener, case: Case, first_word: Receiver<()>) {
             }
         }
         Case::Break => {} // EOF before the completion marker.
+        Case::WrongForm => {
+            send(&mut socket, "\n{}");
+            socket.write_all(b"data: [DONE]\n\n").unwrap();
+            let mut socket = accept(&listener);
+            request(&mut socket);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
+            send(&mut socket, "second\n{\"verdict\":\"accept\",\"findings\":[],\"next_step\":\"\"}");
+            socket.write_all(b"data: [DONE]\n\n").unwrap();
+        }
     }
 }
 
@@ -200,6 +210,11 @@ fn broken_stream_reports_the_no_answer_fallback() {
         streamed(Case::Break),
         ("first\n".into(), Err("the advisor did not answer".into()))
     );
+}
+
+#[test]
+fn an_answer_in_the_wrong_form_is_asked_for_again_and_shown_once_on_a_new_line() {
+    assert_eq!(streamed(Case::WrongForm), ("first\nsecond\n".into(), Ok(())));
 }
 
 #[test]
