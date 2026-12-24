@@ -313,7 +313,7 @@ fn hook_input(home: &std::path::Path) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     std::fs::write(&path, rollout).unwrap();
-    json!({"session_id":"fixture","transcript_path":path,"cwd":home}).to_string()
+    json!({"session_id":"fixture","transcript_path":path,"cwd":home,"tool_use_id":"2"}).to_string()
 }
 
 #[test]
