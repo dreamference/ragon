@@ -398,6 +398,13 @@ fn c5_old_paths_that_are_open_at_a_later_boot_are_reported() {
     assert_eq!(machine.log, ["open"]);
     assert_eq!(machine.record(), set_up);
     assert!(!machine.closed, "it reports, and repairs nothing");
+    // The boot job has no reader, so what it found is kept until a later check finds all closed.
+    let open = || ragon_update_rollback::open_paths(&machine.layout);
+    assert_eq!(open(), Some("the old paths are open".into()));
+    machine.closed = true;
+    machine.restart();
+    assert_eq!(machine.resume(), Ok(Outcome::Nothing));
+    assert_eq!(ragon_update_rollback::open_paths(&machine.layout), None);
 }
 
 #[test]

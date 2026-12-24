@@ -1,6 +1,7 @@
 //! The request against a primary that is a table of answers, and the first contact against a real
 //! TLS gate. The run against the real primary is tests/test_secondary_pairing_native.py.
 
+use crate::primary_pin::Pin;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::net::TcpListener;
@@ -55,10 +56,13 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 /// A machine whose folder is new; every step on its authorized keys is recorded.
 struct Machine {
     home: PathBuf,
+    id: Option<String>,
     enabled: bool,
     terminal: bool,
     ssh: bool,
     primaries: Vec<Primary>,
+    /// The service that keeps this node's files; None: this account does.
+    service: Option<NodeFiles>,
     steps: RefCell<Vec<String>>,
 }
 
@@ -67,7 +71,7 @@ impl Machine {
         let home = std::env::temp_dir().join(format!("ragon-request-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::SeqCst)));
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::write(home.join(".ssh/key"), key_file()).unwrap();
-        Machine { home, enabled: true, terminal: true, ssh: true, primaries: Vec::new(), steps: RefCell::default() }
+        Machine { home, id: Some(NODE.into()), enabled: true, terminal: true, ssh: true, primaries: Vec::new(), service: None, steps: RefCell::default() }
     }
 
     fn steps(&self) -> Vec<String> {
@@ -112,7 +116,10 @@ impl ThisNode for Machine {
         &self.home
     }
     fn node_id(&self) -> Option<String> {
-        Some(NODE.into())
+        self.id.clone()
+    }
+    fn files(&self) -> Result<NodeFiles, String> {
+        Ok(self.service.clone().unwrap_or_else(|| NodeFiles::Own(self.home.clone(), self.node_id())))
     }
     fn primaries(&self) -> Vec<Primary> {
         self.steps.borrow_mut().push("browse".into());
@@ -259,7 +266,7 @@ fn the_list_is_numbered_and_may_not_steer_the_terminal() {
     let mut machine = Machine::new();
     let primary = Primary { title: "lab\x1b[2J\u{202e}".into(), address: "192.0.2.7".into(), port: 8080, node: PRIMARY.into() };
     machine.primaries = vec![primary];
-    let choose = |input: &str| part(&machine, input, false, |mut flow| flow.choose().map_err(|_| ()));
+    let choose = |input: &str| part(&machine, input, false, |mut flow| flow.choose(&machine.primaries).map_err(|_| ()));
     let (choice, said) = choose("1\n");
     assert_eq!(choice, Ok(("192.0.2.7".into(), 8080, Some(PRIMARY.into()))));
     assert!(said.starts_with("  1. lab[2J (192.0.2.7)\n"), "{said:?}");
@@ -268,6 +275,45 @@ fn the_list_is_numbered_and_may_not_steer_the_terminal() {
     assert_eq!(said.matches("Choose a listed number or").count(), 3);
     assert_eq!(choose("primary.example\n").0, Ok(("primary.example".into(), 8000, None)));
     assert_eq!(run(&machine, "\n", false).0, 0, "Enter cancels");
+}
+
+/// FRONTDOOR R2: the installer's "Add to my cluster" takes 0 for a member and 4 for a first machine.
+#[test]
+fn a_machine_that_joins_can_be_the_first_one_and_never_ends_well_unpaired() {
+    let mut machine = Machine::new();
+    let join = |machine: &Machine, input: &str| part(machine, input, false, |flow| flow.joining().run(false));
+    for (input, code) in [("\n", 4), ("Yes\n", 4), ("n\n\n", 1), ("", 130)] {
+        let (answer, said) = join(&machine, input);
+        assert!(answer == code && said.starts_with(&format!("{NONE_FOUND}\n{OFFER_FIRST}")), "{input:?}: {answer} {said}");
+    }
+    machine.primaries = vec![Primary { title: "lab".into(), address: "192.0.2.7".into(), port: 8080, node: PRIMARY.into() }];
+    let (code, said) = join(&machine, "\n");
+    assert!(code == 1 && said.starts_with(&format!("{FOUND}\n  1. lab (192.0.2.7)\n")), "{code} {said}");
+    machine.terminal = false;
+    assert_eq!(join(&machine, "").0, 1, "the installer hears that nothing was asked");
+}
+
+/// tracker #1455: a Mac installed with --no-advertise has no node id. It looks, and can be the first
+/// machine; a request, which names the id, ends with the way to get one.
+#[test]
+fn a_machine_without_an_id_can_still_be_the_first_one() {
+    let mut machine = Machine::new();
+    (machine.id, machine.ssh) = (None, false);
+    let join = |machine: &Machine, input: &str| part(machine, input, false, |flow| flow.joining().run(false));
+    let offer = format!("{NONE_FOUND}\n{OFFER_FIRST}");
+    for (input, code, end) in [("\n", 4, ""), ("y\n", 4, ""), ("n\n", 1, NO_NODE_ID), ("", 130, "Pairing cancelled.")] {
+        let (answer, said) = join(&machine, input);
+        assert!(answer == code && said.starts_with(&offer) && said.trim_end().ends_with(end), "{input:?}: {answer} {said}");
+    }
+    machine.primaries = vec![Primary { title: "lab".into(), address: "192.0.2.7".into(), port: 8080, node: PRIMARY.into() }];
+    assert_eq!(join(&machine, "1\n"), (1, format!("{NO_NODE_ID}\n")), "nothing is asked that cannot be sent");
+    assert_eq!(machine.steps(), ["browse"; 5]);
+    // Asked for by hand it is no node, and one that follows a primary does not look at all.
+    assert_eq!(run(&machine, "", false), (1, format!("{NOT_ALONE}\n")));
+    assert_eq!(run(&machine, "", true), (0, String::new()));
+    private_file::write(&primary_pin::path(&machine.home), b"Primary-Node: other\nkey").unwrap();
+    assert_eq!(join(&machine, ""), (1, format!("{NOT_ALONE}\n")));
+    assert_eq!(machine.steps().len(), 5);
 }
 
 #[test]
@@ -288,7 +334,7 @@ fn an_approved_request_makes_this_node_a_member() {
         assert!(said.contains(words), "{words}: {said}");
     }
     assert_eq!(machine.steps(), ["stage", "promote"], "the key counts in full only once the primary confirmed");
-    assert_eq!(Pin::read(&primary_pin::path(&machine.home)).unwrap().primary, PRIMARY);
+    assert_eq!(Pin::read(&primary_pin::path(&machine.home)).unwrap().unwrap().primary, PRIMARY);
     assert_eq!(machine.saved(), None);
     let receipt = "a".repeat(64);
     let sent = table.sent("/complete").remove(0);
@@ -299,6 +345,50 @@ fn an_approved_request_makes_this_node_a_member() {
     assert!(text(&sent, "certificate_request").contains("BEGIN CERTIFICATE REQUEST"));
     assert!(sent.get("overlay_name").is_none());
     assert!(table.sent("/status").iter().all(|fields| *fields == object(&[("receipt", &receipt)])));
+}
+
+/// The service takes a certificate only with the primary's signature, which this answer has not.
+#[cfg(unix)]
+#[test]
+fn a_node_whose_service_did_not_take_the_certificate_is_no_member_yet() {
+    use crate::cluster_certificate::{NODE_FILE, TRUST_FILE, directory};
+    use crate::node_account::{NodeKeeper, SOCKET_NAME, ServiceNode, administers};
+    let mut machine = Machine::new();
+    // Short: a socket's address has room for about 100 characters.
+    let state = Path::new("/tmp").join(format!("ragon-declined-{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("node-id"), NODE).unwrap();
+    NodeKeeper::new(&state, &state.join("node-id"), administers).open(&state.join(SOCKET_NAME)).unwrap();
+    machine.service = Some(NodeFiles::Service(ServiceNode::new(&state)));
+    machine.record().save(&machine.home).unwrap();
+
+    let finish = |answers| part(&machine, "", false, |mut flow| flow.finish(&Table::new(answers), machine.record(), false));
+    let prepare = |status| ("/prepare", ok(200, prepared(status, &primary_key(PRIMARY, NODE))));
+    let completed = format!(r#"{{"status":"completed","id":"{REQUEST}","certificate":"c","trust":"t"}}"#);
+    let over = || part(&machine, "", false, |mut flow| flow.over(&Table::default(), machine.record()));
+    let unfinished = |(code, said): (i32, String)| {
+        assert!(code == 1 && said.contains("not complete") && said.contains("certificates --renew"), "{code} {said}");
+        assert!(!said.contains("now a member"), "{said}");
+        assert!(machine.saved().is_some(), "the next run looks again");
+    };
+    unfinished(finish(vec![prepare("approved"), ("/complete", ok(200, completed))]));
+    assert_eq!(Pin::read(&primary_pin::path(&state)).unwrap().unwrap().primary, PRIMARY);
+    // Run again: the primary answers that it is done, or has forgotten the request.
+    unfinished(finish(vec![prepare("completed")]));
+    let (code, said) = over();
+    unfinished((code.unwrap(), said));
+
+    // The primary's own run brought it.
+    let folder = directory(&state);
+    std::fs::write(folder.join(NODE_FILE), "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n").unwrap();
+    std::fs::write(folder.join(TRUST_FILE), "x").unwrap();
+    let (code, said) = finish(vec![prepare("completed")]);
+    assert!(code == 0 && said.contains("now a member"), "{said}");
+    machine.record().save(&machine.home).unwrap();
+    let (code, said) = over();
+    assert!(code == Some(0) && said.contains("now a member"), "{said}");
+    assert_eq!(machine.saved(), None);
+    std::fs::remove_dir_all(state).unwrap();
 }
 
 #[test]

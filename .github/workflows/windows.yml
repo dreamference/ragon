@@ -684,8 +684,14 @@ jobs:
           $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
           if (-not (Test-Path $ragon)) { throw "$ragon is not there" }
           $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
-          & $python -m pip install -q -e ".[dev]" pytest
-          if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
+          # Only what the tests import: of the package's own dependencies, PyTorch and sqlite-vec have
+          # no Windows on Arm wheel.
+          & $python -m pip install -q --no-deps -e .
+          if ($LASTEXITCODE -ne 0) { throw "pip install of the package failed (exit $LASTEXITCODE)" }
+          & $python -m pip install -q --require-hashes --only-binary=:all: --no-deps -r .github/ci-requirements/launcher-tests.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip install of its imports failed (exit $LASTEXITCODE)" }
+          & $python -m pip install -q --only-binary=:all: pytest
+          if ($LASTEXITCODE -ne 0) { throw "pip install of pytest failed (exit $LASTEXITCODE)" }
           $name = "ragon-ci-daemon"
           $plain = "Aa1!" + [Guid]::NewGuid().ToString("N").Substring(0, 24)
           $password = ConvertTo-SecureString $plain -AsPlainText -Force
@@ -696,14 +702,20 @@ jobs:
           icacls $work /grant "${name}:(OI)(CI)F" | Out-Null
           icacls $env:GITHUB_WORKSPACE /grant "${name}:(OI)(CI)RX" | Out-Null
           icacls (Split-Path $python) /grant "${name}:(OI)(CI)RX" | Out-Null
-          $saved = @{ TEMP = $env:TEMP; TMP = $env:TMP }
+          # Start-Process with -Credential gives the child the other user's environment, not this
+          # step's, so the settings travel in the program that user starts.
+          $start = Join-Path $work "start.py"
+          @(
+            "import os, runpy, sys"
+            "os.environ.update(RAGON_REQUIRE_CONFORM='1', RAGON_CONFORM_RAGON=r'$work\ragon\ragon.exe')"
+            "os.environ.update(TEMP=r'$work', TMP=r'$work')"
+            "sys.path[0] = os.getcwd()"
+            "runpy.run_module('pytest', run_name='__main__', alter_sys=True)"
+          ) | Set-Content -Encoding ascii $start
           try {
-            $env:TEMP = $work; $env:TMP = $work
-            $env:RAGON_REQUIRE_CONFORM = "1"
-            $env:RAGON_CONFORM_RAGON = Join-Path $work "ragon\ragon.exe"
             $log = Join-Path $work "pytest.log"
             $tests = @("an_update_hands_a_stopped_daemon_over", "a_primary_that_refuses", "with_the_switch_off", "an_idle_daemon_is_restarted") -join " or "
-            $words = "-m pytest tests/test_daemon_update.py -q -rs -p no:cacheprovider --basetemp `"$work\pytest`" -k `"$tests`""
+            $words = "`"$start`" tests/test_daemon_update.py -q -rs -p no:cacheprovider --basetemp `"$work\pytest`" -k `"$tests`""
             $run = Start-Process -FilePath $python -ArgumentList $words -WorkingDirectory $env:GITHUB_WORKSPACE `
               -Credential (New-Object Management.Automation.PSCredential(".\$name", $password)) -LoadUserProfile `
               -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
@@ -714,7 +726,6 @@ jobs:
             # 3 selections, 2 with 3 refusals, 2 switch states, 3 selections of a running daemon.
             if (-not (Select-String -Path $log -Pattern "^14 passed" -Quiet)) { throw "not every test ran" }
           } finally {
-            $env:TEMP = $saved.TEMP; $env:TMP = $saved.TMP
             Remove-LocalUser -Name $name
           }
       # `ragon uninstall` (WINDOWS_ARM section 16.4) on what install.ps1 installed: the folder (the
@@ -1169,6 +1180,8 @@ jobs:
           cd ragon-rs/supervisor
           for drill in a_started_server_comes_back_after_a_kill_and_answers \
             registered::a_service_brings_a_killed_engine_back_and_status_says_so \
+            registered::a_job_of_the_service_reads_none_of_its_keys \
+            registered::a_service_of_another_program_with_the_job_services_name_is_left_alone \
             registered::a_scheduled_task_brings_a_killed_engine_back_and_status_says_so; do
             cargo test --release --test drills -- --exact --include-ignored --nocapture "$drill" | tee drill.log
             # A name that matches nothing passes: one test must have run.

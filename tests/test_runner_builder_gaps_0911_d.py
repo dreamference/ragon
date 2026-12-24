@@ -124,11 +124,13 @@ def test_source_listing_ignores_a_local_build_output(tmp_path):
     assert {"lib.rs", "Cargo.toml"} <= set(found)
 
 
-def _extras(monkeypatch, *, signal, delegate, windows, target, monitor=False):
+def _extras(monkeypatch, *, signal, delegate, windows, target, **more):
     monkeypatch.setattr(cbb, "BUILDS_SIGNAL", signal)
     monkeypatch.setattr(cbb, "BUILDS_DELEGATE", delegate)
     monkeypatch.setattr(cbb, "IS_WINDOWS", windows)
-    monkeypatch.setattr(cbb, "BUILDS_MONITOR", monitor)
+    monkeypatch.setattr(cbb, "BUILDS_MONITOR", more.get("monitor", False))
+    monkeypatch.setattr(cbb, "BUILDS_RESCUE", more.get("rescue", False))
+    monkeypatch.setattr(cbb, "BUILDS_WATCHDOG", more.get("watchdog", False))
     monkeypatch.setattr(Builder, "host_target", classmethod(lambda cls: target))
     command: list[str] = []
     names: list[tuple[str, str]] = []
@@ -221,6 +223,22 @@ def test_posix_cwd_has_no_drive_so_any_colon_is_refused(monkeypatch, runner):
     monkeypatch.setattr(ohr.Path, "cwd", classmethod(lambda cls: Path("/a:b")))
     assert session.run_session() == 1
     sub.call.assert_not_called()
+
+
+def test_extra_binaries_rescue(monkeypatch):
+    command, names, _ = _extras(
+        monkeypatch, signal=False, delegate=False, windows=False, target="x", rescue=True
+    )
+    assert command == ["-p", cbb.RESCUE_PACKAGE, "--bin", cbb.RESCUE_BIN_NAME]
+    assert names == [(cbb.RESCUE_BIN_NAME, cbb.RESCUE_BIN_NAME)]
+
+
+def test_extra_binaries_watchdog(monkeypatch):
+    command, names, _ = _extras(
+        monkeypatch, signal=False, delegate=False, windows=False, target="x", watchdog=True
+    )
+    assert command == ["-p", cbb.WATCHDOG_PACKAGE, "--bin", cbb.WATCHDOG_BIN_NAME]
+    assert names == [(cbb.WATCHDOG_BIN_NAME, cbb.WATCHDOG_BIN_NAME)]
 
 
 def test_extra_binaries_node_monitor_on_linux_only(monkeypatch):

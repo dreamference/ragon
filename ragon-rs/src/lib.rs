@@ -102,7 +102,7 @@ pub mod node_advertise_windows;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 pub mod node_job_macos;
 pub mod node_command;
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(any(target_os = "macos", windows, all(test, unix)))]
 mod node_link;
 mod node_model_transfer;
 pub mod node_pairing;
@@ -636,6 +636,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && !user_args.iter().any(|arg| arg == "--json")
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
         && let Some(line) = power_hint::this_machine()
+    {
+        println!("{line}");
+    }
+    if let Some(index) = subcommand
+        && user_args[index] == "doctor"
+        && !user_args.iter().any(|arg| arg == "--json")
+        && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+        && let Some(line) = update_rollback::doctor_line()
     {
         println!("{line}");
     }
@@ -1317,6 +1325,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let plan = compat_hooks::prepare(&codex_home, &dir, &[], Some(configured.level));
         if tui {
             notice::say("Claude project files are enabled. See ragon compat doctor for details.");
+        }
+        if configured.level == airgapped::Level::On
+            && let Some(line) = compat_hooks::airgapped_line(&codex_home, &dir)
+        {
+            notice::say(&line);
         }
         (args, plan)
     } else {

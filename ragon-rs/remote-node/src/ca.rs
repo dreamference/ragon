@@ -212,6 +212,26 @@ pub fn wide_notice(dns_name: &str) -> String {
     format!("remote-access CA is wide (pre-0.9.11): run `ragon node remote setup {dns_name} --narrow-ca`")
 }
 
+/// Whether the existing CA's key holds the curve's numbers instead of its name, as macOS's own
+/// `openssl` (LibreSSL) made it for the Python setup; OpenSSL and Python refuse such a chain. False
+/// when there is no CA or it cannot be read.
+pub fn spells_out_its_curve(dirs: &RemoteDirs) -> bool {
+    // The object identifier `prime-field`, encoded: a named curve does not hold it.
+    const PRIME_FIELD: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x01, 0x01];
+    let Ok(pem) = fs::read(ca_certificate(dirs)) else { return false };
+    let Some(der) = pem_der(&pem, "CERTIFICATE") else { return false };
+    let Ok((_, certificate)) = X509Certificate::from_der(&der) else { return false };
+    certificate.public_key().raw.windows(PRIME_FIELD.len()).any(|bytes| bytes == PRIME_FIELD)
+}
+
+/// What the setup says about such a CA.
+pub fn curve_notice(dns_name: &str) -> String {
+    format!(
+        "the node's CA was made by macOS's own openssl and does not name its curve, so OpenSSL and Python refuse its \
+         certificates: run `ragon node remote setup {dns_name} --narrow-ca`; every enrolled client must then join again"
+    )
+}
+
 /// Remakes the CA constrained to `hosts`, replacing the old one (a new key, mode 0600 in the 0700
 /// folder). The caller reissues the leaves under it ([`issue`]) and every enrolled client installs
 /// the new certificate again; until then they do not trust the node.

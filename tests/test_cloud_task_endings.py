@@ -182,6 +182,7 @@ def test_a_unit_that_has_not_started_yet_is_not_taken_for_dead(primary):
 def test_a_container_that_cannot_be_ended_yet_keeps_the_claim_and_the_folders(primary, monkeypatch):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1
+    cjc._take_job(primary.state, task_id)
     # The unit ended without a word, as after a power cut, and the runtime does not answer.
     monkeypatch.setattr(cjc.JobRecords, "status", classmethod(lambda _cls, _job: None))
     assert Isolation(str(primary.spaces), lambda _n: True, lambda _n: None).create(task_id)
@@ -238,6 +239,7 @@ def test_a_relay_folder_stays_until_its_container_is_confirmed_gone(primary):
 def test_a_runtime_that_is_missing_confirms_nothing(primary, monkeypatch):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1
+    cjc._take_job(primary.state, task_id)
     monkeypatch.setattr(cjc.JobRecords, "status", classmethod(lambda _cls, _job: None))
     assert Isolation(str(primary.spaces), lambda _n: True, lambda _n: None).create(task_id)
     (primary.folder / "containers" / f"ragon-task-{task_id}").write_text(f"ragon.task={task_id}\n")
@@ -375,6 +377,7 @@ def test_a_result_goes_into_the_room_its_claim_kept_when_the_disk_is_full(primar
 def test_a_result_that_waits_for_room_is_taken_after_the_tasks_time(primary):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1  # one that still waits for a place has a day
+    cjc._take_job(primary.state, task_id)
     path = primary.state / cjc.REPORTS_DIR / f"{task_id}.json"
     path.write_text("{}")
     primary.tasks.clock = lambda: time.time() + 2 * mgc.JOB_LIMIT_S

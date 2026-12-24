@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "লগ আউটপুট",
   "admin.jobs.jobsText.noLogYet": "এখনো কোনো লগ আউটপুট রেকর্ড হয়নি।",
+  "admin.jobs.jobsText.noLogKept": "এই জবের কোনো লগ রাখা হয় না।",
   "admin.jobs.jobsText.loadingDetails": "জবের বিবরণ লোড হচ্ছে…",
   "admin.jobs.jobsText.cancellingNotice": "বাতিল হচ্ছে… নোড কর্তৃক জব ইউনিট থামানোর অপেক্ষায়।",
   "admin.jobs.jobsText.cancelFailed": "জবটি বাতিল করা যায়নি।",

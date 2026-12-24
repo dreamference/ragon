@@ -1,7 +1,7 @@
 // Quick Entry (DESKTOP_PARITY_CLAUDE §4.2): which shortcuts may be system-wide, where they work, what the box sends.
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_SHORTCUT, QUICK_MAX, QUICK_SIZE, RecentQuestions, accelerator, quickPrompt, quickSize, shortcutsWork } from "./quick";
+import { DEFAULT_SHORTCUT, QUICK_MAX, QUICK_SIZE, RecentQuestions, accelerator, quickProblem, quickPrompt, quickSize, shortcutsWork } from "./quick";
 
 describe("Quick Entry's shortcut", () => {
   it("turns the keymap's spelling into Electron's, Ctrl standing for Cmd on a Mac as in the keymap", () => {
@@ -20,6 +20,12 @@ describe("Quick Entry's shortcut", () => {
     expect(accelerator("Ctrl+Alt+é")).toBeNull();
     expect(accelerator(42)).toBeNull();
     expect(accelerator(`Ctrl+${"A".repeat(80)}`)).toBeNull();
+  });
+
+  it("names a reason with its code, for a page in another language", () => {
+    expect(quickProblem("keys", "K")).toEqual({ code: "keys", problem: expect.stringMatching(/^K cannot be a system-wide shortcut: /) });
+    expect(quickProblem("wayland", "Alt+K")).toEqual({ code: "wayland", problem: expect.stringContaining("`xdg-open ragon://quick`") });
+    expect(quickProblem("taken", "Alt+K")).toEqual({ code: "taken", problem: "Alt+K is taken by another app or by the desktop: choose another." });
   });
 
   it("is not possible on a Wayland session, is elsewhere", () => {

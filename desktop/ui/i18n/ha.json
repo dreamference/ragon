@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "Bayanin rajista",
   "admin.jobs.jobsText.noLogYet": "Ba a rubuta wani bayanin rajista ba tukunna.",
+  "admin.jobs.jobsText.noLogKept": "Ba a adana rajista na wannan aikin.",
   "admin.jobs.jobsText.loadingDetails": "Ana ɗora bayanin aiki…",
   "admin.jobs.jobsText.cancellingNotice": "Ana sokewa… ana jiran node ya tsayar da aikin.",
   "admin.jobs.jobsText.cancelFailed": "Ba a iya soke aikin ba.",

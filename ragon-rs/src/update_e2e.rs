@@ -47,6 +47,7 @@ fn serve_with(
     for (name, body) in [
         ("ragon", program(&format!("ragon {}", tag.trim_start_matches('v')))),
         (CODE_MODE_HOST, program("code mode host from the release")),
+        (RESCUE_COMMAND, program("rescue from the release")),
     ] {
         let archive = gz(&body);
         per_target.push_str(&format!("{}  {name}-{target}.gz\n", hex_sha256(&archive)));
@@ -154,6 +155,9 @@ fn a_candidate_release_replaces_the_installed_one_with_everything_it_carries() {
     assert_eq!(version_of(&bin), CANDIDATE);
     let host = std::fs::read_to_string(bin.join(CODE_MODE_HOST)).expect("the host program came too");
     assert!(host.contains("code mode host from the release"));
+    // `ragon update --set-up-rollback` needs it beside `ragon`, on every platform.
+    let rescue = std::fs::read_to_string(bin.join(RESCUE_COMMAND)).expect("the rollback's program came too");
+    assert!(rescue.contains("rescue from the release"));
 }
 
 #[test]
@@ -228,8 +232,8 @@ fn an_unfinished_update_or_rollback_stops_the_update_before_it_asks_for_a_releas
 mod through_the_record {
     use super::*;
     use crate::update_rollback::{Here, installation_of, rollback};
-    use ragon_update_rollback::machine::{Machine, NO_GUARDS, NOT_YET, Place};
-    use ragon_update_rollback::{Adopt, Folders, Host, Launch, Layout, Outcome, State, cli, hand_over};
+    use ragon_update_rollback::machine::{Machine, NOT_YET, Place};
+    use ragon_update_rollback::{Adopt, Folders, Host, Launch, Layout, Operation, Outcome, Record, State, atomic_write, cli, hand_over, rescue};
     use std::collections::BTreeMap;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::{Arc, Mutex};
@@ -341,12 +345,23 @@ mod through_the_record {
         /// The same, set up for rollback by the product.
         fn set_up() -> Self {
             let node = Self::installed();
+            node.adopt();
+            node
+        }
+
+        /// What `ragon-rescue` reads beside the record.
+        fn write_place(&self) {
+            let here = self.here();
+            std::fs::write(here.layout.state.join("place.json"), serde_json::to_vec(&here.place).unwrap()).unwrap();
+        }
+
+        fn adopt(&self) {
+            let node = self;
             let adopt = Adopt { id: OLD, version: OLD, launch: Launch::default(), stores: BTreeMap::new(), asked_by: "test" };
             let mut here = node.here();
             assert_eq!(here.with_engine(true, |engine| engine.adopt(&adopt)), Ok(Outcome::Restart));
             node.host.0.lock().unwrap().boots += 1;
             assert_eq!(here.with_engine(true, |engine| engine.resume()), Ok(Outcome::Adopted));
-            node
         }
 
         fn at(&self, name: &str) -> PathBuf {
@@ -393,6 +408,17 @@ mod through_the_record {
         fn starts(&self) -> String {
             let next = hand_over(&self.here().layout, &self.ragon()).unwrap();
             version_of(next.unwrap_or_else(|| self.ragon()).parent().unwrap())
+        }
+
+        /// What a program at an old path is told to start (`ragon-rescue --which`), or why nothing starts.
+        fn which(&self, name: &str) -> Result<Vec<String>, String> {
+            let folders = Folders { generations: self.at("generations"), state: self.at("state") };
+            let mut out = Vec::new();
+            let mut io = cli::Io { input: &mut std::io::empty(), out: &mut out, terminal: false };
+            let program = self.at(name);
+            let code = rescue::run_in(&folders, |_| Ok(()), &["--which", "--", program.to_str().unwrap()], &mut io);
+            let out = String::from_utf8(out).unwrap();
+            if code == 0 { Ok(serde_json::from_str(&out).unwrap()) } else { Err(out) }
         }
 
         fn kept(&self) -> Vec<String> {
@@ -456,6 +482,55 @@ mod through_the_record {
         assert_eq!(node.starts(), CANDIDATE);
     }
 
+    /// `ragon-admin` typed by a person and the desktop app both start at an old path, where the fence keeps
+    /// the version of the set-up (§7 of the spec).
+    #[test]
+    fn a_typed_ragon_admin_and_the_desktop_app_start_the_installed_version() {
+        let node = Node::installed();
+        let app = "share/ragon/app/Ragon";
+        std::fs::create_dir_all(node.at(app).parent().unwrap()).unwrap();
+        std::fs::write(node.at(app), program("app")).unwrap();
+        std::fs::set_permissions(node.at(app), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let record = format!("path={}\nversion={OLD}\n", node.at("share/ragon/app").display());
+        std::fs::write(node.at("share/ragon/desktop-app"), record).unwrap();
+        // An entry script names the Python of its own environment.
+        let python = node.at("share/venv/bin/python3");
+        let script = format!("#!{}\nimport sys\nprint(sys.argv[1:])\n", python.display());
+        std::fs::write(node.at("share/venv/bin/ragon-admin"), script).unwrap();
+        node.adopt();
+        node.write_place();
+        let new = |version: &str, name: &str| node.at("generations").join(version).join(name).display().to_string();
+        let admin = |version: &str| vec![new(version, "venv/bin/python3"), new(version, "venv/bin/ragon-admin")];
+
+        for (version, change) in [(OLD, None), (CANDIDATE, Some(true)), (OLD, Some(false))] {
+            match change {
+                Some(true) => node.update_to(CANDIDATE).expect("the candidate installs"),
+                Some(false) => assert_eq!(node.roll_back(node.here(), &["--rollback", "--yes"]).0, 0),
+                None => {}
+            }
+            // By the link on `PATH` and by its own path.
+            for name in ["bin/ragon-admin", "share/venv/bin/ragon-admin"] {
+                assert_eq!(node.which(name), Ok(admin(version)), "{name}");
+            }
+            assert_eq!(node.which(app), Ok(vec![new(version, "app/Ragon")]));
+            // The answer runs as it is.
+            let line = node.which("bin/ragon-admin").unwrap();
+            let ran = std::process::Command::new(&line[0]).args(&line[1..]).args(["server", "status"]).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&ran.stdout), "['server', 'status']\n", "{ran:?}");
+        }
+
+        // While an update is unfinished neither starts, and both say why.
+        let layout = node.here().layout;
+        let record = Record::read(&layout).unwrap().unwrap();
+        let target = Some(record.installed.clone());
+        let held = Record { state: State::Held, operation: Some(Operation::Update), target, ..record };
+        atomic_write(&layout.record(), &serde_json::to_vec(&held).unwrap()).unwrap();
+        for name in ["bin/ragon-admin", app] {
+            let why = node.which(name).unwrap_err();
+            assert!(why.contains("unfinished"), "{why}");
+        }
+    }
+
     #[test]
     fn b2_a_full_disk_stops_the_update_before_it_asks_for_a_release_or_touches_a_file() {
         let node = Node::set_up();
@@ -515,7 +590,7 @@ mod through_the_record {
         assert_eq!(std::fs::read_link(&link).ok(), before);
     }
 
-    /// The machine as this version knows it: no service has a guard on Linux yet.
+    /// The machine as this version knows it: nothing has set it up, so its boot job and its guards are missing.
     #[test]
     fn on_a_real_machine_both_refuse_with_one_line_and_change_nothing() {
         let node = Node::set_up();
@@ -525,7 +600,10 @@ mod through_the_record {
             here.host = None;
             here
         };
-        assert_eq!(node.update(OFFLINE, real()).unwrap_err().to_string(), NO_GUARDS);
+        let refused = node.update(OFFLINE, real()).unwrap_err().to_string();
+        // This test reads the services of the machine it runs on, and some have one that is only root's.
+        let why = ["nothing would run at boot", "only an administrator can read"];
+        assert!(why.iter().any(|why| refused.contains(why)) && refused.lines().count() == 1, "{refused}");
         assert_eq!(node.files(), record);
 
         node.update_to(CANDIDATE).unwrap();
@@ -536,7 +614,7 @@ mod through_the_record {
         assert_eq!(node.files(), both);
         let folders = Folders { generations: node.at("generations"), state: node.at("state") };
         let place = Place::new(ragon_update_rollback::Installed::default(), None);
-        assert!(Machine::new(&folders, &place).can_set_up().unwrap_err().contains("guarded service entries"));
+        assert!(Machine::new(&folders, &place).can_set_up().unwrap_err().contains("guarded containers"));
     }
 
     #[test]
@@ -574,6 +652,9 @@ mod mac_app {
     use std::process::Command;
 
     const NEW: &str = "0.9.11";
+
+    /// Each test starts a program named `Ragon`, and the updater leaves the app alone while one runs.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A `Ragon.app` in `dir` whose program prints its version.
     fn app_in(dir: &Path, version: &str) -> PathBuf {
@@ -624,6 +705,7 @@ mod mac_app {
 
     #[test]
     fn a_release_replaces_ragon_and_the_app_from_its_disk_image() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner());
         let key = SigningKey::from_bytes(&[7; 32]);
         let release = serve_with(&format!("v{NEW}"), false, &key, None, Some(disk_image(NEW)));
         let (root, bin, app) = installed_client();
@@ -640,6 +722,7 @@ mod mac_app {
 
     #[test]
     fn a_tampered_release_changes_neither_ragon_nor_the_app() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner());
         let (trusted, attacker) = (SigningKey::from_bytes(&[7; 32]), SigningKey::from_bytes(&[8; 32]));
         for (signer, tampered, refusal) in [
             (&trusted, Some("Ragon-"), "does not match its checksum"),

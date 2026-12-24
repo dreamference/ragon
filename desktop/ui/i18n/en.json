@@ -1710,6 +1710,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "Log output",
   "admin.jobs.jobsText.noLogYet": "No log output recorded yet.",
+  "admin.jobs.jobsText.noLogKept": "No log is kept for this job.",
   "admin.jobs.jobsText.loadingDetails": "Loading job details…",
   "admin.jobs.jobsText.cancellingNotice": "Cancelling… waiting for the node to stop the job unit.",
   "admin.jobs.jobsText.cancelFailed": "The job could not be cancelled.",

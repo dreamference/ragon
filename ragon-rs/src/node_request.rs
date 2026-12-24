@@ -1,9 +1,12 @@
-//! `ragon node request [--installer]` on a node without Python (macOS, Windows): this machine asks a
+//! `ragon node request [--installer | --join]` on a node without Python (macOS, Windows): this machine asks a
 //! primary to pair with it, behind `[features] node_pairing_v2`. The steps are
 //! ragon_remote_node::pairing_request's; here is what they need of this machine. A Linux node has
 //! `ragon-admin node request`.
 
+use std::cell::Cell;
+use std::io::BufRead;
 use std::io::IsTerminal;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use ragon_remote_node::node_account::NodeFiles;
 use ragon_remote_node::pairing_request::Console;
 use ragon_remote_node::pairing_request::Flow;
 use ragon_remote_node::pairing_request::Primary;
@@ -30,6 +34,8 @@ const WINDOWS_ACCOUNT: &str = "RagonJob";
 pub struct Options {
     /// Ask first, and pass by a machine that cannot ask for a pairing.
     installer: bool,
+    /// The installer's answer was "Add to my cluster" (`Flow::joining`).
+    join: bool,
     /// The Windows installer read the switch in the settings of the person it runs for; the job
     /// account this then runs as has none.
     switched_on: bool,
@@ -41,6 +47,7 @@ impl Options {
         for flag in flags {
             match flag.as_str() {
                 "--installer" => options.installer = true,
+                "--join" => options.join = true,
                 "--switched-on" => options.switched_on = true,
                 _ => return None,
             }
@@ -56,7 +63,7 @@ pub fn run(flags: &[String]) -> Option<i32> {
         return options.installer.then_some(0);
     }
     let account = account();
-    if let Some(problem) = other_account(cfg!(windows), &account) {
+    if let Some(problem) = refusal(options, cfg!(windows), &account) {
         println!("{problem}");
         return Some(1);
     }
@@ -64,10 +71,22 @@ pub fn run(flags: &[String]) -> Option<i32> {
         eprintln!("no profile directory");
         return Some(1);
     };
-    let stop = Arc::new(AtomicBool::new(false));
-    let machine = Machine { home, account, stop: stop.clone() };
-    let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout());
-    Some(Flow::new(&machine, Console { input: &mut input, out: &mut out, stop }).run(options.installer))
+    let machine = Machine {
+        home,
+        node_id: node_pairing::own_node_id(),
+        terminal: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        browse: || crate::node::MdnsBrowser.browse(None),
+        only_looks: other_account(cfg!(windows), &account).is_some(),
+        account,
+        found: Cell::new(false),
+        stop: Arc::new(AtomicBool::new(false)),
+    };
+    Some(machine.ask(options, &mut std::io::stdin().lock(), &mut std::io::stdout()))
+}
+
+/// Why the command ends here. The installer's `--join` goes on as another account, to look only.
+fn refusal(options: Options, windows: bool, account: &str) -> Option<String> {
+    if options.join { None } else { other_account(windows, account) }
 }
 
 /// Why this account cannot ask on Windows, where a primary may log in as the job account only.
@@ -92,7 +111,26 @@ fn account() -> String {
 struct Machine {
     home: PathBuf,
     account: String,
+    node_id: Option<String>,
+    /// Whether a person sits at both ends of this command.
+    terminal: bool,
+    browse: fn() -> Vec<Advert>,
+    /// `--join` as another account than the job's, on Windows: the installer's own look for a primary,
+    /// before it needs SSH or that account's password. It sends no request.
+    only_looks: bool,
+    /// Whether a primary was on the network.
+    found: Cell<bool>,
     stop: Arc<AtomicBool>,
+}
+
+impl Machine {
+    /// Runs the request. A look answers 0 when there is a primary to ask, 4 when this is to be the first
+    /// machine instead, and anything else when there is none and it is not.
+    fn ask(&self, options: Options, input: &mut dyn BufRead, out: &mut dyn Write) -> i32 {
+        let flow = Flow::new(self, Console { input, out, stop: self.stop.clone() });
+        let code = if options.join { flow.joining() } else { flow }.run(options.installer);
+        if self.only_looks && self.found.get() { 0 } else { code }
+    }
 }
 
 impl ThisNode for Machine {
@@ -101,7 +139,7 @@ impl ThisNode for Machine {
     }
 
     fn terminal(&self) -> bool {
-        std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+        self.terminal
     }
 
     fn home(&self) -> &Path {
@@ -109,11 +147,17 @@ impl ThisNode for Machine {
     }
 
     fn node_id(&self) -> Option<String> {
-        node_pairing::own_node_id()
+        self.node_id.clone()
+    }
+
+    fn files(&self) -> Result<NodeFiles, String> {
+        node_pairing::node_files()
     }
 
     fn primaries(&self) -> Vec<Primary> {
-        offered(&crate::node::MdnsBrowser.browse(None), self.node_id().as_deref())
+        let primaries = offered(&(self.browse)(), self.node_id.as_deref());
+        self.found.set(!primaries.is_empty());
+        primaries
     }
 
     fn pinned_ca(&self, primary: &str) -> Option<Vec<u8>> {
@@ -121,6 +165,9 @@ impl ThisNode for Machine {
     }
 
     fn host_key(&self) -> Option<String> {
+        if self.only_looks {
+            return None; // The request ends here, before anything is sent.
+        }
         // Asked of the running server: a key file alone says nothing about whether one listens.
         let scan = Command::new("ssh-keyscan")
             .args(["-T", "5", "-t", "ed25519", "127.0.0.1"])
@@ -132,6 +179,9 @@ impl ThisNode for Machine {
     }
 
     fn no_ssh_server(&self) -> String {
+        if self.only_looks {
+            return format!("The request itself is made as {WINDOWS_ACCOUNT}, the account the primary logs in to.");
+        }
         let how = if cfg!(target_os = "macos") {
             "switch on System Settings > General > Sharing > Remote Login"
         } else {
@@ -240,7 +290,8 @@ mod tests {
     fn the_switch_is_the_persons_or_the_installers_word() {
         let parse = |flags: &[&str]| Options::parse(&flags.iter().map(|flag| flag.to_string()).collect::<Vec<_>>());
         assert_eq!(parse(&[]), Some(Options::default()));
-        assert_eq!(parse(&["--installer", "--switched-on"]), Some(Options { installer: true, switched_on: true }));
+        assert_eq!(parse(&["--installer", "--switched-on"]), Some(Options { installer: true, switched_on: true, join: false }));
+        assert_eq!(parse(&["--join", "--switched-on"]), Some(Options { installer: false, switched_on: true, join: true }));
         assert_eq!(parse(&["--yes"]), None);
         assert_eq!(run(&["--yes".to_string()]), None, "an unknown word is Usage");
     }
@@ -250,6 +301,61 @@ mod tests {
         assert_eq!(other_account(true, "ragonjob"), None);
         assert!(other_account(true, "someone").unwrap().contains("runas /user:RagonJob"));
         assert_eq!(other_account(false, "someone"), None);
+        assert!(refusal(Options::default(), true, "someone").is_some());
+        assert_eq!(refusal(Options { join: true, ..Options::default() }, true, "someone"), None, "the installer's look");
+    }
+
+    /// tracker #1408, #1412: the Windows installer looks for a primary as the person it runs for, who
+    /// needs no SSH server and no password of the job account to make this the first machine.
+    #[test]
+    fn another_account_only_looks_for_a_primary() {
+        let home = tempfile::tempdir().unwrap();
+        let look = |browse: fn() -> Vec<Advert>, answer: &str| {
+            let machine = Machine {
+                home: home.path().into(),
+                account: "someone".into(),
+                node_id: Some("this-node".into()),
+                terminal: true,
+                browse,
+                only_looks: true,
+                found: Cell::new(false),
+                stop: Arc::new(AtomicBool::new(false)),
+            };
+            let mut said = Vec::new();
+            let options = Options { join: true, switched_on: true, installer: false };
+            let code = machine.ask(options, &mut answer.as_bytes(), &mut said);
+            (code, String::from_utf8(said).unwrap())
+        };
+        let none: fn() -> Vec<Advert> = || vec![advert("this-node", true), advert("member-b", false)];
+        for (answer, code) in [("\n", 4), ("y\n", 4), ("n\n", 1), ("", 130)] {
+            let (got, said) = look(none, answer);
+            assert!(got == code && said.contains("Make this the first machine instead?"), "{answer:?}: {got} {said}");
+        }
+        let (code, said) = look(|| vec![advert("primary-a", true)], "");
+        assert_eq!((code, said.as_str()), (0, "The request itself is made as RagonJob, the account the primary logs in to.\n"));
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0, "a look leaves nothing behind");
+    }
+
+    /// tracker #1455: `ragon node request --join` on a Mac installed with --no-advertise.
+    #[test]
+    fn a_node_without_an_id_looks_and_can_be_the_first_machine() {
+        let home = tempfile::tempdir().unwrap();
+        let ask = |join: bool, answer: &str| {
+            let machine = Machine {
+                home: home.path().into(),
+                account: "someone".into(),
+                node_id: None,
+                terminal: true,
+                browse: Vec::new,
+                only_looks: false,
+                found: Cell::new(false),
+                stop: Arc::new(AtomicBool::new(false)),
+            };
+            let options = Options { join, switched_on: true, installer: false };
+            machine.ask(options, &mut answer.as_bytes(), &mut Vec::new())
+        };
+        assert_eq!([ask(true, "\n"), ask(true, "n\n"), ask(false, "\n")], [4, 1, 1]);
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0, "and gets no id by it");
     }
 
     #[test]

@@ -460,13 +460,22 @@ pub(crate) fn takeover_hook_notes(dir: &Path, codex_home: &Path) -> Vec<String> 
     let home = ragon_node_locator::home_dir();
     let files = crate::compat_hooks::settings_files(&root, home.as_deref(), Path::new(crate::compat_hooks::MANAGED_SETTINGS));
     let trusted = ragon_skills::catalog::is_trusted(codex_home, &root);
-    let plan = crate::compat_hooks::plan_for(&files, trusted, None, &str::to_owned);
+    let plan = crate::compat_hooks::plan_for(&files, trusted, None, &|_, command| command.to_owned());
     let mut notes = Vec::new();
     if crate::airgapped::resolve(None).level == crate::airgapped::Level::On {
         notes.push("Claude settings command hooks are skipped at /airgapped on.".to_owned());
     }
     notes.extend(plan.notes);
     notes
+}
+
+/// What `/airgapped on` typed in a session with the takeover says about the settings files' hooks.
+pub(crate) fn takeover_airgapped_line() -> Option<String> {
+    if !resolve().is_ok_and(|mode| takeover_enabled(&mode)) {
+        return None;
+    }
+    let home = codex_utils_home_dir::find_codex_home().ok()?;
+    crate::compat_hooks::airgapped_line(home.as_path(), &std::env::current_dir().ok()?)
 }
 
 /// The hooks and agents part of `ragon compat doctor`. `takeover` adds Claude Code's plugins,
@@ -476,7 +485,7 @@ fn hooks_and_agents_lines(dir: &Path, codex_home: Option<&Path>, takeover: bool)
     let home = ragon_node_locator::home_dir();
     let trusted = codex_home.is_some_and(|home| ragon_skills::catalog::is_trusted(home, &root));
     let files = crate::compat_hooks::settings_files(&root, home.as_deref(), Path::new(crate::compat_hooks::MANAGED_SETTINGS));
-    let plan = crate::compat_hooks::plan_for(&files, trusted, None, &|command: &str| command.to_string());
+    let plan = crate::compat_hooks::plan_for(&files, trusted, None, &|_, command| command.to_owned());
     let mut lines = vec![format!("Hooks: {} group(s) from Claude Code's settings files{}", plan.groups.len(), if plan.groups.is_empty() { "." } else { ":" })];
     for group in &plan.groups {
         for handler in &group.handlers {
@@ -606,15 +615,17 @@ const USAGE: &str = "usage: ragon compat [status | use claude|off | doctor | mcp
 
 /// `ragon compat …` from a shell. Returns the exit code. It never waits for a model server.
 pub fn run_cli(args: &[String]) -> i32 {
+    use crate::compat_hooks::Caller;
     // The hooks Codex runs inside a session in the mode: the memory (compat_memory.rs) and the
     // shim around each of the settings files' hooks (compat_hooks.rs).
     match args.first().map(String::as_str) {
         Some("memory") => return crate::compat_memory::run_hook(args.get(1).is_some_and(|arg| arg == "--rules")),
-        Some("hook-shim") => return crate::compat_hooks::run_shim(&args[1..], None),
+        Some("hook-shim") => return crate::compat_hooks::run_shim(&args[1..], Caller::Mode),
+        Some("takeover-user-hook") => return crate::compat_hooks::run_shim(&args[1..], Caller::TakeoverUser),
         Some("takeover-hook") => {
             let Some((root, args)) = args[1..].split_first() else { return 2 };
             let Some(root) = crate::compat_hooks::from_hex_word(root) else { return 2 };
-            return crate::compat_hooks::run_shim(args, Some(Path::new(&root)));
+            return crate::compat_hooks::run_shim(args, Caller::TakeoverProject(Path::new(&root)));
         }
         Some("mcp-run") => return crate::compat_mcp::run_server(&args[1..]),
         Some("guard") => return crate::compat_permissions::run_guard(&args[1..]),

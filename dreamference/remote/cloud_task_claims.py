@@ -170,6 +170,13 @@ class TaskClaims:
         """Whether the task has a result that is not stored or delivered, readable or not."""
         return self._changed_at(task_id + HELD_RESULT) is not None
 
+    def has_claim(self, task_id: str) -> bool:
+        """Whether there is a claim of the task, readable or not; a doubt counts as yes."""
+        try:
+            return self._changed_at(task_id + SUFFIX) is not None
+        except OSError:
+            return True
+
     def unfinished(self, task_id: str) -> bool:
         """Whether the task's worker never came to a result."""
         return self._changed_at(self.reserve_name(task_id)) is not None

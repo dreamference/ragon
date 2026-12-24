@@ -286,7 +286,7 @@ The primary enforces step-up (§3.5) before starting a job or running an inline 
 
 ### 5.3 Live log, cancel, history
 
-- **Live log.** The page asks for a log ticket (`admin/logTicket`), single use, valid 60 seconds, bound to the job and the user. It opens `/api/admin/jobs/<id>/log` as a WebSocket with that ticket. The primary relays the member's log by following `admin-job log`. The socket checks the Origin (§10.1). A page that loses the socket reopens it from the last line it has.
+- **Live log.** The page asks for a log ticket (`admin/logTicket`), single use, valid 60 seconds, bound to the job and the user. It opens `/api/admin/jobs/<id>/log` as a WebSocket with that ticket. The primary relays the member's log by following `admin-job log`. The socket checks the Origin (§10.1). A page that loses the socket reopens it from the last line it has. A handler's own output is kept only for the actions that `KEPT_OUTPUT` in `dreamference/admin/runner.py` names and for backups, because another handler may print a secret; when such a job has ended, the page says that no log is kept.
 - **Cancel.** The button asks "Cancel <action> on <node>?" and stops the unit. The state becomes `cancelled` with the time and who cancelled. Actions that must not stop half-way (a forge restore, an account import, a node migration) have no cancel button; the dialog said so before they started.
 - **History.** The Jobs page lists running jobs first, then the history: filter by node, action, admin and state. History keeps 200 jobs per node or 90 days, whichever is fewer; older records are removed by the runner when a new job starts (assumption 12e of §0).
 

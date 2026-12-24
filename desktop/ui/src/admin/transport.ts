@@ -250,6 +250,8 @@ export interface Job {
   admin?: string;
   inputs?: Inputs;
   log: string[];
+  /** The log was read after the job had ended: when `log` is empty now, none was kept. */
+  wholeLog?: true;
 }
 export interface Result { summary: string; fields?: Record<string, unknown>; ok?: boolean; once?: Record<string, string>; job?: string; greyed?: true; refused?: string }
 /** The primary's answer to a run without a valid step-up token (spec 3.5): nothing ran. */

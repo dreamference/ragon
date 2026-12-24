@@ -30,7 +30,7 @@ const SET_UP_USAGE: &str = "usage: ragon update --set-up-rollback";
 /// One installation: its folders, what the set-up writes down for `ragon-rescue`, and its layout.
 pub struct Here {
     folders: Folders,
-    place: Place,
+    pub(crate) place: Place,
     pub(crate) layout: Layout,
     /// What stands in for the services, the fence and the restart in a test; otherwise [`Machine`].
     pub(crate) host: Option<Box<dyn Host + Send>>,
@@ -211,6 +211,21 @@ fn counts(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<(
         SAID.call_once(|| eprintln!("⚠️  The update record is ignored: {why}."));
     }
     ignored.is_none()
+}
+
+/// The line of `ragon doctor` about an old path that the boot job found open; `None` when there is none.
+pub fn doctor_line() -> Option<String> {
+    if !Folders::here().is_ok_and(|folders| folders.state.exists()) {
+        return None;
+    }
+    open_line(&here().ok()?.layout, only_administrators_write)
+}
+
+fn open_line(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<String> {
+    let why = ragon_update_rollback::open_paths(layout).filter(|_| counts(layout, trusted))?;
+    Some(format!(
+        "Update rollback, at the last start of this machine: {why}. The services still start the installed version."
+    ))
 }
 
 /// Why `ragon uninstall` stops: where rollback is set up, the old files are closed and the services start
@@ -492,6 +507,23 @@ mod tests {
         let why = program_to_start(&layout, &own, |_| Ok(())).unwrap_err();
         assert!(why.contains("cannot be read"), "{why}");
         assert!(counts(&layout, |_| Ok(())));
+    }
+
+    /// Tracker #1327: nobody reads what the boot job prints, so `ragon doctor` says it.
+    #[test]
+    fn doctor_names_an_old_path_that_the_boot_job_found_open() {
+        let root = tempfile::tempdir().unwrap();
+        let here = test_install(root.path());
+        keep_both(&here.layout, State::Stable);
+        assert_eq!(open_line(&here.layout, |_| Ok(())), None);
+        std::fs::write(here.layout.open_report(), "client/ragon can still be changed\n").unwrap();
+        let line = open_line(&here.layout, |_| Ok(())).unwrap();
+        assert!(line.contains("client/ragon can still be changed") && line.lines().count() == 1, "{line}");
+        // What a user wrote there is not read out.
+        assert_eq!(open_line(&here.layout, only_administrators_write), None);
+        // Undone since then.
+        std::fs::remove_file(here.layout.record()).unwrap();
+        assert_eq!(open_line(&here.layout, |_| Ok(())), None);
     }
 
     #[test]

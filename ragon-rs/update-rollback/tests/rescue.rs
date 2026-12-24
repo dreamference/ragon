@@ -140,6 +140,82 @@ fn a_program_of_a_generation_finds_its_installation() {
     assert_eq!(Place::of_generation(&folders, &other).unwrap(), None);
 }
 
+/// The command line that `--which` answers with.
+#[cfg(unix)]
+fn which(root: &Path, program: &Path) -> Vec<String> {
+    let (code, out) = ask(root, anybody, &["--which", "--", program.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    serde_json::from_str(&out).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_at_its_old_path_asks_which_version_to_start() {
+    let folder = tempfile::tempdir().unwrap();
+    // A Mac's folder for temporary files is behind a link.
+    let root = &folder.path().canonicalize().unwrap();
+    let place = client(root, "501");
+    let old = root.join("501/bin/ragon");
+    // Never set up: every program goes on itself.
+    assert_eq!(which(root, &old), [old.to_str().unwrap()]);
+
+    let layout = set_up(root, &place, State::Stable);
+    let new = layout.generation(N1).join("client/ragon");
+    assert_eq!(which(root, &old), [new.to_str().unwrap()]);
+    // A link names the program behind it.
+    let link = root.join("ragon-link");
+    std::os::unix::fs::symlink(&old, &link).unwrap();
+    assert_eq!(which(root, &link), [new.to_str().unwrap()]);
+    // The program of a version, and one that belongs to no installation.
+    for own in [new.clone(), "/usr/bin/env".into()] {
+        assert_eq!(which(root, &own), [own.to_str().unwrap()]);
+    }
+
+    let another = |name: &str| {
+        ask(
+            root,
+            anybody,
+            &["--which", "--", root.join(name).to_str().unwrap()],
+        )
+    };
+    fs::write(root.join("501/bin/gone"), "of the old version only").unwrap();
+    let (code, out) = another("501/bin/gone");
+    assert!(code == 1 && out.contains("is missing"), "{out}");
+    let (code, out) = ask(root, anybody, &["--which", "--"]);
+    assert!(code == 2 && out.contains("usage"), "{out}");
+    // It looks where root would look, and nowhere else.
+    let (code, out) = ask(
+        root,
+        |_| Err("not ours".into()),
+        &["--which", "--", old.to_str().unwrap()],
+    );
+    assert_eq!((code, out), (1, "not ours\n".into()));
+
+    // Between two versions, and with a record nobody can read, nothing starts.
+    fs::remove_dir_all(root.join("unpacked")).unwrap();
+    set_up_again(&layout, State::Held);
+    let (code, out) = another("501/bin/ragon");
+    assert!(code == 1 && out.contains("unfinished"), "{out}");
+    set_up_again(&layout, State::Adopting);
+    assert_eq!(which(root, &old), [old.to_str().unwrap()]);
+    fs::write(layout.record(), "torn").unwrap();
+    assert_eq!(another("501/bin/ragon").0, 1);
+}
+
+/// The same installation in another state.
+#[cfg(unix)]
+fn set_up_again(layout: &Layout, state: State) {
+    let record = Record::read(layout).unwrap().unwrap();
+    let busy = state == State::Held;
+    let record = Record {
+        state,
+        operation: busy.then_some(Operation::Rollback),
+        target: record.previous.clone().filter(|_| busy),
+        ..record
+    };
+    atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
 #[test]
 fn it_answers_for_an_installation_whose_ragon_cannot_start() {
     let root = tempfile::tempdir().unwrap();
@@ -151,6 +227,16 @@ fn it_answers_for_an_installation_whose_ragon_cannot_start() {
     let (code, out) = ask(root.path(), anybody, &["--resume"]);
     assert!(
         code == 1 && out.contains("501") && out.lines().count() == 1,
+        "{out}"
+    );
+    // It is still seen when nobody read the output of that job.
+    let (code, out) = ask(root.path(), anybody, &["--status"]);
+    let status: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &status["state"]), (0, &"stable".into()), "{out}");
+    assert!(
+        status["open"]
+            .as_str()
+            .is_some_and(|open| open.contains("501")),
         "{out}"
     );
     // Both versions are whole. This program cannot look at the live services and data yet.

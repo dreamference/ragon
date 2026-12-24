@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "Sortie du journal",
   "admin.jobs.jobsText.noLogYet": "Aucune sortie de journal enregistrée pour l’instant.",
+  "admin.jobs.jobsText.noLogKept": "Aucun journal n’est conservé pour cette tâche.",
   "admin.jobs.jobsText.loadingDetails": "Chargement des détails de la tâche…",
   "admin.jobs.jobsText.cancellingNotice": "Annulation… en attente de l’arrêt de l’unité par le nœud.",
   "admin.jobs.jobsText.cancelFailed": "La tâche n’a pas pu être annulée.",

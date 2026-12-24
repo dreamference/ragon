@@ -266,6 +266,9 @@ _PICK_FORBIDDEN_CHARS: Final[tuple[str, str]] = ("/", "\\")
 _IMAGE_REF_SEPARATORS: Final[tuple[str, str]] = (":", "/")
 # The marker of an input chosen from a list: `pick:<list>` or `list:pick:<list>`.
 PICK: Final[str] = "pick:"
+# Handlers that print no secret: their jobs keep a log, scrubbed as every other one is. The output of
+# any other handler is thrown away, except a backup's.
+KEPT_OUTPUT: Final[frozenset[str]] = frozenset({HOST_SETUP})
 # Actions whose output is a secret shown once: greyed until a result function of their own hands
 # the secret over through `emit_once` (a printed line would reach `log` and `summary`).
 SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
@@ -1935,10 +1938,14 @@ class AdminRunner:
                 cls._step_up.reset(step_token)
                 cls._admin.reset(admin_token)
 
-        private_output = isinstance(action, str) and (
-            action in SECRET_OUTPUT
-            or action in cls.HANDLERS
-            or (cls.handler(action) is not None and not action.startswith(BACKUP_PREFIX))
+        private_output = (
+            isinstance(action, str)
+            and action not in KEPT_OUTPUT
+            and (
+                action in SECRET_OUTPUT
+                or action in cls.HANDLERS
+                or (cls.handler(action) is not None and not action.startswith(BACKUP_PREFIX))
+            )
         )
         status = cls.run_job(
             job_id,

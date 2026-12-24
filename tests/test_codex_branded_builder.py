@@ -986,6 +986,8 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1008,6 +1010,8 @@ def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, mo
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1030,6 +1034,8 @@ def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1052,6 +1058,8 @@ def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1081,6 +1089,8 @@ def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, mon
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -2045,6 +2055,8 @@ def _installed_ragon(tmp_path, monkeypatch, key="k"):
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: key))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):

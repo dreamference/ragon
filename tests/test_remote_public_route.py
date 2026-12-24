@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.remote import RemoteBox, RemotePublicRoute, RemoteTunnel
+from dreamference.remote import RemoteBox, RemotePublicRoute, RemoteTunnel, remote_public_route
 from dreamference.remote.remote_public_box_log import LOG_SOCKET, PublicBoxLog
 from dreamference.remote.remote_public_route import (
     _FORWARD_PORTS,
@@ -657,6 +657,46 @@ def test_the_node_file_is_owner_only_and_replaced_atomically(_secret_file):
     assert [p.name for p in _secret_file.parent.iterdir()] == ["route-secret"], (
         "no temporary file is left"
     )
+
+
+@pytest.mark.parametrize("closed", ["both", "folder only", "neither"])
+def test_no_byte_of_the_secret_is_written_before_its_file_is_private(
+    monkeypatch, _secret_file, closed
+):
+    """The Windows branch (tracker #1522), where a new file takes its access from the folder."""
+    assert RemotePublicRoute.write_route_secret(SECRET)
+    folder, private, seen = _secret_file.parent, set(), []
+
+    def close(path):
+        seen.append((path == folder, path.stat().st_size if path.is_file() else 0))
+        if closed == "both" or (closed == "folder only" and path == folder):
+            private.add(path)
+
+    monkeypatch.setattr(os, "supports_dir_fd", set())
+    monkeypatch.setattr(remote_public_route, "set_windows_acl", close)
+    monkeypatch.setattr(remote_public_route, "is_private_path", private.__contains__)
+    other = "f" * 64
+    assert RemotePublicRoute.write_route_secret(other) == (closed == "both")
+    assert _secret_file.read_text(encoding="utf-8").strip() == (
+        other if closed == "both" else SECRET
+    )
+    assert seen == [(True, 0), (False, 0)][: 1 if closed == "neither" else 2]
+    assert [p.name for p in folder.iterdir()] == ["route-secret"], "no temporary file is left"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS access lists")
+def test_the_secret_is_private_in_a_folder_every_user_can_read(_secret_file):
+    """The real publisher, first secret and rotation (tracker #1522)."""
+    from dreamference.node.service_key import is_private_path
+
+    users = "*S-1-5-32-545:(OI)(CI)R"
+    _secret_file.parent.mkdir(parents=True)
+    for secret in (SECRET, "f" * 64):
+        subprocess.run(["icacls", str(_secret_file.parent), "/grant", users], check=True)
+        assert not is_private_path(_secret_file.parent)
+        assert RemotePublicRoute.write_route_secret(secret)
+        assert is_private_path(_secret_file) and is_private_path(_secret_file.parent)
+        assert RemotePublicRoute.read_route_secret() == secret
 
 
 def test_setup_puts_the_same_secret_on_the_box_and_in_the_node_file(monkeypatch, _secret_file):

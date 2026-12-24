@@ -1,7 +1,7 @@
-"""`ragon-rescue` (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md, tracker #1252) is in every Mac and Windows client.
+"""`ragon-rescue` (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md, tracker #1252) is in every client.
 
 It runs as root or SYSTEM when `ragon` cannot start, so a client that lacks it could not be set up, and one
-that reached a Mac unsigned would not run there. No Linux release carries it (#216).
+that reached a Mac unsigned would not run there.
 """
 
 import gzip
@@ -39,10 +39,8 @@ def _bin(tmp_path: Path, names: list[str], suffix: str = "") -> Path:
     return folder
 
 
-@pytest.mark.parametrize(
-    ("platform", "built"), [("darwin", True), ("win32", True), ("linux", False)]
-)
-def test_the_client_build_of_a_mac_and_of_windows_builds_it(platform, built):
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_the_client_build_of_each_platform_builds_it(platform):
     code = (
         f"import sys, types; sys.platform = {platform!r}\n"
         # Python's own module of a Mac, which urllib imports there.
@@ -54,12 +52,19 @@ def test_the_client_build_of_a_mac_and_of_windows_builds_it(platform, built):
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT)
     if platform == "win32" and sys.platform != "win32" and done.returncode:
         pytest.skip("the builder imports Windows modules there")
-    assert done.stdout.strip() == str(built), done.stderr
+    assert done.stdout.strip() == "True", done.stderr
 
 
 @pytest.mark.parametrize("built", [True, False])
 def test_it_is_built_in_the_run_of_the_client_and_installed_beside_it(monkeypatch, tmp_path, built):
-    for name in ("SIGNAL", "DELEGATE", "MONITOR", "AUTOMATIONS_RUNNER", "AUTOMATIONS_CLI"):
+    for name in (
+        "SIGNAL",
+        "DELEGATE",
+        "MONITOR",
+        "AUTOMATIONS_RUNNER",
+        "AUTOMATIONS_CLI",
+        "WATCHDOG",
+    ):
         monkeypatch.setattr(cbb, f"BUILDS_{name}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)
     monkeypatch.setattr(cbb, "EXE_SUFFIX", "")
@@ -90,8 +95,16 @@ def _package(tmp_path: Path, target: str, names: list[str]) -> subprocess.Comple
 
 
 @POSIX
-@pytest.mark.parametrize("target", ["aarch64-apple-darwin", "x86_64-apple-darwin"])
-def test_a_mac_client_is_not_packaged_without_it(tmp_path, target):
+@pytest.mark.parametrize(
+    "target",
+    [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+def test_a_mac_or_linux_client_is_not_packaged_without_it(tmp_path, target):
     done = _package(tmp_path, target, CLIENT)
     assert done.returncode == 1 and RESCUE in done.stderr
     done = _package(tmp_path, target, [RESCUE])
@@ -99,13 +112,6 @@ def test_a_mac_client_is_not_packaged_without_it(tmp_path, target):
     archive = f"{RESCUE}-{target}.gz"
     assert gzip.decompress((tmp_path / "out" / archive).read_bytes()) == RESCUE.encode()
     assert archive in (tmp_path / "out" / f"ragon-{target}.sha256sums").read_text()
-
-
-@POSIX
-def test_a_linux_client_is_packaged_without_it(tmp_path):
-    target = "x86_64-unknown-linux-gnu"
-    assert _package(tmp_path, target, [*CLIENT, RESCUE]).returncode == 0
-    assert RESCUE not in (tmp_path / "out" / f"ragon-{target}.sha256sums").read_text()
 
 
 def test_a_windows_client_is_not_packaged_without_it(tmp_path, monkeypatch):
@@ -138,10 +144,16 @@ def test_the_mac_program_is_signed_and_notarised_and_the_release_stops_without_i
     assert re.search(r'"\$bin/ragon-rescue.exe" --status', (WORKFLOWS / "windows.yml").read_text())
 
 
-def test_the_release_requires_it_for_each_mac_and_for_windows():
+def test_the_release_requires_it_for_each_platform():
     release = (WORKFLOWS / "release.yml").read_text()
     for target in ("aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"):
         assert f'--require "{RESCUE}-{target}.gz"' in release
+    assert f'--require "{RESCUE}-${{machine}}-unknown-linux-gnu.gz"' in release
+    build = (WORKFLOWS / "release-build.yml").read_text()
+    listed = re.search(r'sha256sum ("ragon-\$target.gz"[^>]*)>', build).group(1)
+    assert f'"{RESCUE}-$target.gz"' in listed
+    assert f'"$bin/{RESCUE}" > "dist/{RESCUE}-$target.gz"' in build
+    assert f'"$bin/{RESCUE}" --status' in build
 
 
 def test_a_staged_mac_client_has_it_from_the_version_that_brings_it():
@@ -157,9 +169,7 @@ def test_a_staged_mac_client_has_it_from_the_version_that_brings_it():
 
 def test_both_installers_take_it_where_a_release_carries_it():
     sh = (ROOT / "install.sh").read_text()
-    assert re.search(
-        r'^\[ "\$\(uname -s\)" = Darwin \] && OPTIONAL="\$OPTIONAL ragon-rescue"$', sh, re.M
-    )
+    assert RESCUE in re.search(r'^OPTIONAL="([^"$]*)"$', sh, re.M).group(1).split()
     # It asks for administrator rights at one fixed path, so the copy in the client is not on PATH.
     unlinked = re.search(r'case "\$name" in ([a-z|-]+)\) ;; \*\) link', sh).group(1)
     assert RESCUE in unlinked.split("|")

@@ -363,6 +363,9 @@ class NightShiftHost:
 
         Returns:
             list[tuple[int, int]]: The memory limit and the present use of each, in bytes.
+
+        Raises:
+            OSError: When it cannot be told now which ones run.
         """
         from dreamference.node.agent_runs.primary_runs import PrimaryRuns
 

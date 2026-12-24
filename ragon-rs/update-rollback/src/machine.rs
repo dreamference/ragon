@@ -5,8 +5,12 @@
 //! ([`Place`]). What is still missing refuses: see [`MISSING`].
 
 use crate::boot::{self, Job, Tool};
+#[cfg(target_os = "linux")]
+use crate::containers;
 #[cfg(unix)]
 use crate::entries::Entries;
+#[cfg(target_os = "linux")]
+use crate::units::{UnitFolder, Units, account_of};
 use crate::{Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -19,7 +23,7 @@ use std::path::{Path, PathBuf};
 pub const MISSING: &str = if cfg!(windows) {
     "guarded service entries and an update through the record"
 } else if cfg!(target_os = "linux") {
-    "closed old paths, guarded service entries, a boot job and ragon-rescue"
+    "guarded containers"
 } else {
     "a guarded start of the desktop app and an update through the record"
 };
@@ -27,8 +31,8 @@ pub const MISSING: &str = if cfg!(windows) {
 pub const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";
 
 pub(crate) const PLACE: &str = "place.json";
-/// Why an update on a Linux machine that is set up goes no further than its checks.
-pub const NO_GUARDS: &str = "This version cannot make sure on Linux that every service starts from the update record. Nothing was changed.";
+#[cfg(unix)]
+const NO_GUARDS: &str = "It is not known where the services of this machine are defined.";
 
 const PLACE_FORMAT: u32 = 1;
 /// No real configuration file comes near this.
@@ -124,9 +128,15 @@ pub struct Machine<'a> {
     pub place: &'a Place,
     /// Whether nobody but an administrator can change a folder.
     pub trusted: fn(&Path) -> Result<()>,
-    /// Where launchd finds its definitions. Empty on Linux, whose services have no guard yet.
+    /// Where launchd finds its definitions. Empty on Linux.
     pub entries: Vec<PathBuf>,
-    /// `launchctl` or `schtasks`.
+    /// Where systemd finds its units. Counts only without `entries`.
+    #[cfg(target_os = "linux")]
+    pub units: Vec<UnitFolder>,
+    /// Docker's own folder. `None`: no node, or no Docker, so nothing that Docker could start.
+    #[cfg(target_os = "linux")]
+    pub docker: Option<PathBuf>,
+    /// `systemctl`, `launchctl` or `schtasks`.
     pub tool: Tool,
 }
 
@@ -144,11 +154,32 @@ impl<'a> Machine<'a> {
             } else {
                 Vec::new()
             },
+            #[cfg(target_os = "linux")]
+            units: [&place.installed.client, &place.installed.venv]
+                .into_iter()
+                .flatten()
+                .find_map(|folder| account_of(folder).ok())
+                .map_or_else(Vec::new, UnitFolder::here),
+            #[cfg(target_os = "linux")]
+            docker: place
+                .installed
+                .venv
+                .as_ref()
+                .and_then(|_| containers::data_folder()),
             tool: boot::tool,
         }
     }
 
     fn with_job<T>(&self, work: impl FnOnce(&Job) -> Result<T>) -> Result<T> {
+        #[cfg(target_os = "linux")]
+        if self.has_units() {
+            return work(&Job {
+                name: boot::UNIT,
+                rescue: &self.folders.rescue(),
+                folder: self.units.first().map(|folder| &folder.drop_ins),
+                tool: self.tool,
+            });
+        }
         work(&Job {
             name: boot::NAME,
             rescue: &self.folders.rescue(),
@@ -169,14 +200,75 @@ impl<'a> Machine<'a> {
     }
 }
 
+/// What is done with the starts of all services.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum Starts {
+    Check,
+    Guard,
+    Restore,
+    Verify,
+}
+
 #[cfg(unix)]
 impl Machine<'_> {
-    fn with_entries<T>(&self, work: impl FnOnce(&Entries) -> Result<T>) -> Result<T> {
-        work(&Entries {
-            layout: &self.place.layout(self.folders),
-            rescue: &self.folders.rescue(),
+    #[cfg(target_os = "linux")]
+    fn has_units(&self) -> bool {
+        self.entries.is_empty() && !self.units.is_empty()
+    }
+
+    /// No container starts without asking the record. This version changes no restart policy.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "only Linux has containers"
+        )
+    )]
+    fn containers(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(data) = &self.docker {
+            containers::check(data)?;
+        }
+        Ok(())
+    }
+
+    fn starts(&self, what: Starts) -> Result<()> {
+        let layout = &self.place.layout(self.folders);
+        let rescue = &self.folders.rescue();
+        #[cfg(target_os = "linux")]
+        if self.has_units() {
+            let units = Units {
+                layout,
+                rescue,
+                folders: &self.units,
+            };
+            return match what {
+                Starts::Check => units.check(),
+                Starts::Guard => units.guard(),
+                Starts::Restore => units.restore(),
+                Starts::Verify => units.verify(),
+            };
+        }
+        if self.entries.is_empty() {
+            // Nothing was guarded, so there is nothing to put back.
+            return match what {
+                Starts::Restore => Ok(()),
+                _ => Err(NO_GUARDS.into()),
+            };
+        }
+        let entries = Entries {
+            layout,
+            rescue,
             folders: &self.entries,
-        })
+        };
+        match what {
+            Starts::Check => entries.check(),
+            Starts::Guard => entries.guard(),
+            Starts::Restore => entries.restore(),
+            Starts::Verify => entries.verify(),
+        }
     }
 }
 
@@ -199,11 +291,9 @@ impl Host for Machine<'_> {
     }
     #[cfg(unix)]
     fn guards(&self) -> Result<()> {
-        if self.entries.is_empty() {
-            return Err(NO_GUARDS.into());
-        }
-        self.with_entries(|entries| entries.verify())?;
-        self.with_job(|job| job.verify())
+        self.starts(Starts::Verify)?;
+        self.with_job(|job| job.verify())?;
+        self.containers()
     }
     #[cfg(windows)]
     fn guards(&self) -> Result<()> {
@@ -219,7 +309,10 @@ impl Host for Machine<'_> {
             ));
         }
         #[cfg(unix)]
-        self.with_entries(|entries| entries.check())?;
+        {
+            self.starts(Starts::Check)?;
+            self.containers()?;
+        }
         self.boot()?;
         fence::check(&self.place.layout(self.folders)).map_err(|why| {
             format!("Update rollback cannot be set up here: {why}. Nothing was changed.")
@@ -247,16 +340,12 @@ impl Host for Machine<'_> {
     }
     #[cfg(unix)]
     fn guard_starts(&mut self, on: bool) -> Result<()> {
-        if self.entries.is_empty() {
-            // Nothing was guarded, so there is nothing to put back.
-            return if on { Err(NO_GUARDS.into()) } else { Ok(()) };
-        }
         if on {
             // The guards first: they refuse before they change anything.
-            self.with_entries(|entries| entries.guard())?;
+            self.starts(Starts::Guard)?;
             return self.with_job(|job| job.enable());
         }
-        self.with_entries(|entries| entries.restore())?;
+        self.starts(Starts::Restore)?;
         self.remove_job()
     }
     #[cfg(windows)]

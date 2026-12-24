@@ -557,6 +557,8 @@ export interface QuickStatus {
   shortcut: string;
   registered: boolean;
   problem: string | null;
+  /** Which of Ragon's own reasons `problem` is; null for an error of the system's own. */
+  code: "keys" | "wayland" | "taken" | null;
 }
 export const quickStatus = () => send<QuickStatus>({ type: "quick/status" });
 
@@ -678,6 +680,8 @@ export interface NodeEntry {
   state: string;
   version: string;
   coding: boolean;
+  /** Whether it can take a node in: a primary with accounts. */
+  takesNodes?: boolean;
 }
 
 export interface NodeList {
@@ -687,10 +691,16 @@ export interface NodeList {
   hint: string | null;
 }
 
+export type InstallKind = "first" | "join";
+/** Whether the first start of a Mac or Windows node asks the installer's question (nodes.ts). */
+export interface InstallQuestion { ask: boolean; self: string | null; command: string | null; readId?: string }
+
 /** Settings › Node: `ragon node list --json` and `ragon node use <name>`, in the main process. */
 export const nodes = {
   list: () => send<NodeList>({ type: "node/list" }),
   use: (choice: string) => send<string>({ type: "node/use", choice }),
+  installQuestion: () => send<InstallQuestion>({ type: "node/install-question" }),
+  saveInstallKind: (kind: InstallKind) => send<null>({ type: "node/install-kind", kind }),
 };
 
 export const remoteAwakeAvailable = () => send<boolean>({ type: "connections/awake-available" });

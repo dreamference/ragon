@@ -164,7 +164,6 @@ jobs:
           # The host starts under the hardened runtime (its V8 starts only with a cell to run).
           "$RAGON_BIN/codex-code-mode-host" --help | head -3
       - name: Start ragon-rescue
-        if: runner.os == 'macOS'
         # It has no installation to act on here, and says so.
         run: |
           { "$RAGON_BIN/ragon-rescue" --status || true; } | grep "not set up"
