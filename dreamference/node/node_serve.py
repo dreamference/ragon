@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.key_line import KeyLine
+from dreamference.node.key_stays_error import KeyStaysError
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
     INFO_OPERATION,
@@ -398,10 +399,40 @@ class NodeServe:
 
     @classmethod
     def revoke_former(cls, primary: str) -> None:
-        """Removes the keys of every other primary: a node follows one, and lets no other in."""
+        """Removes the keys of every other primary: a node follows one, and lets no other in.
+
+        Args:
+            primary: The one that asks. It removes nothing once this node follows another.
+        """
         for tag, named in cls.paired_keys().items():
             if named and named != primary:
-                cls.drop_push(tag) or cls.unauthorize(tag)
+                # Only a first look: another primary may take this node, and save its key, meanwhile.
+                with (
+                    contextlib.suppress(KeyStaysError),
+                    cls._stage_interval(tag, end=True, pairing=cls._former_held(tag, primary)),
+                ):
+                    cls._drop_wipe_token(tag)
+                    cls._drop_authorized_key(tag)
+
+    @classmethod
+    @contextlib.contextmanager
+    def _former_held(cls, tag: str, primary: str) -> Iterator[None]:
+        """Holds the keys while one of a former primary is removed, its advisor stage included.
+
+        A primary's key gets its name only after this node follows it. So whom the node follows is
+        read here, under the lock of the keys: read before, it can be out of date for a newer key.
+
+        Raises:
+            KeyStaysError: This node no longer follows `primary`, or the key is no former primary's.
+        """
+        from dreamference.advisor.link_authorization import LinkAuthorization
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        with LinkAuthorization.or_busy(cls.keys_lock()):
+            follows = NodeAdminRuntime.followed()
+            if follows != primary or cls.paired_keys().get(tag, "") in ("", primary):
+                raise KeyStaysError
+            yield
 
     @classmethod
     def _try_revoke_former(cls, primary: str) -> None:
@@ -421,15 +452,12 @@ class NodeServe:
         Args:
             tag: The connecting key's tag.
         """
-        from dreamference.node.node_admin_runtime import NodeAdminRuntime
-
         try:
             primary = cls.paired_keys().get(tag)
-            follows = bool(primary) and primary == NodeAdminRuntime.followed()
         except (OSError, ValueError) as error:
             _say(f"Could not look for a former primary's key: {error}", stream=sys.stderr)
             return
-        if primary and follows:
+        if primary:
             cls._try_revoke_former(primary)
 
     @classmethod
@@ -578,7 +606,12 @@ class NodeServe:
 
     @classmethod
     def _stage_interval(
-        cls, tag: str, *, end: bool, wipe: bool = False
+        cls,
+        tag: str,
+        *,
+        end: bool,
+        wipe: bool = False,
+        pairing: contextlib.AbstractContextManager[None] | None = None,
     ) -> contextlib.AbstractContextManager[str]:
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 
@@ -590,7 +623,8 @@ class NodeServe:
             return cls.key_tag(key) if key else ""
 
         root = Path.home() / STATE_REL
-        return LinkAuthorization.interval(root, removed, recorded, end=end, wipe=wipe)
+        held = pairing or contextlib.nullcontext()
+        return LinkAuthorization.interval(root, removed, recorded, end=end, wipe=wipe, pairing=held)
 
     @classmethod
     def stage_stopped(cls, tag: str) -> contextlib.AbstractContextManager[str]:
