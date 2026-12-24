@@ -37,12 +37,39 @@ fn mode_entries(mode: u32, gid: u32) -> Vec<(u8, String, u32)> {
     entries
 }
 
-/// An entry of a Mac access list that denies: to whom, whether in the folder or file itself, whether
-/// in the files and folders made in it, and what.
+/// The places an entry of a folder's access list counts in: the folder itself, the files and the
+/// folders made in it, and the files and the folders made further down.
+const HERE: u8 = 1;
+const FILES: u8 = 2;
+const FOLDERS: u8 = 4;
+const FILES_BELOW: u8 = 8;
+const FOLDERS_BELOW: u8 = 16;
+const PLACES: [u8; 5] = [HERE, FILES, FOLDERS, FILES_BELOW, FOLDERS_BELOW];
+
+/// The places an entry with these flags counts in, as macOS hands it down, or nothing for a flag
+/// that is not known. A folder hands on what it was handed, unless that was for one level
+/// (`limit_inherit`); so only what goes to folders gets further down.
+fn reach(flags: &str) -> Option<u8> {
+    let (mut here, mut files, mut folders, mut one_level) = (true, false, false, false);
+    for flag in flags.split(',') {
+        match flag {
+            "" | "inherited" => {}
+            "only_inherit" => here = false,
+            "file_inherit" => files = true,
+            "directory_inherit" => folders = true,
+            "limit_inherit" => one_level = true,
+            _ => return None,
+        }
+    }
+    let below = folders && !one_level;
+    let places = [(here, HERE), (files, FILES), (folders, FOLDERS), (files && below, FILES_BELOW), (below, FOLDERS_BELOW)];
+    Some(places.iter().filter(|(counts, _)| *counts).map(|(_, place)| place).sum())
+}
+
+/// An entry of a Mac access list that denies: to whom, in which places, and what.
 struct Deny<'a> {
     who: (&'a str, &'a str),
-    here: bool,
-    down: [bool; 2],
+    reach: u8,
     rights: u32,
 }
 
@@ -53,8 +80,8 @@ struct Deny<'a> {
 ///
 /// The Mac takes the first entry that names a right and the account that asks, so an entry that
 /// allows is told without the rights that an earlier one denies to the same account or group, or to
-/// everyone. No other deny counts: who is in a group is not known here. What an entry hands down is
-/// denied only by one handed down at least as far.
+/// everyone. No other deny counts: who is in a group is not known here. That holds in each place of
+/// the entry's [`reach`] by itself: a right is told when it is left in one of them.
 pub fn acl_entries(text: &str, above: bool) -> Vec<(u8, String, u32)> {
     let mut denies: Vec<Deny> = Vec::new();
     let entry = |line| {
@@ -83,24 +110,21 @@ pub fn acl_entries(text: &str, above: bool) -> Vec<(u8, String, u32)> {
             };
         }
         let (kind, flags) = kind.split_once(',').unwrap_or((kind, ""));
-        let has = |flag: &str| flags.split(',').any(|is| is == flag);
-        let (here, down) = (!has("only_inherit"), [has("file_inherit"), has("directory_inherit")]);
         match kind {
             "allow" => {
-                let left = |covers: &dyn Fn(&Deny) -> bool| {
+                let left_in = |place: u8| {
                     let earlier = denies.iter().filter(|deny| deny.who == (*who, *uuid) || deny.who == ("group", EVERYONE));
-                    earlier.filter(|deny| covers(deny)).fold(mask, |left, deny| left & !deny.rights)
+                    earlier.filter(|deny| deny.reach & place != 0).fold(mask, |left, deny| left & !deny.rights)
                 };
-                let itself = if here { left(&|deny| deny.here) } else { 0 };
-                let handed_down = if here && down == [false; 2] { 0 } else { left(&|deny| (0..2).all(|to| deny.down[to] || !down[to])) };
-                (0, account, if above { itself & MOVES } else { itself | handed_down })
+                // With a flag that is not known it may count everywhere.
+                let reach = reach(flags).unwrap_or(PLACES.iter().sum());
+                let (places, rights) = if above { (reach & HERE, MOVES) } else { (reach, u32::MAX) };
+                let left = PLACES.iter().filter(|place| places & **place != 0).fold(0, |left, place| left | left_in(*place));
+                (0, account, left & rights)
             }
             "deny" => {
-                // One handed down a single level does not reach as far as an entry that allows may.
-                let down = if has("limit_inherit") { [false; 2] } else { down };
-                let known = ["", "inherited", "file_inherit", "directory_inherit", "limit_inherit", "only_inherit"];
-                if !uuid.is_empty() && flags.split(',').all(|flag| known.contains(&flag)) {
-                    denies.push(Deny { who: (*who, *uuid), here, down, rights: mask });
+                if let (false, Some(reach)) = (uuid.is_empty(), reach(flags)) {
+                    denies.push(Deny { who: (*who, *uuid), reach, rights: mask });
                 }
                 (1, account, mask)
             }
