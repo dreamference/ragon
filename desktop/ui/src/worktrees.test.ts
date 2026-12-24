@@ -31,6 +31,12 @@ describe("worktree threads", () => {
     expect(repoRoot("/w/app2", ["/w/app"])).toBeNull();
     expect(repoRoot("C:\\w\\app\\web", ["C:\\w\\app"])).toBe("C:\\w\\app");
     expect(repoRoot("/w/app", [])).toBeNull();
+    // A chat saved with the mixed spelling, and a folder written with forward slashes, on Windows.
+    expect(repoRoot("D:\\p/Documents/Ragon", ["D:\\p\\Documents\\Ragon"])).toBe("D:\\p\\Documents\\Ragon");
+    expect(repoRoot("D:/p/app/web", ["D:\\p\\app"])).toBe("D:\\p\\app");
+    expect(repoRoot("D:/p/app2", ["D:\\p\\app"])).toBeNull();
+    // Elsewhere a backslash is part of a name.
+    expect(repoRoot("/w\\app", ["/w/app"])).toBeNull();
   });
 
   it("are listed under the project they were started for", () => {
