@@ -26,15 +26,20 @@ from typing import ClassVar
 
 import pytest
 from conftest import REAL_GATE_PROBE
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from dreamference.accounts import accounts_store
-from dreamference.node import node_prepare
+from dreamference.accounts.accounts_service import AccountsService
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.node import node_prepare, secondary_pairing
 from dreamference.node.avahi_bus import COLLISION, ESTABLISHED, AvahiBus
 from dreamference.node.cluster_door import LINGER_S, WEB_SOCKET, ClusterDoor
 from dreamference.node.cluster_door_setup import SERVICE_UNIT, SOCKET_UNIT, ClusterDoorSetup
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.cluster_name_publisher import ClusterNamePublisher
 from dreamference.node.cluster_tls import ClusterTls
+from dreamference.node.join_transport import PAIRING_REQUESTS_PATH, PAIRING_STATUS_PATH
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
@@ -42,10 +47,12 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_prepare import NodePrepare
 from dreamference.node.node_settings import NodeSettings
+from dreamference.node.secondary_pairing import SecondaryPairing
 from dreamference.vllm_server import model_gate, model_gate_service
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from tests.test_cluster_certificates import Authority, authority, primary, pytestmark  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[1]
@@ -343,6 +350,47 @@ def test_the_gate_at_the_door_shows_the_clusters_authority(door):
     assert re.search(rb"X-Ragon-Lan-Web: https://[a-z0-9-]+\.local\r\n", head)
     # On its own port the gate shows its own certificate's, as before.
     assert door.gate.node_info()["ca_fingerprint_sha256"] is None
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "localhost"])
+def test_a_machine_asks_to_pair_at_the_door(door, address, monkeypatch):
+    """#2049, on the wire: the model port refuses, and an address sends the door no server name."""
+    own = NodeIdentity.read()
+    info = {"node_id": own, "name": "box", "primary_id": own}
+    (door.behind_folder / "node.json").write_text(json.dumps(info))
+    switch = ConfigPathResolver.user_path()
+    switch.parent.mkdir(parents=True, exist_ok=True)
+    switch.write_text("[features]\nnode_pairing_v2 = true\n")
+    public = Ed25519PrivateKey.generate().public_key()
+    key = public.public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode()
+    monkeypatch.setattr(NodePairing, "ensure_key", lambda: key)
+    monkeypatch.setattr(SecondaryPairing, "_host_key", lambda: key)
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        refusing = closed.getsockname()[1]
+    monkeypatch.setattr(secondary_pairing, "DOOR_PORT", door.relay(door.address), raising=False)
+    monkeypatch.setattr(secondary_pairing, "DEFAULT_MODEL_PORT", refusing)
+    store = accounts_store.AccountsStore(
+        accounts_store.AccountsStore.default_path(), primary_name="box"
+    )
+    accounts = AccountsService.server(AccountsService.build(store), port=0)
+    threading.Thread(target=accounts.serve_forever, daemon=True).start()
+    door.gate.accounts = accounts.server_address[:2]
+    try:
+        opened = SecondaryPairing._open("11111111-2222-4333-8444-555555555555", False, address)
+        assert not isinstance(opened, int)
+        link, _, identity, _ = opened
+        assert link.node == own
+        assert link.ca_fingerprint == ModelGateTls.fingerprint(ClusterTls.authority_pem().encode())
+        receipt = {"receipt": "a" * 64}
+        status, answer = link.call("POST", PAIRING_REQUESTS_PATH, {**receipt, **identity})
+        assert status == 201 and answer["status"] == "pending", answer
+        status, seen = link.call("POST", PAIRING_STATUS_PATH, receipt)
+        assert status == 200 and seen["code"] == answer["code"], "one code on both sides"
+        assert link.call("DELETE", PAIRING_REQUESTS_PATH, receipt)[0] == 200
+    finally:
+        accounts.shutdown()
+        accounts.server_close()
+        store.db.close()
 
 
 def test_only_the_user_reaches_the_gates_side_of_the_door(door):
