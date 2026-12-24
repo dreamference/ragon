@@ -1,6 +1,7 @@
 """A test that needs a tool macOS 12.3 does not ship skips with a reason there (bug #1541).
 
-The cases run again in a child pytest whose PATH holds every program of this machine but those."""
+The cases run again in a child pytest whose PATH holds every program of this machine but those.
+"""
 
 import os
 import shlex
