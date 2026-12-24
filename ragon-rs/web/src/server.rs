@@ -1767,7 +1767,7 @@ async fn docs_change(
     let (args, value) = match action.as_str() {
         "add" => {
             let folder = field("folder");
-            if !folder.starts_with('/') || folder.len() > 4096 {
+            if !std::path::Path::new(&folder).is_absolute() || folder.len() > 4096 {
                 return bad("name a folder by its full path");
             }
             ("add", folder)
