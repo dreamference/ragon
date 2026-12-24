@@ -518,6 +518,9 @@
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
 /dreamference/chat/sidecar_http_server.py       @dreamference/web
+/dreamference/chat/api_sidecars.py              @dreamference/nodes
+/dreamference/chat/api_sidecar.py               @dreamference/nodes
+/dreamference/chat/embedding/                   @dreamference/nodes
 /sidecars/voice/CMakeLists.txt                  @dreamference/web
 /sidecars/voice/audio.cpp                       @dreamference/web
 /sidecars/voice/audio.hpp                       @dreamference/web
@@ -1542,6 +1545,8 @@
 /tests/test_model_gate_claude.py                 @dreamference/nodes @dreamference/models
 /tests/test_gate_vendor_sdks.py                  @dreamference/nodes @dreamference/models
 /tests/test_gate_api_services.py                 @dreamference/nodes @dreamference/models
+/tests/test_api_sidecars.py                      @dreamference/nodes @dreamference/models
+/tests/test_embedding_service.py                 @dreamference/nodes @dreamference/models
 /tests/fixtures/api_service.py                   @dreamference/nodes @dreamference/models
 /tests/vendor_sdks/                              @dreamference/nodes @dreamference/models
 /tests/fixtures/recorded_engine.py               @dreamference/nodes @dreamference/models

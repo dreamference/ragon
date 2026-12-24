@@ -132,13 +132,20 @@ With `[features] claude_api = true` in the node's `~/.config/dreamference/config
 | Route | Answered by |
 |---|---|
 | `/v1/audio/transcriptions` | The speech-to-text service of `ragon-admin voice start`, with its own model, whichever one the request names |
-| `/v1/embeddings` | Your own service on this machine, at `embeddings_port` |
-| `/v1/audio/speech` | Your own service on this machine, at `speech_port` |
+| `/v1/embeddings` | `dreamference-embeddings` on port 8201 (`dreamference/chat/embedding/`), with the document index's model `Snowflake/snowflake-arctic-embed-m-v2.0`, whichever one the request names |
+| `/v1/audio/speech` | `dreamference-tts` on port 8202, with `speaches-ai/Kokoro-82M-v1.0-ONNX`, whichever one the request names |
+
+`server start` creates the last two on a Linux node (`dreamference/chat/api_sidecars.py`). Both run on the CPU, each with a hard cap of 2 GiB and no swap, and the check before the model load sets both caps aside, so a node that is short of memory may start with fewer sessions. On macOS and Windows the two routes answer 503 and name the platform. With the switch off, the next `server start` removes both containers.
+
+- **Embeddings:** `ragon-admin docs setup` fetches the model. It reads at most 2,048 tokens per text and refuses a longer one; that length peaks at 1,556 MiB, measured on a DGX Spark. Vectors have 768 numbers, or fewer with `dimensions` (the model was trained for 256 too). Put `query: ` before a search query and nothing before a document. Token numbers in place of text are refused: in LangChain, set `check_embedding_ctx_length=False`.
+- **Speech:** the model is fetched once, at the first start with the internet; until then the route answers 503. Its cap is an estimate. The voices `alloy`, `echo`, `fable`, `nova` and `onyx` become the model's own of that name; its own names (`af_heart`) work too. The formats are `mp3`, `wav`, `flac` and `pcm`.
+
+To use a service of your own instead, name its port; Ragon's is then not started, and the request's `model` stays as sent:
 
 ```toml
 [api_services]
-embeddings_port = 8201
-speech_port = 8202
+embeddings_port = 9001
+speech_port = 9002
 ```
 
 The ports are on `127.0.0.1`, and are read when the node starts. Every request needs an API key or a sign-in, and HTTPS from another machine. The service never sees that credential. A route whose service is not set up answers 503 with the code `service_unavailable`, and so does one whose service is not running.

@@ -4948,6 +4948,11 @@ class DreamferenceCLIController:
                 f"⚠️  {SpeechSidecar.problem} The model starts anyway; "
                 "retry with `ragon-admin voice start`."
             )
+        # The embedding and text-to-speech services of the node's API ([features] claude_api).
+        from dreamference.chat.api_sidecars import ApiSidecars
+
+        for problem in ApiSidecars.ensure_on_node():
+            print(f"⚠️  {problem} The model starts anyway; the next `server start` tries again.")
 
     @classmethod
     def _start_diffusion_sidecar(cls, args: argparse.Namespace, config: DreamferenceConfig):
