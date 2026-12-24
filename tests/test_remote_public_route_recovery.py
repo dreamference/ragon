@@ -48,8 +48,6 @@ allow) echo "$2" >> "$BOX/rules";;
 delete) sed -i "\|^$3$|d" "$BOX/rules";;
 esac""",
 }
-# What remote access left on the box: the scripts' `/etc` is the box's own there (`Box._run`).
-START_DROP_IN = "remote access's own"
 FAULTS = ["package", "config", "restart", "sshd"]
 
 
@@ -58,7 +56,13 @@ class Box:
 
     def __init__(self, tmp_path: Path, bare: bool) -> None:
         self.root, self.bin, self.upload = (tmp_path / name for name in ("box", "bin", "upload"))
-        for folder in ("opt", "etc/ssh/sshd_config.d", "var/lib", "var/log"):
+        for folder in (
+            "opt",
+            "etc/ssh/sshd_config.d",
+            "etc/systemd/system",
+            "var/lib",
+            "var/log",
+        ):
             (self.root / folder).mkdir(parents=True)
         self.bin.mkdir()
         self.upload.mkdir()
@@ -73,7 +77,9 @@ class Box:
                 "etc/ssh/sshd_config.d/ragon-tunnel.conf": "their drop-in",
                 "var/lib/ragon-tunnel/.profile": "their account",
                 "opt/ragon-relay/MANIFEST": "haproxy=present\n",
-                "etc/systemd/system/haproxy.service.d/ragon-ipv6.conf": START_DROP_IN,
+                "etc/systemd/system/haproxy.service.d/ragon-ipv6.conf": self._here(
+                    RemoteBox.start_drop_in()
+                ),
             }.items():
                 (self.root / path).parent.mkdir(parents=True, exist_ok=True)
                 (self.root / path).write_text(text, encoding="utf-8")
@@ -96,11 +102,16 @@ class Box:
         }
         return found | {"installed": str((self.bin / "haproxy").exists())}
 
-    def _run(self, script: str, fault: str = "none") -> subprocess.CompletedProcess[str]:
-        (self.root / "fault").write_text(fault, encoding="utf-8")
+    def _here(self, text: str) -> str:
+        """A script or a file of the box with this folder's paths in place of the machine's."""
         for path in ("/opt", "/etc", "/var/lib", "/var/log"):
             here = f"{self.root}{path}"
-            script = script.replace(f"{path}/", f"{here}/").replace(f"9<{path}\n", f"9<{here}\n")
+            text = text.replace(f"{path}/", f"{here}/").replace(f"9<{path}\n", f"9<{here}\n")
+        return text
+
+    def _run(self, script: str, fault: str = "none") -> subprocess.CompletedProcess[str]:
+        (self.root / "fault").write_text(fault, encoding="utf-8")
+        script = self._here(script)
         # Not the machine's own PATH: a haproxy installed here must not stand in for the box's.
         env = {
             **os.environ,
