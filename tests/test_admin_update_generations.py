@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
+from subprocess import CompletedProcess
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from dreamference.admin import update_generations
+from dreamference.admin.jobs import AdminJobs
 from dreamference.admin.runner import AdminRunner
 from dreamference.admin.update_generations import UpdateGenerations
 from dreamference.admin.update_power_actions import (
@@ -17,6 +23,7 @@ from dreamference.admin.update_power_actions import (
     UPDATE_ROLL_FILE,
     AdminUpdatePowerActions,
 )
+from dreamference.node.node_admin_hop import NodeAdminHop
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.vllm_server.host_root_helper import HostRootHelper
 from dreamference.vllm_server.host_safety_setup import HostSafetySetup
@@ -24,6 +31,7 @@ from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 OWN = "11111111-1111-4111-8111-111111111111"
 PEER = "22222222-2222-4222-8222-222222222222"
 NEW, OLD = "0.9.13-b", "0.9.12-a"
+JOB = "0123456789abcdef"
 CONFIRMED = {"nodes": [OWN], "installed": NEW, "previous": OLD}
 STABLE = {
     "state": "stable",
@@ -58,6 +66,7 @@ class Node:
         self.asked = root / "asked"
         self.answer = root / "answer"
         self.check = root / "check"
+        self.ended = root / "ended"
         self.programs = root / "bin"
         self.programs.mkdir()
         self.ragon = self.programs / "ragon"
@@ -65,11 +74,18 @@ class Node:
         self.ragon.chmod(0o755)
         self.rescue.write_text(
             f'#!/bin/sh\necho "$*" >> "{self.asked}"\n'
-            f'case "$1" in --offer) cat "{self.answer}";; *) cat "{self.check}";; esac\n'
+            f'case "$1" in --offer) cat "{self.answer}";; --answer=*) cat "{self.ended}";;'
+            f' *) cat "{self.check}";; esac\n'
         )
         self.rescue.chmod(0o755)
         self.check.write_text('{"possible": true}')
+        self.end(None)
         self.calls: list[tuple[str, list[str]]] = []
+        self.jobs: list[str] = []
+
+    def end(self, done: bool | None, line: str = "") -> None:
+        found = {"ended": False} if done is None else {"ended": True, "done": done, "line": line}
+        self.ended.write_text(json.dumps(found))
 
     def adopt(self, offer: object) -> None:
         self.state.mkdir(exist_ok=True)
@@ -112,9 +128,10 @@ def node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Node:
     monkeypatch.setattr(HostRootHelper, "status", classmethod(lambda _cls: {}))
 
     def call(
-        _cls: type, verb: str, args: list[str], _job: str, _node: str | None = None
+        _cls: type, verb: str, args: list[str], job: str, _node: str | None = None
     ) -> tuple[bool, str]:
         made.calls.append((verb, args))
+        made.jobs.append(job)
         return True, ""
 
     monkeypatch.setattr(AdminUpdatePowerActions, "_call_helper", classmethod(call))
@@ -125,7 +142,7 @@ def _rollback(inputs: dict[str, Any]) -> dict[str, Any]:
     return AdminUpdatePowerActions.update_rollback(inputs)
 
 
-def _start(inputs: dict[str, Any]) -> dict[str, Any]:
+def _start(inputs: dict[str, Any], step_up: object = True) -> dict[str, Any]:
     return AdminRunner.run(
         {
             "op": "job.start",
@@ -134,6 +151,7 @@ def _start(inputs: dict[str, Any]) -> dict[str, Any]:
             "inputs": inputs,
             "admin": {"id": "u1", "username": "ana"},
             "requestKey": "0" * 64,
+            "stepUp": step_up,
         },
         platform="linux",
         airgapped=False,
@@ -231,6 +249,186 @@ def test_d9_a_confirmation_counts_only_for_its_node_and_both_versions(
     assert (node.files(), node.calls) == (before, [])
 
 
+@pytest.fixture
+def asking(node: Node, monkeypatch: pytest.MonkeyPatch) -> Iterator[Node]:
+    """An adopted node whose root helper does it, inside the Admin job `JOB`."""
+    node.adopt(ADOPTED["on"])
+    monkeypatch.setattr(UpdateGenerations, "helper_can", classmethod(lambda _cls, _helper: True))
+    token = AdminRunner._job_id.set(JOB)
+    yield node
+    AdminRunner._job_id.reset(token)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Every sleep of the wait; the time passes only there."""
+    slept: list[float] = []
+    fake = SimpleNamespace(monotonic=lambda: sum(slept), sleep=slept.append)
+    monkeypatch.setattr(update_generations, "time", fake, raising=False)
+    return slept
+
+
+def test_1837_a_named_version_starts_no_job_without_the_password(node: Node) -> None:
+    node.adopt(ADOPTED["on"])
+    for step_up in (False, None, "yes"):
+        answer = _start(CONFIRMED, step_up)
+        assert (answer["ok"], answer["refused"]) == (False, "step_up"), answer
+    assert AdminJobs.records() == [] and node.calls == []
+
+
+def test_1835_only_a_job_that_waits_for_a_kept_version_cannot_be_cancelled(
+    node: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[dict[str, Any]] = []
+
+    def start(
+        _cls: type, request: dict[str, Any], *_rest: object, **_more: object
+    ) -> dict[str, Any]:
+        asked.append(request)
+        return {"ok": True}
+
+    monkeypatch.setattr(AdminRunner, "_start_bound", classmethod(start))
+    _start({"nodes": [OWN]}, step_up=False)
+    node.adopt(ADOPTED["on"])
+    _start(CONFIRMED)
+    assert [request["cancellable"] for request in asked] == [True, False]
+    # The same on a member, which the primary asks.
+    monkeypatch.setattr(AdminJobs, "start", classmethod(start))
+    monkeypatch.setattr(NodeAdminHop, "hop_start_vet", classmethod(lambda _cls, _action: None))
+    monkeypatch.setattr(AdminJobs, "present", staticmethod(lambda record: record))
+    for inputs in ({"nodes": [OWN]}, CONFIRMED):
+        NodeAdminHop.hop_job_start({"action": "update.rollback", "inputs": inputs})
+    assert [request["cancellable"] for request in asked[2:]] == [True, False]
+
+
+def test_1835_the_job_waits_for_the_answer_that_is_its_own(
+    asking: Node, clock: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def sleep(seconds: float) -> None:
+        clock.append(seconds)
+        if len(clock) == 3:
+            asking.end(True, "Done: version 0.9.12 is installed.")
+
+    monkeypatch.setattr(update_generations.time, "sleep", sleep)
+    answer = _rollback(CONFIRMED)
+    assert (answer["ok"], answer["summary"]) == (True, "Done: version 0.9.12 is installed.")
+    assert len(clock) == 3
+    assert asking.jobs == [JOB]
+    assert asking.asked.read_text().split().count(f"--answer={JOB}") == 4
+
+
+def test_1835_a_refusal_after_the_start_fails_the_job_in_its_own_words(
+    asking: Node, clock: list[float]
+) -> None:
+    line = "The version to go back to is no longer the confirmed one. Nothing was changed."
+    asking.end(False, line)
+    answer = _rollback(CONFIRMED)
+    assert asking.calls == [("update-rollback", [OLD])]
+    assert (answer["ok"], answer["summary"], answer["fields"]) == (False, line, {"changed": False})
+    assert "Rolled back" not in json.dumps(answer)
+
+
+def test_1835_without_an_answer_the_job_ends_as_no_answer(asking: Node, clock: list[float]) -> None:
+    answer = _rollback(CONFIRMED)
+    assert (answer["ok"], answer["refused"]) == (False, "no_answer")
+    assert "no answer" in answer["summary"] and "--status" in answer["summary"]
+    assert sum(clock) == update_generations.ANSWER_LIMIT_S
+    # A program that says nothing readable is no success either.
+    asking.ended.write_text("usage: ragon-rescue")
+    clock.clear()
+    assert _rollback(CONFIRMED)["refused"] == "no_answer"
+
+
+def _open_job(
+    monkeypatch: pytest.MonkeyPatch, inputs: dict[str, Any], state: str = "running"
+) -> str:
+    monkeypatch.setattr(
+        AdminJobs, "systemctl", classmethod(lambda _cls, args: CompletedProcess(args, 3, "", ""))
+    )
+    stamp = AdminJobs.stamp()
+    AdminJobs.write(
+        {
+            "id": JOB,
+            "node": OWN,
+            "action": "update.rollback",
+            "inputs": inputs,
+            "state": state,
+            "created": stamp,
+            "started": stamp if state == "running" else None,
+            "ended": None,
+            "admin": {"id": "u1", "username": "ana"},
+            "cancellable": False,
+        }
+    )
+    monkeypatch.setattr(
+        AdminJobs, "is_stale", classmethod(lambda _cls, found: found["state"] == state)
+    )
+    return JOB
+
+
+def _pass(monkeypatch: pytest.MonkeyPatch, seconds: int) -> None:
+    later = AdminJobs.now() + timedelta(seconds=seconds)
+    monkeypatch.setattr(AdminJobs, "now", classmethod(lambda _cls: later))
+
+
+@pytest.mark.parametrize(
+    ("done", "line", "state"),
+    [
+        (True, "Done: version 0.9.12 is installed.", "done"),
+        (False, "The kept version changed. Version 0.9.13 stays installed.", "failed"),
+    ],
+)
+def test_1835_admin_that_restarted_shows_how_the_rollback_ended(
+    node: Node, monkeypatch: pytest.MonkeyPatch, done: bool, line: str, state: str
+) -> None:
+    node.adopt(ADOPTED["on"])
+    job = _open_job(monkeypatch, CONFIRMED)
+    assert AdminJobs.status(job)["state"] == "running", "still pending"
+    node.end(done, line)
+    ended = AdminJobs.status(job)
+    assert (ended["state"], ended["result"]["summary"]) == (state, line)
+    assert ended["result"]["ok"] is done and ended["ended"]
+
+
+def test_1835_admin_that_restarted_ends_a_silent_rollback_as_no_answer(
+    node: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    node.adopt(ADOPTED["on"])
+    job = _open_job(monkeypatch, CONFIRMED)
+    _pass(monkeypatch, update_generations.ANSWER_LIMIT_S - 60)
+    assert AdminJobs.interrupt(job)["state"] == "running"
+    _pass(monkeypatch, 120)
+    ended = AdminJobs.interrupt(job)
+    assert (ended["state"], ended["result"]["refused"]) == ("failed", "no_answer")
+
+
+@pytest.mark.parametrize(
+    ("inputs", "state"), [({"nodes": [OWN]}, "running"), (CONFIRMED, "queued")]
+)
+def test_a_job_that_asked_nobody_is_interrupted_as_before(
+    node: Node, monkeypatch: pytest.MonkeyPatch, inputs: dict[str, Any], state: str
+) -> None:
+    node.adopt(ADOPTED["on"])
+    job = _open_job(monkeypatch, inputs, state)
+    assert AdminJobs.interrupt(job)["state"] == "interrupted"
+    assert not node.asked.exists()
+
+
+def test_1835_the_wait_imports_nothing_from_the_version_that_goes_away(
+    asking: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    known: list[set[str]] = []
+
+    def call(_cls: type, *_args: object) -> tuple[bool, str]:
+        known.append(set(sys.modules))
+        asking.end(True, "Done.")
+        return True, ""
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "_call_helper", classmethod(call))
+    assert _rollback(CONFIRMED)["ok"] is True
+    assert set(sys.modules) == known[0]
+
+
 def test_d2_a_confirmed_request_starts_the_rollback_through_the_root_helper(
     node: Node, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -244,6 +442,10 @@ def test_d2_a_confirmed_request_starts_the_rollback_through_the_root_helper(
     assert (busy["refused"], node.calls) == ("unavailable", [])
     assert "Night Shift runs." in busy["summary"]
     node.check.write_text('{"possible": true}')
+    outside = _rollback(CONFIRMED)
+    assert (outside["refused"], node.calls) == ("not_long", [])
+    node.end(True, "Done.")
+    monkeypatch.setattr(AdminRunner, "current_job", classmethod(lambda _cls: JOB))
     started = _rollback(CONFIRMED)
     assert started["ok"] is True, started
     assert node.calls == [("update-rollback", [OLD])]

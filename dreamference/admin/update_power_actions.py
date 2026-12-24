@@ -912,11 +912,12 @@ class AdminUpdatePowerActions:
 
     @classmethod
     def _generation_rollback(cls, previous: str) -> dict[str, Any]:
-        """Starts the confirmed rollback through the root helper, in a unit of its own.
+        """Starts the confirmed rollback through the root helper, in a unit of its own, and waits.
 
-        It stops the services of this node, the one that runs this job among them, so the job ends when
-        the rollback has started. `ragon-rescue` checks everything again under its own lock.
+        `ragon-rescue` checks everything again under its own lock, so only its answer for this job says
+        how the rollback ended. If this process is stopped before that, `AdminJobs.interrupt` asks.
         """
+        from dreamference.admin.runner import AdminRunner
         from dreamference.vllm_server.host_root_helper import HostRootHelper
 
         if not UpdateGenerations.helper_can(HostRootHelper.status()):
@@ -928,16 +929,19 @@ class AdminUpdatePowerActions:
         why = UpdateGenerations.why_not()
         if why is not None:
             return cls._refused(why, code="unavailable")
+        job = AdminRunner.current_job()
+        if job is None:
+            return cls._refused("A rollback runs only as an Admin job.", code="not_long")
         try:
-            ok, summary = cls._call_helper(VERB, [previous], f"upd-{secrets.token_hex(8)}")
+            ok, summary = cls._call_helper(VERB, [previous], job)
         except RootTicketError:
             return cls._refused("The key that signs root tickets cannot be used.", code="ticket")
+        if ok:
+            return UpdateGenerations.wait(job)
         return {
-            "ok": ok,
-            "summary": "The rollback has started. This node's services stop and start again."
-            if ok
-            else summary or "The root helper refused the rollback.",
-            "fields": {"changed": ok},
+            "ok": False,
+            "summary": summary or "The root helper refused the rollback.",
+            "fields": {"changed": False},
         }
 
     @classmethod
@@ -971,6 +975,9 @@ class AdminUpdatePowerActions:
         refused = cls.rollback_refusal(inputs)
         if refused is not None:
             return refused
+        if inputs.get("previous"):
+            # For this node alone, and in the words of `ragon-rescue`.
+            return cls._own_rollback(inputs, targets)
         rows: list[dict[str, Any]] = []
         for nid in targets:
             ans = (
