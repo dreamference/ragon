@@ -1,4 +1,4 @@
-"""The Firefox extension in a real headless Firefox, paired with a stand-in for `ragon browser pair`.
+"""A real headless Firefox paired with a stand-in or with a freshly built Ragon launcher.
 
 Needs `firefox` and `geckodriver`; without them the tests skip, or fail under RAGON_REQUIRE_FIREFOX=1.
 """
@@ -9,19 +9,23 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import http.server
 import importlib.util
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
 import struct
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from queue import Queue
 
 import pytest
 
@@ -323,3 +327,195 @@ def test_a_background_page_ended_by_firefox_leaves_no_agent_window(tmp_path):
         shipped = pool.submit(suspend, build_ff.build(tmp_path / "zip")[0], 30)
         control = pool.submit(suspend, _without(tmp_path, "onSuspend"), 5)
         assert (shipped.result(), control.result()) == (0, 1)
+
+
+@contextlib.contextmanager
+def _browser_command(binary: str, action: str, env: dict[str, str]):
+    with subprocess.Popen(
+        [binary, "browser", action],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+        cwd=env["HOME"],
+    ) as process:
+        assert process.stdout is not None
+        lines: Queue[str | None] = Queue()
+
+        def read_output():
+            assert process.stdout is not None
+            try:
+                for line in process.stdout:
+                    lines.put(line)
+            finally:
+                lines.put(None)
+
+        reader = threading.Thread(target=read_output)
+        reader.start()
+        try:
+            yield process, lines
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+            reader.join(timeout=10)
+
+
+def _line_matching(lines: Queue[str | None], pattern: str) -> re.Match[str]:
+    deadline = time.monotonic() + 90
+    while (remaining := deadline - time.monotonic()) > 0:
+        line = lines.get(timeout=remaining)
+        assert line is not None, "browser command exited before reporting its status"
+        if match := re.search(pattern, line):
+            return match
+    pytest.fail("browser command did not report its status")
+
+
+class BrowserMcp:
+    def __init__(self, process, lines, turn):
+        self.input = process.stdin
+        self.lines = lines
+        self.turn = turn
+        self.request_id = 0
+        self.approvals = []
+
+    def send(self, **message):
+        self.input.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        self.input.flush()
+
+    def request(self, method, params, *, approve=False):
+        self.request_id += 1
+        self.send(id=self.request_id, method=method, params=params)
+        while True:
+            line = self.lines.get(timeout=45)
+            assert line is not None, f"browser serve exited during {method}"
+            reply = json.loads(line)
+            if reply.get("method") == "elicitation/create":
+                assert approve, f"unexpected approval during {method}"
+                self.approvals.append(reply["params"]["message"])
+                self.send(
+                    id=reply["id"], result={"action": "accept", "content": {"decision": "once"}}
+                )
+                continue
+            assert reply.get("id") == self.request_id and "error" not in reply, reply
+            return reply["result"]
+
+    def call(self, name, arguments, *, approve=False):
+        params = {
+            "name": name,
+            "arguments": arguments,
+            "_meta": {"x-codex-turn-metadata": {"thread_id": "test", "turn_id": self.turn}},
+        }
+        result = self.request("tools/call", params, approve=approve)
+        return result["isError"], result["content"][0]["text"]
+
+
+@contextlib.contextmanager
+def _local_page():
+    hits: list[str] = []
+    page = (
+        b"<!doctype html><h1>Firefox fixture loaded</h1>"
+        b"<button onclick=\"this.after('Fixture click complete'); this.disabled = true\">"
+        b"Update fixture</button>"
+    )
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/start":
+                hits.append(self.headers.get("User-Agent", ""))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        running = threading.Thread(target=server.serve_forever)
+        running.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/start", hits
+        finally:
+            server.shutdown()
+            running.join()
+
+
+def test_real_pair_and_serve_drive_firefox_after_idle(tmp_path, built_example):
+    # The Rust browser_serve integration runner supplies a live managed turn socket.
+    channel = os.environ.get("RAGON_FIREFOX_TEST_CHANNEL")
+    if channel is None:
+        pytest.skip("run browser_serve_drives_headless_firefox with a built launcher")
+    binary = built_example(os.environ["RAGON_BIN"])
+    package = build_ff.build(tmp_path / "zip")[0]
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    env = {
+        "HOME": str(home),
+        "CODEX_HOME": str(home),
+        "PATH": os.environ["PATH"],
+        # The real Firefox is headless. Supply the interactive-session marker for browser serve.
+        "DISPLAY": ":99",
+        "RAGON_BROWSER_TURN_CHANNEL": channel,
+    }
+    config = home / "config.toml"
+    config.write_text("[features]\nbrowser_firefox = true\n")
+    with (
+        _local_page() as (url, hits),
+        _browser_command(binary, "pair", env) as (pair, pair_lines),
+        _browser_command(binary, "serve", env) as (serve, serve_lines),
+    ):
+        code = _line_matching(pair_lines, r"^Pairing code: (rgx1\.\d+\.[0-9a-f]{64})$")[1]
+        mcp = BrowserMcp(serve, serve_lines, os.environ["RAGON_FIREFOX_TEST_TURN"])
+        init = mcp.request(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"elicitation": {}},
+                "clientInfo": {"name": "firefox-fixture", "version": "1"},
+            },
+        )
+        assert "tools" in init["capabilities"]
+        mcp.send(method="notifications/initialized")
+
+        error, message = mcp.call("browser_open", {"url": url})
+        assert error and "Paste the pairing code" in message, message
+        assert not hits
+
+        with _firefox(package) as firefox:
+            before = firefox.windows()
+            firefox.script(PAIR_JS, code)
+            _line_matching(pair_lines, r"^Paired\.")
+            time.sleep(IDLE)
+
+            error, message = mcp.call("browser_open", {"url": url})
+            assert not error, message
+            assert any("Firefox/" in agent for agent in hits), hits
+            assert firefox.windows() == before + 1
+
+            error, snapshot = mcp.call("browser_snapshot", {})
+            assert not error and "Firefox fixture loaded" in snapshot, snapshot
+            assert "Fixture click complete" not in snapshot
+            button = re.search(r'button "Update fixture".*\[ref=(e\d+)\]', snapshot)
+            assert button is not None, snapshot
+            error, clicked = mcp.call(
+                "browser_click", {"ref": button[1], "element": "Update fixture"}, approve=True
+            )
+            assert not error, clicked
+            assert len(mcp.approvals) == 1
+            error, snapshot = mcp.call("browser_snapshot", {})
+            assert not error and "Fixture click complete" in snapshot, snapshot
+
+            config.write_text("[features]\nbrowser_firefox = false\n")
+            error, message = mcp.call("browser_snapshot", {})
+            assert error and "switched off" in message, message
+            pair.wait(timeout=20)
+            deadline = time.monotonic() + 20
+            while firefox.windows() != before and time.monotonic() < deadline:
+                time.sleep(0.2)
+            assert firefox.windows() == before

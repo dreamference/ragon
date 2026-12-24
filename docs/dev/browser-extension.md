@@ -72,7 +72,16 @@ ext_bridge` (on the build host), `python scripts/build_firefox_extension.py --ou
 then a deterministic zip and its hash; no store submission). `pytest
 tests/test_firefox_extension_idle.py` pairs the extension in a real headless Firefox and waits
 longer than Firefox's limit; it needs `firefox` and `geckodriver` and skips without them
-(`RAGON_REQUIRE_FIREFOX=1` makes that a failure).
+(`RAGON_REQUIRE_FIREFOX=1` makes that a failure). The full Linux integration test uses the freshly
+built launcher for both `ragon browser pair` and `ragon browser serve`. Run the following in the
+patched Cargo export, with Firefox and geckodriver on `PATH`:
+
+```bash
+RAGON_BIN=/absolute/path/to/built/ragon \
+RAGON_TEST_SOURCE=/absolute/path/to/checkout \
+RAGON_TEST_PYTHON=/absolute/path/to/test/venv/bin/python \
+cargo test -p ragon-browser --test browser_serve browser_serve_drives_headless_firefox -- --ignored
+```
 
 ## The tools over the extension (BX1b)
 
