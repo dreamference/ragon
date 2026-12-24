@@ -307,6 +307,17 @@ impl ModelHost {
         let saved = locator::is_saved(Some(&url), value(locator::SAVED_HOST_ENV).as_deref());
         Some(ModelHost { url, saved })
     }
+
+    /// The `vllm_host` saved in the file that `DREAMFERENCE_CONFIG_PATH` names, else in the one of the person whose
+    /// home is `home`. A scheduler that the system starts gets it from nobody. A repository's own file is not read:
+    /// it may not choose a server.
+    fn in_file(home: &Path) -> Option<ModelHost> {
+        let named = std::env::var_os("DREAMFERENCE_CONFIG_PATH").filter(|path| !path.is_empty()).map(PathBuf::from);
+        let path = named.unwrap_or_else(|| home.join(".config").join("dreamference").join("config.toml"));
+        let file = std::fs::read_to_string(path).ok()?.parse::<toml_edit::DocumentMut>().ok()?;
+        let host = file.get("vllm_host")?.as_str().filter(|host| !host.trim().is_empty())?;
+        Some(ModelHost { url: locator::host_as_url(host), saved: true })
+    }
 }
 
 /// The machine that the `saved` address stands for when that is not the machine at the address: as in
@@ -378,7 +389,7 @@ impl HostMachine {
         Self {
             home: home.to_path_buf(),
             night_dir: codex_home.join("night"),
-            model_host: ModelHost::read(|name| std::env::var(name).ok()),
+            model_host: ModelHost::read(|name| std::env::var(name).ok()).or_else(|| ModelHost::in_file(home)),
             model_port,
             run_one,
             night_admin: None,
