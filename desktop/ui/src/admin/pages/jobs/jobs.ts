@@ -85,7 +85,7 @@ function parseInputs(raw: unknown): Inputs | undefined {
 
 /**
  * Parses an index row (`admin/jobs`) or detail record (`admin/job` / `rel11-api-ops` `Operation`)
- * into a unified `Job` view model, preserving any existing log or pending-cancel state.
+ * into a unified `Job` view model, carrying over fields the node did not report.
  */
 export function parseJobRecord(
   raw: unknown,
@@ -98,11 +98,7 @@ export function parseJobRecord(
   const node = typeof obj.node === "string" ? obj.node : previous?.node ?? null;
   if (!id || !node) return null;
   const action = typeof obj.action === "string" ? obj.action : previous?.action;
-  const rawState = parseJobState(obj.state ?? previous?.state ?? "unknown");
-  const state: JobState =
-    previous?.state === "cancelling" && (rawState === "queued" || rawState === "running")
-      ? "cancelling"
-      : rawState;
+  const state = parseJobState(obj.state ?? previous?.state ?? "unknown");
 
   const started =
     typeof obj.started === "string"
