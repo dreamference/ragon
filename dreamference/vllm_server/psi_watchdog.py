@@ -643,7 +643,10 @@ class MemoryPressureWatchdog:
             signalled = False
         if signalled:
             self._release_reports()
-            self._keep_down()
+            try:
+                self._keep_down()
+            except Exception:  # noqa: BLE001 - not from its last step, which is thus still to come
+                self._keep_down_by_cli()
             return True
 
         try:
@@ -683,18 +686,18 @@ class MemoryPressureWatchdog:
     def _keep_down(self) -> None:
         """Turns off the container's restart policy after its processes were killed behind dockerd.
 
-        Over the control socket first, then through the `docker` CLI. A failure or an error is not
-        reported: the kill itself already succeeded, and nothing more can be done for the host here.
+        Over the control socket first, then through the `docker` CLI. A failure is not reported:
+        the kill itself already succeeded, and nothing more can be done for the host here.
         """
-        try:
-            updated = self._docker_api("update", b'{"RestartPolicy": {"Name": "no"}}')
-        except Exception:  # noqa: BLE001 - the CLI still has its turn
-            updated = False
-        if updated:
+        if self._docker_api("update", b'{"RestartPolicy": {"Name": "no"}}'):
             return
+        self._keep_down_by_cli()
+
+    def _keep_down_by_cli(self) -> None:
+        """The last step of `_keep_down`; an error ends here, for the container is dead already."""
         try:
             self._docker_cli("update", "--restart=no")
-        except Exception:  # noqa: BLE001 - the container is dead all the same
+        except Exception:  # noqa: BLE001 - it may not turn the kill into a failure
             return
 
     def _docker_cli(self, *command: str) -> bool:
