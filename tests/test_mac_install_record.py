@@ -46,7 +46,7 @@ case "$2" in
         for one in "$file"/*; do
             [ ! -f "$one" ] || echo "$(basename "$one") $(sed -n "s/^$4: //p" "$one")"
         done ;;
-    -read) grep "^$4:" "$file" 2>/dev/null || echo "No such key: $4" ;;
+    -read) grep "^$4:" "$file" 2>/dev/null || echo "No such key: $4" >&2 ;;
     -create)
         [ "$4" = "$FAKE_DSCL_STOPS_AT" ] && exit 1
         mkdir -p "$(dirname "$file")"; touch "$file"
@@ -213,7 +213,7 @@ def test_a_fresh_install_notes_everything_it_made(home, release_server):
     assert ("file", sha(own), str(prefix / "bin/ragon")) in noted
     assert ("file", sha(b"w" * 4096), str(state / "node/model/model.safetensors")) in noted
     assert ("link", "engine-0.9.10", str(prefix / "engine")) in noted
-    assert ("account", "400", "_ragon") in noted and ("group", "400", "_ragon") in noted
+    assert ("account", "401", "_ragon") in noted and ("group", "401", "_ragon") in noted
     for label, name in (
         ("ai.dreamference.ragon-node", "node"),
         ("ai.dreamference.ragon-searxng", "searxng"),
@@ -282,10 +282,10 @@ def test_an_account_is_noted_before_it_is_made(home, release_server):
     _, prefix, _ = folders(home)
     stopped = install(home, release_server, "--no-model", FAKE_DSCL_STOPS_AT="NFSHomeDirectory")
     assert stopped.returncode != 0
-    assert ("account", "400", "_ragon") in entries(prefix / "install-record")
+    assert ("account", "401", "_ragon") in entries(prefix / "install-record")
     assert install(home, release_server, "--no-model").returncode == 0
     accounts = [line for line in entries(prefix / "install-record") if line[0] == "account"]
-    assert accounts == [("account", "400", "_ragon")]
+    assert accounts == [("account", "401", "_ragon")]
 
 
 def test_the_client_has_a_record_of_its_programs(home, release_server):
