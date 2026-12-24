@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -21,7 +21,7 @@ const PATCH: &str =
 const PATCH_CALL: &str = "edit-note";
 
 #[test]
-#[ignore = "requires a built ragon and a Linux systemd user session"]
+#[ignore = "requires a built ragon (on Linux also a systemd user session)"]
 fn scheduled_cron_edits_its_worktree_through_the_real_app_server() {
     let ragon =
         fs::canonicalize(std::env::var_os("RAGON_BIN").expect("set RAGON_BIN to built ragon"))
@@ -87,12 +87,18 @@ fn scheduled_cron_edits_its_worktree_through_the_real_app_server() {
         .unwrap();
 
     let model = MockModel::start();
-    let output = Command::new("timeout")
-        .args([
-            "150s",
-            env!("CARGO_BIN_EXE_ragon-automation-run-one"),
-            &run_id,
-        ])
+    // A Mac has no `timeout`; perl's alarm stays over the exec.
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = Command::new("/usr/bin/perl");
+        command.args(["-e", "alarm shift; exec @ARGV", "150"]);
+        command
+    } else {
+        let mut command = Command::new("timeout");
+        command.arg("150s");
+        command
+    };
+    command
+        .args([env!("CARGO_BIN_EXE_ragon-automation-run-one"), &run_id])
         .current_dir(&project)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -102,13 +108,14 @@ fn scheduled_cron_edits_its_worktree_through_the_real_app_server() {
         .env("RAGON_BIN", ragon)
         .env("DREAMFERENCE_VLLM_HOST", format!("http://{}", model.addr))
         .env("DREAMFERENCE_CONFIG_PATH", home.join("dreamference.toml"))
-        .env("DREAMFERENCE_RAGON_GMAIL", "false")
-        .env(
+        .env("DREAMFERENCE_RAGON_GMAIL", "false");
+    if cfg!(target_os = "linux") {
+        command.env(
             "XDG_RUNTIME_DIR",
             std::env::var_os("XDG_RUNTIME_DIR").expect("systemd user session"),
-        )
-        .output()
-        .unwrap();
+        );
+    }
+    let output = command.output().unwrap();
 
     let record = store.load_run(&automation.id, &run_id).unwrap();
     assert!(
