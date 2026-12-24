@@ -107,6 +107,20 @@ def test_refresh_stages_with_default_utc_date_and_tolerates_gate_verdict(monkeyp
     assert len(calls) == 3
 
 
+def test_refresh_closes_a_past_week_that_stands_as_provisional(monkeypatch, tmp_path):
+    data = tmp_path / "rbrb.json"
+    data.write_text(
+        '{"points": [{"week": "2026-W45"}, {"week": "2026-W46", "provisional": true},'
+        ' {"week": "2026-W47", "provisional": true}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(REFRESH.rbrb, "DATA", data)
+    calls, ingests = _mocks(monkeypatch)
+    assert REFRESH.refresh(commit=False, today=FIXED_DAY) == 0
+    assert [c[4] for c in calls if c[0] == GATE_BIN] == ["2026-W46", "2026-W47"]
+    assert [argv[2:] for argv in ingests] == [[], ["--provisional"]]
+
+
 def test_refresh_commit_branches_and_cli_main(monkeypatch, capsys):
     calls, _ = _mocks(monkeypatch, staged="\n")
     assert REFRESH.refresh(commit=True, today=FIXED_DAY) == 0

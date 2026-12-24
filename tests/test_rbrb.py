@@ -187,7 +187,7 @@ def test_chart_has_a_hollow_so_far_point_and_both_themes() -> None:
     data = module.ingest(data, _export("2026-W47", 100, 900), _COUNTS, provisional=True)
     svg = module.render(data)
     assert svg.count('class="hollow"') >= 2  # the point and its legend key
-    assert "2026-W47 so far 10.00 %" in svg
+    assert ">10.00 % so far<" in svg
     assert "prefers-color-scheme: dark" in svg
     assert svg.count('class="dot"') >= 2  # closed points, filled
 
@@ -247,7 +247,7 @@ def test_quality_band_is_public_from_w47_and_decided_by_the_rates() -> None:
     )
     assert [q["week"] for q in data["quality"]] == ["2026-W47"]
     assert data["quality"][0]["band"] == "met"
-    assert "band: met" in module.render(data)
+    assert ">met</text>" in module.render(data)
 
 
 def test_the_target_is_stored_and_drawn_only_from_four_points() -> None:
@@ -312,3 +312,32 @@ def test_refresh_rebuilds_and_stages_the_site_pages(tmp_path: Path, monkeypatch)
     assert ("add", "--", *refresh.PATHS, "website") in calls
     assert refresh._ours("website/tr/index.html") and not refresh._ours("README.md")
     assert not refresh._ours("scripts/rbrb.py")
+
+
+def test_the_total_is_one_line_and_says_what_it_counts_from_the_cut_over_week() -> None:
+    module = _load()
+    before = module.ingest(_w46(), _export("2026-W51", 100, 900), _COUNTS)
+    assert module.COUNTS_NOTE not in module.render(before)
+    after = module.ingest(before, _export("2026-W52", 200, 800), _COUNTS, provisional=True)
+    svg = module.render(after)
+    assert module.COUNTS_NOTE in svg
+    assert _data()["method"]["from_2026-12-24"] == module.COUNTS_NOTE
+
+
+def test_chart_labels_never_overlap() -> None:
+    module = _load()
+    data = _w46()
+    for number in range(30, 53):
+        data = module.ingest(data, _export(f"2026-W{number}", number % 3, 997), _COUNTS)
+    data = module.ingest(data, _export("2026-W53", 1, 999), _COUNTS, provisional=True)
+    for chart in (data, _data()):
+        boxes = []
+        for attrs, text in re.findall(
+            r"<text ([^>]*middle[^>]*)>([^<]*)</text>", module.render(chart)
+        ):
+            x, y = (float(re.search(rf'\b{k}="([\d.]+)"', attrs).group(1)) for k in "xy")
+            size = 12 if 'font-size="12"' in attrs else 11
+            boxes.append(module._box(x, y, text, size))
+        for i, a in enumerate(boxes):
+            for b in boxes[i + 1 :]:
+                assert a[2] <= b[0] + 0.2 or b[2] <= a[0] + 0.2 or a[3] <= b[1] or b[3] <= a[1]
