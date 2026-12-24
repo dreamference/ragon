@@ -21,14 +21,14 @@
       "evidence": "README.md"
     },
     {
-      "id": "gb10_machine_tested_daily",
+      "id": "gb10_machine_developed_on",
       "question": "Q3",
       "value": "ASUS Ascent GX10",
-      "unit": "machine tested daily",
-      "date": "2026-12-23",
+      "unit": "machine Ragon was developed on",
+      "date": "2026-12-24",
       "release": "0.9.11",
-      "method": "Ragon is developed and tested daily on this machine; the other DGX Spark machines are covered by tests.",
-      "evidence": "README.md"
+      "method": "Stated by the installation page, in its list of supported node machines.",
+      "evidence": "docs/get-started/installation.md"
     },
     {
       "id": "speed_one_stream_ragon_serve",
