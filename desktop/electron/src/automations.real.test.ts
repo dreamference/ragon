@@ -423,13 +423,13 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
   }, 90_000);
 });
 
-describe.skipIf(process.platform === "linux")("the Automations bridge on macOS and Windows", () => {
+describe.skipIf(process.platform === "linux")("the Automations bridge on macOS and Windows without a scheduler", () => {
   it("refuses a new automation, which nothing here would run, and writes nothing", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-auto-real-"));
     const codexHome = path.join(home, ".ragon");
     fs.mkdirSync(codexHome);
     try {
-      await expect(automationsRequest(codexHome, home, "POST", "/api/automations", BODY)).rejects.toThrow(/run on Linux only/);
+      await expect(automationsRequest(codexHome, home, "POST", "/api/automations", BODY)).rejects.toThrow(process.platform === "darwin" ? /ragon web start/ : /run on Linux and macOS only/);
       expect(await automationsRequest(codexHome, home, "GET", "/api/automations")).toMatchObject({ automations: [], not_run_here: expect.any(String) });
       expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
     } finally {

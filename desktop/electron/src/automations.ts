@@ -1386,9 +1386,27 @@ const GIT_TIMEOUT_MS = 120_000;
 
 export const WEB_NEEDED = "Automation runs need ragon web on this machine: start it with `ragon web`.";
 
-/** What this computer's own store says where nothing runs a schedule (`not_run_here`); null on Linux. */
-function notRunHere(platform: NodeJS.Platform): string | null {
-  return platform === "linux" ? null : "Scheduled automations run on Linux only. Nothing on this computer runs them.";
+/** The scheduler ticks at least once a minute (`MAX_SLEEP_MS` in ragon-rs/automations-sched/src/engine.rs). */
+const TICK_IS_FRESH_MS = 120_000;
+
+/** Whether a scheduler of this user ticks over this store now: a tick waits for its runner to be there. */
+function schedulerTicks(codexHome: string, nowMs: number): boolean {
+  try {
+    const state: unknown = JSON.parse(fs.readFileSync(path.join(codexHome, "ragon-automations", "scheduler.json"), "utf8"));
+    return isObject(state) && typeof state.last_tick_ms === "number" && Math.abs(nowMs - state.last_tick_ms) <= TICK_IS_FRESH_MS;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What this computer's own store says where nothing runs a schedule (`not_run_here`), or null. On Linux
+ * `ragon web` is there from the installation; a Mac's runs once its user started it.
+ */
+function notRunHere(platform: NodeJS.Platform, codexHome: string): string | null {
+  if (platform === "linux") return null;
+  if (platform !== "darwin") return "Scheduled automations run on Linux and macOS only. Nothing on this computer runs them.";
+  return schedulerTicks(codexHome, Date.now()) ? null : "Nothing on this Mac runs scheduled automations now. Start `ragon web` with `ragon web start`.";
 }
 
 /** Refuses to save an automation, or to resume one, that nothing here would ever run. */
@@ -1426,8 +1444,8 @@ function allowedRoute(method: unknown, routePath: unknown, webRoutes: boolean): 
  * and refuses the app is an error the window shows: an automation written past it could be one its
  * scheduler never runs. Runs and their actions (`WEB_ROUTES`, with `scheduled_view` on) have no local
  * fallback: Apply and Discard change checkouts, and only the scheduler's own code does that.
- * Off Linux nothing runs what the local store holds: it takes no new automation there and resumes
- * none, and its other answers say so in `not_run_here`.
+ * Where nothing runs what the local store holds ({@link notRunHere}), it takes no new automation and
+ * resumes none, and its other answers say so in `not_run_here`.
  */
 export async function automationsRequest(
   codexHome: string,
@@ -1471,7 +1489,7 @@ export async function automationsRequest(
     }
   }
 
-  const why = notRunHere(platform);
+  const why = notRunHere(platform, codexHome);
   if (webOnly) throw new Error(why ?? WEB_NEEDED);
   if (why) refuseUnrunnable(codexHome, method, routePath, body, why);
   const answer = method === "GET"
