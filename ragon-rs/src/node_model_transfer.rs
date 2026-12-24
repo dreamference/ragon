@@ -92,7 +92,8 @@ fn paired_record(dir: &std::path::Path, peer: &str) -> Result<serde_json::Value>
     }
 }
 
-/// Makes the `ssh` commands to a paired node: one request each, and whether it has input.
+/// Makes the `ssh` commands to a paired node: one request each, and whether it has input. A pairing of an
+/// older release is checked first.
 fn connect(
     home: &Path,
     id: &str,
@@ -100,6 +101,7 @@ fn connect(
     port: u16,
     addr: &str,
 ) -> Result<impl Fn(String, bool) -> Command> {
+    crate::node_records::check_old_pairing(home, id, user, port, addr)?;
     let options = node_pairing::ssh_options(
         &node_pairing::key_path(home),
         &node_pairing::nodes_dir(home).join("known_hosts"),

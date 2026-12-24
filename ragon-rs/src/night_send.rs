@@ -216,6 +216,12 @@ fn tail(text: &str, count: usize) -> String {
     chars[chars.len().saturating_sub(count)..].iter().collect()
 }
 
+/// Why a request was not sent at all, when the check of an older pairing held it back.
+fn held_back(answer: &Reply) -> Option<String> {
+    let why = answer.stderr.strip_prefix(crate::node_records::NOT_SENT)?;
+    Some(format!("{}{}", crate::node_records::NOT_SENT, why.trim_end().trim_end_matches('.')))
+}
+
 /// A branch the node names in a result: `night/` and a plain name, nothing git would read as more.
 fn plain_branch(branch: &str) -> bool {
     branch.strip_prefix("night/").is_some_and(|rest| {
@@ -322,8 +328,8 @@ pub fn hand_off(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> 
             Some(&record),
         );
         if pushed.code != 0 {
-            let tail = tail(&pushed.stderr, 200);
-            stays(&mut lines, format!("could not reach {} ({tail}); the task stays queued for it.", record.name));
+            let why = held_back(&pushed).unwrap_or_else(|| format!("could not reach {} ({})", record.name, tail(&pushed.stderr, 200)));
+            stays(&mut lines, format!("{why}; the task stays queued for it."));
             continue;
         }
         let config = |key: &str| {
@@ -334,7 +340,8 @@ pub fn hand_off(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> 
         let answer = submit(transport, &record, &payload(&request));
         let reply = json_line(&answer.stdout).unwrap_or_else(|| json!({}));
         if answer.code == SSH_FAILED {
-            stays(&mut lines, format!("{} did not answer; the task stays queued for it.", record.name));
+            let why = held_back(&answer).unwrap_or_else(|| format!("{} did not answer", record.name));
+            stays(&mut lines, format!("{why}; the task stays queued for it."));
             continue;
         }
         if answer.code != 0 {
@@ -402,7 +409,8 @@ pub fn collect(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> V
         let answer = transport.node(&record, &format!("night-status {id}"), None);
         let Some(status) = json_line(&answer.stdout).filter(|_| answer.code == 0) else {
             silent.insert(record.node.clone());
-            let why = format!("{} did not answer about its tasks; they stay sent.", record.name);
+            let why = held_back(&answer).unwrap_or_else(|| format!("{} did not answer about its tasks", record.name));
+            let why = format!("{why}; they stay sent.");
             note_task(dir, &id, &why);
             lines.push(why);
             continue;
@@ -502,6 +510,12 @@ impl Real {
         Some(crate::node_pairing::ssh_options(&crate::node_pairing::key_path(&home), &known, &record.node, record.ssh_port))
     }
 
+    /// Whether the node at `address` may be sent anything (`check_old_pairing`); the lost request if not.
+    fn check(record: &Record, address: &str) -> Result<(), Reply> {
+        let home = crate::node_pairing::home().ok_or_else(|| Reply::lost("no home folder"))?;
+        crate::node_records::check_old_pairing(&home, &record.node, &record.user, record.ssh_port, address).map_err(|why| Reply::lost(&why))
+    }
+
     pub(crate) fn resolve(record: &Record) -> Option<String> {
         use crate::node::Browser as _;
         let wanted = ragon_node_locator::Node { node: record.node.clone(), name: record.name.clone(), ..Default::default() };
@@ -564,6 +578,9 @@ impl Transport for Real {
         let (Some(address), Some(options)) = (self.address(record), Real::ssh_options(record)) else {
             return Reply::lost(&format!("{} is not on the network", record.name));
         };
+        if let Err(lost) = Real::check(record, &address) {
+            return lost;
+        }
         let mut command = Command::new("ssh");
         command.args(options);
         if input.is_none() {
@@ -599,7 +616,12 @@ impl Transport for Real {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut command = ragon_safegit::command(repo, &words);
         if let Some(record) = remote {
-            let Some(options) = Real::ssh_options(record) else { return Reply::lost("no home folder") };
+            let (Some(address), Some(options)) = (self.address(record), Real::ssh_options(record)) else {
+                return Reply::lost(&format!("{} is not on the network", record.name));
+            };
+            if let Err(lost) = Real::check(record, &address) {
+                return lost;
+            }
             command.env("GIT_SSH_COMMAND", git_ssh_command(&options)).env("GIT_TERMINAL_PROMPT", "0");
         }
         reply_of(ragon_safegit::run(command, GIT_TIMEOUT))

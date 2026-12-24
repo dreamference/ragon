@@ -4395,7 +4395,7 @@ def test_a_finished_older_pairing_stays_usable_through_the_check_at_the_start(
     monkeypatch, tmp_path, info
 ):
     old = OldPairing(monkeypatch, tmp_path)
-    old.record["address"], old.record["address_fixed"] = "192.168.7.7", True
+    old.record["address"], old.record["address_fixed"] = "192.168.50.2", True
     NodePairing.record_path(NODE).write_text(json.dumps(old.record))
     usable = []
 
@@ -4403,7 +4403,7 @@ def test_a_finished_older_pairing_stays_usable_through_the_check_at_the_start(
         usable.append(
             [r["node"] for r in NodePairing.paired()] == [NODE]
             and list(NodePairing.monitor_ssh_routes([NODE], lookup=False)) == [NODE]
-            and NodePairing.model_probe_addresses([NODE]) == {NODE: ["192.168.7.7:8000"]}
+            and NodePairing.model_probe_addresses([NODE]) == {NODE: ["192.168.50.2:8000"]}
         )
 
     def ssh(argv, **_):
@@ -4522,10 +4522,10 @@ def test_an_older_record_with_a_stored_address_and_an_old_name_is_checked_in_one
     resolve = NodePairing.resolve
     old = OldPairing(monkeypatch, tmp_path)
     monkeypatch.setattr(NodePairing, "resolve", resolve)
-    advert = {"node": NODE, "name": "renamed", "address": "192.168.7.8"}
+    advert = {"node": NODE, "name": "renamed", "address": "192.0.2.8"}
     monkeypatch.setattr(NodePairing, "_advertised", classmethod(lambda cls, node_id: advert))
     monkeypatch.setattr(NodePairing, "_resolved", {})
-    old.record["address"] = "192.168.7.7"
+    old.record["address"] = "192.0.2.7"
     NodePairing.record_path(NODE).write_text(json.dumps(old.record))
     assert (old.ask(), old.asked) == (0, ["info", "job-list"])
     stored = NodePairing.stored(NODE)

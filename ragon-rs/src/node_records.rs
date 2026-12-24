@@ -26,6 +26,14 @@ const OTHER_ACCOUNTS: &str = "other_accounts";
 /// The record's own account gave the key back; the record stays for the others.
 const ENDED: [&str; 2] = ["unpair_confirmed", "wipe_confirmed"];
 const WIPE_TOKEN: &str = "wipe_token";
+/// `false` in a record that this release's Python wrote.
+const OLD_WAY: &str = "old_way";
+/// In the record of an older release's pairing once its node has answered through the key (#1871).
+const CHECKED: &str = "checked_after_upgrade";
+/// How a request ends that `check_old_pairing` held back; the reason follows.
+pub(crate) const NOT_SENT: &str = "Nothing was sent: ";
+/// How long a node may take to say who it is.
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Whether the account of this record can be asked for work (`KeyAccounts.own_state` is `CONFIRMED`): the
 /// node answered through its key and did not give it back since. The web crate and the node monitor have
@@ -46,6 +54,90 @@ pub(crate) fn own_ended(entry: &Entry) -> bool {
 /// Whether two records are of one pairing. Two without a membership are.
 pub(crate) fn same_pairing(one: &Entry, other: &Entry) -> bool {
     [MEMBERSHIP, PAIRING_REQUEST].iter().all(|key| one.get(*key) == other.get(*key))
+}
+
+/// Whether an older release saved the pairing and its node was not checked since (`KeyAccounts.unchecked`).
+fn unchecked(entry: &Entry) -> bool {
+    let is = |key: &str, value: bool| entry.get(key).is_some_and(|found| *found == value);
+    !entry.contains_key(MEMBERSHIP) && !is(OLD_WAY, false) && !is(CHECKED, true)
+}
+
+/// Whether two records of one pairing name the same account and the same way to it (`KeyAccounts.same_way`).
+fn same_way(one: &Entry, other: &Entry) -> bool {
+    let way = |entry: &Entry| {
+        let fixed = entry.get("address_fixed").is_some_and(|fixed| *fixed == true);
+        let port = entry.get("ssh_port").and_then(Value::as_u64).filter(|port| *port != 0).unwrap_or(22);
+        let words = [text(entry, "user"), text(entry, "overlay_name"), if fixed { text(entry, "address") } else { "" }];
+        (port, words.map(String::from))
+    };
+    same_pairing(one, other) && way(one) == way(other)
+}
+
+/// Whether `said` is an id as a node writes it: a UUID in lower case.
+fn is_written_id(said: &str) -> bool {
+    said.len() == 36
+        && said.bytes().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+/// The one check that every sender of this program makes before it sends a paired node anything
+/// (`NodePairing.check_old_pairing`). A pairing of an older release is asked for its node's id first,
+/// once. Only the id of another machine ends its confirmation; a node that says nothing stays paired
+/// and is asked again next time. The answer counts for the record that was asked and for no other.
+/// The reason when nothing may be sent.
+pub(crate) fn check_old_pairing(home: &Path, node: &str, user: &str, port: u16, address: &str) -> std::result::Result<(), String> {
+    let records = Records::new(home);
+    let key = || std::fs::read_to_string(format!("{}.pub", crate::node_pairing::key_path(home).display())).unwrap_or_default();
+    let stored = || records.stored(node).map_err(|error| format!("{NOT_SENT}{error}"));
+    let changed = |name: &str| format!("{NOT_SENT}the pairing of {name} was removed or made again while the node was asked for its id. Try again.");
+    let Some(asked) = stored()? else { return Err(changed(node)) };
+    if !unchecked(&asked) {
+        return Ok(());
+    }
+    let name = text(&asked, "name");
+    let unconfirmed = || {
+        format!(
+            "{NOT_SENT}the pairing of {name} is not confirmed: another machine answered through its key. Pair it again, or end it with \
+             `ragon node unpair {node}`."
+        )
+    };
+    if asked.get(UNCONFIRMED).is_some_and(|value| *value == true) {
+        return Err(unconfirmed());
+    }
+    let mut request = asked.clone();
+    request.insert("user".into(), user.into());
+    request.insert("ssh_port".into(), port.into());
+    if !same_way(&request, &asked) {
+        return Err(changed(name));
+    }
+    let key_then = key();
+    let answer = crate::node_pairing::ask(home, &format!("{user}@{address}"), node, port, "info", CHECK_TIMEOUT);
+    let said = answer.stdout.lines().find(|line| line.starts_with('{')).filter(|_| answer.code == 0);
+    let said = said.and_then(crate::node_pairing::reported_node).unwrap_or_default();
+    let failed = |error: Error| format!("{NOT_SENT}{error}");
+    let _lock = records.change_lock(node).map_err(failed)?;
+    let same = |now: &Entry| same_way(now, &asked) && [WIPE_TOKEN, ENDED[0], ENDED[1]].iter().all(|key| now.get(*key) == asked.get(*key));
+    let Some(mut now) = stored()?.filter(same).filter(|_| key() == key_then) else { return Err(changed(name)) };
+    // Of two checks at one time the first one that proves something counts.
+    if !unchecked(&now) {
+        return Ok(());
+    }
+    if now.get(UNCONFIRMED).is_some_and(|value| *value == true) {
+        return Err(unconfirmed());
+    }
+    if said == node {
+        now.insert(CHECKED.into(), true.into());
+        return records.save(&now).map_err(failed);
+    }
+    if is_written_id(&said) {
+        now.insert(UNCONFIRMED.into(), true.into());
+        records.save(&now).map_err(failed)?;
+        return Err(unconfirmed());
+    }
+    let why = answer.stderr.trim().lines().last().unwrap_or("its answer does not carry its id").to_string();
+    Err(format!("{NOT_SENT}{name} was paired by an older release and did not say who it is: {why}"))
 }
 
 fn others(entry: &Entry) -> Entry {
@@ -241,17 +333,24 @@ impl Records {
         Ok(lock)
     }
 
+    /// Held for a moment while a record is changed (`NodePairing.node_lock`). Nothing that asks a node runs
+    /// inside it, and no other lock is taken in it.
+    fn change_lock(&self, node: &str) -> Result<File> {
+        let lock = open_lock(&self.path(node)?.with_file_name(format!(".{node}.lock")))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
     /// Has the attempt on record before its key is sent. The record of an earlier pairing stays, and
     /// takes a note of the attempt's account.
     pub fn publish_provisional(&self, attempt: &mut Entry) -> Result<()> {
         attempt.insert(UNCONFIRMED.into(), true.into());
         attempt.insert(MEMBERSHIP.into(), format!("{:032x}", rand::random::<u128>()).into());
+        let attempt = &*attempt;
+        let _lock = self.change_lock(text_of_node(attempt))?;
         match self.stored(text_of_node(attempt))? {
             None => self.save(attempt),
-            Some(_) => {
-                let attempt = &*attempt;
-                self.note(attempt, |entry| sent(entry, attempt))
-            }
+            Some(before) => self.change(before, |entry| sent(entry, attempt)),
         }
     }
 
@@ -260,6 +359,7 @@ impl Records {
     pub fn publish(&self, attempt: &Entry) -> Result<()> {
         let mut record = attempt.clone();
         record.remove(UNCONFIRMED);
+        let _lock = self.change_lock(text_of_node(attempt))?;
         if let Some(kept) = self.stored(text_of_node(attempt))? {
             let mut noted = others(&kept);
             for user in may_have(&kept) {
@@ -280,7 +380,11 @@ impl Records {
     }
 
     fn note(&self, attempt: &Entry, event: impl FnOnce(&mut Entry)) -> Result<()> {
-        let Some(before) = self.stored(text_of_node(attempt))? else { return Ok(()) };
+        let _lock = self.change_lock(text_of_node(attempt))?;
+        self.stored(text_of_node(attempt))?.map_or(Ok(()), |before| self.change(before, event))
+    }
+
+    fn change(&self, before: Entry, event: impl FnOnce(&mut Entry)) -> Result<()> {
         let mut now = before.clone();
         event(&mut now);
         if now == before { Ok(()) } else { self.save(&now) }
@@ -295,6 +399,7 @@ impl Records {
         if !self.removal_goes_on(node) {
             self.change_pins(|known| without_alias(known, &host_alias(node)))?;
         }
+        let _lock = self.change_lock(node)?;
         remove(&record)
     }
 }
