@@ -2832,6 +2832,30 @@ mod tests {
         assert!(!browser_session(false, true, true, &strings(&["app-server"])));
     }
 
+    /// Tracker #2009 (codex-patches/0065): the warning about ignored settings names a typo and a setting of the
+    /// other file, and nothing that Ragon reads from this one.
+    #[test]
+    async fn a_setting_that_ragon_reads_is_not_called_ignored() -> anyhow::Result<()> {
+        use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
+
+        let home = tempfile::tempdir()?;
+        let warning = async |config: String| -> anyhow::Result<String> {
+            std::fs::write(home.path().join("config.toml"), config)?;
+            let loader = LoaderOverrides::without_managed_config_for_tests();
+            let files = codex_exec_server::LOCAL_FS.as_ref();
+            let stack = load_config_layers_state(files, home.path(), None, &[], loader, &NoopThreadConfigLoader).await?;
+            Ok(stack.startup_warnings().unwrap_or_default().join("\n"))
+        };
+        let ours = include!("../home_settings.rs");
+        let switches = ours.iter().filter_map(|name| name.strip_prefix("features."));
+        let switches = switches.map(|name| format!("{name} = true\n")).collect::<String>();
+        let ours = format!("[automations]\nmax_parallel = 1\n[features]\n{switches}");
+        assert_eq!(warning(ours.clone()).await?, "");
+        let said = warning(format!("{ours}telemetri = true\nnode_health = true\n")).await?;
+        assert!(said.contains("ignoring 2 ") && said.contains("`features.telemetri`") && said.contains("`features.node_health`"), "{said}");
+        Ok(())
+    }
+
     #[test]
     async fn browser_declaration_is_session_local_and_respects_the_switch() -> anyhow::Result<()> {
         use codex_config::LoaderOverrides;
