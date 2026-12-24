@@ -932,7 +932,7 @@ fn certificate_for(node: &Installed, (primary, id): (&Primary, &str), authority:
 #[cfg(unix)]
 #[test]
 fn a_new_service_with_a_private_state_folder_is_not_taken_for_the_former_one() {
-    use ragon_supervisor::common_folder::{forget, give};
+    use ragon_supervisor::common_folder::{give, uninstalled};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let home = Folder::new("another-account");
     fs::create_dir_all(&home.0).unwrap();
@@ -949,16 +949,19 @@ fn a_new_service_with_a_private_state_folder_is_not_taken_for_the_former_one() {
         said
     };
     let places = |state: &Path| Places { state: state.into(), common: Some(common.clone()), program: None };
-    for uninstalled in [true, false] {
+    for removed in [true, false] {
         publish(&places(&former), Some(&Ok(PRIMARY.into()))).unwrap();
         assert_eq!(from_outside(&places(&new)), Some(Ok(PRIMARY.into())), "the former service's word");
-        if uninstalled {
-            forget(&home.0).unwrap();
+        if removed {
+            uninstalled(&home.0, &former).unwrap();
+            assert_eq!(from_outside(&places(&new)), Some(Ok(PRIMARY.into())), "its pairing is still there (#1744)");
         }
         give(&home.0, account + 1, |_, _| Ok(())).unwrap();
         assert!(from_outside(&places(&new)).unwrap().unwrap_err().contains("is missing"), "nobody has said it yet");
         publish(&places(&new), None).unwrap();
         assert_eq!(from_outside(&places(&new)), None, "the new node is not paired");
+        uninstalled(&home.0, &new).unwrap();
+        assert!(!common.join(FACT_FILE).exists(), "and leaves no word behind");
     }
 }
 
