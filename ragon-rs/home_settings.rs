@@ -30,4 +30,5 @@
     "features.remote_default",
     "features.scheduled_view",
     "features.telemetry",
+    "features.telemetry_export",
 ]
