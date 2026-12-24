@@ -41,6 +41,8 @@ pub struct Mac {
     pub over_ssh: bool,
     /// Whether commands go through sudo (false for root itself).
     pub sudo: bool,
+    /// The user id the installer's files belong to: root's, or a test's own.
+    pub owner: u32,
 }
 
 /// What a run could not take back, and what it left on purpose.
@@ -103,6 +105,7 @@ impl Mac {
             over_ssh: ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].iter().any(|name| named(name).is_some()),
             // SAFETY: geteuid only reads this process's own user id.
             sudo: unsafe { libc::geteuid() } != 0,
+            owner: 0,
         })
     }
 
