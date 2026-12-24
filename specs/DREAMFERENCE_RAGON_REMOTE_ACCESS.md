@@ -79,7 +79,7 @@ The box is deployed and removed over the user's own SSH: `ssh <dns-name>` must l
   Run again, `setup` keeps the CA, the secret, the token and the peers, reissues the certificates, redeploys the box, and does not rejoin the node: that is how a replaced box is set up.
   **`--box-only`** does steps 1 to 4 without anything that runs on the node: the CA, the certificates, the relay's secret and the tunnel's key are made (files under `~/.config/dreamference/remote/`), the box is deployed and the tunnel's known-hosts file written; no container, no tunnel unit, no NetBird client, no sudo on the node. `remote.json` records `box_only`, and `setup` without the flag finishes the rest. It lets the box be checked before the node is touched (§12.3). On a setup that already went further it only redeploys the box and keeps the record.
 - **`ragon-admin remote status`:** the box's two units over SSH; **port 443 as a peer meets it**: a TLS handshake with the box's name must complete under the node's CA (the box passed it through the tunnel to the control plane) and one with another name must be closed by the box; the certificates' days left (a warning under 30); with the public certificate (§15), its issuer, its days left and the renewal timer's state, and the 443 handshake is verified against the system store and must present exactly the leaf the node installed; then the tunnel's state, the control plane's container, the peers enrolled and connected. After `--box-only` it says the node's half is missing and how to finish. Exit 0 only when all answer.
-- **`ragon-admin remote code`:** prints an eight-digit code and waits, on the LAN, for one client (§4.1).
+- **`ragon-admin remote code`:** prints a grouped pairing code (eight digits and a 128-bit certificate pin) and waits, on the LAN, for one client (§4.1).
   **`--bundle-file <path>`** instead writes the bundle to a new 0600 file, with no code and no listener, its key minted for an **ephemeral** peer (one use, ten minutes; management deletes the peer ten minutes after it goes offline). It is for the off-LAN acceptance runner (§13.3); whoever can run it already holds the node's management token.
 - **`ragon-admin remote certificate issue [--staging]|renew|off`:** the control plane's public certificate (§15). `issue` gets it (lego, DNS-01 in the owner's Cloudflare zone, the CAA record), installs it, restarts the control plane and arms the daily renewal timer; `--staging` only proves the flow against Let's Encrypt's staging CA and serves nothing. `renew` is the timer's command. `off` serves the node CA's certificate again and stops renewing.
 - **`ragon-admin remote peers`:** every peer: name, overlay name, connected or last seen, system.
@@ -92,10 +92,10 @@ The box is deployed and removed over the user's own SSH: `ssh <dns-name>` must l
 
 ### 4.1 Laptops and desktops: `ragon node remote join`
 
-A launcher subcommand (`ragon node remote join --code <8 digits> [--node <name>]`, `ragon-rs/src/remote_join.rs`), run **on the client** while it is on the node's LAN, after `ragon-admin remote code` on the node:
+A launcher subcommand (`ragon node remote join --code <pairing code> [--node <name>]`, `ragon-rs/src/remote_join.rs`), run **on the client** while it is on the node's LAN, after `ragon-admin remote code` (or `ragon node remote code` on Windows) on the node:
 
 1. **Finds the node by a browse** (NODE §4). Off the LAN nothing answers and it stops there. With several nodes it takes the remembered one, the one coding node, or `--node`.
-2. **Proves the code, both ways, without sending it.** The node listens on port 3190 for ten minutes, for one client. The exchange:
+2. **Pins the listener's TLS 1.3 certificate and proves the code, both ways, without sending it.** The pairing code (`1234-5678.<pin>`) pairs eight digits with the 128-bit SHA-256 certificate pin of the node's one-window TLS 1.3 listener, grouped in lowercase RFC 4648 base32 so it can be typed case-insensitively without copy and paste. The node listens on port 3190 for ten minutes, for one client, and the client verifies the listener's TLS 1.3 certificate against the pin before sending its proof. The exchange:
 
    ```text
    POST /ragon/enrol  {"nonce": n, "proof": HMAC(code, "ragon-enrol-client|" + n), "client": host name}
