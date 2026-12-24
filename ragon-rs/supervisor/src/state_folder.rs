@@ -1,0 +1,230 @@
+//! The state folder of a node's service on Unix (`server install --state-dir` on a Mac). It holds
+//! the pin of the node's primary and the cluster's certificate, so nobody but root and the service
+//! may own or change what is in it, or put another folder in its place. The judgement is the
+//! Windows install's (`close_between_looks` in src/sidecar_run.rs); this file reads the owner, the
+//! mode and the Mac's access list for it. It builds on Linux too, for the tests.
+
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::Path;
+
+use crate::sidecar_run::{Access, close_between_looks, content_of, no_link_in, nobody_else_writes, only_theirs};
+
+/// Write and append, in the masks `nobody_else_writes` reads.
+const WRITES: u32 = 0x0002 | 0x0004;
+/// The kind of an entry that is not understood: `nobody_else_writes` refuses every kind above 1.
+const UNREAD: u8 = 9;
+
+/// An account as the judgement compares and names it.
+pub fn account(uid: u32) -> String {
+    format!("uid {uid}")
+}
+
+/// What a file's mode allows to others than its owner.
+fn mode_entries(mode: u32, gid: u32) -> Vec<(u8, String, u32)> {
+    let mut entries = Vec::new();
+    if mode & 0o020 != 0 {
+        entries.push((0, format!("group {gid}"), WRITES));
+    }
+    if mode & 0o002 != 0 {
+        entries.push((0, "everyone".into(), WRITES));
+    }
+    entries
+}
+
+/// The entries of a Mac access list as `acl_to_text` writes it, one a line:
+/// `user:<UUID>:<name>:<uid>:allow,<flags>:read,write`. What is not known here is [`UNREAD`].
+pub fn acl_entries(text: &str) -> Vec<(u8, String, u32)> {
+    let entry = |line: &str| {
+        let fields: Vec<&str> = line.split(':').collect();
+        let [who, uuid, _, id, kind, rights @ ..] = fields.as_slice() else {
+            return (UNREAD, line.to_string(), 0);
+        };
+        let account = match (*who, *id) {
+            (_, "") => format!("{who} {uuid}"),
+            ("user", id) => format!("uid {id}"),
+            _ => format!("{who} {id}"),
+        };
+        let mut mask = 0;
+        for right in rights.iter().flat_map(|rights| rights.split(',')).filter(|right| !right.is_empty()) {
+            mask |= match right {
+                "read" | "execute" | "readattr" | "readextattr" | "readsecurity" | "synchronize" => 0,
+                "write" => 0x0002,
+                "append" => 0x0004,
+                "writeextattr" => 0x0010,
+                "delete_child" => 0x0040,
+                "writeattr" => 0x0100,
+                "delete" => 0x0001_0000,
+                "writesecurity" => 0x0004_0000,
+                "chown" => 0x0008_0000,
+                _ => return (UNREAD, account, 0),
+            };
+        }
+        match kind.split(',').next() {
+            Some("allow") => (0, account, mask),
+            Some("deny") => (1, account, mask),
+            _ => (UNREAD, account, 0),
+        }
+    };
+    text.lines().filter(|line| !line.is_empty() && !line.starts_with("!#acl")).map(entry).collect()
+}
+
+/// What only a Mac has, read from the open file.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{CStr, c_char, c_void};
+    use std::os::fd::AsRawFd;
+
+    /// <sys/fcntl.h>: a link is not followed, and a pipe put there meanwhile is not waited for.
+    pub const OPEN_FLAGS: i32 = 0x0100 | 0x0004;
+    const ACL_TYPE_EXTENDED: i32 = 0x100;
+    const ENOENT: i32 = 2;
+    const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
+
+    /// `struct statfs` of <sys/mount.h>, 2168 bytes with `f_flags` at 64.
+    #[repr(C, align(8))]
+    struct StatFs {
+        before: [u8; 64],
+        flags: u32,
+        after: [u8; 2100],
+    }
+    const _: () = assert!(std::mem::size_of::<StatFs>() == 2168);
+
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: i32, kind: i32) -> *mut c_void;
+        fn acl_to_text(acl: *mut c_void, length: *mut isize) -> *mut c_char;
+        fn acl_free(object: *mut c_void) -> i32;
+        #[cfg_attr(target_arch = "x86_64", link_name = "fstatfs$INODE64")]
+        fn fstatfs(fd: i32, into: *mut StatFs) -> i32;
+    }
+
+    pub fn entries(file: &std::fs::File) -> std::io::Result<Vec<(u8, String, u32)>> {
+        let mut volume = StatFs { before: [0; 64], flags: 0, after: [0; 2100] };
+        // SAFETY: an open descriptor and a structure of the size the call fills.
+        if unsafe { fstatfs(file.as_raw_fd(), &mut volume) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: an open descriptor; the list and its text are each freed once, after their use.
+        let mut entries = unsafe {
+            let acl = acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED);
+            if acl.is_null() {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(ENOENT) {
+                    return Err(error);
+                }
+                Vec::new()
+            } else {
+                let text = acl_to_text(acl, std::ptr::null_mut());
+                let error = std::io::Error::last_os_error();
+                acl_free(acl);
+                if text.is_null() {
+                    return Err(error);
+                }
+                let entries = super::acl_entries(&CStr::from_ptr(text).to_string_lossy());
+                acl_free(text.cast());
+                entries
+            }
+        };
+        // An external drive is mounted like this: every account may write as if it owned the file.
+        if volume.flags & MNT_IGNORE_OWNERSHIP != 0 {
+            entries.push((0, "everyone, as its volume ignores who owns a file".into(), super::WRITES));
+        }
+        Ok(entries)
+    }
+}
+
+/// Who owns a file or folder, who else its mode and its access list let change it, which file it is
+/// and what is in it, all through one open file.
+pub fn access(path: &Path) -> Result<Access, String> {
+    look(path, false)
+}
+
+/// As [`access`]. In a folder above the state folder (`above`) with the sticky bit, as `/tmp` has
+/// it, the mode lets others add to it but not move what is not theirs.
+fn look(path: &Path, above: bool) -> Result<Access, String> {
+    let told = |why: String| format!("{}: it or its access list cannot be read: {why}", path.display());
+    let there = path.symlink_metadata().map_err(|e| told(e.to_string()))?;
+    if !there.is_file() && !there.is_dir() {
+        return Err(format!("{}: it is neither a file nor a folder", path.display()));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "macos")]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, mac::OPEN_FLAGS);
+    let file = options.open(path).map_err(|e| told(e.to_string()))?;
+    let data = file.metadata().map_err(|e| told(e.to_string()))?;
+    if (data.dev(), data.ino()) != (there.dev(), there.ino()) {
+        return Err(told("another file took its place".into()));
+    }
+    let mut aces = if above && data.mode() & 0o1000 != 0 { Vec::new() } else { mode_entries(data.mode(), data.gid()) };
+    #[cfg(target_os = "macos")]
+    aces.extend(mac::entries(&file).map_err(|e| told(e.to_string()))?);
+    Ok(Access {
+        owner: account(data.uid()),
+        aces,
+        file: (data.dev(), data.ino()),
+        content: if data.is_dir() { None } else { Some(content_of(&file).map_err(|e| told(e.to_string()))?) },
+    })
+}
+
+/// Refuses a state folder below one in which another account may move it away and put its own there.
+fn nobody_else_moves(state_dir: &Path, trusted: &[&str], access: impl Fn(&Path) -> Result<Access, String>) -> Result<(), String> {
+    for folder in state_dir.ancestors().skip(1).filter(|folder| folder.symlink_metadata().is_ok()) {
+        let Access { owner, aces, .. } = access(folder)?;
+        only_theirs(&owner, &aces, trusted).map_err(|why| {
+            format!(
+                "{}: {why}, and so may put another folder in place of {}. Give --state-dir a folder that only root and the service's account may move, or close this one to others, then install again",
+                folder.display(),
+                state_dir.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Makes the state folder of the service that runs as `service`, one that nobody but root and the
+/// service changes; others read the node's status there. Nothing is changed before the first look.
+/// `before` is the account the installed service ran as until now, when it is another one: the
+/// folder itself may still be its, what is in it may not.
+///
+/// # Errors
+/// It is a link or behind one, another account may move it, it could not be closed, something in it
+/// that decides which primary the node follows is another account's to change or could not be looked
+/// at, or that was taken away, replaced or written to meanwhile.
+pub fn close(state_dir: &Path, service: u32, before: Option<u32>) -> Result<(), String> {
+    close_with(state_dir, service, before, look)
+}
+
+fn close_with(state_dir: &Path, service: u32, before: Option<u32>, look: impl Fn(&Path, bool) -> Result<Access, String>) -> Result<(), String> {
+    let state_dir = &std::path::absolute(state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
+    let told = |what: &str, e: std::io::Error| format!("cannot {what} {}: {e}", state_dir.display());
+    let (root, service_name) = (account(0), account(service));
+    let trusted = [root.as_str(), service_name.as_str()];
+    no_link_in(state_dir)?;
+    nobody_else_moves(state_dir, &trusted, |path| look(path, true))?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(state_dir).map_err(|e| told("create", e))?;
+    // Again, with the folders just made.
+    nobody_else_moves(state_dir, &trusted, |path| look(path, true))?;
+    let judged = |path: &Path| {
+        let mut seen = look(path, false)?;
+        if path == state_dir && before.is_some_and(|uid| seen.owner == account(uid)) {
+            seen.owner = service_name.clone();
+        }
+        Ok(seen)
+    };
+    close_between_looks(state_dir, &trusted, judged, || {
+        std::fs::set_permissions(state_dir, std::fs::Permissions::from_mode(0o755)).map_err(|e| told("chmod", e))?;
+        std::os::unix::fs::chown(state_dir, Some(service), None).map_err(|e| told("chown", e))?;
+        // The mode leaves an access list as it is; one that lets nobody else write is kept.
+        if cfg!(target_os = "macos") && nobody_else_writes(&look(state_dir, false)?.aces, &trusted).is_err() {
+            let out = std::process::Command::new("/bin/chmod").arg("-N").arg(state_dir).output().map_err(|e| told("take the access list off", e))?;
+            if !out.status.success() {
+                return Err(format!("{}: chmod -N: {}", state_dir.display(), String::from_utf8_lossy(&out.stderr).trim()));
+            }
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+#[path = "state_folder_tests.rs"]
+mod tests;

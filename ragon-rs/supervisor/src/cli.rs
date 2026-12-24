@@ -1517,9 +1517,15 @@ mod mac {
         let kind = launchd::kind_to_install(opts.launchd.as_deref(), Some(uid))?;
         let state = &opts.state_dir;
         let fail = |what: &str, e: std::io::Error| format!("{what} {}: {e}", state.display());
-        std::fs::create_dir_all(state).map_err(|e| fail("cannot create", e))?;
-        std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o755)).map_err(|e| fail("cannot chmod", e))?;
-        run("chown", &[account.clone(), state.display().to_string()])?;
+        // First: a refusal leaves the installed node and the power settings as they are.
+        let before = match installed(opts) {
+            Some(Kind::Agent(uid)) => Some(uid),
+            Some(Kind::Daemon) => std::fs::read_to_string(launchd::plist_path(Kind::Daemon, &opts.name))
+                .ok()
+                .and_then(|text| uid_of(&launchd::user_name(&text)?)),
+            None => None,
+        };
+        crate::state_folder::close(state, uid, before)?;
         // The mains settings from before the first install, kept (root's file) for the uninstall;
         // a reinstall keeps the original values.
         let saved = state.join(power::SAVED_FILE);

@@ -882,12 +882,16 @@ pub fn only_the_service_writes(aces: &[(u8, String, u32)], service_sid: &str) ->
 /// Administrators, the service and the administrator at work: one of them owns it (an owner may
 /// always change who writes there), and nobody else may change it.
 pub fn is_trusted(owner: &str, aces: &[(u8, String, u32)], trusted: &[&str]) -> Result<(), String> {
-    let why = if trusted.contains(&owner) {
-        nobody_else_writes(aces, trusted)
-    } else {
-        Err(format!("it belongs to another account ({owner})"))
-    };
-    why.map_err(|why| format!("{why}, so it does not say which primary this node follows. Look at what is in it, delete it, then install again"))
+    only_theirs(owner, aces, trusted)
+        .map_err(|why| format!("{why}, so it does not say which primary this node follows. Look at what is in it, delete it, then install again"))
+}
+
+/// Whether one of `trusted` owns it and nobody else may change it.
+pub(crate) fn only_theirs(owner: &str, aces: &[(u8, String, u32)], trusted: &[&str]) -> Result<(), String> {
+    if !trusted.contains(&owner) {
+        return Err(format!("it belongs to another account ({owner})"));
+    }
+    nobody_else_writes(aces, trusted)
 }
 
 /// Whether something is at `path`, and is no link.
