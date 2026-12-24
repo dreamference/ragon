@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.parse
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -402,6 +403,73 @@ def test_a_record_that_is_none_writes_no_bundle(tmp_path, monkeypatch, name):
     with pytest.raises(SupportBundleError):
         _bundle(tmp_path, records=(RECORDS[0], name.replace("HOME", str(tmp_path))))
     assert not list((tmp_path / "out").iterdir())
+
+
+def _symlink(source: Path, link: Path) -> None:
+    link.symlink_to(source, target_is_directory=True)
+
+
+def _junction(source: Path, link: Path) -> None:
+    import _winapi
+
+    _winapi.CreateJunction(str(source), str(link))
+
+
+@pytest.fixture(
+    params=[
+        _symlink,
+        pytest.param(
+            _junction, marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+        ),
+    ]
+)
+def link_folder(request) -> Callable[[Path, Path], None]:
+    """Links a folder: by a symbolic link, and on Windows also by a junction."""
+    return request.param
+
+
+@pytest.mark.usefixtures("_quiet_probes")
+def test_a_linked_content_debug_folder_writes_no_bundle(tmp_path, link_folder):
+    """Tracker #2157: `Path.is_symlink` is false for a junction, so its record was packed."""
+    _node(tmp_path, on=True)
+    _debug_records(tmp_path)
+    outside = tmp_path / "outside"
+    (tmp_path / ".ragon" / "content-debug").rename(outside)
+    link_folder(outside, tmp_path / ".ragon" / "content-debug")
+    with pytest.raises(SupportBundleError):
+        _bundle(tmp_path, records=RECORDS[:1])
+    assert not list((tmp_path / "out").iterdir())
+
+
+@pytest.mark.usefixtures("_quiet_probes")
+def test_a_bundle_has_no_log_from_behind_a_linked_folder(tmp_path, link_folder):
+    """Tracker #2157: the log folders are walked, and a link in one of them led outside."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "gate.log").write_text("the marigold plan\n")
+    _node(tmp_path, on=False)
+    state = tmp_path / ".local" / "state" / "dreamference"
+    (state / "own").mkdir()
+    (state / "own" / "gate.log").write_text("a line of the node\n")
+    link_folder(outside, state / "elsewhere")
+    cache = tmp_path / ".cache" / "dreamference" / "logs"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    link_folder(outside, cache)
+    names = _members(_bundle(tmp_path))
+    assert "logs/state/own/gate.log" in names
+    assert not [name for name in names if "elsewhere" in name or name.startswith("logs/cache/")]
+
+
+@pytest.mark.usefixtures("_quiet_probes")
+def test_a_home_behind_a_link_still_gives_its_records_and_logs(tmp_path, link_folder):
+    home = tmp_path / "home"
+    home.mkdir()
+    _node(home, on=False)
+    _debug_records(home)
+    link_folder(home, tmp_path / "by-link")
+    names = _members(_bundle(tmp_path / "by-link", records=RECORDS[:1]))
+    assert f"debug-records/{RECORDS[0]}.jsonl" in names
+    assert "logs/state/logs/gate.log" in names
 
 
 @pytest.mark.usefixtures("_quiet_probes")
