@@ -12,7 +12,9 @@
 //!    ([`convert`]).
 //! 4. The undo repeats step 1, then removes the record.
 //! 5. Each container is started if it is due, gets its policy back, and is noted in [`UNDONE`]
-//!    ([`give_back`]). One that did not start is noted as such and tried again.
+//!    ([`give_back`]). One that did not start is noted as such and tried again. A note goes before each
+//!    policy too: after a stop between the two, nobody can tell our `no` from the one of a person, so the
+//!    container keeps it and is named.
 //! 6. In a later boot step 5 comes once more. Then the units go, the service last, and then the files
 //!    ([`forget`]).
 //!
@@ -147,6 +149,18 @@ struct Undone {
     /// Those of them that did not start and are still to be started.
     #[serde(default)]
     failed: BTreeSet<String>,
+    /// Those that were about to get this policy.
+    #[serde(default)]
+    begun: BTreeMap<String, String>,
+}
+
+impl Undone {
+    /// It has the policy `no`, and nobody can tell whether a person gave it that: the undo was stopped
+    /// while it gave the old one back. Returns the old one.
+    fn unsure(&self, found: &Container) -> Option<&String> {
+        let begun = self.begun.get(&found.id);
+        begun.filter(|_| found.policy.starts().is_none())
+    }
 }
 
 /// A container of Ragon.
@@ -207,13 +221,14 @@ pub(crate) fn can_convert(data: &Path, docker: Tool) -> Result<()> {
 pub(crate) fn convert(data: &Path, state: &Path, docker: Tool) -> Result<()> {
     let found = all(data)?;
     let mut notes = Notes::read(state)?;
-    let undone = read_undone(state)?.containers;
+    let undone = read_undone(state)?;
     notes
         .saved
         .retain(|id, _| found.iter().any(|found| found.id == *id));
     for found in &found {
         // An undo has given it back since, so `no` is what somebody wants now.
-        if undone.contains(&found.id) && !found.is_killed(&notes) {
+        let is_back = undone.containers.contains(&found.id) || undone.unsure(found).is_some();
+        if is_back && !found.is_killed(&notes) {
             let now = Saved {
                 name: found.name.clone(),
                 restart: NEVER.into(),
@@ -273,7 +288,7 @@ pub(crate) fn open(state: &Path, account: Option<&str>) -> Result<()> {
 ///
 /// A container that is being made at this moment can still get the policy `no`, because a record was there
 /// when somebody asked. So this counts as done only in another `boot`, and until then the service stays.
-/// Returns whether it is done; then [`forget`] is next. Repeatable.
+/// Returns whether it is done; then [`forget`] is next. Repeatable. [`unsure`] has to be asked before that.
 pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> Result<bool> {
     let path = state.join(UNDONE);
     let mut undone = read_undone(state)?;
@@ -281,7 +296,7 @@ pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> 
     let mut faults = Vec::new();
     for found in all(data)? {
         let again = undone.failed.contains(&found.id);
-        if undone.containers.contains(&found.id) && !again {
+        if undone.containers.contains(&found.id) && !again || undone.unsure(&found).is_some() {
             continue;
         }
         // Once given back, the policy belongs to whoever changes it.
@@ -298,9 +313,19 @@ pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> 
                 undone.failed.insert(found.id.clone());
             }
             if found.policy.starts().is_none() && !found.is_killed(&notes) {
-                docker(&["update", &format!("--restart={restart}"), &found.id])?;
+                undone.begun.insert(found.id.clone(), restart.clone());
+                write(&path, &undone)?;
+                let given = docker(&["update", &format!("--restart={restart}"), &found.id]);
+                if given.is_err() {
+                    // Nothing has come back yet, so all of it is tried again.
+                    undone.begun.remove(&found.id);
+                    undone.failed.remove(&found.id);
+                    write(&path, &undone)?;
+                }
+                given?;
             }
         }
+        undone.begun.remove(&found.id);
         undone.containers.insert(found.id);
         write(&path, &undone)?;
     }
@@ -313,6 +338,19 @@ pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> 
         files::forget(&state.join(name))?;
     }
     Ok(done)
+}
+
+/// Names each container that the undo leaves alone because of [`Undone::unsure`], with the way back.
+pub(crate) fn unsure(data: &Path, state: &Path) -> Result<Vec<String>> {
+    let undone = read_undone(state)?;
+    let found = all(data)?;
+    Ok(found
+        .iter()
+        .filter_map(|found| Some((&found.name, undone.unsure(found)?)))
+        .map(|(name, restart)| format!(
+            "{name} was left alone. It had the restart policy {restart}, and the undo was stopped while it gave that back. Now it has the policy no, which can be your choice. To have it as before, run docker update --restart={restart} {name} and docker start {name}"
+        ))
+        .collect())
 }
 
 /// Forget what was written down. The stops stay as long as one of them keeps a container down: a later
@@ -350,7 +388,7 @@ pub(crate) fn start(
     said(&faults)
 }
 
-fn said(faults: &[String]) -> Result<()> {
+pub(crate) fn said(faults: &[String]) -> Result<()> {
     if faults.is_empty() {
         return Ok(());
     }
