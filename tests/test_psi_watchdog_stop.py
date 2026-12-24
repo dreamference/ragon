@@ -121,13 +121,15 @@ def test_a_lost_reply_is_checked_only_after_the_fallback_kill(monkeypatch, runni
     def inspect(argv, **kwargs):
         commands.append(argv)
         if argv[1] == "kill":  # A stopped container cannot be killed; this one cannot either way.
-            return SimpleNamespace(returncode=1)
+            return SimpleNamespace(wait=lambda timeout: 1)
         return SimpleNamespace(returncode=0, stdout=f"{str(running).lower()}\n")
 
     socket_path = "/run/test-docker.sock"
     monkeypatch.setenv("DOCKER_HOST", f"unix://{socket_path}")
     monkeypatch.setattr("socket.socket", lambda *args: Socket())
     monkeypatch.setattr("subprocess.run", inspect)
+    monkeypatch.setattr("subprocess.Popen", inspect)
+    watchdog._unclaimed.clear()  # The reports are not looked at here.
 
     assert watchdog._kill() is (not running)
     assert requests[0].startswith(b"POST /containers/container-id/kill?")
@@ -270,13 +272,14 @@ def test_the_container_calls_before_the_last_kill_share_one_time_limit(monkeypat
     def docker(argv, **kwargs):
         if "kill" in argv:
             kills.append(clock[0])
-            return SimpleNamespace(returncode=0)
+            return SimpleNamespace(wait=lambda timeout: 0)
         clock[0] += kwargs["timeout"]
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
     monkeypatch.setenv("DOCKER_HOST", "unix:///run/test-docker.sock")
     monkeypatch.setattr("socket.socket", lambda *args: Socket())
     monkeypatch.setattr("subprocess.run", docker)
+    monkeypatch.setattr("subprocess.Popen", docker)
     monkeypatch.setattr(psi_watchdog.time, "monotonic", lambda: clock[0])
 
     assert MemoryPressureWatchdog("test-container")._kill()
@@ -378,14 +381,15 @@ def test_a_fallback_kill_that_hangs_does_not_hide_the_trip(monkeypatch, tmp_path
     log = tmp_path / ".local/state/ragon/psi-trips.log"
     seen = []
 
-    def hanging_kill(argv, **kwargs):
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and not (log.exists() and log.read_text()):
-            time.sleep(0.01)
+    def hang(timeout):
+        time.sleep(min(timeout, 2))
         seen.append(log.exists() and log.read_text())
-        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        raise subprocess.TimeoutExpired("docker kill", timeout)
 
-    monkeypatch.setattr("subprocess.run", hanging_kill)
+    monkeypatch.setattr(psi_watchdog, "which", lambda command: None)
+    monkeypatch.setattr(
+        "subprocess.Popen", lambda argv, **kwargs: SimpleNamespace(wait=hang, kill=lambda: None)
+    )
     watchdog = MemoryPressureWatchdog("test-container")
     monkeypatch.setattr(watchdog, "_docker_api", lambda action, body=b"": False)
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 27.0))
@@ -393,7 +397,7 @@ def test_a_fallback_kill_that_hangs_does_not_hide_the_trip(monkeypatch, tmp_path
     assert watchdog.start()
     watchdog._thread.join(timeout=20)
 
-    assert "memory stalled 27%" in seen[0]
+    assert "memory stalled 27%" in seen[1]
     assert watchdog.tripped and not watchdog.killed
 
 

@@ -35,7 +35,12 @@ def no_docker_cli(monkeypatch):
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
 
+    def popen(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(wait=lambda timeout: 1)
+
     monkeypatch.setattr(psi_watchdog.subprocess, "run", run)
+    monkeypatch.setattr(psi_watchdog.subprocess, "Popen", popen)
     return calls
 
 
@@ -331,7 +336,7 @@ def test_a_docker_cli_that_cannot_run_is_not_a_kill(monkeypatch):
     def run(cmd, **kwargs):
         raise FileNotFoundError("docker")
 
-    monkeypatch.setattr(psi_watchdog.subprocess, "run", run)
+    monkeypatch.setattr(psi_watchdog.subprocess, "Popen", run)
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: False)
     assert MemoryPressureWatchdog("test-container")._kill() is False
 
