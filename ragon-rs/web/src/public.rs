@@ -410,20 +410,38 @@ pub struct PublicSocket {
     pub turns: Arc<dyn TurnSlots>,
 }
 
-/// The places of one internet account's running turns, one per thread.
+/// The places of one internet account's running turns. A place belongs to one start: the pending
+/// request until its answer names the turn, then that turn of that thread. It is given back by its own
+/// name only. What counts is the threads that hold a place, since a thread runs one turn at a time; a
+/// detached review whose thread is not known yet counts as one more.
 pub trait TurnSlots: Send + Sync {
-    /// Takes `thread`'s place: `Some(true)` for a new one, `Some(false)` when it has one already,
-    /// None when the account runs as many turns as it may.
-    fn hold(&self, thread: &str) -> Option<bool>;
-    fn release(&self, thread: &str);
-    /// The app-server has the turn now (or nobody is left to hear it end): asking it says from now
-    /// on whether the place is still used.
-    fn settle(&self, thread: &str);
-    /// The place taken under the name `from` is `thread`'s, whose turn the app-server has.
-    fn rename(&self, from: &str, thread: &str);
-    /// The threads the app-server can be asked about: the settled ones, and those whose request
-    /// should have been answered long ago.
-    fn askable(&self) -> Vec<String>;
+    /// A place for a request that starts a turn in `thread` (`detached`: in a new thread forked from
+    /// it); None when the account runs as many turns as it may.
+    fn take(&self, thread: &str, detached: bool) -> Option<u64>;
+    fn give_back(&self, place: u64);
+    /// The answer named the turn, and the thread it runs in.
+    fn named(&self, place: u64, thread: &str, turn: &str);
+    /// The answer accepted the request into the thread's queue: its turn comes later, unannounced.
+    fn queued(&self, place: u64);
+    fn started(&self, thread: &str, turn: &str);
+    fn ended(&self, thread: &str, turn: &str);
+    /// The app-server let go of the thread.
+    fn closed(&self, thread: &str);
+    /// The connection that would bring the answer ended.
+    fn unanswered(&self, place: u64);
+    /// The places the app-server can be asked about by now.
+    fn askable(&self) -> Vec<Place>;
+    /// `thread` runs the detached review of `place`, whose answer was lost; false when the account
+    /// holds a place there already.
+    fn found(&self, place: u64, thread: &str) -> bool;
+}
+
+/// A place, for asking the app-server about it.
+pub struct Place {
+    pub id: u64,
+    pub thread: String,
+    /// The review runs in a thread forked from `thread`, whose name was never told.
+    pub detached: bool,
 }
 
 /// Carries the [`PublicSocket`] of an upgrade from `authorize` to the `/ws` handler, which takes it.

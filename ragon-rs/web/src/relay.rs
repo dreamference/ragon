@@ -116,7 +116,7 @@ pub struct Shared {
     /// `turn/completed`), whether the tab started it or only follows the thread: interrupted when an
     /// internet session's tab closes because the session is gone.
     pub running_turns: Mutex<HashMap<String, String>>,
-    /// The running turns of an internet session's tab (§8); unset for every other tab.
+    /// The places of the turns of an internet session's account (§8); unset for every other tab.
     public_turns: std::sync::OnceLock<PublicTurns>,
     /// The traces of the turns this tab sent; `None` while telemetry is off (OBSERVABILITY O2).
     pub traces: Mutex<Option<TurnTraces>>,
@@ -191,104 +191,114 @@ const TURN_REQUESTS: [&str; 4] = ["turn/start", "review/start", "thread/queue/ad
 
 const TURNS_FULL: &str = "Too many turns are running for this account. Wait for one to finish.";
 
-/// What an internet tab holds of its account's running turns: a place is taken with the request,
-/// and given back when its turn ends or its request is refused.
+/// How an internet tab tells the places of its account's running turns what it hears
+/// ([`crate::public::TurnSlots`]). The tab itself owns none: its end gives back nothing, since a turn
+/// runs until the app-server says otherwise.
 struct PublicTurns {
     slots: Arc<dyn crate::public::TurnSlots>,
-    /// The threads whose place this tab took or used.
-    held: Mutex<HashSet<String>>,
-    /// Unanswered requests that took a new place, by request id: the thread, and whether the answer
-    /// alone says the app-server has it (a `turn/start` says so with `turn/started`).
-    asked: Mutex<HashMap<String, (String, bool)>>,
+    /// The places of this connection's unanswered requests, by request id, and each one's thread.
+    asked: Mutex<HashMap<String, (u64, String)>>,
 }
 
 impl PublicTurns {
     fn new(slots: Arc<dyn crate::public::TurnSlots>) -> Self {
-        Self { slots, held: Mutex::default(), asked: Mutex::default() }
+        Self { slots, asked: Mutex::default() }
     }
 
-    /// Takes the place of the turn that `request` starts. A detached review runs in a new thread, so it
-    /// takes one of its own, whatever its source thread holds, under a name that stands in until the
-    /// answer says the thread. A full account is first cleared of places whose thread the app-server
-    /// does not work in: their end was heard by no tab.
+    /// Takes a place for the turn that `request` starts in `thread`. A full account is first cleared
+    /// of the places whose turn the app-server does not run: their end was heard by no tab.
     async fn take(&self, server: &Server, method: &str, thread: &str, request: &Value) -> Result<(), String> {
         let detached = method == "review/start" && request.pointer("/params/delivery").and_then(Value::as_str) == Some("detached");
-        let own = detached.then(|| format!("detached-review-{}", NEXT_REVIEW.fetch_add(1, Ordering::Relaxed)));
-        let thread = own.as_deref().unwrap_or(thread);
-        let mut taken = self.slots.hold(thread);
+        let mut taken = self.slots.take(thread, detached);
         if taken.is_none() {
-            for other in self.slots.askable() {
-                if !thread_active(server, &other).await {
-                    self.slots.release(&other);
+            for place in self.slots.askable() {
+                if !still_runs(server, self.slots.as_ref(), &place).await {
+                    self.slots.give_back(place.id);
                 }
             }
-            taken = self.slots.hold(thread);
+            taken = self.slots.take(thread, detached);
         }
-        let new = taken.ok_or(TURNS_FULL)?;
-        // A stand-in name is not a thread to ask about: unanswered, its place goes after a while.
-        if !detached {
-            self.held.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_string());
-        }
-        if new && let Some(id) = request.get("id") {
-            self.asked.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), (thread.to_string(), method != "turn/start"));
+        let place = taken.ok_or(TURNS_FULL)?;
+        if let Some(id) = request.get("id") {
+            self.asked.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), (place, thread.to_string()));
         }
         Ok(())
     }
 
     fn answered(&self, id: &str, answer: &Value) {
-        let Some((thread, settles)) = self.asked.lock().unwrap_or_else(|p| p.into_inner()).remove(id) else { return };
+        let Some((place, thread)) = self.asked.lock().unwrap_or_else(|p| p.into_inner()).remove(id) else { return };
+        let text = |path: &str| answer.pointer(path).and_then(Value::as_str);
         if answer.get("error").is_some() {
-            self.slots.release(&thread);
-            return;
-        }
-        // A detached review runs, and ends, in a thread of its own.
-        if let Some(review) = answer.pointer("/result/reviewThreadId").and_then(Value::as_str)
-            && review != thread
-        {
-            self.slots.rename(&thread, review);
-            self.held.lock().unwrap_or_else(|p| p.into_inner()).insert(review.to_string());
-        } else if settles {
-            self.slots.settle(&thread);
+            self.slots.give_back(place);
+        } else if let Some(turn) = text("/result/turn/id") {
+            // A detached review runs, and ends, in a thread of its own.
+            self.slots.named(place, text("/result/reviewThreadId").unwrap_or(&thread), turn);
+        } else {
+            self.slots.queued(place);
         }
     }
 
     fn notified(&self, method: &str, params: Option<&Value>) {
-        let Some(thread) = params.and_then(|p| p.get("threadId")).and_then(Value::as_str) else { return };
-        match method {
-            "turn/started" => self.slots.settle(thread),
-            "turn/completed" | "thread/closed" => self.slots.release(thread),
+        let text = |path: &str| params.and_then(|p| p.pointer(path)).and_then(Value::as_str);
+        let Some(thread) = text("/threadId") else { return };
+        match (method, text("/turn/id")) {
+            ("turn/started", Some(turn)) => self.slots.started(thread, turn),
+            ("turn/completed", Some(turn)) => self.slots.ended(thread, turn),
+            ("thread/closed", _) => self.slots.closed(thread),
             _ => {}
         }
     }
 
-    /// The tab or its connection closed, and no answer comes any more: with its turns interrupted the
-    /// places are free; else they stay taken until the app-server says the thread works no more.
-    fn close(&self, interrupted: bool) {
-        self.asked.lock().unwrap_or_else(|p| p.into_inner()).clear();
-        for thread in self.held.lock().unwrap_or_else(|p| p.into_inner()).drain() {
-            if interrupted { self.slots.release(&thread) } else { self.slots.settle(&thread) }
+    /// The connection ended, and with it every answer still to come. `lost`: the app-server ended it,
+    /// so what it had not answered it can be asked about at once; a request the tab itself left behind
+    /// may be about to start.
+    fn disconnected(&self, lost: bool) {
+        for (_, (place, _)) in self.asked.lock().unwrap_or_else(|p| p.into_inner()).drain() {
+            if lost {
+                self.slots.unanswered(place);
+            }
         }
     }
 }
 
-static NEXT_REVIEW: AtomicU64 = AtomicU64::new(1);
-
 /// The app-server's error code for a thread it does not have (JSON-RPC's "invalid request").
 const NO_SUCH_THREAD: i64 = -32600;
 
-/// Whether the app-server works in `thread`; true when it cannot be asked or could not say.
-async fn thread_active(server: &Server, thread: &str) -> bool {
+/// Whether the app-server runs a turn of `place`; true when it cannot be asked or could not say. A
+/// detached review whose answer was lost is looked for among the loaded threads, as one that runs and
+/// was forked from the thread it was asked for in; found, the place is that thread's.
+async fn still_runs(server: &Server, slots: &dyn crate::public::TurnSlots, place: &crate::public::Place) -> bool {
     let asked = tokio::time::timeout(OWNER_WAIT, async {
         let (mut upstream, _) = server.app_server.connect().await.ok()?;
         let info = json!({ "clientInfo": { "name": "ragon-web-turns", "title": null, "version": env!("CARGO_PKG_VERSION") } });
         crate::app_session::ask(&mut upstream, "ragon-web-turns-1", "initialize", info).await?;
         upstream.send(UpstreamMessage::Text(json!({ "method": "initialized" }).to_string().into())).await.ok()?;
-        let answer = crate::app_session::ask(&mut upstream, "ragon-web-turns-2", "thread/read", json!({ "threadId": thread })).await?;
-        let _ = upstream.close(None).await;
-        if let Some(error) = answer.get("error") {
-            return Some(error.get("code").and_then(Value::as_i64) != Some(NO_SUCH_THREAD));
+        let candidates = if place.detached {
+            let loaded = crate::app_session::ask(&mut upstream, "ragon-web-turns-2", "thread/loaded/list", json!({})).await?;
+            loaded.pointer("/result/data")?.as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect()
+        } else {
+            vec![place.thread.clone()]
+        };
+        let mut runs = false;
+        for (n, thread) in candidates.iter().enumerate() {
+            let id = format!("ragon-web-turns-{}", n + 3);
+            let answer = crate::app_session::ask(&mut upstream, &id, "thread/read", json!({ "threadId": thread })).await?;
+            if let Some(error) = answer.get("error") {
+                if error.get("code").and_then(Value::as_i64) != Some(NO_SUCH_THREAD) {
+                    return None;
+                }
+                continue;
+            }
+            let text = |path: &str| answer.pointer(path).and_then(Value::as_str);
+            let active = text("/result/thread/status/type") == Some("active");
+            let forked = [text("/result/thread/forkedFromId"), text("/result/thread/parentThreadId")].contains(&Some(place.thread.as_str()));
+            if active && (!place.detached || (forked && slots.found(place.id, thread))) {
+                runs = true;
+                break;
+            }
         }
-        Some(answer.pointer("/result/thread/status/type").and_then(Value::as_str) == Some("active"))
+        let _ = upstream.close(None).await;
+        Some(runs)
     });
     asked.await.ok().flatten().unwrap_or(true)
 }
@@ -626,9 +636,6 @@ pub async fn run_tab_held(
         // be asked) leaves its turns running.
         if public_gone.as_ref().is_some_and(|gone| gone()) {
             tab.interrupt_running_turns().await;
-            if let Some(turns) = tab.shared.public_turns.get() {
-                turns.close(true);
-            }
         }
     }
     tab.close(false).await;
@@ -761,7 +768,7 @@ impl Tab {
             shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
             if let Some(turns) = shared.public_turns.get() {
-                turns.close(false);
+                turns.disconnected(true);
             }
             shared.trace(TurnTraces::disconnected);
             server.forget_tab(tab);
@@ -980,7 +987,7 @@ impl Tab {
             self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             if let Some(turns) = self.shared.public_turns.get() {
-                turns.close(false);
+                turns.disconnected(false);
             }
             self.shared.trace(TurnTraces::disconnected);
             self.server.forget_tab(self.id);

@@ -71,6 +71,7 @@ use serde_json::json;
 use crate::auth::cookies;
 use crate::auth::same_secret;
 use crate::public::ClientAddr;
+use crate::public::Place;
 use crate::public::PublicSocket;
 use crate::public::TurnSlots;
 use crate::public_limits::Decision;
@@ -365,9 +366,12 @@ pub struct Service {
     /// ends here or their account opens one too many.
     sockets: Mutex<BTreeMap<u64, OpenSocket>>,
     next_socket: AtomicU64,
-    /// The threads each account (`name_key`) holds a running turn in ([`TurnSlots`]), and since when
-    /// the app-server can be asked about it. The count itself is the limiter's.
-    turns: Mutex<BTreeMap<(String, String), u64>>,
+    /// The places of the accounts' running turns ([`TurnSlots`]), by number. The count itself is the
+    /// limiter's.
+    turns: Mutex<BTreeMap<u64, Turn>>,
+    next_turn: AtomicU64,
+    /// The bytes of forms being read for each account (`name_key`).
+    reading: Mutex<BTreeMap<String, u64>>,
     /// How often an idle socket is checked, in milliseconds ([`UPSTREAM_CHECK_SECS`]).
     socket_check_ms: AtomicU64,
 }
@@ -405,54 +409,141 @@ impl Drop for SocketLease {
 /// asked at once, it could say no about a turn that is about to start.
 const TURN_ANSWER_SECS: u64 = 10;
 
+/// How long after a turn's end its thread may rest before the next one of its queue starts.
+const QUEUE_NEXT_SECS: u64 = 1;
+
+/// The places one thread may hold. Its turn counts once however many there are; the oldest go first.
+const PLACES_PER_THREAD: usize = 64;
+
+/// One taken place (see [`TurnSlots`]).
+struct Turn {
+    /// `name_key` of the account.
+    account: String,
+    /// Where the turn runs; while `detached`, the thread the review was asked for in.
+    thread: String,
+    detached: bool,
+    turn: Option<String>,
+    queued: bool,
+    /// Since when the app-server can be asked about it.
+    ask_from: u64,
+}
+
 struct AccountTurns {
     svc: Arc<Service>,
     account: String,
+    key: String,
 }
 
 impl AccountTurns {
-    fn key(&self, thread: &str) -> (String, String) {
-        (name_key(&self.account), thread.to_string())
+    fn in_thread(&self, turn: &Turn, thread: &str) -> bool {
+        turn.account == self.key && !turn.detached && turn.thread == thread
+    }
+
+    fn remove(&self, turns: &mut BTreeMap<u64, Turn>, place: u64) {
+        let Some(gone) = turns.remove(&place) else { return };
+        if gone.detached || !turns.values().any(|turn| self.in_thread(turn, &gone.thread)) {
+            lock(&self.svc.limiter).turn_end(&self.account);
+        }
+    }
+
+    /// The review of a detached `place` runs in `thread`, which counts once.
+    fn attach(&self, turns: &mut BTreeMap<u64, Turn>, place: u64, thread: &str) {
+        let shared = turns.values().any(|turn| self.in_thread(turn, thread));
+        let Some(turn) = turns.get_mut(&place).filter(|turn| turn.detached) else { return };
+        turn.detached = false;
+        turn.thread = thread.to_string();
+        if shared {
+            lock(&self.svc.limiter).turn_end(&self.account);
+        }
     }
 }
 
 impl TurnSlots for AccountTurns {
-    fn hold(&self, thread: &str) -> Option<bool> {
+    fn take(&self, thread: &str, detached: bool) -> Option<u64> {
         let ask_from = self.svc.now().saturating_add(TURN_ANSWER_SECS);
         let mut turns = lock(&self.svc.turns);
-        match turns.entry(self.key(thread)) {
-            std::collections::btree_map::Entry::Occupied(_) => Some(false),
-            std::collections::btree_map::Entry::Vacant(place) => {
-                lock(&self.svc.limiter).turn_start(&self.account).then(|| {
-                    place.insert(ask_from);
-                    true
-                })
+        let same: Vec<u64> = turns.iter().filter(|(_, turn)| self.in_thread(turn, thread)).map(|(id, _)| *id).collect();
+        if (detached || same.is_empty()) && !lock(&self.svc.limiter).turn_start(&self.account) {
+            return None;
+        }
+        let place = self.svc.next_turn.fetch_add(1, Ordering::Relaxed);
+        turns.insert(place, Turn { account: self.key.clone(), thread: thread.to_string(), detached, turn: None, queued: false, ask_from });
+        if !detached && same.len() >= PLACES_PER_THREAD {
+            turns.remove(&same[0]);
+        }
+        Some(place)
+    }
+
+    fn give_back(&self, place: u64) {
+        self.remove(&mut lock(&self.svc.turns), place);
+    }
+
+    fn named(&self, place: u64, thread: &str, turn: &str) {
+        let mut turns = lock(&self.svc.turns);
+        self.attach(&mut turns, place, thread);
+        if let Some(held) = turns.get_mut(&place) {
+            held.turn = Some(turn.to_string());
+        }
+    }
+
+    fn queued(&self, place: u64) {
+        if let Some(held) = lock(&self.svc.turns).get_mut(&place) {
+            held.queued = true;
+        }
+    }
+
+    fn started(&self, thread: &str, turn: &str) {
+        for held in lock(&self.svc.turns).values_mut() {
+            if self.in_thread(held, thread) && (held.queued || held.turn.as_deref() == Some(turn)) {
+                held.ask_from = 0;
             }
         }
     }
 
-    fn release(&self, thread: &str) {
-        if lock(&self.svc.turns).remove(&self.key(thread)).is_some() {
-            lock(&self.svc.limiter).turn_end(&self.account);
-        }
-    }
-
-    fn settle(&self, thread: &str) {
-        if let Some(ask_from) = lock(&self.svc.turns).get_mut(&self.key(thread)) {
-            *ask_from = 0;
-        }
-    }
-
-    fn rename(&self, from: &str, thread: &str) {
+    fn ended(&self, thread: &str, turn: &str) {
+        let next = self.svc.now().saturating_add(QUEUE_NEXT_SECS);
         let mut turns = lock(&self.svc.turns);
-        if turns.remove(&self.key(from)).is_some() && turns.insert(self.key(thread), 0).is_some() {
-            lock(&self.svc.limiter).turn_end(&self.account);
+        let ended: Vec<u64> =
+            turns.iter().filter(|(_, held)| self.in_thread(held, thread) && held.turn.as_deref() == Some(turn)).map(|(id, _)| *id).collect();
+        for place in ended {
+            self.remove(&mut turns, place);
+        }
+        for held in turns.values_mut() {
+            if held.queued && self.in_thread(held, thread) {
+                held.ask_from = next;
+            }
         }
     }
 
-    fn askable(&self) -> Vec<String> {
-        let (account, now) = (name_key(&self.account), self.svc.now());
-        lock(&self.svc.turns).iter().filter(|((of, _), ask_from)| *of == account && **ask_from <= now).map(|((_, thread), _)| thread.clone()).collect()
+    fn closed(&self, thread: &str) {
+        for held in lock(&self.svc.turns).values_mut() {
+            if self.in_thread(held, thread) && (held.queued || held.turn.is_some()) {
+                held.ask_from = 0;
+            }
+        }
+    }
+
+    fn unanswered(&self, place: u64) {
+        // A review is looked for by what runs, so it is given the time to start.
+        if let Some(held) = lock(&self.svc.turns).get_mut(&place).filter(|held| !held.detached) {
+            held.ask_from = 0;
+        }
+    }
+
+    fn askable(&self) -> Vec<Place> {
+        let now = self.svc.now();
+        let turns = lock(&self.svc.turns);
+        let mine = turns.iter().filter(|(_, held)| held.account == self.key && held.ask_from <= now);
+        mine.map(|(id, held)| Place { id: *id, thread: held.thread.clone(), detached: held.detached }).collect()
+    }
+
+    fn found(&self, place: u64, thread: &str) -> bool {
+        let mut turns = lock(&self.svc.turns);
+        if turns.values().any(|turn| self.in_thread(turn, thread)) {
+            return false;
+        }
+        self.attach(&mut turns, place, thread);
+        true
     }
 }
 
@@ -479,6 +570,8 @@ impl Service {
             sockets: Mutex::new(BTreeMap::new()),
             next_socket: AtomicU64::new(1),
             turns: Mutex::new(BTreeMap::new()),
+            next_turn: AtomicU64::new(1),
+            reading: Mutex::new(BTreeMap::new()),
             socket_check_ms: AtomicU64::new(UPSTREAM_CHECK_SECS * 1000),
         }))
     }
@@ -544,7 +637,7 @@ impl Service {
             let (svc, key) = (self.clone(), view.key.clone());
             Arc::new(move || !lock(&svc.store).has(&key))
         };
-        let turns = Arc::new(AccountTurns { svc: self.clone(), account: view.account.clone() });
+        let turns = Arc::new(AccountTurns { svc: self.clone(), account: view.account.clone(), key: name_key(&view.account) });
         Some(PublicSocket { message_max, check, ended, session_gone, turns })
     }
 
@@ -873,8 +966,8 @@ pub fn csrf_presented(headers: &HeaderMap, expected: &str, upgrade: bool) -> boo
 }
 
 /// §8's sizes for a signed-in request: an upload within one file's size and the account's day, any
-/// other body within `body_max`. Under `/forge/` a form with files (an attachment) is an upload, JSON
-/// is held to `body_max`, and git's own data is not cut. A body that declares no length is read up to
+/// other body within `body_max`. Under `/forge/` the files of a form (attachments) are uploads
+/// ([`form_within_size`]), JSON is held to `body_max`, and git's own data is not cut. A body that declares no length is read up to
 /// its limit before it goes on.
 async fn within_size(svc: &Service, account: &str, request: Request) -> Result<Request, Response> {
     if request.body().is_end_stream() {
@@ -882,11 +975,16 @@ async fn within_size(svc: &Service, account: &str, request: Request) -> Result<R
     }
     let path = request.uri().path();
     let forge = path.starts_with("/forge/");
-    let media = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
-    let upload = UPLOAD_PATHS.contains(&path) || (forge && media.trim_start().starts_with("multipart/"));
-    if forge && !upload && !media.contains("json") {
+    let content_type = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let media = content_type.trim_start().to_ascii_lowercase();
+    if forge && media.starts_with("multipart/") {
+        let boundary = boundary(content_type);
+        return form_within_size(svc, account, request, &boundary).await;
+    }
+    if forge && !media.contains("json") {
         return Ok(request);
     }
+    let upload = UPLOAD_PATHS.contains(&path);
     let charge = |len: u64| {
         let now = svc.now();
         let mut limiter = lock(&svc.limiter);
@@ -914,6 +1012,130 @@ async fn within_size(svc: &Service, account: &str, request: Request) -> Result<R
     }
     charge(read.len() as u64)?;
     Ok(Request::from_parts(parts, Body::from(read)))
+}
+
+/// The bytes of one form being read, counted for its account until it is let go.
+struct Reading<'a> {
+    svc: &'a Service,
+    key: String,
+    bytes: u64,
+}
+
+impl Reading<'_> {
+    /// Whether `more` bytes fit within `max` beside the other forms of the account.
+    fn add(&mut self, more: u64, max: u64) -> bool {
+        let mut reading = lock(&self.svc.reading);
+        let all = reading.entry(self.key.clone()).or_default();
+        if all.saturating_add(more) > max {
+            return false;
+        }
+        *all += more;
+        self.bytes += more;
+        true
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        let mut reading = lock(&self.svc.reading);
+        if let Some(all) = reading.get_mut(&self.key) {
+            *all = all.saturating_sub(self.bytes);
+            if *all == 0 {
+                reading.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// A form sent to the forge: each of its files within a file's size, all of them within the account's
+/// day, and the rest (its fields and the frame around the files) within `body_max`. It is read whole
+/// before it goes on; an account's forms together hold no more than a day's files and one body.
+async fn form_within_size(svc: &Service, account: &str, request: Request, boundary: &str) -> Result<Request, Response> {
+    let too_large = || bare(StatusCode::PAYLOAD_TOO_LARGE);
+    let (rest_max, max) = {
+        let limiter = lock(&svc.limiter);
+        let cfg = limiter.config();
+        (cfg.body_max, cfg.upload_account_day_max.saturating_add(cfg.body_max))
+    };
+    let declared = request.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| crate::ascii_uint::<u64>(v));
+    if declared.is_some_and(|len| len > max) {
+        return Err(too_large());
+    }
+    let mut reading = Reading { svc, key: name_key(account), bytes: 0 };
+    let (parts, body) = request.into_parts();
+    let mut stream = body.into_data_stream();
+    let mut read = Vec::new();
+    while let Some(piece) = stream.next().await {
+        let piece = piece.map_err(|_| bare(StatusCode::BAD_REQUEST))?;
+        if !reading.add(piece.len() as u64, max) {
+            return Err(too_large());
+        }
+        read.extend_from_slice(&piece);
+    }
+    let files = form_files(&read, boundary);
+    let rest = (read.len() as u64).saturating_sub(files.iter().sum());
+    if rest > rest_max || lock(&svc.limiter).upload_files(account, &files, svc.now()) != Size::Ok {
+        return Err(too_large());
+    }
+    Ok(Request::from_parts(parts, Body::from(read)))
+}
+
+/// The `boundary` of a multipart content type; empty when it names none.
+fn boundary(content_type: &str) -> String {
+    let of = |param: &str| {
+        let (name, value) = param.split_once('=')?;
+        name.trim().eq_ignore_ascii_case("boundary").then(|| value.trim().trim_matches('"').to_string())
+    };
+    content_type.split(';').find_map(of).unwrap_or_default()
+}
+
+/// The sizes of the files in a multipart body: the parts whose headers give a file name. Bytes that
+/// cannot be told to be a file's are left out, so they fall to the caller's limit for the rest.
+fn form_files(body: &[u8], boundary: &str) -> Vec<u64> {
+    let mut files = Vec::new();
+    if boundary.is_empty() {
+        return files;
+    }
+    let mark = format!("--{boundary}");
+    // Where the content of the file being read starts.
+    let mut file: Option<usize> = None;
+    let mut close = |file: &mut Option<usize>, end: usize| {
+        if let Some(start) = file.take() {
+            files.push(end.saturating_sub(start) as u64);
+        }
+    };
+    let line_end = |from: usize| body[from..].iter().position(|b| *b == b'\n').map_or(body.len(), |n| from + n + 1);
+    let mut at = 0;
+    while at < body.len() {
+        let next = line_end(at);
+        let after = body[at..next].strip_prefix(mark.as_bytes());
+        let last = after.is_some_and(|after| after.starts_with(b"--"));
+        if !last && !after.is_some_and(|after| after.trim_ascii().is_empty()) {
+            at = next;
+            continue;
+        }
+        // The line end before a boundary is the boundary's.
+        let end = at - usize::from(at > 0) - usize::from(at > 1 && body[at - 2] == b'\r');
+        close(&mut file, end);
+        if last {
+            return files;
+        }
+        // The part's headers, up to an empty line.
+        at = next;
+        let mut named = false;
+        while at < body.len() {
+            let next = line_end(at);
+            let line = body[at..next].trim_ascii();
+            at = next;
+            if line.is_empty() {
+                break;
+            }
+            named |= String::from_utf8_lossy(line).to_ascii_lowercase().contains("filename");
+        }
+        file = named.then_some(at);
+    }
+    close(&mut file, body.len());
+    files
 }
 
 async fn session_layer(State(svc): State<Arc<Service>>, request: Request, next: Next) -> Response {
