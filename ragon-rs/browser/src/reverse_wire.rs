@@ -1188,6 +1188,24 @@ mod tests {
     }
 
     #[test]
+    fn only_the_current_connection_serves_browser_calls_when_the_node_epoch_repeats() {
+        let r = plain(Outcome::Approved(Grant::Once));
+        assert!(r.client.0.attach());
+        let next = r.reconnect();
+        assert!(next.client.0.attach());
+        let args = json!({"ref":"e1","element":"Send"});
+        let old = r.node.0.call("browser_click", &args);
+        assert!(old.is_error, "{}", old.text);
+        assert_eq!(old.text.lines().last(), Some(DETACHED_SENTENCE));
+        assert_eq!(r.asked.load(Ordering::SeqCst), 0);
+        assert_eq!(r.acted.load(Ordering::SeqCst), 0);
+        let current = next.node.0.call("browser_click", &args);
+        assert!(!current.is_error, "{}", current.text);
+        assert_eq!(r.asked.load(Ordering::SeqCst), 1);
+        assert_eq!(r.acted.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn an_ack_from_a_completed_attach_cannot_answer_a_later_request() {
         let r = plain(Outcome::Approved(Grant::Once));
         assert!(r.client.0.attach());
