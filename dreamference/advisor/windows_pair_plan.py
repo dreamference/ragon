@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Final
 
+from dreamference.advisor.windows_pair_box import DEDICATED_MIB, WindowsPairBox
 from dreamference.advisor.windows_pair_loader import (
     EXPERT_WIDTH,
     EXPERTS,
@@ -18,10 +19,17 @@ LAYERS: Final = 45
 CUT: Final = 24
 CONTEXT: Final = 65_536
 CHUNK: Final = 512
-WINDOWS_RESERVE: Final = 12 * GIB
-DEDICATED_MIB: Final = 96 * 1024
-# The desktop and other programs hold about 180 MiB on an idle box.
-ADAPTER_MIB: Final = 256
+# What a half leaves free of the GPU's memory: the desktop's share, the driver's headroom and what
+# the plan does not count. So only what other programs are measured to hold comes off beside it.
+RESERVE_MIB: Final = 12 * 1024
+WINDOWS_RESERVE: Final = RESERVE_MIB * MIB
+# A box set to 96 GiB may read up to 256 MiB less.
+CARVE_OUT_MIB: Final = DEDICATED_MIB - 256
+# What a half leaves of the memory Windows can still commit; GPU memory is charged to it as well.
+COMMIT_RESERVE_MIB: Final = 10 * 1024
+# What the named page file has above the shortfall: 512 MiB for the check's rows, 256 for a peak
+# above the plan, and other programs' changes, 572 MiB in 95 minutes on an idle box.
+PAGE_FILE_SPARE_MIB: Final = 2_048
 # Left for what the plan cannot count: the driver rounds up about 65 separate buffers (cache,
 # scratch, rows). That adds 1.3 MB if it rounds to 64 KiB, and 69 MB if it rounds to 2 MiB.
 MIN_MARGIN: Final = 64 * MIB
@@ -185,46 +193,81 @@ class WindowsPairPlan:
         return self.weights + self.cache + self.scratch + self.rows + WindowsPairLoader.UPLOAD
 
     def margin(self, dedicated_mib: int = DEDICATED_MIB, in_use_mib: int = 0) -> int:
-        """Bytes left on a box after the Windows reserve and what other programs hold.
+        """Bytes left on a box after the Windows reserve and what other programs hold."""
+        return (dedicated_mib - in_use_mib) * MIB - WINDOWS_RESERVE - self.peak
 
-        Raises:
-            ValueError: A reading cannot be right, so the box cannot be judged.
-        """
-        if dedicated_mib <= 0:
-            raise ValueError(f"{self.label}: {dedicated_mib} MiB is not a dedicated memory size")
-        if in_use_mib < 0:
-            raise ValueError(f"{self.label}: {in_use_mib} MiB is not a reading of memory in use")
-        adapter = max(in_use_mib, ADAPTER_MIB) * MIB
-        return dedicated_mib * MIB - WINDOWS_RESERVE - adapter - self.peak
+    def refusal(self, box: WindowsPairBox) -> str:
+        """Why the engine would not load the half on this box, in its words; empty when it would."""
+        planned = -(-self.peak // MIB)
+        free = box.dedicated_mib - box.in_use_mib
+        if box.dedicated_mib < CARVE_OUT_MIB:
+            return (
+                f"dedicated GPU memory: the adapter has {box.dedicated_mib} MiB and the stage needs "
+                f"at least {CARVE_OUT_MIB} MiB. Set the dedicated GPU memory to 96 GiB."
+            )
+        if (short := planned + RESERVE_MIB - free) > 0:
+            return (
+                f"dedicated GPU memory: the stage plans {planned} MiB and must leave {RESERVE_MIB} "
+                f"MiB free, but only {free} of {box.dedicated_mib} MiB is free and other programs "
+                f"hold {box.in_use_mib} MiB: short by {short} MiB, which would spill into shared "
+                "memory. Close what else uses the GPU, or move the cut."
+            )
+        if box.commit_mib is not None:
+            short = planned + COMMIT_RESERVE_MIB - box.commit_mib
+            if short > 0:
+                return (
+                    f"system commit: the stage plans {planned} MiB and must leave "
+                    f"{COMMIT_RESERVE_MIB} MiB, but only {box.commit_mib} MiB is available: short "
+                    f"by {short} MiB. {self._page_file_advice(short, box.page_file_mib)}"
+                )
+        if self.margin(box.dedicated_mib, box.in_use_mib) < MIN_MARGIN:
+            return (
+                f"packed load leaves less than the {MIN_MARGIN // MIB} MiB driver margin: other "
+                f"programs hold {box.in_use_mib} MiB of the dedicated GPU memory. Close what else "
+                "uses the GPU."
+            )
+        return ""
+
+    @staticmethod
+    def _page_file_advice(short: int, page_file_mib: int | None) -> str:
+        """The Windows setting, and the size to enter when the present size is known."""
+        wanted = short + PAGE_FILE_SPARE_MIB
+        if page_file_mib is None:
+            now, enter = f"Enlarge that computer's page file by at least {wanted} MB", ""
+        else:
+            size = -(-(page_file_mib + wanted) // 1024) * 1024
+            now = f"The page file is {page_file_mib} MB now"
+            enter = f", then enter {size} MB as both the initial and the maximum size"
+        return (
+            f"{now}. The size that Windows manages does not grow in time for this load. In Windows, "
+            "open System, Advanced system settings, Performance, Settings, Advanced, Virtual "
+            "memory, Change. Turn off the automatic size and choose Custom size"
+            f"{enter}."
+        )
 
     @classmethod
     def report(
-        cls,
-        emit: Callable[[str], None],
-        dedicated_mib: tuple[int, int] = (DEDICATED_MIB, DEDICATED_MIB),
-        in_use_mib: tuple[int, int] = (0, 0),
+        cls, emit: Callable[[str], None], boxes: tuple[WindowsPairBox, WindowsPairBox]
     ) -> int:
         """Prints both plans; returns failure when a box is short or its reading is invalid."""
         emit("One 65,536-token session per box; 12 GiB of each GPU stays reserved for Windows.")
-        short = False
-        for stage, dedicated, in_use in zip(cls.pair(), dedicated_mib, in_use_mib, strict=True):
-            budget = dedicated * MIB - WINDOWS_RESERVE
+        failed = False
+        for stage, box in zip(cls.pair(), boxes, strict=True):
             try:
-                margin = stage.margin(dedicated, in_use)
+                box.check()
             except ValueError as error:
-                short = True
-                emit(f"❌ {error}. Read this box again.")
+                failed = True
+                emit(f"❌ {stage.label}: {error}. Read this box again.")
                 continue
+            budget = box.dedicated_mib * MIB - WINDOWS_RESERVE
+            margin = stage.margin(box.dedicated_mib, box.in_use_mib)
             emit(
                 f"{stage.label}: weights {stage.weights} B + cache {stage.cache} B + "
                 f"scratch {stage.scratch} B + rows {stage.rows} B + upload {WindowsPairLoader.UPLOAD} B + "
-                f"other programs {max(in_use, ADAPTER_MIB) * MIB} B = "
+                f"other programs {box.in_use_mib * MIB} B = "
                 f"{(budget - margin) / GIB:.3f} of {budget / GIB:.3f} GiB; margin {margin:+d} B"
             )
-            if margin < MIN_MARGIN:
-                short = True
-                emit(
-                    f"❌ {stage.label} does not fit: this box is {MIN_MARGIN - margin} B short "
-                    f"of the plan with its {MIN_MARGIN // MIB} MiB margin. Do not load it here."
-                )
-        return int(short)
+            if why := stage.refusal(box):
+                failed = True
+                emit(f"❌ {stage.label} does not fit: {why}")
+        return int(failed)
