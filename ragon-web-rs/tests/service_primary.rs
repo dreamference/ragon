@@ -1,6 +1,7 @@
 //! Whose SearXNG `ragon-search` asks on a machine whose node's service keeps the pin (tracker #1821). The
 //! test sets this process's environment, so it has a program of its own.
 
+use std::io::{Read, Write};
 use std::path::Path;
 
 use ragon_supervisor::followed_primary::{FACT_FILE, Places, service_primary_in};
@@ -23,6 +24,18 @@ fn set(name: &str, value: impl AsRef<std::ffi::OsStr>) {
 fn unset(name: &str) {
     // SAFETY: as in `set`.
     unsafe { std::env::remove_var(name) };
+}
+
+/// The address of a machine that says `info` of itself, once.
+fn says_of_itself(info: &'static str) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 1024]);
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{info}");
+    });
+    format!("127.0.0.1:{port}")
 }
 
 #[test]
@@ -97,5 +110,19 @@ fn a_search_learns_the_primary_from_the_nodes_service() {
     );
     set("DREAMFERENCE_SEARXNG_URL", "http://192.0.2.7:1234");
     assert_eq!(searxng_url(), "http://192.0.2.7:1234", "typed");
+    unset("DREAMFERENCE_SEARXNG_URL");
+    unset(SERVICE_FOLDER);
+    // Tracker #1873: a named node older than `follows` says its primary in `primary_id` alone.
+    set(
+        "RAGON_NODE",
+        says_of_itself(r#"{"node_id": "secondary-id", "primary_id": "primary-id"}"#),
+    );
+    assert_eq!(searxng_url(), "http://192.0.2.10:8888", "an older node");
+    set(
+        "RAGON_NODE",
+        says_of_itself(r#"{"node_id": "secondary-id", "primary_id": "primary-id", "follows": null}"#),
+    );
+    let url = searxng_url();
+    assert!(url.contains("127.0.0.1"), "it follows nobody: {url}");
     let _ = std::fs::remove_dir_all(&home);
 }
