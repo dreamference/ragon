@@ -17,6 +17,14 @@ pub const RECHECK: Duration = Duration::from_secs(5);
 /// started without it: their pinned builds do not take it.
 const ENGINE_FLAG: &str = "--telemetry";
 
+/// Names the `config.toml` of a Windows node's service, whose state folder is `state_dir`: the one in the
+/// web home beside it, which the `web` sidecar is started with (`--node-home {data_dir}`) and which Admin
+/// therefore reads. The service's own profile holds none.
+pub fn use_node_config(state_dir: &std::path::Path) {
+    let data_root = state_dir.parent().unwrap_or(state_dir);
+    telemetry::use_home(data_root.join("web").join(".ragon"));
+}
+
 /// Whether the switch is on now, in the config of the account this process runs as.
 pub fn on() -> bool {
     telemetry::default_config().is_some_and(|config| telemetry::enabled_in(&config))

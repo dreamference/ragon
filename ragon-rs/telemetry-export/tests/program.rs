@@ -287,6 +287,15 @@ fn enable_looks_nothing_up_while_the_saved_air_gap_is_on() {
     assert_eq!(overridden(), "the collector's name has no address");
 }
 
+/// With no `config.toml` the switches are what ragon_log::telemetry makes of an empty one (tracker
+/// #2527), not an answer of the exporter's own.
+#[test]
+fn with_no_config_the_switches_are_the_shared_readers_default() {
+    let home = Home::new();
+    std::fs::remove_file(home.0.path().join(".ragon/config.toml")).unwrap();
+    assert_eq!(home.status()["why_not"], "[features] telemetry is off");
+}
+
 #[test]
 fn with_the_switch_off_run_leaves_at_once() {
     let home = Home::new();
