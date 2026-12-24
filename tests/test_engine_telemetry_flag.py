@@ -109,6 +109,7 @@ IMAGES = {
 @pytest.mark.parametrize(("platform", "image"), IMAGES.values(), ids=IMAGES)
 def test_only_the_image_that_takes_the_flag_gets_it(node, monkeypatch, platform, image):
     """The GB10 pin has moved to an engine that takes the flag, the image that starts has not."""
+    monkeypatch.setitem(QWEN38_RAGON_IMAGE_TAKES_TELEMETRY, QWEN38_RAGON_HIP_IMAGE, False)
     monkeypatch.setenv(PLATFORM_ENV, platform)
     node(None, KNOWS)
     today = command(docker_image=image)
