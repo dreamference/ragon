@@ -164,6 +164,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // Before anything is read: this may be the program of another version.
+    ragon_update_rollback::hand_over_at_start("ragon-code");
     let cli = Cli::parse();
     if cli.version {
         println!("ragon-code {}", env!("CARGO_PKG_VERSION"));
