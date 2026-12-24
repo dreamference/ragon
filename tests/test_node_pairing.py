@@ -47,7 +47,7 @@ class Session:
         self.keys = list(host_keys)
         self.commands = []
 
-    def run(self, command, input_text=None):
+    def run(self, command, input_text=None, timeout=None):
         self.commands.append((command, input_text))
         return self.id_answer if command.endswith("hostname") else self.authorize
 
@@ -137,7 +137,7 @@ def test_pairing_over_a_session_pins_the_host_key_authorises_the_key_and_saves_t
 class WindowsSession(Session):
     """A Windows node: its shell does not know the Linux path; `ragon node id` answers both lines."""
 
-    def run(self, command, input_text=None):
+    def run(self, command, input_text=None, timeout=None):
         self.commands.append((command, input_text))
         if command.startswith("$HOME"):
             return answer(1, "", "The term '$HOME/...' is not recognized as a name of a cmdlet")
@@ -165,7 +165,7 @@ def test_a_linux_node_whose_admin_fails_is_not_paired_through_the_windows_comman
 
 def test_a_powershell_node_that_cannot_parse_the_chain_is_asked_by_its_own_command(pairing):
     class PowerShell(WindowsSession):
-        def run(self, command, input_text=None):
+        def run(self, command, input_text=None, timeout=None):
             if command.endswith("hostname"):
                 self.commands.append((command, input_text))
                 return answer(
@@ -1388,7 +1388,7 @@ class MacSession(Session):
         super().__init__(answer(0, f"{NODE}\nmac-1\nmac-1\n"))
         self.uname = uname
 
-    def run(self, command, input_text=None):
+    def run(self, command, input_text=None, timeout=None):
         self.commands.append((command, input_text))
         if command.startswith("$HOME/.local/share/dreamference/venv/bin/ragon-admin"):
             return answer(127, "", "zsh: no such file or directory: /Users/o/ragon-admin")
@@ -3072,3 +3072,69 @@ def test_a_change_of_a_record_read_before_a_repeat_pairing_keeps_the_new_token(p
     read["provisioned"] = {"model": "m"}
     assert NodePairing._update(read)
     assert NodePairing.stored(NODE) == {**now, "provisioned": {"model": "m"}} == read
+
+
+# -- nothing that is waited for under the member lock waits for ever (#1752, #1753) ------------------
+
+
+def test_a_login_that_never_ends_is_given_up_and_its_token_is_kept(monkeypatch, capsys):
+    asked = []
+
+    def stalled(argv, timeout=None, **_):
+        assert timeout, f"{argv[-1]} waits without an end"
+        asked.append(argv[-1])
+        raise subprocess.TimeoutExpired(argv, timeout, output=b"wipe-token new\nwipe-tok")
+
+    monkeypatch.setattr(subprocess, "run", stalled)
+    record = {"node": NODE, "address": "192.0.2.7", "user": "owner"}
+    assert not NodePairing.authorize_on_node(record, "ssh-ed25519 AAAA", NodePairing.key_path())
+    assert len(asked) == 1 and record["wipe_token"] == "new"
+    assert "192.0.2.7 did not finish in 10 minutes" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("held", [None, NODE])
+def test_every_step_of_a_pairing_over_a_session_has_an_end(monkeypatch, held):
+    steps = []
+
+    class Session:
+        host, user, ssh_port = "192.0.2.7", "owner", 22
+
+        def run(self, line, input_text=None, timeout=None):
+            if "node authorize" in line:
+                steps.append(timeout)
+            return answer(0, f"{NODE}\nspark-2\n" if "node id" in line else "wipe-token new\n")
+
+        def host_key_lines(self):
+            return []
+
+    def info(cls, record, request, timeout=None, **_):
+        steps.append(timeout)
+        return answer(0, json.dumps({"node": NODE}))
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(info))
+    monkeypatch.setattr(NodePairing, "ensure_key", classmethod(lambda cls: "ssh-ed25519 AAAA"))
+    monkeypatch.setattr(NodePairing, "pin_host_keys", classmethod(lambda cls, node, keys: True))
+    for step in ("_prepare_certificate", "_certify"):
+        monkeypatch.setattr(NodePairing, step, classmethod(lambda cls, record: None))
+    assert NodePairing.pair_over_session(Session(), held=held)
+    assert len(steps) == 2 and all(steps)
+
+
+def test_a_machine_that_became_another_node_is_not_paired_under_the_first_ones_lock(
+    monkeypatch, capsys
+):
+    """Two such setups would each hold the lock that the other waits for."""
+
+    class Session:
+        host, user, ssh_port = "192.0.2.7", "owner", 22
+
+        def run(self, line, input_text=None, timeout=None):
+            assert "authorize" not in line
+            return answer(0, f"{NODE}\nspark-2\n")
+
+        def host_key_lines(self):
+            return []
+
+    monkeypatch.setattr(NodePairing, "ensure_key", classmethod(lambda cls: "ssh-ed25519 AAAA"))
+    assert NodePairing.pair_over_session(Session(), held=NODE.replace("1", "9")) is None
+    assert "another node than a moment ago. Run this again." in capsys.readouterr().out

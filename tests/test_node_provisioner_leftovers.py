@@ -479,7 +479,7 @@ def test_pair_refuses_a_changed_host_key(prov, monkeypatch):
     prov.results[NODE]["probe"]["node_id"] = "nid"
     _pairing(
         monkeypatch,
-        find=lambda c, i, browse=False: {"name": "n"},
+        find=lambda c, i, browse=False: {"name": "n", "node": "nid"},
         pin_host_keys=lambda c, i, k: False,
     )
     assert prov._step_pair(NODE, _Session()) is False

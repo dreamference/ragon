@@ -53,6 +53,12 @@ TAKE_KEYS_LOCK: Final[str] = (
 )
 
 
+def said_until(error: subprocess.TimeoutExpired) -> str:
+    """What a command had printed when its time was up (Python gives bytes here on POSIX)."""
+    said = error.stdout or ""
+    return said.decode(errors="replace") if isinstance(said, bytes) else said
+
+
 class FleetSession:
     """One multiplexed SSH login to a machine being provisioned."""
 
@@ -512,8 +518,8 @@ class FleetSession:
                 check=False,
                 stdin=None if input_text is not None else (subprocess.DEVNULL if capture else None),
             )
-        except subprocess.TimeoutExpired:
-            result = subprocess.CompletedProcess(command, 124, "", "timed out")
+        except subprocess.TimeoutExpired as error:
+            result = subprocess.CompletedProcess(command, 124, said_until(error), "timed out")
         except OSError as error:
             result = subprocess.CompletedProcess(command, 255, "", str(error))
         result.elapsed_s = time.monotonic() - started  # type: ignore[attr-defined]
