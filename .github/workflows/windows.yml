@@ -1172,7 +1172,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
       # Without the launcher's manifest above it, each crate builds alone (as in job `tools`).
-      - name: A guarded service starts the version that the update record names
+      - name: The guarded services run, update and go back as the update record says
         shell: bash
         run: |
           set -euo pipefail
@@ -1182,6 +1182,8 @@ jobs:
           cargo build --examples
           cargo test --test services -- --include-ignored --nocapture | tee services.log
           grep -q "^test result: ok. 9 passed" services.log
+          cargo test --test windows_rollback -- --include-ignored --nocapture | tee rollback.log
+          grep -q "^test result: ok. 8 passed" rollback.log
           cargo test --test typed | tee typed.log
           grep -q "^test result: ok. 3 passed" typed.log
       - name: A killed engine comes back under start, service and task
