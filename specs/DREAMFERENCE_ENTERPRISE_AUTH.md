@@ -341,6 +341,7 @@ A link stays keyed by `(iss, sub)` (§4.1). The connection adds one claim name, 
 ### 11.6 Limits, audit and modes
 
 * **S27.** Limits MUST be enforced as follows: 20 requests a second with a burst of 100 per connection, then 429 with a whole number of seconds in `Retry-After`; ten wrong tokens in ten minutes block that source for 15 minutes (429); 4 MiB per body, for this path only (the accounts service's limit of 64 KiB stays elsewhere); 10,000 members in a group, 20,000 people and 2,000 groups in a connection. Over a size limit: 413, nothing stored.
+
 The connection's burst is not touched by wrong tokens. The source is the client address of §6.1. `ragon web` reads the body up to the limit and passes it on with its length; a compressed body gets 415. A limit on the number of records never refuses a change to a record that exists.
 
 * **S28.** Every change MUST write one journal line with the connection, the operation, the record ID, the local username if there is one and the result. Refused tokens, limits, holds, conflicts and token changes are recorded too. Never a token, a mail address, an attribute value, a body or a member list. Reads are counted, not listed, and query strings stay out of every log, because a filter holds a name.
@@ -403,7 +404,7 @@ A viewer's existing keys and bindings are suspended, not revoked, and work again
 
 **An upgrade may find no local administrator**, because 0.9.12 allows an admin with an empty or weak password while enterprise sign-in is Off. Nothing is locked then: the old last-admin check goes on, Admin and the console ask for a proper password, and neither a SCIM connection nor a mapping can be activated until one exists (S3, R12). The same is checked after a restore.
 
-A SCIM deactivation is not refused for the last local administrator, but it can never lock Ragon: for a local administrator it sessions, keys and bindings, and keeps password sign-in with the red line of §4.2. On a local administrator either mark refuses keys, bindings and the company sign-in, but not the password sign-in and its sessions, so they still count in R4.
+A SCIM deactivation is not refused for the last local administrator, but it can never lock Ragon: for a local administrator it ends sessions, keys and bindings, and keeps password sign-in with the red line of §4.2. On a local administrator either mark refuses keys, bindings and the company sign-in, but not the password sign-in and its sessions, so they still count in R4.
 
 **An admin made by a group has no local password**, and the second step is a password (ruling 8 of §9).
 
