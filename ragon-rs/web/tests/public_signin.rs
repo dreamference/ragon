@@ -68,6 +68,8 @@ struct Inner {
     expired: Vec<String>,
     /// The primary cannot be asked about a session.
     upstream_down: bool,
+    /// The next upstream check waits on this.
+    check_gate: Option<Arc<tokio::sync::Notify>>,
     /// How many upstream checks were made.
     checks: usize,
     /// The temporary token set of each password change, for the listener to revoke.
@@ -188,6 +190,10 @@ impl Accounts for StandIn {
     }
     fn check<'a>(&'a self, tokens: &'a Tokens) -> BoxFuture<'a, Upstream> {
         Box::pin(async move {
+            let gate = self.inner.lock().unwrap().check_gate.take();
+            if let Some(g) = gate {
+                g.notified().await;
+            }
             let mut g = self.inner.lock().unwrap();
             g.checks += 1;
             if g.upstream_down {
@@ -1986,6 +1992,9 @@ async fn a_form_gets_the_same_answer_and_the_same_charge_however_it_is_cut_into_
         bodies.push((format!("{FILE}{}\r\n--b7{blanks}\r\n\r\nabc\r\n--b7--", x(30 + over)), status, took));
         // Lines that only begin like a boundary are the file's: 2, 7, 8, 7 and 6 bytes.
         bodies.push((format!("{FILE}\r\n--b7x\r\n--b7 x\r\n--b7-\r\n--b{}\r\n--b7--", x(3 + over)), status, took));
+        // A lone line feed begins no boundary where the form's lines end in both, and the other way round.
+        bodies.push((format!("{FILE}\n--b7--{}\r\n--b7--", x(23 + over)), status, took));
+        bodies.push((format!("{}{}\r\n--b7--\n", FILE.replace("\r\n", "\n"), x(29 + over)), status, took));
     }
     // An end in a line that may be a boundary: it is no file's.
     bodies.push((format!("{FILE}{}\r\n--b7", x(30)), 200, 30));
@@ -2007,8 +2016,8 @@ async fn a_form_gets_the_same_answer_and_the_same_charge_however_it_is_cut_into_
     }
 }
 
-/// An upload, a form or one without a length, that goes on past midnight.
-async fn past_midnight(form: bool) {
+/// An upload, a form or one without a length, that goes on past so many midnights.
+async fn past_midnight(form: bool, midnights: u64) {
     let r = upload_rig();
     let app = r.app();
     let ann = signed_in(&r, &app, "ann").await;
@@ -2023,7 +2032,7 @@ async fn past_midnight(form: bool) {
     second.unbounded_send(Ok(head.as_bytes().to_vec())).unwrap();
     assert!(futures::future::poll_immediate(&mut one).await.is_none());
     assert!(futures::future::poll_immediate(&mut two).await.is_none());
-    r.advance(86_400);
+    r.advance(86_400 * midnights);
     // The check: 3 are left of the first day, before and after the new day has an upload.
     first.unbounded_send(Ok(b"x".to_vec())).unwrap();
     assert!(futures::future::poll_immediate(&mut one).await.is_none());
@@ -2045,12 +2054,14 @@ async fn past_midnight(form: bool) {
 
 #[tokio::test]
 async fn a_form_that_goes_on_past_midnight_counts_for_the_day_it_began_on() {
-    past_midnight(true).await;
+    past_midnight(true, 1).await;
+    past_midnight(true, 2).await;
 }
 
 #[tokio::test]
 async fn an_upload_without_a_length_that_goes_on_past_midnight_counts_for_the_day_it_began_on() {
-    past_midnight(false).await;
+    past_midnight(false, 1).await;
+    past_midnight(false, 2).await;
 }
 
 #[tokio::test]
@@ -2066,4 +2077,54 @@ async fn a_line_end_that_came_before_midnight_is_not_counted_on_the_day_the_form
     let ann = signed_in(&r, &app, "ann").await;
     drop(under_way);
     assert_left(&app, &ann, 30, "the new day").await;
+}
+
+#[tokio::test]
+async fn an_upload_whose_session_check_ends_after_midnight_counts_for_the_day_it_began_on() {
+    let r = upload_rig();
+    let app = r.app();
+    let now = r.secs.load(Ordering::SeqCst);
+    r.advance(86_400 - now % 86_400 - 10);
+    let ann = signed_in(&r, &app, "ann").await;
+    assert_eq!(posted(&app, "/api/upload", &ann, 25, true).await, 200);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    r.accts.inner.lock().unwrap().check_gate = Some(gate.clone());
+    let mut upload = Box::pin(posted(&app, "/api/upload", &ann, 6, true));
+    assert!(futures::future::poll_immediate(&mut upload).await.is_none());
+    r.advance(20);
+    gate.notify_one();
+    assert_eq!(upload.await, 413, "5 were left of the day it began on");
+    assert_left(&app, &ann, 30, "the new day").await;
+}
+
+#[tokio::test]
+async fn a_signed_in_form_that_keeps_coming_is_not_cut_at_the_body_limit() {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    let r = upload_rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let limit = std::time::Duration::from_secs(1);
+    let counts = public_limits::Config::default();
+    let limits = ragon_web_server::public_serve::ServeLimits { header: LONG, body: limit, stall: LONG, grace: LONG, counts };
+    let page = tokio::spawn(ragon_web_server::public_serve::serve(listener, app, limits, std::future::pending()));
+    // The first request on its connection, in pieces that take longer than the limit together.
+    let form = form_of("b7", &[(r#"Content-Disposition: form-data; name="a"; filename="b""#, 20)]);
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let head = format!(
+        "POST /forge/ann/repo/issues/attachments HTTP/1.1\r\nHost: a\r\nConnection: close\r\nCookie: __Host-ragon_session={id}\r\nx-ragon-csrf: {csrf}\r\nContent-Type: multipart/form-data; boundary=b7\r\nContent-Length: {}\r\n\r\n",
+        form.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    for piece in form.chunks(form.len().div_ceil(6)) {
+        // It may be answered and closed already; the answer tells.
+        let _ = stream.write_all(piece).await;
+        tokio::time::sleep(limit / 4).await;
+    }
+    let mut answer = String::new();
+    tokio::time::timeout(LONG, stream.read_to_string(&mut answer)).await.expect("no answer").unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    page.abort();
 }

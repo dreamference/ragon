@@ -82,6 +82,7 @@ use crate::public_limits::Limiter;
 use crate::public_limits::NAME_CHARS;
 use crate::public_limits::Reason;
 use crate::public_limits::Size;
+use crate::public_limits::Uploads;
 use crate::public_limits::name_key;
 use crate::public_limits::pad_remaining_ms;
 use crate::public_limits::public_body;
@@ -1011,29 +1012,25 @@ pub fn csrf_presented(headers: &HeaderMap, expected: &str, upgrade: bool) -> boo
         .any(|t| same_secret(t, expected))
 }
 
-/// What one request holds of its account's day: the day the request began on, also when it goes on
-/// past midnight. It is taken before the bytes go on (all of a declared length at once, else each
-/// piece as it comes) and settled when this is dropped, however the upload ends: what was received
-/// stays counted, the rest is given back.
+/// What one request holds of its account's uploads on the day it began, also when it goes on past
+/// midnight. It is taken before the bytes go on (all of a declared length at once, else each piece as
+/// it comes) and settled when this is dropped, however the upload ends: what was received stays
+/// counted, the rest is given back.
 struct Allowance {
-    svc: Arc<Service>,
-    account: String,
-    day: u64,
+    /// None when the table is full: then nothing fits.
+    uploads: Option<Uploads>,
     taken: u64,
     received: u64,
 }
 
 impl Allowance {
-    fn new(svc: &Arc<Service>, account: &str) -> Self {
-        let now = svc.now();
-        let day = lock(&svc.limiter).upload_day(now);
-        Self { svc: svc.clone(), account: account.to_string(), day, taken: 0, received: 0 }
+    fn new(svc: &Service, account: &str, day: u64) -> Self {
+        Self { uploads: lock(&svc.limiter).uploads(account, day), taken: 0, received: 0 }
     }
 
-    /// Whether `count` ([`Limiter::upload`] or [`Limiter::upload_more`]) has `len` more bytes; they
-    /// are taken if so.
-    fn take(&mut self, len: u64, count: fn(&mut Limiter, &str, u64, u64) -> Size) -> bool {
-        let fits = count(&mut lock(&self.svc.limiter), &self.account, len, self.day) == Size::Ok;
+    /// Whether `count` ([`Uploads::file`] or [`Uploads::more`]) has `len` more bytes; they are taken if so.
+    fn take(&mut self, len: u64, count: fn(&Uploads, u64) -> Size) -> bool {
+        let fits = self.uploads.as_ref().is_some_and(|uploads| count(uploads, len) == Size::Ok);
         if fits {
             self.taken += len;
         }
@@ -1042,7 +1039,7 @@ impl Allowance {
 
     /// Whether the day has room for `len` bytes that are here already; they are counted if so.
     fn receive(&mut self, len: u64) -> bool {
-        let fits = len == 0 || self.take(len, Limiter::upload_more);
+        let fits = len == 0 || self.take(len, Uploads::more);
         if fits {
             self.received += len;
         }
@@ -1057,9 +1054,8 @@ impl Allowance {
 
 impl Drop for Allowance {
     fn drop(&mut self) {
-        let unused = self.taken.saturating_sub(self.received);
-        if unused > 0 {
-            lock(&self.svc.limiter).upload_back(&self.account, unused, self.day);
+        if let Some(uploads) = &self.uploads {
+            uploads.back(self.taken.saturating_sub(self.received));
         }
     }
 }
@@ -1104,8 +1100,9 @@ impl HttpBody for Received {
 /// §8's sizes for a signed-in request: an upload within one file's size and the account's day
 /// ([`Allowance`]), any other body within `body_max`. Under `/forge/` the files of a form
 /// (attachments) are uploads ([`form_within_size`]), JSON is held to `body_max`, and git's own data
-/// is not cut. A body that declares no length is read up to its limit before it goes on.
-async fn within_size(svc: &Arc<Service>, account: &str, request: Request) -> Result<Request, Response> {
+/// is not cut. A body that declares no length is read up to its limit before it goes on. `day` is the
+/// one the request began on.
+async fn within_size(svc: &Service, account: &str, day: u64, request: Request) -> Result<Request, Response> {
     if request.body().is_end_stream() {
         return Ok(request);
     }
@@ -1115,20 +1112,20 @@ async fn within_size(svc: &Arc<Service>, account: &str, request: Request) -> Res
     let media = content_type.trim_start().to_ascii_lowercase();
     if forge && media.starts_with("multipart/") {
         let boundary = boundary(content_type);
-        return form_within_size(svc, account, request, &boundary).await;
+        return form_within_size(svc, account, day, request, &boundary).await;
     }
     if forge && !media.contains("json") {
         return Ok(request);
     }
     let too_large = || bare(StatusCode::PAYLOAD_TOO_LARGE);
-    let mut allowance = UPLOAD_PATHS.contains(&path).then(|| Allowance::new(svc, account));
+    let mut allowance = UPLOAD_PATHS.contains(&path).then(|| Allowance::new(svc, account, day));
     let declared = request.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| crate::ascii_uint::<u64>(v));
     if let Some(len) = declared {
         let Some(mut allowance) = allowance else {
             let size = lock(&svc.limiter).check_body(len);
             return if size == Size::Ok { Ok(request) } else { Err(too_large()) };
         };
-        if !allowance.take(len, Limiter::upload) {
+        if !allowance.take(len, Uploads::file) {
             return Err(too_large());
         }
         return Ok(request.map(|inner| Body::new(Received { inner, allowance: Some(allowance) })));
@@ -1194,8 +1191,8 @@ impl Drop for Reading<'_> {
 /// and stay counted when it breaks off or takes too long; bytes that may be a boundary's count for
 /// nothing until the next ones tell ([`FormFiles`]). It is read whole before it goes on; an account's
 /// forms together hold no more than a day's files and one body.
-async fn form_within_size(svc: &Arc<Service>, account: &str, request: Request, boundary: &str) -> Result<Request, Response> {
-    let mut allowance = Allowance::new(svc, account);
+async fn form_within_size(svc: &Service, account: &str, day: u64, request: Request, boundary: &str) -> Result<Request, Response> {
+    let mut allowance = Allowance::new(svc, account, day);
     let (file_max, rest_max, max) = {
         let limiter = lock(&svc.limiter);
         let cfg = limiter.config();
@@ -1305,8 +1302,8 @@ enum Line {
     Mark(usize),
     /// Behind the mark and a dash.
     Dash,
-    /// Behind the mark and blanks.
-    Blanks,
+    /// Behind the mark and blanks; whether the last one is a carriage return.
+    Blanks(bool),
 }
 
 /// Counts the bytes of the files in a multipart body, the parts whose headers give a file name. It
@@ -1317,6 +1314,8 @@ struct FormFiles {
     mark: Vec<u8>,
     part: Part,
     line: Line,
+    /// Whether the form's lines end in `\r\n`, as its boundaries show: then a lone `\n` begins no line.
+    crlf: bool,
     /// The bytes that are certain to be a file's: of all files, of the one being read, of the largest.
     all: u64,
     file: u64,
@@ -1329,7 +1328,7 @@ impl FormFiles {
     fn new(boundary: &str) -> Self {
         // Without a boundary there is no file: all of it is the rest.
         let part = if boundary.is_empty() { Part::End } else { Part::Other };
-        Self { mark: format!("--{boundary}").into_bytes(), part, line: Line::Mark(0), all: 0, file: 0, largest: 0, open: 0 }
+        Self { mark: format!("--{boundary}").into_bytes(), part, line: Line::Mark(0), crlf: false, all: 0, file: 0, largest: 0, open: 0 }
     }
 
     fn read(&mut self, piece: &[u8]) {
@@ -1363,17 +1362,21 @@ impl FormFiles {
     }
 
     fn content(&mut self, byte: u8) {
-        let marked = match self.line {
-            Line::Mark(n) => n == self.mark.len(),
-            Line::Blanks => true,
-            _ => false,
+        // Whether the whole mark is behind, and nothing else than blanks after it.
+        let (marked, returned) = match self.line {
+            Line::Mark(n) => (n == self.mark.len(), false),
+            Line::Blanks(returned) => (true, returned),
+            _ => (false, false),
         };
         let goes_on = match (self.line, byte) {
             (Line::Mark(n), _) if self.mark.get(n) == Some(&byte) => Some(Line::Mark(n + 1)),
             (Line::Mark(_), b'-') if marked => Some(Line::Dash),
             (Line::Dash, b'-') => return self.boundary(Part::End),
-            (_, b'\n') if marked => return self.boundary(Part::Head(Vec::new(), Vec::new())),
-            _ if marked && byte.is_ascii_whitespace() => Some(Line::Blanks),
+            (_, b'\n') if marked => {
+                self.crlf = returned;
+                return self.boundary(Part::Head(Vec::new(), Vec::new()));
+            }
+            _ if marked && byte.is_ascii_whitespace() => Some(Line::Blanks(byte == b'\r')),
             (Line::Return, b'\n') => Some(Line::Mark(0)),
             _ => None,
         };
@@ -1385,8 +1388,8 @@ impl FormFiles {
         // No boundary: what was open is content, and only a line end can begin the next one.
         let mut content = std::mem::take(&mut self.open);
         (self.line, self.open) = match byte {
-            b'\r' => (Line::Return, 1),
-            b'\n' => (Line::Mark(0), 1),
+            b'\r' if self.crlf => (Line::Return, 1),
+            b'\n' if !self.crlf => (Line::Mark(0), 1),
             _ => (Line::Content, 0),
         };
         content += 1 - self.open;
@@ -1423,7 +1426,11 @@ mod form_tests {
             // Line ends and lines that only begin like a boundary are the file's.
             (format!("{file}\r\n\r\n--b7x\r\n--b\r\n-\r\n\r\r\n--b7--"), 20, 20, 0),
             (format!("{file}--b7 x\r\n--b7-x\r\n--b7 -\r\n\r\n--b7 \t\r\n"), 24, 24, 0),
-            (format!("{file}\n\n\n--b7--\r\nafter it\r\n{file}12"), 2, 2, 0),
+            (format!("{file}\n\n\r\n--b7--\r\nafter it\r\n{file}12"), 2, 2, 0),
+            // Only the line end that the form's boundaries have begins one.
+            (format!("{file}12\n--b7--\n--b7\r\n\r\n--b7--"), 16, 16, 0),
+            (format!("before\r\n{file}1\r\n--b7--").replace("\r\n", "\n"), 1, 1, 0),
+            (format!("{}1\r\n--b7--", file.replace("\r\n", "\n")), 2, 2, 0),
             (format!("{file}--b7--"), 0, 0, 0),
             // Broken off within a file, a boundary and a head: what may be a boundary's is no file's yet.
             (format!("{file}12\r"), 2, 2, 1),
@@ -1431,7 +1438,7 @@ mod form_tests {
             (format!("{file}12\r\n--b7 \t "), 2, 2, 9),
             (format!("{file}12\r\n--b7-"), 2, 2, 7),
             (file[..file.len() - 4].to_string(), 0, 0, 0),
-            ("no form at all\r\n--".to_string(), 0, 0, 4),
+            ("no form at all\r\n--".to_string(), 0, 0, 3),
         ] {
             let body = body.as_bytes();
             let whole = (all, largest, open);
@@ -1444,6 +1451,11 @@ mod form_tests {
 }
 
 async fn session_layer(State(svc): State<Arc<Service>>, request: Request, next: Next) -> Response {
+    // Before the session check, which may take until after midnight.
+    let day = {
+        let now = svc.now();
+        lock(&svc.limiter).upload_day(now)
+    };
     let ids: Vec<String> = request
         .headers()
         .get_all(header::COOKIE)
@@ -1475,7 +1487,11 @@ async fn session_layer(State(svc): State<Arc<Service>>, request: Request, next: 
     if !allowed {
         return bare(StatusCode::TOO_MANY_REQUESTS);
     }
-    let mut request = match within_size(&svc, &view.account, request).await {
+    // Let in: from here on its body may take its time, as `public.rs` has it for the shared routes.
+    if let Some(connection) = request.extensions().get::<crate::public_serve::Connection>() {
+        connection.mark();
+    }
+    let mut request = match within_size(&svc, &view.account, day, request).await {
         Ok(request) => request,
         Err(refused) => return refused,
     };

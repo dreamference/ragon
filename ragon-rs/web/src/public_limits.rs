@@ -34,6 +34,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Hard ceilings a configuration may not exceed.
 pub const MAX_COUNT: u32 = 100_000;
@@ -347,12 +348,37 @@ impl AcctState {
     }
 }
 
-#[derive(Default)]
-struct Day {
-    day: u64,
-    bytes: u64,
-    /// The bytes of the day before `day`.
-    before: u64,
+/// What one account has uploaded on one day. A request takes it for the day it began on and keeps it
+/// to its end: its bytes are checked, counted and given back here, however many days it takes.
+pub struct Uploads {
+    bytes: Arc<Mutex<u64>>,
+    file_max: u64,
+    day_max: u64,
+}
+
+impl Uploads {
+    /// A file of `len` bytes: within a file's size and what the day has left. Counts only when accepted.
+    pub fn file(&self, len: u64) -> Size {
+        if len > self.file_max { Size::TooLarge } else { self.more(len) }
+    }
+
+    /// `len` more bytes of a request's files, whose own sizes the caller holds.
+    pub fn more(&self, len: u64) -> Size {
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        match bytes.checked_add(len) {
+            Some(all) if all <= self.day_max => {
+                *bytes = all;
+                Size::Ok
+            }
+            _ => Size::TooLarge,
+        }
+    }
+
+    /// Gives back `len` bytes that were counted and never came.
+    pub fn back(&self, len: u64) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        *bytes = bytes.saturating_sub(len);
+    }
 }
 
 /// All counters of the public listener.
@@ -370,7 +396,8 @@ pub struct Limiter {
     unauth: u32,
     sockets: BTreeMap<String, VecDeque<u64>>,
     turns: BTreeMap<String, u32>,
-    uploads: BTreeMap<String, Day>,
+    /// By account and day.
+    uploads: BTreeMap<(String, u64), Arc<Mutex<u64>>>,
 }
 
 fn evict_min<K: Ord + Clone, V>(m: &mut BTreeMap<K, V>, score: impl Fn(&V) -> (bool, u64)) {
@@ -831,59 +858,36 @@ impl Limiter {
         }
     }
 
-    /// The day of a request that begins at `now`: the UTC day of the (monotonic) time. The bytes of its
-    /// files are counted, checked and given back for this day only, however long it takes.
+    /// The day of a request that begins at `now`: the UTC day of the (monotonic) time.
     pub fn upload_day(&mut self, now: u64) -> u64 {
         self.tick(now) / 86_400
     }
 
-    /// An upload of `len` bytes for `account`: within a file's size and the account's allowance for
-    /// `day`. Counts only when accepted.
-    pub fn upload(&mut self, account: &str, len: u64, day: u64) -> Size {
-        if len > self.cfg.upload_file_max {
-            return Size::TooLarge;
-        }
-        self.upload_more(account, len, day)
-    }
-
-    /// `len` more bytes of a request's files, whose own sizes the caller holds.
-    pub fn upload_more(&mut self, account: &str, len: u64, day: u64) -> Size {
-        let max = self.cfg.upload_account_day_max;
-        match self.uploads_on(account, day) {
-            Some(bytes) if bytes.checked_add(len).is_some_and(|t| t <= max) => {
-                *bytes += len;
-                Size::Ok
+    /// The account's uploads of `day`; none when the table is full. A day stays in the table while a
+    /// request holds it, and the day before the newest does too: a request that began on it may still
+    /// be at its session check.
+    pub fn uploads(&mut self, account: &str, day: u64) -> Option<Uploads> {
+        let key = (name_key(account), day);
+        if !self.uploads.contains_key(&key) {
+            let held = |bytes: &Arc<Mutex<u64>>| Arc::strong_count(bytes) > 1;
+            let over: Vec<_> = self
+                .uploads
+                .range((key.0.clone(), 0)..(key.0.clone(), day.saturating_sub(1)))
+                .filter(|(_, bytes)| !held(bytes))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in over {
+                self.uploads.remove(&key);
             }
-            _ => Size::TooLarge,
-        }
-    }
-
-    /// Gives back `len` bytes that were counted on `day` and never came.
-    pub fn upload_back(&mut self, account: &str, len: u64, day: u64) {
-        if let Some(bytes) = self.uploads_on(account, day) {
-            *bytes = bytes.saturating_sub(len);
-        }
-    }
-
-    /// The account's count for `day`: its newest day or the one before, for a request that goes on past
-    /// midnight. None for an older one, and when the table is full.
-    fn uploads_on(&mut self, account: &str, day: u64) -> Option<&mut u64> {
-        let k = name_key(account);
-        if !self.uploads.contains_key(&k) && self.uploads.len() >= MAX_TRACKED {
-            self.uploads.retain(|_, d| d.day >= day);
             if self.uploads.len() >= MAX_TRACKED {
-                return None;
+                self.uploads.retain(|(_, d), bytes| *d >= day || held(bytes));
+                if self.uploads.len() >= MAX_TRACKED {
+                    return None;
+                }
             }
         }
-        let d = self.uploads.entry(k).or_default();
-        if d.day < day {
-            *d = Day { day, bytes: 0, before: if d.day + 1 == day { d.bytes } else { 0 } };
-        }
-        match d.day - day {
-            0 => Some(&mut d.bytes),
-            1 => Some(&mut d.before),
-            _ => None,
-        }
+        let bytes = self.uploads.entry(key).or_default().clone();
+        Some(Uploads { bytes, file_max: self.cfg.upload_file_max, day_max: self.cfg.upload_account_day_max })
     }
 }
 
@@ -1452,40 +1456,45 @@ mod tests {
     fn uploads_are_25mb_a_file_and_100mb_an_account_a_day() {
         let mut l = lim();
         let mb = 1u64 << 20;
-        assert_eq!(l.upload("ann", 25 * mb + 1, 0), Size::TooLarge);
+        let mut upload = |account: &str, len: u64, now: u64| {
+            let day = l.upload_day(now);
+            l.uploads(account, day).unwrap().file(len)
+        };
+        assert_eq!(upload("ann", 25 * mb + 1, 0), Size::TooLarge);
         for _ in 0..4 {
-            assert_eq!(l.upload("ann", 25 * mb, 0), Size::Ok);
+            assert_eq!(upload("ann", 25 * mb, 100), Size::Ok);
         }
-        assert_eq!(l.upload("ann", 1, 0), Size::TooLarge);
-        assert_eq!(l.upload("bob", 25 * mb, 0), Size::Ok);
-        assert_eq!(l.upload("ann", u64::MAX, 0), Size::TooLarge);
+        assert_eq!(upload("ann", 1, 200), Size::TooLarge);
+        assert_eq!(upload("bob", 25 * mb, 200), Size::Ok);
+        assert_eq!(upload("ann", u64::MAX, 200), Size::TooLarge);
         // refused uploads did not count; the next UTC day starts afresh
-        assert_eq!(l.upload("ann", 25 * mb, 1), Size::Ok);
+        assert_eq!(upload("ann", 25 * mb, 86_400), Size::Ok);
     }
 
     #[test]
-    fn an_upload_counts_and_gives_back_on_its_own_day_only() {
+    fn a_request_keeps_the_count_of_its_own_day_for_as_long_as_it_runs() {
         let mut l = lim();
-        let mb = 1u64 << 20;
+        let max = 100u64 << 20;
         assert_eq!((l.upload_day(86_399), l.upload_day(86_400)), (0, 1));
         assert_eq!(l.upload_day(86_399), 1, "the time never goes back");
-        for day in [0, 1] {
-            for _ in 0..4 {
-                assert_eq!(l.upload("ann", 25 * mb, day), Size::Ok);
-            }
+        let first = l.uploads("ann", 0).unwrap();
+        assert_eq!(first.more(max - 1), Size::Ok);
+        for day in 1..4 {
+            assert_eq!(l.uploads("Ann", day).unwrap().more(max), Size::Ok);
         }
-        // Day 1 has begun; what goes on from day 0 is still held to day 0, and gives back to it.
-        assert_eq!(l.upload_more("ann", 1, 0), Size::TooLarge);
-        l.upload_back("Ann", 5 * mb, 0);
-        assert_eq!(l.upload("ann", 1, 1), Size::TooLarge);
-        assert_eq!(l.upload("ann", 5 * mb + 1, 0), Size::TooLarge);
-        assert_eq!(l.upload("ann", 5 * mb, 0), Size::Ok);
-        // Two days on, day 0 is over for good and day 1 keeps its count; days without uploads are empty.
-        assert_eq!(l.upload("ann", 1, 2), Size::Ok);
-        assert_eq!(l.upload("ann", 1, 0), Size::TooLarge);
-        assert_eq!(l.upload("ann", 1, 1), Size::TooLarge);
-        assert_eq!(l.upload("ann", 25 * mb, 9), Size::Ok);
-        assert_eq!(l.upload("ann", 25 * mb, 8), Size::Ok);
+        // Three days on it is still held to day 0, beside another request of that day, and gives back to it.
+        assert_eq!(first.more(1), Size::Ok);
+        assert_eq!(l.uploads("ann", 0).unwrap().more(1), Size::TooLarge);
+        first.back(5);
+        assert_eq!(first.more(6), Size::TooLarge);
+        assert_eq!(l.uploads("ann", 3).unwrap().more(1), Size::TooLarge);
+        // Days that nobody holds go when a new one begins, all but the one before it.
+        let days = |l: &Limiter| l.uploads.keys().map(|(_, day)| *day).collect::<Vec<_>>();
+        l.uploads("ann", 4).unwrap();
+        assert_eq!(days(&l), [0, 3, 4]);
+        drop(first);
+        l.uploads("ann", 5).unwrap();
+        assert_eq!(days(&l), [4, 5]);
     }
 
     #[test]
