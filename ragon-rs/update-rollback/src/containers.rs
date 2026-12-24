@@ -21,6 +21,8 @@
 //! From step 1 on, the service runs at every start of Docker. With a record it starts what is due, and
 //! without one it does steps 5 and 6.
 //!
+//! Whoever does one of these steps holds [`LOCK`], and looks what is there only then.
+//!
 //! What Docker knows is read from its own folder: the boot job asks for the policies before Docker runs,
 //! and `docker` does not tell whether a person stopped a container.
 
@@ -44,6 +46,9 @@ pub(crate) const ASK: &str = "containers.ask";
 /// The same, a line `<container> <UTC time>` for each stop that Docker did not see. The guard against a
 /// full memory kills processes and not the container.
 pub(crate) const STOPPED: &str = "containers.stopped";
+/// Beside the record: held by whoever changes a container or one of these files, so that the service, a try
+/// by hand and a set-up come one after the other. It is never removed.
+pub(crate) const LOCK: &str = "containers.lock";
 /// Beside the record, how often this has started a container that kept failing.
 const TRIES: &str = "containers.tries";
 /// The same, from the undo of the set-up until the next boot. See [`give_back`].
