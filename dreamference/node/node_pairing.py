@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node.key_accounts import (
     CHECKED,
+    CONFIRMED,
     MEMBERSHIP,
     OTHER_ACCOUNTS,
     PAIRING_REQUEST,
@@ -1054,7 +1055,7 @@ class NodePairing:
         """
         if not cls.record_path(node_id).is_file() or cls.removal_path(node_id).is_file():
             return False
-        return (cls.stored(node_id) or {}).get(UNCONFIRMED) is not True
+        return KeyAccounts.own_state(cls.stored(node_id) or {}) == CONFIRMED
 
     @classmethod
     def publish(cls, record: dict[str, Any], *, confirmed: bool = True) -> None:
@@ -1442,7 +1443,7 @@ class NodePairing:
         Returns:
             list[dict[str, Any]]: Every paired node's record, by name.
         """
-        return [record for record in cls.on_record() if record.get(UNCONFIRMED) is not True]
+        return [record for record in cls.on_record() if KeyAccounts.own_state(record) == CONFIRMED]
 
     @classmethod
     def on_record(cls) -> list[dict[str, Any]]:
@@ -1479,7 +1480,7 @@ class NodePairing:
             Optional[Dict[str, Any]]: The record, or None if no paired node matches.
         """
         record = cls._look_up(name, cls.paired)
-        if record is None or record.get(UNCONFIRMED) is True:
+        if record is None or KeyAccounts.own_state(record) != CONFIRMED:
             return None
         if browse:
             cls.resolve(record)  # refreshes and saves the address when the node has moved
