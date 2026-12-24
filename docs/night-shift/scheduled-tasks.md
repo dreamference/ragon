@@ -1,9 +1,8 @@
 # Scheduled tasks
 
 Run a prompt on a calendar, such as a dependency check every Monday, and read the results in one
-**Scheduled** inbox. Automations created in Codex run in Ragon too. Scheduled tasks run on Linux and
-[on a Mac](#on-a-mac). On Windows the desktop app does not save a new one, and marks those already
-saved as not running.
+**Scheduled** inbox. Automations created in Codex run in Ragon too. Scheduled tasks run on Linux,
+[on a Mac](#on-a-mac) and [on Windows](#on-windows).
 
 ## Create one
 
@@ -76,6 +75,27 @@ names another one to use. The `ragon automations` commands are on Linux only.
 - A run has the limits it has on Linux: 8 GB of memory, a number of processes and its minutes. macOS
   has no fixed share of the processor for a program, so a run gets a low priority instead. The limits
   are checked once a second, and a program that detached itself from the run in between can stay behind.
+
+## On Windows
+
+Start the web server once, in a PowerShell window of your own; Windows then starts it again each time
+you sign in:
+
+```powershell
+ragon web start
+```
+
+Then make the task in the desktop app. Tasks run only in the elevated Windows sandbox, which the
+installer sets up when you accept its Administrator prompt. Without it, or while the web server does
+not run, the app does not save a new task and says why.
+
+- Tasks run as you, never as an administrator, and only while you are signed in.
+- A task that came due while the PC slept runs once after it wakes, unless it is too late by then.
+- A run has the limits it has on Linux: 8 GB of memory, four processors' worth of time, a number of
+  processes and its minutes.
+- `ragon web stop` stops the web server and its start at your sign-in. `ragon web start` over SSH
+  starts it until the PC restarts, and again when you next sign in at the PC.
+- The `ragon automations` commands are on Linux only.
 
 ## What a run may do
 
