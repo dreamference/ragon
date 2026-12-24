@@ -152,7 +152,7 @@ fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_or_their_viewer()
     let place = home.path().join("t");
     let config = home.path().join("config.toml");
     std::fs::write(&config, "[features]\ntelemetry = true\n").unwrap();
-    let _writer = ragon_log::telemetry::Writer::start(true, &place).unwrap();
+    let writer = ragon_log::telemetry::Writer::start(true, &place).unwrap();
     let tracer: &'static Tracer = Box::leak(Box::new(Tracer::new(Some((config, place.clone())))));
     let store = Store::new(home.path());
     store.switch(true).unwrap();
@@ -175,6 +175,9 @@ fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_or_their_viewer()
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(stored(), "the turn was traced");
+    // The writer keeps its lock file locked, and Windows lets nobody read a locked file. Ended, it has
+    // also stored everything that arrived.
+    drop(writer);
     let held = holding(home.path());
     assert_eq!(held.len(), 1, "{held:?}");
     assert!(held[0].starts_with(store.dir()));
