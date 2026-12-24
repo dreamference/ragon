@@ -14,7 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -61,6 +61,11 @@ UPDATE_PENDING_FILE: Final[str] = "update-pending.json"
 UPDATE_LOST_DETAIL: Final[str] = (
     "The update was cut off and the copies it kept cannot be found, so it cannot be undone."
     " Install Ragon again on this node."
+)
+# While the update stays pending: the installers remove its mark (install.sh).
+UPDATE_COPY_GONE: Final[str] = (
+    " A program that was kept to go back to is gone. Install Ragon again on this node with its"
+    " installer; updates work again after that."
 )
 UPDATE_LOCK_FILE: Final[str] = ".update.lock"
 ROLLBACK_SUFFIX: Final[str] = ".rollback"
@@ -119,6 +124,8 @@ PROGRAM_UNITS: Final[tuple[str, ...]] = (
     "ragon-automations.service",
     "ragon-node-monitor.service",
 )
+UNIT_STARTED: Final[str] = "ExecMainStartTimestampMonotonic"
+MICROSECONDS: Final[int] = 1_000_000
 
 
 class AdminUpdatePowerActions:
@@ -437,6 +444,11 @@ class AdminUpdatePowerActions:
     def _undo_locked(cls, *, restart: bool, failure: str = "") -> dict[str, Any] | None:
         """Puts the kept programs back after a failed or cut-off update; call it under the lock.
 
+        Args:
+            restart: Restart every program unit that runs. Else only those that started since the
+                update began, which may run the new program.
+            failure: What the update said when it failed; empty for one that was cut off.
+
         Returns:
             Optional[Dict[str, Any]]: None without a mark. Else an answer: `ok` is false when the
                 programs were not put back (the mark stays while a later try can still do it),
@@ -463,7 +475,7 @@ class AdminUpdatePowerActions:
             if answer["ok"] is not True:
                 ok, retry = False, True
                 reason = failure or "The update was cut off."
-                detail = f"{reason} The update is not undone yet. {answer['summary']}"
+                detail = f"{reason} The update is not undone yet. {answer['summary']}{cls._way_out(kept)}"
             else:
                 changed = True
                 reason = (
@@ -472,8 +484,9 @@ class AdminUpdatePowerActions:
                     else "The update was cut off and undone"
                 )
                 detail = f"{reason}: this node is back on {version}."
-                if restart:
-                    cls._restart_program_units()
+                cls._restart_program_units(
+                    PROGRAM_UNITS if restart else cls._units_started_since(pending.get("at"))
+                )
         if ok:
             if pending.get("installing") is True:
                 # Once the programs match, a restart must only settle the older backups.
@@ -495,6 +508,11 @@ class AdminUpdatePowerActions:
             return {**cls._refused(detail, code="unavailable"), "fields": {"version": installed}}
         marker.unlink(missing_ok=True)
         return {"ok": ok, "summary": detail, "fields": {"version": installed, "changed": changed}}
+
+    @classmethod
+    def _way_out(cls, kept: Mapping[str, Any]) -> str:
+        """What to do when a kept program is gone, so that no later try can undo the update."""
+        return "" if all(copy.is_file() for copy in cls._backup_files(kept)) else UPDATE_COPY_GONE
 
     @staticmethod
     def _names_a_copy(kept: Mapping[str, Any]) -> bool:
@@ -520,15 +538,42 @@ class AdminUpdatePowerActions:
             return True
 
     @classmethod
-    def _restart_program_units(cls) -> None:
-        """Restarts the units that run now, without waiting for them; a stopped one stays so."""
+    def _units_started_since(cls, since: object) -> list[str]:
+        """The program units whose program started at `since` (Unix time) or later."""
+        if not isinstance(since, int):
+            return []
+        try:
+            said = subprocess.run(
+                ["systemctl", "--user", "show", f"--property=Id,{UNIT_STARTED}", *PROGRAM_UNITS],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+        boot = time.time() - time.monotonic()  # systemd counts from there
+        found = []
+        for block in said.split("\n\n"):
+            fields = dict(line.partition("=")[::2] for line in block.splitlines())
+            at = fields.get(UNIT_STARTED, "")
+            if at.isdecimal() and int(at) and boot + int(at) / MICROSECONDS >= since:
+                found.append(fields.get("Id", ""))
+        return [unit for unit in PROGRAM_UNITS if unit in found]
+
+    @classmethod
+    def _restart_program_units(cls, units: Sequence[str]) -> None:
+        """Restarts those of `units` that run now, without waiting; a stopped one stays so."""
         if cls.SERVICE_RESTART is not None:
-            for unit in PROGRAM_UNITS:
+            for unit in units:
                 cls.SERVICE_RESTART(unit)
+            return
+        if not units:
             return
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             subprocess.run(
-                ["systemctl", "--user", "--no-block", "try-restart", *PROGRAM_UNITS],
+                ["systemctl", "--user", "--no-block", "try-restart", *units],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=30,
