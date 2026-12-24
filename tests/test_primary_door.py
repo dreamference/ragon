@@ -7,6 +7,7 @@ Machines that only pretend to be the primary are small TLS servers that record w
 import http.server
 import json
 import socket
+import socketserver
 import ssl
 import threading
 from types import SimpleNamespace
@@ -23,8 +24,9 @@ from dreamference.node.emergency import MESSAGES, Emergency
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_settings import NodeSettings
+from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, SERVER_KEY, ModelGateTls
-from tests.test_cluster_door import authority, door, primary, pytestmark  # noqa: F401
+from tests.test_cluster_door import MODEL_PORT, authority, door, primary, pytestmark  # noqa: F401
 
 HOST = "127.0.0.1"
 OTHER = "99999999-2222-4333-8444-555555555555"
@@ -271,6 +273,67 @@ def test_node_primary_pins_a_primary_whose_model_port_is_closed(
     # The person compares this with what the primary prints: it has to be there.
     fingerprint = ModelGateTls.fingerprint(expected)
     assert fingerprint in capsys.readouterr().out and fingerprint in before
+
+
+@pytest.fixture
+def busy_gate():
+    """A gate that runs behind the door and refuses everything for now."""
+    servers = []
+
+    class Busy(socketserver.StreamRequestHandler):
+        def handle(self):
+            while self.rfile.readline().strip():
+                pass
+            body = json.dumps({"error": {"code": "overloaded"}}).encode()
+            head = f"HTTP/1.1 503 Service Unavailable\r\nContent-Length: {len(body)}\r\n\r\n"
+            self.wfile.write(head.encode() + body)
+
+    def start(path):
+        servers.append(socketserver.ThreadingUnixStreamServer(str(path), Busy))
+        threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("held", ["machine", "cluster", "nothing", "stranger"])
+@pytest.mark.parametrize("gate", ["runs", "busy", "dead"])
+def test_a_follower_takes_over_when_the_door_says_that_the_gate_is_dead(  # noqa: PLR0913 - fixtures
+    at_door,
+    door,  # noqa: F811
+    machine,
+    closed,
+    tmp_path,
+    busy_gate,
+    held,
+    gate,
+):
+    """The door's socket listens on without a gate (tracker #2404); only a proven primary is believed."""
+    own = NodeIdentity.read()
+    if held == "machine":
+        pin((machine / CA_CERT).read_bytes(), own)
+    elif held == "cluster":
+        pin(ClusterTls.authority_pem().encode(), own)
+    elif held == "stranger":
+        pin((ModelGateTls.ensure(tmp_path / "other", ["localhost"]) / CA_CERT).read_bytes(), own)
+    if gate != "runs":
+        ModelGateDoor.socket_path(door.behind_folder, MODEL_PORT).unlink()
+    if gate == "busy":
+        busy_gate(ModelGateDoor.socket_path(door.behind_folder, MODEL_PORT))
+    page = Emergency(
+        advertisement=lambda: {"primary": own, "primary_url": f"https://{HOST}:{closed}"},
+        has_backup=lambda: False,
+        run=lambda *_args, **_options: SimpleNamespace(returncode=0),
+        system=lambda: "Linux",
+        model_port=lambda: closed,
+    )
+    gone = gate == "dead" and held in ("machine", "cluster")
+    assert page.status()["primary"]["reachable"] is not gone
+    refused = page.promote("code", "passphrase")
+    assert refused == {"ok": False, "error": MESSAGES["no_backup" if gone else "primary_up"]}
+    assert at_door == [], "no key is sent"
 
 
 @pytest.mark.usefixtures("primary", "machine")
