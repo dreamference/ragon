@@ -336,6 +336,15 @@ pub(crate) fn resolve(layout: &Layout, entry: &Entry, args: &[String]) -> Vec<St
     line
 }
 
+/// The command line that starts the installed version of the program at an old path, or `None` for a
+/// program of no old path.
+pub(crate) fn installed(layout: &Layout, program: &str) -> Result<Option<Vec<String>>> {
+    if below(layout, Path::new(program)).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(resolve(layout, &entry(layout)?, &[program.into()])))
+}
+
 /// The words after `#!` in the first line of a script, or nothing.
 fn interpreter(program: &Path) -> Vec<String> {
     let mut start = Vec::new();
