@@ -110,6 +110,9 @@ POST_METHOD: Final[str] = "POST"
 HTTP_OK: Final[int] = 200
 # The primary keeps no such task, or it has ended there.
 TASK_GONE: Final[frozenset[int]] = frozenset({404, 409})
+# It is open there. A primary of an earlier version does not know the words about a start and answers
+# 400, but only after it has checked that the task still runs.
+TASK_OPEN: Final[frozenset[int]] = frozenset({HTTP_OK, 400})
 REPORTS_MAX: Final[int] = 64
 KEEP_DAYS: Final[int] = 7
 REPORT_KEEP_S: Final[float] = KEEP_DAYS * 86400.0
@@ -121,6 +124,9 @@ SYSTEM_ADMIN: Final[dict[str, str]] = {"id": "system", "username": "cloud-task"}
 # primary has ended the task for its time.
 HANDOVER_LIMIT_S: Final[float] = JOB_LIMIT_S
 HANDOVER_RETRY_S: Final[float] = 10.0
+# How long a node's worker asks its primary whether its task may begin: a restart takes less.
+START_ANSWER_LIMIT_S: Final[float] = 600.0
+START_ANSWER_RETRY_S: Final[float] = 10.0
 RESULT_FIELD: Final[str] = "result"  # of an `AdminJobs` record whose worker came to its end
 NOTE_FIELD: Final[str] = "note"  # of one that failed otherwise once its unit was asked for: why
 NO_UNIT: Final[str] = "The node could not start the job unit."
@@ -470,11 +476,39 @@ def _take_job(state_dir: Path, task_id: str) -> None:
         os.close(dfd)
 
 
-def _too_late(state_dir: Path, task_id: str) -> bool:
-    """Whether a worker has its job only now that the task's hour is over: it is shown as failed."""
-    with contextlib.suppress(OSError, ValueError):
-        return CloudTasks(str(state_dir)).hour_is_over(task_id)
-    return False
+def _start_word(task_id: str, secret: str, word: str, now: float) -> dict[str, Any]:
+    """What a node sends its primary about a job's start: `STARTING` or `STARTED`."""
+    return {"task_id": task_id, "secret": secret, "report": {"status": word}, "created_at": now}
+
+
+def _task_has_ended(state_dir: Path, task_id: str, secret: str) -> bool | None:
+    """Whether the task of a job that its worker has just taken is over; None when nobody can say.
+
+    The machine that keeps the task says so, by its own clock. For a node that is its primary, whose
+    hour for the task begins with this question unless it has begun before.
+    """
+    gate = CloudTasks(str(state_dir))
+    primary = _placement(state_dir)[0] == PRIMARY
+    try:
+        if primary or gate.job_task(task_id) is not None:
+            return gate.hour_is_over(task_id)
+    except (OSError, ValueError):
+        return False if primary else None
+    tell = _UNIT_REPORT_SENDER or default_report_sender
+    status = tell(state_dir, _start_word(task_id, secret, STARTED, time.time()))
+    if status in TASK_OPEN:
+        return False
+    return True if status in TASK_GONE else None
+
+
+def _too_late(state_dir: Path, task_id: str, secret: str) -> bool:
+    """Whether a worker must not run its task: that has ended, or nobody has said in time that not."""
+    end = time.monotonic() + START_ANSWER_LIMIT_S
+    while (ended := _task_has_ended(state_dir, task_id, secret)) is None:
+        if time.monotonic() >= end:
+            return True
+        time.sleep(START_ANSWER_RETRY_S)
+    return ended
 
 
 def run_unit_job(
@@ -524,7 +558,7 @@ def run_unit_job(
         reported = hand_over_report(state_dir, task_id, secret, report)
         return reported is not None
 
-    if _too_late(state_dir, task_id):
+    if _too_late(state_dir, task_id, secret):
         send(failed_report(NO_WORKER))
     else:
         runner.run(job, send)
@@ -947,9 +981,12 @@ class CloudJobConsumer:
     def _never_began(self, task_id: str) -> bool:
         """Whether a task's unit is up but has not taken its job within its hour.
 
-        One whose unit is gone, as after a restart of the machine, waits again (`recover`).
+        One whose unit is gone, as after a restart of the machine, waits again (`recover`). For a task
+        that a primary keeps for this node, the primary says it (`_note_start`).
         """
         try:
+            if self._asks_primary(task_id):
+                return False
             over = self.gate.hour_is_over(task_id)
         except (OSError, ValueError):
             return False
@@ -979,38 +1016,39 @@ class CloudJobConsumer:
         return self._is_node() and self.gate.job_task(task_id) is None
 
     def _primary_lets_start(self, dfd: int, job: dict[str, Any]) -> bool:
-        """Claim the start at the primary; without its yes the job stays and is asked for again."""
+        """Claim the start at the primary; without its yes the job stays and is asked for again.
+
+        Raises:
+            OSError: The job of a task that has ended there cannot be ended here now.
+        """
         status = self._tell_primary(job["task_id"], job["report_secret"], STARTING)
         if status in TASK_GONE:
             self._end(dfd, job["task_id"])
-        return status == HTTP_OK
+        return status in TASK_OPEN
 
     def _tell_primary(self, task_id: str, secret: str, word: str) -> int:
         """Say where a job's start is; the primary's answer, 0 when it is away."""
         # One call per pass waits for a primary that is away: the queue's lock is held meanwhile.
         if self.primary_silent:
             return 0
-        envelope = {
-            "task_id": task_id,
-            "secret": secret,
-            "report": {"status": word},
-            "created_at": self.clock(),
-        }
-        status = self.sender(self.state_dir, envelope)
+        status = self.sender(self.state_dir, _start_word(task_id, secret, word, self.clock()))
         self.primary_silent = status == 0
         return status
 
     def _note_start(self, dfd: int, task_id: str) -> None:
-        """A job's unit is up: its hour begins, here and at the primary that keeps its task.
+        """A job's unit is up: its hour begins, at the machine that keeps its task.
 
-        When the primary does not hear it, the claim stands there and the task has its whole day.
+        A primary that does not hear it leaves the task its whole day. It is told at each pass while
+        the job waits for its worker, and its answer is the only word that the hour is over.
         """
         self.gate.note_start(dfd, task_id)
         with contextlib.suppress(OSError, ValueError):
             # The worker may have taken the job out of the spool already; the claim has the secret too.
             claim = self.claims.one(task_id) if self._asks_primary(task_id) else None
             if claim is not None:
-                self._tell_primary(task_id, claim.secret, STARTED)
+                status = self._tell_primary(task_id, claim.secret, STARTED)
+                if status in TASK_GONE:
+                    self._end(dfd, task_id)
 
     def _take_back_claims(
         self, dfd: int, waiting: list[tuple[str, float | None]], live: LiveRuns
