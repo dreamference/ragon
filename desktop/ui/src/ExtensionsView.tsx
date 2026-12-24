@@ -251,7 +251,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
           <>
             {props.onImport && !props.noteHidden ? (
               <aside className="page-banner" aria-label="Skills you already have">
-                <span className="page-banner-icon" aria-hidden="true"><Icon name="terminal" size={20} /></span>
+                <span className="page-banner-icon" aria-hidden="true"><Icon name="terminal" size={24} /></span>
                 <div><strong>Use the skills you already have</strong><p>Bring them over from another agent, then type $ in a chat to use one.</p></div>
                 <button className="page-add" onClick={props.onImport}>Import skills</button>
                 <button className="icon" aria-label="Dismiss the import card" title="Dismiss" onClick={props.onHideNote}><Icon name="x" size={16} /></button>

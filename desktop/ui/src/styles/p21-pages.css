@@ -86,8 +86,8 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 @media (max-width: 720px) { .template-grid { grid-template-columns: 1fr; } .work > .page { padding: 56px 16px 32px; } }
 
 /* The Customize page: Skills and Plugins as cards in two columns (app-ui wave 3, area Pages). */
-.page-title { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 12px; max-width: 760px; margin: 0 auto 16px; }
-.page-tools { display: flex; align-items: center; gap: 8px; }
+.page-title { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; max-width: 760px; margin: 0 auto 16px; }
+.page-tools { display: flex; align-items: center; gap: 8px; margin-top: -2px; }
 .page-tools input[type="search"] { width: 240px; height: 32px; padding: 0 14px; border-radius: var(--radius-pill); }
 .page-tools > .icon { width: 32px; height: 32px; justify-content: center; border-radius: 50%; }
 .page-add { font-size: 13px; display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 12px; border-color: var(--text); border-radius: var(--radius-pill); background: var(--text); color: var(--canvas); }
@@ -102,11 +102,14 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 .page-banner-icon { display: inline-flex; color: var(--muted); }
 .page-banner > div { flex: 1; min-width: 0; }
 .page-banner strong { font-weight: 500; }
-.page-banner p { margin: 2px 0 0; color: var(--muted); }
+.page-banner p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
 .page-banner > button { flex: none; }
 .extensions-page > :not(.page-title):not(.page-close) { max-width: 760px; margin-left: auto; margin-right: auto; }
-.extensions-page > .review-scopes { display: flex; }
-.page .review-scopes button { min-height: 36px; padding: 0 16px; font-size: 14px; font-weight: 400; }
+.extensions-page > .review-scopes { display: flex; padding-inline: 0; }
+.page .review-scopes { gap: 4px; }
+.page-banner .page-add { height: 28px; min-height: 0; }
+.page-banner > .icon { width: 28px; height: 28px; padding: 0; justify-content: center; }
+.page .review-scopes button { min-height: 36px; padding: 0 16px; font-size: 13px; font-weight: 500; }
 .page .review-scopes button.selected { background: light-dark(rgb(0 0 0 / 6%), var(--selected)); }
 .extensions-page h3 { margin: 20px auto 8px; font-size: 16px; font-weight: 400; }
 .card-section { position: relative; }
