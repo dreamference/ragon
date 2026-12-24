@@ -2,8 +2,9 @@
 //!
 //! `install.sh --role node` places the node under `/usr/local/lib/ragon` (root-owned): the
 //! daemon's `bin/ragon`, one `engine-<version>` folder per unpacked engine tarball and `engine`,
-//! the symlink the LaunchDaemon `ai.dreamference.ragon-node` runs through. There is no record file:
-//! the installed version is the folder `engine` points at.
+//! the symlink the LaunchDaemon `ai.dreamference.ragon-node` runs through. The installed version is the
+//! folder `engine` points at. What an update puts there goes into the install record too
+//! (`install_record.rs`), so that `ragon uninstall --node` knows it.
 //!
 //! An update, from a root shell, downloads the release's engine tarball and its own `ragon`
 //! (checked against the signed `SHA256SUMS`), stages both beside the live tree, and then, with no
@@ -182,6 +183,24 @@ fn undo(node: &MacNode, new_version: &str, moved_ragon: bool, moved_aside: bool)
     left
 }
 
+/// Notes in the install record what [`swap`] is about to put in place; the engine folder has its own.
+fn note_update(node: &MacNode, new_version: &str) -> std::io::Result<()> {
+    let record = node.prefix.join(crate::install_record::NAME);
+    if !record.exists() {
+        return Ok(());
+    }
+    let (new, old) = (crate::install_record::sha256(&node.staged_ragon())?, crate::install_record::sha256(&node.ragon())?);
+    let file = |sum: &str, path: PathBuf| ("file", sum.to_string(), path.display().to_string());
+    let target = format!("{ENGINE_PREFIX}{new_version}");
+    let lines = [
+        file(&new, node.staged_ragon()),
+        file(&new, node.ragon()),
+        file(&old, node.previous_ragon()),
+        ("link", target, node.engine_link().display().to_string()),
+    ];
+    crate::install_record::note(&record, &lines)
+}
+
 /// Swaps the staged `ragon` and engine folder in. The staging is `bin/.ragon.new` and
 /// `.engine-<new_version>.new` (holding `ragon-serve`). Stops when a job is running or queued.
 pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Result<Outcome> {
@@ -195,6 +214,7 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
     if running > 0 {
         bail!("{running} job(s) running or queued on this node; update when they finish (ragon server job list). Nothing was changed");
     }
+    note_update(node, new_version).context("could not write the install record; nothing was changed")?;
     host.stop().context("could not stop the node daemon; nothing was changed")?;
     let restart = |why: String| -> anyhow::Error {
         match host.start_healthy() {
@@ -317,7 +337,8 @@ impl MacHost for CommandHost<'_> {
         }
         let python = sidecars.join("python").join("bin").join("python3");
         let mut cmd = std::process::Command::new(&python);
-        cmd.args(["-I", "-m", "dreamference.chat.mac_sidecars", "install", "--bundle"]).arg(&sidecars);
+        // -B: no .pyc files, which would be in the engine's folder and in no record.
+        cmd.args(["-I", "-B", "-m", "dreamference.chat.mac_sidecars", "install", "--bundle"]).arg(&sidecars);
         let platform = sidecars.join("platform.json");
         if platform.is_file() {
             cmd.arg("--entry").arg(&platform);
@@ -348,6 +369,7 @@ pub fn extract_engine(tarball: &Path, dest: &Path, owner: &str) -> anyhow::Resul
             bail!("could not give {} to {owner}", dest.display());
         }
     }
+    crate::install_record::write_engine(dest).with_context(|| format!("could not write the record of {}", dest.display()))?;
     Ok(())
 }
 
@@ -764,6 +786,33 @@ mod tests {
         assert_eq!(std::fs::read_to_string(node.engine_dir("0.9.11").join("ragon-serve")).unwrap(), "new");
         assert!(std::fs::read_to_string(node.previous_ragon()).unwrap().contains("# old"));
         assert!(!node.staged_ragon().exists() && !node.staged_engine("0.9.11").exists());
+    }
+
+    /// The uninstaller goes by the record: it knows the new files after an update, and the old ones after one
+    /// that was rolled back.
+    #[test]
+    fn an_update_and_a_rollback_leave_files_that_the_install_record_names() {
+        use crate::install_record::{self, Made, Record};
+        for healthy in [true, false] {
+            let (dir, node) = node("mac-record");
+            let log = dir.path().join("calls.log");
+            let record = node.prefix.join(install_record::NAME);
+            put_script(&node.ragon(), script(&log, 0, "old"));
+            let old = install_record::sha256(&node.ragon()).unwrap();
+            let (ragon, link) = (node.ragon().display().to_string(), node.engine_link().display().to_string());
+            std::fs::write(&record, format!("{}\nfile\t{old}\t{ragon}\nlink\tengine-0.9.10\t{link}\n", install_record::HEADER)).unwrap();
+            let updated = run_update(&node, script(&log, if healthy { 0 } else { 1 }, "new"));
+            assert_eq!(updated.is_ok(), healthy, "{updated:?}");
+            let made = Record::parse(&std::fs::read_to_string(&record).unwrap()).unwrap().made(Path::new("/"));
+            let named = |path: PathBuf| match &made[&path] {
+                Made::File(sums) => sums.contains(&install_record::sha256(&path).unwrap()),
+                Made::Link(targets) => targets.contains(&std::fs::read_link(&path).unwrap().display().to_string()),
+                other => panic!("{other:?}"),
+            };
+            assert!(named(node.ragon()) && named(node.engine_link()), "healthy: {healthy}");
+            assert!(!healthy || named(node.previous_ragon()));
+            assert_eq!(node.engine_dir("0.9.11").join(install_record::ENGINE_NAME).is_file(), healthy);
+        }
     }
 
     #[test]
