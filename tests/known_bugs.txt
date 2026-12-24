@@ -11,5 +11,4 @@
 1343 ragon-rs/automations-runner/tests/runner.rs::a_person_who_chooses_never_during_a_heartbeat_keeps_that_choice
 1343 ragon-rs/automations-runner/tests/runner.rs::a_heartbeat_whose_app_server_went_away_does_not_claim_the_chat_stopped_asking
 487 ragon-rs/src/remote_join.rs::the_enrolment_request_keeps_the_pairing_code_private
-1416 desktop/ui/src/settingscards.test.tsx::Devices says that a phone signs in with a Ragon username and password
 1401 tests/test_admin_exec.py::test_the_log_of_a_host_setup_job_shows_what_was_done

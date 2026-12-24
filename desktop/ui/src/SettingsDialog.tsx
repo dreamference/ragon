@@ -948,7 +948,7 @@ function ConnectionsPage({ notice, prefs, onChange, onClose, connection, setConn
       {!pane || pane === "devices" ? (
         <StatusBlock kind="devices" title={t("pairingAndRemote")} notice={notice}
           note={t("pairingAndRemoteNote")}
-          commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
+          commands={["ragon login", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
       ) : null}
     </>
   );
