@@ -17,6 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ragon_remote_node::node_account::NodeFiles;
 use ragon_supervisor::job_cli;
 use ragon_supervisor::job_exec;
 use ragon_supervisor::job_socket;
@@ -203,6 +204,8 @@ pub struct Paths {
     pub jobs_dir: PathBuf,
     pub socket: PathBuf,
     pub authorized_keys: Option<PathBuf>,
+    /// The node's key, certificate and pin; None: those of the node installed here, found when asked for.
+    pub node_files: Option<NodeFiles>,
 }
 
 impl Paths {
@@ -211,7 +214,7 @@ impl Paths {
         let jobs_dir = std::env::var_os(JOBS_DIR_ENV).map_or_else(|| PathBuf::from(DEFAULT_JOBS_DIR), PathBuf::from);
         let socket = std::env::var_os(SOCKET_ENV).map_or_else(|| jobs_dir.join(SOCKET_NAME), PathBuf::from);
         let authorized_keys = node_pairing::home().map(|home| node_pairing::authorized_keys_path(&home));
-        Self { jobs_dir, socket, authorized_keys }
+        Self { jobs_dir, socket, authorized_keys, node_files: None }
     }
 }
 
@@ -300,7 +303,8 @@ pub fn serve(
                 let _ = writeln!(err, "Could not locate authorized_keys; retry unpair.");
                 return 1;
             };
-            node_pairing::answer_unpair(path, tag, out, err)
+            let files = || paths.node_files.clone().map_or_else(node_pairing::node_files, Ok);
+            node_pairing::unpair(path, tag, files, out, err)
         }
         Operation::NotYet(op) => {
             let _ = writeln!(err, "{REFUSAL}");
@@ -388,11 +392,17 @@ mod tests {
     #[test]
     fn unpair_removes_only_the_key_from_the_forced_command() {
         let home = tempfile::tempdir().unwrap();
+        // The node in `home` follows a primary that is removing it, so its pin goes along.
+        let pin = ragon_remote_node::primary_pin::path(home.path());
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, "Primary-Node: primary-p\nkey").unwrap();
+        std::fs::write(pin.with_extension("withdrawn"), "").unwrap();
         let key_file = node_pairing::authorized_keys_path(home.path());
         let paths = Paths {
             jobs_dir: home.path().join("jobs"),
             socket: home.path().join("no-supervisor"),
             authorized_keys: Some(key_file.clone()),
+            node_files: Some(NodeFiles::Own(home.path().into(), None)),
         };
         let key = "ssh-ed25519 YWJj";
         let peer = "ssh-ed25519 ZGVm";
@@ -417,6 +427,7 @@ mod tests {
         assert_eq!(out.as_slice(), b"unpaired\n");
         assert!(err.is_empty());
         assert_eq!(std::fs::read_to_string(&key_file).unwrap(), kept);
+        assert!(!pin.exists(), "the pin of the node in `paths`, not of one installed here (#1748)");
 
         // A second request finds the key gone and says so.
         out.clear();
@@ -435,6 +446,7 @@ mod tests {
             jobs_dir: home.path().join("jobs"),
             socket: home.path().join("no-supervisor"),
             authorized_keys: Some(key_file.clone()),
+            node_files: Some(NodeFiles::Own(home.path().into(), None)),
         };
         let args = ["serve-job".into(), "--key".into(), "0123456789abcdef".into()];
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -582,7 +594,7 @@ mod tests {
         std::fs::create_dir_all(jobs_dir.join("repos")).unwrap();
         git(&dir, &["clone", "-q", "--bare", "work", "jobs/repos/proj.git"]);
 
-        let paths = Paths { socket: jobs_dir.join(SOCKET_NAME), jobs_dir: jobs_dir.clone(), authorized_keys: None };
+        let paths = Paths { socket: jobs_dir.join(SOCKET_NAME), jobs_dir: jobs_dir.clone(), authorized_keys: None, node_files: None };
         let store = Store::new(&jobs_dir);
         let sandbox = if cfg!(target_os = "macos") { Sandbox::Seatbelt } else { Sandbox::None };
         let server = Arc::new(SocketServer::new(store.clone()));
@@ -656,7 +668,7 @@ mod tests {
 
     #[test]
     fn other_operations_get_linuxs_refusal() {
-        let paths = Paths { jobs_dir: "/nonexistent".into(), socket: "/nonexistent/s".into(), authorized_keys: None };
+        let paths = Paths { jobs_dir: "/nonexistent".into(), socket: "/nonexistent/s".into(), authorized_keys: None, node_files: None };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(serve("rm -rf /", &[], &paths, true, &mut out, &mut err), 2);
         assert!(String::from_utf8_lossy(&err).contains(REFUSAL));
