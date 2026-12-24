@@ -1098,6 +1098,39 @@ def test_the_web_crates_locator_is_a_byte_identical_copy():
     assert 'join(".config").join("dreamference").join("node-id")' in text
 
 
+# Where each program that may ask the locator for the node starts, and what it calls there.
+ASKS_THE_SERVICE = {
+    "ragon-rs/src/lib.rs": "set_service_primary(ragon_web_server::primary_only::service_primary)",
+    "ragon-rs/automations-sched/src/main.rs": "ragon_automations_sched::ask_the_nodes_service()",
+    "ragon-rs/automations-cli/src/lib.rs": "ragon_automations_sched::ask_the_nodes_service()",
+    "ragon-web-rs/src/bin/ragon-search.rs": (
+        "set_service_primary(ragon_supervisor::followed_primary::service_primary)"
+    ),
+}
+
+
+@pytest.mark.parametrize("entry", ASKS_THE_SERVICE)
+def test_every_program_that_looks_for_the_node_asks_the_nodes_service(entry):
+    # Tracker #1821: a Mac or Windows node's service keeps the pin, and no person's home names the
+    # primary. A program that does not ask it takes this machine's own server.
+    repo = Path(__file__).resolve().parent.parent
+    assert ASKS_THE_SERVICE[entry] in (repo / entry).read_text(encoding="utf-8")
+
+
+def test_no_other_crate_looks_for_the_node():
+    # One that starts to belongs in ASKS_THE_SERVICE, by the program it is linked into.
+    repo = Path(__file__).resolve().parent.parent
+    asks = re.compile(r"locator::(?:own_role|remote_node|remote_node_beside)\(")
+    crates = {
+        path.relative_to(repo).as_posix().split("/src/")[0]
+        for folder in ("ragon-rs", "ragon-web-rs", "ragon-code-rs", "ragon-docs-rs")
+        for path in (repo / folder).rglob("src/**/*.rs")
+        if "target" not in path.relative_to(repo).parts
+        and asks.search(path.read_text(encoding="utf-8"))
+    }
+    assert crates == {"ragon-rs", "ragon-rs/automations-sched", "ragon-web-rs"}
+
+
 # -- the command line ------------------------------------------------------------------------------
 
 
@@ -1494,6 +1527,7 @@ def paired_record(node_id="2222-bbbb", address="192.168.50.106"):
         "address": address,
         "user": "owner",
         "ssh_port": 22,
+        "old_way": False,
     }
     NodePairing._save(record)
     return record
@@ -2964,6 +2998,7 @@ def test_a_paired_node_serving_the_same_model_is_a_lane_and_every_other_is_named
                 "address": f"192.168.50.10{number + 4}",
                 "user": "owner",
                 "ssh_port": 22,
+                "old_way": False,
             }
         )
     seen = {f"{n}{n}{n}{n}-x": f"192.168.50.10{n + 4}" for n in (3, 4, 5)}
@@ -3943,6 +3978,7 @@ def test_a_lane_and_a_job_follow_the_node_to_its_new_address(monkeypatch):
             "address": "192.168.50.109",
             "user": "owner",
             "ssh_port": 22,
+            "old_way": False,
         }
     )  # paired, not on the network
     monkeypatch.setattr(
@@ -4079,6 +4115,7 @@ def test_job_sender_jobs_logs_cancel_and_fetch_branches(tmp_path, monkeypatch, c
         "address": "192.168.50.107",
         "user": "owner",
         "ssh_port": 22,
+        "old_way": False,
     }
     NodePairing._save(record_b)
 

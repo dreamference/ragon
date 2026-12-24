@@ -326,14 +326,21 @@ def test_one_members_large_results_leave_room_for_the_others(small_store):
     assert create(tasks, env, "bob")[0] == 200
 
 
-def test_a_result_that_cannot_fit_ends_the_task_with_a_clear_message(tmp_path, monkeypatch):
+def test_a_result_that_cannot_fit_keeps_the_diff_and_reports_its_location(tmp_path, monkeypatch):
     tasks, env = store(tmp_path)
     monkeypatch.setattr(mgc, "USER_LIMIT", 4096, raising=False)
     identifier = create(tasks, env, "alice")[1]["id"]
-    assert finish(tasks, identifier, "+" * 8192)[0] == 200  # the node stops resending
+    diff = "+" * 8192
+    assert finish(tasks, identifier, diff)[0] == mgc.HTTP_OK
     task = tasks.load()["tasks"][identifier]
-    assert task["status"] == mgc.FAILED and task["diff"] == ""
-    assert "storage limit" in task["error"]
+    assert task["status"] == mgc.COMPLETED and task["diff"] == ""
+    kept = f"{mgc.DIFFS_DIR}/{identifier}{mgc.DIFF_SUFFIX}"
+    assert "storage limit" in task["error"] and kept in task["error"]
+    assert (tmp_path / kept).read_text() == diff
+    assert used(tasks, "alice") <= mgc.USER_LIMIT
+    retry = tasks.report("S", identifier, "s", {"status": mgc.COMPLETED, "diff": "another diff"})
+    assert retry == tasks.not_running()
+    assert (tmp_path / kept).read_text() == diff
 
 
 def test_a_member_whose_open_tasks_use_the_whole_limit_is_told_so(tmp_path, monkeypatch):

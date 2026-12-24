@@ -949,7 +949,7 @@ fn a_new_service_with_a_private_state_folder_is_not_taken_for_the_former_one() {
         mode(0o700);
         said
     };
-    let places = |state: &Path| Places { state: state.into(), common: Some(common.clone()) };
+    let places = |state: &Path| Places { state: state.into(), common: Some(common.clone()), program: None };
     for uninstalled in [true, false] {
         publish(&places(&former), Some(&Ok(PRIMARY.into()))).unwrap();
         assert_eq!(from_outside(&places(&new)), Some(Ok(PRIMARY.into())), "the former service's word");
@@ -1002,7 +1002,7 @@ fn an_account_that_cannot_reach_the_state_folder_still_learns_whom_the_node_foll
     let private = Folder::new("unreached");
     let (state, common) = (private.0.join("state"), Folder::new("unreached-common"));
     fs::create_dir_all(&state).unwrap();
-    let places = Places { state: state.clone(), common: Some(common.0.clone()) };
+    let places = Places { state: state.clone(), common: Some(common.0.clone()), program: None };
     let mode = |mode| fs::set_permissions(&private.0, fs::Permissions::from_mode(mode)).unwrap();
     let from_outside = || {
         mode(0);

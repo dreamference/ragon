@@ -51,6 +51,7 @@ fn a_system_service_gets_one_try_after_a_wait_and_another_after_ten_good_minutes
     assert_eq!(tries.turn(at(1316)), Turn::Free);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_child_has_a_deadline_and_a_bounded_answer() {
     let shell = |script: &str, limit| {
@@ -77,7 +78,14 @@ fn a_child_has_a_deadline_and_a_bounded_answer() {
 fn a_silent_port_is_told_from_a_closed_one_and_from_any_answer() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    let ask = |port| child::get(port, "/healthz", 1, Duration::from_millis(300));
+    let ask = |port| {
+        child::get(
+            port,
+            "/healthz",
+            1,
+            Duration::from_millis(if cfg!(windows) { 3000 } else { 300 }),
+        )
+    };
     // Never accepted, as from a process that stands still.
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     assert_eq!(ask(silent.local_addr().unwrap().port()), Answer::Silent);

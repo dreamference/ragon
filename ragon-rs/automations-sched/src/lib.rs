@@ -17,6 +17,13 @@ pub use api::{Api, ApiResponse};
 pub use engine::{Control, Machine, Scheduler, Settings, TickReport};
 pub use ragon_automations;
 
+/// Lets this program learn from the installed node's service whom this machine follows, by the function
+/// the launcher gives to itself. For the start of a program that nobody has to start through `ragon`
+/// (tracker #1821); a library or a test asks nobody by itself.
+pub fn ask_the_nodes_service() {
+    ragon_node_locator::set_service_primary(ragon_supervisor::followed_primary::service_primary);
+}
+
 /// Whose turn it is in a chat that a heartbeat may be answering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnOwner {

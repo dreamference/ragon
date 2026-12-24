@@ -803,6 +803,8 @@ fit_check() {
     case "$tier" in full|entry|client) ;; *) return 1 ;; esac
     chip="$(fit_json_str chip)"
     mem="$(fit_json_num memory_gb)"
+    # fit.sh uses 0 for memory below the smallest size it reports.
+    [ "$mem" != 0 ] || mem=""
     short="$(fit_json_num disk_short_gb)"
     [ "$(fit_json_num schema)" = 1 ] && [ -n "$chip" ] && [ -n "$short" ] || return 1
     case "$tier" in full) word="full node" ;; entry) word="entry node" ;; *) word="client only" ;; esac
@@ -1445,6 +1447,8 @@ if [ -n "$PLUGIN_MIRROR" ]; then
 fi
 # What was installed, for `node provision`'s state probe and drift report.
 printf '%s\n' "$TAG" > "$INSTALL_DIR/VERSION"
+# An Admin update that could not be undone holds up the next one; every program is new now.
+rm -f "$HOME/.local/share/dreamference/admin/update-pending.json"
 say "✅ Installed$INSTALLED in $INSTALL_DIR/bin"
 step done "Ragon $TAG installed:$INSTALLED"
 

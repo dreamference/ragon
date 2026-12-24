@@ -301,6 +301,42 @@ fn the_production_air_gap_reader_refuses_invalid_or_unbounded_inputs() {
 
 #[cfg(unix)]
 #[test]
+fn a_home_reached_through_a_link_is_the_owners_and_a_second_one_is_not() {
+    use ragon_automations_runner::appserver::{candidate_sockets, is_owner_home};
+
+    const CHILD: &str = "RAGON_TEST_LINKED_HOME";
+    if let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) {
+        // The shared socket is in `XDG_RUNTIME_DIR`, which this process was started with.
+        let shared = dir.join("run/ragon/app-server.sock");
+        assert_eq!(candidate_sockets(&dir.join("user/.ragon"), Some(&dir.join("link")), None)[0], shared);
+        assert_ne!(candidate_sockets(&dir.join("user/other"), Some(&dir.join("link")), None)[0], shared);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (home, link) = (dir.path().join("user"), dir.path().join("link"));
+    std::fs::create_dir(&home).unwrap();
+    std::os::unix::fs::symlink(&home, &link).unwrap();
+    // Before the first start `.ragon` is not there, afterwards it is.
+    for made in [false, true] {
+        if made {
+            std::fs::create_dir_all(home.join(".ragon/users/7")).unwrap();
+        }
+        assert!(is_owner_home(&home.join(".ragon"), &link), "made: {made}");
+        assert!(is_owner_home(&link.join(".ragon"), &home), "made: {made}");
+        assert!(!is_owner_home(&home.join(".ragon/users/7"), &link), "made: {made}");
+        assert!(!is_owner_home(&home.join("other"), &link), "made: {made}");
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_home_reached_through_a_link_is_the_owners_and_a_second_one_is_not"])
+        .env(CHILD, dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path().join("run"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[cfg(unix)]
+#[test]
 fn candidate_sockets_never_share_the_owner_socket_with_a_second_home() {
     use ragon_automations_runner::appserver::candidate_sockets;
 

@@ -1,19 +1,16 @@
 //! The program `ragon-primary-watchdog` (tracker #200): the setup of the watchdog's folder, and the
 //! loop that sends the alerts and serves the status page.
 //!
-//! It reads and repairs through `linux` or `mac`. On Windows no such part exists yet (#197): every
-//! reading is `Unknown`, so the policy waits and never says "healthy" of what it did not see. A program that the node's account can write runs only with that account's rights.
+//! It reads and repairs through `linux`, `mac` or `windows`. A program that the node's account can
+//! write runs only with that account's rights.
 
 use crate::alert::{Loopback, Paths, Provision, read_private, write_private};
 use crate::console::Console;
-#[cfg(not(unix))]
-use crate::repair::{CONTROLS, Report};
+#[cfg(unix)]
+use crate::install as system;
 use crate::status::outcome_text;
-#[cfg(not(unix))]
-use crate::{
-    Action, ModelSafety, Observation, Probes, Readiness, RecoveryWindow, RequestResult,
-    ServiceManager,
-};
+#[cfg(windows)]
+use crate::windows::install as system;
 use crate::{FileLedger, Role, Settings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,12 +26,12 @@ ragon-primary-watchdog: alerts and a status page on the primary, with no other R
   setup [--home DIR]  write the sender key and the recipient list, given as JSON on standard input;
                       the first setup needs both, and the home folder of the node's account
   run                 watch, repair, send the alerts and serve http://127.0.0.1:3197/ (the service
-                      runs this; on Windows it only alerts yet)
-  install             as root, after `setup`: copy this program to /usr/local/lib/ragon and start
-                      its service; only on the primary with the switch primary_watchdog on. Run it
-                      again after an update of Ragon
-  uninstall [--purge] as root: remove the service and that copy; --purge removes the key, the
-                      recipient list and the record of repairs too
+                      runs this)
+  install             as root or administrator, after `setup`: copy this program to a folder that no
+                      other account can change and start its service; only on the primary with the
+                      switch primary_watchdog on. Run it again after an update of Ragon
+  uninstall [--purge] as root or administrator: remove the service and that copy; --purge removes
+                      the key, the recipient list and the record of repairs too
   test-alert          ask the running watchdog for one test alert
   --help, --version
 ";
@@ -44,7 +41,7 @@ const INPUT_LIMIT: u64 = 64 * 1024;
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 #[cfg(target_os = "macos")]
 const FOLDER: &str = "/Library/Application Support/ragon-primary-watchdog";
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const FOLDER: &str = "/var/lib/ragon-primary-watchdog";
 
 /// The last file of a setup: with it, the setup is complete.
@@ -59,9 +56,24 @@ struct Install {
 struct Folder(PathBuf);
 
 impl Folder {
+    /// The service's, never one that the environment names.
+    #[cfg(unix)]
+    fn of_the_service() -> io::Result<Self> {
+        Ok(Self(FOLDER.into()))
+    }
+
+    #[cfg(windows)]
+    fn of_the_service() -> io::Result<Self> {
+        crate::windows::install::state().map(Self)
+    }
+
     /// systemd names the unit's `StateDirectory`.
-    fn of_this_machine() -> Self {
-        Self(std::env::var_os("STATE_DIRECTORY").map_or_else(|| FOLDER.into(), PathBuf::from))
+    fn of_this_machine() -> io::Result<Self> {
+        #[cfg(unix)]
+        if let Some(folder) = std::env::var_os("STATE_DIRECTORY") {
+            return Ok(Self(folder.into()));
+        }
+        Self::of_the_service()
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -86,6 +98,8 @@ impl Folder {
     }
 
     fn install(&self) -> io::Result<Install> {
+        #[cfg(windows)]
+        crate::windows::install::check(&self.0)?;
         read_private(&self.file("install.json")).map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -109,30 +123,26 @@ impl Folder {
         Ok(())
     }
 
-    /// A new folder on Windows is readable by every user until an installer protects it.
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     fn protect(&self) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the setup does not support this system yet",
-        ))
+        crate::windows::install::protect(&self.0)
     }
 }
 
 pub fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let words: Option<Vec<&str>> = arguments.iter().map(|word| word.to_str()).collect();
-    let folder = Folder::of_this_machine();
     let done = match words.as_deref() {
-        Some(["setup"]) => setup(&folder, None),
-        Some(["setup", "--home", home]) => setup(&folder, Some(Path::new(home))),
-        Some(["run"]) => run(&folder),
+        Some(["setup"]) => setup(None),
+        Some(["setup", "--home", home]) => setup(Some(Path::new(home))),
+        #[cfg(unix)]
+        Some(["run"]) => run(&mut || {}),
+        #[cfg(windows)]
+        Some(["run"]) => crate::windows::entry::run(run),
         Some(["install"]) => install(),
         Some(["uninstall"]) => uninstall(false),
         Some(["uninstall", "--purge"]) => uninstall(true),
-        Some(["test-alert"]) => folder
-            .install()
-            .and_then(|_| write_private(&folder.request(), b"")),
+        Some(["test-alert"]) => test_alert(),
         Some(["--help"]) => {
             print!("{HELP}");
             Ok(())
@@ -155,44 +165,37 @@ pub fn main() -> ExitCode {
     }
 }
 
-/// The folder is the service's, never one that the environment names.
-#[cfg(unix)]
+fn test_alert() -> io::Result<()> {
+    let folder = Folder::of_this_machine()?;
+    folder.install()?;
+    write_private(&folder.request(), b"")
+}
+
 fn install() -> io::Result<()> {
-    let home = Folder(FOLDER.into()).install()?.home;
-    crate::install::install(settings(&home), role(&home))?;
+    let home = Folder::of_the_service()?.install()?.home;
+    system::install(settings(&home), role(&home))?;
     println!("The watchdog is installed and runs. Its page is http://127.0.0.1:3197/");
     Ok(())
 }
 
-#[cfg(unix)]
 fn uninstall(purge: bool) -> io::Result<()> {
-    crate::install::uninstall(purge.then_some(Path::new(FOLDER)))?;
-    if purge || !Path::new(FOLDER).exists() {
+    let folder = Folder::of_the_service()?.0;
+    system::uninstall(purge.then_some(folder.as_path()))?;
+    if purge || !folder.exists() {
         println!("The watchdog is removed.");
     } else {
         println!(
-            "The watchdog is removed. Its key and records stay in {FOLDER}; `uninstall --purge` removes them."
+            "The watchdog is removed. Its key and records stay in {}; `uninstall --purge` removes them.",
+            folder.display()
         );
     }
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn install() -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "Ragon cannot install the watchdog's service on this system yet",
-    ))
-}
-
-#[cfg(not(unix))]
-fn uninstall(_purge: bool) -> io::Result<()> {
-    install()
-}
-
 /// Setting up again replaces the key, the recipients or both. It never makes a new ledger: a lost
 /// one means that the repairs already spent are unknown, so the watchdog only alerts.
-fn setup(folder: &Folder, home: Option<&Path>) -> io::Result<()> {
+fn setup(home: Option<&Path>) -> io::Result<()> {
+    let folder = Folder::of_this_machine()?;
     let mut text = Vec::new();
     io::stdin().take(INPUT_LIMIT).read_to_end(&mut text)?;
     let given = Provision::read(&text, now()?)?;
@@ -225,15 +228,19 @@ fn setup(folder: &Folder, home: Option<&Path>) -> io::Result<()> {
     write_private(&folder.file("install.json"), &serde_json::to_vec(&install)?)
 }
 
-fn run(folder: &Folder) -> io::Result<()> {
+/// `ready` is called once the setup was found.
+fn run(ready: &mut dyn FnMut()) -> io::Result<()> {
+    let folder = Folder::of_this_machine()?;
     let home = folder.install()?.home;
     let mut console = Console::new(folder.ledger(), folder.paths(&home), Loopback);
     #[cfg(target_os = "macos")]
     let machine = crate::mac::Mac::new(home.clone());
     #[cfg(target_os = "linux")]
     let machine = crate::linux::Linux::new(home.clone());
-    #[cfg(unix)]
+    #[cfg(windows)]
+    let machine = crate::windows::Windows::new(home.clone())?;
     let repairs = crate::repair::Repairs::new(machine);
+    ready();
     let mut said = "";
     loop {
         let settings = settings(&home);
@@ -246,10 +253,7 @@ fn run(folder: &Folder) -> io::Result<()> {
         {
             fs::remove_file(folder.request())?;
         }
-        #[cfg(unix)]
         let outcome = console.step(settings, &mut &repairs, &mut &repairs, now);
-        #[cfg(not(unix))]
-        let outcome = console.step(settings, &mut AlertOnly(&home), &mut Refuse, now);
         let state = outcome_text(outcome);
         if state != said {
             println!("{state}");
@@ -284,53 +288,6 @@ pub(crate) fn role(home: &Path) -> Role {
         Some(Value::String(primary)) if primary.is_empty() => Role::Primary,
         Some(Value::String(_)) => Role::NonPrimary,
         Some(_) => Role::Unknown,
-    }
-}
-
-/// The node on a system without repairs: its role, and nothing else that could be read.
-#[cfg(not(unix))]
-struct AlertOnly<'a>(&'a Path);
-
-#[cfg(not(unix))]
-impl Probes for AlertOnly<'_> {
-    fn role(&mut self) -> Role {
-        role(self.0)
-    }
-
-    fn observe(&mut self) -> Observation {
-        Observation {
-            now: now().unwrap_or_default(),
-            boot: 0,
-            services: [Readiness::Unknown; 5],
-            service_restart_allowed: [false; 5],
-            disk: Readiness::Unknown,
-            model: Readiness::Unknown,
-            window: RecoveryWindow::Unknown,
-            cache_reclaim_allowed: false,
-            group_restart_allowed: false,
-            model_safety: ModelSafety::UnsafeOrUnavailable,
-            update_failure: None,
-            rollback_allowed: false,
-            reboot_allowed: false,
-        }
-    }
-
-    fn report(&self) -> Report {
-        Report {
-            unsupported: true,
-            unavailable: CONTROLS.to_vec(),
-            ..Report::default()
-        }
-    }
-}
-
-#[cfg(not(unix))]
-struct Refuse;
-
-#[cfg(not(unix))]
-impl ServiceManager for Refuse {
-    fn request(&mut self, _action: Action) -> RequestResult {
-        RequestResult::Refused
     }
 }
 

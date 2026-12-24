@@ -110,7 +110,11 @@ class Engine:
             def log_message(self, *_):
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(http.server.ThreadingHTTPServer):
+            # macOS resets a connect that finds the queue full, and the usual one holds five (#1496).
+            request_queue_size = 64
+
+        self.server = Server(("127.0.0.1", 0), Handler)
         self.host = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

@@ -1,6 +1,6 @@
-"""The primary's watchdog (specs/DREAMFERENCE_PRIMARY_WATCHDOG.md, tracker #200) is in every Linux and Mac client.
+"""The primary's watchdog (specs/DREAMFERENCE_PRIMARY_WATCHDOG.md, tracker #200) is in every client.
 
-It is brought and nothing more: its own `install`, run as root with the switch on, starts its service.
+It is brought and nothing more: its own `install`, run as root or administrator with the switch on, starts its service.
 """
 
 import re
@@ -51,8 +51,8 @@ def test_the_release_packs_it_after_its_test_on_the_built_program():
     assert tested < BUILD.index("- name: Package\n")
 
 
-@pytest.mark.parametrize(("system", "built"), [("linux", True), ("darwin", True), ("win32", False)])
-def test_a_build_makes_it_where_it_has_repairs(system, built):
+@pytest.mark.parametrize("system", ["linux", "darwin", "win32"])
+def test_every_build_makes_it(system):
     script = (
         "import importlib, sys; import dreamference.runner.codex_branded_builder as builder\n"
         f"sys.platform = {system!r}; print(importlib.reload(builder).BUILDS_WATCHDOG)"
@@ -60,16 +60,40 @@ def test_a_build_makes_it_where_it_has_repairs(system, built):
     done = subprocess.run(
         [sys.executable, "-c", script], cwd=ROOT, check=True, capture_output=True, text=True
     )
-    assert done.stdout.strip() == str(built)
+    assert done.stdout.strip() == "True"
 
 
-@pytest.mark.parametrize("system", ["linux", "macos"])
+@pytest.mark.parametrize("system", ['target_os = "linux"', 'target_os = "macos"', "windows"])
 def test_the_launcher_makes_it_a_member_of_that_systems_build(system):
     manifest = tomllib.loads((ROOT / "ragon-rs" / "Cargo.toml").read_text(encoding="utf-8"))
     (rule,) = (
         rule for rule, part in manifest["target"].items() if WATCHDOG in part["dependencies"]
     )
-    assert f'target_os = "{system}"' in rule
+    assert system in rule
+
+
+def test_a_windows_release_cannot_lack_it_and_its_installer_brings_it():
+    script = "import runpy; print(runpy.run_path('.github/scripts/package_ragon.py')['WINDOWS_REQUIRED'])"
+    done = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, check=True, capture_output=True, text=True
+    )
+    assert WATCHDOG in done.stdout
+    text = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    assert f'"{WATCHDOG}"' in re.search(r"^    \$Optional = @\((.*)\)$", text, re.M).group(1)
+    assert not re.search(rf"{WATCHDOG}\S* (install|setup)", text)
+
+
+def test_a_windows_build_runs_the_packed_one_against_the_service_manager():
+    text = (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
+    tested = text.index("primary_watchdog_windows.ps1 $watchdog")
+    assert text.index("python .github/scripts/package_ragon.py dist") < tested
+    assert text.index("- name: install.ps1 under Windows PowerShell 5.1") < tested
+
+
+def test_an_update_brings_it_on_every_system():
+    text = (ROOT / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
+    linux_only = text[: text.index('&& !cfg!(target_os = "linux")')].rsplit("if matches!(", 1)[1]
+    assert "MONITOR_COMMAND" in linux_only and "WATCHDOG_COMMAND" not in linux_only
 
 
 def test_a_mac_release_signs_and_notarises_it():

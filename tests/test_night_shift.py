@@ -3636,6 +3636,34 @@ def test_a_task_from_another_machine_runs_in_the_job_sandbox_with_its_own_home(s
     assert run.last_message_path.parent == home
 
 
+def test_a_node_that_cannot_be_asked_for_its_way_holds_back_its_own_task_only(
+    two_nodes, monkeypatch
+):
+    from dreamference.night_shift import NightShiftRemote
+    from dreamference.node.node_job_sender import NodeJobSender
+    from dreamference.node.node_pairing import NodePairing
+
+    night_dir = two_nodes["night"]
+    queue(night_dir, two_nodes["repo"], task_id="20151001-0200-a02")
+    task = {**NightShiftQueue.read(night_dir, "20151001-0200-a02"), "on": "spark-2"}
+    record = {"node": "2222-bbbb", "name": "spark-2", "user": "owner"}
+
+    def no_way(cls, rec, slug):
+        raise LookupError("spark-2 does not answer the check")
+
+    monkeypatch.setattr(NodePairing, "find", classmethod(lambda cls, name, browse=True: record))
+    monkeypatch.setattr(NodeJobSender, "git_url", classmethod(no_way))
+    notes = []
+    assert NightShiftRemote.hand_off(night_dir, [task], notes) == []
+    assert NightShiftQueue.read(night_dir, task["id"])["status"] == "queued"
+    assert any("does not answer the check" in note for note in notes)
+    done = {"status": "done", "result": {"branch": "night/a02"}}
+    NightShiftRemote._bring_back(night_dir, task, record, done)
+    held = NightShiftQueue.read(night_dir, task["id"])
+    assert held["status"] == "sent"
+    assert "does not answer the check" in held["result"]["last_message"]
+
+
 def test_remote_hand_off_collect_and_bring_back_error_branches(two_nodes, monkeypatch):
     from dreamference.night_shift import NightShiftRemote
     from dreamference.node import NodeJobSender, NodePairing

@@ -785,6 +785,41 @@ def test_a_node_whose_pairing_is_not_confirmed_is_not_listed(cluster, capsys):
     assert row()["tested"]
 
 
+@pytest.mark.parametrize("mark", ["unpair_confirmed", "wipe_confirmed"])
+def test_a_node_whose_key_was_given_back_is_neither_asked_nor_given_work(
+    cluster, monkeypatch, capsys, mark
+):
+    """#1961: the record stays while another account of the node still has the key."""
+    cluster.pair(NODE, OTHER)
+    cluster.node(NODE, "a")
+    cluster.node(OTHER, "b")
+    assert NodePoolCheck.run() == 0 and NODE in DoorNodeList.rows()
+    NodePairing._save({**NodePairing.stored(NODE), mark: True})
+    asked, report = [], NodeSelfTest.report
+    monkeypatch.setattr(
+        NodeSelfTest,
+        "report",
+        lambda self, node, *where: asked.append(node) or report(self, node, *where),
+    )
+    capsys.readouterr()
+    assert NodePoolCheck.run() == 0
+    assert NODE not in asked and list(DoorNodeList.rows()) == [OTHER]
+    shown = capsys.readouterr().out
+    assert "gave the key back" in shown and "not found on the network" not in shown
+
+
+@pytest.mark.parametrize("mark", ["unpair_confirmed", "wipe_confirmed"])
+def test_an_unconfirmed_account_that_gave_the_key_back_is_not_to_be_paired_again(
+    cluster, capsys, mark
+):
+    """#1961: the record of an attempt that was taken back stays for the node's other accounts."""
+    cluster.pair(NODE)
+    NodePairing._save({**NodePairing.stored(NODE), "unconfirmed": True, mark: True})
+    assert NodePoolCheck.run() == 0
+    shown = capsys.readouterr().out
+    assert "gave the key back" in shown and "pair it again" not in shown
+
+
 def test_the_builds_of_one_model_are_entries_of_the_matrix():
     assert all(key in MATRIX for builds in SAME_MODEL for key in builds)
     assert NodeSelfTest.shipped(build(SYNC_KEY)) == SYNC_KEY

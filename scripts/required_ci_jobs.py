@@ -182,6 +182,9 @@ def windows_jobs(inputs: dict[str, bool | str], runner_configured: bool) -> list
         for target in WINDOWS_TARGETS
         for name in ("Tools", "ragon", "Install and air gap", "Desktop app")
     )
+    jobs.extend(
+        f"windows / Sidecar archive / {part}" for part in ("Forge", "Voice", "Programs", "Archive")
+    )
     if inputs["windows_engine_runner"] or (
         inputs["windows_x64_runner"] != HOSTED_WINDOWS and runner_configured
     ):

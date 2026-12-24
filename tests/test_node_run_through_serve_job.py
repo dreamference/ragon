@@ -137,6 +137,7 @@ def node_over_ssh_stand_in(tmp_path, monkeypatch):
         "address_fixed": True,
         "user": "owner",
         "ssh_port": 22,
+        "old_way": False,
     }
     NodePairing._save(record)
     repo = tmp_path / "work"

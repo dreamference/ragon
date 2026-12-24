@@ -177,3 +177,18 @@ def test_the_guarded_services_are_tested_with_the_real_service_manager():
             rf' *grep -q "\^test result: ok\. {tests} passed"',
             run,
         )
+
+
+def test_the_ragon_job_runs_the_chat_crates_tests_of_the_hooks_secret():
+    """A Windows-only test that no Linux job compiles; cargo is green for a filter that names none."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
+    )
+    steps = data["jobs"]["ragon"]["steps"]
+    run = next(s for s in steps if s.get("name") == "Launcher tests")["run"]
+    lines = [line.strip() for line in run.splitlines()]
+    command = lines.index("cargo test --release -p ragon-chat --lib hooks::tests::")
+    assert lines[command + 1] == "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+    hooks = (ROOT / "ragon-rs" / "chat" / "src" / "hooks.rs").read_text(encoding="utf-8")
+    tests = hooks.partition("\nmod tests {")[2]
+    assert "fn windows_listener_rejects_a_secret_other_accounts_can_read_or_write()" in tests
