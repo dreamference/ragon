@@ -27,7 +27,7 @@ from dreamference.advisor import (
     link_authorization,
 )
 from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
-from dreamference.advisor.link_binding import PEERS_NAME
+from dreamference.advisor.link_binding import LINK_FILES, PEERS_NAME
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.setup_snapshot import SetupSnapshot
@@ -2695,15 +2695,33 @@ def test_unpair_on_a_full_disk_names_the_disk(windows_pair, monkeypatch, capsys)
 @pytest.fixture
 def closed(monkeypatch):
     """Paths whose files cannot be opened. `chmod(0)` leaves a file readable on Windows."""
-    paths, real = set(), io.open
+    paths, real, unlink, replace_path = set(), io.open, Path.unlink, Path.replace
 
     def opened(file, *args, **kwargs):
         if file in paths:
             raise PermissionError(errno.EACCES, "Permission denied", str(file))
         return real(file, *args, **kwargs)
 
+    def unlinked(path, missing_ok=False):
+        paths.discard(path)
+        return unlink(path, missing_ok=missing_ok)
+
+    def replaced(src, target):
+        paths.discard(Path(target))
+        return replace_path(src, target)
+
     monkeypatch.setattr(io, "open", opened)
+    monkeypatch.setattr(Path, "unlink", unlinked)
+    monkeypatch.setattr(Path, "replace", replaced)
     return paths
+
+
+def _unreadable(path: Path, closed: set[Path]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("stale")
+    path.chmod(0)
+    if os.name != "posix" or os.access(path, os.R_OK):
+        closed.add(path)
 
 
 @pytest.fixture
@@ -2729,6 +2747,34 @@ def test_unpair_can_leave_an_unused_peer_file_in_place(inert, closed, capsys, av
     assert PEER_TAG not in NodeServe.authorized_keys().read_text()
     closed.clear()
     assert inert.read_text() == "ssh-ed25519 AAAApeer"
+
+
+@pytest.mark.parametrize("name", [*LINK_FILES, "state.json"])
+def test_setup_replaces_an_unreadable_unused_link_file(env, closed, name):
+    """#1588: a new setup replaces an earlier setup's unreadable left-over file."""
+    stale = env.root / name
+    _unreadable(stale, closed)
+    with pytest.raises(PermissionError):
+        stale.read_bytes()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    assert AdvisorState.read(env.root).installed
+    assert (env.root / "link.key").read_text() == "PRIVATE-OWN"
+    assert (env.root / PEERS_NAME).read_text() == "ssh-ed25519 AAAApeer\n"
+    assert (env.root / "link.bind").read_text().strip()
+    if os.name == "posix":
+        assert (stale.stat().st_mode & 0o777) == 0o600
+
+
+def test_a_failed_setup_clears_an_unreadable_left_over_link_file(env, closed):
+    """#1588: an unused link file is not put back when a new setup fails."""
+    assert run(env, "text-only", "on") == 0
+    (env.root / "link.key").write_text("stale")
+    _unreadable(env.root / PEERS_NAME, closed)
+    _unreadable(env.root / "link.bind", closed)
+    env.engine = FailingEngine()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert recorded(env) == {"state.json"}
+    assert AdvisorState.read(env.root).previous_target == DESKTOP
 
 
 @pytest.mark.parametrize("request_line", ["revoke-push", "cluster-leave", "certificate", "wipe"])
