@@ -112,6 +112,17 @@ fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
     Some(primary.unwrap_or_default())
 }
 
+/// The id of the primary that this machine's installed node follows, as its service tells every
+/// account; empty when it cannot be told. None when it follows nobody, and without such a service.
+pub fn service_primary() -> Option<String> {
+    service_primary_in(installed_now())
+}
+
+/// [`service_primary`] of the node that is `installed`.
+pub fn service_primary_in(installed: Installed) -> Option<String> {
+    told(installed, Path::new(""), &usual_places(), false).map(Result::unwrap_or_default)
+}
+
 /// What a server that no service started learns of its node: from the installed service, which is
 /// taken for the one with the `usual` places when it cannot be found out, else from the `home` of the person who
 /// runs a node here (`without_python`; elsewhere the settings say it).
