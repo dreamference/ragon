@@ -1,5 +1,7 @@
 # Enterprise sign-in for Ragon 0.9.11
 
+> **Part 2 (§10–§18)** adds SCIM provisioning and roles from directory groups for 0.9.13. Its §10 lists the sentences of Part 1 that it replaces.
+
 **Decided by the owner on 16 December 2026; in 0.9.11, which it holds.** A customer can use its existing identity provider to sign people into Ragon. The primary still owns every account and issues every Ragon credential. The owner's ten rulings of 16 December are in §9; where they differ from the first proposal they win, and the text below is written to them. Where a ruling is looser than the security default first proposed, §9 states the consequence for a buyer's security team in one sentence. The build started on 16 December (§8).
 
 ## 1. Purchase decision and release scope
@@ -205,3 +207,416 @@ One agent-day is one focused day of one worker. The estimate covers the ruled sc
 | 8 | Sensitive actions need only the existing Admin second step (password re-entry), no fresh provider sign-in. | A stolen live session of a company-only user can pair a phone, and an Admin action is protected by the local password rather than a fresh provider sign-in. |
 | 9 | Brought forward into 0.9.11: lockout and rate limits; refresh-token rotation and signing-key rollover; a local password policy when enterprise sign-in is on (§6). Kept in 3.0: node certificate rotation, fleet PKI, smart cards. | With enterprise sign-in Off, local passwords may still be empty. |
 | 10 | Enterprise sign-in is in 0.9.11 and holds it; the build starts now on the capacity there is. | — |
+
+# Part 2: directory provisioning (SCIM) and roles from directory groups, for 0.9.13
+
+**Decided by the owner on 24 December 2026; specification only, nothing built.** Part 1 (§1–§9) describes 0.9.11 and stays as it is. This part adds a SCIM 2.0 service, a third role (viewer) and roles that follow the customer's directory groups. The four rulings are in §18, the questions still open in §17, each with the default this text is written to. Tracker: [#2232](https://github.com/dreamference/ragon-tracker/issues/2232) (SCIM) and [#2233](https://github.com/dreamference/ragon-tracker/issues/2233) (roles).
+
+In §11 and §12 a rule has a number (S for SCIM, R for roles) and one MUST; §15 names one test for each. A SHOULD has no gate test.
+
+## 10. What changes and what was decided
+
+| Where in Part 1 | From 0.9.13 |
+|---|---|
+| §1 item 1, the SCIM row of §1, ruling 2 of §9 | Users and Groups are pushed over SCIM (§11). One provider per primary, no SAML and no LDAP stay. |
+| §1 item 2, the groups row of §1, §4.1 "external role and group claims are ignored", ruling 4 of §9 | A mapping set by an admin gives the roles admin, user and viewer from the groups in the sign-in token (§12). Quota groups stay local. With no active mapping, Part 1 applies unchanged. |
+| §2 "no … group privilege claim is required", §7 "Group and admin claims grant nothing" | True while no mapping is active. With one, only the mapped values count. |
+| §4.2, "Local administrators", ruling 7 of §9 | Means an admin whose role was given in Ragon (R3). An admin made by a group is not a local administrator. |
+| §4.3 "Log only … never … group lists" | Stays. The journal names only the mapped group that decided a role. |
+
+**The one idea to keep in mind.** SCIM says *who exists and who is switched off*. The token says *what a person may do*. A push takes access away at once; it never raises a role.
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | The role comes only from the token, at sign-in and at each re-check. Pushed groups are stored, shown in Admin and cause an immediate re-check when a person leaves a mapped group. | Ruling 2, and question 1 of §17. A stolen SCIM token then cannot make an admin. |
+| D2 | A provisioned person and a sign-in are joined by one immutable identifier the customer's provider puts in both places, never by name or mail. | Names and addresses are reused. Microsoft says not to identify a person by them ([ID token claims](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference)). |
+| D3 | A push never attaches to an account that already exists in Ragon, except one already linked to the same identifier. | Ruling 5 of §9: linking needs proof on both sides. |
+| D4 | An answer that cannot be read is not "no groups". It changes nothing. | Demotion revokes scoped Admin keys for good; a wrong one cannot be undone. |
+| D5 | SCIM comes in through the existing web origin. No new listener, port or certificate. | §5 of Part 1. |
+| D6 | SCIM does not replace the re-check. | Pushes stop without a word when a job is paused, quarantined or cut off. |
+| D7 | A person who signs in before being provisioned is still let in, as in 0.9.11. | Pushes arrive minutes later; assignment at the provider stays the gate. |
+| D8 | No call to Microsoft Graph or to the Okta API. | It would need a directory-read permission and, for a disconnected site, an outside address. |
+| D9 | The numbers in S24, S26, S27, R17 and R18 are first choices, not measurements. | They are constants in one place and can change after the tenant tests of §15.3. |
+
+## 11. SCIM 2.0 service on the primary
+
+### 11.1 Address, connection and token
+
+The base address is `https://<primary web origin>/scim/v2`. `ragon web` forwards it to the accounts service, as it does `/auth/enterprise/*`. **Admin → Accounts → Directory** shows the address to copy, the provider kind (Entra ID, Okta, other), the identifier in use (§11.4), the token's age, the last push and its result, counts of people and groups, and people who need attention. There is one connection, because there is one provider (ruling 2 of §9); the storage has a connection ID so that a second one needs no migration.
+
+* **S1.** Only the primary MUST serve `/scim/v2`; a secondary, and a primary with accounts off or with no connection, answers 404.
+* **S2.** Every request, discovery included, MUST carry the connection's bearer token over HTTPS; anything else gets 401 and no other detail. A session, a model key and an Admin key are refused here.
+* **S3.** Creating, rotating and revoking a token MUST need a live human Admin session and the second step, and is audited.
+* **S4.** The token MUST be at least 256 random bits, shown once and stored only as a SHA-256 digest.
+* **S5.** Rotation MUST keep the old token working for a chosen overlap of 0 to 72 hours (24 by default); revoking ends it at once.
+* **S6.** The token MUST open `/scim/v2` and nothing else: no model, no Admin, no account page.
+
+A token has no automatic end date: an expired one would quietly stop deactivations. Admin SHOULD show an amber line when it is older than 12 months. The web origin has to offer TLS 1.2, the only version Entra ID's guide accepts, next to 1.3 ([Entra SCIM guide](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups)).
+
+### 11.2 Endpoints
+
+| Path under `/scim/v2` | Methods | Notes |
+|---|---|---|
+| `/ServiceProviderConfig` | GET | `patch` true; `bulk`, `sort`, `etag` and `changePassword` false; `filter` true, 200 results at most; scheme `oauthbearertoken` |
+| `/ResourceTypes`, `/Schemas` (and one by ID) | GET | User, enterprise extension, Group; only the attributes of §11.3 |
+| `/Users` | GET, POST | list, filter, page; create |
+| `/Users/{id}` | GET, PUT, PATCH, DELETE | |
+| `/Groups` | GET, POST | as above |
+| `/Groups/{id}` | GET, PUT, PATCH, DELETE | |
+
+* **S7.** Answers and errors MUST follow RFC 7644: `application/scim+json`, the list, error and patch envelopes, `scimType` where the RFC names one, 201 with the full resource on create, 200 with zero results for no match. `application/json` is accepted in requests. [RFC 7644](https://datatracker.ietf.org/doc/html/rfc7644) · [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html)
+* **S8.** A request MUST see only what this connection created. Local accounts, service accounts and people who signed in without being provisioned are never listed, counted or named, and a conflict with one of them is not told to the client.
+* **S9.** `/Bulk`, `/Me`, `/.search` and an unknown path MUST answer 404 or 501 and change nothing. An unknown query parameter is ignored (Entra ID's `aadOptscim062020` arrives as one).
+
+### 11.3 What the two providers send
+
+Only what these pages document is claimed here; §15.3 checks the rest on real tenants.
+
+| | Entra ID | Okta |
+|---|---|---|
+| Finds a person | `filter=userName eq "…"` or `externalId eq "…"`; operators `eq` and `and` | `filter=userName eq "…"`; pages with `startIndex` and `count` |
+| Changes a person | PATCH; `op` as `Add`, `Replace`, `Remove` | custom app: PUT of the whole person; catalogue app: PATCH for active and inactive |
+| Switches off | PATCH `active`; without the compatibility flag its value is the text `"False"` | PUT with `active: false`, or PATCH `{"op":"replace","value":{"active":false}}` with no `path` |
+| Deletes a person | DELETE after the directory's own hard delete | never |
+| Finds a group | `filter=displayName eq "…"` with `excludedAttributes=members` | `filter=displayName eq "…"` |
+| Changes members | PATCH; removal as `path: "members"` with a `value` list, or with the flag as `members[value eq "…"]` | PATCH add, `members[value eq "…"]` removal or full `replace`; PUT with every member |
+| Nested groups | not provisioned | — |
+| Also | with the flag, a `replace` with no `path` and keys such as `"name.givenName"`; expects 204 for a group PATCH | sends a placeholder `password`; waits on 429 only for a whole number of seconds in `Retry-After` |
+| Source | [guide](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups) · [known differences](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-config-problem-scim-compatibility) · [how it works](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/how-provisioning-works) | [SCIM 2.0 reference](https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/) · [concepts](https://developer.okta.com/docs/concepts/scim/) |
+
+**Stored for a person:** `id` (made by Ragon), `externalId`, `userName`, `displayName`, `name.givenName`, `name.familyName`, the work mail address, `active`. **For a group:** `id`, `externalId`, `displayName`, `members`. Everything else is accepted and dropped, so the customer SHOULD remove other attribute mappings. Stored apart from `users`: a SCIM `userName` is often a mail address, which a Ragon username cannot be.
+
+* **S10.** Filters MUST support `eq` on `userName`, `externalId`, `id` and `emails[type eq "work"].value` for people, and on `displayName`, `externalId`, `id` and `members` for groups, joined by `and`; any other filter gets 400 `invalidFilter`, never an unfiltered list. `userName` and `displayName` compare without case, identifiers exactly.
+* **S11.** PATCH MUST accept every form in the table: `op` in any case, a missing `path`, dotted keys, `emails[type eq "work"].value`, the URN paths of the enterprise extension, both member removals, and `active` as a boolean or as the text `"True"` or `"False"` in any case. Another value for `active` is 400 `invalidValue`.
+* **S12.** One PATCH MUST apply completely or not at all.
+* **S13.** A PUT or PATCH that leaves out `externalId` MUST keep the stored one. A PUT that leaves out `active` keeps the stored state: a missing field never switches anybody on or off.
+* **S14.** `password` MUST be dropped before anything is stored, logged or echoed.
+* **S15.** Paging MUST use integers and a stable order, 100 results by default and 200 at most. Inactive people are listed; deleted ones are not. `excludedAttributes=members` is honoured.
+* **S16.** Repeating a request MUST give the same state: a second deactivation or member removal succeeds and does nothing; a POST with the `externalId` or `userName` of a live record is 409 `uniqueness`. Two simultaneous POSTs make one record.
+* **S17.** A member that is not a person of this connection MUST be refused with 400 `invalidValue`, a group as a member included. A failed request leaves the member list as it was.
+
+### 11.4 Joining a provisioned person to a sign-in
+
+A link stays keyed by `(iss, sub)` (§4.1). The connection adds one claim name, the **identifier claim**, whose value must equal the pushed `externalId`.
+
+| Provider | Identifier claim | `externalId` has to be | What the admin sets |
+|---|---|---|---|
+| Entra ID | `oid`; `sub` differs per application and is not pushed. `oid` needs the `profile` scope, which Ragon already asks for | the object ID | In the attribute mapping, map `objectId` to `externalId`. The default sends `mailNickname`, which does not work here |
+| Okta | `sub`, the Okta user ID | the Okta user ID | Nothing. SCIM needs an app that offers it: one made in the new integration wizard, or a second app beside the OIDC app ([wizard](https://help.okta.com/en-us/content/topics/apps/apps_app_integration_wizard_scim.htm)) |
+| Other | `sub`, or another claim the admin names | the same value | Checked by the test below |
+
+* **S18.** The join MUST be an exact comparison of that claim with `externalId`, under the configured issuer. The same mail address or name with another identifier joins nothing and shows an amber line with both records.
+* **S19.** A person created without `externalId`, or for Entra ID with one that is not a GUID, MUST be refused with 400 `invalidValue` and a sentence naming the mapping to correct. Otherwise every person would arrive and nobody would match.
+* **S20.** Once a sign-in has joined a record, its `externalId` MUST NOT change (400 `mutability`); before that a correction is accepted.
+* **S21.** A push MUST NOT attach to an existing account by name or mail. It attaches by itself only when an existing link already carries the same identifier. Links from 0.9.11 have none stored: the next sign-in or re-check adds it.
+
+**Creating the account.** The POST stores the directory record and, in the same transaction, creates a user with no local password. The local username is derived from the part of `userName` before `@` under today's rules (32 characters, letters, digits, `.`, `_`, `-`). If the name is taken or nothing usable is left, the record waits as **needs a name** and the POST still succeeds; at first sign-in the person chooses a name or links the existing account with proof on both sides (§4.1). Later changes of name or mail change labels only, never the Ragon username, which homes and history use.
+
+* **S22.** A push MUST NOT create an admin, a second account for a joined identifier, or an account for an identity on the deny list (§4.1). For a removed or denied identity the record is stored, no account is made, and Admin shows it.
+
+**Test in Admin.** *Test the directory* pairs one real sign-in with one pushed person and says "match", or shows both identifiers and the setting to correct. It turns green only after a match.
+
+### 11.5 Switching off, switching on, deleting
+
+* **S23.** `active: false` and DELETE MUST take effect before the 2xx is sent: in one transaction the endings of a refused re-check (§4.2: sessions, refresh tokens and pending approvals end; keys and bindings are suspended) and a mark **switched off by the directory**. This also works for a person who has never signed in and so has no link. Gate caches age out within 60 seconds.
+* **S24.** The primary MUST then re-check that person at once, and again after 15 minutes when the first answer was *Yes* or *Unknown*. The same happens when a push removes a person from a mapped group, replaces the member list without them, or deletes the group. A *Yes* never lifts the directory's mark.
+* **S25.** Only `active: true` from the directory, or an admin with the second step, MUST lift that mark. A company sign-in does not, unlike the provider's own suspension (§4.2). The two marks are stored apart and a person needs both gone. After 30 days suspended keys and bindings are revoked for good, as in §4.2; switching on later gives the account back, not the keys.
+
+**Password sign-in.** A person suspended by either mark must also be refused with a local password, unless they are a local administrator (R3). On the 0.9.12 code this is not so; [#2236](https://github.com/dreamference/ragon-tracker/issues/2236) comes first in §16.
+
+**DELETE** is a deactivation that also hides the record: later requests for that ID get 404 and its `userName` is free again. The account, chats, usage and history stay until an admin removes the account (§4.3). A POST with the same `externalId` brings the same account back.
+
+**Hold.** One wrong assignment rule can switch off a whole company.
+
+* **S26.** When pushes within 60 minutes would switch off more than 20 % of the connection's active people and at least three, that push and later ones MUST be stored and answered with success, but their endings wait: Admin and node health show a red line until an admin confirms or releases them with the second step. Endings already applied stand. An admin can end one held person at once. The re-checks of S24 count in the same hold.
+
+### 11.6 Limits, audit and modes
+
+* **S27.** Limits MUST be enforced as follows: 20 requests a second with a burst of 100 per connection, then 429 with a whole number of seconds in `Retry-After`; ten wrong tokens in ten minutes block that source for 15 minutes (429); 4 MiB per body, for this path only (the accounts service's limit of 64 KiB stays elsewhere); 10,000 members in a group, 20,000 people and 2,000 groups in a connection. Over a size limit: 413, nothing stored.
+* **S28.** Every change MUST write one journal line with the connection, the operation, the record ID, the local username if there is one and the result. Refused tokens, limits, holds, conflicts and token changes are recorded too. Never a token, a mail address, an attribute value, a body or a member list. Reads are counted, not listed.
+
+| Mode (§5) | A push creates | A push switches off or deletes | Roles (§12) |
+|---|---|---|---|
+| Off | Records only. Accounts are made for them when the mode changes, after a preview | In full, at once | Nobody's role changes |
+| Optional | Accounts | In full, at once | Followed |
+| Required | Accounts | In full, at once | Followed |
+
+* **S29.** The mode MUST have exactly the effects of this table; changing the mode never switches a person on. A primary whose federation has failed (§4.1) still accepts deactivations.
+* **S30.** After a restore from backup the connection MUST be marked **resync needed**: the restored token is refused, an admin makes a new one, everyone is re-checked at once, and Admin tells the admin to restart provisioning at the provider. A person switched off after the backup was made could otherwise come back.
+
+### 11.7 When nothing is pushed
+
+Entra ID runs about every 40 minutes, slows a failing job to once a day and stops it after about four weeks; "at once" starts when the push arrives. Admin therefore shows the time of the last push, and the operator guide says that disabling the person at the provider remains the way to offboard (§4.2).
+
+A site with no way in from the internet has two choices. An agent inside the network, [Entra's](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/on-premises-scim-provisioning) or [Okta's](https://help.okta.com/en-us/content/topics/provisioning/opp/opp-main.htm), carries the pushes: it calls out to the provider and reaches the primary locally, and must trust the primary's CA. A site with no internet at all needs a directory product inside that pushes SCIM; without one there is no provisioning, and first sign-in, the re-check and §12 work as they do with it. Keycloak does not push: its SCIM API receives ([Keycloak release notes](https://www.keycloak.org/docs/latest/release_notes/index.html)). Ragon opens no connection of its own for SCIM.
+
+## 12. Roles from directory groups
+
+### 12.1 Three roles
+
+The roles are `admin`, `user` and `viewer`. They can also be given by hand, with enterprise sign-in Off too.
+
+| May | admin | user | viewer | Checked today at |
+|---|---|---|---|---|
+| Sign in to the web page; see and sign out own sessions; export or delete own account | yes | yes | yes | accounts service |
+| Use a model: `/v1/*`, chat, terminal, desktop, jobs, remote control | yes | yes | **no** | model gate, `ragon web` |
+| Make a model key; pair a phone, bridge or device | yes | yes | **no** | accounts service |
+| Use the Forge | yes | yes | **no** | Forgejo sign-in |
+| See own usage | yes | yes | yes | accounts service |
+| See everyone's usage (counts), the overview and its history | yes | no | **yes** | Admin admission |
+| See the list of people, their role and their sign-in sessions (device, time) | yes | no | **yes** | Admin admission |
+| See the sign-in journal and the Admin audit | yes | no | **yes** | Admin admission |
+| Export the audit; read node logs, settings, traces, mail or diagnostics | yes | no | **no** | Admin admission |
+| Change anything in Admin; make a scoped Admin key | yes | no | **no** | Admin admission, second step |
+| Read another person's conversation | no | no | **no** | not offered anywhere in Admin: counts only |
+
+The viewer's Admin is a **list of allowed actions**, not "everything marked read": `gmail.read`, `node.logs`, `settings.get` and `diag.bundle` are reads as well. The list is `dashboard.summary`, `metrics.history`, `node.user.list`, `node.user.usage`, `node.user.sessions`, `node.user.log` and `audit.search`. When a list of running model sessions exists it joins with IDs, person, times and counts only.
+
+* **R1.** `ragon web` MUST admit a viewer only to those actions, their own account pages and sign-in; any other Admin action answers 403 and a new action is closed to viewers until it is added to the list. Answers to a viewer leave out phone numbers, key labels, network addresses and links to conversations.
+* **R2.** The primary MUST refuse a viewer's credentials for model use, and an older member must not let them through. The gate asks the primary who the bearer is; the primary answers 403 `viewer_no_work` unless the question says that the asker knows roles. So a member that has not been updated refuses viewers instead of serving them.
+
+A viewer's existing keys and bindings are suspended, not revoked, and work again when the person becomes a user. Their chats are kept. The role in the access token (`chatgpt_plan_type`) can be an hour old: it is a label and never decides anything. A viewer has no second step and needs none; after 30 idle minutes the viewer pages ask for a new sign-in instead of a password.
+
+### 12.2 Local administrators
+
+* **R3.** Every account MUST record where its role came from, `local` or `directory`. A **local administrator** is an active human admin with a local role and a password that meets §6.3. All admins that exist at the upgrade are `local`.
+* **R4.** At least one local administrator MUST remain. Removing, demoting, handing to the directory or taking the password of the last one is refused on every path: Admin, command line, own-account deletion, mapping, SCIM, import. The check and the change are one transaction. An admin made by a group does not count.
+* **R5.** A mapping or a push MUST NOT change the role of a local administrator. An admin can hand one over with *Let the directory decide*, subject to R4.
+* **R6.** In Required only a local administrator MUST be able to sign in with a password. An admin made by a group uses the company sign-in.
+* **R7.** The password of the last local administrator MUST be changeable only by that person or at the primary's console.
+
+A SCIM deactivation of a local administrator ends sessions, keys and bindings, and keeps password sign-in with the red line of §4.2.
+
+**An admin made by a group has no local password**, and the second step is a password (ruling 8 of §9).
+
+* **R8.** Such an admin MUST be limited to reading Admin until they have set a password that meets §6.3, right after a company sign-in with `max_age=0`. The password serves only the second step (R6). Two people from the directory can then never share a second step that nobody chose.
+
+### 12.3 The mapping
+
+**Admin → Accounts → Roles.** One active mapping per primary: `role_mapping(claim, default_role, extra_scope, revision, state)` and rows `role_mapping_rows(revision, value, label, role)`, state `staged` or `active`. `users` gets `role_source`; `enterprise_role_readings(user_id, revision, matched_values, token_iat, read_at, result)` keeps the last reading.
+
+| Provider | Claim | A row's value | Setup | Joined to a pushed group by |
+|---|---|---|---|---|
+| Entra ID | `groups` | the group's object ID | Choose **Groups assigned to the application** ([group claims](https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/how-to-connect-fed-group-claims)). Nested groups do not count then | `externalId` (default mapping: `objectId`) |
+| Entra ID, app roles | `roles` | the role's value | Works without group IDs | not joined: a push causes no re-check |
+| Okta | `groups` | the group's name | Add a groups claim whose filter matches only the groups for Ragon; some set-ups need the scope `groups` ([groups claim](https://developer.okta.com/docs/guides/customize-tokens-groups-claim/)) | `displayName` |
+| Keycloak | any name | name or path as its mapper sends it | A group membership mapper for the ID token | no pushes |
+
+* **R9.** Changing the claim, scope, rows or default role MUST need a live human Admin session and the second step, and is audited with the old and new rows. An Admin key cannot do it.
+* **R10.** The highest role among the matching rows MUST win: admin, then user, then viewer. With no match the default role applies: `user`, or `viewer` if chosen, never `admin`. Values compare exactly, case included. No role means "no access"; that is the assignment claim of §4.2.
+* **R11.** Only the mapped values that matched MUST be stored, shown or logged, never the person's other groups.
+
+**Preview.** A mapping starts staged. *Preview* re-checks everyone against it and lists who would become admin, user or viewer, who stays, who could not be read and who is local.
+
+* **R12.** Activation MUST be refused unless the preview belongs to the same revision and is under an hour old, the claim was read for the admin who asks or for at least one other person, and one local administrator exists. It applies exactly the shown changes; a person whose reading has changed since is left for the next re-check.
+
+### 12.4 Reading the claim
+
+The claim is read from the validated ID token, and from the userinfo answer when the ID token lacks it. Both must name the same subject (§3).
+
+| The answer has | Read as | Effect |
+|---|---|---|
+| the claim, a list or one text, also empty | known | the mapping applies |
+| no claim, and the overage mark (`_claim_names` with `groups`, or `hasgroups`) | not readable | nothing changes; amber line on the person |
+| no claim, no mark | not readable until R14 decides | |
+| any other type | not readable | nothing changes; amber line |
+| *Unknown* in the sense of §4.2 | not readable | nothing changes; red line as today |
+
+* **R13.** A claim that is not readable MUST change no role. A person who signs in for the first time with one gets the default role.
+* **R14.** A missing claim with no mark MUST count as "no groups" only when the same provider revision delivered the claim for somebody else in the same round, or, for a check outside a round, for one of up to three others checked for this purpose. If nobody has it, the provider has stopped sending it: nothing changes and a red line says so. An admin can confirm with the second step that a named person really has no group.
+* **R15.** A reading MUST NOT replace one from a token with a later `iat`. The time limits of §3 apply, 60 seconds of skew included.
+
+**Entra ID above 200 groups.** The token then has no group list, only a pointer to Microsoft Graph ([token claims](https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference)). Ragon does not follow it (D8). *Groups assigned to the application* avoids it. **Okta above 100 matching groups** fails the whole request ([OAuth overview](https://developer.okta.com/docs/api/openapi/okta-oauth/guides/overview/)). If that failure arrives as `invalid_grant`, Ragon cannot tell it from a refused person and §4.2 ends their access; hence the narrow filter, and a line in §15.3 to record the real error.
+
+### 12.5 When a role changes
+
+* **R16.** The role MUST be decided at every company sign-in, before the session is issued, and at every re-check. In a round, changes are applied when the round closes, together with its endings; checks outside a round apply theirs at once. A password sign-in reads no claim and changes no role.
+* **R17.** When one round, or checks and sign-ins outside a round within one interval, would change the role of more than 20 % of linked people and at least three, or would demote every admin made by a group when there are two or more, the changes MUST be held, up or down: `users.role` stays as it is and a red line asks an admin to confirm or drop them with the second step. A person whose first sign-in creates the account does not count.
+* **R18.** A new role MUST take effect on live sessions: in Admin at the next request, at every gate within 60 seconds. Nobody is signed out for it.
+* **R19.** Demotion from admin MUST revoke that person's scoped Admin keys for good, as today, and end open Admin changes that are not yet confirmed. Model keys stay for a user and are suspended for a viewer. Promotion brings back suspended model keys, never Admin keys.
+* **R20.** Every role change MUST be audited with the old and new role, the deciding row's label, the mapping revision and the cause (sign-in, round, push, admin), and shown on the person's Admin page.
+
+**Mode and removal.** In Off no claim is read and roles stand. Turning the mapping off, or removing the provider, lists the people whose role came from it.
+
+* **R21.** Turning the mapping off or removing the provider MUST make each listed admin a user, unless the acting admin keeps that person as a local administrator, which needs a password that meets §6.3. Users and viewers keep their role as a local one.
+
+**Setting a role by hand** on a person the mapping governs makes the role `local` until *Let the directory decide* is chosen.
+
+## 13. What is not in the first version
+
+| Left out | Why |
+|---|---|
+| Custom roles and single permissions | Three roles answer the request. A permission editor needs its own model, screens and tests for each action. |
+| Directory groups to quota groups | Nobody asked; limits stay local (§4.1). The mapping rows leave room for it. |
+| SAML | As in §1: a second protocol. A customer's broker can offer OIDC. |
+| LDAP and Active Directory bind | As in §1: Ragon would handle directory passwords. A local OIDC provider can front the directory. |
+| Several providers or connections | One provider per primary stands. Precedence between two directories is an open problem of its own. |
+| SCIM for devices and service accounts | Nodes and devices pair with their own keys; no provider above pushes them. |
+| Nested groups, `/Bulk`, sorting, ETags, password changes, SCIM `roles` | Neither provider needs them here, and a pushed role would break D1. |
+| Following Entra's overage pointer | D8. |
+| Ragon as a SCIM client | Ragon is not a source of people for other systems. |
+
+## 14. Threats and failure cases
+
+| Case | What happens | Rule |
+|---|---|---|
+| The SCIM token is stolen | The thief can read the pushed names and mail addresses, switch people off and create plain users. They cannot raise a role, sign in as anyone, or see local accounts. Mass deactivation is held. Rotate, then restart provisioning. | S2, S6, S8, S22, S26, S28 |
+| Token guessing | 256 bits; blocked after ten wrong ones | S4, S27 |
+| Someone in the directory changes their mail to a colleague's | Nothing joins by mail or name | S18, S21 |
+| A person's name is given to a new employee | New identifier, new account; the old one is untouched | S16, S18, S20 |
+| The provider maps the wrong attribute to `externalId` | Refused with the correction named (Entra ID), or found by the test before use | S19 |
+| A mapping would demote every admin | Preview shows it, the hold stops it, the local administrator is not governed by it | R4, R5, R12, R17 |
+| A mapping would make everyone an admin | Preview and hold work in both directions; a new admin without a password only reads | R8, R12, R17 |
+| Whoever runs the directory puts themselves in the admin group | They become an admin. This is what ruling 3 allows: the mapped group is as powerful as Ragon's admin, and the customer has to guard it so. The change is audited, and the last local administrator stays out of reach. | R4, R7, R20 |
+| The provider stops sending the claim, or sends the overage mark | Nothing changes; amber or red line | R13, R14 |
+| An Okta group is renamed, or another gets the old name | The row stops matching, or matches the wrong group. Admin shows an amber line when a mapped name disappears from the pushed groups. Give the group a protected name. | R17, R20 |
+| The provider cannot be reached | Roles and access stay (§4.2). A deactivation still works, because it is a push. | R13, S23 |
+| A push is lost, late or repeated | State is set, not counted; the re-check finds a leaver within its interval | S16, S24 |
+| An old token or answer is replayed | Nonce and code rules of §3; an older reading never wins | R15 |
+| The primary's clock is wrong | 60 seconds are tolerated; beyond that sign-in fails and roles stay | R13, R15 |
+| A re-check runs before the provider has noticed the change | A second check after 15 minutes, then the normal round | S24 |
+| Two admins demote each other at the same moment | One transaction wins; one local administrator remains | R4 |
+| A leaver keeps an old local password | Refused while suspended | #2236, S25 |
+| A backup brings a leaver back | New token, full re-check, restart of provisioning | S30 |
+| One member of the fleet is not updated | It refuses viewers | R2 |
+| Very large or malformed bodies | Refused before parsing past the limit; nothing stored | S12, S27 |
+
+## 15. Tests
+
+### 15.1 One test for each rule
+
+Files: `tests/test_accounts_scim.py` (S), `tests/test_accounts_roles.py` (R), with a controlled clock and a fake provider. R1 also has a Rust test in `ragon-rs/web`, and R2 one in the gate's tests, under the same name.
+
+| Rule | Test |
+|---|---|
+| S1 | `test_only_the_primary_with_a_connection_serves_scim` |
+| S2 | `test_every_request_needs_the_connection_token` |
+| S3 | `test_token_changes_need_a_human_admin_and_the_second_step` |
+| S4 | `test_token_is_shown_once_and_stored_as_a_digest` |
+| S5 | `test_rotation_overlap_ends_and_revoke_is_immediate` |
+| S6 | `test_scim_token_opens_nothing_else` |
+| S7 | `test_answers_follow_the_rfc_envelopes_and_codes` |
+| S8 | `test_only_records_of_the_connection_are_visible` |
+| S9 | `test_unsupported_paths_change_nothing_and_unknown_parameters_are_ignored` |
+| S10 | `test_filters_supported_and_refused` |
+| S11 | `test_patch_accepts_every_documented_form` |
+| S12 | `test_patch_is_all_or_nothing` |
+| S13 | `test_missing_external_id_or_active_keeps_the_stored_value` |
+| S14 | `test_password_is_never_stored_logged_or_echoed` |
+| S15 | `test_paging_is_stable_and_capped` |
+| S16 | `test_repeated_and_simultaneous_requests_give_one_state` |
+| S17 | `test_unknown_or_nested_members_are_refused` |
+| S18 | `test_join_is_exact_on_the_identifier_claim` |
+| S19 | `test_unusable_external_id_is_refused_with_the_correction` |
+| S20 | `test_external_id_is_fixed_after_the_join` |
+| S21 | `test_push_never_attaches_by_name_or_mail` |
+| S22 | `test_push_creates_no_admin_no_double_and_no_denied_account` |
+| S23 | `test_deactivate_and_delete_end_access_before_the_answer` |
+| S24 | `test_leaving_a_mapped_group_or_deactivation_rechecks_at_once` |
+| S25 | `test_company_sign_in_does_not_lift_the_directory_mark` |
+| S26 | `test_mass_deactivation_is_held` |
+| S27 | `test_scim_limits` |
+| S28 | `test_journal_lines_hold_no_personal_values` |
+| S29 | `test_each_mode_has_the_effects_of_the_table` |
+| S30 | `test_restore_requires_a_new_token_and_a_full_recheck` |
+| R1 | `test_viewer_sees_only_the_listed_actions` |
+| R2 | `test_viewer_is_refused_by_new_and_old_gates` |
+| R3 | `test_role_source_and_upgrade` |
+| R4 | `test_one_local_administrator_remains_on_every_path` |
+| R5 | `test_mapping_and_push_leave_local_administrators_alone` |
+| R6 | `test_only_local_administrators_use_a_password_in_required` |
+| R7 | `test_last_local_administrators_password_is_protected` |
+| R8 | `test_directory_admin_reads_only_until_a_password_is_set` |
+| R9 | `test_mapping_changes_need_a_human_admin_and_the_second_step` |
+| R10 | `test_highest_role_wins_and_the_default_is_never_admin` |
+| R11 | `test_unmapped_groups_are_not_stored_or_logged` |
+| R12 | `test_activation_needs_a_fresh_preview` |
+| R13 | `test_unreadable_claim_changes_no_role` |
+| R14 | `test_missing_claim_counts_only_when_others_have_it` |
+| R15 | `test_older_token_never_replaces_a_newer_reading` |
+| R16 | `test_role_is_decided_at_sign_in_and_recheck` |
+| R17 | `test_mass_role_change_is_held_both_ways` |
+| R18 | `test_role_change_reaches_admin_and_gates_in_time` |
+| R19 | `test_demotion_revokes_admin_keys_and_promotion_does_not_restore_them` |
+| R20 | `test_role_changes_are_audited_with_their_cause` |
+| R21 | `test_turning_the_mapping_off_leaves_no_directory_admin` |
+
+### 15.2 In CI
+
+The release run already starts Keycloak for company sign-in (`scripts/release_check_suites.py --only keycloak`). It gets two more cases, with no vendor login and no outside address.
+
+1. **Roles against real Keycloak**, `tests/test_accounts_enterprise_keycloak.py`: a group membership mapper; sign-in as admin, user and viewer; move a person between groups and re-check; remove the mapper (nothing changes); a refresh answer with and without the claim.
+2. **SCIM fed from real Keycloak**, `tests/test_accounts_scim_keycloak.py`: Keycloak does not push, so a small test client reads people and groups from Keycloak's admin interface and pushes them twice, in the forms of Entra ID and of Okta, taken from the documented examples of §11.3. The same people then sign in through Keycloak. Joins, deactivation and the re-check are thus tested with real tokens; the pushes are only as true as the vendors' documents, which is why §15.3 exists.
+
+### 15.3 By hand, on real tenants
+
+**Owner steps:** an Entra ID test tenant whose licence allows group assignment to applications, an Okta test organisation, and an address at which each can reach a test primary, or the provider's agent. Nobody else can create these. For each provider record the date, the settings, a redacted trace and the result.
+
+| # | Entra ID | Okta |
+|---|---|---|
+| 1 | *Test connection* passes and the attribute mapping saves, with and without `aadOptscim062020` | The connector test passes, for an app from the new wizard and for a separate SCIM app |
+| 2 | Assign, rename, unassign, disable, delete: note each request and the time until Ragon refuses the person | The same; also suspend a person in Okta and note what is sent |
+| 3 | `objectId` as `externalId` equals `oid` in the ID token | `externalId` equals `sub` |
+| 4 | Groups: create, rename, add, remove, more than 100 members, remove the group | The same with Group Push |
+| 5 | The ID token has the group IDs, at sign-in **and in the refresh answer**; what a person with no group gets: an empty claim or none | The same, with and without the scope `groups` |
+| 6 | A person above the overage limit: which mark arrives | More than 100 matching groups: which error arrives at sign-in and at refresh |
+| 7 | Remove a person from a mapped group: how long until a refresh shows it (S24 assumes 15 minutes) | The same |
+| 8 | Return 429 and 500 on purpose; watch the retry and the quarantine | The same |
+
+A documented form that turns out different becomes a fixture of case 2 and a correction in §11.3.
+
+**Ship bar.** All tests of §15.1 and §15.2 pass on the release candidate; an independent security review accepts §11.4, §11.5, R4 and R8. A provider whose column of §15.3 has not been done is named in the release notes as "built to the vendor's documents, not yet tested with a real tenant".
+
+## 16. Work breakdown
+
+In build order. Each row is one issue, three days at most (S: up to one day, M: up to three). The acceptance test of a row is the tests of its rules, plus what is named. Rows W2–W9 go under #2233, W10–W19 under #2232.
+
+| Row | Issue | Size | Needs | Acceptance |
+|---|---|---|---|---|
+| W1 | A suspended person is refused password sign-in (#2236) | S | — | The failing test on #2236 passes; a local administrator still signs in |
+| W2 | Role source, the role `viewer` in the store, definition and guard of the local administrator, upgrade of a filled database | M | W1 | R3, R4, R5, R6, R7 |
+| W3 | Viewer refused at the gate and at every accounts entry point; the question that knows roles | M | W2 | R2; a member of the previous release refuses a viewer |
+| W4 | Viewer admitted to the listed Admin actions; Admin pages without buttons; idle rule | M | W2 | R1; every action in `admin_actions.json` tried as a viewer |
+| W5 | Mapping: storage, actions with the second step, extra scope | M | W2 | R9, R10, R11 |
+| W6 | Reading the claim: ID token, userinfo, overage, missing | M | W5 | R13, R14, R15 |
+| W7 | Applying roles at sign-in, round and single check; effects on sessions and keys; audit; hold; turning off | M | W3, W6 | R16, R17, R18, R19, R20, R21 |
+| W8 | Admin → Roles: page, preview, activation, hold; first password of an admin made by a group | M | W4, W7 | R8, R12; page tests in both themes and all languages |
+| W9 | Roles against Keycloak in CI | S | W7 | case 1 of §15.2 |
+| W10 | Two separate suspension marks; endings for a person with no link | M | W1 | S25 |
+| W11 | Connection and token: storage, actions, rotation, journal | M | — | S3, S4, S5, S6, S28 |
+| W12 | `/scim/v2` through `ragon web`: forwarding, discovery, own body limit, rate limits | M | W11 | S1, S2, S7, S9, S27 |
+| W13 | Users: storage, create, read, PUT, paging | M | W12 | S8, S13, S14, S15, S16 |
+| W14 | Filters and PATCH in both forms | M | W13 | S10, S11, S12 |
+| W15 | Groups and members | M | W14 | S17; 10,000 members replaced in one request |
+| W16 | Accounts from pushes: identifier claim, join, names, backfill of 0.9.11 links | M | W10, W13 | S18, S19, S20, S21, S22 |
+| W17 | Deactivate, delete, immediate re-check, hold, modes, restore | M | W6, W15, W16 | S23, S24, S26, S29, S30 |
+| W18 | Admin → Directory: page, test, attention list, last push | M | W17 | page tests; *Test the directory* finds a wrong mapping |
+| W19 | SCIM fed from Keycloak in CI | M | W17 | case 2 of §15.2 |
+| W20 | Operator guide (`docs/nodes/enterprise-sign-in.md`): set-up for Entra ID and Okta, what offboards, disconnected sites | S | W8, W18 | links test; a second person follows it |
+| W21 | Real tenants (§15.3) | M | W20, owner steps | both columns recorded |
+
+W1, W10 and W11 can start at once and in parallel. The roles are usable without SCIM after W9. W20 and W21 belong to both issues.
+
+## 17. Open questions for the owner
+
+The text is written to the default. Changing one changes the named rules only.
+
+| # | Question | Default | Rules |
+|---|---|---|---|
+| 1 | Pushed groups give no role by themselves: they are shown, and leaving a mapped group causes a re-check at once. Is that the intended reading of rulings 1 and 2? | Yes | D1, S24 |
+| 2 | "At once" against a mistake that switches off a whole company: may deactivations wait for an admin when more than 20 % and at least three people go within an hour? In a company of ten, the third leaver in an hour waits. | Yes, hold; an admin can end one held person at once | S26 |
+| 3 | An admin made by a group has no password, and the second step is one. Set a password after a fresh company sign-in, or accept a fresh company sign-in as the second step? The latter changes ruling 8 of §9. | Set a password; read-only until then | R8 |
+| 4 | While a person's groups cannot be read (overage, provider down), do they keep the role without a time limit? A time limit would demote every such admin after a long outage. | Keep, with a red or amber line | R13 |
+| 5 | Is a person with no mapped group a user or a viewer? | User, as today; the admin can choose viewer | R10 |
+| 6 | May a person who has not been provisioned yet still sign in, if the provider lets them? | Yes | D7 |
+| 7 | Keycloak cannot push SCIM. Is a test client that reads Keycloak and pushes in the two vendors' documented forms enough for CI, with real tenants by hand? | Yes | §15.2, §15.3 |
+| 8 | May a viewer export the audit, or only read it? An export is a file of personal data that leaves Ragon. | Only read | R1 |
+
+## 18. Owner rulings of 24 December 2026
+
+| # | Ruling | Consequence for a buyer's security team |
+|---|---|---|
+| 1 | SCIM's first version covers users (create, update, deactivate at once) and groups (the directory pushes groups and members). | A leaver loses access when the push arrives, not at the next re-check. How soon the provider pushes is outside Ragon. |
+| 2 | The groups that decide a role are read from the sign-in token and read again at each re-check. | A changed group takes effect at the next sign-in or re-check, or at once when a push reports the removal. |
+| 3 | A directory group may make someone an administrator, by a mapping an admin sets with the second step and that is audited; at least one local administrator with a password always remains. Replaces "the admin role stays a local decision". | Whoever controls the mapped group controls who is an admin in Ragon. |
+| 4 | Three roles: admin, user, and a read-only viewer who sees sessions, usage and audit and can neither run work nor change settings. | An auditor needs no admin account. A viewer sees names, sign-in times and counts of everyone, never conversations. |
