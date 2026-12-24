@@ -351,6 +351,8 @@ impl AcctState {
 struct Day {
     day: u64,
     bytes: u64,
+    /// The bytes of the day before `day`.
+    before: u64,
 }
 
 /// All counters of the public listener.
@@ -829,64 +831,59 @@ impl Limiter {
         }
     }
 
-    /// An upload of `len` bytes for `account` at `now`: within a file's size and the account's day.
-    /// Counts only when accepted. The day is the UTC day of the (monotonic) time.
-    pub fn upload(&mut self, account: &str, len: u64, now: u64) -> Size {
+    /// The day of a request that begins at `now`: the UTC day of the (monotonic) time. The bytes of its
+    /// files are counted, checked and given back for this day only, however long it takes.
+    pub fn upload_day(&mut self, now: u64) -> u64 {
+        self.tick(now) / 86_400
+    }
+
+    /// An upload of `len` bytes for `account`: within a file's size and the account's allowance for
+    /// `day`. Counts only when accepted.
+    pub fn upload(&mut self, account: &str, len: u64, day: u64) -> Size {
         if len > self.cfg.upload_file_max {
             return Size::TooLarge;
         }
-        self.upload_more(account, len, now)
+        self.upload_more(account, len, day)
     }
 
     /// `len` more bytes of a request's files, whose own sizes the caller holds.
-    pub fn upload_more(&mut self, account: &str, len: u64, now: u64) -> Size {
+    pub fn upload_more(&mut self, account: &str, len: u64, day: u64) -> Size {
         let max = self.cfg.upload_account_day_max;
-        let Some(d) = self.uploads_today(account, now) else { return Size::TooLarge };
-        match d.bytes.checked_add(len) {
-            Some(t) if t <= max => {
-                d.bytes = t;
+        match self.uploads_on(account, day) {
+            Some(bytes) if bytes.checked_add(len).is_some_and(|t| t <= max) => {
+                *bytes += len;
                 Size::Ok
             }
             _ => Size::TooLarge,
         }
     }
 
-    /// The bytes of files that came before their request broke off: they count, also past the day's
-    /// allowance, since another upload may yet give back what it took of that.
-    pub fn upload_cut(&mut self, account: &str, len: u64, now: u64) {
-        if let Some(d) = self.uploads_today(account, now) {
-            d.bytes = d.bytes.saturating_add(len);
-        }
-    }
-
-    /// The day an upload at `now` counts for, as [`Limiter::upload_back`] wants it.
-    pub fn upload_day(&mut self, now: u64) -> u64 {
-        self.tick(now) / 86_400
-    }
-
-    /// Gives back `len` bytes that were counted on `day` and never came. A day that is over has
-    /// nothing to give back to.
+    /// Gives back `len` bytes that were counted on `day` and never came.
     pub fn upload_back(&mut self, account: &str, len: u64, day: u64) {
-        if let Some(d) = self.uploads.get_mut(&name_key(account)).filter(|d| d.day == day) {
-            d.bytes = d.bytes.saturating_sub(len);
+        if let Some(bytes) = self.uploads_on(account, day) {
+            *bytes = bytes.saturating_sub(len);
         }
     }
 
-    /// The account's count for the day of `now`; none when the table is full.
-    fn uploads_today(&mut self, account: &str, now: u64) -> Option<&mut Day> {
-        let day = self.upload_day(now);
+    /// The account's count for `day`: its newest day or the one before, for a request that goes on past
+    /// midnight. None for an older one, and when the table is full.
+    fn uploads_on(&mut self, account: &str, day: u64) -> Option<&mut u64> {
         let k = name_key(account);
         if !self.uploads.contains_key(&k) && self.uploads.len() >= MAX_TRACKED {
-            self.uploads.retain(|_, d| d.day == day);
+            self.uploads.retain(|_, d| d.day >= day);
             if self.uploads.len() >= MAX_TRACKED {
                 return None;
             }
         }
         let d = self.uploads.entry(k).or_default();
-        if d.day != day {
-            *d = Day { day, bytes: 0 };
+        if d.day < day {
+            *d = Day { day, bytes: 0, before: if d.day + 1 == day { d.bytes } else { 0 } };
         }
-        Some(d)
+        match d.day - day {
+            0 => Some(&mut d.bytes),
+            1 => Some(&mut d.before),
+            _ => None,
+        }
     }
 }
 
@@ -1457,33 +1454,38 @@ mod tests {
         let mb = 1u64 << 20;
         assert_eq!(l.upload("ann", 25 * mb + 1, 0), Size::TooLarge);
         for _ in 0..4 {
-            assert_eq!(l.upload("ann", 25 * mb, 100), Size::Ok);
+            assert_eq!(l.upload("ann", 25 * mb, 0), Size::Ok);
         }
-        assert_eq!(l.upload("ann", 1, 200), Size::TooLarge);
-        assert_eq!(l.upload("bob", 25 * mb, 200), Size::Ok);
-        assert_eq!(l.upload("ann", u64::MAX, 200), Size::TooLarge);
+        assert_eq!(l.upload("ann", 1, 0), Size::TooLarge);
+        assert_eq!(l.upload("bob", 25 * mb, 0), Size::Ok);
+        assert_eq!(l.upload("ann", u64::MAX, 0), Size::TooLarge);
         // refused uploads did not count; the next UTC day starts afresh
-        assert_eq!(l.upload("ann", 25 * mb, 86_400), Size::Ok);
+        assert_eq!(l.upload("ann", 25 * mb, 1), Size::Ok);
     }
 
     #[test]
-    fn a_cut_upload_counts_whole_and_an_upload_gives_back_to_its_own_day_only() {
+    fn an_upload_counts_and_gives_back_on_its_own_day_only() {
         let mut l = lim();
         let mb = 1u64 << 20;
-        for _ in 0..4 {
-            assert_eq!(l.upload("ann", 25 * mb, 0), Size::Ok);
+        assert_eq!((l.upload_day(86_399), l.upload_day(86_400)), (0, 1));
+        assert_eq!(l.upload_day(86_399), 1, "the time never goes back");
+        for day in [0, 1] {
+            for _ in 0..4 {
+                assert_eq!(l.upload("ann", 25 * mb, day), Size::Ok);
+            }
         }
-        // 5 more came than the day has; then one of the four gives back its 25.
-        l.upload_cut("ann", 5 * mb, 0);
-        l.upload_back("Ann", 25 * mb, 0);
-        assert_eq!(l.upload("ann", 20 * mb + 1, 0), Size::TooLarge);
-        assert_eq!(l.upload("ann", 20 * mb, 0), Size::Ok);
-        assert_eq!(l.upload_day(86_400), 1);
-        for _ in 0..4 {
-            assert_eq!(l.upload("ann", 25 * mb, 86_400), Size::Ok);
-        }
-        l.upload_back("ann", 25 * mb, 0);
-        assert_eq!(l.upload("ann", 1, 86_400), Size::TooLarge);
+        // Day 1 has begun; what goes on from day 0 is still held to day 0, and gives back to it.
+        assert_eq!(l.upload_more("ann", 1, 0), Size::TooLarge);
+        l.upload_back("Ann", 5 * mb, 0);
+        assert_eq!(l.upload("ann", 1, 1), Size::TooLarge);
+        assert_eq!(l.upload("ann", 5 * mb + 1, 0), Size::TooLarge);
+        assert_eq!(l.upload("ann", 5 * mb, 0), Size::Ok);
+        // Two days on, day 0 is over for good and day 1 keeps its count; days without uploads are empty.
+        assert_eq!(l.upload("ann", 1, 2), Size::Ok);
+        assert_eq!(l.upload("ann", 1, 0), Size::TooLarge);
+        assert_eq!(l.upload("ann", 1, 1), Size::TooLarge);
+        assert_eq!(l.upload("ann", 25 * mb, 9), Size::Ok);
+        assert_eq!(l.upload("ann", 25 * mb, 8), Size::Ok);
     }
 
     #[test]
