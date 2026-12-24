@@ -1539,3 +1539,62 @@ async fn oversized_chunked_wechat_pairing_reply_cannot_write_a_binding() {
     assert!(!paired);
     assert!(!dir.join("bindings.json").exists());
 }
+
+/// A code redeemed under one setup never binds under another: `wechat off`, a new consent, or another bot.
+#[tokio::test]
+async fn a_late_wechat_pairing_reply_writes_nothing_after_the_setup_changed() {
+    let changes: [(&str, fn(&mut WechatConfig)); 3] = [
+        ("late-consent", |setup| setup.consented += 60),
+        ("late-token", |setup| setup.bot_token.push('2')),
+        ("late-root", |setup| setup.baseurl.push_str("/other")),
+    ];
+    for (tag, edit) in changes {
+        let (paired, dir) = wechat_pair_while(tag, || REDEEMED.into(), |dir| {
+            let mut setup = WechatConfig::load_unchecked(dir).unwrap();
+            edit(&mut setup);
+            setup.save(dir).unwrap();
+        }).await;
+        assert!(!paired, "{tag}");
+        assert!(!dir.join("bindings.json").exists(), "{tag}");
+    }
+    let (paired, dir) = wechat_pair_while("late-off", || REDEEMED.into(), |dir| std::fs::remove_file(WechatConfig::path(dir)).unwrap()).await;
+    assert!(!paired);
+    assert!(!dir.join("bindings.json").exists());
+}
+
+/// An answer belongs to the pairing and the setup its question came under. Once the user is paired with
+/// another account, or WeChat was set up again, it is not delivered, until the user writes again.
+#[tokio::test]
+async fn an_answer_from_an_earlier_pairing_or_setup_is_not_delivered() {
+    for case in ["binding", "consent", "token", "root"] {
+        let mut rig = rig(&format!("stale-{case}"), false, true).await;
+        let bind = |username: &str, key: &str| {
+            let mut bindings = Bindings::load(&rig.dir);
+            bindings.bind("wechat", USER, Binding { username: username.into(), key: key.into(), chat: chat() });
+            bindings.save(&rig.dir).unwrap();
+        };
+        bind("ada", "key-1");
+        let mut renderer = out_renderer(&rig).with_accounts(true);
+        let mut asked = Poller::new(IlinkApi::new(&rig.root, TOKEN), &config(&rig.root), rig.dir.clone(), mpsc::unbounded_channel().0, rig.shared.clone()).with_accounts(true);
+        rig.stand.queue_updates(batch("c1", vec![msg(1, USER, "a private question", "ctx-1")]));
+        asked.step().await;
+        let answer = |text: &str| Outbound::Message { chat: chat(), markdown: text.to_string() };
+        renderer.render(answer("the first answer")).await;
+        assert_eq!(rig.stand.sent_texts(), ["the first answer"], "{case}");
+        let mut setup = WechatConfig::load_unchecked(&rig.dir).unwrap();
+        match case {
+            "binding" => bind("bob", "key-2"),
+            "consent" => setup.consented += 1,
+            "token" => setup.bot_token.push('2'),
+            _ => setup.baseurl.push_str("/other"),
+        }
+        setup.save(&rig.dir).unwrap();
+        renderer.render(answer("ada's private answer")).await;
+        assert_eq!(rig.stand.sent_texts(), ["the first answer"], "{case}");
+        if case == "binding" {
+            rig.poll(batch("c2", vec![msg(2, USER, "/help", "ctx-2")])).await;
+            renderer.render(answer("bob's answer")).await;
+            assert!(rig.stand.sent_texts().iter().any(|text| text == "bob's answer"), "the new pairing talks");
+        }
+    }
+}
