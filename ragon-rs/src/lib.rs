@@ -1846,42 +1846,6 @@ pub fn configured_vllm_host() -> Option<String> {
     host.map(|host| host_as_url(&host))
 }
 
-/// A configured host is a URL (`http://<node>:8000`); one without a scheme is read as `ragon node
-/// use <address>` reads an address: `http://`, and the node's model port unless it names one
-/// (`<address>:<port>`, `[<v6>]:<port>`). Before, `DREAMFERENCE_VLLM_HOST=<address>` made the
-/// launcher ask for `<address>/v1/models`, a relative URL, and wait out its whole limit.
-pub fn host_as_url(host: &str) -> String {
-    let name = host.trim().trim_end_matches('/');
-    if name.is_empty() || name.contains("://") {
-        return host.to_string();
-    }
-    let (address, port) = if let Some(bracketed) = name.strip_prefix('[') {
-        match bracketed.split_once(']') {
-            Some((address, "")) => (address, None),
-            Some((address, after)) => match after.strip_prefix(':') {
-                Some(port) => (address, Some(port)),
-                None => return host.to_string(),
-            },
-            None => return host.to_string(),
-        }
-    } else {
-        match name.rsplit_once(':') {
-            // `host:port`, but not a bare IPv6 address, whose colons are not a port separator.
-            Some((address, port)) if !address.contains(':') => (address, Some(port)),
-            _ => (name, None),
-        }
-    };
-    let port = match port.map(str::parse::<u16>) {
-        None => ragon_node_locator::DEFAULT_MODEL_PORT,
-        Some(Ok(port)) => port,
-        Some(Err(_)) => return host.to_string(),
-    };
-    if address.is_empty() || address.contains(['/', ' ', '@']) {
-        return host.to_string();
-    }
-    ragon_node_locator::Node { address: address.to_string(), model_port: port, ..Default::default() }.model_url()
-}
-
 /// The keys of `dreamference.toml` that choose a host, port, URL or other network address: a
 /// repository's own file may set none of them. Kept equal to `NETWORK_KEYS` in
 /// `dreamference/config/dreamference_config.py` and `ragon-code-rs/src/config.rs` by a test there.
@@ -1913,7 +1877,7 @@ fn vllm_host_from_files(
     (user.and_then(vllm_host_from_toml), notice)
 }
 
-pub use ragon_node_locator::host_is_local;
+pub use ragon_node_locator::{host_as_url, host_is_local};
 
 /// Whether to advertise Gmail to the model: `DREAMFERENCE_RAGON_GMAIL`, then `ragon_gmail` in the
 /// config file (a repository's own file can only turn it off), then on. The same tiers as the host, and the same setting Dreamference's Python

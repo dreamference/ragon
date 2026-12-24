@@ -217,6 +217,42 @@ pub fn url_host(address: &str) -> String {
     }
 }
 
+/// A configured host is a URL (`http://<node>:8000`); one without a scheme is read as `ragon node
+/// use <address>` reads an address: `http://`, and the node's model port unless it names one
+/// (`<address>:<port>`, `[<v6>]:<port>`). Before, `DREAMFERENCE_VLLM_HOST=<address>` made the
+/// launcher ask for `<address>/v1/models`, a relative URL, and wait out its whole limit.
+pub fn host_as_url(host: &str) -> String {
+    let name = host.trim().trim_end_matches('/');
+    if name.is_empty() || name.contains("://") {
+        return host.to_string();
+    }
+    let (address, port) = if let Some(bracketed) = name.strip_prefix('[') {
+        match bracketed.split_once(']') {
+            Some((address, "")) => (address, None),
+            Some((address, after)) => match after.strip_prefix(':') {
+                Some(port) => (address, Some(port)),
+                None => return host.to_string(),
+            },
+            None => return host.to_string(),
+        }
+    } else {
+        match name.rsplit_once(':') {
+            // `host:port`, but not a bare IPv6 address, whose colons are not a port separator.
+            Some((address, port)) if !address.contains(':') => (address, Some(port)),
+            _ => (name, None),
+        }
+    };
+    let port = match port.map(str::parse::<u16>) {
+        None => DEFAULT_MODEL_PORT,
+        Some(Ok(port)) => port,
+        Some(Err(_)) => return host.to_string(),
+    };
+    if address.is_empty() || address.contains(['/', ' ', '@']) {
+        return host.to_string();
+    }
+    Node { address: address.to_string(), model_port: port, ..Default::default() }.model_url()
+}
+
 /// Whether a model server URL names this machine. Services that only the machine itself offers are
 /// asked for only then.
 pub fn host_is_local(host: &str) -> bool {
