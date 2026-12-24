@@ -26,7 +26,14 @@ REGISTRY = (
     / "hardware"
     / "model_matrix_registry.py"
 )
-KNOWN_FEATURES = ("kv-pages", "sparse-head", "paging-switch", "fair-pairing", "lora-adapters")
+KNOWN_FEATURES = (
+    "kv-pages",
+    "sparse-head",
+    "paging-switch",
+    "fair-pairing",
+    "lora-adapters",
+    "telemetry",
+)
 
 
 def repin(text: str, commit: str, digest: str, features: list[str], platform: str = "gb10") -> str:
