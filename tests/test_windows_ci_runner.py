@@ -284,18 +284,17 @@ function git {
 
 
 def test_the_voice_build_folder_leaves_room_for_the_longest_path() -> None:
-    """MSBuild stops at 260 characters, and ggml's shader checks need 205 of them below the build folder."""
+    """MSBuild stops at 260 characters; measured on Windows, 36 are left for the build folder (#2280)."""
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["sidecars"]["steps"]
     script = next(s["run"] for s in steps if s.get("name") == "Voice sidecar, built and run")
-    build = re.search(r'-Build "([^"]+)"', script)[1]
-    work = re.search(r'\$work = Join-Path \$env:RUNNER_TEMP "([^"]+)"', script)[1]
-    runner_temp = "C:\\" + "r" * 32  # as long as on the runner that failed
-    build = build.replace("$work", rf"$env:RUNNER_TEMP\{work}").replace(
-        "$env:RUNNER_TEMP", runner_temp
-    )
+    values = dict(re.findall(r'^\s*\$(\w+) = "([^"]+)"', script, re.M))
+    build = re.search(r'-Build "?([^"\s]+)"?', script)[1]
+    build = values.get(build.removeprefix("$"), build)
+    build = build.replace("$env:RUNNER_TEMP", "C:\\" + "r" * 32)  # as long as on that runner
     build = build.replace("$env:GITHUB_RUN_ID", "51620797393")
     assert "$" not in build
-    assert len(build) + 205 < 260, build
+    assert len(build) <= 36, build
+    assert "Remove-Item -LiteralPath $build -Recurse" in script
 
 
 def test_a_bare_runner_fetches_the_voice_inputs_once(tmp_path: Path) -> None:
