@@ -865,6 +865,7 @@
 /tests/data/accounts-0.9.10-schema.sql           @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_home.py            @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_recheck.py        @dreamference/nodes @dreamference/security
+/tests/test_accounts_enterprise_suspended.py      @dreamference/nodes @dreamference/security
 /tests/test_account_invites.py                   @dreamference/nodes @dreamference/security
 /scripts/mac_node_gate.sh                       @dreamference/nodes
 /scripts/mac_node_gate_client.sh                @dreamference/nodes

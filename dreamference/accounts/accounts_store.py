@@ -213,6 +213,12 @@ REGULAR_KEY_METADATA: Final[str] = (
     " AND k.key_hash NOT IN (SELECT key_hash FROM admin_key_expiry)"
 )
 
+# A session's person `u` the company provider suspended is refused while the mark stands; a local
+# admin's password sign-in, and so the sessions it opens, stay (enterprise spec §4.2, ruling 7).
+NOT_SUSPENDED: Final[str] = (
+    f" AND (u.role = '{ROLE_ADMIN}' OR u.user_id NOT IN (SELECT user_id FROM provider_suspensions))"
+)
+
 
 class AccountsStore:
     """The accounts of one primary node."""
@@ -640,10 +646,10 @@ class AccountsStore:
         return token
 
     def refresh_token_valid(self, token: str) -> bool:
-        """Returns True when the token is stored, not revoked, and its user still exists."""
+        """Returns True when the token is stored, not revoked, and its user may use a session."""
         row = self.db.execute(
             "SELECT t.revoked, u.removed FROM tokens t JOIN users u ON u.user_id = t.user_id"
-            " WHERE t.token_hash = ?",
+            " WHERE t.token_hash = ?" + NOT_SUSPENDED,
             (self._hash(token),),
         ).fetchone()
         return row is not None and row["revoked"] is None and row["removed"] is None
@@ -797,7 +803,7 @@ class AccountsStore:
             "SELECT d.user_id, d.session_id, d.last_use FROM browser_devices d JOIN tokens t"
             " ON t.rowid = d.session_id AND t.user_id = d.user_id JOIN users u"
             " ON u.user_id = t.user_id WHERE d.cookie_hash = ? AND t.revoked IS NULL"
-            " AND u.removed IS NULL AND d.last_use > ?",
+            " AND u.removed IS NULL AND d.last_use > ?" + NOT_SUSPENDED,
             (self._hash(cookie), now - DEVICE_LIFE_S),
         ).fetchone()
         if row is None:
@@ -825,7 +831,7 @@ class AccountsStore:
         row = self.db.execute(
             "SELECT t.rowid AS session_id, t.client_id, t.machine, u.* FROM tokens t"
             " JOIN users u ON u.user_id = t.user_id"
-            " WHERE t.token_hash = ? AND t.revoked IS NULL AND u.removed IS NULL",
+            " WHERE t.token_hash = ? AND t.revoked IS NULL AND u.removed IS NULL" + NOT_SUSPENDED,
             (self._hash(token),),
         ).fetchone()
         if row is None:
@@ -842,11 +848,18 @@ class AccountsStore:
         }
 
     def session_alive(self, session_id: int, user_id: str) -> bool:
-        """Returns True when the session is the user's, not revoked, and the user still exists."""
+        """Returns True when the session is the user's, not revoked, and the user may use it."""
         row = self.db.execute(
             "SELECT 1 FROM tokens t JOIN users u ON u.user_id = t.user_id WHERE t.rowid = ?"
-            " AND t.user_id = ? AND t.revoked IS NULL AND u.removed IS NULL",
+            " AND t.user_id = ? AND t.revoked IS NULL AND u.removed IS NULL" + NOT_SUSPENDED,
             (session_id, user_id),
+        ).fetchone()
+        return row is not None
+
+    def provider_suspended(self, user_id: str) -> bool:
+        """Whether the company provider's refusal suspends this account now (enterprise §4.2)."""
+        row = self.db.execute(
+            "SELECT 1 FROM provider_suspensions WHERE user_id = ?", (user_id,)
         ).fetchone()
         return row is not None
 

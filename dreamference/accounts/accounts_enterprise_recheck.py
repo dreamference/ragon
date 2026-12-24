@@ -571,8 +571,8 @@ class AccountsEnterpriseRecheck:
 
         Sessions and refresh tokens (web, terminal, desktop, Forgejo grants) are revoked, the
         pending device and pairing approvals are cancelled, and the link is suspended, which
-        refuses the person's keys (ordinary and scoped Admin) and bindings from now on. Password
-        sign-in is not touched: a linked local admin keeps it (rulings 4 and 7).
+        refuses the person's keys (ordinary and scoped Admin), bindings, password and any session
+        opened meanwhile from now on. A linked local admin keeps password sign-in (rulings 4, 7).
 
         Returns:
             dict[str, int]: What was ended, by kind.
