@@ -241,7 +241,7 @@ Each item was a question in §12; all of them are answered (owner, 2026-11-27 22
 | D9 | In 0.9.10, `thread/list`, `thread/loaded/list` and search show only the threads of the node the connection was placed on (§7.2) | the router that merges nodes is 1.0 (§7.3). The placement rule keeps one user on one node, so this is rare |
 | D10 | Through the 1.0 router, `initialize` returns a fixed `codexHome`; server-request ids are renumbered per node and mapped back; requests without a `threadId` (`fs/*`, `command/exec`, `config/*`) go to the connection's home node (§7.3) | one connection spans several nodes, and the host path is not given out (§9 item 5). The client sees its own ids unchanged (R6) |
 | D11 | Files and sockets live under `~/.ragon`, not `~/.codex` (R8, patch `0014`). The formats are Codex's | a Ragon install and a Codex install on one machine do not share state |
-| D12 | `ragon --remote` with no address goes to the primary (A5). Codex refuses a bare `--remote` | one address for the user (§3.4). Every form Codex accepts behaves as in Codex |
+| D12 | `ragon --remote` with no address goes to the primary (A5). While the primary's model port is closed to the network it goes to its door, port 443, which proves itself under the pin (tracker #2187); so do `ragon relay` and `ragon node remote place`. Codex refuses a bare `--remote` | one address for the user (§3.4). Every form Codex accepts behaves as in Codex |
 | D13 | `ragon cloud` is hidden from help (patch `0006`) but still runs; `ragon remote-control` is shown and reaches the primary (patch `0007` re-pointed, 0.9.11) | cloud reaches nothing useful until §7.5 removes the hiding |
 
 ## 5. Inventory and status today
