@@ -359,7 +359,8 @@ mod tests {
         let old = answering("401 Unauthorized\r\n\r\nsign in");
         let mut ended = Command::new("true").spawn().unwrap();
         ended.wait().unwrap();
-        let nobody = WebServer { port: free_port(), pid: ended.id(), ..old.clone() };
+        let (_held, port) = silent_port();
+        let nobody = WebServer { port, pid: ended.id(), ..old.clone() };
         let other_refusal = answering("403 Forbidden\r\n\r\nthis host name is not served");
         let lines = named(vec![closed, old.clone(), nobody, other_refusal.clone()], alive, Instant::now() + LOOK);
         assert_eq!(lines.len(), 2, "{lines:?}");
@@ -372,8 +373,21 @@ mod tests {
         }
     }
 
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    /// A port on which nobody answers, for as long as the socket is held: a port that is only free can go
+    /// to a server of another test before it is asked.
+    fn silent_port() -> (tokio::net::TcpSocket, u16) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        (socket, port)
+    }
+
+    /// The held port opens.
+    fn opened(socket: tokio::net::TcpSocket) -> std::net::TcpListener {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+        let listener = runtime.block_on(async { socket.listen(8).unwrap().into_std().unwrap() });
+        listener.set_nonblocking(false).unwrap();
+        listener
     }
 
     /// A server that runs and cannot be asked may be an old one that is open.
@@ -381,7 +395,8 @@ mod tests {
     fn a_pairing_names_a_running_server_whose_door_it_cannot_check() {
         let here = WebServer { pid: std::process::id(), ..answering("") };
         let any_port = WebServer { port: 0, ..here.clone() };
-        let not_yet = WebServer { port: free_port(), ..here.clone() };
+        let (_held, port) = silent_port();
+        let not_yet = WebServer { port, ..here.clone() };
         for (server, what) in [(any_port, "a port that the system picked"), (not_yet, "no listener yet"), (here, "an answer without a word")] {
             let lines = named(vec![server], alive, Instant::now() + Duration::from_secs(1));
             assert!(lines.len() == 1 && lines[0].starts_with("⚠️") && lines[0].contains("could not be checked"), "{what}: {lines:?}");
@@ -391,10 +406,10 @@ mod tests {
 
     #[test]
     fn a_pairing_waits_for_a_server_that_is_starting() {
-        let port = free_port();
+        let (held, port) = silent_port();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(600));
-            answer_at(std::net::TcpListener::bind(("127.0.0.1", port)).unwrap(), "401 Unauthorized\r\n\r\nsign in");
+            answer_at(opened(held), "401 Unauthorized\r\n\r\nsign in");
         });
         let starting = WebServer { port, pid: std::process::id(), ..answering("") };
         let lines = named(vec![starting], alive, Instant::now() + LOOK);
