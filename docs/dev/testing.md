@@ -162,7 +162,7 @@ A failing test for a bug is written first, by a different job than the fix, and 
 
 A failing test for an open bug with the label `security` is never pushed before its fix. It lands in the same change as the fix; until then the test and the details stay on the issue in the private tracker.
 
-`tests/test_known_bugs.py` checks marks and list against each other. Where a failing test is hard to produce, the issue gets the label `no-failing-test` and a one-line reason.
+`tests/test_known_bugs.py` checks marks and list against each other. The list is merged by union, so a merge can bring back a line that a fix removed: `python scripts/known_bugs.py drop-stale` removes the lines whose mark is gone and touches nothing else. Where a failing test is hard to produce, the issue gets the label `no-failing-test` and a one-line reason.
 
 ## The `Ragon-Tokens` and `Made-with: ragon` trailers
 
