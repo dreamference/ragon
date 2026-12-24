@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from test_advisor_real import needs_proc
 
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.advisor import (
@@ -2286,6 +2287,7 @@ def test_a_node_paired_again_while_it_was_asked_keeps_its_new_pairing(
         assert "Could not finish local cleanup for stage-peer" in capsys.readouterr().out
 
 
+@needs_proc
 def test_a_windows_wipe_holds_no_file_open_that_it_deletes(env, watch, monkeypatch):
     """Windows deletes no open file, and the lock of the profile lies in the wiped folder."""
     folders = [Path.home() / folder.removeprefix("~/") for folder in DATA_FOLDERS]
@@ -2434,6 +2436,7 @@ def test_every_path_takes_its_locks_in_the_same_order(env, watch, windows_setup,
     assert wrong == [], "a lock was taken while a later one was held"
 
 
+@needs_proc
 def test_who_waits_for_the_box_has_no_file_of_the_profile_open(env, watch, monkeypatch):
     """The wipe that holds the box deletes that folder, and Windows deletes no open file."""
     monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.0)

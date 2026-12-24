@@ -13,7 +13,9 @@ from types import SimpleNamespace
 import pytest
 from advisor_box import AdvisorBox
 from advisor_stage_peer import StagePeer, public_line, read_key, write_key
-from test_advisor_real import _chat, _free_port
+from test_advisor_real import _chat, _free_port, needs_proc
+
+pytestmark = needs_proc
 
 
 @pytest.fixture
