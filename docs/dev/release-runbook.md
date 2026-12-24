@@ -21,6 +21,10 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
   ([release-notes.md](release-notes.md)). The release-note job fails without them.
 - The engine pins (`.github/release-engine-macos.json`, `.github/release-engine-windows.json`) name the
   version being drafted.
+- The commit's `.github/workflows` equals the default branch's: GitHub refuses the run's token a release on
+  any other commit (HTTP 403, the last job). The first job compares them
+  (`scripts/release_workflow_files.py`); the repository variable `RELEASE_WORKFLOW_CHECK` is `off`,
+  `shadow` (a warning; also when unset) or `live` (a difference stops the run).
 - `scripts/release_asset_check.py` passes on the draft: every asset of the previous release has its
   counterpart, every node engine is there and `SHA256SUMS` covers every file.
 - A node setup on a fresh Linux account passes on the draft: a new user on a GB10 node (no `~/.cache`,
