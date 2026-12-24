@@ -34,7 +34,7 @@ Once it is set up, a line at the start of each new session on that machine names
 - The same command has failed three times. If it still fails after the advice, the session asks once more and then tells you what was tried.
 - The session is about to stop, files have changed, and a test ran or the last message reads as finished. The advisor can send the session back to work once.
 
-To change this for every session, set the level in `~/.config/dreamference/config.toml`. `node` names the paired node that `ragon advise --status` looks for first; a session still asks only the advisor that was set up on its machine:
+To change this for every session, set the level in `~/.config/dreamference/config.toml`. `node` names the paired node that `ragon advise --status` looks for first; a session still asks only the advisor that was set up on its machine. Give each advisor node its own name: when two of them share the name you set, neither is asked.
 
 ```toml
 [advisor]
@@ -42,7 +42,9 @@ level = "verdict"
 node = "spark-2"
 ```
 
-For one session, set the environment variable `RAGON_ADVISOR_LEVEL` before you start `ragon`; it wins over the file. The levels are:
+A `dreamference.toml` in a project can lower the level for that project, but cannot raise it above yours.
+
+For one session, set the environment variable `RAGON_ADVISOR_LEVEL` before you start `ragon`; it wins over the files, and an empty value counts as not set. The levels are:
 
 | Value | What the session does |
 | --- | --- |
