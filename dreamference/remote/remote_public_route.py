@@ -85,10 +85,11 @@ ROUTE_MARK: Final[str] = "ragon-public-route"
 MAX_PORT: Final[int] = 0xFFFF
 
 # Both listeners share one allowance per source, including control and hooks on 443.
-# Tracking already counts the incoming connection, so reject only above the cap.
+# Tracking already counts the incoming connection, so reject only above the cap. A source is one
+# IPv4 address or one IPv6 /64, which a single client usually holds whole (tracker #1774).
 _SOURCE_TABLE: Final[str] = "per_source"
 _SOURCE_LIMITS: Final[tuple[str, ...]] = (
-    f"    tcp-request connection track-sc0 src table {_SOURCE_TABLE}",
+    f"    tcp-request connection track-sc0 src,ipmask(32,64) table {_SOURCE_TABLE}",
     "    tcp-request connection reject if { sc0_conn_cur gt 50 }",
     "    tcp-request connection reject if { sc0_conn_rate gt 100 }",
 )
