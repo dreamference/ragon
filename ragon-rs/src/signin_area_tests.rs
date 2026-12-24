@@ -147,6 +147,40 @@ fn secure_server(dir: &Path, node_id: &str) -> Option<(Server, String, PathBuf)>
     None
 }
 
+/// #2034: with accounts off the gate has no setup page, so the primary's own info says whether
+/// it is this machine: the desktop's welcome page then says "Everything runs on this machine".
+#[test]
+async fn a_machine_without_accounts_that_is_its_own_primary_says_local() {
+    use super::auth::commands::status_json;
+    use super::auth::strings::Lang;
+    let Some(dir) = in_child("a_machine_without_accounts_that_is_its_own_primary_says_local", "own-primary") else {
+        return;
+    };
+    let codex_home = dir.join("codex-home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    let Some((_server, host, _)) = secure_server(&dir, "t-node") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let info = dir.join("www").join("ragon").join("v1").join("info");
+    std::fs::write(&info, r#"{"node_id":"t-node","accounts":false}"#).unwrap();
+    let marker = ragon_node_locator::node_id_file().unwrap();
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    // A client has no id of its own.
+    let doc = status_json(&host, &codex_home, Lang::En).await;
+    assert!(doc["reachable"] == true && doc["local"] == false, "{doc}");
+    // Another node's primary.
+    std::fs::write(&marker, "t-other\n").unwrap();
+    assert_eq!(status_json(&host, &codex_home, Lang::En).await["local"], false);
+    // This machine's own.
+    std::fs::write(&marker, "t-node\n").unwrap();
+    let doc = status_json(&host, &codex_home, Lang::En).await;
+    assert!(doc["accounts"] == false && doc["local"] == true, "{doc}");
+    // Its own gate, but it follows another primary: the model is not said to run here.
+    std::fs::write(&info, r#"{"node_id":"t-node","accounts":false,"follows":"t-primary"}"#).unwrap();
+    assert_eq!(status_json(&host, &codex_home, Lang::En).await["local"], false);
+}
+
 #[test]
 async fn the_wait_ends_at_once_on_the_plain_local_address() {
     let host = plain_server();
