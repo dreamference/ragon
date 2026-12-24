@@ -115,8 +115,10 @@ class NodeCertificate:
         not_after: float | None = None
         number: int | None = None
         try:
-            trust = cls.ensure_primary()
+            # First: the node takes it as the word that its pairing is saved here, and removes the key
+            # of a former primary (`NodeServe.end_former`), whatever this primary can sign.
             held = cls._read(record)
+            trust = cls.ensure_primary()
             cls._keep_pairing(record, held.get(PAIRING_ID, ""))
             certificate = held["certificate"]
             fits = not replace and cls._fits(certificate, trust, node_id)
