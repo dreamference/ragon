@@ -228,3 +228,63 @@ async fn a_no_accounts_answer_never_wins_over_bindings_or_the_marker() {
     pair(&dir, &home, "telegram", "ABC234", "42", "telegram:42").await.unwrap();
     assert!(accounts_mode(&dir, Some(false)), "a bound chat keeps accounts on");
 }
+
+/// Tracker #2507: a former primary of the cluster still has a certificate with the cluster's names. The
+/// service key and the code go to the primary this machine was paired from, and to no other.
+#[tokio::test]
+async fn a_code_never_reaches_a_former_primary() {
+    use ragon_chat::bindings::Primary;
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let home = std::env::temp_dir().join(format!("ragon-pairing-former-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let dir = home.join(".ragon/chat");
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let key = KeyPair::generate().unwrap();
+    let ca = params.self_signed(&key).unwrap().pem();
+    let issuer = Issuer::new(params, key);
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    // What `kind` gets from the machine that names `node`, and whether that machine was sent anything.
+    // `pinned` is the id that the pairing wrote down; an older one wrote none.
+    let redeem = async |node: &str, pinned: Option<&str>, kind: &str| {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(vec!["localhost".into(), format!("{node}.node.ragon.internal")]).unwrap();
+        params.distinguished_name.push(DnType::OrganizationName, "ragon-primary");
+        let leaf = params.signed_by(&key, &issuer).unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf.der().clone()], key.serialize_der().try_into().unwrap())
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let machine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gate = format!("https://localhost:{}", machine.local_addr().unwrap().port());
+        let sent = tokio::spawn(async move {
+            let (tcp, _) = machine.accept().await.unwrap();
+            let Ok(mut tls) = acceptor.accept(tcp).await else { return false };
+            let read = tls.read(&mut [0u8; 4096]).await.unwrap_or(0);
+            let body = r#"{"username":"ada","key":"sk-ragon-fresh"}"#;
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = tls.write_all(reply.as_bytes()).await;
+            let _ = tls.shutdown().await;
+            read > 0
+        });
+        write_primary(&dir, &gate, "node-one", None).unwrap();
+        std::fs::write(dir.join("primary-ca.pem"), &ca).unwrap();
+        if let Some(id) = pinned {
+            std::fs::write(dir.join("primary.json"), json!({ "gate": gate, "node": "node-one", "node_id": id }).to_string()).unwrap();
+        }
+        let reply = Primary::load(&dir, &home).unwrap().redeem("ABC234", kind, "42").await;
+        (reply.map(|bound| bound.username), sent.await.unwrap())
+    };
+    for kind in ["telegram", "kakao"] {
+        assert_eq!(redeem("primary-node", Some("primary-node"), kind).await, (Ok("ada".into()), true), "{kind}");
+        assert_eq!(redeem("primary-node", None, kind).await, (Ok("ada".into()), true), "{kind}");
+        assert_eq!(redeem("former-node", Some("primary-node"), kind).await, (Err(Refused::Unreachable), false), "{kind}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
