@@ -8,25 +8,28 @@
 //! Everything here is pure (argument lists and parsers) and is tested on every platform; running
 //! `pmset` (root for a change, any user for a reading) is in src/cli.rs, macOS only.
 
+#[cfg(unix)]
+use crate::held_folder::Folder;
+
 /// The settings the node changes on mains, in `pmset` order.
 pub const NODE_SETTINGS: [(&str, &str); 3] = [("sleep", "0"), ("autorestart", "1"), ("womp", "1")];
 
 /// The file in the state directory that keeps the values from before the install.
 pub const SAVED_FILE: &str = "pmset-before.txt";
 
-/// Keeps what `current` (`pmset -g custom`) says of the mains settings in `state_dir`, once: a
+/// Keeps what `current` (`pmset -g custom`) says of the mains settings in the state folder, once: a
 /// reinstall keeps the values from before the first one. `writer` is who writes and may have written
 /// that file, root.
 ///
 /// # Errors
 /// The settings cannot be read, or not be written.
 #[cfg(unix)]
-pub fn keep_saved(state_dir: &std::path::Path, writer: u32, current: impl FnOnce() -> Result<String, String>) -> Result<(), String> {
-    let told = |e: std::io::Error| format!("cannot save the power settings in {}: {e}", state_dir.display());
-    if read_saved(state_dir, writer).map_err(told)?.is_none() {
+pub fn keep_saved(folder: &Folder, writer: u32, current: impl FnOnce() -> Result<String, String>) -> Result<(), String> {
+    let told = |e: std::io::Error| format!("cannot save the power settings: {e}");
+    if read_saved(folder, writer).map_err(told)?.is_none() {
         let text = saved_text(&parse_custom_ac(&current()?));
         // Takes the place of a link or of another account's file, and writes through neither.
-        crate::private_file::write_public(&state_dir.join(SAVED_FILE), text.as_bytes()).map_err(told)?;
+        folder.write_public(SAVED_FILE, text.as_bytes()).map_err(told)?;
     }
     Ok(())
 }
@@ -37,20 +40,8 @@ pub fn keep_saved(state_dir: &std::path::Path, writer: u32, current: impl FnOnce
 /// # Errors
 /// What is there could not be looked at or read.
 #[cfg(unix)]
-pub fn read_saved(state_dir: &std::path::Path, writer: u32) -> std::io::Result<Option<Vec<(String, String)>>> {
-    use std::io::{ErrorKind, Read};
-    use std::os::unix::fs::MetadataExt;
-    let (mut file, data) = match crate::state_folder::open_unfollowed(&state_dir.join(SAVED_FILE)) {
-        Ok(opened) => opened,
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if !data.is_file() || data.uid() != writer {
-        return Ok(None);
-    }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok(Some(parse_saved(&text)))
+pub fn read_saved(folder: &Folder, writer: u32) -> std::io::Result<Option<Vec<(String, String)>>> {
+    Ok(folder.read(SAVED_FILE)?.filter(|(_, owner)| *owner == writer).map(|(text, _)| parse_saved(&text)))
 }
 
 /// `pmset` arguments that apply the node's settings to the charger (mains) profile.
@@ -331,14 +322,42 @@ displaysleep         10\n";
                 std::fs::write(&outside, "sleep 99\n").unwrap();
             }
             std::os::unix::fs::symlink(&outside, state.join(SAVED_FILE)).unwrap();
-            assert_eq!(read_saved(&state, me).unwrap(), None, "what a link names is not read");
-            keep_saved(&state, me, before).unwrap();
+            let folder = Folder::open(&state.canonicalize().unwrap()).unwrap();
+            assert_eq!(read_saved(&folder, me).unwrap(), None, "what a link names is not read");
+            keep_saved(&folder, me, before).unwrap();
             assert_eq!(std::fs::read_to_string(&outside).ok(), exists.then(|| "sleep 99\n".to_string()), "nothing is written there");
-            assert_eq!(read_saved(&state, me).unwrap(), Some(values.clone()));
-            keep_saved(&state, me, || Ok("AC Power:\n sleep 0\n".into())).unwrap();
-            assert_eq!(read_saved(&state, me).unwrap(), Some(values.clone()), "the values from before the first install stay");
-            assert_eq!(read_saved(&state, me + 1).unwrap(), None, "a file that the writer did not write is not its word");
+            assert_eq!(read_saved(&folder, me).unwrap(), Some(values.clone()));
+            keep_saved(&folder, me, || Ok("AC Power:\n sleep 0\n".into())).unwrap();
+            assert_eq!(read_saved(&folder, me).unwrap(), Some(values.clone()), "the values from before the first install stay");
+            assert_eq!(read_saved(&folder, me + 1).unwrap(), None, "a file that the writer did not write is not its word");
         }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// #1827: where the state folder lies below a folder of the service's account, that account may
+    /// move it away once it was checked and put a link to another one in its place.
+    #[cfg(unix)]
+    #[test]
+    fn the_saved_settings_stay_in_the_folder_that_was_checked() {
+        use std::os::unix::fs::MetadataExt;
+        let base = std::env::temp_dir().join(format!("ragon-power-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("theirs/state")).unwrap();
+        let base = base.canonicalize().unwrap();
+        let me = std::fs::metadata(&base).unwrap().uid();
+        let (state, aside, elsewhere) = (base.join("theirs/state"), base.join("theirs/aside"), base.join("elsewhere"));
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join(SAVED_FILE), "sleep 99\n").unwrap();
+        let folder = Folder::open(&state).unwrap();
+        std::fs::rename(&state, &aside).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &state).unwrap();
+        assert_eq!(read_saved(&folder, me).unwrap(), None, "another folder's file is read");
+        keep_saved(&folder, me, || Ok("AC Power:\n sleep 10\n".into())).unwrap();
+        assert!(aside.join(SAVED_FILE).is_file(), "written beside the folder that was checked");
+        folder.remove(SAVED_FILE).unwrap();
+        assert_eq!(std::fs::read_to_string(elsewhere.join(SAVED_FILE)).unwrap(), "sleep 99\n");
+        assert!(!aside.join(SAVED_FILE).exists());
+        assert!(Folder::open(&state.join("below")).is_err() && Folder::open(&state).is_err(), "a link on the way is not followed");
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

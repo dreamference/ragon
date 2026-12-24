@@ -112,7 +112,7 @@ pub fn foreign(service: &str) -> String {
 
 /// Why a supervisor that is not the installed service runs no job on Windows.
 pub fn no_service(service: &str) -> String {
-    format!("this node runs no jobs: its model server was not started as the Windows service, so a job would run as the account that holds the node's keys; `ragon server install{}` from an elevated shell makes the service", crate::cli::name_flag(service))
+    format!("this node runs no jobs: its model server was not started as the Windows service, so a job would run as the account that holds the node's keys; {} makes the service", crate::cli::install_advice(service))
 }
 
 /// Why no job runs on this node, for the job's record and the supervisor's log.
@@ -382,5 +382,13 @@ mod tests {
     #[test]
     fn a_missing_job_service_names_the_command_with_the_nodes_name() {
         assert!(missing("my-node").contains("`ragon server start --name my-node`"), "{}", missing("my-node"));
+    }
+
+    /// #1931: an install that is advised can be run: the installer, or the engine is asked for.
+    #[test]
+    fn advice_to_install_names_the_installer_or_asks_for_the_engine() {
+        assert!(no_service("ragon-node").contains("/install.ps1))) -Role node`"), "{}", no_service("ragon-node"));
+        assert!(no_service("my-node").contains("`ragon server install --name my-node -- <engine> [args...]`"), "{}", no_service("my-node"));
+        assert!(!no_service("ragon-node").contains("ragon server install"), "{}", no_service("ragon-node"));
     }
 }

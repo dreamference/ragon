@@ -4,10 +4,13 @@
 //! Windows install's (`close_between_looks` in src/sidecar_run.rs); this file reads the owner, the
 //! mode and the Mac's access list for it. It builds on Linux too, for the tests.
 
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
-use crate::sidecar_run::{Access, close_between_looks, content_of, no_link_in, nobody_else_writes, only_theirs};
+use crate::held_folder::Folder;
+use crate::sidecar_run::{Access, close_between_looks, content_of, no_link_in, only_theirs};
+#[cfg(any(target_os = "macos", test))]
+use crate::sidecar_run::nobody_else_writes;
 
 /// Write and append, in the masks `nobody_else_writes` reads.
 const WRITES: u32 = 0x0002 | 0x0004;
@@ -230,7 +233,7 @@ pub(crate) fn open_unfollowed(path: &Path) -> std::io::Result<(std::fs::File, st
 /// As [`access`], but of a folder above the state folder (`above`) only who may move what is in it:
 /// see [`MOVES`]. With the sticky bit, as `/tmp` has it, the mode lets others add to it but not move
 /// what is not theirs.
-fn look(path: &Path, above: bool) -> Result<Access, String> {
+pub(crate) fn look(path: &Path, above: bool) -> Result<Access, String> {
     let told = |why: String| format!("{}: it or its access list cannot be read: {why}", path.display());
     let (file, data) = open_unfollowed(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::InvalidInput => format!("{}: {e}", path.display()),
@@ -272,42 +275,77 @@ fn nobody_else_moves(state_dir: &Path, trusted: &[&str], access: impl Fn(&Path) 
 /// It is a link or behind one, another account may move it, it could not be closed, something in it
 /// that decides which primary the node follows is another account's to change or could not be looked
 /// at, or that was taken away, replaced or written to meanwhile.
-pub fn close(state_dir: &Path, service: u32, before: Option<u32>) -> Result<(), String> {
+pub fn close(state_dir: &Path, service: u32, before: Option<u32>) -> Result<Folder, String> {
     close_with(state_dir, service, before, look)
 }
 
-fn close_with(state_dir: &Path, service: u32, before: Option<u32>, look: impl Fn(&Path, bool) -> Result<Access, String>) -> Result<(), String> {
+fn close_with(state_dir: &Path, service: u32, before: Option<u32>, look: impl Fn(&Path, bool) -> Result<Access, String>) -> Result<Folder, String> {
     let state_dir = &std::path::absolute(state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
     let told = |what: &str, e: std::io::Error| format!("cannot {what} {}: {e}", state_dir.display());
     let (root, service_name) = (account(0), account(service));
     let trusted = [root.as_str(), service_name.as_str()];
     no_link_in(state_dir)?;
     nobody_else_moves(state_dir, &trusted, |path| look(path, true))?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(state_dir).map_err(|e| told("create", e))?;
+    // Held from here on: what is changed below is this folder, whatever is at its path by then.
+    let folder = Folder::create(state_dir).map_err(|e| told("create", e))?;
+    let held = folder.id().map_err(|e| told("look at", e))?;
     // Again, with the folders just made.
     nobody_else_moves(state_dir, &trusted, |path| look(path, true))?;
     let judged = |path: &Path| {
         let mut seen = look(path, false)?;
+        if path == state_dir && seen.file != held {
+            return Err(format!("{}: another folder took its place", path.display()));
+        }
         if path == state_dir && before.is_some_and(|uid| seen.owner == account(uid)) {
             seen.owner = service_name.clone();
         }
         Ok(seen)
     };
     close_between_looks(state_dir, &trusted, judged, || {
-        // Through the open folder: where the service's account may move it, a link put in its
-        // place gets neither the mode nor the owner.
-        let (folder, _) = open_unfollowed(state_dir).map_err(|e| told("open", e))?;
-        folder.set_permissions(std::fs::Permissions::from_mode(0o755)).map_err(|e| told("chmod", e))?;
-        std::os::unix::fs::fchown(&folder, Some(service), None).map_err(|e| told("chown", e))?;
+        folder.file().set_permissions(std::fs::Permissions::from_mode(0o755)).map_err(|e| told("chmod", e))?;
+        std::os::unix::fs::fchown(folder.file(), Some(service), None).map_err(|e| told("chown", e))?;
         // The mode leaves an access list as it is; one that lets nobody else write is kept.
-        if cfg!(target_os = "macos") && nobody_else_writes(&look(state_dir, false)?.aces, &trusted).is_err() {
-            let out = std::process::Command::new("/bin/chmod").args(["-h", "-N"]).arg(state_dir).output().map_err(|e| told("take the access list off", e))?;
+        #[cfg(target_os = "macos")]
+        if nobody_else_writes(&mac::entries(folder.file(), false).map_err(|e| told("read the access list of", e))?, &trusted).is_err() {
+            let out = in_folder(&folder, "/bin/chmod").args(["-N", "."]).output().map_err(|e| told("take the access list off", e))?;
             if !out.status.success() {
                 return Err(format!("{}: chmod -N: {}", state_dir.display(), String::from_utf8_lossy(&out.stderr).trim()));
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(folder)
+}
+
+/// `program`, to run in the held folder: its `.` is that folder, not what is at the folder's path.
+#[cfg(target_os = "macos")]
+fn in_folder(folder: &Folder, program: &str) -> std::process::Command {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" {
+        fn fchdir(folder: i32) -> i32;
+    }
+    let held = folder.file().as_raw_fd();
+    let mut command = std::process::Command::new(program);
+    // SAFETY: between fork and exec only `fchdir`, on a descriptor the caller holds open.
+    unsafe { command.pre_exec(move || if fchdir(held) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }) };
+    command
+}
+
+/// Why root starts nothing by hand in `state_dir`: another account owns it or may put another in
+/// its place, so what root checked there is not what it would use by name.
+///
+/// # Errors
+/// As above, or a folder could not be looked at.
+pub(crate) fn only_roots(state_dir: &Path, look: impl Fn(&Path, bool) -> Result<Access, String>) -> Result<(), String> {
+    let state_dir = &std::path::absolute(state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
+    let root = account(0);
+    // The folder and those above it, as far as they are there: what is missing, root makes.
+    for folder in state_dir.ancestors().filter(|folder| folder.symlink_metadata().is_ok()) {
+        let Access { owner, aces, .. } = look(folder, folder != state_dir)?;
+        only_theirs(&owner, &aces, &[root.as_str()]).map_err(|why| format!("{}: {why}", folder.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
