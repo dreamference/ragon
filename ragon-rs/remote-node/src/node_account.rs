@@ -601,6 +601,18 @@ impl NodeFiles {
         }
     }
 
+    /// Stops following this primary, whose key is no longer here ([`primary_pin::unfollow`]). A node
+    /// that follows another one stays as it is.
+    ///
+    /// # Errors
+    /// The pin could not be deleted, or the service does not answer.
+    pub fn unfollow(&self, primary: &str) -> Result<(), String> {
+        match self {
+            NodeFiles::Own(home, id) => primary_pin::unfollow(&primary_pin::path(home), primary, id.as_deref()),
+            NodeFiles::Service(service) => service.said(UNFOLLOW, primary).map(|_| ()),
+        }
+    }
+
     /// The primary this node follows, empty when its pin names none; None when it follows nobody.
     ///
     /// # Errors
@@ -768,6 +780,29 @@ mod files_tests {
         drop(held);
         threads.into_iter().for_each(|thread| thread.join().unwrap());
         assert!(home.join(crate::primary_only::FACT_FILE).exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    /// Tracker #1559: its key is gone, so it can pair again only once the node follows it no more.
+    #[test]
+    fn a_primary_is_unfollowed_by_its_id_and_no_other_is() {
+        let home = folder("unfollow");
+        let held = format!("Primary-Node: {PRIMARY}\n-----BEGIN PUBLIC KEY-----\n");
+        let files = NodeFiles::Own(home.clone(), None);
+        assert_eq!(files.unfollow(PRIMARY), Ok(()), "it follows nobody");
+        #[cfg(unix)]
+        let keeper = NodeKeeper::new(&home, &home.join("node-id"), administers);
+        #[cfg(windows)]
+        let keeper = NodeKeeper::new(&home, &home.join("node-id"));
+        let own = |id: &str| files.unfollow(id).unwrap();
+        let service = |id: &str| assert_eq!(keeper.answer(UNFOLLOW, id).0, 0);
+        for unfollow in [&own as &dyn Fn(&str), &service] {
+            pin(&home, &held);
+            unfollow("another-primary");
+            assert_eq!(files.follows(), Ok(Some(PRIMARY.to_string())));
+            unfollow(PRIMARY);
+            assert_eq!(files.follows(), Ok(None));
+        }
         fs::remove_dir_all(home).unwrap();
     }
 
