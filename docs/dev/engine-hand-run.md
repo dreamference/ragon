@@ -20,7 +20,8 @@ The second job reads `.github/engine-hand-runs/<engine commit>/`:
 The check reads the cases from the pinned engine's own `tests/server/tiny_*.py`. Each of them must have passed exactly once, in the engine's own file, in the one pytest process of its contract. The check is red when:
 
 - the pin has no record, or the record is of another commit or does not match its checksum;
-- the record lacks the program's build key or SHA-256, or the build key is not that of the commit under check;
+- the record lacks the program's build key or SHA-256;
+- the change under check moves the pin or its record, and the record's build key is not that of the commit under check;
 - a contract or a case is missing, is there twice, or ran from another file;
 - CTest's exit or pytest's exit is not 0, or CTest's totals do not fit the rows;
 - a case was skipped, deselected, failed or marked `xfail`, or CTest cut the output;
@@ -38,7 +39,22 @@ A record is one person's statement. The check finds a record that is incomplete,
 
 `ragon-admin codex build` writes `build-key` beside the program's `bin/`: a digest of all it is built from (the Codex pin, `codex-patches/`, `ragon-rs/`, the automations contract, the web UI, the version and the build profile). `run` reads it there and refuses, before it uses the GPU, a program without one or with another key than its own checkout's. The check computes the key again from the commit under check, by the same rule. The key names files, not a commit, so it stays right when a landing gives the commit another id.
 
-- After the run, no change to these files may land with the pin, or the check is red and the run has to be made again. A change that lands later does not start the check, but the next push that does start it is then red as well. Make the run last.
+- The key has to fit when the pin lands: the check compares it in a push or pull request that moves `ragon-engine` or changes the record of the pinned commit. A push is compared with the branch as it was before, a pull request with the line it goes to.
+- Once the pin has landed, the program may change. Any other push, and a start by hand, checks the record without the key; another key is then one line in the log ("No fault, ...").
+- The push that creates a branch has nothing before it, so only its last commit counts as the change. Do not bring a new pin to GitHub deeper in a new `next/` branch.
+
+### The line moved between the run and the landing
+
+Only the files above matter: `codex`, `codex-patches/`, `ragon-rs/`, the automations contract in `contracts/`, `desktop/ui/`, the version in `dreamference/` and `dreamference/runner/codex_branded_builder.py`. If none of them changed on the line since the run, the record still fits. This prints the key of a checkout; compare it with `ragon_build_key` in `record.json`:
+
+```bash
+python3 -c 'from scripts.engine_hand_run import checkout_key; print(checkout_key())'
+```
+
+If it differs, put the pin on the new line, build the program again there, remove the record's folder and make a new run, about 3 minutes on the GB10. The server need not be built again. Make the run last and land the pin directly after it.
+
+### What the key does not show
+
 - The key does not cover the compiler or the build machine, and nothing ties it to the bytes of the program: a program copied by hand over the built one, beside the old `build-key`, is not noticed. The recorded SHA-256 lets a reviewer compare the two.
 - A changed digest is noticed because `results_sha256` covers it. Someone who writes a whole false record, with a new `results_sha256`, is not found by this check.
 

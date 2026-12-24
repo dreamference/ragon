@@ -28,8 +28,10 @@ CONTRACTS = (
     "tiny_chat_fields",
     "tiny_context_limit",
     "tiny_drafter",
+    "tiny_drafter_routes",
     "tiny_kv_pool",
     "tiny_memory_gate",
+    "tiny_repetition",
     "tiny_request_span",
     "tiny_sessions",
     "tiny_structured",
@@ -186,7 +188,7 @@ def with_chat(*runs: dict) -> list[dict]:
 
 
 class HandRun:
-    """A product commit that pins an engine, with one recorded hand run."""
+    """A product line, and on it the change that pins an engine with one recorded hand run."""
 
     def __init__(self, root: Path, engine: Path) -> None:
         self.root = root
@@ -196,14 +198,33 @@ class HandRun:
         shutil.copytree(engine, root / "ragon-engine")
         self.pin = git(engine, "rev-parse", "HEAD")
         git(root, "init", "-q")
-        git(root, "update-index", "--add", "--cacheinfo", f"160000,{self.pin},ragon-engine")
         for name in PROGRAM_SOURCE:
             (root / name).symlink_to(ROOT / name)
         codex = git(ROOT, "rev-parse", "HEAD:codex")
         git(root, "update-index", "--add", "--cacheinfo", f"160000,{codex},codex")
-        git(root, "commit", "-qm", "fixture")
+        self.move_pin(OTHER)
+        self.before = self.commit()
+        self.move_pin(self.pin)
         self.folder = root / ".github/engine-hand-runs" / self.pin
         self.folder.mkdir(parents=True)
+
+    def move_pin(self, commit: str) -> None:
+        git(self.root, "update-index", "--add", "--cacheinfo", f"160000,{commit},ragon-engine")
+
+    def commit(self) -> str:
+        """Commit the pin and the records as they are now."""
+        git(
+            self.root,
+            "add",
+            "--all",
+            *(p for p in ("scripts", ".github") if (self.root / p).exists()),
+        )
+        git(self.root, "commit", "--allow-empty", "-qm", "fixture")
+        return git(self.root, "rev-parse", "HEAD")
+
+    def land(self) -> None:
+        """Put what is there now on the line; what follows is another change."""
+        self.before = self.commit()
 
     def write(self, results: bytes, runs: object = None, **changes: object) -> None:
         """Record these results, with a true checksum unless a change says otherwise; None leaves a field out."""
@@ -239,20 +260,43 @@ class HandRun:
         shutil.copytree(ROOT / "codex-patches", patches)
         (patches / "9999-new.patch").write_text("new")
 
-    def gate(self, event: str = "push", commit: str = "", sha256: str = "") -> str | None:
-        """Run the workflow's own step; None when it passes, else its output."""
-        step = workflow()["jobs"]["gpu-hand-run"]["steps"][-1]
+    def gate(
+        self, event: str = "push", commit: str = "", sha256: str = "", before: str | None = None
+    ) -> str | None:
+        """Run the workflow's own step for the change since `before`; None when it passes, else its output."""
+        checkout, _engine, _pytest, step = workflow()["jobs"]["gpu-hand-run"]["steps"]
         assert step["env"] == {
+            "BEFORE": "${{ github.event.before }}",
             "HAND_RUN_COMMIT": "${{ inputs.engine_commit }}",
             "HAND_RUN_SHA256": "${{ inputs.results_sha256 }}",
         }
         assert "${{" not in step["run"]
+        head = self.commit()
+        if event == "pull_request":  # GitHub checks out the merge of the pull request into its line
+            tree = f"{head}^{{tree}}"
+            head = git(self.root, "commit-tree", tree, "-p", self.before, "-p", head, "-m", "merge")
+        git(self.root, "update-ref", "refs/heads/checked", head)
+        # A checkout as the runner has it: only the commits that actions/checkout was asked for.
+        self.checkout = self.root.with_name(f"checkout-{len(list(self.root.parent.iterdir()))}")
+        depth = f"--depth={checkout['with']['fetch-depth']}"
+        source = self.root.as_uri()
+        subprocess.check_call(
+            ["git", "clone", "-q", depth, "--branch=checked", source, str(self.checkout)]
+        )
+        (self.checkout / "ragon-engine").rmdir()
+        for name in ("ragon-engine", *PROGRAM_SOURCE):
+            source_path, copy = self.root / name, self.checkout / name
+            if source_path.is_symlink():
+                copy.symlink_to(source_path.readlink())
+            else:
+                shutil.copytree(source_path, copy)
         result = subprocess.run(
             ["bash", "-eo", "pipefail", "-c", step["run"]],
-            cwd=self.root,
+            cwd=self.checkout,
             env={
                 "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
                 "GITHUB_EVENT_NAME": event,
+                "BEFORE": (before or self.before) if event == "push" else "",
                 "HAND_RUN_COMMIT": commit,
                 "HAND_RUN_SHA256": sha256,
             },
@@ -260,7 +304,8 @@ class HandRun:
             text=True,
             check=False,
         )
-        return None if result.returncode == 0 else result.stdout + result.stderr
+        self.log = result.stdout + result.stderr
+        return None if result.returncode == 0 else self.log
 
 
 @pytest.fixture
@@ -295,7 +340,7 @@ def test_manual_start_must_name_this_pins_run(
     commit = {"pin": recorded.pin, "short": recorded.pin[:12]}.get(commit, commit)
     output = recorded.gate("workflow_dispatch", commit, given)
     assert output and "::error::" in output and error in output
-    assert not (recorded.root / "injected").exists()
+    assert not (recorded.checkout / "injected").exists()
 
 
 BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
@@ -394,6 +439,73 @@ def test_broken_record_is_refused(recorded: HandRun, name: str) -> None:
     output = recorded.gate()
     assert output and error in output, output
     assert "Traceback" not in output
+
+
+NEW_BRANCH = "0" * 40
+NO_FAULT = "No fault, this change moves neither the pin nor its record: stale: the ragon program"
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+@pytest.mark.parametrize("change", ["pin and record", "pin", "record", "an earlier commit"])
+def test_a_change_of_the_pin_or_its_record_needs_the_key_of_the_program(
+    recorded: HandRun, event: str, change: str
+) -> None:
+    recorded.change_program_source()
+    if change == "pin":  # back to an engine whose record is there already
+        recorded.move_pin(OTHER)
+        recorded.land()
+        recorded.move_pin(recorded.pin)
+    elif change == "record":
+        recorded.land()
+        recorded.write(report(PASSES), started="later")
+    elif change == "an earlier commit":  # the pin is not the last commit of the push
+        recorded.commit()
+        recorded.commit()
+    output = recorded.gate(event)
+    assert output and "::error::stale: the ragon program has build key" in output
+    assert "No fault" not in output
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request", "workflow_dispatch", "new branch"])
+def test_a_later_change_of_the_program_is_one_line_in_the_log(
+    recorded: HandRun, event: str
+) -> None:
+    recorded.land()
+    recorded.change_program_source()
+    recorded.commit()  # so that the commit before the push is not in a checkout of depth 2
+    recorded.commit()
+    if event == "new branch":
+        assert recorded.gate(before=NEW_BRANCH) is None
+    else:
+        assert recorded.gate(event, recorded.pin, recorded.sha256) is None
+    assert recorded.log.count(NO_FAULT) == 1 and "::error::" not in recorded.log
+
+
+def test_a_new_branch_whose_last_commit_moves_the_pin_needs_the_key(recorded: HandRun) -> None:
+    recorded.change_program_source()
+    output = recorded.gate(before=NEW_BRANCH)
+    assert output and "::error::stale: the ragon program" in output
+
+
+@pytest.mark.parametrize("landed", [False, True], ids=["pin change", "later change"])
+@pytest.mark.parametrize(
+    "name", ["no program digest", "no program key", "the digest of another program"]
+)
+def test_the_program_must_be_named_whatever_changed(
+    recorded: HandRun, name: str, landed: bool
+) -> None:
+    damage, error = BROKEN[name]
+    damage(recorded)
+    if landed:
+        recorded.land()
+        recorded.change_program_source()
+    output = recorded.gate()
+    assert output and error in output, output
+
+
+def test_an_unknown_commit_before_the_push_is_a_fault(recorded: HandRun) -> None:
+    recorded.land()
+    assert recorded.gate(before=OTHER)
 
 
 def edited(change: Callable[[ET.Element], object]) -> bytes:

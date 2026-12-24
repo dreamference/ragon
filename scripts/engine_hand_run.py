@@ -32,8 +32,10 @@ REQUIRED = frozenset(
         "tiny_chat_fields",
         "tiny_context_limit",
         "tiny_drafter",
+        "tiny_drafter_routes",
         "tiny_kv_pool",
         "tiny_memory_gate",
+        "tiny_repetition",
         "tiny_request_span",
         "tiny_sessions",
         "tiny_structured",
@@ -94,6 +96,16 @@ def program_problem(key: str) -> str | None:
     if key == (own := checkout_key()):
         return None
     return f"stale: the ragon program has build key {key!r}, this checkout's is {own}"
+
+
+def record_moved(since: str, pin: str, records: Path) -> bool:
+    """Whether HEAD pins another engine than the commit `since`, or has another record of `pin`."""
+    paths = ["ragon-engine", str((records / pin).resolve())]
+    command = ["git", "-C", str(ROOT), "diff", "--quiet", since, "HEAD", "--", *paths]
+    code = subprocess.run(command, check=False).returncode
+    if code not in (0, 1):
+        sys.exit(f"::error::git cannot compare this commit with {since!r}")
+    return code == 1
 
 
 def checksum(results: bytes, pytests: bytes, key: str, program: str) -> str:
@@ -265,11 +277,18 @@ def verdict(results: bytes, runs: list[dict], cases: dict[str, list[str]]) -> li
 
 
 def check(
-    records: Path, pin: str, named: str | None, digest: str | None, engine: Path
+    records: Path,
+    pin: str,
+    named: str | None,
+    digest: str | None,
+    engine: Path,
+    since: str | None = None,
 ) -> list[str]:
     """What keeps the recorded hand run from standing for `pin`; `named` and `digest` come from a manual start.
 
     The cases that pytest itself recorded are compared one for one with those of `engine`, a checkout of `pin`.
+    The program must be this checkout's only when the pin or its record changed after `since`, or without `since`:
+    the launcher changes many times a day under a pin that has landed.
     """
     if named is not None and named != pin:
         return [f"stale: the hand run named is of engine {named!r}, this commit pins {pin}"]
@@ -302,7 +321,12 @@ def check(
     if commit != pin:
         problems.append(f"stale: the record is of engine {commit}, this commit pins {pin}")
     if stale := program_problem(built):
-        problems.append(stale)
+        if since is None or record_moved(since, pin, records):
+            problems.append(stale)
+        else:
+            sys.stdout.write(
+                f"No fault, this change moves neither the pin nor its record: {stale}\n"
+            )
     actual = checksum(results, pytests, built, program)
     if recorded != actual:
         problems.append(
@@ -443,8 +467,14 @@ def main(argv: list[str] | None = None) -> int:
     checking.add_argument("engine", type=Path, help="a checkout of the engine at that commit")
     checking.add_argument("--named", help="the engine commit a manual start names")
     checking.add_argument("--sha256", help="the results checksum a manual start names")
+    checking.add_argument(
+        "--since",
+        help="the commit before the change under check: the program is compared only if the pin or its record moved",
+    )
     checking.set_defaults(
-        action=lambda args: check(args.records, args.pin, args.named, args.sha256, args.engine)
+        action=lambda args: check(
+            args.records, args.pin, args.named, args.sha256, args.engine, args.since
+        )
     )
     args = parser.parse_args(argv)
     problems = args.action(args)
