@@ -2036,19 +2036,23 @@ mod owner_wire_tests {
 mod node_record_tests {
     use super::*;
 
-    /// Tracker #1813: a machine that only may have the key stands for no paired owner.
+    /// Trackers #1813, #1950: a machine that only may have the key, or whose account gave it back, stands
+    /// for no paired owner.
     #[test]
     fn a_pairing_that_is_not_confirmed_authorizes_no_owner() {
         let dir = tempfile::tempdir().unwrap();
         let id = "22222222-2222-4222-8222-222222222222";
         for file in [format!("{id}.json"), "attic.json".into()] {
             let path = dir.path().join(file);
-            let mut record = serde_json::json!({ "node": id, "user": "sample" });
+            let record = serde_json::json!({ "node": id, "user": "sample" });
             std::fs::write(&path, record.to_string()).unwrap();
             assert!(verify_node_record(dir.path(), id).unwrap().is_some());
-            record["unconfirmed"] = true.into();
-            std::fs::write(&path, record.to_string()).unwrap();
-            assert!(verify_node_record(dir.path(), id).unwrap().is_none());
+            for mark in ["unconfirmed", "unpair_confirmed", "wipe_confirmed"] {
+                let mut record = record.clone();
+                record[mark] = true.into();
+                std::fs::write(&path, record.to_string()).unwrap();
+                assert!(verify_node_record(dir.path(), id).unwrap().is_none(), "{mark}");
+            }
             std::fs::remove_file(path).unwrap();
         }
     }

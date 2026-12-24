@@ -1185,11 +1185,19 @@ mod tests {
         .file(&format!("{config}/node-id"), PAIR)
         .dir(
             &format!("{config}/nodes"),
-            &["node-a.json", "node-b.json", "unpaired.json", "waiting.json"],
+            &["node-a.json", "node-b.json", "ended.json", "unpaired.json", "waiting.json", "wiped.json"],
         )
         .file(
             &format!("{config}/nodes/waiting.json"),
             r#"{"node":"waiting","name":"not confirmed","unconfirmed":true}"#,
+        )
+        .file(
+            &format!("{config}/nodes/ended.json"),
+            r#"{"node":"ended","name":"key given back","unpair_confirmed":true}"#,
+        )
+        .file(
+            &format!("{config}/nodes/wiped.json"),
+            r#"{"node":"wiped","name":"key wiped","wipe_confirmed":true}"#,
         )
         .file(
             &format!("{config}/nodes/node-a.json"),

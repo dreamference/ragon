@@ -263,14 +263,18 @@ mod tests {
         let dir = crate::node_pairing::home().unwrap().join("nodes");
         std::fs::create_dir_all(&dir).unwrap();
         let id = "11111111-1111-4111-8111-111111111111";
-        let mut record = serde_json::json!({"node": id, "name": "spark", "user": "anna"});
+        let record = serde_json::json!({"node": id, "name": "spark", "user": "anna"});
         let save = |record: &serde_json::Value| std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
         save(&record);
         assert_eq!(paired_record(&dir, "Spark").unwrap(), record);
         assert_eq!(paired_record(&dir, id).unwrap(), record);
-        record["unconfirmed"] = true.into();
-        save(&record);
-        assert!(paired_record(&dir, "spark").is_err() && paired_record(&dir, id).is_err());
+        // Not confirmed, or an account that gave the key back (tracker #1950).
+        for mark in ["unconfirmed", "unpair_confirmed", "wipe_confirmed"] {
+            let mut record = record.clone();
+            record[mark] = true.into();
+            save(&record);
+            assert!(paired_record(&dir, "spark").is_err() && paired_record(&dir, id).is_err(), "{mark}");
+        }
     }
 
     #[test]

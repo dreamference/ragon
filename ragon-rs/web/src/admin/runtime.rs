@@ -1910,12 +1910,16 @@ mod tests {
         assert_eq!(fleet.complete_nodes().unwrap().len(), 1);
         std::fs::write(records.join(format!("{peer}.json")), "{").unwrap();
         assert!(fleet.complete_nodes().is_none());
-        // Tracker #1813: a machine that only may have the key is no node, and hides none.
-        let record = json!({"node": peer, "name": "Attic", "user": "sample", "unconfirmed": true});
-        std::fs::write(records.join(format!("{peer}.json")), record.to_string()).unwrap();
-        assert_eq!(fleet.complete_nodes().unwrap().len(), 1);
-        assert_eq!(fleet.nodes().len(), 1);
-        assert!(fleet.reviewed_node(peer).is_none());
+        // Trackers #1813, #1950: a machine that only may have the key, or whose account gave it back, is no
+        // node, and hides none.
+        for mark in ["unconfirmed", "unpair_confirmed", "wipe_confirmed"] {
+            let mut record = json!({"node": peer, "name": "Attic", "user": "sample"});
+            record[mark] = json!(true);
+            std::fs::write(records.join(format!("{peer}.json")), record.to_string()).unwrap();
+            assert_eq!(fleet.complete_nodes().unwrap().len(), 1, "{mark}");
+            assert_eq!(fleet.nodes().len(), 1, "{mark}");
+            assert!(fleet.reviewed_node(peer).is_none(), "{mark}");
+        }
         std::fs::remove_dir_all(records).unwrap();
         assert!(fleet.complete_nodes().is_none());
     }
