@@ -405,6 +405,8 @@ def test_claude_env_prints_nothing_over_a_user_setting(place, ragon, shell, name
     here.env["CLAUDE_CONFIG_DIR"] = str(config)
     settings = config / "settings.json"
     value = "http://127.0.0.1:9/fixture-value" if name.endswith("URL") else "fixture-value"
+    if name.startswith("CLAUDE_CODE_USE_"):
+        value = "true"  # any other word is off
     # With the byte order mark some Windows editors write; the client reads past it.
     original = "\ufeff" + json.dumps({"env": {name: value, "UNRELATED": "keep"}})
     settings.write_text(original, encoding="utf-8")
@@ -436,7 +438,8 @@ def test_claude_env_serves_a_user_who_turned_the_providers_off(place, ragon, she
     here = ragon()
     settings = place.home / ".claude/settings.json"
     settings.parent.mkdir()
-    providers = "BEDROCK VERTEX FOUNDRY ANTHROPIC_AWS ANTHROPIC_GOOGLE_CLOUD MANTLE".split()
+    providers = ["BEDROCK", "VERTEX", "FOUNDRY", "MANTLE"]
+    providers += ["ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD"]
     switches = [f"CLAUDE_CODE_USE_{name}" for name in providers]
     switches.append("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST")
     original = json.dumps({"env": dict.fromkeys(switches, off)})
