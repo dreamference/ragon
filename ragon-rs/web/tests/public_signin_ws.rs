@@ -471,29 +471,31 @@ async fn a_scheduled_turn_goes_on_when_a_session_that_followed_it_ends() {
     };
 
     let mut env = env("heartbeat", public_session::Config::default(), 100).await;
-    // One scheduled turn is known by its reserved message ID, the other only by its run's record,
-    // as when the page opens the chat after the turn's first message.
+    // A scheduled turn is known by its run's record alone, whether or not the tab saw its first message:
+    // a heartbeat's message can also land in a person's turn.
     let store = AutomationStore::new(&env.codex_home);
-    let file = AutomationFile::new(AutomationCreate {
-        id: Some("beat".into()),
-        kind: AutomationKind::Heartbeat,
-        name: "Beat".into(),
-        prompt: "Check.".into(),
-        status: AutomationStatus::Active,
-        rrule: "FREQ=HOURLY".into(),
-        cwds: Vec::new(),
-        model: None,
-        reasoning_effort: None,
-        target_thread_id: Some("th-recorded".into()),
-        destination: Some("thread".into()),
-        extra: Default::default(),
-    }, 1_700_000_000_000).unwrap();
-    store.create(&file, None).unwrap();
-    let record: RunRecord = serde_json::from_value(json!({
-        "automation_id": "beat", "run_id": "run-2", "scheduled_at_ms": 1, "state": "running",
-        "thread_id": "th-recorded", "turn_id": "turn-recorded",
-    })).unwrap();
-    store.save_run(&record).unwrap();
+    for (beat, run, seen) in [("beat-seen", "run-1", "seen"), ("beat-recorded", "run-2", "recorded")] {
+        let file = AutomationFile::new(AutomationCreate {
+            id: Some(beat.into()),
+            kind: AutomationKind::Heartbeat,
+            name: "Beat".into(),
+            prompt: "Check.".into(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=HOURLY".into(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some(format!("th-{seen}")),
+            destination: Some("thread".into()),
+            extra: Default::default(),
+        }, 1_700_000_000_000).unwrap();
+        store.create(&file, None).unwrap();
+        let record: RunRecord = serde_json::from_value(json!({
+            "automation_id": beat, "run_id": run, "scheduled_at_ms": 1, "state": "running",
+            "thread_id": format!("th-{seen}"), "turn_id": format!("turn-{seen}"),
+        })).unwrap();
+        store.save_run(&record).unwrap();
+    }
 
     let (id, _, csrf) = env.session("ann");
     let mut tab = env.tab(&id, &csrf).await.unwrap();
