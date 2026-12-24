@@ -684,6 +684,49 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+@pytest.mark.parametrize("compiler", [False, True], ids=["a whole run", "a run at its time limit"])
+def test_a_nightly_mac_run_leaves_a_keeper_that_works_in_its_folder(tmp_path, compiler):
+    """Another job took its hold from the night's checkout: its keeper is an orphan at work there."""
+    env = _mac_hold(tmp_path, tmp_path / "bin")
+    path = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    folder, holds = tmp_path / "state" / "clone", tmp_path / "mac-hold"
+    folder.mkdir(parents=True)
+
+    def mac_hold(*args: str) -> str:
+        done = subprocess.run(
+            [env["MAC_HOLD_BIN"], *args],
+            env=env | path,
+            cwd=folder,
+            start_new_session=True,  # a job of its own, not a part of the run's process group
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout.strip()
+
+    def legacy_lock() -> int:
+        call = ["lockf", "-k", "-t", "0", env["MAC_HOLD_LEGACY"], "true"]
+        return subprocess.run(["/usr/bin/env", *call], env=path, capture_output=True).returncode
+
+    held = mac_hold("hold", "shared", "another-job", "60")
+    keeper = int((holds / "shared-keeper").read_text())
+    try:
+        done = _nightly(tmp_path, **env, **({"ENGINE": "slow"} if compiler else {}))
+        assert ("time limit of 180 minutes reached" in done.stdout) == compiler, done.stdout
+        assert "status=pass" in done.stdout or compiler, done.stdout + done.stderr
+        assert _lives(keeper), "the run ended the other job's keeper"
+        assert [hold.stem for hold in holds.glob("holds/*.hold")] == [held]
+        assert legacy_lock() != 0, "the lock is free while the other job still has its hold"
+    finally:
+        mac_hold("release", held)
+    until = time.monotonic() + 15
+    while legacy_lock() and time.monotonic() < until:
+        time.sleep(0.2)
+    assert legacy_lock() == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
 def test_a_hold_until_its_owner_ends_has_no_expiry(tmp_path):
     """mac-hold drops it when its process has ended, not when the clock is past any other hold's end."""
     bin_dir, holds = tmp_path / "bin", tmp_path / "mac-hold" / "holds"
