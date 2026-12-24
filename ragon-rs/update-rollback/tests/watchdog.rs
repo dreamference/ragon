@@ -214,8 +214,9 @@ fn the_recovery_of_an_unconfirmed_rollback_can_be_interrupted_too() {
     let points = at_every_point(
         |root| {
             let mut machine = failed(root, WATCHDOG_WINDOW_S);
-            // The two effects of CLAIMED and the two of the file beside it, then those of HELD.
-            (machine.effects, machine.crash_at) = (0, Some(7));
+            // The two effects of CLAIMED and the two of the file beside it, the two of the containers that
+            // are written down, then those of HELD.
+            (machine.effects, machine.crash_at) = (0, Some(9));
             let run = AssertUnwindSafe(|| machine.watchdog(true));
             assert!(catch_unwind(run).is_err());
             let mut machine = Machine::open_at(root);
@@ -313,7 +314,7 @@ fn a_new_update_may_be_undone_again_and_a_person_always_may() {
 
     // A person's rollback has no deadline, and one that is interrupted while held starts again.
     machine.elapsed = None;
-    (machine.effects, machine.crash_at) = (0, Some(7));
+    (machine.effects, machine.crash_at) = (0, Some(9));
     assert!(catch_unwind(AssertUnwindSafe(|| machine.rollback())).is_err());
     assert_eq!(machine.record().state, State::Held);
     machine.boot();

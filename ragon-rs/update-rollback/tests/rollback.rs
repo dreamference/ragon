@@ -2,7 +2,8 @@
 
 mod support;
 
-use ragon_update_rollback::{Engine, Outcome, State, entry};
+use ragon_update_rollback::{Engine, Launch, Outcome, State, entry};
+use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -1123,4 +1124,32 @@ fn an_interrupted_rollback_with_a_changed_copy_goes_back() {
     .unwrap();
     assert!(matches!(machine.resume().unwrap(), Outcome::Returned(_)));
     machine.assert_installed(N1, &[N, N1]);
+}
+
+/// `ragon-admin server start` can make other containers than the release names. Those of the moment when a
+/// version is left are the ones it comes back with.
+#[test]
+fn a_version_comes_back_only_with_the_images_it_was_left_with() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = Machine::new(root.path());
+    let own = |id: &str| {
+        let images = BTreeMap::from([("engine".to_string(), id.to_string())]);
+        Some(Launch {
+            images,
+            ..Launch::default()
+        })
+    };
+    machine.containers = own("sha256:own");
+    machine.update(true, N1).unwrap();
+    refuses(
+        &mut machine,
+        &["image engine", "sha256:own"],
+        Machine::rollback,
+    );
+    machine.images.insert("sha256:own".into());
+    // What a failed rollback returns to is written down as well.
+    machine.containers = own("sha256:other");
+    machine.sick.insert(N.into());
+    assert!(matches!(machine.rollback(), Ok(Outcome::Returned(_))));
+    assert_eq!(machine.containers, own("sha256:other"));
 }
