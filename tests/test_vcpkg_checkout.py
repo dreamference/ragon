@@ -110,6 +110,13 @@ def test_a_clone_stopped_before_its_checkout_ended_is_completed(cache: Cache) ->
     cache.run()
 
 
+def test_a_half_written_file_is_restored_without_a_new_clone(cache: Cache) -> None:
+    mark = cache.healthy()
+    (cache.folder / "ports").write_text("po")
+    cache.run()
+    assert mark.read_text() == "kept\n"
+
+
 def test_a_clone_stopped_before_its_objects_arrived_is_made_again(cache: Cache) -> None:
     cache.healthy()
     shutil.rmtree(cache.folder / ".git" / "objects")
