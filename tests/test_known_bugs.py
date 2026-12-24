@@ -110,6 +110,16 @@ def test_a_badly_written_python_mark_is_an_error(mark: str, said: str) -> None:
     assert said in error
 
 
+def test_a_named_python_xfail_reason_is_an_error() -> None:
+    source = (
+        'import pytest\n\nBUG_REASON = "bug #7: boom"\n'
+        "@pytest.mark.xfail(strict=True, reason=BUG_REASON)\ndef test_a():\n    pass\n"
+    )
+    assert differences({"tests/a.py": source}, "") == [
+        "tests/a.py:4: write the xfail reason as a string literal"
+    ]
+
+
 def test_a_python_mark_outside_a_test_decorator_is_an_error() -> None:
     source = 'import pytest\n\npytestmark = pytest.mark.xfail(strict=True, reason="bug #7: boom")\n'
     [error] = differences({"tests/a.py": source}, "")
