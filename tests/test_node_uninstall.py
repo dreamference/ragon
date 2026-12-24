@@ -75,6 +75,14 @@ esac
 """
 
 
+@pytest.fixture(autouse=True)
+def folders_only_the_owner_writes():
+    """As on a Mac, whatever this machine's umask: the uninstaller refuses a node in a folder of others."""
+    before = os.umask(0o022)
+    yield
+    os.umask(before)
+
+
 @pytest.fixture(scope="session")
 def node_assets(release_keys):
     """Package the real launcher alongside every Linux release command and the plugin mirror."""

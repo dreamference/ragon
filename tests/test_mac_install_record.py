@@ -184,6 +184,14 @@ def entries(path):
     return [tuple(line.split("\t")) for line in lines[1:-1]]
 
 
+@pytest.fixture(autouse=True)
+def folders_only_the_owner_writes():
+    """As on a Mac, whatever this machine's umask: the uninstaller refuses a node in a folder of others."""
+    before = os.umask(0o022)
+    yield
+    os.umask(before)
+
+
 @pytest.fixture
 def home(tmp_path):
     path = tmp_path / "home"
