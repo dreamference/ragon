@@ -39,7 +39,21 @@ function start(): void {
 
 /** The installed version runs instead: no window and no single-instance lock of this one. */
 function handOver(command: readonly string[]): void {
-  startInstead(command, process.argv.slice(1)).then((code) => app.exit(code), refuse);
+  link().then((links) => startInstead(command, [...process.argv.slice(1), ...links])).then((code) => app.exit(code), refuse);
+}
+
+/** The `ragon://` link that started this app. A Mac sends it as an event, before the app is ready; elsewhere it is an argument. */
+async function link(): Promise<string[]> {
+  if (process.platform !== "darwin") return [];
+  const links: string[] = [];
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    links.push(url);
+  });
+  await app.whenReady();
+  // It stays for a moment to watch the installed version, which has its own icon there.
+  app.dock?.hide();
+  return links.slice(-1);
 }
 
 /** Said on stderr, which `ragon app` shows, and in a dialog for whoever clicked the icon. */
