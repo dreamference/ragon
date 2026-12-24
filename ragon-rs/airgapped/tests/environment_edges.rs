@@ -121,8 +121,11 @@ fn the_process_environment_is_read_as_the_command_would_see_it() {
     assert!(!read_only_network(|_| None));
     set(READ_ONLY_NETWORK_ENV_VAR, None);
 
-    // The runtime folder's own sockets are found, and denied at `on` only.
+    // The sockets of the runtime folder and of the home are found, and denied at `on` only.
     write(&run.join("bus"), "");
+    let gate = home.join(".local/state/dreamference/model-gate/runtime");
+    write(&gate.join("app-server.sock"), "");
+    assert!(host_sockets_at(true).contains(&gate), "#2166");
     assert!(host_sockets().contains(&run.join("bus")));
     assert!(host_sockets_at(true).contains(&run.join("bus")));
     assert_eq!(host_sockets_at(false), Vec::<PathBuf>::new());

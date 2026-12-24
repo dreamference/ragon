@@ -1116,7 +1116,8 @@ pub fn refusal(
 /// Codex (owner's decision,; [`host_sockets_at`]). Docker and containerd (root and
 /// rootless), Podman, the D-Bus system and session buses (systemd's API, which starts units),
 /// the systemd user manager's own sockets, snapd, and Ragon's runtime folder (`ragon web`'s
-/// app-server socket, which starts threads with any permissions). Whatever exists and this user
+/// app-server socket, which starts threads with any permissions), and the model gate's runtime
+/// folder (its relays to that socket and to `ragon web`'s). Whatever exists and this user
 /// can reach is returned, canonical; Codex's sandbox helper denies each one (patch 0019), so
 /// bubblewrap masks it. The air-gap seals' folder is not one of them: commands read the seals.
 pub const HOST_SOCKETS: [&str; 7] = [
@@ -1140,10 +1141,18 @@ pub const HOST_SOCKETS_IN_RUNTIME_DIR: [&str; 7] = [
     "ragon",
 ];
 
-/// [`HOST_SOCKETS`] and [`HOST_SOCKETS_IN_RUNTIME_DIR`] that exist here.
+/// The same, under the user's home folder: the model gate's runtime folder
+/// (`dreamference/vllm_server/model_gate.py`, `GATE_DIR` and `RUNTIME_DIR`).
+pub const HOST_SOCKETS_IN_HOME: [&str; 1] = [".local/state/dreamference/model-gate/runtime"];
+
+/// [`HOST_SOCKETS`], [`HOST_SOCKETS_IN_RUNTIME_DIR`] and [`HOST_SOCKETS_IN_HOME`] that exist here.
 #[cfg(not(windows))]
 pub fn host_sockets() -> Vec<PathBuf> {
-    host_sockets_in(Path::new("/"), runtime_dir().as_deref())
+    host_sockets_in(
+        Path::new("/"),
+        runtime_dir().as_deref(),
+        home_dir().as_deref(),
+    )
 }
 
 /// The control sockets Codex's sandbox helper denies to one command (patch 0019): every one of
@@ -1155,8 +1164,8 @@ pub fn host_sockets_at(on: bool) -> Vec<PathBuf> {
     if on { host_sockets() } else { Vec::new() }
 }
 
-/// [`host_sockets`] under another root and runtime folder, for tests.
-pub fn host_sockets_in(root: &Path, runtime: Option<&Path>) -> Vec<PathBuf> {
+/// [`host_sockets`] under another root, runtime folder and home, for tests.
+pub fn host_sockets_in(root: &Path, runtime: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = HOST_SOCKETS
         .iter()
         .map(|path| root.join(path))
@@ -1165,6 +1174,10 @@ pub fn host_sockets_in(root: &Path, runtime: Option<&Path>) -> Vec<PathBuf> {
                 .iter()
                 .map(move |name| dir.join(name))
         }))
+        .chain(
+            home.into_iter()
+                .flat_map(|dir| HOST_SOCKETS_IN_HOME.iter().map(move |path| dir.join(path))),
+        )
         // A folder this user cannot open (root's /run/containerd) holds nothing it can reach.
         .filter(|path| path.exists() && (!path.is_dir() || std::fs::read_dir(path).is_ok()))
         .filter_map(|path| std::fs::canonicalize(path).ok())
@@ -1401,7 +1414,7 @@ mod tests {
         }
         // /var/run is a link to /run on most systems: one entry, at its canonical path.
         std::os::unix::fs::symlink(root.join("run"), root.join("var/run")).unwrap();
-        let found = host_sockets_in(&root, Some(&runtime));
+        let found = host_sockets_in(&root, Some(&runtime), None);
         let canonical = |path: &str| std::fs::canonicalize(root.join(path)).unwrap();
         assert_eq!(
             found,
@@ -1414,7 +1427,7 @@ mod tests {
         );
         // The seals' folder stays visible: commands read the seals.
         assert!(!found.iter().any(|path| path.ends_with("ragon-airgapped")));
-        assert!(host_sockets_in(&root.join("none"), None).is_empty());
+        assert!(host_sockets_in(&root.join("none"), None, None).is_empty());
         drop(docker);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2195,7 +2208,7 @@ mod tests {
         for name in names {
             std::fs::write(runtime.join(name), "").unwrap();
         }
-        let found = host_sockets_in(&runtime.join("none"), Some(&runtime));
+        let found = host_sockets_in(&runtime.join("none"), Some(&runtime), None);
         let _ = std::fs::remove_dir_all(&runtime);
         let mut expected: Vec<PathBuf> = names.iter().map(|name| runtime.join(name)).collect();
         expected.sort();
