@@ -485,7 +485,7 @@ def test_joining_asks_before_anything_and_no_changes_nothing(terminal, monkeypat
 def test_a_node_and_a_primary_with_nodes_are_refused(terminal, monkeypatch, capsys):
     _primary()
     monkeypatch.setattr(
-        NodePairing, "paired", classmethod(lambda cls: [{"node": "n-1", "name": "attic"}])
+        NodePairing, "on_record", classmethod(lambda cls: [{"node": "n-1", "name": "attic"}])
     )
     assert _cli("join", "--yes") == 1
     assert "primary of attic" in capsys.readouterr().out

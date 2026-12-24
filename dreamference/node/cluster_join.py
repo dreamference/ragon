@@ -100,7 +100,7 @@ class ClusterJoin(SecondaryPairing):
                 f"This machine is already a node of {NodeSettings.primary_name()}. Remove it on"
                 " that primary first (`ragon-admin node remove`)."
             )
-        nodes = [str(one.get("name") or one["node"]) for one in NodePairing.paired()]
+        nodes = [str(one.get("name") or one["node"]) for one in NodePairing.on_record()]
         if nodes:
             return (
                 f"This machine is the primary of {', '.join(nodes)}. Remove"
