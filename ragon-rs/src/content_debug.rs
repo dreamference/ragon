@@ -25,8 +25,8 @@ use serde::Serialize;
 
 /// Threads with a record at once; the oldest is let go beyond it.
 const OPEN_MAX: usize = 256;
-const START_WARNING: &str =
-    "A turn could not be recorded. Check the content-debug directory, then run `ragon content-debug on` to retry.";
+const FAILED_WARNING: &str =
+    "A turn could not be recorded in full. Check the content-debug directory, then run `ragon content-debug on` to retry.";
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -132,7 +132,7 @@ fn line(store: &Store) -> Option<String> {
         0 => String::new(),
         n => format!(" It is full: {n} texts were not kept."),
     };
-    let warning = if store.start_failed() { format!(" {START_WARNING}") } else { String::new() };
+    let warning = if store.failed() { format!(" {FAILED_WARNING}") } else { String::new() };
     Some(format!(
         "content-debug: on. What you ask and the answers are kept on this machine until you delete them.{full}{warning} \
          `ragon content-debug` lists them, `ragon content-debug off` stops it."
@@ -206,8 +206,8 @@ fn list(store: &Store, out: &mut dyn Write) -> std::io::Result<()> {
     let records = store.list();
     let used: u64 = records.iter().map(|entry| entry.bytes).sum();
     writeln!(out, "content-debug is {}.", if store.is_on() { "on" } else { "off" })?;
-    if store.start_failed() {
-        writeln!(out, "{START_WARNING}")?;
+    if store.failed() {
+        writeln!(out, "{FAILED_WARNING}")?;
     }
     if store.refused() > 0 {
         writeln!(out, "Full: {} texts were not kept. Delete records to make room.", store.refused())?;
