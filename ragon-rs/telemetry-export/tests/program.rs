@@ -12,6 +12,8 @@ use ragon_telemetry_export::export::now_ns;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ragon-telemetry-export");
 const ON: &str = "[features]\ntelemetry = true\ntelemetry_export = true\n";
+/// Where the state of a home folder is, seen from there.
+const STATE: &str = if cfg!(windows) { "." } else { ".local/state" };
 const SOON: Duration = Duration::from_secs(20);
 
 struct Home(tempfile::TempDir);
@@ -38,6 +40,34 @@ impl Home {
 
     fn policy(&self, text: &str) {
         self.put(".config/dreamference/config.toml", text);
+    }
+
+    /// What Admin leaves at every change of the air gap, also without this program beside it: the policy,
+    /// and then the name of its file for the export (ragon-rs/web/src/admin/telemetry_export.rs).
+    fn admin_sets(&self, level: &str) {
+        self.policy(&format!("ragon_airgapped = \"{level}\"\n"));
+        let policy = self.0.path().join(".config/dreamference/config.toml");
+        self.names(policy.to_str().unwrap());
+    }
+
+    /// Writes the name of Admin's policy file.
+    fn names(&self, policy: &str) {
+        self.put(
+            &format!("{STATE}/dreamference/logs/telemetry-export/admin-policy"),
+            policy,
+        );
+    }
+
+    /// The same state and feature configuration, but a service whose home folder is `other`: its own policy
+    /// files are others than Admin's, and say nothing.
+    fn from(&self, other: &Path, word: &str) -> Command {
+        let mut command = self.command(word);
+        command
+            .env("HOME", other)
+            .env("USERPROFILE", other)
+            .env("XDG_STATE_HOME", self.0.path().join(".local/state"))
+            .env("CODEX_HOME", self.0.path().join(".ragon"));
+        command
     }
 
     fn command(&self, word: &str) -> Command {
@@ -544,6 +574,155 @@ fn an_air_gap_set_on_while_the_program_was_missing_holds_the_first_export_under_
     assert_eq!(find(home.0.path(), "air-gap-unanswered"), None);
     home.config(ON);
     is_held_by_the_policy_file(&home);
+}
+
+/// #1784: an export confirmed the air gap, and then the service is started again with another home folder and
+/// the same state. Admin's file still says on, whatever the files of the new home say. No record is given to
+/// any exporter of these tests: the collector's address is not of this machine.
+#[test]
+fn a_confirmed_air_gap_holds_a_service_with_another_home() {
+    let home = Home::new();
+    let other = tempfile::tempdir().unwrap();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.admin_sets("on");
+    let next = Running::of(&mut home.command("run"));
+    assert_eq!(next.says(), "held: the machine is air-gapped");
+    assert!(home.command("ended").output().unwrap().status.success());
+    assert_eq!(find(home.0.path(), "air-gap-unanswered"), None);
+    drop(next);
+    is_held_until_admins_file_says_off(&home, other.path());
+}
+
+/// #1692: Admin did not find this program when it set the air gap on. It is back when the export is switched
+/// on, in a service with another home folder.
+#[test]
+fn an_air_gap_set_on_while_the_program_was_missing_holds_a_service_with_another_home() {
+    let home = Home::new();
+    let other = tempfile::tempdir().unwrap();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.config("[features]\ntelemetry = true\n");
+    home.admin_sets("on");
+    assert_eq!(find(home.0.path(), "air-gap-unanswered"), None);
+    home.config(ON);
+    is_held_until_admins_file_says_off(&home, other.path());
+}
+
+/// Held with and without an override, also after a restart, and open again by the file alone.
+fn is_held_until_admins_file_says_off(home: &Home, other: &Path) {
+    for level in [None, None, Some("off")] {
+        let mut run = home.from(other, "run");
+        run.envs(level.map(|level| ("DREAMFERENCE_RAGON_AIRGAPPED", level)));
+        let run = Running::of(&mut run);
+        let said = run.says();
+        assert!(said.starts_with("held: "), "{level:?}: {said}");
+        run.has_no_socket();
+        let status = home.from(other, "status").output().unwrap();
+        let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_eq!(status["running"], false, "{status}");
+        assert_eq!(status["allowed"], false, "{status}");
+    }
+    let run = Running::of(&mut home.from(other, "run"));
+    assert_eq!(run.says(), "held: the machine is air-gapped");
+    home.policy("ragon_airgapped = \"off\"\n");
+    assert_eq!(run.says(), "ready");
+    // And on again, for the export that runs now.
+    home.policy("ragon_airgapped = \"on\"\n");
+    assert_eq!(run.says(), "ended: the machine is air-gapped");
+}
+
+/// The question of an air gap that nobody could answer is answered by a service with another home: it reads
+/// Admin's file too. What that file says next counts without a word to this program.
+#[test]
+fn a_service_with_another_home_answers_as_admins_file_says() {
+    let home = Home::new();
+    let other = tempfile::tempdir().unwrap();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.config("[features]\ntelemetry = true\n");
+    home.admin_sets("on");
+    assert!(home.command("ended").output().unwrap().status.success());
+    home.config(ON);
+    is_held_until_admins_file_says_off(&home, other.path());
+    assert_eq!(find(home.0.path(), "air-gap-not-confirmed"), None);
+}
+
+/// The air gap was on before Admin wrote such a name, or is set on in the terminal of Admin's home: the
+/// collector's own second step has named the file. Another home cannot set a collector past it.
+#[test]
+fn setting_the_collector_names_the_policy_file_too() {
+    let home = Home::new();
+    let other = tempfile::tempdir().unwrap();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.policy("ragon_airgapped = \"on\"\n");
+    let run = Running::of(&mut home.from(other.path(), "run"));
+    assert_eq!(run.says(), "held: the machine is air-gapped");
+    let refused = enabled(home.from(other.path(), "enable"), "https://192.0.2.8");
+    assert_eq!(error(&refused), "the machine is air-gapped");
+    // Removing the collector does not remove the name: the next one is under the same policy.
+    assert!(home.command("disable").output().unwrap().status.success());
+    let refused = enabled(home.from(other.path(), "enable"), "https://192.0.2.8");
+    assert_eq!(error(&refused), "the machine is air-gapped");
+}
+
+/// A machine on which nobody ever set the air gap has no policy file: there is nothing to name, and nothing
+/// holds the export until Admin does set it.
+#[test]
+fn a_machine_without_a_policy_file_exports_until_admin_sets_the_air_gap() {
+    let home = Home::new();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::remove_file(home.0.path().join(".config/dreamference/config.toml")).unwrap();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    assert_eq!(find(home.0.path(), "admin-policy"), None);
+    let run = Running::of(&mut home.from(other.path(), "run"));
+    assert_eq!(run.says(), "ready");
+    home.admin_sets("on");
+    assert_eq!(run.says(), "ended: the machine is air-gapped");
+}
+
+/// A name that leads to nothing readable counts as on.
+#[test]
+fn a_policy_file_of_admin_that_cannot_be_read_counts_as_on() {
+    let home = Home::new();
+    let other = tempfile::tempdir().unwrap();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    let held = |what: &str| {
+        let run = Running::of(&mut home.from(other.path(), "run"));
+        let said = run.says();
+        assert!(said.starts_with("held: "), "{what}: {said}");
+        run.has_no_socket();
+    };
+    let gone = other.path().join("gone.toml");
+    home.names(gone.to_str().unwrap());
+    held("a file that is gone");
+    home.names(other.path().to_str().unwrap());
+    held("a folder");
+    home.names("");
+    held("an empty name");
+    home.names("config.toml");
+    held("a name without its folder");
+    home.admin_sets("off");
+    home.policy("ragon_airgapped = \n");
+    held("a file that is not TOML");
+    home.policy("ragon_airgapped = \"off\"\n");
+    let run = Running::of(&mut home.from(other.path(), "run"));
+    assert_eq!(run.says(), "ready");
+}
+
+/// Admin's own home folder moved: the last change of the air gap names the file that counts, and the old
+/// one, which is gone, holds nothing any more.
+#[test]
+fn the_file_that_admin_wrote_last_counts() {
+    let home = Home::new();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.admin_sets("off");
+    let moved = Home::new();
+    let policy = moved.0.path().join(".config/dreamference/config.toml");
+    moved.policy("ragon_airgapped = \"on\"\n");
+    home.names(policy.to_str().unwrap());
+    let run = Running::of(&mut home.command("run"));
+    assert_eq!(run.says(), "held: the machine is air-gapped");
+    std::fs::remove_file(home.0.path().join(".config/dreamference/config.toml")).unwrap();
+    moved.policy("ragon_airgapped = \"off\"\n");
+    assert_eq!(run.says(), "ready");
 }
 
 /// The next export, started with an "off" that only its environment says, may not connect.
