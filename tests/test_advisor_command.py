@@ -1179,7 +1179,7 @@ def test_windows_status_requires_what_setup_recorded(env, windows_scm, windows_s
 def windows_pair(env, windows_scm, windows_setup, monkeypatch):
     """A Windows stage set up with the paired node `stage-peer`, in the box's own advisor folder."""
     env.root = Path.home() / STATE_REL
-    record = {"name": "stage-peer", "node": "a" * 32}
+    record = {"name": "stage-peer", "node": "a" * 32, "old_way": False}
     env.peer_id = lambda peer: record["node"]
     assert run(env, *windows_setup) == 0
     NodePairing._save(record)
@@ -1267,7 +1267,7 @@ def test_windows_setup_that_stops_halfway_is_still_found_by_an_unpairing(
     assert run(env, *windows_setup) == 1
     assert windows_scm.image is not None and not AdvisorState.read(env.root).installed
     windows_scm.fail = None
-    record = {"name": "renamed since", "node": "a" * 32}
+    record = {"name": "renamed since", "node": "a" * 32, "old_way": False}
     NodePairing._save(record)
     assert NodePairing.forget(record, ask_node=False) == ""
     assert windows_scm.image is None
@@ -1389,7 +1389,7 @@ def test_without_proof_no_command_acts_on_the_stage_or_ends_a_pairing(
 ):
     """Half, peer, folder and program are all this profile's own; they prove nothing."""
     NO_PROOF[missing](env, windows_scm)
-    NodePairing._save({"name": "bystander", "node": "b" * 32})
+    NodePairing._save({"name": "bystander", "node": "b" * 32, "old_way": False})
     auth = _let_in("ssh-ed25519 AAAApeer")
     asked = []
     monkeypatch.setattr(NodePairing, "run", lambda *a, **k: asked.append(a))
@@ -1405,14 +1405,14 @@ def test_without_proof_no_command_acts_on_the_stage_or_ends_a_pairing(
     assert len(NodePairing.paired()) == 2
     assert run(env, "remove") == 0
     assert NodeServe.serve("unpair", PEER_TAG) == 0
-    peer = {"name": "stage-peer", "node": "a" * 32}
+    peer = {"name": "stage-peer", "node": "a" * 32, "old_way": False}
     assert NodePairing.forget(peer, ask_node=False) == ""
 
 
 def test_the_name_of_a_removed_peer_does_not_pass_its_stage_on(env, windows_scm, windows_pair):
     """Another node took the name that the setup was given; only the recorded id counts."""
     NodePairing._save({**windows_pair, "name": "new name"})
-    other = {"name": "stage-peer", "node": "b" * 32}
+    other = {"name": "stage-peer", "node": "b" * 32, "old_way": False}
     NodePairing._save(other)
     assert NodePairing.forget(other, ask_node=False) == ""
     assert run(env, "status") == 0
@@ -1656,7 +1656,7 @@ def test_an_older_setup_whose_peer_is_not_one_paired_node_keeps_the_pairing(
     """The name is all that the older record has, and a name proves nothing."""
     _as_the_last_release_wrote_it(env.root)
     for name, node in zip(names, ("a" * 32, "b" * 32), strict=False):
-        NodePairing._save({"name": name, "node": node})
+        NodePairing._save({"name": name, "node": node, "old_way": False})
     asked = []
     monkeypatch.setattr(
         NodePairing,
@@ -1693,7 +1693,7 @@ def test_an_incoming_unpair_of_an_older_setup_tells_how_to_finish(
     monkeypatch.setattr(
         NodePairing, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, "", said)
     )
-    far = {"name": "stage box", "node": "c" * 32}
+    far = {"name": "stage box", "node": "c" * 32, "old_way": False}
     NodePairing._save(far)
     capsys.readouterr()
     (env.root / "state.json").rename(env.root / "kept")
@@ -1735,7 +1735,7 @@ def cluster(env, windows_pair, monkeypatch):
 
 def test_a_primary_stops_the_stage_of_the_node_it_removes(env, windows_scm, cluster):
     """The node leaves the cluster on a path of its own, which does not go through `forget`."""
-    NodePairing._save({"name": "bystander", "node": "b" * 32})
+    NodePairing._save({"name": "bystander", "node": "b" * 32, "old_way": False})
     assert NodeRemove.remove("bystander", None)["removed"]
     assert windows_scm.running and AdvisorState.read(env.root).peer == "stage-peer"
     assert NodeRemove.remove("stage-peer", None)["removed"]
@@ -1755,7 +1755,7 @@ def test_a_primary_revokes_nothing_while_it_is_not_known_whose_stage_runs(
     env, windows_scm, cluster, wipe
 ):
     _as_the_last_release_wrote_it(env.root)
-    NodePairing._save({"name": "renamed since", "node": "a" * 32})
+    NodePairing._save({"name": "renamed since", "node": "a" * 32, "old_way": False})
     result = NodeRemove.remove("renamed since", None, wipe=wipe)
     assert not result["removed"] and "ragon-admin advisor remove" in result["message"]
     assert cluster == [] and RemovedNodes.all() == []
@@ -2040,6 +2040,7 @@ PEER_RECORD = {
     "user": "u",
     "address": "localhost",
     "address_fixed": True,
+    "old_way": False,
 }
 
 
@@ -2049,7 +2050,7 @@ def watch(env, windows_scm, windows_setup, member, monkeypatch, tmp_path_factory
     # The wipe below is real.
     assert Path.home().is_relative_to(tmp_path_factory.getbasetemp())
     NodePairing._save({**PEER_RECORD, "wipe_token": "token"})
-    NodePairing._save({**PEER_RECORD, "name": "bystander", "node": "b" * 32})
+    NodePairing._save({**PEER_RECORD, "name": "bystander", "node": "b" * 32, "old_way": False})
     monkeypatch.setattr(NodeCertificateReceiver, "_authorised", lambda sent: ("", ""))
     monkeypatch.setattr(NodeCertificate, "signed", lambda *_: "signed")
     monkeypatch.setattr(
@@ -2326,7 +2327,7 @@ def test_a_wipe_that_failed_after_the_stage_ended_can_be_asked_again(watch, monk
 def test_removing_an_unrelated_pairing_tells_of_another_profiles_stage(
     env, windows_scm, other_profile, capsys
 ):
-    record = {"name": "unrelated", "node": "c" * 32}
+    record = {"name": "unrelated", "node": "c" * 32, "old_way": False}
     NodePairing._save(record)
     capsys.readouterr()
     assert NodePairing.forget(record, ask_node=False) == ""
@@ -2504,7 +2505,7 @@ def _open_files() -> list[Path]:
 def test_a_pairing_that_the_node_does_not_confirm_ends_the_stage_of_the_earlier_one(
     env, windows_scm, windows_pair
 ):
-    NodePairing._drop_unconfirmed({"name": "bystander", "node": "b" * 32})
+    NodePairing._drop_unconfirmed({"name": "bystander", "node": "b" * 32, "old_way": False})
     assert windows_scm.running
     windows_scm.fail = "Stop-Service"
     NodePairing._drop_unconfirmed(windows_pair)
@@ -2592,7 +2593,7 @@ def test_a_pairing_leaves_alone_what_a_cut_off_end_left_here(
         "wipe_token": "later",
     }
     if asker == "another node":
-        later = {**later, "name": "bystander", "node": "b" * 32}
+        later = {**later, "name": "bystander", "node": "b" * 32, "old_way": False}
     NodePairing.publish(later)  # nothing holds up a new pairing
     left = _contents(env.root)
     capsys.readouterr()
@@ -2741,7 +2742,7 @@ def test_operator_sees_recovery_command_after_successful_unpair(
     """#1554: the person sits at this box, also when the other one has the left-over."""
     here, there = tmp_path / "primary", tmp_path / "secondary"
     _live_in(monkeypatch, here)
-    record = {"name": "peer-fixture", "node": "a" * 32}
+    record = {"name": "peer-fixture", "node": "a" * 32, "old_way": False}
     NodePairing.publish(record)
     left = (there if where == "remote" else here) / STATE_REL / PEERS_NAME
     left.parent.mkdir(parents=True)

@@ -39,6 +39,7 @@ from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_prepare import NodePrepare
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server import model_gate, model_gate_service
@@ -462,6 +463,29 @@ def test_a_machine_that_follows_another_primary_has_no_door(door):
     with door.connect() as link:
         link.sendall(f"GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
         assert link.recv(1 << 16) == b""
+
+
+@pytest.mark.parametrize("here", [True, False], ids=["primary", "follows another"])
+def test_the_doors_start_has_older_pairings_checked_without_waiting_for_them(monkeypatch, here):
+    began, release, served = threading.Event(), threading.Event(), []
+
+    def check() -> None:
+        began.set()
+        release.wait(10)  # a node that says nothing
+
+    async def serve(self, listeners, **_):
+        served.append(not release.is_set())
+
+    monkeypatch.setattr(NodePairing, "check_older_pairings", check)
+    monkeypatch.setattr(ClusterDoor, "serve", serve)
+    monkeypatch.setattr(ClusterDoor, "inherited", staticmethod(list))
+    monkeypatch.setattr(ClusterDoor, "open_here", staticmethod(lambda: here))
+    monkeypatch.setattr(NodeAdvertiser, "model_port", classmethod(lambda cls: 8000))
+    try:
+        asyncio.run(ClusterDoor.run())
+        assert served == [True] and began.wait(2 if here else 0.2) is here
+    finally:
+        release.set()
 
 
 def test_what_is_no_request_is_refused(door):

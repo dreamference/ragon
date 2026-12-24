@@ -26,6 +26,7 @@ import re
 import signal
 import socket
 import sys
+import threading
 from pathlib import Path
 from typing import Final
 
@@ -386,7 +387,10 @@ class ClusterDoor:
     async def run(cls) -> None:
         """The door's process: serves on systemd's sockets until it is told to stop."""
         from dreamference.node.node_advertiser import NodeAdvertiser
+        from dreamference.node.node_pairing import NodePairing
 
+        if cls.open_here():  # beside the door: no request and no start waits for a node
+            threading.Thread(target=NodePairing.check_older_pairings, daemon=True).start()
         door = asyncio.ensure_future(cls(NodeAdvertiser.model_port()).serve(cls.inherited()))
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, door.cancel)
         with contextlib.suppress(asyncio.CancelledError):
