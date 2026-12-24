@@ -116,11 +116,9 @@ mod tests {
         let settings = dir.join("web.json");
         std::fs::write(settings.with_file_name("config.toml"), "[features]\npublic_web = true\n").unwrap();
         let path = settings.with_extension("resume");
-        std::fs::write(&path, body).unwrap();
-        let who = std::process::Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
-        let who = String::from_utf8_lossy(&who.stdout).trim().rsplit('"').nth(1).unwrap().to_string();
-        icacls(&path, &["/setowner", &format!("*{who}")]);
-        icacls(&path, &["/inheritance:r", "/grant:r", &format!("*{who}:F")]);
+        // Closed as it is made: a plain write can leave entries of its own for the system and the
+        // administrators, which taking the inherited ones away does not remove.
+        ragon_supervisor::private_file::write(&path, body).unwrap();
         if mode != 0o600 {
             icacls(&path, &["/grant", "*S-1-5-32-545:R"]);
         }
@@ -170,6 +168,28 @@ mod tests {
         icacls(&settings.with_extension("resume"), &["/reset"]);
         let err = RestartPermit::open(&settings).unwrap_err();
         assert!(err.contains("has access to the file"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_the_system_can_write_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = permit_file(dir.path(), b"1", 0o600);
+        icacls(&settings.with_extension("resume"), &["/grant", "*S-1-5-18:F"]);
+        let err = RestartPermit::open(&settings).unwrap_err();
+        assert!(err.contains("S-1-5-18 has access to the file"), "{err}");
+    }
+
+    /// Windows gives a new file the system's and the administrators' access as entries of its own
+    /// when its folder hands none down; that failed on a hosted machine (#1832).
+    #[cfg(windows)]
+    #[test]
+    fn a_private_file_opens_in_a_folder_that_hands_no_access_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let me = ragon_supervisor::windows_service::current_user_sid().unwrap();
+        icacls(dir.path(), &["/inheritance:r", "/grant:r", &format!("*{me}:F"), "*S-1-5-18:F"]);
+        let settings = permit_file(dir.path(), b"1", 0o600);
+        RestartPermit::open(&settings).unwrap();
     }
 
     fn body(path: &Path) -> Vec<u8> {
