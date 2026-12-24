@@ -172,11 +172,11 @@ def test_the_installer_offers_a_first_machine_when_it_finds_no_primary(
 @pytest.mark.parametrize(
     ("selection", "target"),
     [
-        ("1", ("primary.example", 8080, "primary-a")),
-        ("primary.example", ("primary.example", 8000, None)),
-        ("192.0.2.41", ("192.0.2.41", 8000, None)),
-        ("[2001:db8::41]", ("2001:db8::41", 8000, None)),
-        ("primary.fixture.overlay", ("primary.fixture.overlay", 8000, None)),
+        ("1", ("primary.example", 443, "primary-a")),
+        ("primary.example", ("primary.example", 443, None)),
+        ("192.0.2.41", ("192.0.2.41", 443, None)),
+        ("[2001:db8::41]", ("2001:db8::41", 443, None)),
+        ("primary.fixture.overlay", ("primary.fixture.overlay", 443, None)),
     ],
 )
 def test_installer_selects_primary_and_displays_until_approved(
