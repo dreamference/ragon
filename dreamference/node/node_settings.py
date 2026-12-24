@@ -111,7 +111,7 @@ class NodeSettings:
     @classmethod
     def _write(cls, changes: dict[str, Any]) -> None:
         """Merges `changes` into the file (a None value drops the key) and replaces it atomically."""
-        waited = cls.unpaired()
+        waited, followed = cls.unpaired(), cls.pinned_primary()
         data = cls._raw()
         for key, value in changes.items():
             if value is None:
@@ -129,6 +129,11 @@ class NodeSettings:
                 cls._tell_gate()
         if cls.unpaired() is not waited:
             cls.waiting_changed()
+        elif followed and not cls.pinned_primary():
+            # A page that runs opens the door and the public page of a primary only at its start.
+            from dreamference.node.node_advertiser import NodeAdvertiser
+
+            NodeAdvertiser.restart_running_web()
 
     @classmethod
     def put_back(cls) -> None:

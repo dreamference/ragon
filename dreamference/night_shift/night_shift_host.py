@@ -374,12 +374,14 @@ class NightShiftHost:
     @classmethod
     @contextlib.contextmanager
     def agent_runs_still(cls) -> Iterator[None]:
-        """No other agent run starts meanwhile; without a usable state folder none can start at all."""
+        """No other agent run starts meanwhile.
+
+        Raises:
+            OSError: When their queue cannot be locked now: one may start at the same moment.
+        """
         from dreamference.node.agent_runs.primary_runs import PrimaryRuns
 
-        with contextlib.ExitStack() as stack:
-            with contextlib.suppress(OSError):
-                stack.enter_context(PrimaryRuns.queue().still())
+        with PrimaryRuns.queue().still():
             yield
 
     @classmethod

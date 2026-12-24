@@ -281,23 +281,47 @@ def used(tasks, user):
     return len(json.dumps(mine))
 
 
-def test_one_members_large_prompts_leave_room_for_the_others(tmp_path):
-    tasks, env = store(tmp_path)
-    for _ in range(180):  # each character is six in the stored JSON
-        code, made = create(tasks, env, "alice", "\x01" * (mgc.PROMPT_LIMIT - 1) + "x")
+@pytest.fixture
+def small_store(tmp_path, monkeypatch):
+    # Exercise eviction with KiB-sized snapshots instead of rewriting MiB-sized files.
+    monkeypatch.setattr(mgc, "STATE_LIMIT", 32 * 1024)
+    monkeypatch.setattr(mgc, "USER_LIMIT", 8 * 1024)
+    monkeypatch.setattr(mgc, "PROMPT_LIMIT", 512)
+    monkeypatch.setattr(mgc, "DIFF_LIMIT", 6 * 1024)
+    return store(tmp_path)
+
+
+def test_one_members_large_prompts_leave_room_for_the_others(small_store):
+    tasks, env = small_store
+    prompt = "\x01" * (mgc.PROMPT_LIMIT - 1) + "x"  # six bytes per control character in JSON
+    identifiers = []
+    for _ in range(6):
+        code, made = create(tasks, env, "alice", prompt)
         assert code == 200, made
+        identifiers.append(made["id"])
         state = tasks.load()
         state["tasks"][made["id"]]["status"] = mgc.COMPLETED
         tasks.save(state)
+    stored = tasks.load()["tasks"]
+    assert identifiers[0] not in stored
+    assert stored[identifiers[-1]]["prompt"] == prompt
     assert used(tasks, "alice") <= mgc.USER_LIMIT
     assert create(tasks, env, "bob")[0] == 200
 
 
-def test_one_members_large_results_leave_room_for_the_others(tmp_path):
-    tasks, env = store(tmp_path)
-    for _ in range(10):
-        identifier = create(tasks, env, "alice")[1]["id"]
-        assert finish(tasks, identifier, "+" * (mgc.DIFF_LIMIT - 1))[0] == 200
+def test_one_members_large_results_leave_room_for_the_others(small_store):
+    tasks, env = small_store
+    diff = "+" * (mgc.DIFF_LIMIT - 1)
+    identifiers = []
+    for _ in range(3):
+        code, made = create(tasks, env, "alice")
+        assert code == 200, made
+        identifiers.append(made["id"])
+        code, result = finish(tasks, made["id"], diff)
+        assert code == 200, result
+    stored = tasks.load()["tasks"]
+    assert identifiers[0] not in stored
+    assert stored[identifiers[-1]]["diff"] == diff
     assert used(tasks, "alice") <= mgc.USER_LIMIT
     assert create(tasks, env, "bob")[0] == 200
 

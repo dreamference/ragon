@@ -192,6 +192,21 @@ impl Store {
         }
     }
 
+    /// [`Store::resume`] for a hook that starts: a new state is saved at once, so the commit the first hook of a
+    /// session sees stays its start and later hooks do not ask for one. Of two first hooks both get the state
+    /// saved first. One that cannot be saved is still used, and the next hook tries again.
+    pub(crate) fn begin(&self, session: &str, head: impl FnOnce() -> String) -> io::Result<State> {
+        let mut new = false;
+        let state = self.resume(session, || {
+            new = true;
+            head()
+        })?;
+        if !new {
+            return Ok(state);
+        }
+        Ok(self.update(session, &state.head, |saved| saved.clone()).unwrap_or(state))
+    }
+
     /// The one way to change a session's state: load, change, save under the session's exclusive lock, so of
     /// two hooks that save at the same moment each keeps what the other one saved. `change` gets the state as
     /// it is now (see [`Store::resume`]) and changes only what its event knows; it must not wait for anything.

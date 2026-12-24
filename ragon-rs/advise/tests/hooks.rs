@@ -213,6 +213,38 @@ fn hook_sends_both_ends_of_a_large_git_diff() {
     assert!(!packet.contains(&"é".repeat(40_001)));
 }
 
+/// Bug #1479: the commit the first hook of a session sees stays the session's start, so the first consult's
+/// diff holds what the agent has committed meanwhile. At the verdict level the hook after a tool asks nothing
+/// and still keeps the start.
+#[test]
+fn the_first_hook_keeps_the_commit_the_session_started_at() {
+    use ragon_advise::hook::Level;
+    let verdict = vec![user("change the file"), patch("tracked.txt"), assistant("Done.")];
+    for (level, event, lines) in [(Level::Auto, Event::PostToolUse, failing_rollout(3)), (Level::Verdict, Event::Stop, verdict)] {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let mut b = session_box(&stub);
+        b.env.level = level;
+        let commit = |text: &str| {
+            std::fs::write(b.dir.join("tracked.txt"), text).unwrap();
+            git(&b.dir, &["add", "--", "tracked.txt"]);
+            git(&b.dir, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "x"]);
+        };
+        git(&b.dir, &["init", "--quiet"]);
+        commit("original\n");
+        assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(1), false), None);
+        commit("committed by the agent\n");
+        assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(1), false), None);
+        assert_eq!(stub.completions(), 0);
+
+        hook(&b, event, &lines, false);
+        let requests = stub.requests();
+        let request = requests.iter().find(|r| r.path == "/v1/chat/completions").unwrap_or_else(|| panic!("{event:?}: no consult"));
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let packet = body["messages"][1]["content"].as_str().unwrap();
+        assert!(packet.contains("+committed by the agent"), "{event:?}: {packet}");
+    }
+}
+
 /// The agent can write `.git/config` and `.gitattributes`, and the hooks run outside the sandbox:
 /// neither hook may start a program the checkout names, and the packet still carries git's own diff.
 #[cfg(unix)]
@@ -659,7 +691,9 @@ fn a_search_that_finds_no_node_records_no_consult_and_the_next_failure_asks() {
     let input = |failures: usize| json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": format!("c{}", failures - 1)}).to_string();
     let none = |_: &mut Env| {};
     assert_eq!(run_hook_finding(Event::PostToolUse, &input(3), &unknown, &none, &|_, _| String::new()), None);
-    assert!(!b.dir.join("advisor").exists());
+    assert!(calls(&b).is_empty() && session_log(&b).is_empty());
+    let saved: Value = serde_json::from_str(&read(&b.dir, "s1.state.json")).unwrap();
+    assert_eq!((&saved["consult_at"], &saved["commands"]), (&json!(0), &json!({})), "only the session's start is saved");
     std::fs::write(&path, failing_rollout(4).join("\n")).unwrap();
     let find = |env: &mut Env| env.url = Some(stub.url());
     assert!(run_hook_finding(Event::PostToolUse, &input(4), &unknown, &find, &|_, _| String::new()).is_some());
