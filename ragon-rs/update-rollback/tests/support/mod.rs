@@ -20,6 +20,8 @@ pub struct Machine {
     /// Free bytes by path prefix; everything else has plenty.
     pub free: BTreeMap<PathBuf, u64>,
     pub images: BTreeSet<String>,
+    /// How the containers run now, if not as the generation says.
+    pub containers: Option<Launch>,
     pub stores: std::result::Result<BTreeMap<String, String>, String>,
     /// The format of `accounts.db` once the services have stopped, if it changes until then.
     pub store_after_stop: Option<String>,
@@ -173,6 +175,7 @@ impl Machine {
             layout,
             programs: programs.iter().map(|name| (*name).into()).collect(),
             free: BTreeMap::new(),
+            containers: None,
             images: [N, N1, N2]
                 .map(|version| format!("sha256:engine-{version}"))
                 .into(),
@@ -481,6 +484,12 @@ impl Machine {
         }
     }
 
+    /// What `keep_containers` wrote down.
+    fn kept(&self, id: &str) -> Option<Launch> {
+        let path = self.layout.state.join("saved").join(id).join("kept");
+        Some(serde_json::from_slice(&fs::read(path).ok()?).unwrap())
+    }
+
     fn effect(&mut self, name: &str) {
         if self.crash_at == Some(self.effects) {
             self.crash_at = None;
@@ -664,6 +673,19 @@ impl Host for Machine {
     fn image_present(&self, id: &str) -> bool {
         self.images.contains(id)
     }
+    fn keep_containers(&mut self, layout: &Layout, generation: &Generation) -> Result<()> {
+        self.effect("keep");
+        if let Some(launch) = &self.containers {
+            let path = layout.state.join("saved").join(&generation.id);
+            fs::write(path.join("kept"), serde_json::to_vec(launch).unwrap()).unwrap();
+        }
+        self.effect("kept");
+        Ok(())
+    }
+    fn kept_launch(&self, layout: &Layout, generation: &Generation) -> Result<Option<Launch>> {
+        assert_eq!(layout.state, self.layout.state);
+        Ok(self.kept(&generation.id))
+    }
     fn stores(&self) -> Result<BTreeMap<String, String>> {
         self.stores.clone()
     }
@@ -704,6 +726,10 @@ impl Host for Machine {
         );
         self.log.push(format!("start {version}"));
         self.running = Some(version);
+        let id = folder.file_name().unwrap().to_str().unwrap();
+        if let Some(kept) = self.kept(id) {
+            self.containers = Some(kept);
+        }
         self.effect("started");
         Ok(())
     }
