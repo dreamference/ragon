@@ -377,6 +377,17 @@ async fn stalled_reads_cancelled_at_the_deadline_do_not_starve_a_public_name() {
 }
 
 #[tokio::test]
+async fn a_request_cancelled_at_the_deadline_records_one_refusal_for_the_name() {
+    let root = scratch("cancelled-count");
+    let w = world(root.path(), None).await;
+    let config = opt_in(&w).await;
+    let sni = format!("{}.{DOMAIN}", config.name);
+    let reply = kakao(&w, &sni, b"POST /kakao/x HTTP/1.1\r\n").await;
+    assert!(reply.is_empty());
+    assert_eq!(w.relay.totals(&config.name), relay::Counters { requests: 1, bytes: 0, refusals: 1 });
+}
+
+#[tokio::test]
 async fn a_body_over_the_limit_is_refused_before_it_is_read() {
     let root = scratch("size");
     let w = world(root.path(), None).await;

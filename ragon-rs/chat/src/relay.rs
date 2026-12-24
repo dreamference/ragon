@@ -657,7 +657,10 @@ impl Held<'_> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         if !self.settled {
+            // Cancelled mid-read by the connection deadline: the request ended unanswered, so the
+            // name's refusal counter records it once (nothing was read, so no bytes).
             self.refund_name();
+            self.shared.record(&self.name_key, 0, true);
         }
     }
 }
@@ -1050,6 +1053,8 @@ mod tests {
         assert!(cancelled.is_err(), "the read must still be pending when the deadline hits");
         assert_eq!(held_by(&shared.per_name, &name), 0, "the name's place must be refunded on cancellation");
         assert_eq!(held_by(&shared.refused_by_source, &source), 1, "the source stays charged");
+        let totals = shared.registry.lock().unwrap().totals(&name);
+        assert_eq!((totals.requests, totals.refusals), (1, 1), "the cancelled request is recorded once as a refusal");
     }
 
     #[tokio::test]
