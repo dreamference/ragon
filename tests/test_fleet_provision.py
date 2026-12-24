@@ -647,6 +647,9 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(
         NodePairing, "find", classmethod(lambda cls, name, browse=True: paired.get(name))
     )
+    monkeypatch.setattr(
+        NodePairing, "find_on_record", classmethod(lambda cls, name: paired.get(name))
+    )
 
     def pair(cls, session, held):
         record = {
