@@ -64,7 +64,7 @@ def pairing(monkeypatch):
     monkeypatch.setattr(
         NodePairing, "ssh_config", classmethod(lambda cls, host: (None, NodePairing.key_path()))
     )
-    answers = {"info": answer(0, json.dumps({"node": NODE}))}
+    answers = {"info": answer(0, json.dumps({"node": NODE})), "unpair": answer()}
     monkeypatch.setattr(
         NodePairing, "run", classmethod(lambda cls, record, request, **_: answers[request])
     )
@@ -3592,3 +3592,125 @@ def test_a_change_of_one_field_keeps_what_was_saved_meanwhile(pairing, monkeypat
             assert NodePairing.forget(read) == ""
             expected = {node_pairing.UNPAIR_CONFIRMED: True}
     assert NodePairing.stored(NODE) == {**confirmed, **expected}
+
+
+# -- a key that a node has taken is on record here until the node has given it back (#1756) -----------
+
+
+class KeyHolder(Session):
+    """A node that takes the key, then answers as `failure` says; `key` is what it still has."""
+
+    def __init__(self, monkeypatch, failure, gives_back):
+        super().__init__(answer(0, f"{NODE}\nspark-1\n"))
+        self.key, self.gives_back, self.failure, self.asked = False, gives_back, failure, []
+        monkeypatch.setattr(NodePairing, "run", self.over_the_key)
+        monkeypatch.setattr(NodePairing, "authorize_on_node", self.by_name)
+
+    def drops(self, way, word):
+        self.asked.append(way)
+        if way not in self.gives_back:
+            return answer(255, "", "Connection timed out")
+        self.key = False
+        # The last word arrived, and the connection was cut before the exit code.
+        return answer(255, f"{word}\n") if "cut" in self.gives_back else answer(0, f"{word}\n")
+
+    def over_the_key(self, _record, request, *, timeout=None, **_):
+        assert timeout, f"{request} waits without an end"
+        if request == "unpair":
+            return self.drops("key", "unpaired")
+        return FAILED_ANSWERS[self.failure]
+
+    def by_name(self, record, _key, _identity=None):
+        self.key = True
+        record["wipe_token"] = "new"
+        return self.failure != "reply lost"
+
+    def run(self, command, input_text=None, timeout=None):
+        if command.endswith("hostname"):
+            return self.id_answer
+        if command.endswith("node authorize"):
+            self.key = True
+            lost = self.failure == "reply lost"
+            return answer(255 if lost else 0, f"{node_pairing.WIPE_TOKEN_PREFIX}new\n")
+        return self.drops("session", "unpaired")
+
+    def pair(self, attempt):
+        if attempt == "by name":
+            return NodePairing.add("spark-1", user="owner")
+        return NodePairing.pair_over_session(self) is not None
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.parametrize("failure", [*FAILED_ANSWERS, "reply lost"])
+@pytest.mark.parametrize("gives_back", [(), ("key",), ("key", "cut"), ("session",)])
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_a_failed_first_pairing_leaves_no_key_without_a_record(
+    monkeypatch, capsys, attempt, failure, gives_back
+):
+    """#1756: the only record went when the node did not confirm in time, and the key stayed."""
+    node = KeyHolder(monkeypatch, failure, gives_back)
+    assert not node.pair(attempt)
+    kept = NodePairing.stored(NODE)
+    assert (kept is not None) == node.key
+    said = capsys.readouterr().out
+    if kept is None:
+        assert "pairing removed" in said
+    else:
+        assert kept["wipe_token"] == "new" and "the pairing is kept" in said
+        assert "pairing removed" not in said and f"ragon-admin node remove {NODE}" in said
+        assert not NodePairing.is_member(NODE), "nobody has confirmed which machine this is"
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.parametrize("failure", FAILED_ANSWERS)
+def test_a_failed_repeat_pairing_leaves_the_key_of_the_earlier_one(
+    advertised, pairing, monkeypatch, attempt, failure
+):
+    NodePairing.publish({"node": NODE, "name": "spark-1", "user": "owner"})
+    node = KeyHolder(monkeypatch, failure, ("key", "session"))
+    assert not node.pair(attempt)
+    assert node.key and node.asked == [] and NodePairing.stored(NODE) is not None
+
+
+def test_a_failed_pairing_takes_no_key_from_another_node_that_is_paired(
+    advertised, pairing, monkeypatch
+):
+    """One key opens every node: the machine that answered needs it for its own pairing."""
+    other = json.loads(FAILED_ANSWERS["another machine"].stdout)["node"]
+    NodePairing.publish({"node": other, "name": "spark-9", "user": "owner"})
+    node = KeyHolder(monkeypatch, "another machine", ("key",))
+    assert not node.pair("by name")
+    assert node.key and node.asked == []
+    assert NodePairing.stored(NODE) is None and NodePairing.stored(other) is not None
+
+
+def test_a_pairing_that_was_kept_is_finished_by_the_next_attempt(advertised, pairing, monkeypatch):
+    node = KeyHolder(monkeypatch, "no answer", ())
+    assert not node.pair("by name")
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: answer(0, json.dumps({"node": NODE})))
+    assert node.pair("by name") and NodePairing.stored(NODE)["wipe_token"] == "new"
+    assert NodePairing.is_member(NODE) and "unconfirmed" not in NodePairing.stored(NODE)
+
+
+def test_a_pairing_that_was_kept_gets_no_certificate(advertised, pairing, monkeypatch):
+    from dreamference.node.cluster_tls import ClusterTlsError
+    from dreamference.node.node_certificate import NodeCertificate
+
+    assert not KeyHolder(monkeypatch, "another machine", ()).pair("by name")
+    assert NodePairing.stored(NODE) is not None
+    with pytest.raises(ClusterTlsError):
+        NodeCertificate._sign(NODE, "request")
+
+
+def test_a_mac_or_windows_node_gives_the_key_back_by_its_own_command(pairing):
+    class Launcher(WindowsSession):
+        def run(self, command, input_text=None, timeout=None):
+            answered = super().run(command, input_text, timeout)
+            return answer(0, "unpaired\n") if " unauthorize " in command else answered
+
+    pairing["info"], pairing["unpair"] = answer(255), answer(255)
+    session = Launcher(answer(0, f"{NODE}\nWINNODE\n"))
+    assert NodePairing.pair_over_session(session) is None
+    tag = NodeServe.key_tag(NodePairing.ensure_key())
+    assert session.commands[-1][0] == f"ragon node unauthorize {tag}"
+    assert NodePairing.stored(NODE) is None
