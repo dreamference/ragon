@@ -461,6 +461,148 @@ def test_the_guard_process_without_a_sampler_ends_with_an_error(tmp_path):
     assert "stopped sampling" in (tmp_path / "out").read_text()
 
 
+# A real SIGTERM at each step of the foreground wait in turn, each in a fork of one process.
+# Python runs the handler in the main thread between two steps of whatever that thread does: a
+# handler that takes a lock the wait holds never returns.
+SIGNAL_PROCESS = """
+import os, signal, sys, threading, time
+from dreamference.vllm_server import psi_watchdog
+
+STEP_LIMIT_S, IDLE_S = 5.0, 2.0
+psi_watchdog.read_memory_pressure_full = lambda: (0.0, 0.0)
+psi_watchdog.SAMPLER_CHECK_S = 0.05
+guard = psi_watchdog.MemoryPressureWatchdog
+guard._ensure_cgroup_resolved = lambda watchdog: None
+start, steps = guard.start, []
+
+
+def started(watchdog):
+    try:
+        return start(watchdog)
+    finally:
+        steps.append("start() returned")  # Every later step of the main thread is the wait's.
+
+
+def where(frame, event, arg):
+    name = getattr(arg, "__qualname__", "?") + " " if event == "c_call" else ""
+    return f"{event} {name}at {os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
+
+
+def in_a_fork(on_step, report):
+    # Runs main() in a fork that traces each step of its main thread; gives its pid and output.
+    sys.stdout.flush()
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid:
+        os.close(write)
+        return pid, read
+    os.close(read)
+    out = os.fdopen(write, "w", buffering=1)
+
+    def trace(frame, event, arg):
+        if steps:  # A line, call or return in Python.
+            on_step(out, frame, event, arg)
+        return trace
+
+    def profile(frame, event, arg):
+        if steps and event == "c_call":  # A call into C.
+            on_step(out, frame, event, arg)
+
+    report(out)
+    guard.start = started
+    sys.settrace(trace)
+    sys.setprofile(profile)
+    code = psi_watchdog.main(["stand-in"])
+    sys.settrace(None)
+    sys.setprofile(None)
+    out.write(f"main() returned {code}\\n")
+    os._exit(0)
+
+
+def finished(pid, read, limit_s):
+    deadline = time.monotonic() + limit_s
+    while os.waitpid(pid, os.WNOHANG) == (0, 0):
+        if time.monotonic() > deadline:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            break
+        time.sleep(0.005)
+    with os.fdopen(read) as out:
+        return out.read().splitlines()
+
+
+def counted(out, frame, event, arg):
+    # One round of the wait: until its first line comes again, or the main thread waits for good.
+    step = where(frame, event, arg)
+    if event == "line" and step == next((s for s in steps if s.startswith("line ")), None):
+        out.write(f"{len(steps) - 1}\\n")
+        os._exit(0)
+    steps.append(step)
+
+
+def idle(out):
+    def watch():
+        seen = -1
+        while seen != len(steps):
+            seen = len(steps)
+            time.sleep(IDLE_S)
+        out.write(f"{len(steps) - 1}\\n")
+        os._exit(0)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+lines = finished(*in_a_fork(counted, idle), limit_s=60)
+assert lines and lines[-1].isdigit(), lines
+total = int(lines[-1])
+assert total > 2, total
+for number in range(1, total + 1):
+
+    def at(out, frame, event, arg, number=number):
+        steps.append(where(frame, event, arg))
+        if len(steps) - 1 == number:
+            out.write(f"SIGTERM at step {number} of {total}, {steps[-1]}\\n")
+            signal.raise_signal(signal.SIGTERM)  # A real one; its handler runs before this returns.
+            out.write("handled\\n")
+
+    lines = finished(*in_a_fork(at, lambda out: None), limit_s=STEP_LIMIT_S)
+    if lines[-2:] != ["handled", "main() returned 0"]:
+        print(*lines, "expected: handled, then main() returned 0", sep="\\n")
+        raise SystemExit(1)
+
+
+def later(out):
+    # The unit's stop from outside, once the main thread waits.
+    def send():
+        while not steps:
+            time.sleep(0.01)
+        time.sleep(0.2)
+        out.write("SIGTERM while it waits\\n")
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=send, daemon=True).start()
+
+
+lines = finished(*in_a_fork(lambda *step: None, later), limit_s=STEP_LIMIT_S)
+assert lines[-1:] == ["main() returned 0"], lines
+print(f"a stop at each of {total} steps and one while it waited ended main()")
+"""
+
+
+@linux_only
+def test_a_stop_signal_that_interrupts_the_wait_for_it_does_not_block(tmp_path):
+    run = subprocess.run(
+        [sys.executable, "-c", SIGNAL_PROCESS],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env={"HOME": str(tmp_path), "PATH": str(tmp_path)},
+        cwd=Path(__file__).parents[1],
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "ended main()" in run.stdout
+
+
 # One failed allocation in each statement of the module that runs while a child does.
 CHILD_PROCESS = """
 import json, subprocess, sys, threading, time

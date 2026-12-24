@@ -754,30 +754,6 @@ def test_the_guard_stopped_without_a_trip_ends_every_thread(monkeypatch, host):
     assert host.actions == [] and host.record() == NOTHING
 
 
-def test_a_stop_signal_that_interrupts_the_wait_for_it_does_not_block(monkeypatch, host):
-    # Python runs a handler in the main thread between two steps of whatever that thread does, so it
-    # may wait for nothing.
-    handlers, returned = {}, threading.Event()
-    monkeypatch.setattr(psi_watchdog.signal, "signal", handlers.__setitem__)
-    monkeypatch.setattr(psi_watchdog, "MemoryPressureWatchdog", lambda *args, **kwargs: host.guard)
-
-    def interrupted():
-        handlers[signal.SIGTERM]()
-        returned.set()
-
-    def start():  # As the wait begins; the guard itself never starts.
-        threading.Thread(target=interrupted, daemon=True).start()
-        in_time.append(returned.wait(2))
-        return False
-
-    in_time = []
-    monkeypatch.setattr(host.guard, "start", start)
-    main = threading.Thread(target=psi_watchdog.main, args=(["model"],), daemon=True)
-    main.start()
-    main.join(timeout=10)
-    assert in_time == [True] and not main.is_alive()
-
-
 # One kill path that fails
 
 
