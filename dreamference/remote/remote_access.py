@@ -1489,10 +1489,15 @@ class RemoteAccess:
         code = RemoteEnrolment.new_code()
         try:
             tls, pin = RemoteEnrolment.pairing_tls()
+        except OSError as error:
+            print(f"❌ Could not build the pairing certificate: {error}")
+            return 1
+        full_code = RemoteEnrolment.format_pairing_code(code, pin)
+        try:
             print(
-                f"🔢 Code: {code}.{pin}   (valid {CODE_MINUTES} minutes, for one client, on this LAN)"
+                f"🔢 Code: {full_code}   (valid {CODE_MINUTES} minutes, for one client, on this LAN)"
             )
-            print(f"   On the client, on this LAN:  ragon node remote join --code {code}.{pin}")
+            print(f"   On the client, on this LAN:  ragon node remote join --code {full_code}")
             print("   If the client answers with its usage text, update Ragon there first.")
             print(f"   Waiting on port {ENROL_PORT}… (Ctrl-C withdraws it)", flush=True)
             outcome = RemoteEnrolment.serve(
@@ -1514,12 +1519,12 @@ class RemoteAccess:
                 "A client with an older Ragon used this code, so the code is withdrawn and nothing was"
             )
             print("enrolled. Update Ragon on the client, then make a new code.")
-            return 1
-        print(
-            "Code withdrawn after ten wrong attempts."
-            if outcome == WITHDRAWN
-            else "Code expired; nobody used it."
-        )
+        else:
+            print(
+                "Code withdrawn after ten wrong attempts."
+                if outcome == WITHDRAWN
+                else "Code expired; nobody used it."
+            )
         return 1
 
     # -- remove -----------------------------------------------------------------------------------

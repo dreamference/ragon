@@ -490,7 +490,7 @@ def _join_laptop_via_cli(resources: _OverlayResources) -> str:
             if not line:
                 break
             printed.append(line)
-            match = re.search(r"ragon node remote join --code (\d{8})", line)
+            match = re.search(r"ragon node remote join --code (\S+)", line)
             if match:
                 code = match.group(1)
         if not code:
