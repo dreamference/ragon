@@ -1194,7 +1194,7 @@ mod tests {
     use super::*;
 
     /// Tracker #1868: as `a_saved_address_with_a_path_is_asked_below_it` of the scheduler.
-    #[tokio::test]
+    #[test]
     async fn a_machine_is_asked_who_it_is_below_the_path_of_its_address_and_gets_no_password() {
         use wiremock::matchers::{method, path};
         let server = wiremock::MockServer::start().await;
