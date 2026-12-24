@@ -191,6 +191,7 @@ def _run(module, direct: bool, restart: str) -> None:
     backing = _prepare_backing_file()
     bystander = _docker(
         "run",
+        "--rm",  # Docker removes it itself if it cannot start.
         "--detach",
         "--pull=never",
         "--name",
@@ -201,44 +202,47 @@ def _run(module, direct: bool, restart: str) -> None:
         "sleep",
         "300",
     )
-    before = _state(bystander)
-    container_id = _docker(
-        "create",
-        "--interactive",
-        "--pull=never",
-        "--name",
-        name,
-        "--network=none",
-        "--read-only",
-        f"--mount=type=bind,src={backing},dst=/pressure.bin,readonly",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        f"--restart={restart}",
-        "--pids-limit=16",
-        "--cpus=0.5",
-        f"--memory={MEMORY_LIMIT}",
-        f"--memory-swap={MEMORY_LIMIT}",
-        "--user",
-        user,
-        "python:3.12-slim",
-        "python",
-        "-u",
-        "-c",
-        WORKLOAD,
-    )
-    with subprocess.Popen(
-        ["docker", "start", "--attach", "--interactive", container_id],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-    ) as container:
-        try:
-            _verify_kill(module, name, container_id, container, direct)
-            if restart != "no":
-                _verify_stays_down(container_id, bystander, before)
-        finally:
-            # Remove our containers before Popen waits, even when the proof fails.
-            _docker("rm", "-f", container_id, bystander)
+    # Whatever fails from here on, our containers are removed, the last one first.
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(_docker, "rm", "-f", bystander)
+        before = _state(bystander)
+        container_id = _docker(
+            "create",
+            "--interactive",
+            "--pull=never",
+            "--name",
+            name,
+            "--network=none",
+            "--read-only",
+            f"--mount=type=bind,src={backing},dst=/pressure.bin,readonly",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            f"--restart={restart}",
+            "--pids-limit=16",
+            "--cpus=0.5",
+            f"--memory={MEMORY_LIMIT}",
+            f"--memory-swap={MEMORY_LIMIT}",
+            "--user",
+            user,
+            "python:3.12-slim",
+            "python",
+            "-u",
+            "-c",
+            WORKLOAD,
+        )
+        cleanup.callback(_docker, "rm", "-f", container_id)
+        container = cleanup.enter_context(
+            subprocess.Popen(
+                ["docker", "start", "--attach", "--interactive", container_id],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+        )
+        cleanup.callback(container.kill)  # The client; Popen waits for it on the way out.
+        _verify_kill(module, name, container_id, container, direct)
+        if restart != "no":
+            _verify_stays_down(container_id, bystander, before)
 
 
 if __name__ == "__main__":

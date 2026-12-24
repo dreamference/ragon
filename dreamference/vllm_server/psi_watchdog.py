@@ -25,12 +25,19 @@ Three things are load-bearing about the timing, the first two learned from the 1
     and a round trip through dockerd — precisely the work that does not get scheduled during a
     reclaim livelock. The container's cgroup is resolved ahead of time, while the machine is still
     healthy, so that tripping is a read of one small file and a loop of kill(2).
-  * The order is fixed: sampler, kill, reports, outcome. The sampler thread starts before the report
-    threads, so a machine with room for one more thread still has its guard. Journal, trip file and
-    inbox each have a thread that is woken only when the kill is out, so a full disk or a pipe
-    nobody reads costs that one report. The sampler itself sends a report that has no thread, the
-    one that can wait for ever last. Only the outcome waits for what follows the kill. Before the
-    last kill path (the `docker` CLI) comes one socket request of at most 5 s.
+  * The order is fixed: sampler, kill, reports, outcome. The sampler thread starts first. Journal,
+    inbox and trip file each have a thread, woken when the kill is out or its last command hangs.
+    While a kill action or a child process is pending, the sampler itself writes only the trip
+    file, which waits for no reader. What else has no thread it sends when every child has ended or
+    was killed at its deadline: the inbox, then the journal, which may block for good.
+
+    Report threads | Recorded beside a hanging command | Follows it    | Lost if the guard is stopped
+                   |                                   |               | first or the inbox hangs
+    three or two   | journal, inbox, file              | -             | -
+    one            | journal, file                     | inbox         | inbox
+    none           | file                              | inbox, journal| inbox, journal
+
+    A destination that fails or never answers loses its own line in every row.
 """
 
 import contextlib
@@ -97,10 +104,11 @@ REPORT_HOLD_S: Final[float] = 5.0
 REPORT_WAIT_S: Final[float] = 5.0
 INBOX_TIMEOUT_S: Final[float] = 4.0
 JOURNAL_REPORT: Final[str] = "journal"  # The one report with a second line, the outcome.
+FILE_REPORT: Final[str] = "file"  # The one report the sampler may send while a command is pending.
 # How long stop() lets a trip in progress get its last kill action and its reports out. With the two
-# samples it waits first that is 14.5 s: 5 s for a socket request without an answer, 5 s of
-# REPORT_HOLD_S, 4 s for an inbox command that hangs when the sampler sends the reports itself, and
-# 0.5 s to write. PsiGuardUnit gives `systemctl stop` 15 s.
+# samples it waits first that is 14.5 s: 5 s for a socket request without an answer, up to 5 s for a
+# `docker kill` that ends within REPORT_HOLD_S, 4 s for an inbox command that hangs when the sampler
+# sends the reports itself, and 0.5 s to write. PsiGuardUnit gives `systemctl stop` 15 s.
 STOP_WAIT_S: Final[float] = 12.5
 
 # How many times to try turning the container name into a cgroup path before settling for the
@@ -191,22 +199,21 @@ class MemoryPressureWatchdog:
         # (reason, pressure, seconds held); None until the watchdog fires.
         self._trip_reading: tuple[str, float, float] | None = None
         # The reports nobody has taken on yet; whoever pops one sends it, so each goes out once.
-        # In the order they get a thread. The journal comes first: standard output is the one
-        # destination that can block without a limit of its own. The sampler goes the other way.
+        # In the order they get a thread: the one that can block for good first, the one that waits
+        # for nothing last. The sampler goes the other way.
         self._unclaimed: dict[str, Callable[[str], None]] = {
             JOURNAL_REPORT: self._report_to_journal,
-            "file": self._report_to_file,
             "inbox": self._report_to_inbox,
+            FILE_REPORT: self._report_to_file,
         }
         self._unsent = set(self._unclaimed)
         self._report_threads: dict[str, threading.Thread] = {}
-        # Whether the sampler wrote the journal's trip line and so owes its outcome.
-        self._outcome_owed = False
         # Set once the kill is out, or just before its last and slowest path. On that path the
         # reports then hold back for REPORT_HOLD_S, or until _hold_over.
         self._reports_due = threading.Event()
         self._hold_over = threading.Event()
-        # Set once the result of the kill is known; only the outcome waits for it.
+        # Set once the result of the kill is known and no child is left. The outcome waits for it,
+        # and so does what the sampler sends beyond the file.
         self._kill_over = threading.Event()
         # Set once every trip line is out, or the watchdog has stopped waiting for them.
         self._settled = threading.Event()
@@ -414,9 +421,7 @@ class MemoryPressureWatchdog:
             self.killed = self._kill()
         finally:
             self._kill_over.set()
-            self._finish_reports()
-            if self._outcome_owed:
-                self._report_outcome()
+            self._release_reports()
             deadline = time.monotonic() + REPORT_WAIT_S
             for thread in tuple(self._report_threads.values()):
                 thread.join(timeout=max(0.0, deadline - time.monotonic()))
@@ -443,21 +448,18 @@ class MemoryPressureWatchdog:
             self._report_threads[name] = thread
 
     def _release_reports(self) -> None:
-        """Lets the reports out at once; the kill is out."""
+        """Lets the reports out, and sends those here that have no thread even now.
+
+        Until the kill is over that is the file alone: whatever else can wait would hold up the
+        deadline of a running command.
+        """
         self._hold_over.set()
         self._reports_due.set()
         self._start_reports()
-
-    def _finish_reports(self) -> None:
-        """Lets the reports out, and sends those here that have no thread even now.
-
-        Only called when nothing more has to be done about the container, because the journal may
-        block for good. It comes last; the inbox and the file have ended or given up by then.
-        """
-        self._release_reports()
         for name in reversed(tuple(self._unclaimed)):
-            if name not in self._report_threads and self._send(name):
-                self._outcome_owed |= name == JOURNAL_REPORT
+            allowed = name == FILE_REPORT or self._kill_over.is_set()
+            if allowed and name not in self._report_threads:
+                self._send(name)
 
     def _await_report(self, name: str) -> None:
         """Waits until the kill is out, then sends one report."""
@@ -465,20 +467,17 @@ class MemoryPressureWatchdog:
         if self._trip_reading is None:
             return
         self._hold_over.wait(REPORT_HOLD_S)
-        if self._send(name) and name == JOURNAL_REPORT:
-            self._kill_over.wait()
-            self._report_outcome()
+        self._send(name)
 
-    def _send(self, name: str) -> bool:
+    def _send(self, name: str) -> None:
         """Sends the trip line to one destination, unless another thread has; errors end here.
 
-        Returns:
-            bool: True if it was this thread's to send.
+        Whoever wrote the journal's trip line adds the outcome once the kill is over.
         """
         assert self._trip_reading is not None
         send = self._unclaimed.pop(name, None)
         if send is None:
-            return False
+            return
         reason, pressure, held_for_s = self._trip_reading
         with contextlib.suppress(Exception):
             send(
@@ -488,7 +487,10 @@ class MemoryPressureWatchdog:
         self._unsent.discard(name)
         if not self._unsent:
             self._settled.set()
-        return True
+        if name == JOURNAL_REPORT:
+            self._kill_over.wait()
+            with contextlib.suppress(Exception):
+                self._report_outcome(*self._trip_reading)
 
     @staticmethod
     def _report_to_journal(line: str) -> None:
@@ -496,13 +498,7 @@ class MemoryPressureWatchdog:
         sys.stdout.write(line + "\n")
         sys.stdout.flush()
 
-    def _report_outcome(self) -> None:
-        """Reports the result of the kill, after the journal's trip line; errors end here."""
-        assert self._trip_reading is not None
-        with contextlib.suppress(Exception):
-            self._write_outcome(*self._trip_reading)
-
-    def _write_outcome(self, reason: str, pressure: float, held_for_s: float) -> None:
+    def _report_outcome(self, reason: str, pressure: float, held_for_s: float) -> None:
         """Calls the caller back after a kill, or says on standard output that there was none."""
         if self.killed:
             if self._on_trip is not None:
@@ -615,7 +611,7 @@ class MemoryPressureWatchdog:
         if self._docker_cli("kill"):
             return True
         # Only a question is left, and it may take DOCKER_INSPECT_TIMEOUT_S.
-        self._finish_reports()
+        self._release_reports()
         # `docker kill` also fails on a container that the unanswered request already stopped.
         return answer is None and self._docker_container_stopped()
 
@@ -653,7 +649,7 @@ class MemoryPressureWatchdog:
         try:
             return process.wait(timeout=0 if self._hold_over.is_set() else REPORT_HOLD_S) == 0
         except subprocess.TimeoutExpired:
-            self._finish_reports()
+            self._release_reports()
         return self._reap(process, max(0.0, deadline - time.monotonic()))
 
     def _kill_via_docker_socket(self) -> bool | None:
