@@ -50,6 +50,8 @@ def test_every_language_has_the_band_strings(code: str) -> None:
     assert all(value.strip() for value in strings.values())
     assert re.search(r"2[^\d]?400", strings["companies.business_price"])
     assert re.search(r"15[^\d]?000", strings["companies.business_terms"])
+    assert re.search(r"4[^\d]?800", strings["companies.enterprise_price"])
+    assert re.search(r"50[^\d]?000", strings["companies.enterprise_terms"])
     assert "0.9.13" in strings["companies.available"]
     footer = json.loads((I18N.parent / "footer" / f"{code}.json").read_text(encoding="utf-8"))
     assert "Ragon" in strings["companies.title"] and "Ragon" in footer["footer.companies"]
@@ -103,6 +105,7 @@ def test_the_readme_and_the_sign_in_page_match_the_site() -> None:
         "business_node",
         "business_text",
         "enterprise_price",
+        "enterprise_terms",
         "enterprise_text",
         "available",
     ):
