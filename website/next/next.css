@@ -156,6 +156,8 @@ main > section {
 .companies-contact { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin: 24px 0 0; }
 #companies .companies-mail { display: inline-grid; place-items: center; min-height: 44px; padding: 0 20px; border-radius: var(--radius-button); background: var(--color-ink); color: var(--color-bg); font-size: 14px; font-weight: 600; text-decoration: none; }
 .companies-address { user-select: all; overflow-wrap: anywhere; }
+.companies-papers { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 20px 0 0; padding: 0; list-style: none; font-size: 14px; }
+.companies-papers a { display: inline-flex; align-items: center; min-height: 44px; }
 @media (max-width: 899px) { .companies-tiers { grid-template-columns: minmax(0,1fr); } }
 .compare{ padding:0;}
 .compare .section-intro{ padding:var(--section-space) var(--gutter) 24px;}

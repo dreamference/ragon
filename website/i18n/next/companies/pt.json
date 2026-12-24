@@ -13,5 +13,10 @@
   "companies.enterprise_price": "Fale conosco",
   "companies.enterprise_text": "Resposta mais rápida, um engenheiro nomeado, e ajuda com o rollout e o login da empresa.",
   "companies.available": "Disponível a partir da versão 0.9.13",
-  "companies.email_us": "Envie-nos um e-mail"
+  "companies.email_us": "Envie-nos um e-mail",
+  "companies.page_menu": "Empresas",
+  "companies.paper_support_terms": "Condições de suporte",
+  "companies.paper_data_processing": "Tratamento de dados",
+  "companies.paper_licences": "Licenças",
+  "companies.paper_lifecycle": "Ciclo de vida"
 }

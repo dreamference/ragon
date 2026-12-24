@@ -13,5 +13,10 @@
   "companies.enterprise_price": "మమ్మల్ని సంప్రదించండి",
   "companies.enterprise_text": "వేగవంతమైన స్పందన, పేరున్న ప్రత్యేక ఇంజనీర్, రోల్-అవుట్ మరియు కంపెనీ సైన్-ఇన్‌లో సహాయం.",
   "companies.available": "0.9.13 విడుదల నుండి అందుబాటులో ఉంటుంది",
-  "companies.email_us": "మాకు ఒక ఇమెయిలు పంపండి"
+  "companies.email_us": "మాకు ఒక ఇమెయిలు పంపండి",
+  "companies.page_menu": "కంపెనీలకు",
+  "companies.paper_support_terms": "సపోర్ట్ నిబంధనలు",
+  "companies.paper_data_processing": "డేటా ప్రాసెసింగ్",
+  "companies.paper_licences": "లైసెన్సులు",
+  "companies.paper_lifecycle": "వెర్షన్ కాలవ్యవధి"
 }

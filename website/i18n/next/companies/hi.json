@@ -13,5 +13,10 @@
   "companies.enterprise_price": "हमसे संपर्क करें",
   "companies.enterprise_text": "तेज़ जवाब, नामित इंजीनियर, और रोल-आउट और कंपनी साइन-इन में मदद।",
   "companies.available": "0.9.13 रिलीज़ से उपलब्ध",
-  "companies.email_us": "हमें एक ईमेल भेजें"
+  "companies.email_us": "हमें एक ईमेल भेजें",
+  "companies.page_menu": "कंपनियों के लिए",
+  "companies.paper_support_terms": "सहायता की शर्तें",
+  "companies.paper_data_processing": "डेटा प्रोसेसिंग",
+  "companies.paper_licences": "लाइसेंस",
+  "companies.paper_lifecycle": "समर्थन अवधि"
 }

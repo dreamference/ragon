@@ -13,5 +13,10 @@
   "companies.enterprise_price": "Liên hệ với chúng tôi",
   "companies.enterprise_text": "Phản hồi nhanh hơn, một kỹ sư được chỉ định, và hỗ trợ triển khai cùng đăng nhập doanh nghiệp.",
   "companies.available": "Có từ bản phát hành 0.9.13",
-  "companies.email_us": "Gửi cho chúng tôi một email"
+  "companies.email_us": "Gửi cho chúng tôi một email",
+  "companies.page_menu": "Dành cho doanh nghiệp",
+  "companies.paper_support_terms": "Điều khoản hỗ trợ",
+  "companies.paper_data_processing": "Xử lý dữ liệu",
+  "companies.paper_licences": "Giấy phép",
+  "companies.paper_lifecycle": "Vòng đời phiên bản"
 }

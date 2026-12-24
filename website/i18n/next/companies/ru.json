@@ -13,5 +13,10 @@
   "companies.enterprise_price": "Свяжитесь с нами",
   "companies.enterprise_text": "Быстрее ответ, именованный инженер и помощь с развёртыванием и корпоративным входом.",
   "companies.available": "Доступно с релиза 0.9.13",
-  "companies.email_us": "Напишите нам"
+  "companies.email_us": "Напишите нам",
+  "companies.page_menu": "Бизнесу",
+  "companies.paper_support_terms": "Условия поддержки",
+  "companies.paper_data_processing": "Обработка данных",
+  "companies.paper_licences": "Лицензии",
+  "companies.paper_lifecycle": "Сроки поддержки версий"
 }

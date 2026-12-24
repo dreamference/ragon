@@ -13,5 +13,10 @@
   "companies.enterprise_price": "Bize ulaşın",
   "companies.enterprise_text": "Daha hızlı yanıt, adı belli bir mühendis, dağıtım ve şirket oturumu açma konusunda yardım.",
   "companies.available": "0.9.13 sürümünden itibaren kullanılabilir",
-  "companies.email_us": "Bize e-posta gönderin"
+  "companies.email_us": "Bize e-posta gönderin",
+  "companies.page_menu": "Şirketler için",
+  "companies.paper_support_terms": "Destek koşulları",
+  "companies.paper_data_processing": "Veri işleme",
+  "companies.paper_licences": "Lisanslar",
+  "companies.paper_lifecycle": "Yaşam döngüsü"
 }

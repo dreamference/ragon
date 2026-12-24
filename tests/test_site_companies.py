@@ -66,6 +66,12 @@ def test_each_page_shows_the_address_as_link_and_text(code: str) -> None:
     assert "<form" not in band and "<script" not in band
     page = (WEBSITE / code / "index.html").read_text(encoding="utf-8")
     assert '<a href="#companies">' in page
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    entry = f'<a class="top-btn top-plain" href="#companies">{strings["companies.page_menu"]}</a>'
+    assert entry in page[: page.index("</header>")]
+    for paper in ("support-terms", "data-processing", "licences", "lifecycle"):
+        name = strings["companies.paper_" + paper.replace("-", "_")]
+        assert f'<a href="https://dreamference.ai/legal/{paper}/" hreflang="en">{name}</a>' in band
 
 
 def test_the_address_is_written_in_one_source_file() -> None:

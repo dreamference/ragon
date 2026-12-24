@@ -13,5 +13,10 @@
   "companies.enterprise_price": "Kontaktieren Sie uns",
   "companies.enterprise_text": "Schnellere Antwort, ein benannter Ingenieur und Hilfe bei Rollout und Unternehmensanmeldung.",
   "companies.available": "Verfügbar ab der Version 0.9.13",
-  "companies.email_us": "Schicken Sie uns eine E-Mail"
+  "companies.email_us": "Schicken Sie uns eine E-Mail",
+  "companies.page_menu": "Firmen",
+  "companies.paper_support_terms": "Supportbedingungen",
+  "companies.paper_data_processing": "Datenverarbeitung",
+  "companies.paper_licences": "Lizenzen",
+  "companies.paper_lifecycle": "Lebenszyklus"
 }
