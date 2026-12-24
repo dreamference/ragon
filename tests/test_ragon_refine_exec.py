@@ -19,6 +19,7 @@ from typing import ClassVar
 import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 RAGON = (
     os.environ.get("RAGON_E2E_RAGON")
@@ -32,7 +33,7 @@ REFINED = "REFINED-DESCRIPTION: the counter must stop at 10 and never show 11."
 STUDY_INTRO = "This is the first of two steps."
 FINAL = "the counter now stops"
 
-pytestmark = [pytest.mark.installed_binary]
+pytestmark = [pytest.mark.installed_binary, built_here(RAGON)]
 
 
 class Model(BaseHTTPRequestHandler):

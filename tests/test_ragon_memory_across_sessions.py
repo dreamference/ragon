@@ -25,6 +25,7 @@ import pytest
 from conftest import profile_home
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 RAGON = (
     os.environ.get("RAGON_E2E_RAGON")
@@ -38,6 +39,7 @@ SWITCH = "DREAMFERENCE_RAGON_MEMORIES"
 
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(RAGON),
     pytest.mark.skipif(os.name == "nt", reason="the helper processes need a POSIX home"),
 ]
 

@@ -28,6 +28,7 @@ from dreamference.node.group_endpoint.door_request import DoorRequest
 from dreamference.node.group_endpoint.placement_request import BACKGROUND, INTERACTIVE
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
+from tests.built_ragon import built_here
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 MODEL = "stand-in/loop-model"
@@ -47,6 +48,7 @@ def binary_has_the_guard() -> bool:
 
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(RAGON),
     pytest.mark.skipif(
         os.environ.get("RAGON_RELEASE_GATE") != "1" and not binary_has_the_guard(),
         reason=f"{RAGON} has no loop guard",
