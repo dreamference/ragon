@@ -82,8 +82,9 @@ class Release:
     def resign(self, secret: Path) -> tuple[bool, str]:
         """Run the job's `run:` steps until one fails: (all passed, the output)."""
         steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["resign"]["steps"]
+        caller_path = os.environ.get("PATH", "")
         env = {
-            "PATH": f"{self.root / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            "PATH": os.pathsep.join((str(self.root / "bin"), caller_path, "/usr/bin", "/bin")),
             "HOME": str(self.root),
             "TMPDIR": str(self.root),
             "PUBLISHED": str(self.published),

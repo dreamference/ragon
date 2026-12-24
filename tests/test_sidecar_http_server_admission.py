@@ -30,13 +30,34 @@ def _handler(entered: threading.Event, release: threading.Event) -> type[BaseHTT
     return Handler
 
 
+def _has_full_reply(raw: bytes) -> bool:
+    head, sep, body = raw.partition(b"\r\n\r\n")
+    if not sep:
+        return False
+    for line in head.split(b"\r\n")[1:]:
+        key, colon, value = line.partition(b":")
+        if colon and key.strip().lower() == b"content-length":
+            return len(body) >= int(value.strip())
+    return False
+
+
+def _read_reply(conn: socket.socket) -> bytes:
+    chunks: list[bytes] = []
+    try:
+        while chunk := conn.recv(4096):
+            chunks.append(chunk)
+            if _has_full_reply(b"".join(chunks)):
+                break
+    except ConnectionResetError:
+        if not _has_full_reply(b"".join(chunks)):
+            raise
+    return b"".join(chunks)
+
+
 def _ask(address: tuple[str, int]) -> bytes:
     with socket.create_connection(address, timeout=3) as conn:
         conn.sendall(REQUEST)
-        chunks = []
-        while chunk := conn.recv(4096):
-            chunks.append(chunk)
-    return b"".join(chunks)
+        return _read_reply(conn)
 
 
 def test_busy_reply_is_a_well_formed_503_with_matching_length():
