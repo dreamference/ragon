@@ -2915,3 +2915,49 @@ def test_node_push_with_an_existing_key_on_a_real_sshd_leaves_only_the_locked_ke
     run = push_primary()
     assert run.finish() == 0, run.screen
     assert "already paired through the locked key" in run.screen
+
+
+FAILED_ANSWERS = {
+    "no answer": answer(255, "", "temporarily unavailable"),
+    "another machine": answer(0, json.dumps({"node": "99999999-2222-4333-8444-555555555555"})),
+}
+
+
+@pytest.mark.parametrize("failure", FAILED_ANSWERS)
+def test_a_failed_repeat_pairing_keeps_the_confirmed_record(advertised, pairing, failure):
+    """#1315: the unconfirmed record replaced the confirmed one, which was then deleted."""
+    assert NodePairing.add("spark-1", user="owner")
+    old = NodePairing.record_path(NODE).read_bytes()
+    pairing["info"] = FAILED_ANSWERS[failure]
+    assert not NodePairing.add("spark-1", user="owner")
+    assert NodePairing.record_path(NODE).read_bytes() == old
+
+
+@pytest.mark.parametrize("failure", FAILED_ANSWERS)
+def test_a_record_kept_after_a_failed_repeat_pairing_takes_the_new_wipe_token(
+    advertised, pairing, monkeypatch, failure
+):
+    """The node replaces the token when it authorises the key again (#1315)."""
+    tokens = iter(["first", "second"])
+
+    def authorize(cls, record, key, identity=None):
+        record["wipe_token"] = next(tokens)
+        return True
+
+    monkeypatch.setattr(NodePairing, "authorize_on_node", classmethod(authorize))
+    assert NodePairing.add("spark-1", user="owner")
+    old = NodePairing.stored(NODE)
+    pairing["info"] = FAILED_ANSWERS[failure]
+    assert not NodePairing.add("spark-1", user="owner")
+    # An answer from another machine says nothing about what the paired node holds.
+    token = "second" if failure == "no answer" else "first"
+    assert NodePairing.stored(NODE) == {**old, "wipe_token": token}
+
+
+def test_a_failed_repeat_pairing_over_a_session_keeps_the_confirmed_record(pairing):
+    session = Session(answer(0, f"{NODE}\nspark-1\n"))
+    assert NodePairing.pair_over_session(session) is not None
+    old = NodePairing.record_path(NODE).read_bytes()
+    pairing["info"] = answer(255, "", "temporarily unavailable")
+    assert NodePairing.pair_over_session(session) is None
+    assert NodePairing.record_path(NODE).read_bytes() == old

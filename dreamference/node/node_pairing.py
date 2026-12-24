@@ -863,7 +863,7 @@ class NodePairing:
             record: The pairing record. It says from now on that this release paired the node, so
                 a backup never has to guess it.
             confirmed: The node answered through the new key. Until then an open removal stays,
-                and the record waits.
+                and so does the record of an earlier pairing; this one waits.
 
         The record given gets its `membership` here; publishing it again keeps that.
         """
@@ -873,16 +873,35 @@ class NodePairing:
         record.setdefault(MEMBERSHIP, uuid.uuid4().hex)
         with cls.node_lock(record["node"]):
             removal = cls.removal_path(record["node"])
-            if confirmed or not removal.is_file():
+            if confirmed or not (removal.is_file() or cls.stored(record["node"])):
                 cls._save(record)
                 removal.unlink(missing_ok=True)
 
     @classmethod
-    def _drop_unconfirmed(cls, node_id: str) -> None:
-        """Removes the record of a pairing the node did not confirm; an open removal goes on."""
+    def _drop_unconfirmed(cls, record: dict[str, Any], *, unanswered: bool = False) -> None:
+        """Ends a pairing the node did not confirm; an open removal goes on.
+
+        The record of an earlier pairing stays. The attempt's own record, saved where there was
+        none, is removed.
+
+        Args:
+            record: The attempt that failed.
+            unanswered: Nothing answered through the new key. The node may have authorised it
+                again and replaced its wipe token, so a record that stays takes the new one.
+        """
+        node_id = str(record["node"])
         with cls.node_lock(node_id):
-            if not cls.removal_path(node_id).is_file():
+            if cls.removal_path(node_id).is_file():
+                return
+            kept = cls.stored(node_id)
+            if kept is None or cls.same_pairing(kept, record):
                 cls.record_path(node_id).unlink(missing_ok=True)
+                return
+            _say(f"The earlier pairing with {kept.get('name', node_id)} is kept.")
+            if unanswered:
+                news = {key: record[key] for key in ("wipe_token", PAIRING_ID) if key in record}
+                if news:
+                    cls._save({**kept, **news})
 
     @classmethod
     def _hold_pin(cls, node_id: str) -> None:
@@ -1008,7 +1027,7 @@ class NodePairing:
         answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
             print(f"❌ The node did not answer through the new key: {answer.stderr.strip()[-200:]}")
-            cls._drop_unconfirmed(str(record["node"]))
+            cls._drop_unconfirmed(record, unanswered=True)
             return False
         try:
             info = json.loads(answer.stdout)
@@ -1020,7 +1039,7 @@ class NodePairing:
                 if isinstance(info, dict) and info.get("node")
                 else "❌ The node did not report its id through the new key; pairing removed."
             )
-            cls._drop_unconfirmed(str(record["node"]))
+            cls._drop_unconfirmed(record)
             return False
         cls.publish(record)
         print(
@@ -1463,7 +1482,7 @@ class NodePairing:
             cls.publish(record)
             return True
         print(f"❌ {record['name']} did not answer through the new key; pairing removed.")
-        cls._drop_unconfirmed(record["node"])
+        cls._drop_unconfirmed(record, unanswered=check.returncode != 0)
         return False
 
     @classmethod
