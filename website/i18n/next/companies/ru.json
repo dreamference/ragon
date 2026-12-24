@@ -1,0 +1,18 @@
+{
+  "companies.title": "Ragon для компаний",
+  "companies.lead": "Ragon остаётся бесплатным и открытым. Компании, которым нужен тот, кто будет отвечать, могут купить поддержку.",
+  "companies.community": "Community",
+  "companies.community_price": "Бесплатно",
+  "companies.community_text": "Вопросы и сообщения об ошибках попадают в общий трекер задач. Срок ответа не обещается.",
+  "companies.community_link": "Открыть трекер задач",
+  "companies.business": "Business",
+  "companies.business_price": "15 USD на пользователя в месяц",
+  "companies.business_terms": "Начальная цена, оплата за год. Не менее 10 000 USD в год.",
+  "companies.business_text": "Поддержка в рабочие часы, ответ в течение одного рабочего дня. Уведомления о безопасности и выпуск с длительной поддержкой, когда он появится.",
+  "companies.enterprise": "Enterprise",
+  "companies.enterprise_price": "Свяжитесь с нами",
+  "companies.enterprise_text": "Быстрее ответ, именованный инженер и помощь с развёртыванием и корпоративным входом.",
+  "companies.available": "Доступно с релиза 0.9.13",
+  "companies.email_us": "Напишите нам",
+  "companies.footer": "Ragon для компаний"
+}
