@@ -2901,6 +2901,13 @@ fn the_tool_folder_and_schedule_are_bounded() {
         "C:\\",
         "C:",
         "",
+        "//server/share",
+        "//server/share/",
+        "//server/.",
+        "//server/share/proj",
+        "/\\server\\share",
+        "\\\\server\\share",
+        "C://x",
     ] {
         assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
     }
@@ -2950,6 +2957,8 @@ async fn automation_update_in_hub_refuses_hostile_fields_folders_and_subhourly_s
         (704, json!({ "mode": "create", "name": "MultiMin", "prompt": "p", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0,1", "cwds": ["/srv/p"] })),
         (705, json!({ "mode": "create", "name": "DotRoot", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["/."] })),
         (706, json!({ "mode": "create", "name": "TagName", "prompt": "check\u{e0041}build", "rrule": "FREQ=DAILY", "cwds": ["/srv/p"] })),
+        (707, json!({ "mode": "create", "name": "UncShare", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["//server/share"] })),
+        (708, json!({ "mode": "create", "name": "UncBackslash", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["\\\\server\\share"] })),
     ];
     for (idx, (req_id, arguments)) in rejected_calls.into_iter().enumerate() {
         rig.events
