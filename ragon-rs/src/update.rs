@@ -897,6 +897,8 @@ struct ReleaseSource {
     running: Option<&'static str>,
     /// The installation and its record of update rollback (update_rollback.rs).
     here: Option<crate::update_rollback::Here>,
+    /// Whether the installed desktop app is running; production asks the machine ([`app_is_running`]).
+    app_running: fn() -> bool,
 }
 
 impl ReleaseSource {
@@ -908,6 +910,7 @@ impl ReleaseSource {
             offer_prerelease: false,
             running: RAGON_VERSION,
             here: crate::update_rollback::here_for_update()?,
+            app_running: app_is_running,
         })
     }
 }
@@ -1196,7 +1199,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         let asset = desktop_app_asset(assets.keys().copied(), std::env::consts::OS, std::env::consts::ARCH);
         match asset {
             None => println!("ℹ️  release {tag} carries no desktop app for this machine; keeping the installed one"),
-            Some(_) if app_is_running() => println!(
+            Some(_) if (source.app_running)() => println!(
                 "⚠️  The desktop app is running, so it was not updated: quit Ragon, then run `ragon update` again"
             ),
             Some(asset) => {
