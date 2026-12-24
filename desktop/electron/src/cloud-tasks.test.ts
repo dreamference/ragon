@@ -143,6 +143,34 @@ describe("cloud base URL and credential rules", () => {
       }),
     );
   });
+
+  // Tracker #2469: a primary shows its machine's own authority at its model port and the cluster's at
+  // its door; the launcher keeps the one that is not the pin beside it.
+  const pem = (body: string) => `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`;
+  it.each([
+    ["first met at its door, used at its model port", ":8000", { "ca.pem": pem("PIN"), "machine-ca.pem": pem("MACHINE") }, pem("MACHINE")],
+    ["first met at its door, used there", "", { "ca.pem": pem("PIN"), "machine-ca.pem": pem("MACHINE") }, pem("PIN")],
+    ["first met at its model port, used at its door", "", { "ca.pem": pem("PIN"), "door-ca.pem": pem("DOOR") }, pem("DOOR")],
+    ["whose pin is gone", ":8000", { "machine-ca.pem": pem("MACHINE"), "door-ca.pem": pem("DOOR") }, null],
+  ])("sends a task to a primary %s, by the authority that port shows", async (_case, port, kept, shown) => {
+    const { home, codexHome } = makeHome(
+      `chatgpt_base_url = "https://primary.local${port}/backend-api/"\n[features]\nremote_sessions = true\n`,
+      { version: 2, active: "node-primary", entries: { "node-primary": { tokens: { access_token: "jwt-token-abc" } } } },
+    );
+    const folder = path.join(codexHome, "nodes", "node-primary");
+    fs.mkdirSync(folder, { recursive: true });
+    for (const [file, body] of Object.entries(kept)) fs.writeFileSync(path.join(folder, file), body);
+    const httpsTransport = vi.fn(async (_request: { ca: string }) => ({ status: 200, body: JSON.stringify({ id: "task_abc123" }) }));
+    const sent = createCloudTask(
+      codexHome,
+      home,
+      { environmentId: "env_1", environmentLabel: "Alpha", branch: "main", prompt: "run" },
+      { env: {}, httpsTransport },
+    );
+    if (shown) await sent;
+    else await expect(sent).rejects.toThrow("The primary node's certificate is not pinned.");
+    expect(httpsTransport.mock.calls.map(([request]) => request.ca)).toEqual(shown ? [shown] : []);
+  });
 });
 
 describe("end-to-end cloud lifecycle over loopback HTTP", () => {
