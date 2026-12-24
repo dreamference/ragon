@@ -468,6 +468,42 @@ fn a_skip_behind_a_slow_display_discards_the_whole_answer_and_frees_the_pair() {
     assert_eq!((result.unwrap_err().as_str(), seen), ("skipped by the user", vec!["first".to_owned()]));
 }
 
+/// The skip is pressed as a reply leaves the pair, so the reply is there before the next look at the skip.
+#[test]
+fn a_skip_pressed_just_before_the_last_reply_counts() {
+    let whole = json!({"choices": [{"message": {"content": META.trim()}}]}).to_string();
+    let whole = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{whole}", whole.len());
+    let streamed = format!("{HEAD}{}{}{DONE}", words("first"), words(META));
+    let failed = "HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    for (stage, stream, reply) in [
+        (Stage::Request, false, whole.as_str()),
+        (Stage::Request, false, failed),
+        (Stage::Request, true, streamed.as_str()),
+        (Stage::Request, true, failed),
+        (Stage::Probe, false, failed),
+        (Stage::Probe, true, failed),
+    ] {
+        for limited in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let (listener, url) = listener();
+            let mut env = env(home.path(), &url, LONG, limited);
+            env.stream = stream;
+            let (skip, bytes) = (env.skip_file.clone(), reply.to_owned());
+            let pair = thread::spawn(move || {
+                let mut socket = reach(&listener, stage);
+                std::fs::write(skip, "").unwrap();
+                // The question may have ended at the skip already.
+                let _ = socket.write_all(bytes.as_bytes());
+            });
+            let result = ask_answer(&env, "q", home.path(), |_| Ok(()));
+            pair.join().unwrap();
+            let case = format!("{stage:?}, stream {stream}, limit {limited}: {reply:.20}");
+            assert_eq!(result.err().as_deref(), Some("skipped by the user"), "{case}");
+            assert!(!env.skip_file.exists(), "{case}: the used skip is not cleared");
+        }
+    }
+}
+
 fn asked_twice(short: bool, first: &str, busy: bool) {
     let home = tempfile::tempdir().unwrap();
     let mut script = vec![format!("{HEAD}{first}{DONE}")];

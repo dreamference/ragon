@@ -130,6 +130,64 @@ fn a_text_that_comes_after_the_skip_or_the_time_limit_is_not_started() {
     assert_eq!(*out.got.lock().unwrap(), b"");
 }
 
+/// Takes each text whole, after it did `before` with the number of the call.
+struct Before<F>(F, Arc<Mutex<Vec<u8>>>, usize);
+
+impl<F: FnMut(usize)> Write for Before<F> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.2 += 1;
+        (self.0)(self.2);
+        self.1.lock().unwrap().write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_write_that_ends_after_the_skip_is_an_error_and_one_that_ended_before_counts() {
+    let home = tempfile::tempdir().unwrap();
+    let env = env(home.path(), LONG);
+    let skip = env.skip_file.clone();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let press = move |call| if call == 2 { std::fs::write(&skip, "").unwrap() };
+    let terminal = Terminal::new(&env, Before(press, got.clone(), 0));
+    terminal.put("first").unwrap();
+    assert_eq!(terminal.put(" second").unwrap_err().to_string(), "skipped by the user");
+    assert_eq!(*got.lock().unwrap(), b"first second");
+    // The skip also comes before what the system says about the write.
+    let skip = env.skip_file.clone();
+    std::fs::remove_file(&skip).unwrap();
+    struct Lost(std::path::PathBuf);
+    impl Write for Lost {
+        fn write(&mut self, _data: &[u8]) -> io::Result<usize> {
+            std::fs::write(&self.0, "").unwrap();
+            Err(ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    assert_eq!(Terminal::new(&env, Lost(skip)).put("a").unwrap_err().to_string(), "skipped by the user");
+}
+
+#[test]
+fn a_write_that_ends_after_the_time_limit_of_the_user_is_an_error() {
+    for limited in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        // Later than the start of the write, and before the first look at the clock during it.
+        let end = Instant::now() + Duration::from_millis(5);
+        let mut env = env(home.path(), LONG);
+        env.wait = Duration::from_millis(5);
+        env.set_time_limit(&format!("features.advisor_time_limit = {limited}").parse().unwrap(), end - env.wait);
+        let late = move |_| while Instant::now() < end + Duration::from_millis(1) { std::hint::spin_loop() };
+        let result = Terminal::new(&env, Before(late, Arc::default(), 0)).put("whole");
+        // Without that limit, `wait` only ends the wait for room: an answer that is written counts.
+        assert_eq!(result.err().map(|error| error.kind()), limited.then_some(ErrorKind::TimedOut));
+    }
+}
+
 #[cfg(unix)]
 mod pipe {
     use super::*;
