@@ -490,6 +490,26 @@ describe("the sync host", () => {
     await until(() => r.delivered.some((message) => message.channel === "work://message" && (message.payload as Json).id === 2 && "result" in (message.payload as Json)));
   });
 
+  it("passes on why Ragon stopped a turn, no other warning, and nothing of a thread kept on this device", async () => {
+    const r = await rig("stop-reason", { exclude: ["/home/user/secret"] });
+    r.host.start();
+    await until(() => offered(r.hub));
+    const stopped = (threadId: string) => ({ method: "warning", params: { threadId, message: "The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume t-1" } });
+    r.emit({ method: "thread/started", params: { thread: { id: "t-eph", cwd: "/home/user/proj", ephemeral: true } } });
+    r.emit({ method: "warning", params: { threadId: "t-1", message: "Waiting for box: nothing received for 30 seconds." } });
+    r.emit({ method: "warning", params: { threadId: "t-1", message: "Skill descriptions were shortened" } });
+    r.emit({ method: "warning", params: { threadId: null, message: stopped("t-1").params.message } });
+    r.emit({ method: "warning", params: { threadId: "t-1" } });
+    // Under an excluded folder, and a throwaway.
+    r.emit(stopped("t-3"));
+    r.emit(stopped("t-eph"));
+    r.emit(stopped("t-1"));
+    r.emit({ method: "turn/completed", params: { threadId: "t-1", turn: { id: "turn-9" } } });
+    await until(() => r.hub.events.some((event) => event.message.method === "turn/completed"));
+    expect(r.hub.events.map((event) => [event.thread, event.message.method])).toEqual([["t-1", "warning"], ["t-1", "turn/completed"]]);
+    expect(r.hub.events[0].message).toEqual(stopped("t-1"));
+  });
+
   it("answers an approval through the policy, and acks a refusal as failed", async () => {
     const r = await rig("approve");
     r.host.start();
