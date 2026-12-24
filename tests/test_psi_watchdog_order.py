@@ -672,8 +672,10 @@ def test_a_stop_signal_that_interrupts_the_wait_for_it_does_not_block(monkeypatc
 
     in_time = []
     monkeypatch.setattr(host.guard, "start", start)
-    psi_watchdog.main(["model"])
-    assert in_time == [True]
+    main = threading.Thread(target=psi_watchdog.main, args=(["model"],), daemon=True)
+    main.start()
+    main.join(timeout=10)  # Blocked for good if the handler takes the lock.
+    assert in_time == [True] and not main.is_alive()
 
 
 # Kill, then reports, then outcome
