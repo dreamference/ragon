@@ -266,6 +266,8 @@ test("beside the review pane an edit's row stays on one line, and the sidebar's 
     await page.locator(".review-pane").waitFor();
     const lines = await view.evaluate((element) => Math.round(element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight)));
     expect(lines, "View changes wraps").toBe(1);
+    const name = page.locator(".item.files summary code").first();
+    expect((await name.boundingBox())!.width, "the file's name beside its actions").toBeGreaterThanOrEqual(90);
     const row = page.locator(".thread-row:has(.agent-mark)").first();
     await row.waitFor();
     const [outer, mark] = [(await row.boundingBox())!, (await row.locator(".agent-mark").last().boundingBox())!];
