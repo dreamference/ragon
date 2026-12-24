@@ -8,6 +8,7 @@ the worker finds itself, a Linux `ragon` in RAGON_BIN and the task image built f
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import pytest
 import yaml
 from conftest import profile_home
 
+from dreamference.remote.cloud_task_image import DIGEST_RE
 from dreamference.remote.cloud_task_rules import PLACEHOLDER
 from dreamference.remote.cloud_task_worker import RUNTIMES
 
@@ -59,18 +61,51 @@ def real_task():
     return said
 
 
-def test_release_build_requires_the_real_cloud_task():
+@pytest.fixture
+def release_cloud_task_gate():
     workflow = PROBE.parents[1] / ".github" / "workflows" / "release-build.yml"
     steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["ragon"]["steps"]
     names = [step.get("name") for step in steps]
     name = "Run a real cloud task with the built ragon"
     assert names.count(name) == 1, "The release build must run the real cloud task test."
     assert names.index("Build ragon") < names.index(name) < names.index("Package")
+    return steps[names.index(name)]
 
-    gate = steps[names.index(name)]
+
+def _command_words(script):
+    """Read the gate's simple commands, allowing shell quoting and line continuations."""
+    return [shlex.split(line, comments=True) for line in script.replace("\\\n", "").splitlines()]
+
+
+def test_release_cloud_task_base_uses_digest(release_cloud_task_gate):
+    image_commands = [
+        words[3:]
+        for words in _command_words(release_cloud_task_gate["run"])
+        if words[:3] == ["ragon-admin", "cloud", "image"]
+    ]
+    assert len(image_commands) == 1, "The gate must build the cloud task image once."
+    args = image_commands[0]
+    bases = [
+        next_arg if arg == "--base" else arg.removeprefix("--base=")
+        for arg, next_arg in zip(args, [*args[1:], ""], strict=bool(args))
+        if arg == "--base" or arg.startswith("--base=")
+    ]
+    assert len(bases) == 1 and DIGEST_RE.fullmatch(bases[0]), "Pin the cloud task base by digest."
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["as-written", "harmless-rewrite"])
+def test_release_build_requires_the_real_cloud_task(release_cloud_task_gate, rewrite):
+    gate = release_cloud_task_gate
     assert "if" not in gate and "continue-on-error" not in gate
     assert gate["env"]["RAGON_REQUIRE_CLOUD_TASK"] == "1"
-    commands = gate["run"].splitlines()
+    script = gate["run"]
+    if rewrite:
+        script = script.replace("export RAGON_BIN=", "export  RAGON_BIN=")
+        script = script.replace('test -x "$RAGON_BIN"', 'test  -x "${RAGON_BIN}" # check the binary')
+        script = script.replace("ragon-admin cloud image", "ragon-admin \\\n  cloud 'image'")
+        script = script.replace("python -m pytest", "python  -m pytest")
+        assert script != gate["run"]
+    commands = script.splitlines()
     assert any(line.startswith("export RAGON_BIN=") for line in commands)
     assert commands.index('test -x "$RAGON_BIN"') < commands.index("ragon-admin cloud image")
     assert commands.index("ragon-admin cloud image") < commands.index(
