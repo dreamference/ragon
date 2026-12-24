@@ -533,6 +533,28 @@ def test_tests_cannot_reach_the_user_systemd():
         subprocess.run(["systemd-run", "--user", "--scope", "true"])
 
 
+def test_only_the_web_service_test_may_start_a_user_manager_of_its_own():
+    import conftest
+
+    def asked(name, argv):
+        request = SimpleNamespace(node=SimpleNamespace(path=Path(name)))
+        return conftest._throwaway_user_manager(request, argv)
+
+    own = [
+        *("systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes", "env"),
+        *("XDG_RUNTIME_DIR=/tmp/rws-ab12_x", "SYSTEMD_UNIT_PATH=/t/home/.config/user:/t/stock"),
+        *("/usr/lib/systemd/systemd", "--user", "--unit=basic.target", "--log-target=console"),
+    ]
+    file = "test_web_user_service.py"
+    assert asked(file, own)
+    assert not asked("test_other.py", own)
+    assert not asked(file, [*own, "extra"])
+    assert not asked(file, [*own[:6], "XDG_RUNTIME_DIR=/run/user/1000", *own[7:]])
+    assert not asked(file, [*own[:8], "/bin/sh", *own[9:]])
+    assert not asked(file, " ".join(own))
+    assert not asked(file, ["systemctl", "--user", "stop", "ragon-index-*"])
+
+
 def _setup_fixture_indexer(tmp_path, monkeypatch):
     from dreamference.cli.dreamference_cli_controller import main
 
