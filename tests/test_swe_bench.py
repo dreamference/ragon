@@ -6801,7 +6801,7 @@ def _skip_where_a_junction_cannot_be_followed(folder: Path) -> None:
     target.mkdir()
     link_module._junction(target, link)
     try:
-        os.listdir(link)  # open() would lose the Windows error number
+        list(link.iterdir())  # open() would lose the Windows error number
     except OSError as error:
         if getattr(error, "winerror", None) != 448:
             raise
