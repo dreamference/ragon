@@ -9,7 +9,7 @@
   "faq.q4": "Hiçbir şey internete çıkar mı?",
   "faq.a4": "Yalnızca siz veya yardımcı istediği şeyler: kendi makinenizde çalışan bir arama hizmeti üzerinden web araması ve ilk kullanımdaki indirmeler. <code>/airgapped on</code> ile bunların hepsi kapanır.",
   "faq.q5": "Hangi modeli çalıştırır?",
-  "faq.a5": "Kendi motorumuz ragon-serve ve drafter adlı küçük tahmin yardımcısıyla sunulan Qwen3.8-27B (DGX Spark'ta NVFP4; AMD Ryzen AI Max'te HIP; Apple silicon'da varsayılan Q4 projeksiyonları ve Neural Engine ile Metal). Sayfalı KV, gerçek çatallama ve JSON-schema yapılandırılmış çıktı yerleşiktir (Metal yapılandırılmış çıktısı son test aşamasında) ve <code>--auto-prefix</code> varsayılan olarak kapalıdır. AMD ve Apple silicon düğümleri görsel girişini reddeder.",
+  "faq.a5": "Kendi motorumuz ragon-serve ve drafter adlı küçük tahmin yardımcısıyla sunulan Qwen3.8-27B (DGX Spark'ta NVFP4; AMD Ryzen AI Max'te HIP; Apple silicon'da varsayılan Q4 projeksiyonları ve Neural Engine ile Metal). Sayfalı KV, gerçek çatallama ve JSON-schema yapılandırılmış çıktı yerleşiktir ve <code>--auto-prefix</code> varsayılan olarak kapalıdır. AMD ve Apple silicon düğümleri görsel girişini reddeder.",
   "faq.q6": "Dizüstü bilgisayarı istemci olarak kullanabilir miyim?",
   "faq.a6": "Evet. DGX Spark, AMD Ryzen AI Max (Linux veya Windows 11) veya Apple silicon Mac'inizde düğümü etkinleştirin, dizüstü bilgisayarınıza istemciyi kurun ve ikisini yerel ağda eşleştirin.",
   "faq.q7": "Ragon'u tarayıcıdan kullanabilir miyim?",

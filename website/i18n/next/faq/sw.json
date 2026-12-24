@@ -9,7 +9,7 @@
   "faq.q4": "Je, chochote kinaenda mtandaoni?",
   "faq.a4": "Ni kile tu wewe au msaidizi mnachoomba: utafutaji wa wavuti kupitia huduma ya utafutaji inayoendeshwa kwenye mashine yako, na upakuaji wa matumizi ya kwanza. Kwa <code>/airgapped on</code>, yote hayo yanazimwa.",
   "faq.q5": "Modeli gani inaendesha?",
-  "faq.a5": "Qwen3.8-27B, ikihudumiwa na injini yetu ragon-serve pamoja na msaidizi mdogo wa ubashiri aitwaye drafter (NVFP4 kwenye DGX Spark; HIP kwenye AMD Ryzen AI Max; Metal yenye Q4 na Neural Engine kichaguomsingi kwenye Apple silicon). KV ya kurasa, mgawanyo halisi na matokeo yenye muundo wa JSON-schema vimejengwa ndani (Metal ipo kwenye majaribio ya mwisho), na <code>--auto-prefix</code> imezimwa kichaguomsingi. Nodi za AMD na Apple silicon hukataa picha.",
+  "faq.a5": "Qwen3.8-27B, ikihudumiwa na injini yetu ragon-serve pamoja na msaidizi mdogo wa ubashiri aitwaye drafter (NVFP4 kwenye DGX Spark; HIP kwenye AMD Ryzen AI Max; Metal yenye Q4 na Neural Engine kichaguomsingi kwenye Apple silicon). KV ya kurasa, mgawanyo halisi na matokeo yenye muundo wa JSON-schema vimejengwa ndani, na <code>--auto-prefix</code> imezimwa kichaguomsingi. Nodi za AMD na Apple silicon hukataa picha.",
   "faq.q6": "Je, naweza kutumia kompyuta mpakato kama mteja?",
   "faq.a6": "Ndiyo. Washa nodi kwenye DGX Spark yako, AMD Ryzen AI Max (Linux au Windows 11) au Apple silicon Mac, sakinisha mteja kwenye kompyuta mpakato yako kisha uzioanishe kwenye mtandao wa ndani.",
   "faq.q7": "Je, naweza kutumia Ragon kutoka kivinjari?",

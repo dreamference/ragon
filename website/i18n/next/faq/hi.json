@@ -9,7 +9,7 @@
   "faq.q4": "क्या कुछ भी इंटरनेट पर जाता है?",
   "faq.a4": "केवल वही जो आप या सहायक माँगते हैं: आपकी मशीन पर चलने वाली निजी खोज सेवा के जरिए वेब खोज, और पहली बार इस्तेमाल पर डाउनलोड। <code>/airgapped on</code> के साथ, यह सब बंद रहता है।",
   "faq.q5": "कौन सा मॉडल चलता है?",
-  "faq.a5": "Qwen3.8-27B, हमारे इंजन ragon-serve द्वारा drafter नामक छोटे अनुमान सहायक के साथ (DGX Spark पर NVFP4; AMD Ryzen AI Max पर HIP; Apple silicon पर डिफ़ॉल्ट Q4 प्रोजेक्शन व Neural Engine सहित Metal)। पेज्ड KV, असली फ़ोर्क और JSON-schema संरचित आउटपुट अंतर्निर्मित हैं (Metal संरचित आउटपुट अंतिम परीक्षण में), और <code>--auto-prefix</code> डिफ़ॉल्ट रूप से बंद है। AMD और Apple silicon नोड चित्र इनपुट अस्वीकार करते हैं।",
+  "faq.a5": "Qwen3.8-27B, हमारे इंजन ragon-serve द्वारा drafter नामक छोटे अनुमान सहायक के साथ (DGX Spark पर NVFP4; AMD Ryzen AI Max पर HIP; Apple silicon पर डिफ़ॉल्ट Q4 प्रोजेक्शन व Neural Engine सहित Metal)। पेज्ड KV, असली फ़ोर्क और JSON-schema संरचित आउटपुट अंतर्निर्मित हैं, और <code>--auto-prefix</code> डिफ़ॉल्ट रूप से बंद है। AMD और Apple silicon नोड चित्र इनपुट अस्वीकार करते हैं।",
   "faq.q6": "क्या मैं लैपटॉप को क्लाइंट की तरह इस्तेमाल कर सकता हूँ?",
   "faq.a6": "हाँ। अपने DGX Spark, AMD Ryzen AI Max (Linux या Windows 11) या Apple silicon Mac पर नोड चालू करें, लैपटॉप पर क्लाइंट इंस्टॉल करें और लोकल नेटवर्क पर दोनों को जोड़ें।",
   "faq.q7": "क्या मैं Ragon को ब्राउज़र से इस्तेमाल कर सकता हूँ?",

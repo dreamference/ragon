@@ -377,3 +377,44 @@ def test_benchmark_figures_dates_and_method_links_stay_intact_across_all_languag
 )
 def test_detector_catches_planted_novelty_and_history_remarks(sample: str) -> None:
     assert _find_violations(sample), f"expected violation for {sample!r}"
+
+
+# How each language said that a result is "in final testing" (#1609): the site states what is
+# measured, and what is not measured yet it calls "not published yet".
+FINAL_TESTING: Final[dict[str, str]] = {
+    "ar": "الاختبار النهائي",
+    "bn": "চূড়ান্ত (?:পরীক্ষায়|ধাপে)",
+    "de": "Abschlusstest",
+    "en": "final testing",
+    "es": "pruebas finales",
+    "fr": "test final",
+    "ha": "gwajin ƙarshe|matakin ƙarshe",
+    "hi": "अंतिम (?:परीक्षण|चरण)|मापन परीक्षण में",
+    "id": "pengujian akhir",
+    "ja": "最終テスト",
+    "mr": "अंतिम (?:चाचणी|टप्प्यात)|मोजमाप चाचणीत",
+    "pcm": "final testing",
+    "pt": "testes? fina(?:l|is)",
+    "ru": "финальном тестировании|на тестировании",
+    "sw": "majaribio ya mwisho|hatua ya mwisho|majaribioni",
+    "te": "తుది (?:పరీక్షలో|దశలో)|కొలత పరీక్షలో",
+    "tr": "son test aşamasında|son aşamada|test aşamasında",
+    "ur": "حتمی (?:جانچ|مرحلے)|پیمائش جانچ میں",
+    "vi": "thử nghiệm cuối|giai đoạn (?:thử nghiệm )?cuối|đang thử nghiệm",
+    "zh": "最终测试",
+}
+
+
+@pytest.mark.parametrize("code", LANGUAGES)
+def test_no_result_is_called_in_final_testing(code: str) -> None:
+    """Neither the texts of the new page nor the built page say it, in any language (#1609)."""
+    wording = re.compile(FINAL_TESTING[code], re.IGNORECASE)
+    found = [
+        f"{path.parent.name} {key}: {text}"
+        for path in sorted((WEBSITE / "i18n" / "next").glob(f"*/{code}.json"))
+        for key, text in json.loads(path.read_text(encoding="utf-8")).items()
+        if isinstance(text, str) and wording.search(text)
+    ]
+    page = html.unescape((WEBSITE / code / "index.html").read_text(encoding="utf-8"))
+    found += [f"built page: {match.group()}" for match in wording.finditer(page)]
+    assert not found, "\n".join(found)
