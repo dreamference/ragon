@@ -86,6 +86,7 @@ fn node() -> Node {
         prefix: root.join("usr/local/lib/ragon"),
         state: root.join("Library/Application Support/Ragon"),
         library: root.join("Library"),
+        watchdog: root.join("usr/local/lib/ragon/ragon-primary-watchdog"),
         tools: Some(root.join("tools")),
         over_ssh: false,
         sudo: true,
@@ -176,7 +177,19 @@ impl Node {
     }
 
     fn remove(&self) -> Report {
-        self.mac.remove(&self.root().join("client/ragon"), false)
+        let report = self.mac.remove(&self.root().join("client/ragon"), false);
+        self.by_hand_is_inside(&report);
+        report
+    }
+
+    /// The line that says how to remove the rest names only what is in the node's folders: none of them
+    /// itself, and no folder above one.
+    fn by_hand_is_inside(&self, report: &Report) {
+        let roots = [self.mac.prefix.clone(), self.mac.state.clone(), self.root().join("Library/Application Support/Ragon"), self.mac.logs()];
+        for path in &report.by_hand {
+            assert!(roots.iter().any(|root| path != root && path.starts_with(root)), "{}: {report:?}", path.display());
+            assert!(!roots.iter().any(|root| root.starts_with(path)), "{}: {report:?}", path.display());
+        }
     }
 
     /// Everything but the tools and their notes, relative, sorted.
@@ -577,11 +590,10 @@ fn only_the_installers_own_record_switches_remote_login_off() {
 
 /// The second review of #269 (rel12-review-269-2): the uninstaller takes only what the install record
 /// names. Six points, a test or more each.
-const RECORD: &str = "install-record";
 
 /// An install of before the record.
 fn forget(node: &Node) {
-    let _ = std::fs::remove_file(node.mac.prefix.join(RECORD));
+    let _ = std::fs::remove_file(node.mac.record_path());
 }
 
 /// Takes lines out of the install record.
@@ -711,7 +723,7 @@ fn a_last_folder_that_cannot_be_removed_is_named_and_the_run_succeeds() {
 }
 
 #[test]
-fn an_install_without_a_record_loses_only_what_is_provably_the_nodes() {
+fn an_install_without_a_record_loses_its_daemons_and_what_a_list_names() {
     // The second record is begun by the installer, the third by an update, for what that put in place.
     for begun in ["", "installer", "update"] {
         let node = node();
@@ -735,13 +747,15 @@ fn an_install_without_a_record_loses_only_what_is_provably_the_nodes() {
         assert_eq!(names(&node.root().join("loaded")), Vec::<String>::new());
         assert_eq!(names(&node.root().join("Library/LaunchDaemons")), Vec::<String>::new());
         assert_eq!(state(&node), before, "nothing shows whose the state is");
-        for gone in ["engine", "engine-0.9.12", ".engine-0.9.12.old", "bin/ragon", install_record::NAME] {
+        let (gone, kept): (&[&str], &[&str]) =
+            if begun == "update" { (&["engine", "bin/ragon"], &[]) } else { (&[], &["engine", "bin/ragon"]) };
+        for gone in ["engine-0.9.12", ".engine-0.9.12.old", install_record::NAME].iter().chain(gone) {
             assert!(is(&node.mac.prefix.join(gone)) == Is::Absent, "{gone}: {report:?}");
         }
-        assert!(!node.root().join("Users/_ragon").exists() && !node.root().join("Groups/_ragon").exists(), "it has every mark");
-        for kept in ["engine-0.9.11", "bin/ragon.previous", "remote-login.flock"] {
+        assert!(node.root().join("Users/_ragon").exists() && node.root().join("Groups/_ragon").exists(), "no list names them");
+        for kept in ["engine-0.9.11", "bin/ragon.previous", "remote-login.flock"].iter().chain(kept) {
             let path = node.mac.prefix.join(kept);
-            assert!(path.exists() && report.kept.iter().any(|line| names_path(line, &path)), "{kept}: {report:?}");
+            assert!(is(&path) != Is::Absent && report.kept.iter().any(|line| names_path(line, &path)), "{kept}: {report:?}");
         }
         for dir in ["node", "searxng", ".config"] {
             let line = format!("{} (no install record says that it is the node's)", node.mac.state.join(dir).display());
@@ -752,7 +766,7 @@ fn an_install_without_a_record_loses_only_what_is_provably_the_nodes() {
         for path in &report.by_hand {
             let _ = std::fs::remove_dir_all(path).or_else(|_| std::fs::remove_file(path));
         }
-        let rest: Vec<_> = node.tree().into_iter().filter(|path| (path.contains("ragon") || path.contains("Ragon")) && is(&node.root().join(path)) != Is::Folder).collect();
+        let rest: Vec<_> = node.tree().into_iter().filter(|path| !path.starts_with("Users/") && !path.starts_with("Groups/") && (path.contains("ragon") || path.contains("Ragon")) && is(&node.root().join(path)) != Is::Folder).collect();
         assert_eq!(rest, Vec::<String>::new());
     }
 }
@@ -839,13 +853,59 @@ fn what_stays_of_the_accounts_is_given_to_root_before_it_goes() {
     assert!(!other.log().contains("chown"), "{}", other.log());
 }
 
-/// The primary's watchdog as its own `install` leaves it: the program beside the node's files, in no
-/// record, and a daemon of root's that starts the node's daemons again.
+/// The third review of #269 (rel12-review-269-3), six points, a test or more each; the fifth is in
+/// install_record.rs, the updater's two files and tests/test_mac_install_record.py.
+const WATCHDOG_LABEL: &str = "ai.dreamference.ragon-primary-watchdog";
+
+/// The primary's watchdog as its own `install` leaves it: the program at its fixed place and a daemon of
+/// root's that starts the node's daemons again, neither in a record. Its `uninstall` removes both, whichever
+/// copy runs it; with `half` naming a part of the service that part stays, and the program goes all the same.
 fn watchdog(node: &Node) -> PathBuf {
-    let (program, root) = (node.mac.prefix.join("ragon-primary-watchdog"), node.root());
-    script(&program, "#!/bin/sh\n[ \"$1\" = uninstall ] && rm \"$ROOT/loaded/ai.dreamference.ragon-primary-watchdog\" \"$0\"\n", &root);
-    write(&root.join("loaded/ai.dreamference.ragon-primary-watchdog"), "");
+    let (program, root) = (node.mac.watchdog.clone(), node.root());
+    let text = format!(
+        r#"#!/bin/sh
+[ "$1" = uninstall ] || exit 2
+half="$(cat "$ROOT/half" 2>/dev/null)"
+[ "$half" = loaded ] || rm -f "$ROOT/loaded/{WATCHDOG_LABEL}"
+[ "$half" = plist ] || rm -f "$ROOT/Library/LaunchDaemons/{WATCHDOG_LABEL}.plist"
+rm -f "{}"
+[ -z "$half" ] || {{ echo "launchctl bootout failed" >&2; exit 1; }}
+"#,
+        program.display()
+    );
+    script(&program, &text, &root);
+    std::fs::set_permissions(program.parent().unwrap(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(&node.mac.plist(WATCHDOG_LABEL), &plist(&program, Path::new("/")));
+    write(&root.join("loaded").join(WATCHDOG_LABEL), &printed(&program, Path::new("/")));
     program
+}
+
+#[test]
+fn the_line_for_the_hand_stays_inside_the_nodes_folders() {
+    // A folder for the logs from before the install, empty now: the walk up from it led to `/`.
+    let logs = node();
+    let folder = logs.mac.logs();
+    unnote(&logs, |line| line.ends_with(&*folder.to_string_lossy()));
+    let report = logs.remove();
+    assert_eq!(report.left, Vec::<String>::new());
+    assert!(folder.is_dir() && report.kept.iter().any(|line| names_path(line, &folder)), "{report:?}");
+    // The same for the other folders, the prefix and its `bin` among them.
+    let all = node();
+    unnote(&all, |line| line.starts_with("dir\t"));
+    assert_eq!(all.remove().left, Vec::<String>::new());
+    // A state folder above another of the node's folders.
+    let mut above = node();
+    forget(&above);
+    for label in LABELS {
+        std::fs::remove_file(above.mac.plist(label)).unwrap();
+        std::fs::remove_file(above.root().join("loaded").join(label)).unwrap();
+    }
+    above.mac.state = above.mac.library.clone();
+    let mine = above.root().join("Library/Application Support/Other/letter.txt");
+    write(&mine, "person");
+    let report = above.remove();
+    assert_eq!(report.left, Vec::<String>::new());
+    assert!(mine.exists() && report.kept.iter().any(|line| names_path(line, mine.parent().unwrap())), "{report:?}");
 }
 
 #[test]
@@ -859,6 +919,26 @@ fn the_primarys_watchdog_goes_first_through_its_own_uninstall() {
         assert!(!report.kept.iter().any(|line| line.contains("watchdog")), "{:?}", report.kept);
         assert_eq!(names(&node.root().join("loaded")), Vec::<String>::new());
         assert_eq!(node.log().lines().next(), Some(format!("{} {words}", program.display()).as_str()), "before the daemons that it would start again");
+    }
+}
+
+#[test]
+fn a_copy_of_the_watchdog_in_another_prefix_is_a_file_like_any_other() {
+    for purge in [false, true] {
+        // The primary's own is at its fixed place, and this node in a prefix of the person's choice.
+        let mut node = node();
+        node.mac.watchdog = node.root().join("primary/ragon-primary-watchdog");
+        let program = watchdog(&node);
+        let copy = node.mac.prefix.join("ragon-primary-watchdog");
+        std::fs::copy(&program, &copy).unwrap();
+        assert!(!node.mac.plan(purge).iter().any(|line| line.contains("watchdog")), "{:?}", node.mac.plan(purge));
+        let report = node.mac.remove(&node.root().join("client/ragon"), purge);
+        assert_eq!(report.left, Vec::<String>::new());
+        assert!(program.exists() && copy.exists());
+        assert!(node.mac.plist(WATCHDOG_LABEL).exists());
+        assert_eq!(names(&node.root().join("loaded")), [WATCHDOG_LABEL], "the machine's primary keeps its watchdog");
+        assert!(!node.log().contains("watchdog uninstall"), "{}", node.log());
+        assert!(report.kept.iter().any(|line| names_path(line, &copy)), "{report:?}");
     }
 }
 
@@ -877,6 +957,38 @@ fn a_watchdog_that_stays_stops_the_rest_and_is_named() {
 }
 
 #[test]
+fn a_watchdog_without_its_program_is_not_gone_while_its_service_is_there() {
+    let yes = Options { node: true, yes: true, purge: false };
+    for (half, step) in [("loaded", format!("bootout system/{WATCHDOG_LABEL}")), ("plist", format!("{WATCHDOG_LABEL}.plist"))] {
+        // Its own uninstall fails halfway, and so does the step that would finish it.
+        let node = node();
+        let program = watchdog(&node);
+        write(&node.root().join("half"), half);
+        write(&node.root().join("fails"), &step);
+        let service = |node: &Node| node.mac.plist(WATCHDOG_LABEL).exists() || node.root().join("loaded").join(WATCHDOG_LABEL).exists();
+        for run_again in [false, true] {
+            assert_eq!(run(&node.mac, &yes, Path::new("/x"), Some("client")), Some(1), "{half}, again: {run_again}");
+            assert!(!program.exists() && service(&node), "{half}");
+            assert!(node.mac.plist(NODE_LABEL).exists() && node.root().join("loaded").join(NODE_LABEL).exists(), "{half}: the daemons stay with it");
+            assert!(node.mac.plan(false).iter().any(|line| line.contains(WATCHDOG_LABEL)), "{half}: {:?}", node.mac.plan(false));
+        }
+        let left = node.remove().left;
+        assert!(left[0].contains("watchdog") && !left[0].contains(&*program.to_string_lossy()), "it names no program that is gone: {left:?}");
+        std::fs::remove_file(node.root().join("fails")).unwrap();
+        assert_eq!(node.remove().left, Vec::<String>::new(), "{half}: the next run finishes");
+        assert!(!service(&node), "{half}");
+        assert_eq!(node.tree(), MODEL, "{half}");
+        // Only the program's own uninstall failed: this run takes the service down itself.
+        let once = self::node();
+        watchdog(&once);
+        write(&once.root().join("half"), half);
+        assert_eq!(once.remove().left, Vec::<String>::new(), "{half}");
+        assert!(!service(&once), "{half}");
+        assert_eq!(once.tree(), MODEL, "{half}");
+    }
+}
+
+#[test]
 fn a_watchdog_that_others_can_write_is_not_run() {
     let node = node();
     std::fs::set_permissions(watchdog(&node), std::fs::Permissions::from_mode(0o777)).unwrap();
@@ -891,4 +1003,58 @@ fn a_watchdog_in_a_prefix_that_others_can_write_is_not_run() {
     std::fs::remove_file(node.mac.prefix.join("bin/ragon")).unwrap();
     std::fs::set_permissions(&node.mac.prefix, std::fs::Permissions::from_mode(0o775)).unwrap();
     refused(&node, "others can put another program there");
+}
+
+#[test]
+fn an_account_that_no_record_names_stays_with_every_mark_of_the_installers() {
+    // install.sh gives an account of before it the marks too, and begins an `older` record without its line.
+    for begun in ["", "older\t-\t/x\n"] {
+        let node = node();
+        forget(&node);
+        if !begun.is_empty() {
+            write(&node.mac.record_path(), &format!("{}\n{begun}", install_record::HEADER));
+            std::fs::set_permissions(node.mac.record_path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert!(!node.mac.plan(false).iter().any(|line| line.contains("the hidden account")), "{:?}", node.mac.plan(false));
+        let report = node.remove();
+        assert_eq!(report.left, Vec::<String>::new());
+        assert!(node.root().join("Users/_ragon").exists() && node.root().join("Groups/_ragon").exists(), "{begun:?}: {report:?}");
+        assert!(report.kept.iter().any(|line| line.contains(&format!("the account {ACCOUNT}"))), "{report:?}");
+    }
+}
+
+#[test]
+fn the_sidecars_of_an_older_node_are_in_library_whatever_its_state_folder() {
+    // Without a record, and with one that `ragon update` began, which names no daemon.
+    for begun in [false, true] {
+        let make = || {
+            let mut node = node();
+            forget(&node);
+            node.mac.state = node.root().join("srv/ragon");
+            std::fs::create_dir_all(node.mac.node()).unwrap();
+            write(&node.mac.plist(NODE_LABEL), &plist(&node.mac.prefix.join("bin/ragon"), &node.mac.node()));
+            write(&node.root().join("loaded").join(NODE_LABEL), &printed(&node.mac.prefix.join("bin/ragon"), &node.mac.node()));
+            if begun {
+                let prefix = node.mac.prefix.display();
+                write(&node.mac.record_path(), &format!("{}\nolder\t-\t{prefix}\nroot\tprefix\t{prefix}\n", install_record::HEADER));
+                std::fs::set_permissions(node.mac.record_path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            node
+        };
+        let own = make();
+        assert_eq!(own.mac.refusals(), Vec::<String>::new(), "begun: {begun}");
+        assert_eq!(own.remove().left, Vec::<String>::new());
+        assert_eq!(names(&own.root().join("loaded")), Vec::<String>::new());
+        assert_eq!(names(&own.root().join("Library/LaunchDaemons")), Vec::<String>::new());
+        // One that works elsewhere is still another's, in the chosen state folder too: no installer puts it there.
+        for (at, name) in [(1, "searxng"), (2, "images"), (3, "speech")] {
+            for elsewhere in ["srv/ragon", "srv/other"] {
+                let other = make();
+                let (plist, printed) = sidecar(&other.mac.prefix.join("engine/sidecars/python/bin/python3"), LABELS[at], &other.root().join(elsewhere).join(name));
+                write(&other.mac.plist(LABELS[at]), &plist);
+                write(&other.root().join("loaded").join(LABELS[at]), &printed);
+                refused(&other, &format!("{name} in {elsewhere}, begun: {begun}"));
+            }
+        }
+    }
 }

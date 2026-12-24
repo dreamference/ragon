@@ -3672,6 +3672,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Review 3 of #269, point 5: in a shared folder a file of that name can be another package's.
+    #[test]
+    async fn an_update_leaves_a_record_of_another_package_alone() {
+        for name in ["install-record", crate::install_record::NAME] {
+            let root = install_scratch("foreign-record");
+            let bin = root.join("dreamference/ragon/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.with_file_name("VERSION"), "v0.9.11\n").unwrap();
+            std::fs::write(bin.with_file_name(name), "another package's\n").unwrap();
+            install_binaries(&bin, vec![("ragon".to_string(), b"new".to_vec())]).unwrap();
+            assert_eq!(std::fs::read(bin.join("ragon")).unwrap(), b"new");
+            assert_eq!(std::fs::read_to_string(bin.with_file_name(name)).unwrap(), "another package's\n", "{name}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
     /// A client of before the record gets one from its first update. It names the programs of the update,
     /// and those they replace, so that an update that was cut short leaves nothing unnamed.
     #[cfg(unix)]

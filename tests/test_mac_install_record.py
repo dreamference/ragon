@@ -34,6 +34,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 HEADER = "ragon-install-record\t1"
+# The record's name, the client's and the node's, as the installer has it.
+RECORD = re.search(r'^MAC_RECORD="\$MAC_PREFIX/([^"]+)"', INSTALL_SH.read_text(), re.M).group(1)
 ROOT = INSTALL_SH.parent
 GROUP_RECORD = "/Groups/_ragon"
 
@@ -205,12 +207,12 @@ def test_a_fresh_install_notes_everything_it_made(home, release_server):
     result = install(home, release_server, **serve_model(home))
     assert result.returncode == 0, result.stdout + result.stderr
     mac, prefix, state = folders(home)
-    noted = entries(prefix / "install-record")
+    noted = entries(prefix / RECORD)
     names = {path for _, _, path in noted}
     engine = prefix / "engine-0.9.10"
     for _, _, path in entries(engine / ".install-record"):
         names.add(str(engine / path))
-    names |= {str(engine), str(engine / ".install-record"), str(prefix / "install-record")}
+    names |= {str(engine), str(engine / ".install-record"), str(prefix / RECORD)}
     made = [
         str(path)
         for top in (prefix, state, mac / "Library/Logs/Ragon")
@@ -232,7 +234,7 @@ def test_a_fresh_install_notes_everything_it_made(home, release_server):
         assert ("daemon", label, str(state / name)) in noted
     lines = entries(engine / ".install-record")
     assert ("file", sha(b"pass\n"), "sidecars/python/lib/with space.py") in lines
-    assert not (prefix / "install-record").stat().st_mode & 0o022
+    assert not (prefix / RECORD).stat().st_mode & 0o022
 
 
 def test_what_was_there_before_is_not_noted(home, release_server):
@@ -244,7 +246,7 @@ def test_what_was_there_before_is_not_noted(home, release_server):
     (mac / "Users/_ragon").write_text("UniqueID: 433\nUserShell: /bin/zsh\n")
     result = install(home, release_server, "--no-model")
     assert result.returncode == 0, result.stdout + result.stderr
-    noted = entries(prefix / "install-record")
+    noted = entries(prefix / RECORD)
     names = {path for kind, _, path in noted if kind not in ("root", "daemon")}
     for path in (state, state / "searxng", state / "searxng/settings.yml"):
         assert str(path) not in names, path
@@ -257,15 +259,15 @@ def test_a_second_run_keeps_the_record_and_notes_the_new_files(home, release_ser
     """What the first run made stays noted, and the program and the engine of the second are too."""
     _, prefix, state = folders(home)
     assert install(home, release_server, "--no-model").returncode == 0
-    first = entries(prefix / "install-record")
+    first = entries(prefix / RECORD)
     launcher = LAUNCHER.format(mac=home / "mac").encode() + b"# newer\n"
-    with (prefix / "install-record").open("a") as record:
+    with (prefix / RECORD).open("a") as record:
         record.write("file\tcut sho")
     again = install(
         home, release_server, "--no-model", body=b"#!/bin/sh\n# newer\n", launcher=launcher
     )
     assert again.returncode == 0, again.stdout + again.stderr
-    noted = entries(prefix / "install-record")
+    noted = entries(prefix / RECORD)
     assert noted[: len(first)] == first
     assert ("file", sha(launcher), str(prefix / "bin/ragon")) in noted
     assert ("dir", "-", str(state)) in noted and "older" not in {kind for kind, _, _ in noted}
@@ -277,9 +279,9 @@ def test_a_record_begun_over_an_older_install_says_so(home, release_server):
     """An older node had no record: what it made is not noted as this run's."""
     _, prefix, state = folders(home)
     assert install(home, release_server, "--no-model").returncode == 0
-    (prefix / "install-record").unlink(missing_ok=True)
+    (prefix / RECORD).unlink(missing_ok=True)
     assert install(home, release_server, "--no-model").returncode == 0
-    noted = entries(prefix / "install-record")
+    noted = entries(prefix / RECORD)
     assert "older" in {kind for kind, _, _ in noted}
     assert not {"account", "group"} & {kind for kind, _, _ in noted}
     assert str(state) not in {path for kind, _, path in noted if kind == "dir"}
@@ -291,9 +293,9 @@ def test_an_account_is_noted_before_it_is_made(home, release_server):
     _, prefix, _ = folders(home)
     stopped = install(home, release_server, "--no-model", FAKE_DSCL_STOPS_AT="NFSHomeDirectory")
     assert stopped.returncode != 0
-    assert ("account", "401", "_ragon") in entries(prefix / "install-record")
+    assert ("account", "401", "_ragon") in entries(prefix / RECORD)
     assert install(home, release_server, "--no-model").returncode == 0
-    accounts = [line for line in entries(prefix / "install-record") if line[0] == "account"]
+    accounts = [line for line in entries(prefix / RECORD) if line[0] == "account"]
     assert accounts == [("account", "401", "_ragon")]
 
 
@@ -303,7 +305,7 @@ def test_the_client_has_a_record_of_its_programs(home, release_server):
     for extra in (b"", b"# newer\n"):
         launcher = LAUNCHER.format(mac=home / "mac").encode() + extra
         assert install(home, release_server, "--no-model", launcher=launcher).returncode == 0
-        noted = entries(client / "install-record")
+        noted = entries(client / RECORD)
         for path in (client / "VERSION", *(client / "bin").iterdir()):
             if path.is_file() and not path.name.startswith("."):
                 line = ("file", sha(path.read_bytes()), str(path.relative_to(client)))
@@ -341,8 +343,42 @@ def test_the_installer_names_the_files_the_daemon_writes():
         assert constants["FACT_FILE"] in names
     record = (crates / "src/install_record.rs").read_text()
     assert f'"{HEADER}"'.replace("\t", "\\t") in record
-    assert 'MAC_RECORD="$MAC_PREFIX/install-record"' in script
-    assert '"install-record"' in record
+    assert f'pub const NAME: &str = "{RECORD}";' in record
+    assert f'"$INSTALL_DIR/{RECORD}"' in script
+
+
+def test_another_packages_record_in_a_shared_folder_stays(home, release_server):
+    """Another package may keep an `install-record` where the client and the node are put."""
+    _, prefix, _ = folders(home)
+    shared = home / "opt/tools"
+    foreign = [shared / "install-record", prefix / "install-record"]
+    for path in foreign:
+        path.parent.mkdir(parents=True)
+        path.write_text("another package's\nlines")
+    result = install(home, release_server, "--no-model", RAGON_INSTALL_DIR=str(shared))
+    assert result.returncode == 0, result.stdout + result.stderr
+    for path in foreign:
+        assert path.read_text() == "another package's\nlines", path
+    # Ragon's own stand beside them.
+    assert ("root", "prefix", str(prefix)) in entries(prefix / RECORD)
+    assert "bin/ragon" in {path for _, _, path in entries(shared / RECORD)}
+
+
+@pytest.mark.parametrize("text", ["another package's\nlines", "ragon-install-record\t2\n"])
+def test_a_file_of_the_records_name_without_its_header_stays(home, release_server, text):
+    """No line goes into it: the client is installed all the same, and the node is not."""
+    _, prefix, _ = folders(home)
+    client = home / ".local/share/dreamference/ragon"
+    foreign = [client / RECORD, prefix / RECORD]
+    for path in foreign:
+        path.parent.mkdir(parents=True)
+        path.write_text(text)
+    result = install(home, release_server, "--no-model")
+    for path in foreign:
+        assert path.read_text() == text, path
+        assert str(path) in result.stdout + result.stderr
+    assert (client / "bin/ragon").is_file()
+    assert result.returncode != 0 and "❌" in result.stdout
 
 
 def node_with_a_client(home, release_server):
@@ -400,7 +436,7 @@ def test_an_uninstall_goes_by_the_record_install_sh_wrote(home, release_server, 
     assert done.returncode == 0, done.stdout + done.stderr
     left = files_left(mac)
     model = {path for path in left if path.is_relative_to(state / "node")}
-    assert left - model == {*mine, *([] if purge else [prefix / "install-record"])}
+    assert left - model == {*mine, *([] if purge else [prefix / RECORD])}
     assert {path.name for path in model} == (
         set() if purge else {"config.json", "model.safetensors"}
     )
@@ -420,7 +456,7 @@ def test_a_node_installed_again_beside_its_kept_model_goes_whole(home, release_s
     assert (state / "node/model/config.json").is_file()
 
     node_with_a_client(home, release_server)
-    noted = entries(prefix / "install-record")
+    noted = entries(prefix / RECORD)
     assert {value for kind, value, _ in noted if kind == "root"} == {"prefix", "state", "library"}
     assert "older" not in {kind for kind, _, _ in noted}
     other = uninstall_node(home, user, "--purge", RAGON_MAC_STATE=str(mac / "Library/Other"))
@@ -429,3 +465,50 @@ def test_a_node_installed_again_beside_its_kept_model_goes_whole(home, release_s
     assert done.returncode == 0, done.stdout + done.stderr
     assert files_left(mac) == set()
     assert not prefix.exists() and not state.exists()
+
+
+def test_an_account_from_before_an_older_install_stays(home, release_server):
+    """install.sh gives an account that it finds its own marks; it is still not the installer's."""
+    mac, prefix, _ = folders(home)
+    (mac / "Users").mkdir(parents=True)
+    (mac / "Groups").mkdir()
+    before = Path(f"{mac}{ROLE_RECORD}")
+    before.write_text("UniqueID: 433\nUserShell: /bin/zsh\n")
+    # An install of a release that kept no record, and then this release's over it.
+    assert install(home, release_server, "--no-model").returncode == 0
+    (prefix / RECORD).unlink()
+    user = node_with_a_client(home, release_server)
+    assert "older" in {kind for kind, _, _ in entries(prefix / RECORD)}
+    assert "IsHidden: 1" in before.read_text()
+
+    done = uninstall_node(home, user)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "UniqueID: 433" in before.read_text()
+    assert Path(f"{mac}{GROUP_RECORD}").exists()
+    assert "Kept: the account _ragon" in done.stdout
+
+
+def test_a_client_beside_another_packages_record_can_be_uninstalled(home, release_server):
+    """Ragon goes from the shared folder by its own record, and the other package's stays."""
+    binary = os.environ.get("RAGON_TEST_BINARY")
+    if not binary:
+        pytest.skip("set RAGON_TEST_BINARY to the Linux release candidate")
+    shared = home / "opt/tools"
+    shared.mkdir(parents=True)
+    (shared / "install-record").write_text("another package's\n")
+    ragon = Path(binary).read_bytes()
+    result = install(home, release_server, "--no-model", RAGON_INSTALL_DIR=str(shared))
+    assert result.returncode == 0, result.stdout + result.stderr
+    # The release's own program, as an update puts it there.
+    (shared / "bin/ragon").write_bytes(ragon)
+    with (shared / RECORD).open("a") as record:
+        record.write(f"file\t{sha(ragon)}\tbin/ragon\n")
+    user = node_with_a_client(home, release_server)
+    shutil.copytree(user / ".config", home / ".config", dirs_exist_ok=True)
+
+    done = uninstall_node(home, home, ragon=shared / "bin/ragon")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert files_left(shared) == {shared / "install-record"}
+    assert (shared / "install-record").read_text() == "another package's\n"

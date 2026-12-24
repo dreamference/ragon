@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -269,6 +270,9 @@ MAC_LABELS = (
     "ai.dreamference.ragon.images",
     "ai.dreamference.ragon.speech",
 )
+INSTALLER = Path(__file__).parents[1] / "install.sh"
+# The install record's name, as the installer has it.
+RECORD = re.search(r'^MAC_RECORD="\$MAC_PREFIX/([^"]+)"', INSTALLER.read_text(), re.M).group(1)
 SWITCH = "[features]\nnode_uninstall = true\n"
 MAC_TOOLS = {
     # The run is root's in its sandbox, so nothing goes through sudo; what removes is written down.
@@ -312,13 +316,13 @@ def note_mac(mac):
     lines.append(f"data\t-\t{mac}/Library/Logs/Ragon/images.log")
     for path in (prefix / "bin/ragon", state / "node/model/weights"):
         lines.append(f"file\t{hashlib.sha256(path.read_bytes()).hexdigest()}\t{path}")
-    (prefix / "install-record").write_text("\n".join(lines) + "\n")
+    (prefix / RECORD).write_text("\n".join(lines) + "\n")
     engine = prefix / "engine-9.9.9"
     sha = hashlib.sha256((engine / "bin/ragon-serve").read_bytes()).hexdigest()
     (engine / ".install-record").write_text(
         f"{header}\ndir\t-\tbin\nfile\t{sha}\tbin/ragon-serve\n"
     )
-    for path in (prefix / "install-record", engine / ".install-record"):
+    for path in (prefix / RECORD, engine / ".install-record"):
         path.chmod(0o644)
     engine.chmod(0o755)
 
@@ -434,7 +438,7 @@ def test_mac_node_uninstall_removes_the_node_then_the_client(mac_node):
 
     assert result.returncode == 0, result.stdout + result.stderr
     model = "Library/Application Support/Ragon/node/model/weights"
-    record = "lib/ragon/install-record"  # It names the model, for a later --purge.
+    record = f"lib/ragon/{RECORD}"  # It names the model, for a later --purge.
     assert mac_files(mac) == {model, record, "lib/ragon/notes.txt", "Users/person"}
     assert f"{mac}/lib/ragon/notes.txt (not the installer's)" in result.stdout
     # The list came before anything ran as root.
@@ -576,7 +580,7 @@ def test_mac_node_uninstall_keeps_what_a_person_put_under_the_nodes_names(mac_no
         path.write_text("a person's")
 
     # A program of the client that is not the installed one any more.
-    (home / INSTALL / "install-record").write_text(
+    (home / INSTALL / RECORD).write_text(
         f"ragon-install-record\t1\nolder\t-\tbin\nfile\t{'0' * 64}\tbin/ragon-search\n"
     )
     (home / INSTALL / "bin/ragon-search").write_text("built here")
@@ -646,3 +650,21 @@ def test_mac_node_uninstall_names_an_empty_folder_that_stays(mac_node):
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Kept: {prefix}" in result.stdout
     assert prefix.is_dir() and not any(prefix.iterdir())
+
+
+def test_mac_node_uninstall_prints_no_command_for_a_folder_above_the_nodes(mac_node):
+    """An empty folder for the logs from before the install stays, and nothing above it is named."""
+    home, mac = mac_node
+    logs = mac / "Library/Logs/Ragon"
+    record = mac / "lib/ragon" / RECORD
+    lines = record.read_text().splitlines(keepends=True)
+    record.write_text("".join(line for line in lines if not line.endswith(f"\t{logs}\n")))
+
+    result = uninstall_mac(home, mac)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert logs.is_dir() and f"Kept: {logs}" in result.stdout
+    by_hand = [
+        shlex.split(line.partition(HAND)[2]) for line in result.stdout.splitlines() if HAND in line
+    ]
+    assert by_hand == [["sudo", "rm", "-rf", str(mac / "lib/ragon/notes.txt")]], result.stdout

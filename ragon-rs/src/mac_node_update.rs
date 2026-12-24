@@ -793,8 +793,20 @@ mod tests {
         assert!(!node.staged_ragon().exists() && !node.staged_engine("0.9.11").exists());
     }
 
-    /// The uninstaller goes by the record: it knows the new files after an update, and the old ones after one
-    /// that was rolled back.
+    /// Review 3 of #269, point 5: a file of another package's stays as it is, and the update goes on.
+    #[test]
+    fn an_update_leaves_a_record_of_another_package_alone() {
+        for name in ["install-record", crate::install_record::NAME] {
+            let (dir, node) = node("mac-foreign-record");
+            let log = dir.path().join("calls.log");
+            let record = node.prefix.join(name);
+            put_script(&node.ragon(), script(&log, 0, "old"));
+            std::fs::write(&record, "another package's\n").unwrap();
+            run_update(&node, script(&log, 0, "new")).unwrap();
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), "another package's\n", "{name}");
+        }
+    }
+
     /// An install of before the record gets one from its first update, for what that puts in place.
     #[test]
     fn an_update_of_a_node_without_an_install_record_begins_one() {
@@ -829,6 +841,8 @@ mod tests {
         }
     }
 
+    /// The uninstaller goes by the record: it knows the new files after an update, and the old ones after one
+    /// that was rolled back.
     #[test]
     fn an_update_and_a_rollback_leave_files_that_the_install_record_names() {
         use crate::install_record::{self, Made, Record};
