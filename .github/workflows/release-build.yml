@@ -1498,6 +1498,10 @@ jobs:
           name: plugins-mirror-egress
           path: ${{ runner.temp }}/plugin-egress/plugins-mirror-egress.txt
           if-no-files-found: error
+      # Tracker #1998: install.sh --role client from the built release folder in a clean arm64
+      # container, with no checkout and no network, then run the installed `ragon --version`.
+      - name: Install the client with install.sh in a clean container
+        run: python scripts/ci/client_install_container.py --installer install.sh --dist dist --version "$VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         id: binaries
         with:
