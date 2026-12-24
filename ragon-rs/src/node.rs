@@ -6162,8 +6162,14 @@ mod tests {
             let to = crate::auth::screen::Node { gate: gate.to_string(), ca: Some(pin.clone()), codex_home: home.clone(), ..Default::default() };
             let grant = crate::auth::screen::Grant { username: "someone".into(), password: "a-password".into(), ..Default::default() };
             let password = tokio::task::spawn_blocking(move || crate::auth::screen::sign_in(&to, &grant)).await.unwrap();
-            let key = crate::auth::slash::command("users", "");
-            (password != crate::auth::screen::Outcome::Unreachable, key != ["/users: the node did not answer"])
+            let answered = || crate::auth::slash::command("users", "") != ["/users: the node did not answer"];
+            let key = answered();
+            // With a remote session at another primary, Codex is given both authorities in one file.
+            let bundle = home.join(crate::remote_default::BUNDLE_FILE);
+            std::fs::copy(&pin, &bundle).unwrap();
+            // SAFETY: as above.
+            unsafe { std::env::set_var(crate::auth::CA_ENV, &bundle) };
+            (password != crate::auth::screen::Outcome::Unreachable, key, answered())
         };
         let kept = || {
             let mut files: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(pin.parent().unwrap()).unwrap().map(|file| file.unwrap().path()).map(|file| (file.clone(), std::fs::read(file).unwrap())).collect();
@@ -6177,7 +6183,7 @@ mod tests {
                 met(entry, gate).await.unwrap_or_else(|refused| panic!("{entry} at {gate}: {refused}"));
             }
             assert_eq!(model_listing(gate).await.unwrap().id, "stub", "{gate}");
-            assert_eq!(sent(gate).await, (true, true), "{gate}");
+            assert_eq!(sent(gate).await, (true, true, true), "{gate}");
         }
         let before = kept();
         // The process trusts the primary's authority from here on, as a session does: the last to be
@@ -6189,9 +6195,10 @@ mod tests {
             if model_listing(gate).await.is_ok() {
                 passed.push(format!("a session's request at {gate}"));
             }
-            let (password, key) = sent(gate).await;
+            let (password, key, bundled) = sent(gate).await;
             passed.extend(password.then(|| format!("a password at {gate}")));
             passed.extend(key.then(|| format!("a key at {gate}")));
+            passed.extend(bundled.then(|| format!("a key beside a remote session at {gate}")));
             for entry in ["wait", "start", "login"] {
                 match met(entry, gate).await {
                     Ok(()) => passed.push(format!("{entry} at {gate}")),
