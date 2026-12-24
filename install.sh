@@ -381,9 +381,29 @@ drafter/sparse-head/model.safetensors https://github.com/dreamference/ragon/rele
 
 # A probe's answer, or nothing: every probe is read-only and runs as this user.
 probe() { "$@" 2>/dev/null || true; }
-# The install record's first line (ragon-rs/src/install_record.rs); a file without it is somebody else's.
+# The install record's first line (ragon-rs/src/install_record.rs); a file without it, whole and to the byte
+# as the uninstaller reads it, is somebody else's, and so is a link. $( ) would drop a NUL and the newline.
 RECORD_HEADER="ragon-install-record	1"
-is_record() { [ "$(probe head -n 1 "$1" | tr -d '\0')" = "$RECORD_HEADER" ]; }
+record_bytes() { od -An -v -tx1 | tr -d ' \n'; }
+is_record() {
+    [ -f "$1" ] && [ ! -L "$1" ] \
+        && [ "$(probe head -c $((${#RECORD_HEADER} + 1)) "$1" | record_bytes)" = "$(printf '%s\n' "$RECORD_HEADER" | record_bytes)" ]
+}
+# record_lines: what the record $1 has so far, or the header when there is none. A line that a stopped run cut
+# short is left out, so the next one does not run into it.
+record_lines() {
+    if [ ! -e "$1" ]; then printf '%s\n' "$RECORD_HEADER"
+    elif [ "$(tail -c 1 "$1" | record_bytes)" = 0a ]; then cat "$1"
+    else LC_ALL=C sed '$d' "$1"; fi
+}
+# record_put <record> [sudo]: puts its input in place as the record, whole or not at all, through a new file
+# whose name nothing has: the folder may be shared. The same as `PUT` in ragon-rs/src/install_record.rs.
+RECORD_PUT='new="$(mktemp "$1.XXXXXX")" || exit 1; cat > "$new" && chmod 0644 "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }'
+record_put() {
+    local record="$1"
+    shift
+    "$@" sh -c "$RECORD_PUT" sh "$record"
+}
 
 # Read the current setting without sudo or Full Disk Access. An unknown state is never writable.
 mac_remote_login_state() {
@@ -728,19 +748,14 @@ mac_record_begin() {
     if mac_absent "$MAC_RECORD"; then
         # A node of a release that kept no record: the uninstaller leaves and names what that release made.
         if ! mac_absent "$MAC_PREFIX/engine" || ! mac_absent "$MAC_PREFIX/bin/ragon"; then older=1; fi
-        # Whole or not at all: no line goes into a file without the header.
-        printf '%s\n' "$RECORD_HEADER" | $SUDO tee "$MAC_RECORD.new" 2>> "$LOG" > /dev/null \
-            && mac_root chmod 0644 "$MAC_RECORD.new" && mac_root mv "$MAC_RECORD.new" "$MAC_RECORD" || return 1
-        MAC_RECORDED=1
-        if [ "$older" = 1 ]; then mac_note older - "$MAC_PREFIX" || return 1; fi
     elif ! is_record "$MAC_RECORD"; then
         say "⚠️  $MAC_RECORD is not an install record of this version's; it stays as it is. Look whose it is, and move it away before you run this again."
         return 1
-    else
-        MAC_RECORDED=1
-        # A line that a stopped run cut short goes, so the next one does not run into it.
-        mac_root sh -c '[ -z "$(tail -c 1 "$1")" ] || { sed "\$d" "$1" > "$1.new" && chmod 0644 "$1.new" && mv "$1.new" "$1"; }' sh "$MAC_RECORD" || return 1
     fi
+    record_lines "$MAC_RECORD" > "$WORK/install-record" \
+        && record_put "$MAC_RECORD" $SUDO < "$WORK/install-record" 2>> "$LOG" || return 1
+    MAC_RECORDED=1
+    if [ "$older" = 1 ]; then mac_note older - "$MAC_PREFIX" || return 1; fi
     if [ "$made" = 1 ]; then mac_note dir - "$MAC_PREFIX" || return 1; fi
     mac_note root prefix "$MAC_PREFIX" && mac_note root state "$MAC_STATE" && mac_note root library "$MAC_LIBRARY"
 }
@@ -1582,12 +1597,12 @@ if { [ -e "$CLIENT_RECORD" ] || [ -L "$CLIENT_RECORD" ]; } && ! is_record "$CLIE
     say "⚠️  $CLIENT_RECORD is not an install record of this version's; it stays as it is, and \`ragon uninstall\` will not remove this install."
 else
     {
-        cat "$CLIENT_RECORD" 2>/dev/null || printf '%s\n' "$RECORD_HEADER"
+        record_lines "$CLIENT_RECORD"
         for name in $INSTALLED; do printf 'file\t%s\tbin/%s\n' "$(sha256 "$WORK/$name")" "$name"; done
         printf '%s\n' "$TAG" > "$WORK/VERSION"
         printf 'file\t%s\tVERSION\n' "$(sha256 "$WORK/VERSION")"
-    } > "$CLIENT_RECORD.new"
-    mv -f "$CLIENT_RECORD.new" "$CLIENT_RECORD"
+    } > "$WORK/install-record"
+    record_put "$CLIENT_RECORD" < "$WORK/install-record"
 fi
 for name in $INSTALLED; do
     install -m 0755 "$WORK/$name" "$INSTALL_DIR/bin/.$name.new"

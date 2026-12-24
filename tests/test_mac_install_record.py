@@ -347,6 +347,13 @@ def test_the_installer_names_the_files_the_daemon_writes():
     assert f'CLIENT_RECORD="$INSTALL_DIR/{RECORD}"' in script
 
 
+def test_the_installer_and_the_uninstaller_put_a_record_in_place_the_same_way():
+    """One piece of shell, in install.sh and for root's record in the launcher."""
+    rust = (ROOT / "ragon-rs/src/install_record.rs").read_text()
+    put = re.search(r'^pub const PUT: &str = r#"(.*)"#;$', rust, re.M).group(1)
+    assert f"\nRECORD_PUT='{put}'\n" in INSTALL_SH.read_text()
+
+
 def test_another_packages_record_in_a_shared_folder_stays(home, release_server):
     """Another package may keep an `install-record` where the client and the node are put."""
     _, prefix, _ = folders(home)
