@@ -3412,7 +3412,7 @@ def test_node_push_with_a_one_time_password_is_interrupted_and_retried_on_a_real
             run.process.send_signal(signal.SIGINT)
         assert run.finish() == 1, run.screen
         screens.append(run.screen)
-        expected = "Node installation failed" if interrupt == "ctrl-c" else "Run it again to resume"
+        expected = "Node installation failed" if interrupt == "ctrl-c" else "To resume it: "
         assert expected in run.screen
         assert NodePairing.paired() == []
         _assert_container_artifact_absent(
