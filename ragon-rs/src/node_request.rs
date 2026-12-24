@@ -305,6 +305,14 @@ mod tests {
         assert_eq!(run(&["--yes".to_string()]), None, "an unknown word is Usage");
     }
 
+    /// Tracker #1559: a pairing that an installer started named a command that printed the usage.
+    #[test]
+    fn the_command_that_a_pairing_names_needs_no_switch() {
+        let words: Vec<String> = ragon_remote_node::pairing_request::COMMAND.split(' ').map(String::from).collect();
+        assert_eq!(words[..3], ["ragon", "node", "request"]);
+        assert!(Options::parse(&words[3..]).is_some_and(|options| options.switched_on && !options.join));
+    }
+
     #[test]
     fn on_windows_the_job_account_asks_and_no_other() {
         assert_eq!(other_account(true, "ragonjob"), None);
