@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -32,7 +33,12 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from dreamference.accounts import accounts_store
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.config.config_path_resolver import ConfigPathResolver
-from dreamference.node import node_prepare, secondary_pairing
+from dreamference.node import (
+    cluster_door,
+    cluster_door_setup,
+    node_prepare,
+    secondary_pairing,
+)
 from dreamference.node.avahi_bus import COLLISION, ESTABLISHED, AvahiBus
 from dreamference.node.cluster_door import LINGER_S, WEB_SOCKET, ClusterDoor
 from dreamference.node.cluster_door_setup import SERVICE_UNIT, SOCKET_UNIT, ClusterDoorSetup
@@ -69,6 +75,21 @@ os.dup2(int(sys.argv[1]), 3)
 os.environ.update(LISTEN_FDS="1", LISTEN_PID=str(os.getpid()))
 door = ClusterDoor(int(sys.argv[2]), Path(sys.argv[3]))
 asyncio.run(door.serve(door.inherited(), publish=False))
+"""
+# The whole of what the unit runs, signals included; only what looks beyond this machine is left out.
+SERVICE = """
+import asyncio, os, sys
+from pathlib import Path
+from dreamference.node import cluster_door
+from dreamference.node.cluster_name_publisher import ClusterNamePublisher
+from dreamference.node.node_advertiser import NodeAdvertiser
+from dreamference.node.node_pairing import NodePairing
+os.dup2(int(sys.argv[1]), 3)
+os.environ.update(LISTEN_FDS="1", LISTEN_PID=str(os.getpid()))
+NodeAdvertiser.model_port = staticmethod(lambda: int(sys.argv[2]))
+NodePairing.check_older_pairings = ClusterNamePublisher.run = lambda *_: None
+cluster_door.GATE_DIR = Path(sys.argv[3])
+asyncio.run(cluster_door.ClusterDoor.run())
 """
 
 
@@ -181,6 +202,12 @@ class Behind:
         await asyncio.to_thread(self.release.wait, WAIT_S)
         writer.write(b"data: two\n\n")
 
+    async def endless(self, _reader, writer, _seen):
+        writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+        while True:
+            writer.write(b"x" * (1 << 16))
+            await writer.drain()
+
     async def held(self, reader, writer, _seen):
         writer.write(b"HTTP/1.1 200 OK\r\n\r\nheld")
         await writer.drain()
@@ -205,6 +232,7 @@ class Behind:
         "/ws": echo,
         "/slow": slow,
         "/held": held,
+        "/endless": endless,
         "/upload": upload,
         "/refused": refuse,
         "/large": large,
@@ -220,13 +248,19 @@ class Door:
         self.listener = socket.create_server(("0.0.0.0", 0))
         self.port = self.listener.getsockname()[1]
         self.log = (folder / "door.log").open("w+")
-        self.process = subprocess.Popen(
-            [sys.executable, "-c", DOOR, str(self.listener.fileno()), "8000", str(folder / "g")],
+        self.folder, self.home = folder, home
+        self.process = self.start(DOOR)
+        self.relays = {}
+
+    def start(self, script):
+        """Starts a door on the listening socket, which outlives every door as systemd's does."""
+        listener = str(self.listener.fileno())
+        return subprocess.Popen(
+            [sys.executable, "-c", script, listener, "8000", str(self.folder / "g")],
             pass_fds=[self.listener.fileno()],
-            env={**os.environ, "HOME": str(home), "PYTHONPATH": str(REPO)},
+            env={**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO)},
             stderr=self.log,
         )
-        self.relays = {}
 
     def connect(self, address=None, name=HOST, trust=None):
         trust = trust or ClusterTls.directory() / "trust.pem"
@@ -509,6 +543,110 @@ def test_a_client_that_leaves_ends_the_answer(door):
         while b"held" not in link.recv(1 << 16):
             pass
     assert door.behind.ended.wait(WAIT_S)
+
+
+# -- a restart ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def service(door, monkeypatch):
+    """The door as its unit runs it, and `restart` pointed at its process."""
+    door.process.terminate()
+    door.process.wait(WAIT_S)
+    door.process = door.start(SERVICE)
+    assert door.ask("/")[0] == 200  # It runs, so it listens for the signal too.
+
+    def systemctl(*words):
+        assert words[0] == "show"
+        return SimpleNamespace(stdout=f"{door.process.pid}\n")
+
+    monkeypatch.setattr(ClusterDoorSetup, "systemctl", staticmethod(systemctl))
+    return door
+
+
+def restart(service):
+    """Restarts the door as `ragon-admin node door` does; returns its exit code and the seconds."""
+    # Its parent reaps it, as systemd does; until then its number stays in /proc.
+    threading.Thread(target=service.process.wait, daemon=True).start()
+    began = time.monotonic()
+    ClusterDoorSetup.restart()
+    took = time.monotonic() - began
+    code = service.process.poll()
+    if code is None:
+        service.process.kill()
+    return code, took
+
+
+def opened(service, path, more=""):
+    """A connection on which the answer of `path` has begun."""
+    link = service.connect()
+    link.sendall(f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\n{more}\r\n".encode())
+    assert link.recv(1 << 16).startswith(b"HTTP/1.1 ")
+    return link
+
+
+@pytest.mark.parametrize("path", ["/slow", "/ws", "/endless"])
+def test_a_restart_does_not_wait_for_a_connection_that_stays_open(service, path):
+    """A streaming answer, a web socket, and a client that has stopped reading (tracker #2423)."""
+    with opened(service, path, "Upgrade: websocket\r\n" if path == "/ws" else ""):
+        code, took = restart(service)
+        assert code == 0, f"the door still ran after {took:.1f} s"
+        assert took < cluster_door.STOP_S + 3
+        service.process = service.start(SERVICE)
+        assert service.ask("/v1/models")[0] == 200
+
+
+def test_a_restart_does_not_wait_for_a_client_that_says_nothing(service):
+    with socket.create_connection(("127.0.0.1", service.port), WAIT_S):
+        time.sleep(0.5)  # The door has taken the connection and waits for its handshake.
+        code, took = restart(service)
+    assert code == 0 and took < cluster_door.STOP_S
+
+
+def test_an_idle_door_restarts_at_once(service):
+    code, took = restart(service)
+    assert code == 0 and took < cluster_door.STOP_S
+
+
+def test_an_answer_that_ends_in_time_is_whole_and_a_second_signal_changes_nothing(service):
+    with opened(service, "/slow") as link:
+        service.process.terminate()
+        time.sleep(0.5)
+        # The door takes no more: who comes now waits for the next one.
+        waiting = socket.create_connection(("127.0.0.1", service.port), WAIT_S)
+        service.process.terminate()
+        time.sleep(0.5)
+        assert service.process.poll() is None
+        service.behind.release.set()
+        rest = b""
+        while chunk := link.recv(1 << 16):
+            rest += chunk
+        assert rest.endswith(b"data: two\n\n")
+    assert service.process.wait(WAIT_S) == 0
+    service.process = service.start(SERVICE)
+    context = ssl.create_default_context(cafile=str(ClusterTls.directory() / "trust.pem"))
+    with context.wrap_socket(waiting, server_hostname=HOST) as link:
+        link.sendall(f"GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
+        assert service.read(link)[0] == 200
+
+
+def test_a_door_held_by_its_certificate_is_killed(service, monkeypatch):
+    """The process waits for a call to the root helper, which may take a minute."""
+    service.process.terminate()
+    service.process.wait(WAIT_S)
+    held = "import time\nfrom dreamference.node.node_certificate import NodeCertificate\n"
+    held += "NodeCertificate.ensure_primary = lambda *_: time.sleep(60)\n"
+    service.process = service.start(held + SERVICE)
+    assert service.ask("/")[0] == 200
+    monkeypatch.setattr(cluster_door_setup, "ANSWER_S", 2.0)
+    code, _ = restart(service)
+    assert code == -signal.SIGKILL
+
+
+def test_the_door_ends_before_anyone_loses_patience():
+    unit = ClusterDoorSetup.units("someone")[SERVICE_UNIT]
+    limit = float(re.search(r"^TimeoutStopSec=(\d+)$", unit, re.MULTILINE).group(1))
+    assert cluster_door.STOP_S < cluster_door_setup.ANSWER_S < limit
 
 
 # -- when something is missing ------------------------------------------------------------------------
