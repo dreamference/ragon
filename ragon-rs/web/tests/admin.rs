@@ -3809,6 +3809,27 @@ async fn ask_keeps_an_earlier_answer_in_the_shape_the_model_writes() {
 }
 
 #[tokio::test]
+async fn ask_sends_a_second_question_with_the_earlier_messages_unchanged() {
+    // Three questions of one conversation, each on another page: only the last message may differ.
+    let (model, seen) = local_model(r#"{"answer": "Set it in the invite form.", "go": "node.user.invite.expires", "cite": ["fact.audit.retention"]}"#).await;
+    let env = env_with_model("ask-same-prefix", true, &[], Some(model)).await;
+    let asked = [("accounts", "Where do I set how long an invitation lasts?"), ("audit", "Where can I attach a group to an invite?"), ("forge", "Where do I set the invite expiry?")];
+    for (page, words) in asked {
+        let (status, body) = send(&env, &ask(json!({ "node": N1, "page": page, "question": words }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let sent: Vec<Vec<Value>> = chats(&seen).iter().filter(|chat| !chat.contains("CHECK")).map(|chat| json_of(chat)["messages"].as_array().unwrap().clone()).collect();
+    assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), [2, 4, 6]);
+    let bytes = |messages: &[Value]| serde_json::to_string(messages).unwrap();
+    assert_eq!(bytes(&sent[1][..1]), bytes(&sent[0][..1]));
+    assert_eq!(bytes(&sent[2][..3]), bytes(&sent[1][..3]));
+    for (messages, (page, words)) in sent.iter().zip(asked) {
+        let last = messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(last.contains(&format!("CURRENT PAGE: {page}\n")) && last.contains("\nREFERENCE:\n") && last.ends_with(words), "{last}");
+    }
+}
+
+#[tokio::test]
 async fn ask_keeps_no_earlier_turn_whose_proposal_the_box_dropped() {
     // An input forge.on does not declare: the box drops the proposal and shows the offer without a card.
     let (model, seen) = local_model(r#"{"answer": "I can propose turning the forge on.", "propose": {"action": "forge.on", "node": "node-1", "inputs": {"shell": "yes"}}}"#).await;
@@ -4218,10 +4239,10 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
     assert!(asked.iter().any(|request| request.contains(&format!("PENDING REVIEW: node.user.invite on {N1}"))), "the model is told the review is open");
     let request = asked.last().unwrap().split(" | ").nth(1).unwrap();
     let messages = json_of(request)["messages"].as_array().unwrap().clone();
-    let system = messages[0]["content"].as_str().unwrap();
-    let parameters = system.lines().find_map(|line| line.strip_prefix("PENDING REVIEW PARAMETERS: ")).unwrap();
+    let last = messages.last().unwrap()["content"].as_str().unwrap();
+    let parameters = last.lines().find_map(|line| line.strip_prefix("PENDING REVIEW PARAMETERS: ")).unwrap();
     assert_eq!(json_of(parameters), json!({ "expires": "24h", "role": "user" }));
-    assert!(system.contains("CURRENT PAGE: accounts") && system.contains("fact.dashboard.state"));
+    assert!(last.contains("CURRENT PAGE: accounts") && last.contains("fact.dashboard.state"));
     assert!(request.contains("old question 89") && !request.contains("old question 84"));
     assert!(conversations.review(&session_key(ANA), "u1", "rv-pending", now).is_none(), "the session no longer holds it");
     only_status_reads(&env); // nothing written, nothing revoked: status reads only
@@ -5324,7 +5345,7 @@ async fn typed_reasks_for_a_registered_action_omitted_from_the_prompt() {
     probe.server.admin.set_parts(|parts| parts.ask_acting = false);
     assert_eq!(send(&probe, &ask(ask_body(question))).await.0, StatusCode::OK);
     let request = json_of(&chats(&seen)[0]);
-    let context = request["messages"][0]["content"].as_str().unwrap();
+    let context = request["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
     let allowed = request.pointer("/response_format/json_schema/schema/properties/action/enum").and_then(Value::as_array).unwrap();
     let reference = Reference::installed();
     let omitted = reference.actions.keys().filter(|id| {
