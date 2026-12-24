@@ -133,10 +133,12 @@ pub async fn who_answers(host: &str, codex_home: &Path) -> Option<Holder> {
 
 /// Asks the machine at `host` who it is (`/ragon/v1/info`; over TLS not verified yet, else plain, as
 /// the document is public): only to turn away from a machine, never to trust one. An address on the
-/// VPN is not asked: a node proves itself there instead ([`prove_overlay`]).
+/// VPN, or the overlay name of the remembered node, is not asked: a node proves itself there instead
+/// ([`prove_overlay`]).
 pub async fn ask_who(host: &str, codex_home: &Path) -> Answer {
     let host = host.trim().trim_end_matches('/');
-    if crate::proxy::is_overlay_host(host) {
+    let remembered = ragon_node_locator::remembered_at(&codex_home.join(ragon_node_locator::NODE_FILE));
+    if crate::proxy::parsed_host(host).is_some_and(|name| ragon_node_locator::is_overlay_name(&name, remembered.as_ref())) {
         return Answer::Silent;
     }
     let Ok(route) = crate::destination::require_direct(host, codex_home) else { return Answer::Silent };
@@ -1211,6 +1213,26 @@ mod tests {
         }
         let asked = server.received_requests().await.unwrap();
         assert!(asked.len() == 3 && asked.iter().all(|request| !request.headers.contains_key("authorization")), "{asked:?}");
+    }
+
+    /// Tracker #1907: as the scheduler, also under a domain that is not the overlay's own.
+    #[test]
+    async fn the_overlay_name_of_the_remembered_node_is_not_asked_who_it_is() {
+        let server = wiremock::MockServer::start().await;
+        let info = serde_json::json!({"node_id": "primary-id"});
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(info))
+            .mount(&server)
+            .await;
+        let home = tempfile::tempdir().unwrap();
+        // A name that this machine resolves stands for the overlay name.
+        let host = format!("http://localhost:{}", server.address().port());
+        for (remote, answer) in [("box.vpn.example", true), ("localhost", false)] {
+            let node = serde_json::json!({"node": "primary-id", "address": "192.0.2.10", "remote": remote});
+            std::fs::write(home.path().join(ragon_node_locator::NODE_FILE), node.to_string()).unwrap();
+            assert_eq!(who_answers(&host, home.path()).await.is_some(), answer, "{remote}");
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[test]

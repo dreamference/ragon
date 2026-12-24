@@ -81,7 +81,7 @@ pub(crate) fn direct_client_builder(timeout: std::time::Duration) -> reqwest::Cl
 /// escapes, an ideographic full stop and a backslash cannot make a host look like another. A
 /// scheme-less `host:port` is read as `http://host:port`; what no parser reads falls back to
 /// [`host_name`].
-fn parsed_host(url: &str) -> Option<String> {
+pub(crate) fn parsed_host(url: &str) -> Option<String> {
     let text = url.trim();
     let parsed = reqwest::Url::parse(text).ok().filter(|url| url.host_str().is_some()).or_else(|| reqwest::Url::parse(&format!("http://{text}")).ok());
     parsed.and_then(|url| url.host_str().map(str::to_ascii_lowercase)).or_else(|| host_name(text))
