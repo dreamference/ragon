@@ -5,12 +5,25 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.windows_pair_box import DEDICATED_MIB, WindowsPairBox
+from dreamference.advisor.windows_pair_box import WindowsPairBox
 from dreamference.advisor.windows_pair_plan import WindowsPairPlan
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.config_path_resolver import ConfigPathResolver
 
 PLAN: Final = "plan"
+UNKNOWN: Final = "unknown"
+# In the order of the fields of WindowsPairBox.
+READINGS: Final = {
+    "--dedicated-mib": "dedicated GPU memory of each box",
+    "--in-use-mib": "GPU memory other programs hold on each box",
+    "--host-mib": "memory each box has available outside the GPU",
+    "--commit-mib": "memory Windows can still commit on each box",
+    "--process-commit-mib": (
+        "memory one process can still commit on each box: as --commit-mib, or less where a Windows "
+        "job limits it"
+    ),
+    "--page-file-mib": "page file of each box now, to name the size to enter",
+}
 
 
 class AdvisorWindowsWeights:
@@ -22,39 +35,26 @@ class AdvisorWindowsWeights:
         parser = argparse.ArgumentParser(description=cls.__doc__)
         commands = parser.add_subparsers(dest="command", required=True)
         plan = commands.add_parser(
-            PLAN, help="print what each box must hold and refuse a short one"
+            PLAN,
+            help="print what each box must hold and refuse a short one",
+            description="Print what each box must hold. A box is refused when it is short, and when "
+            "any reading but the page file is missing.",
         )
+        for option, meaning in READINGS.items():
+            plan.add_argument(
+                option,
+                type=cls._reading,
+                nargs=2,
+                metavar=("FRONT", "BACK"),
+                default=(None, None),
+                help=f"{meaning}, or '{UNKNOWN}'",
+            )
         plan.add_argument(
-            "--dedicated-mib",
-            type=int,
-            nargs=2,
-            metavar=("FRONT", "BACK"),
-            default=(DEDICATED_MIB, DEDICATED_MIB),
-            help="dedicated GPU memory of each box (default: 98304)",
-        )
-        plan.add_argument(
-            "--in-use-mib",
-            type=int,
-            nargs=2,
-            metavar=("FRONT", "BACK"),
-            default=(0, 0),
-            help="GPU memory other programs hold on each box (default: 0)",
-        )
-        plan.add_argument(
-            "--commit-mib",
-            type=int,
-            nargs=2,
-            metavar=("FRONT", "BACK"),
-            default=(None, None),
-            help="memory Windows can still commit on each box (default: not checked)",
-        )
-        plan.add_argument(
-            "--page-file-mib",
-            type=int,
-            nargs=2,
-            metavar=("FRONT", "BACK"),
-            default=(None, None),
-            help="page file of each box now, to name the size to enter when --commit-mib is short",
+            "--rows-mib",
+            type=cls._rows,
+            default=0,
+            help="host memory the check of a half needs for its rows; 512 for 4,096 tokens "
+            "(default: 0, for a load alone)",
         )
         pack = commands.add_parser("pack", help="pack checkpoint shards into a new directory")
         pack.add_argument("checkpoint", type=Path)
@@ -66,9 +66,10 @@ class AdvisorWindowsWeights:
             print("Enable [features] advisor_windows_pair in the settings file to use this tool.")
             return 2
         if args.command == PLAN:
-            readings = (args.dedicated_mib, args.in_use_mib, args.commit_mib, args.page_file_mib)
-            front, back = zip(*readings, strict=True)
-            return WindowsPairPlan.report(print, (WindowsPairBox(*front), WindowsPairBox(*back)))
+            names = (option.removeprefix("--").replace("-", "_") for option in READINGS)
+            front, back = zip(*(getattr(args, name) for name in names), strict=True)
+            boxes = (WindowsPairBox(*front), WindowsPairBox(*back))
+            return WindowsPairPlan.report(print, boxes, args.rows_mib)
 
         from safetensors import SafetensorError
 
@@ -80,6 +81,16 @@ class AdvisorWindowsWeights:
             print(f"❌ {error}")
             return 1
         return 0
+
+    @staticmethod
+    def _reading(text: str) -> int | None:
+        return None if text == UNKNOWN else int(text)
+
+    @staticmethod
+    def _rows(text: str) -> int:
+        if (rows := int(text)) < 0:
+            raise ValueError(text)
+        return rows
 
 
 if __name__ == "__main__":
