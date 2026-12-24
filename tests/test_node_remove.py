@@ -493,6 +493,54 @@ def test_a_wipe_sees_data_that_was_made_again_meanwhile(monkeypatch, capsys, lin
     assert not real.exists() and auth.read_text() == ""
 
 
+def test_a_wipe_keeps_the_link_to_data_that_it_could_not_delete(monkeypatch, capsys):
+    """Without the link, a repeat would not find the data and say "wiped"."""
+    link, real = _linked(".cache/dreamference", "disk/dreamference")
+    _, _, token = _installed(monkeypatch)
+    with monkeypatch.context() as context:
+        _refusing(monkeypatch, context, real / "settings")
+        assert _wipe(token, TAG) == 1
+    assert capsys.readouterr().out == f"not wiped: could not delete {real}/settings; retry wipe\n"
+    assert link.is_symlink()
+    assert _wipe(token, TAG) == 0
+    assert not real.exists() and not os.path.lexists(link)
+
+
+def test_a_wipe_goes_on_beside_a_file_that_it_cannot_delete(monkeypatch, capsys):
+    _, program, token = _installed(monkeypatch)
+    data = program.parent.parent
+    refused, beside = data / "a-log", data / "b-log"
+    refused.touch()
+    beside.touch()
+    unlink = Path.unlink
+
+    def refusing(path, *args, **options):
+        if path == refused:
+            raise PermissionError(13, "refused", str(path))
+        unlink(path, *args, **options)
+
+    monkeypatch.setattr(Path, "unlink", refusing)
+    assert _wipe(token, TAG) == 1
+    assert capsys.readouterr().out == f"not wiped: could not delete {refused}; retry wipe\n"
+    assert refused.is_file() and not beside.exists() and program.is_file()
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid") or os.getuid() == 0, reason="root deletes it all")
+def test_a_data_folder_that_stays_empty_is_wiped(monkeypatch, capsys):
+    """The root of a disk, or a folder in one that is not the account's, cannot go itself."""
+    _, _, token = _installed(monkeypatch)
+    data = Path.home() / ".cache/dreamference"
+    data.mkdir(parents=True)
+    (data / "weights").touch()
+    data.parent.chmod(0o500)
+    try:
+        assert _wipe(token, TAG) == 0
+    finally:
+        data.parent.chmod(0o700)
+    assert capsys.readouterr().out == "wiped\n"
+    assert list(data.iterdir()) == []
+
+
 def test_a_wipe_names_a_few_of_many_files_that_are_left(monkeypatch, capsys):
     _, _, token = _installed(monkeypatch)
     data = Path.home() / ".cache/dreamference/hub"
