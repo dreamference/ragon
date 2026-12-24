@@ -373,8 +373,9 @@ jobs:
           RAGON_BIN="$RAGON_BIN/ragon" cargo test --release --manifest-path "$RAGON_EXPORT/ragon/automations-runner/Cargo.toml" \
             --test scheduled_app_server -- --ignored --nocapture
           # The scheduler of `ragon web` starts the packaged runner for a run that came due.
+          # It has a ragon of its own; RAGON_BIN, here a folder, would be taken for that program.
           cd "$RAGON_EXPORT"
-          RAGON_AUTOMATIONS_RUNNER_TEST_BIN="$RAGON_BIN/ragon-automation-run-one" \
+          env -u RAGON_BIN RAGON_AUTOMATIONS_RUNNER_TEST_BIN="$RAGON_BIN/ragon-automation-run-one" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
             cargo test --release -p ragon-web-server --lib -- --ignored --nocapture \
             the_packaged_runner_completes_the_retained_occurrence_from_a_native_path
