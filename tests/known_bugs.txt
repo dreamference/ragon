@@ -4,4 +4,3 @@
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_with_the_time_limit
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_without_the_time_limit
-1889 tests/test_cli_controller_inspection.py::test_an_sglang_container_from_before_an_update_is_not_a_recipe_match
