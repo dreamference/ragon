@@ -19,10 +19,11 @@ const ARGS: &str = "PAIR_TEST_ARGS";
 /// request; `at-<step>` is the launcher's record at the moment of that step. As sshd does, a login that
 /// offers a key on file there gets that key's forced command, also where the person has a password.
 const SSH: &str = r#"#!/bin/sh
-offers=
+offers= own=
 for a; do
   target=$cmd; cmd=$a
   case $a in
+    ControlPath=none) own=yes;;
     UserKnownHostsFile=*) known=${a#*=};; HostKeyAlias=*) alias=${a#*=};; StrictHostKeyChecking=*) strict=${a#*=};;
     */ragon-node_ed25519) offers=yes;;
   esac
@@ -30,7 +31,9 @@ done
 node=${alias#ragon-node-}; [ "$node" = pending ] && node=$PAIR_TEST_NODE
 user=${target%%@*}; key="$PAIR_TEST_DIR/key-$user-$node"; record="$HOME/.config/dreamference/nodes/$node.json"
 host_key="$alias ssh-ed25519 ${PAIR_TEST_HOST_KEY:-AAAAone}"
-if ! grep -qxF "$host_key" "$known" 2> /dev/null; then
+if [ -n "$PAIR_TEST_SHARED" ] && [ -z "$own" ]; then
+  : # goes over the connection that the person left open: no host key is asked for or saved
+elif ! grep -qxF "$host_key" "$known" 2> /dev/null; then
   if [ "$strict" != accept-new ] || grep -q "^$alias " "$known" 2> /dev/null; then
     echo "Host key verification failed." >&2; exit 255
   fi
@@ -452,6 +455,28 @@ fn unpair_removes_a_host_key_that_no_record_goes_with() {
     assert!(play.ragon(command, &[]).ok && !play.pinned());
     assert!(play.pair(&[("host_key", "AAAAtwo")]).ok);
     play.assert_paired("anna");
+}
+
+/// Tracker #1978: ssh gives no host key where it goes over a connection that is open already.
+#[test]
+fn pairing_works_while_the_person_has_a_shared_connection_open() {
+    let play = Play::new();
+    let said = play.pair(&[("shared", "yes")]);
+    assert!(said.ok && play.pinned(), "{}", said.text);
+    play.assert_paired("anna");
+}
+
+/// Tracker #1976: an empty shell variable in place of the node's name.
+#[test]
+fn an_empty_name_ends_no_pairing() {
+    let play = Play::new();
+    assert!(play.pair(&[]).ok);
+    for empty in ["ragon node unpair ", "ragon node unpair  --local-only"] {
+        let said = play.ragon(empty, &[]);
+        assert!(!said.ok && said.text.contains("Name the node"), "{}", said.text);
+        play.assert_paired("anna");
+        assert!(play.pinned());
+    }
 }
 
 /// Tracker #1949.
