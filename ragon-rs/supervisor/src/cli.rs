@@ -2273,7 +2273,7 @@ mod tests {
     fn a_refusal_repeats_what_was_typed_and_not_what_the_caller_added() {
         let typed = args(&["install", "--port", "4100"]);
         let mut line = typed.clone();
-        line.extend(args(&["--", "/usr/bin/env", "/home/someone/engine/bin/ragon-serve"]));
+        line.extend(args(&["--", "/usr/bin/env", "/home/user/engine/bin/ragon-serve"]));
         let opts = parse_typed(&line, &typed, &[]).unwrap();
         assert_eq!(opts.engine, line[4..], "what is run has the engine");
         assert_eq!(only_root(&opts, "install", ""), "needs root: sudo ragon server install --port 4100");
