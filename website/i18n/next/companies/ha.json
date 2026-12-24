@@ -60,7 +60,7 @@
   "companies.page_f_tracker": "Wurin bin diddigin matsaloli na jama'a",
   "companies.page_f_email": "Taimako ta imel a lokutan aiki",
   "companies.page_f_notices": "Sanarwar tsaro ta imel",
-  "companies.page_f_lts": "Sigar da ake tallafawa na dogon lokaci, gyare-gyare kawai",
+  "companies.page_f_lts": "Sigar da ake tallafawa na dogon lokaci, gyare-gyare kawai, na watanni 15",
   "companies.page_f_custom": "Amsoshi cikin sauri, injiniya na musamman da aka ambaci sunansa da taimakon shimfiɗawa, kamar yadda aka yarda",
   "companies.page_replies_title": "Lokutan amsawa",
   "companies.page_severity": "Tsananin matsala",
@@ -88,7 +88,6 @@
   "companies.page_col_release": "Siga",
   "companies.page_col_measured": "Abin da aka auna",
   "companies.page_spark": "Amsoshi huɗu da ke fitowa tare sun rubuta token 89.1 a daƙiƙa gaba ɗaya (an auna ranar 6 ga Disamba 2026).",
-  "companies.page_spark_ten": "Tattaunawa goma a lokaci ɗaya: gwajin minti 20 ya rubuta token 45.6 a daƙiƙa gaba ɗaya, ba tare da kuskure ba (an auna ranar 30 ga Nuwamba 2026).",
   "companies.page_m5max": "Tattaunawa huɗu lokaci ɗaya, kowacce da context har zuwa token 262,144. Amsoshi huɗu da ke fitowa tare sun rubuta token 116 a daƙiƙa gaba ɗaya.",
   "companies.page_m5pro": "An saita don tattaunawa biyu lokaci ɗaya. Gwajin awanni 8 ya yi buƙatu 1,466 kuma babu wadda ta gaza.",
   "companies.page_amdlinux": "Tattaunawa ɗaya: token 45.8 a daƙiƙa da aka rubuta yayin rubuta code.",
@@ -118,6 +117,6 @@
   "companies.page_life_older": "Tsofaffin sigogi",
   "companies.page_life_older_text": "Ba mu yi alkawarin gyare-gyare ba.",
   "companies.page_life_lts": "1.0, taimako na dogon lokaci",
-  "companies.page_life_lts_text": "Gyare-gyare kawai. Kowace shekara ana fitar da sabuwar sigar tallafi na dogon lokaci. Ba mu ba da ranar 1.0 ba.",
+  "companies.page_life_lts_text": "Gyare-gyare kawai. Ana tallafawa kowane layi na dogon lokaci na watanni 15. Sabon layi yana farawa duk bayan watanni 12, tare da haɗuwar watanni 3. Ba mu ba da ranar 1.0 ba.",
   "companies.page_close_title": "Fara kyauta, ko yi magana da mu"
 }

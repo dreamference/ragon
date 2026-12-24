@@ -60,7 +60,7 @@
   "companies.page_f_tracker": "公开的问题追踪器",
   "companies.page_f_email": "工作时间邮件支持",
   "companies.page_f_notices": "邮件安全通告",
-  "companies.page_f_lts": "长期支持版本，仅含修复",
+  "companies.page_f_lts": "长期支持版本，仅含修复，为期 15 个月",
   "companies.page_f_custom": "按约定提供更快的回复、指定的工程师和部署协助",
   "companies.page_replies_title": "回复时间",
   "companies.page_severity": "严重程度",
@@ -88,7 +88,6 @@
   "companies.page_col_release": "版本",
   "companies.page_col_measured": "测量结果",
   "companies.page_spark": "四个回答同时流式输出，每秒合计写出 89.1 个 token（2026 年 12 月 6 日测量）。",
-  "companies.page_spark_ten": "同时运行十个对话：一次 20 分钟的测试每秒合计写出 45.6 个 token，没有错误（2026 年 11 月 30 日测量）。",
   "companies.page_m5max": "同时进行四个对话，每个对话最多 262,144 个 token 的上下文。四个同时流式输出的回答合计每秒写出 116 个 token。",
   "companies.page_m5pro": "设置为同时进行两个对话。一次 8 小时的测试发出了 1,466 个请求，没有一个失败。",
   "companies.page_amdlinux": "单个对话：编写代码时每秒写出 45.8 个 token。",
@@ -118,6 +117,6 @@
   "companies.page_life_older": "旧版本",
   "companies.page_life_older_text": "我们不承诺提供修复。",
   "companies.page_life_lts": "1.0，长期支持",
-  "companies.page_life_lts_text": "仅提供修复。每年都会推出一个新的长期支持版本。我们不给出 1.0 的发布日期。",
+  "companies.page_life_lts_text": "仅提供修复。每条长期支持版本线支持 15 个月。每 12 个月开始一条新的版本线，重叠期为 3 个月。我们不给出 1.0 的日期。",
   "companies.page_close_title": "免费开始，或与我们联系"
 }

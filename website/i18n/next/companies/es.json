@@ -60,7 +60,7 @@
   "companies.page_f_tracker": "Seguimiento de incidencias público",
   "companies.page_f_email": "Soporte por correo en horario laboral",
   "companies.page_f_notices": "Avisos de seguridad por correo",
-  "companies.page_f_lts": "Una versión de soporte a largo plazo, solo con correcciones",
+  "companies.page_f_lts": "Una versión de soporte a largo plazo, solo con correcciones, durante 15 meses",
   "companies.page_f_custom": "Respuestas más rápidas, un ingeniero con nombre y ayuda con el despliegue, según lo acordado",
   "companies.page_replies_title": "Tiempos de respuesta",
   "companies.page_severity": "Gravedad",
@@ -88,7 +88,6 @@
   "companies.page_col_release": "Versión",
   "companies.page_col_measured": "Medido",
   "companies.page_spark": "Cuatro respuestas en streaming a la vez escribieron 89.1 tokens por segundo en total (medido el 6 de diciembre de 2026).",
-  "companies.page_spark_ten": "Diez conversaciones a la vez: una prueba de 20 minutos escribió 45.6 tokens por segundo en total, sin errores (medido el 30 de noviembre de 2026).",
   "companies.page_m5max": "Cuatro conversaciones a la vez, cada una con hasta 262,144 tokens de contexto. Cuatro respuestas generadas a la vez escribieron 116 tokens por segundo en total.",
   "companies.page_m5pro": "Configurado para dos conversaciones a la vez. Una prueba de 8 horas hizo 1,466 solicitudes y ninguna falló.",
   "companies.page_amdlinux": "Una conversación: 45.8 tokens por segundo escritos al programar.",
@@ -118,6 +117,6 @@
   "companies.page_life_older": "Versiones anteriores",
   "companies.page_life_older_text": "No prometemos correcciones.",
   "companies.page_life_lts": "1.0, soporte a largo plazo",
-  "companies.page_life_lts_text": "Solo correcciones. Cada año sale una nueva versión de soporte a largo plazo. No damos ninguna fecha para la 1.0.",
+  "companies.page_life_lts_text": "Solo correcciones. Cada línea a largo plazo tiene soporte durante 15 meses. Cada 12 meses empieza una línea nueva, con 3 meses de solapamiento. No damos ninguna fecha para la 1.0.",
   "companies.page_close_title": "Empiece gratis o hable con nosotros"
 }
