@@ -39,7 +39,7 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 HERE = Path(__file__).parent
 SESSIONS = tomllib.loads((HERE / "claude_sessions/sessions.toml").read_text())
 SYSCALLS = "connect,sendto,sendmsg,sendmmsg,execve,write,writev"
-RUN_TEST = "python3 test_calc.py"
+RUN_TEST = "python3 -B test_calc.py"  # -B: a cached calc.py could hide an edit of the same second
 ALLOWED = f"Bash({RUN_TEST})"
 ASIDE = "Say what the function in calc.py returns."  # the subagent's prompt
 SEEN = "It returns the sum."
@@ -175,6 +175,17 @@ def place(tmp_path, monkeypatch):
     yield here
     for node in here.nodes:
         node.stop()
+
+
+def test_the_scripted_test_sees_an_edit_of_the_same_second(tmp_path):
+    """Python's cache knows a file by its size and the second it changed; the edit keeps both."""
+    calc = tmp_path / "calc.py"
+    (tmp_path / "test_calc.py").write_text(CHECK)
+    for source, green in ((BROKEN, False), (FIXED, True)):
+        calc.write_text(source)
+        os.utime(calc, (1_700_000_000, 1_700_000_000))
+        done = run(shlex.split(RUN_TEST), tmp_path, tmp_path)
+        assert (GREEN in done.stdout) is green, done.stdout + done.stderr
 
 
 def one_prompt(place, task=TASK):
