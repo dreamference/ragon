@@ -122,6 +122,21 @@ fn a_service_that_windows_starts_again_and_again_is_dead_after_a_minute() {
 }
 
 #[test]
+fn a_service_that_failed_between_two_looks_starts_its_time_again() {
+    let start = Instant::now();
+    let mut services = chat(shown(CHAT, State::Stopped, 1067, 0));
+    assert_eq!(services.unit(Service::Chat, start), Unit::Starting);
+    let mut look = |process, second| {
+        set(&mut services, shown(CHAT, State::Running, 0, process));
+        services.unit(Service::Chat, after(start, second))
+    };
+    assert_eq!([look(7, 1), look(7, 20)], [Unit::Starting; 2]);
+    // Another process: the service manager started it again, and nobody saw it down.
+    assert_eq!([look(8, 25), look(8, 54)], [Unit::Starting; 2]);
+    assert_eq!(look(8, 55), Unit::Passing);
+}
+
+#[test]
 fn a_service_that_is_not_there_or_not_switched_on_is_off() {
     let now = Instant::now();
     let mut services = chat(Shown {
