@@ -8,13 +8,14 @@ the worker finds itself, a Linux `ragon` in RAGON_BIN and the task image built f
 
 import json
 import os
-import pwd
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
+from conftest import profile_home
 
 from dreamference.remote.cloud_task_rules import PLACEHOLDER
 from dreamference.remote.cloud_task_worker import RUNTIMES
@@ -40,7 +41,7 @@ def real_task():
     if reason is not None:
         assert not REQUIRED, reason
         pytest.skip(reason)
-    environment = {**os.environ, "HOME": pwd.getpwuid(os.getuid()).pw_dir}
+    environment = {**os.environ, "HOME": str(profile_home())}
     environment.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     done = subprocess.run(
         [sys.executable, str(PROBE)],
@@ -56,6 +57,25 @@ def real_task():
         assert not REQUIRED, said["missing"]
         pytest.skip(said["missing"])
     return said
+
+
+def test_release_build_requires_the_real_cloud_task():
+    workflow = PROBE.parents[1] / ".github" / "workflows" / "release-build.yml"
+    steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["ragon"]["steps"]
+    names = [step.get("name") for step in steps]
+    name = "Run a real cloud task with the built ragon"
+    assert names.count(name) == 1, "The release build must run the real cloud task test."
+    assert names.index("Build ragon") < names.index(name) < names.index("Package")
+
+    gate = steps[names.index(name)]
+    assert "if" not in gate and "continue-on-error" not in gate
+    assert gate["env"]["RAGON_REQUIRE_CLOUD_TASK"] == "1"
+    commands = gate["run"].splitlines()
+    assert any(line.startswith("export RAGON_BIN=") for line in commands)
+    assert commands.index('test -x "$RAGON_BIN"') < commands.index("ragon-admin cloud image")
+    assert commands.index("ragon-admin cloud image") < commands.index(
+        "python -m pytest -q -rs tests/test_cloud_task_real.py"
+    )
 
 
 def test_a_task_completes_and_its_diff_comes_back(real_task):

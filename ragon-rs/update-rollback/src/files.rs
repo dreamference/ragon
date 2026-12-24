@@ -243,15 +243,29 @@ pub(crate) fn build_from_old(
     launch: &Launch,
     stores: &BTreeMap<String, Vec<String>>,
 ) -> Result<Generation> {
-    let mut entries = Vec::new();
-    for old in &layout.old {
-        entries.extend(walk_old(old).map_err(|error| at(&old.path, error))?);
-    }
-    build_entries(layout, id, version, entries, launch, stores)
+    build_entries(layout, id, version, all_old(layout)?, launch, stores)
 }
 
-/// The source, the name in the generation and the metadata of everything at one old path.
+/// The source, the name in the generation and the metadata of a file or a folder.
 type Source = (PathBuf, String, fs::Metadata);
+
+/// Everything at the old paths, a folder before what is in it.
+fn all_old(layout: &Layout) -> Result<Vec<Source>> {
+    let mut found: Vec<Source> = Vec::new();
+    for old in &layout.old {
+        // Of the folder around such a part nothing else belongs to a version.
+        let around = Path::new(&old.name).parent().and_then(Path::to_str);
+        let around = around.filter(|name| !name.is_empty());
+        if let (Some(name), Some(folder)) = (around, old.path.parent())
+            && !found.iter().any(|(_, known, _)| known == name)
+        {
+            let data = fs::metadata(folder).map_err(|error| at(folder, error))?;
+            found.push((folder.into(), name.into(), data));
+        }
+        found.extend(walk_old(old).map_err(|error| at(&old.path, error))?);
+    }
+    Ok(found)
+}
 
 fn walk_old(old: &Old) -> io::Result<Vec<Source>> {
     // The path itself may be a link, as the one to the Mac engine.
@@ -275,20 +289,18 @@ fn walk_old(old: &Old) -> io::Result<Vec<Source>> {
 /// The old paths hold the files of the first generation, with the same content, and no others.
 pub(crate) fn compare_old(layout: &Layout, generation: &Generation) -> Result<()> {
     let mut expected = manifest(layout, generation)?.files;
-    for old in &layout.old {
-        for (path, name, _) in walk_old(old).map_err(|error| at(&old.path, error))? {
-            let found = describe(&path).map_err(|error| at(&path, error))?;
-            let same = match (expected.remove(&name), found) {
-                (Some(Entry::File { sha256: left, .. }), Entry::File { sha256: right, .. }) => {
-                    left == right
-                }
-                (Some(Entry::Folder { .. }), Entry::Folder { .. }) => true,
-                (Some(left @ Entry::Link { .. }), right) => left == right,
-                _ => false,
-            };
-            if !same {
-                return Err(changed(&path));
+    for (path, name, _) in all_old(layout)? {
+        let found = describe(&path).map_err(|error| at(&path, error))?;
+        let same = match (expected.remove(&name), found) {
+            (Some(Entry::File { sha256: left, .. }), Entry::File { sha256: right, .. }) => {
+                left == right
             }
+            (Some(Entry::Folder { .. }), Entry::Folder { .. }) => true,
+            (Some(left @ Entry::Link { .. }), right) => left == right,
+            _ => false,
+        };
+        if !same {
+            return Err(changed(&path));
         }
     }
     expected
@@ -536,6 +548,11 @@ pub(crate) fn create_folders<const N: usize>(folders: [&PathBuf; N]) -> Result<(
         .try_for_each(|folder| fs::create_dir_all(folder).map_err(|error| at(folder, error)))
 }
 
+/// Nothing has this name any more. A path that cannot be looked at is not gone, nor is a link to nothing.
+pub(crate) fn is_gone(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 /// A held lock. It is released explicitly: a service started meanwhile may have inherited the file.
 pub(crate) struct Lock(File);
 
@@ -550,8 +567,59 @@ pub(crate) fn lock(path: &Path) -> Result<Lock> {
     take(open_lock(path).map_err(|error| at(path, error))?, path)
 }
 
+/// The file of a lock, made if it is not there. What somebody has put there before the folder was closed is
+/// refused: a link is not followed, and a pipe is not waited for.
 pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
-    os::private(OpenOptions::new().create(true).truncate(false).write(true)).open(path)
+    let file = os::open_or_make_not_followed(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a plain file"));
+    }
+    Ok(file)
+}
+
+/// The lock at `path`, when whoever has it is done. After `patience` it refuses and names that program by the
+/// number of [`Lock::sign`]. The file stays as it is.
+#[cfg(target_os = "linux")]
+pub(crate) fn wait(path: &Path, patience: std::time::Duration) -> Result<Lock> {
+    let file = open_lock(path).map_err(|error| at(path, error))?;
+    // The number is written into it, and by another name it can be anybody's file.
+    let names = file
+        .metadata()
+        .map(|data| std::os::unix::fs::MetadataExt::nlink(&data));
+    if names.map_err(|error| at(path, error))? != 1 {
+        return Err(at(path, "is another file as well"));
+    }
+    let end = std::time::Instant::now() + patience;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Lock(file)),
+            Err(TryLockError::Error(error)) => return Err(at(path, error)),
+            Err(TryLockError::WouldBlock) if std::time::Instant::now() >= end => {
+                let mut who = String::new();
+                let _ = file.take(20).read_to_string(&mut who);
+                return Err(format!(
+                    "another ragon-rescue is at work on the containers (process {}). Nothing was changed; try again when it is done",
+                    who.trim()
+                ));
+            }
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Lock {
+    /// Write the number of this program into the file, for whoever waits. Only when all that is read beside
+    /// it is known to be ours.
+    pub(crate) fn sign(&mut self, path: &Path) -> Result<()> {
+        let who = std::process::id().to_string();
+        self.0
+            .set_len(0)
+            .and_then(|()| self.0.write_all(who.as_bytes()))
+            .map_err(|error| at(path, error))
+    }
 }
 
 pub(crate) fn take(file: File, path: &Path) -> Result<Lock> {
@@ -690,5 +758,43 @@ mod tests {
         atomic_write(&record, b"new").unwrap();
         assert_eq!(fs::read_to_string(&victim).unwrap(), "kept");
         assert_eq!(fs::read_to_string(&record).unwrap(), "new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_name_that_is_not_there_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("record.json");
+        assert!(is_gone(&path));
+        std::os::unix::fs::symlink("nothing", &path).unwrap();
+        assert!(!is_gone(&path), "a link to nothing");
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "{}").unwrap();
+        assert!(!is_gone(&path));
+        assert!(!is_gone(&path.join("below")), "not looked at");
+    }
+
+    /// Each lock is opened this way, also `update.lock` and those of the services.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_is_a_plain_file_or_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let (other, path) = (folder.path().join("other"), folder.path().join("lock"));
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        open_lock(&path).unwrap_err();
+        assert!(!other.exists(), "made through the link");
+        fs::write(&other, "kept").unwrap();
+        lock(&path).map(drop).unwrap_err();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "kept");
+        fs::remove_file(&path).unwrap();
+        let pipe = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(pipe.unwrap().success());
+        open_lock(&path).unwrap_err();
+        // Also when somebody reads from it.
+        let _reader = os::open_foreign(&path).unwrap();
+        open_lock(&path).unwrap_err();
+        fs::remove_file(&path).unwrap();
+        drop(lock(&path).unwrap());
+        drop(lock(&path).unwrap());
     }
 }

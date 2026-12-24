@@ -13,7 +13,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, type Attached } from "./ask";
 import * as bridge from "./bridge";
-import { needsNodeChoice, otherNodeChoices, pickable, primaryWait } from "./nodechoice";
+import { mayLackLocalNetwork, modelWait, needsNodeChoice, otherNodeChoices, pickable, primaryWait } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList, type StartNode } from "./StartRow";
 import { TitleRow } from "./TitleRow";
@@ -135,8 +135,9 @@ import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMen
 import { QuestionCard } from "./QuestionCard";
 import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
+import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, chipText, isGate, type AccountState, type AdminState } from "./account";
+import { accountView, chipText, isGate, nodeName, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -465,6 +466,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [pathMenu, setPathMenu] = useState<PathMenuState | null>(null);
   /** The first-run page (DESKTOP §16 B6), decided once the threads and preferences are read. */
   const [welcome, setWelcome] = useState(false);
+  const [installAsk, setInstallAsk] = useState<bridge.InstallQuestion | null>(null);
+  /** Its page was left with a primary chosen: not again before the next start, whatever reconnects. */
+  const installPutOff = useRef(false);
   /** Files from answers (DESKTOP §16 B30): the list of what Ask's questions' folders hold. */
   const [askFilesOpen, setAskFilesOpen] = useState(false);
   /** The plugin a `ragon://plugins/<id>` link named, shown first in Skills and tools › Plugins (DESKTOP §16 B19). */
@@ -770,7 +774,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       ]);
       dispatch({ type: "threads", list: list.data });
       setChatsRead(true);
-      if (showsWelcome(stored.welcomed, list.data.length, !POPOUT)) setWelcome(true);
+      const firstStart = showsWelcome(stored.welcomed, list.data.length, !POPOUT);
+      if (firstStart || (stored.installJoin && !POPOUT)) {
+        // A Mac or Windows node whose installer had nobody to ask (FRONTDOOR R2): its question comes first.
+        const question = HOST === "electron" ? await bridge.nodes.installQuestion().catch(() => null) : null;
+        // A join chosen earlier brings it back at each start until the machine is paired.
+        if (question?.ask && !installPutOff.current) setInstallAsk(question);
+        else if (question && !question.ask && stored.installJoin) void savePrefs(stored, { installJoin: false }).catch(notice);
+        if (firstStart) setWelcome(true);
+      }
       // The rest of the list, page by page (DESKTOP §16 B10): an older project no longer vanishes.
       if (list.nextCursor) {
         const first = list.nextCursor;
@@ -4459,7 +4471,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
           onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => setAccountPutAway(true)} />
       ) : null}
-      {welcome && !accountGate ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} onChoose={chooseWelcome} /> : null}
+      {!accountGate && installAsk ? (
+        <InstallQuestionPage question={installAsk} list={bridge.nodes.list}
+          save={(kind) => bridge.nodes.saveInstallKind(kind).then(() => undefined, notice)}
+          onDone={() => { setInstallAsk(null); if (prefs.installJoin) updatePrefs({ installJoin: false }); }}
+          onJoin={() => { installPutOff.current = true; setInstallAsk(null); updatePrefs({ installJoin: true }); }} />
+      ) : null}
+      {welcome && !accountGate && !installAsk ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} model={account ? { node: nodeName(account) || null, here: account.local } : undefined} onChoose={chooseWelcome} /> : null}
       {pathMenu ? (
         <PathMenu menu={pathMenu} canAttach={view === "work" && canCompose} canReveal={HOST === "electron"} onClose={closePathMenu}
           onAction={(action) => void pathAction(action, pathMenu.path)} />
@@ -4638,6 +4656,8 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void 
 export function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void }) {
   const log = [...props.stderr, ...props.protocolErrors, ...props.notices];
   const waits = props.state === "exited" ? null : primaryWait(props.stderr);
+  const { text, line } = useDesktopText();
+  const model = modelWait(props.stderr);
   return (
     <main className="startup">
       {props.modes}
@@ -4645,7 +4665,8 @@ export function StartupScreen(props: { modes: ReactNode; state: string; stderr: 
       <h1>{props.state === "exited" ? "The agent's server stopped" : "Starting Ragon…"}</h1>
       <p>{props.state === "exited"
         ? "ragon app-server exited. Its last messages are below."
-        : waits ?? "ragon app-server is waiting for the model server. A cold load takes a few minutes; `ragon-admin server start` starts it if it is stopped."}</p>
+        : waits ?? (model?.here ? text("startWaitsHere") : model ? line("startWaitsThere", { node: model.node }) : text("startWaits"))}</p>
+      {mayLackLocalNetwork(props.stderr) ? <p>{text("startNoLan")}</p> : null}
       <pre className="log">{log.join("\n") || "…"}</pre>
       {waits || (props.state === "exited" && needsNodeChoice(log)) ? <NodePicker /> : null}
       {props.state === "exited" ? <button className="primary" onClick={props.onRetry}>Start again</button> : null}
@@ -4741,7 +4762,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
       ))}
       {!props.plain && turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turnErrorText(turn.error.message)}</div> : null}
-      {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
+      {turn.stopped ? <div className="turn-note" role="status">{turn.stopped}</div> : turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
       {!props.plain && turn.diff ? (
         <details className="turn-diff">
           <summary>Changes in this turn</summary>

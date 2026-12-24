@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -22,21 +23,31 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
 # Kept by hand beside the engine's own list, so that a contract deleted there is noticed as well as a new one.
 REQUIRED = frozenset(
     {
+        "tiny_app_server",
         "tiny_chat",
         "tiny_chat_fields",
         "tiny_context_limit",
         "tiny_drafter",
+        "tiny_drafter_routes",
+        "tiny_http",
         "tiny_kv_pool",
         "tiny_memory_gate",
+        "tiny_repetition",
         "tiny_request_span",
         "tiny_sessions",
         "tiny_structured",
         "tiny_tokenizer",
     }
 )
+# The only cases that may fail, each with the bug that its strict xfail mark in the engine has to name. An entry goes
+# when the engine repairs the bug: a case without the mark, or one that passes, is refused.
+KNOWN_FAILURES = {
+    "tests/server/tiny_http.py::test_spec_stats_give_each_drafters_verify_time": 1314,
+}
 # One hold of the GPU lock lasts at most ten minutes. A run cut here is a partial record.
 HOLD_SECONDS = 570
 # CTest keeps 1,024 bytes of a passing test by default, too few to see what a contract did.
@@ -57,10 +68,58 @@ CUT = re.compile(
 # What CTest counts in a run that passed.
 TOTALS = {"tests": str(len(REQUIRED)), "failures": "0", "disabled": "0", "skipped": "0"}
 # Pytest reports each of these once for a case that ran.
-PHASES = ("setup", "call", "teardown")
+CALL = "call"
+PHASES = ("setup", CALL, "teardown")
 PASSED = "passed"
+# The plugin's word in a listing for a case with a strict xfail mark.
+MARKED = "marked"
 # Makes every pytest write down its cases. It has its own folder, so that nothing else gets on the import path.
 PLUGIN = Path(__file__).resolve().with_name("engine_hand_run_plugin") / "hand_run_cases.py"
+
+
+def checkout_key() -> str:
+    """The build key of this checkout's `ragon`, from the builder's own rule.
+
+    `ragon-admin codex build` writes it beside the program. The Codex source is named by its pin and need not be there.
+    """
+    pin = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD:codex"], text=True)
+    # The file alone: its package would import most of the product.
+    file = ROOT / "dreamference/runner/codex_branded_builder.py"
+    spec = importlib.util.spec_from_file_location("ragon_builder", file)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    named = {"source_commit": classmethod(lambda _: pin.strip())}
+    sys.path.insert(0, str(ROOT))  # the builder asks this checkout for its version
+    try:
+        return str(type("Checkout", (module.CodexBrandedBuilder,), named).build_key())
+    finally:
+        sys.path.remove(str(ROOT))
+
+
+def program_problem(key: str) -> str | None:
+    """Why a `ragon` built under `key` is not the program of this checkout, or None.
+
+    The builder's key covers every file the program is built from, so another commit with the same files will do.
+    """
+    if key == (own := checkout_key()):
+        return None
+    return f"stale: the ragon program has build key {key!r}, this checkout's is {own}"
+
+
+def record_moved(since: str, pin: str, records: Path) -> bool:
+    """Whether HEAD pins another engine than the commit `since`, or has another record of `pin`."""
+    paths = ["ragon-engine", str((records / pin).resolve())]
+    command = ["git", "-C", str(ROOT), "diff", "--quiet", since, "HEAD", "--", *paths]
+    code = subprocess.run(command, check=False).returncode
+    if code not in (0, 1):
+        sys.exit(f"::error::git cannot compare this commit with {since!r}")
+    return code == 1
+
+
+def checksum(results: bytes, pytests: bytes, key: str, program: str) -> str:
+    """The SHA-256 of what a record rests on: the two reports and the program's build key and SHA-256."""
+    return hashlib.sha256(results + pytests + f"{key} {program}\n".encode()).hexdigest()
 
 
 def contracts(registered: Path) -> list[str]:
@@ -112,17 +171,31 @@ def processes(output: Path, engine: Path) -> list[tuple[list[str], int | None, l
         for name, node, phase, outcome in lines:
             path = Path(name)
             inside = path.is_relative_to(root)
-            shown = path.relative_to(root) if inside else f"outside the engine: {path.name}"
+            shown = (
+                path.relative_to(root).as_posix() if inside else f"outside the engine: {path.name}"
+            )
             reports.append([f"{shown}::{node}", phase, outcome])
         found.append((command, code, reports))
     return found
+
+
+def names_bug(outcome: str, bug: int) -> bool:
+    """Whether this is an expected failure whose reason starts with `bug`."""
+    return re.match(rf"xfail: bug #{bug}\b", outcome) is not None
+
+
+def as_expected(case: str, phase: str, outcome: str) -> bool:
+    """Whether a case may end a phase so: passed, or for a listed one failing in its call for its own bug."""
+    if phase == CALL and case in KNOWN_FAILURES:
+        return names_bug(outcome, KNOWN_FAILURES[case])
+    return outcome == PASSED
 
 
 def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
     """Every contract's cases as pytest node IDs from the engine's root, from its own files at `commit`.
 
     pytest's default discovery finds them, whatever a configuration file says; a deselected case is one too.
-    Exits when they cannot be read.
+    Exits when they cannot be read, or when a listed known failure is not marked as one there.
     """
     git = ["git", "-C", str(engine)]
     head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
@@ -145,7 +218,17 @@ def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
         found = processes(Path(output), engine)
     if listed.returncode or len(found) != 1:
         sys.exit(f"::error::pytest cannot list the engine's cases:\n{listed.stdout}{listed.stderr}")
-    names = [case for case, _, _ in found[0][2]]
+    names = [case for case, phase, _ in found[0][2] if phase != MARKED]
+    marks = {case: outcome for case, phase, outcome in found[0][2] if phase == MARKED}
+    if unmarked := [
+        f"bug #{bug}: {case}"
+        for case, bug in KNOWN_FAILURES.items()
+        if not names_bug(marks.get(case, ""), bug)
+    ]:
+        sys.exit(
+            f"::error::engine {commit} has no strict xfail mark for a case of KNOWN_FAILURES in "
+            f"scripts/engine_hand_run.py; {', '.join(unmarked)}"
+        )
     return {
         name: [case for case in names if case.startswith(f"tests/server/{name}.py::")]
         for name in sorted(REQUIRED)
@@ -153,7 +236,7 @@ def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
 
 
 def case_problem(runs: list[dict], expected: list[str]) -> str | None:
-    """Why a contract's pytest `runs` are not one that passed each `expected` case once, or None."""
+    """Why a contract's pytest `runs` are not one in which each `expected` case ended once as it must, or None."""
     if not expected:
         return "the engine has no cases for it"
     if len(runs) != 1:
@@ -164,7 +247,9 @@ def case_problem(runs: list[dict], expected: list[str]) -> str | None:
     if type(code) is not int or code != 0:
         return f"pytest's exit was {code!r}, not 0"
     if bad := [
-        f"{case} {outcome} in {phase}" for case, phase, outcome in reports if outcome != PASSED
+        f"{case} {outcome} in {phase}"
+        for case, phase, outcome in reports
+        if not as_expected(case, phase, outcome)
     ]:
         return ", ".join(bad)
     passed = Counter((case, phase) for case, phase, _ in reports)
@@ -227,11 +312,18 @@ def verdict(results: bytes, runs: list[dict], cases: dict[str, list[str]]) -> li
 
 
 def check(
-    records: Path, pin: str, named: str | None, digest: str | None, engine: Path
+    records: Path,
+    pin: str,
+    named: str | None,
+    digest: str | None,
+    engine: Path,
+    since: Iterable[str] = (),
 ) -> list[str]:
     """What keeps the recorded hand run from standing for `pin`; `named` and `digest` come from a manual start.
 
     The cases that pytest itself recorded are compared one for one with those of `engine`, a checkout of `pin`.
+    The program must be this checkout's unless a commit of `since` has this pin and record already: the launcher
+    changes many times a day under a pin that has landed.
     """
     if named is not None and named != pin:
         return [f"stale: the hand run named is of engine {named!r}, this commit pins {pin}"]
@@ -242,6 +334,7 @@ def check(
         commit, tests, recorded, code = (
             record[key] for key in ("engine_commit", "tests", "results_sha256", "ctest_exit")
         )
+        built, program = (str(record[key]) for key in ("ragon_build_key", "ragon_sha256"))
         listed = [str(name) for name in tests]
         runs = [
             {
@@ -262,14 +355,19 @@ def check(
     problems = []
     if commit != pin:
         problems.append(f"stale: the record is of engine {commit}, this commit pins {pin}")
-    actual = hashlib.sha256(results + pytests).hexdigest()
+    if stale := program_problem(built):
+        if all(record_moved(earlier, pin, records) for earlier in since):
+            problems.append(stale)
+        else:
+            sys.stdout.write(f"No fault, the pin and its record have landed before: {stale}\n")
+    actual = checksum(results, pytests, built, program)
     if recorded != actual:
         problems.append(
-            f"results.xml and pytest.json have SHA-256 {actual}, the record says {recorded}"
+            f"the run and its program have SHA-256 {actual}, the record says {recorded}"
         )
     if digest is not None and digest != actual:
         problems.append(
-            f"results.xml and pytest.json have SHA-256 {actual}, the manual start names {digest!r}"
+            f"the run and its program have SHA-256 {actual}, the manual start names {digest!r}"
         )
     if type(code) is not int or code != 0:
         problems.append(f"CTest's exit was {code!r}, not 0")
@@ -277,8 +375,8 @@ def check(
     return problems + verdict(results, runs, source_cases(engine, pin))
 
 
-def run(engine: Path, build: Path, records: Path) -> list[str]:
-    """Run every contract of a finished engine_server_build.sh on this machine's GPU.
+def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
+    """Run every contract of a finished engine_server_build.sh on this machine's GPU, with `program` as the `ragon`.
 
     Only a run that proves them all becomes a record. Another stays in the build directory, and the next run
     replaces it.
@@ -296,6 +394,16 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
         return [
             f"{records / commit} exists already; remove it first to record engine {commit} again"
         ]
+    if not program.is_file():
+        return [f"{program} is no file: name the built ragon program that tiny_app_server starts"]
+    program = program.resolve()
+    stamp = program.parent.parent / "build-key"
+    if not stamp.is_file():
+        return [f"{program} has no build-key: build it with `ragon-admin codex build`"]
+    key = stamp.read_text(encoding="utf-8").strip()
+    if stale := program_problem(key):
+        return [stale]
+    digest = hashlib.sha256(program.read_bytes()).hexdigest()
     # What cannot be checked afterwards is refused before the GPU is used.
     source_cases(engine, commit)
     attempts = build / "attempt"
@@ -315,7 +423,8 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
     output.mkdir()
     server = build / "server"
     started = datetime.now(UTC)
-    code = subprocess.run(command, cwd=server, env=environment(output), check=False).returncode
+    variables = environment(output) | {"RAGON_BIN": str(program)}
+    code = subprocess.run(command, cwd=server, env=variables, check=False).returncode
     finished = datetime.now(UTC)
     # CTest tells a test neither its name nor its row, so the registered command says whose pytest it was. Two
     # contracts with one command both get its process, and case_problem refuses both.
@@ -342,13 +451,15 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
         (socket.gethostname(), "gb10"),
     ):
         text, pytests = text.replace(private, public), pytests.replace(private, public)
-    (folder / "results.xml").write_text(text, encoding="utf-8")
-    (folder / "pytest.json").write_text(pytests, encoding="utf-8")
+    (folder / "results.xml").write_text(text, encoding="utf-8", newline="\n")
+    (folder / "pytest.json").write_text(pytests, encoding="utf-8", newline="\n")
     record = {
         "engine_commit": commit,
         "tests": contracts(build / "registered.json"),
-        "results_sha256": hashlib.sha256((text + pytests).encode()).hexdigest(),
+        "results_sha256": checksum(text.encode(), pytests.encode(), key, digest),
         "server_sha256": hashlib.sha256((build / "server/ragon-serve").read_bytes()).hexdigest(),
+        "ragon_build_key": key,
+        "ragon_sha256": digest,
         "ctest_exit": code,
         "started": started.isoformat(timespec="seconds"),
         "finished": finished.isoformat(timespec="seconds"),
@@ -379,15 +490,26 @@ def main(argv: list[str] | None = None) -> int:
     running.add_argument("engine", type=Path)
     running.add_argument("build", type=Path)
     running.add_argument("records", type=Path)
-    running.set_defaults(action=lambda args: run(args.engine, args.build, args.records))
+    running.add_argument("program", type=Path, help="the ragon program built from this checkout")
+    running.set_defaults(
+        action=lambda args: run(args.engine, args.build, args.records, args.program)
+    )
     checking = commands.add_parser("check", help="check the recorded hand run of an engine commit")
     checking.add_argument("records", type=Path)
     checking.add_argument("pin")
     checking.add_argument("engine", type=Path, help="a checkout of the engine at that commit")
     checking.add_argument("--named", help="the engine commit a manual start names")
     checking.add_argument("--sha256", help="the results checksum a manual start names")
+    checking.add_argument(
+        "--since",
+        action="append",
+        default=[],
+        help="a commit before the change under check: if one has this pin and record, the program is not compared",
+    )
     checking.set_defaults(
-        action=lambda args: check(args.records, args.pin, args.named, args.sha256, args.engine)
+        action=lambda args: check(
+            args.records, args.pin, args.named, args.sha256, args.engine, args.since
+        )
     )
     args = parser.parse_args(argv)
     problems = args.action(args)

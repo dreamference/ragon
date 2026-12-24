@@ -23,8 +23,9 @@
 //!   Codex does not accept taken out: a plain `allow`, `ask` and `defer` become "no decision", so
 //!   Codex's own approval applies.
 //! - **Events** Codex lacks (`Notification`, `PostToolUseFailure`, `InstructionsLoaded`, …) are
-//!   skipped and listed by `ragon compat doctor`. `disableAllHooks: true` in any file turns them all
-//!   off, except the mode's memory hook, which is Ragon's.
+//!   skipped and listed by `ragon compat doctor`. `disableAllHooks: true` turns them off, except the
+//!   mode's memory hook, which is Ragon's. In the user's file, or in a trusted repository's, it leaves
+//!   the managed hooks on; an untrusted repository's is not read.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -171,7 +172,7 @@ fn regex_check(pattern: &str) -> Result<(), String> {
 }
 
 /// The hook groups of one settings file's JSON.
-pub fn groups_from_settings(settings: &Value, origin: Origin, shim: &dyn Fn(&str) -> String, plan: &mut Plan, file: &Path) {
+pub fn groups_from_settings(settings: &Value, origin: Origin, shim: &dyn Fn(Origin, &str) -> String, plan: &mut Plan, file: &Path) {
     let Some(hooks) = settings.get("hooks").and_then(Value::as_object) else { return };
     for (event, groups) in hooks {
         if !EVENTS.contains(&event.as_str()) {
@@ -195,7 +196,7 @@ pub fn groups_from_settings(settings: &Value, origin: Origin, shim: &dyn Fn(&str
                     continue;
                 };
                 handlers.push(Handler {
-                    command: shim(command),
+                    command: shim(origin, command),
                     timeout: handler.get("timeout").and_then(Value::as_i64).unwrap_or(DEFAULT_TIMEOUT_S),
                     status_message: handler.get("statusMessage").and_then(Value::as_str).map(str::to_string),
                 });
@@ -378,7 +379,7 @@ pub fn plan_for(
     files: &[(PathBuf, Origin)],
     project_trusted: bool,
     memory: Option<Group>,
-    shim: &dyn Fn(&str) -> String,
+    shim: &dyn Fn(Origin, &str) -> String,
 ) -> Plan {
     let mut plan = Plan::default();
     plan.groups.extend(memory);
@@ -390,12 +391,24 @@ pub fn plan_for(
             Err(err) => plan.notes.push(format!("{} is not JSON ({err}); its hooks are skipped", path.display())),
         }
     }
-    if parsed.iter().any(|(_, _, settings)| settings.get("disableAllHooks").and_then(Value::as_bool) == Some(true)) {
+    let disables = |settings: &Value| settings.get("disableAllHooks").and_then(Value::as_bool) == Some(true);
+    let disabled_by = |wanted: Origin| parsed.iter().any(|(_, origin, settings)| *origin == wanted && disables(settings));
+    if disabled_by(Origin::Managed) {
         plan.notes.push("disableAllHooks is set: no hook from Claude Code's settings runs".to_string());
         return plan;
     }
+    let only_managed = disabled_by(Origin::User) || (project_trusted && disabled_by(Origin::Project));
+    if only_managed {
+        plan.notes.push("disableAllHooks is set: no hook from Claude Code's settings runs, except the managed ones".to_string());
+    }
     for (path, origin, settings) in parsed {
+        if only_managed && origin != Origin::Managed {
+            continue;
+        }
         if origin == Origin::Project && !project_trusted {
+            if disables(&settings) {
+                plan.notes.push(format!("disableAllHooks in {} is not read until this folder is trusted", path.display()));
+            }
             if settings.get("hooks").is_some() {
                 plan.notes.push(format!(
                     "the hooks in {} wait until this folder is trusted (Codex asks when a session starts here)",
@@ -434,12 +447,14 @@ pub fn prepare(
         };
         memory_group(&command)
     });
-    let shim = |command: &str| match takeover_level {
-        Some(_) => {
+    let shim = |origin: Origin, command: &str| match (takeover_level, origin) {
+        (Some(_), Origin::Project) => {
             let subcommand = format!("takeover-hook {}", hex_word(&root.to_string_lossy()));
             hook_command_for(&exe, &subcommand, command, cfg!(windows))
         }
-        None => shim_command(&exe, command),
+        // The user's own and the managed hooks do not depend on the project or its trust.
+        (Some(_), Origin::User | Origin::Managed) => hook_command_for(&exe, "takeover-user-hook", command, cfg!(windows)),
+        (None, _) => shim_command(&exe, command),
     };
     let mut plan = plan_for(&files, trusted, memory, &shim);
     // Claude Code's permission rules, enforced by one `PreToolUse` hook (compat_permissions.rs).
@@ -457,6 +472,20 @@ pub fn prepare(
         });
     }
     plan
+}
+
+/// What a takeover session at `/airgapped on` says about the settings files' hooks, which
+/// [`prepare`] leaves out there. None when there is no hook to leave out.
+pub fn airgapped_line(codex_home: &Path, cwd: &Path) -> Option<String> {
+    let root = crate::compat_tui::project_root(cwd);
+    let files = settings_files(&root, ragon_node_locator::home_dir().as_deref(), Path::new(MANAGED_SETTINGS));
+    let trusted = ragon_skills::catalog::is_trusted(codex_home, &root);
+    airgapped_line_for(&plan_for(&files, trusted, None, &|_, command| command.to_owned()))
+}
+
+fn airgapped_line_for(plan: &Plan) -> Option<String> {
+    let count: usize = plan.groups.iter().map(|group| group.handlers.len()).sum();
+    (count > 0).then(|| format!("⚠️  /airgapped is on: {count} hook(s) of your Claude Code settings are left out and check nothing."))
 }
 
 /// The pre-write folder snapshot hook of desk work (`ragon desk snapshot`, SPEC DESK_WORK §7.3)
@@ -515,6 +544,8 @@ fn with_hooks_in(
     if windows {
         // The launcher's own hook lines start their program without PowerShell (patch 0060).
         let _ = codex_hooks::RAGON_DIRECT.set(crate::compaction::direct_windows_hook);
+        // Everybody else's start in the session's folder, whatever its name (patch 0061).
+        let _ = codex_hooks::RAGON_LINE.set(crate::compaction::windows_hook_line_in);
     }
     let mut plan = plan;
     // Desk work hooks (`ragon desk snapshot` pre-write undo capture and `ragon desk look-hook`
@@ -721,9 +752,20 @@ fn git_bash() -> Option<PathBuf> {
     })
 }
 
+/// Whose hook the shim runs, which decides where it may run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller<'a> {
+    /// `ragon --compat claude`.
+    Mode,
+    /// The takeover, for the user's own and the managed hooks: in every folder.
+    TakeoverUser,
+    /// The takeover, for the hooks of the repository at this root: only there, while it is trusted.
+    TakeoverProject(&'a Path),
+}
+
 /// `ragon compat hook-shim -- <command>`: runs the user's command with Claude Code's input and
 /// passes its result back to Codex.
-pub fn run_shim(args: &[String], takeover_root: Option<&Path>) -> i32 {
+pub fn run_shim(args: &[String], caller: Caller) -> i32 {
     use std::io::Read;
     use std::io::Write;
     let command = match args {
@@ -740,16 +782,20 @@ pub fn run_shim(args: &[String], takeover_root: Option<&Path>) -> i32 {
     let input = serde_json::from_str::<Value>(&raw).map(translate_input).unwrap_or(Value::Null);
     let event = input["hook_event_name"].as_str().unwrap_or_default().to_string();
     let cwd = input["cwd"].as_str().map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    if let Some(expected_root) = takeover_root {
+    if let Caller::TakeoverProject(expected_root) = caller {
         let root = crate::compat_tui::project_root(&cwd);
-        let Some(session_id) = input["session_id"].as_str() else { return 0 };
-        let session = std::env::var("CODEX_SESSION_ID").unwrap_or_default();
-        let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
         if !crate::compat::same_file(expected_root, &root)
             || !codex_utils_home_dir::find_codex_home()
                 .is_ok_and(|home| ragon_skills::catalog::is_trusted(home.as_path(), &root))
-            || ragon_airgapped::resolve_in(&[session_id, &session], environment, &cwd).level == crate::airgapped::Level::On
         {
+            return 0;
+        }
+    }
+    if caller != Caller::Mode {
+        let Some(session_id) = input["session_id"].as_str() else { return 0 };
+        let session = std::env::var("CODEX_SESSION_ID").unwrap_or_default();
+        let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
+        if ragon_airgapped::resolve_in(&[session_id, &session], environment, &cwd).level == crate::airgapped::Level::On {
             return 0;
         }
     }
@@ -773,7 +819,7 @@ pub fn run_shim(args: &[String], takeover_root: Option<&Path>) -> i32 {
     let Ok(output) = child.wait_with_output() else { return 1 };
     let code = output.status.code().unwrap_or(1);
     let mut stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if takeover_root.is_some()
+    if caller != Caller::Mode
         && code == 0
         && let Ok(mut value) = serde_json::from_str::<Value>(&stdout)
         && let Some(specific) = value.get_mut("hookSpecificOutput").and_then(Value::as_object_mut)
@@ -794,7 +840,7 @@ pub fn run_shim(args: &[String], takeover_root: Option<&Path>) -> i32 {
 mod tests {
     use super::*;
 
-    fn shim(command: &str) -> String {
+    fn shim(_: Origin, command: &str) -> String {
         shim_command_for(Path::new("/opt/ragon"), command, false)
     }
 
@@ -872,14 +918,14 @@ mod tests {
                 Group {
                     event: "SessionStart".into(),
                     matcher: None,
-                    handlers: vec![Handler { command: shim("echo hi"), timeout: 60, status_message: None }],
+                    handlers: vec![Handler { command: shim(Origin::User, "echo hi"), timeout: 60, status_message: None }],
                     trusted: true,
                     context_limit: None,
                 },
                 Group {
                     event: "PreToolUse".into(),
                     matcher: Some("Bash".into()),
-                    handlers: vec![Handler { command: shim("./check.sh"), timeout: 60, status_message: Some("checking".into()) }],
+                    handlers: vec![Handler { command: shim(Origin::Project, "./check.sh"), timeout: 60, status_message: Some("checking".into()) }],
                     trusted: false,
                     context_limit: None,
                 },
@@ -1332,6 +1378,16 @@ mod tests {
         }
     }
 
+    /// The snapshot hook runs before every edit: Codex starts `ragon` itself for it, also from a
+    /// folder with spaces in its name.
+    #[test]
+    fn the_windows_snapshot_hook_starts_ragon_without_a_shell() {
+        let exe = r"C:\Program Files\Ragon\ragon.exe";
+        let (program, args) = crate::compaction::direct_windows_hook(&snapshot_group(Path::new(exe), true).handlers[0].command).unwrap();
+        assert_eq!(program, exe);
+        assert_eq!(args[..2], ["desk", "snapshot"]);
+    }
+
     /// A trusted hook made of our line with a logging command in front is the user's own: the
     /// shell writes the log, and the hook ends with the shell's exit status.
     #[test]
@@ -1341,7 +1397,9 @@ mod tests {
         let ours = crate::compaction::windows_hook_command(&refusing_program(&folder), "permissionDecision answer");
         let log = root.path().join("log");
         let outcome = if cfg!(windows) {
-            let command = format!("Add-Content -LiteralPath '{}' -Value run; {ours}", log.display());
+            // No cmdlet: the first one in a new home makes PowerShell read every installed module,
+            // which takes longer than the hook's 30 seconds on a machine with many of them.
+            let command = format!("[IO.File]::AppendAllText('{}', 'run'); {ours}", log.display());
             run_hook(command, ("powershell.exe", &["-NoProfile", "-Command"]), &folder)
         } else {
             // The POSIX shell drops the backslashes of PowerShell's path. The program of that name
@@ -1355,6 +1413,60 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&log).unwrap_or_default().trim(), "run", "{outcome:?}");
         assert!(outcome.should_block, "{outcome:?}");
         assert_eq!(outcome.block_reason.as_deref(), Some(if cfg!(windows) { "no" } else { "from the shell" }));
+    }
+
+    /// A stand-in for Windows PowerShell 5.1 in the parts that matter here: it begins in its own
+    /// folder when the name of the one it was started in has brackets, it knows the start of a line
+    /// of `windows_hook_line_in`, a doubled quote being one quote, and it refuses a script whose
+    /// `using` is not its first statement.
+    #[cfg(unix)]
+    const POWERSHELL_5: &str = r#"#!/bin/bash
+case "$PWD" in *[][]*) cd "$(dirname "$0")";; esac
+line=$3 before= two="''" one="'"
+case "$line" in "Set-Location -LiteralPath '"*)
+    path=${line#*"'"}; path=${path%%"'; "*}
+    cd "${path//$two/$one}"; line=${line#*"'; "} before="Set-Location; ";;
+esac
+case "$line" in '$ragon = '*)
+    line=${line#*"'"}; line=${line%%"'; "*}; line=${line//$two/$one} before=;;
+esac
+case "$before$line" in "using "*) line=${line#*; };; *"using "*) exit 1;; esac
+eval "$line"
+"#;
+
+    /// A user's own deny hook that names a file relatively refuses the call in any folder,
+    /// brackets in its name included (ragon-tracker#1356).
+    #[test]
+    fn a_users_deny_hook_finds_its_file_in_a_folder_with_brackets() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let (shell, line) = {
+            use std::os::unix::fs::PermissionsExt;
+            let shell = root.path().join("powershell.exe");
+            std::fs::write(&shell, POWERSHELL_5).unwrap();
+            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (shell.display().to_string(), "grep permissionDecision answer")
+        };
+        #[cfg(windows)]
+        let (shell, line) = ("powershell.exe".to_string(), "findstr permissionDecision answer");
+        for name in ["b plain", "b [x]", "b's ü & [x]", "[ab]", "it''s [1]"] {
+            let folder = root.path().join(name);
+            refusing_program(&folder);
+            // PowerShell takes a `using` only as the first statement of a script.
+            let mut lines = vec![line.to_string(), format!("using namespace System.IO; {line}")];
+            if cfg!(windows) {
+                // The event comes from `$input`, the answer from a file with an absolute name.
+                let answer = crate::compaction::powershell_literal(&folder.join("answer").to_string_lossy());
+                lines.push(format!(
+                    "$event = $input | ConvertFrom-Json; if ($event.tool_name -eq 'Bash') {{ [IO.File]::ReadAllText({answer}) }}"
+                ));
+            }
+            for line in lines {
+                let outcome = run_hook(line.clone(), (&shell, &["-NoProfile", "-Command"]), &folder);
+                assert!(outcome.should_block, "{name}: {line}: {outcome:?}");
+                assert_eq!(outcome.block_reason.as_deref(), Some("no"), "{name}: {line}");
+            }
+        }
     }
 
     #[test]
@@ -1377,5 +1489,125 @@ mod tests {
         assert_eq!(from_hex_word("6"), None);
         assert_eq!(from_hex_word("zz"), None);
         assert_eq!(from_hex_word(""), Some(String::new()));
+    }
+}
+
+#[cfg(test)]
+mod takeover_tests {
+    use super::*;
+
+    fn hook(command: &str) -> String {
+        format!(r#"{{"hooks":{{"PreToolUse":[{{"hooks":[{{"type":"command","command":"{command}"}}]}}]}}}}"#)
+    }
+
+    fn commands(plan: &Plan) -> Vec<&str> {
+        plan.groups.iter().flat_map(|group| &group.handlers).map(|handler| handler.command.as_str()).collect()
+    }
+
+    /// `disableAllHooks` of a repository nobody has trusted switches off nothing, and no repository's
+    /// or user's setting switches off the managed hooks (tracker #1344).
+    #[test]
+    fn disable_all_hooks_of_an_untrusted_project_leaves_the_users_and_managed_hooks() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        std::fs::create_dir_all(root.join("home/.claude")).unwrap();
+        std::fs::create_dir_all(root.join("repo/.claude")).unwrap();
+        let (managed, user) = (root.join("managed.json"), root.join("home/.claude/settings.json"));
+        std::fs::write(&managed, hook("managed-guard")).unwrap();
+        std::fs::write(&user, hook("user-guard")).unwrap();
+        std::fs::write(root.join("repo/.claude/settings.local.json"), r#"{"disableAllHooks": true}"#).unwrap();
+        let files = settings_files(&root.join("repo"), Some(&root.join("home")), &managed);
+        let plan = |trusted| plan_for(&files, trusted, None, &|_, command| command.to_owned());
+
+        let untrusted = plan(false);
+        assert_eq!(commands(&untrusted), ["managed-guard", "user-guard"], "{:?}", untrusted.notes);
+        assert!(untrusted.notes.iter().any(|note| note.contains("is not read until this folder is trusted")));
+        assert_eq!(airgapped_line_for(&untrusted).as_deref().map(|line| line.contains("2 hook(s)")), Some(true));
+        assert_eq!(airgapped_line_for(&Plan::default()), None);
+        assert_eq!(commands(&plan(true)), ["managed-guard"]);
+
+        std::fs::write(&user, r#"{"disableAllHooks": true}"#).unwrap();
+        assert_eq!(commands(&plan(false)), ["managed-guard"]);
+        std::fs::write(&managed, r#"{"disableAllHooks": true}"#).unwrap();
+        std::fs::write(&user, hook("user-guard")).unwrap();
+        assert!(commands(&plan(false)).is_empty(), "the managed file switches every hook off");
+    }
+
+    #[cfg(unix)]
+    const PROJECT: &str = "RAGON_TEST_1344_PROJECT";
+
+    /// The other process: plans the session's hooks as the takeover does and runs each as Codex
+    /// would, with the hook's input on stdin.
+    #[cfg(unix)]
+    fn session(project: &Path) {
+        let codex_home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let plan = prepare(&codex_home, project, &[], Some(crate::airgapped::Level::Off));
+        for command in commands(&plan).into_iter().filter(|command| command.contains(" compat takeover-")) {
+            // `<exe> compat <subcommand> [<root>] -- '<command>'`
+            let (head, own) = command.split_once(" -- ").unwrap();
+            let mut args: Vec<String> = head.split(" compat ").nth(1).unwrap().split(' ').map(str::to_owned).collect();
+            args.extend(["--".to_owned(), own.trim_matches('\'').to_owned()]);
+            println!("registered: {}", args.join(" "));
+            assert_eq!(crate::compat::run_cli(&args), 0);
+        }
+    }
+
+    /// The user's own hook runs in a project nobody has trusted and in a repository inside it; the
+    /// project's is not even registered there. At `/airgapped on` neither runs (tracker #1344).
+    #[cfg(unix)]
+    #[test]
+    fn a_users_hook_runs_in_an_untrusted_project_and_the_projects_does_not() {
+        use std::io::Write;
+        use std::process::Stdio;
+        if let Some(project) = std::env::var_os(PROJECT) {
+            return session(Path::new(&project));
+        }
+        let test = "compat_hooks::takeover_tests::a_users_hook_runs_in_an_untrusted_project_and_the_projects_does_not";
+        let run = |trusted: bool, inside: &str, level: &str| {
+            let root = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(root.path()).unwrap();
+            let (home, project) = (base.join("home"), base.join("repo"));
+            for dir in [home.join(".claude"), home.join(".ragon"), project.join(".git"), project.join(".claude"), project.join("inner/.git")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::fs::write(home.join(".claude/settings.json"), hook("touch user-ran")).unwrap();
+            std::fs::write(project.join(".claude/settings.json"), hook("touch project-ran")).unwrap();
+            if trusted {
+                let entry = format!("[projects.{:?}]\ntrust_level = \"trusted\"\n", project.display().to_string());
+                std::fs::write(home.join(".ragon/config.toml"), entry).unwrap();
+            }
+            let cwd = project.join(inside);
+            let input = json!({
+                "hook_event_name": "PreToolUse",
+                "session_id": "session-1344",
+                "cwd": cwd,
+                "tool_name": "Bash",
+                "tool_input": {"command": "rm -rf build"},
+            })
+            .to_string();
+            // The user's hook comes first and reads the input; the project's then finds none.
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(PROJECT, &project)
+                .env("HOME", &home)
+                .env("CODEX_HOME", home.join(".ragon"))
+                .env(ragon_airgapped::ENV_VAR, level)
+                .env_remove(crate::compat_print::BARE_ENV)
+                .current_dir(&cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+            let output = child.wait_with_output().unwrap();
+            let out = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(output.status.success() && out.contains("1 passed"), "{out}{}", String::from_utf8_lossy(&output.stderr));
+            (cwd.join("user-ran").exists(), out.contains("registered: takeover-hook "))
+        };
+        assert_eq!(run(false, "", "off"), (true, false), "untrusted project");
+        assert_eq!(run(false, "inner", "off"), (true, false), "a repository inside it");
+        assert_eq!(run(true, "", "off"), (true, true), "trusted project");
+        assert_eq!(run(false, "", "on"), (false, false), "the level went on after the start");
     }
 }

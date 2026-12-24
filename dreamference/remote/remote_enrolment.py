@@ -1,9 +1,8 @@
-"""Enrolling a client, on the LAN, with an eight-digit code (specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §4.1).
+"""Enrolling a client, on the LAN, with a pinned TLS connection (specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §4.1).
 
 `ragon-admin remote code` prints a code and listens on the node's LAN for ten minutes, for one
-client. The client (`ragon node remote join --code …`) proves it knows the code without sending it,
-and the node proves the same back over the bundle it returns, so neither a passer-by on the LAN
-nor someone answering in the node's place can complete the exchange without the code:
+client. The client (`ragon node remote join --code …`) checks the certificate fingerprint in
+the code before it sends its proof over TLS 1.3. The node authenticates the returned bundle:
 
     client → node   POST /ragon/enrol  {"nonce": <32 hex>, "proof": HMAC(code, "ragon-enrol-client|" + nonce),
                                             "client": <host name>}
@@ -15,24 +14,31 @@ overlay's domain, the node's overlay name and id, and a setup key minted for thi
 ten minutes. A wrong proof costs one of ten attempts; the tenth withdraws the code. The listener
 refuses a request from an address that is not on a private network or that is in the overlay's
 range (RFC 6598), so enrolment cannot be done from outside or through the overlay itself.
-
-What this does not stop, stated: a device on the LAN that sees the exchange learns the setup key,
-which is spent by the client within seconds and is worth nothing after ten minutes; it cannot learn
-the code from the proof except by trying all 10^8 codes against it, by which time the code is spent.
 """
 
+import base64
 import hashlib
 import hmac
 import ipaddress
 import json
 import secrets
+import socket
+import ssl
+import tempfile
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import Any, Final
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from dreamference.remote.remote_settings import CODE_ATTEMPTS, CODE_MINUTES, ENROL_PATH, ENROL_PORT
 
+PAIRING_NAME: Final[str] = "pairing.invalid"
 CLIENT_LABEL: Final[str] = "ragon-enrol-client|"
 SERVER_LABEL: Final[str] = "ragon-enrol-server|"
 OVERLAY_RANGE: Final = ipaddress.ip_network("100.64.0.0/10")
@@ -47,7 +53,15 @@ HTTP_OK: Final[int] = 200
 HTTP_UNAUTHORIZED: Final[int] = 401
 HTTP_FORBIDDEN: Final[int] = 403
 HTTP_NOT_FOUND: Final[int] = 404
+HTTP_UPGRADE: Final[int] = 426
 HTTP_ERROR: Final[int] = 500
+# The first byte of a TLS connection (a handshake record).
+TLS_HANDSHAKE: Final[bytes] = b"\x16"
+OLDER_CLIENT: Final[str] = "older-client"
+OLDER_CLIENT_ANSWER: Final[str] = (
+    "this node needs the full pairing code. Update Ragon on this computer, make a new code on "
+    "the node, then run the command it shows"
+)
 
 
 class RemoteEnrolment:
@@ -61,6 +75,42 @@ class RemoteEnrolment:
             str: Eight random digits.
         """
         return f"{secrets.randbelow(10**8):08d}"
+
+    @classmethod
+    def pairing_tls(cls) -> tuple[ssl.SSLContext, str]:
+        """Create the TLS context and certificate pin for one protected pairing window."""
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, PAIRING_NAME)])
+        now = datetime.now(UTC)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=1))
+            .not_valid_after(now + timedelta(minutes=CODE_MINUTES))
+            .add_extension(
+                x509.SubjectAlternativeName([x509.DNSName(PAIRING_NAME)]), critical=False
+            )
+            .sign(key, hashes.SHA256())
+        )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        with tempfile.TemporaryDirectory() as directory:
+            cert_file = Path(directory) / "cert.pem"
+            key_file = Path(directory) / "key.pem"
+            cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+            key_file.write_bytes(
+                key.private_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption(),
+                )
+            )
+            context.load_cert_chain(cert_file, key_file)
+        pin = base64.urlsafe_b64encode(cert.fingerprint(hashes.SHA256())).decode().rstrip("=")
+        return context, pin
 
     @classmethod
     def mac(cls, code: str, message: str) -> str:
@@ -186,6 +236,54 @@ class RemoteEnrolment:
         return HTTP_OK, answer
 
     @classmethod
+    def refuse_older_client(
+        cls, code: str, request: dict[str, Any], state: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """Refuses a request that came without TLS, as an older client sends it.
+
+        Args:
+            code: The eight digits.
+            request: The client's JSON.
+            state: `failures` and `outcome`, updated in place; a request that used the code ends it.
+
+        Returns:
+            tuple[int, dict[str, Any]]: The HTTP status and the JSON answer.
+        """
+        cls.respond(code, request, lambda client: {}, state)
+        if state["outcome"] not in (None, "withdrawn"):
+            state["outcome"] = OLDER_CLIENT
+        return HTTP_UPGRADE, {ERROR_KEY: OLDER_CLIENT_ANSWER}
+
+    class _ProtectedPairingServer(HTTPServer):
+        """Wrap each accepted LAN connection under the pairing window's deadline."""
+
+        def __init__(
+            self,
+            address: tuple[str, int],
+            handler: type[BaseHTTPRequestHandler],
+            context: ssl.SSLContext,
+            deadline: float,
+        ) -> None:
+            super().__init__(address, handler)
+            self.context = context
+            self.deadline = deadline
+
+        def get_request(self) -> tuple[socket.socket, Any]:
+            connection, address = super().get_request()
+            try:
+                remaining = self.deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ConnectionAbortedError
+                connection.settimeout(min(REQUEST_TIMEOUT_S, remaining))
+                first = connection.recv(1, socket.MSG_PEEK)
+                if first and first != TLS_HANDSHAKE:
+                    return connection, address  # an older client: the handler refuses it
+                return self.context.wrap_socket(connection, server_side=True), address
+            except OSError:
+                connection.close()
+                raise ConnectionAbortedError from None
+
+    @classmethod
     def serve(
         cls,
         code: str,
@@ -193,6 +291,8 @@ class RemoteEnrolment:
         port: int = ENROL_PORT,
         minutes: int = CODE_MINUTES,
         host: str = "",
+        *,
+        tls: ssl.SSLContext,
     ) -> str:
         """Listens for one enrolment.
 
@@ -202,11 +302,14 @@ class RemoteEnrolment:
             port: The port.
             minutes: How long the code is valid.
             host: The address to bind; every IPv4 interface by default (the LAN check is per request).
+            tls: The TLS context for the issued certificate pin.
 
         Returns:
-            str: `enrolled:<client>`, `expired` or `withdrawn` (ten wrong proofs).
+            str: `enrolled:<client>`, `expired`, `withdrawn` (ten wrong proofs) or `older-client`.
         """
         state: dict[str, Any] = {"failures": 0, "outcome": None}
+
+        deadline = time.monotonic() + minutes * 60
 
         class Handler(BaseHTTPRequestHandler):
             timeout = REQUEST_TIMEOUT_S
@@ -236,15 +339,17 @@ class RemoteEnrolment:
                     request = json.loads(self.rfile.read(length) or b"{}")
                 except (ValueError, OSError):
                     request = {}
-                self._send(
-                    *cls.respond(
-                        code, request if isinstance(request, dict) else {}, make_bundle, state
-                    )
-                )
+                if time.monotonic() >= deadline:
+                    self._send(HTTP_FORBIDDEN, {ERROR_KEY: "the enrolment code expired"})
+                    return
+                request = request if isinstance(request, dict) else {}
+                if not isinstance(self.connection, ssl.SSLSocket):
+                    self._send(*cls.refuse_older_client(code, request, state))
+                    return
+                self._send(*cls.respond(code, request, make_bundle, state))
 
-        server = HTTPServer((host, port), Handler)
+        server = cls._ProtectedPairingServer((host, port), Handler, tls, deadline)
         server.timeout = 1
-        deadline = time.monotonic() + minutes * 60
         try:
             while state["outcome"] is None and time.monotonic() < deadline:
                 server.handle_request()

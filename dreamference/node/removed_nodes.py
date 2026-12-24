@@ -5,7 +5,8 @@ A node is removed at once, also one that is off or lost. What is still open is k
 host key. The steps, in their order: `list`, the other nodes get the new revocation list; `row`, the
 gate loses the node; `node`, the node confirms that it deleted the cluster's secrets. Each is struck
 out when it is done, and `ragon-admin node check` resumes the others every minute. When the node
-confirmed, its step becomes `pin`: this machine forgets its host key, and asks it nothing more.
+confirmed, its step becomes `pin`: this machine forgets its host key, and asks it nothing more. Before
+that each other account of the node that may have this machine's key has to drop it (`KeyAccounts`).
 
 The entry is written before the certificate is revoked and before the pairing record goes, so a
 removal that is cut off anywhere is known. As long as it exists the node gets no certificate
@@ -24,13 +25,16 @@ from typing import Any, Final
 
 from dreamference.node.cluster_tls import MAC_SERVICE_DIRECTORY, ClusterTls
 from dreamference.node.door_node_list import DoorNodeList
+from dreamference.node.key_accounts import NODE, PIN, STEPS, KeyAccounts
 from dreamference.node.node_certificate import FAILURES, NODE_TIMEOUT_S, NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_leave import LEAVE_PURPOSE, OTHER_PAIRING
 from dreamference.node.node_pairing import (
     FORCED_COMMAND_REFUSAL_EXIT,
-    PERMISSION_DENIED,
+    KEY_COMMENT,
     PIN_IN_USE,
+    SSH_FAILED,
+    UNPAIRED,
     NodePairing,
 )
 from dreamference.node.node_settings import PAIRING_ID
@@ -39,11 +43,8 @@ LEAVE_OPERATION: Final[str] = "cluster-leave"
 UNPAIR_OPERATION: Final[str] = "unpair"
 LIST: Final[str] = "list"
 ROW: Final[str] = "row"
-NODE: Final[str] = "node"
-PIN: Final[str] = "pin"  # takes the place of `node` once that confirmed
-STEPS: Final[str] = "open"  # those that are not done yet
 REMOVAL: Final[str] = "removal"  # one removal of a node, of all it ever had
-# How long the other nodes may take for the new list; those that miss it get it from the daily run.
+# How long the other nodes may take for the new list; the daily run repeats it to those that miss it.
 SEND_S: Final[float] = 30.0
 # How long a pairing may take. Until then an open removal waits for it.
 PAIRING_S: Final[float] = 600.0
@@ -51,15 +52,26 @@ REASON: Final[str] = "why"
 READ: Final[str] = "read"  # a person has the reason; it goes with the last step
 REMOVED_AT: Final[str] = "removed_at"
 MAX_REASON: Final[int] = 200
+LEFT: Final[str] = "left"  # what a node prints once it has left (`NodeLeave.serve`)
 NOT_REACHED: Final[str] = "it did not answer"
-PIN_LATER: Final[str] = "this machine still has its host key, and tries every minute to forget it"
+NO_REASON: Final[str] = "it did not say why"
+NOT_ASKED: Final[str] = "it was not asked yet"
+KEY_LEFT: Final[str] = (
+    f"to delete it, take the line that ends in {KEY_COMMENT} out of ~/.ssh/authorized_keys there"
+)
+PAIRED_NOW: Final[str] = "a pairing with it has begun, so it was not asked"
+NOT_CONFIRMED: Final[str] = "has not confirmed that it deleted the cluster's secrets"
+PIN_LATER: Final[str] = (
+    "this machine still has its host key; `ragon-admin node check` tries again to forget it"
+)
 PIN_HELD: Final[str] = (
     "a pairing with it has begun and may need its host key; try again in 10 minutes"
 )
 KEY_REFUSED: Final[str] = (
-    "it takes no request from this primary any more: it has left already, or was set up again"
+    "it takes no request from this primary any more: it may have left already, and its answer "
+    "was lost, or it was set up again; this machine cannot check which"
 )
-STILL_CERTIFIED: Final[str] = "it did not delete its certificate"
+STILL_CERTIFIED: Final[str] = "it did not confirm that its certificate is deleted"
 CANNOT: Final[str] = (
     "its release cannot delete the cluster's secrets by itself. On it, delete node.pem, node.key and "
     "trust.pem in ~/.local/share/dreamference/cluster-tls and ~/.config/dreamference/service-key. On a "
@@ -100,7 +112,11 @@ class RemovedNodes:
         One that was cut off while the node still had its pairing record is not among them: some of
         its keys may be valid still, and only `node remove` revokes those.
         """
-        return [each for each in cls.all() if each[STEPS] and not cls._still_paired(each)]
+        return [
+            each
+            for each in cls.all()
+            if (each[STEPS] or KeyAccounts.others(each)) and not cls._still_paired(each)
+        ]
 
     @staticmethod
     def _still_paired(removal: dict[str, Any]) -> bool:
@@ -147,15 +163,19 @@ class RemovedNodes:
 
     @classmethod
     def detach(cls, removal: dict[str, Any]) -> None:
-        """Ends the pairing of a node whose keys are revoked.
+        """Ends the pairing of a node whose keys are revoked, and the advisor stage set up with it.
 
         Raises:
-            OSError: The record could not be removed, or it is of a new pairing.
+            OSError: The stage does not stop, the record could not be removed, or it is of a new
+                pairing.
         """
         node_id = str(removal["node"])
-        with NodePairing.node_lock(node_id):
+
+        def still() -> None:
             if cls._stored(removal) is None:
                 raise OSError("the node was paired again meanwhile")
+
+        with NodePairing.stage_ended(removal, still):
             (NodePairing.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
             NodePairing.record_path(node_id).unlink(missing_ok=True)
 
@@ -198,6 +218,8 @@ class RemovedNodes:
             stored = cls._stored(removal)
             if stored is None or step not in stored[STEPS]:
                 return
+            if step == PIN and KeyAccounts.others(stored):
+                return  # they are asked over a connection that needs it
             if step == ROW:
                 DoorNodeList.forget(node_id)
             if step == PIN:
@@ -209,7 +231,8 @@ class RemovedNodes:
 
     @classmethod
     def _keep_or_end(cls, stored: dict[str, Any]) -> None:
-        if stored[STEPS] or (stored[REASON] and not stored.get(READ)):
+        unread = stored[REASON] and not stored.get(READ)
+        if stored[STEPS] or KeyAccounts.others(stored) or unread:
             cls._write(stored)
             return
         NodeCertificate.forget(stored["node"])
@@ -241,7 +264,7 @@ class RemovedNodes:
             if stored is not None:
                 if cls.unfinished_there(stored):
                     cls._drop_pin(stored)
-                cls._keep_or_end({**stored, STEPS: [], REASON: ""})
+                cls._keep_or_end({**KeyAccounts.given_up(stored), STEPS: [], REASON: ""})
 
     @classmethod
     def _drop_pin(cls, stored: dict[str, Any]) -> None:
@@ -271,11 +294,17 @@ class RemovedNodes:
             ValueError: As before.
         """
         from dreamference.node.node_pool_check import NodePoolCheck
+        from dreamference.node.old_way_nodes import OldWayNodes
 
         missed: list[str] = []
         due = [each for each in removals if LIST in each[STEPS]]
         if due:
-            others = [each for each in NodePairing.paired() if NodePairing.is_member(each["node"])]
+            # One that works the old way has no certificate and no list (FRONTDOOR R57).
+            others = [
+                each
+                for each in NodePairing.paired()
+                if NodePairing.is_member(each["node"]) and not OldWayNodes.waits(each)
+            ]
             sent = NodePoolCheck.each(
                 {each["node"]: partial(NodeCertificate.ensure, each) for each in others}, SEND_S
             )
@@ -310,14 +339,14 @@ class RemovedNodes:
                 does not; its next run looks again.
 
         Returns:
-            tuple[bool, str]: Whether it is done with, and what a person should know: why it is not,
-            or what is left to do by hand.
+            tuple[bool, str]: Whether it is done with, all its accounts too, and what a person should
+            know: why it is not, or what is left to do by hand.
         """
         try:
             with NodePairing.member_lock(removal["node"], wait=wait):
                 return cls._tell(removal)
         except BlockingIOError:
-            return False, NOT_REACHED
+            return False, NOT_ASKED
 
     @classmethod
     def _tell(cls, removal: dict[str, Any]) -> tuple[bool, str]:
@@ -330,15 +359,16 @@ class RemovedNodes:
                 # the entry since the caller read it, and what to do by hand is still to be said.
                 again = NODE in removal[STEPS] or NodePairing.is_member(removal["node"])
                 return True, "" if again else removal[REASON]
-            left, remark = NODE not in stored[STEPS], stored[REASON]
-            if not left:
-                left, remark = cls._ask(stored)
+            left, remark = cls._ask_accounts(stored)
             if left and NODE in stored[STEPS]:
                 cls.close(removal, NODE, remark)
         except FAILURES as error:
             left, remark = False, str(error) or type(error).__name__
         if not left:
             cls._note(removal, remark)
+            return False, remark
+        now = cls.now(removal)
+        if now is not None and KeyAccounts.others(now):
             return False, remark
         try:
             cls.close(removal, PIN)
@@ -347,28 +377,56 @@ class RemovedNodes:
         return True, remark
 
     @classmethod
-    def _ask(cls, removal: dict[str, Any]) -> tuple[bool, str]:
+    def now(cls, removal: dict[str, Any]) -> dict[str, Any] | None:
+        """Returns the entry of this removal as it is now; None once it is over or unreadable."""
+        try:
+            return cls._stored(removal)
+        except (OSError, ValueError, KeyError):
+            return None
+
+    @classmethod
+    def _ask_accounts(cls, removal: dict[str, Any]) -> tuple[bool, str]:
+        """Asks each account that may have the key; returns whether the node left, as `_ask`."""
+        if NODE not in removal[STEPS]:
+            if not cls._pairing_again(removal):
+                with NodePairing.others_asked(removal, NODE_TIMEOUT_S):
+                    pass
+            return True, removal[REASON]
         if cls._pairing_again(removal):
-            return False, NOT_REACHED
+            return False, PAIRED_NOW
+        with NodePairing.others_asked(removal, NODE_TIMEOUT_S):
+            return cls._ask(removal)
+
+    @classmethod
+    def _ask(cls, removal: dict[str, Any]) -> tuple[bool, str]:
         answer = cls._ask_to_leave(removal)
         if OTHER_PAIRING in (answer.stderr or "") and cls._take_pairing(
             removal, NodeCertificate.pairing_there(removal)
         ):
             answer = cls._ask_to_leave(removal)
-        if answer.returncode == 0:
-            return True, ""
+        if NodePairing.confirmed(answer, LEFT):
+            return True, cls._left_there(removal, answer)
         if answer.returncode == FORCED_COMMAND_REFUSAL_EXIT:
             # An older release, or a Mac or Windows node: it can only let go of this machine's key,
             # and takes no other request afterwards. So its certificate has to be gone first.
             if not NodeCertificate.withdraw(removal):
                 return False, STILL_CERTIFIED
             if cls._pairing_again(removal):
-                return False, NOT_REACHED
+                return False, PAIRED_NOW
             answer = NodePairing.run(removal, UNPAIR_OPERATION, timeout=NODE_TIMEOUT_S)
-            if answer.returncode == 0:
-                return True, CANNOT
+            if NodePairing.confirmed(answer, UNPAIRED):
+                return True, "; ".join([CANNOT, *filter(None, [cls._left_there(removal, answer)])])
         said = " ".join((answer.stderr or "").split())[-MAX_REASON:]
-        return False, KEY_REFUSED if PERMISSION_DENIED in said.lower() else said or NOT_REACHED
+        # 255 and a signal are of the ssh here: nobody knows then what the node did.
+        ended = 0 <= answer.returncode < SSH_FAILED
+        why = said or (NO_REASON if ended else NOT_REACHED)
+        return False, KEY_REFUSED if NodePairing.key_refused(answer) else why
+
+    @staticmethod
+    def _left_there(removal: dict[str, Any], answer: subprocess.CompletedProcess[str]) -> str:
+        """What is left to do by hand on a node that left, as a part of a sentence."""
+        said = NodePairing.left_over_there(str(removal["name"]), answer).removesuffix(".")
+        return said[:1].lower() + said[1:]
 
     @staticmethod
     def _ask_to_leave(removal: dict[str, Any]) -> subprocess.CompletedProcess[str]:
@@ -406,8 +464,9 @@ class RemovedNodes:
 
     @staticmethod
     def unfinished_there(removal: dict[str, Any]) -> bool:
-        """Tells whether the node has not confirmed yet, or this machine still has its host key."""
-        return NODE in removal[STEPS] or PIN in removal[STEPS]
+        """Tells whether an account has not confirmed yet, or this machine still has the host key."""
+        steps = removal[STEPS]
+        return NODE in steps or PIN in steps or bool(KeyAccounts.others(removal))
 
     @classmethod
     def lines(cls) -> list[str]:
@@ -419,16 +478,20 @@ class RemovedNodes:
         if cls._still_paired(removal):
             command = f"ragon-admin node remove {shlex.quote(removal['node'])}"
             return f"its removal was cut off. To finish it: {command}"
-        if NODE in removal[STEPS]:
+        accounts = NodePairing.accounts_said(removal, removal)
+        if NODE in removal[STEPS] or accounts:
+            asking = NODE in removal[STEPS]
+            own = f"it {NOT_CONFIRMED} ({removal[REASON] or NOT_ASKED})" if asking else ""
+            by_hand = "" if asking or removal.get(READ) else removal[REASON]
             return (
-                "removed, but the cluster's secrets are still on it "
-                f"({removal[REASON] or NOT_REACHED}). It is asked every minute to delete them. "
+                f"removed, but {'; '.join(filter(None, [own, by_hand, *accounts]))}. "
+                "`ragon-admin node check` asks it again. "
                 f"If it is gone for good: {cls.give_up_command(removal)}"
             )
         if removal[REASON] and not removal.get(READ):
             done = cls.give_up_command(removal)
             return f"removed, but {removal[REASON]}. To clear this line afterwards: {done}"
-        return "removed; the rest is done on this machine within a minute"
+        return "removed; `ragon-admin node check` does the rest on this machine"
 
     @staticmethod
     def give_up_command(removal: dict[str, Any]) -> str:

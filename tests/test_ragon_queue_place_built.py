@@ -7,7 +7,6 @@ loopback port holds the model request and says 2, then 1, then that the request 
 
 import json
 import os
-import pty
 import re
 import select
 import shutil
@@ -19,8 +18,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from conftest import profile_home
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 MODEL = "stand-in/queue-model"
@@ -32,6 +33,7 @@ DRAWN = re.compile(
 
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(RAGON),
     pytest.mark.skipif(os.name != "posix", reason="the terminal is a pty"),
 ]
 
@@ -125,9 +127,7 @@ def primary():
 @pytest.fixture
 def ragon(primary, request):
     """Starts `ragon` against the stand-in, in a home outside /tmp, where it makes its helpers."""
-    import pwd
-
-    cache = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache"
+    cache = profile_home() / ".cache"
     cache.mkdir(exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix="queue-place-", dir=cache)).resolve()  # the path it trusts
     request.addfinalizer(lambda: shutil.rmtree(base, ignore_errors=True))
@@ -220,6 +220,8 @@ def lines_shown(output):
 
 
 def test_the_terminal_shows_the_place(ragon, primary):
+    import pty
+
     ours, theirs = pty.openpty()
     pipes = {"stdin": theirs, "stdout": theirs, "stderr": theirs, "start_new_session": True}
     import fcntl

@@ -8,6 +8,8 @@
 // Same-origin requests to `/api/sync/`, with the page's own cookie; no app-server method, so the
 // bridge policy is unchanged. The desktop app has no hub of its own and shows none of this yet.
 
+import { NODE_SILENT } from "./store";
+
 /** A thread as the hub lists it (ragon-rs/web/src/sync_store.rs `ThreadView::listed`). */
 export interface SyncedThread {
   thread: string;
@@ -280,6 +282,8 @@ export interface LiveView {
   commands: Record<string, string>;
   /** The last `error` notification's message. */
   error: string | null;
+  /** Why Ragon stopped the last turn, and how to go on: the transcript does not have the line. */
+  stopped: string | null;
 }
 
 /** How long a finished turn waits for its end to reach the transcript. */
@@ -291,7 +295,7 @@ export function turnEnds(transcript: SyncedItem[]): number {
 }
 
 export function emptyLive(transcript: SyncedItem[]): LiveView {
-  return { base: turnEnds(transcript), turns: [], changes: {}, commands: {}, error: null };
+  return { base: turnEnds(transcript), turns: [], changes: {}, commands: {}, error: null, stopped: null };
 }
 
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === "object" ? value as Record<string, unknown> : {});
@@ -346,7 +350,7 @@ export function foldLive(view: LiveView, events: { message: LiveMessage }[], now
   let { turns, base } = view;
   const changes = { ...view.changes };
   const commands = { ...view.commands };
-  let error = view.error;
+  let { error, stopped } = view;
   // The turn events go to: the last one, unless it finished (then a new one begins).
   const current = (): LiveTurn => {
     const last = turns.at(-1);
@@ -364,6 +368,7 @@ export function foldLive(view: LiveView, events: { message: LiveMessage }[], now
       case "turn/started":
         current();
         error = null;
+        stopped = null;
         break;
       case "item/started":
       case "item/completed": {
@@ -396,6 +401,10 @@ export function foldLive(view: LiveView, events: { message: LiveMessage }[], now
       case "error":
         error = text(record(params.error).message) || text(params.message) || "the turn failed";
         break;
+      case "warning":
+        // It may come after the turn's end.
+        if (text(params.message).startsWith(NODE_SILENT)) stopped = text(params.message);
+        break;
     }
   }
   if (initial) {
@@ -403,7 +412,7 @@ export function foldLive(view: LiveView, events: { message: LiveMessage }[], now
     const running = turns.filter((turn) => turn.finishedAt === null);
     turns = running.length ? [running[running.length - 1]] : [];
   }
-  return { base, turns, changes, commands, error };
+  return { base, turns, changes, commands, error, stopped };
 }
 
 /**

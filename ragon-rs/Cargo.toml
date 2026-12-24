@@ -100,9 +100,12 @@ ragon-delegate = { path = "delegate" }
 rand = { workspace = true }
 # The sign-in screen Codex's onboarding shows (src/auth/screen.rs, patch 0038).
 ratatui = { workspace = true }
+# Protected LAN pairing uses an ephemeral TLS certificate (src/remote_enrol.rs).
+rcgen = { workspace = true }
 # The guards' rules on commands and last messages (src/guard.rs).
 regex-lite = { workspace = true }
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls-native-roots"] }
+rustls = { workspace = true }
 semver = { workspace = true }
 # The Metal recipes file (src/metal_recipe.rs).
 serde = { workspace = true, features = ["derive"] }
@@ -154,6 +157,11 @@ ragon-sync = { path = "sync" }
 # routes the user's commands to it. Linux only: the bridge is a system unit.
 [target.'cfg(target_os = "linux")'.dependencies]
 ragon-signal = { path = "signal" }
+
+# The primary's watchdog (src/uninstall.rs removes it). As a dependency it is a member of the build,
+# which makes its program `ragon-primary-watchdog` too.
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+ragon-primary-watchdog = { path = "watchdog" }
 
 # Windows: whether the process that wrote an air-gap seal is still running (src/airgapped.rs), and
 # the sandbox let into a service window station over SSH (src/winsta.rs); the same windows-sys
@@ -208,8 +216,6 @@ codex-state = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 # tests/overlay_session.rs: a fake node, a squatter and a relay on loopback, under test CAs.
-rcgen = { workspace = true }
-rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 zip = { workspace = true }

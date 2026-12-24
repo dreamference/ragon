@@ -24,10 +24,14 @@ pub struct Forgejo {
 impl Forgejo {
     pub fn new(paths: &Paths, install: &Path) -> Forgejo {
         let program = install.join(if cfg!(windows) { "forgejo.exe" } else { "forgejo" });
+        let data = paths.data().to_string_lossy().into_owned();
         // The node's git config never reaches the forge's git (core.autocrlf=true in MinGit's).
         let env = vec![
             ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
-            ("FORGEJO_WORK_DIR".to_string(), paths.data().to_string_lossy().into_owned()),
+            ("FORGEJO_WORK_DIR".to_string(), data.clone()),
+            // Forgejo ends at once without a home, and Windows sets no HOME. It gets the data
+            // folder, as in macOS's launchd job, and never the profile of the person who starts it.
+            ("HOME".to_string(), data),
         ];
         // MinGit-busybox's git, then busybox as sh and awk for the repository hooks.
         let path_prefix = vec![install.join("git").join("cmd"), install.join("bin")];
@@ -176,5 +180,15 @@ mod tests {
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(args, ["dump", "--config", "/f/data/custom/conf/app.ini", "--work-path", "/f/data"]);
         assert!(cmd.get_envs().any(|(k, v)| k == "GIT_CONFIG_NOSYSTEM" && v.is_some_and(|v| v == "1")));
+    }
+
+    #[test]
+    fn every_command_has_the_forges_own_folder_as_its_home() {
+        let paths = Paths::at("/f");
+        let f = Forgejo::new(&paths, Path::new("/i/forge"));
+        for cmd in [f.command(&["admin", "user", "list"]), crate::serve::web_command(&f)] {
+            let home = cmd.get_envs().find(|(k, _)| *k == "HOME").and_then(|(_, v)| v);
+            assert_eq!(home, Some(paths.data().as_os_str()));
+        }
     }
 }

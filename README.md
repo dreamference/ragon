@@ -215,6 +215,10 @@ nothing to pay per token, ever.
 
 ## What you get
 
+<img src="docs/assets/desktop/review.png" alt="The desktop app: a Work chat on the left, and beside it the Review pane with the changed lines of one file and a comment being written." width="1280" height="800">
+
+The [desktop app](https://ragon.dreamference.ai/docs/apps/desktop/use/) after a fix: the chat, the changed lines and a comment for the next round.
+
 | | |
 |---|---|
 | **`ragon`, the terminal agent** | Reads your repository, runs commands and tests, edits code, and asks before anything risky. [More →](https://ragon.dreamference.ai/docs/terminal/overview/) |

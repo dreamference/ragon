@@ -30,7 +30,7 @@ from dreamference.remote.remote_box import VERIFIED, RemoteBox
 from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
-from dreamference.remote.remote_enrolment import RemoteEnrolment
+from dreamference.remote.remote_enrolment import OLDER_CLIENT, RemoteEnrolment
 from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
@@ -193,8 +193,9 @@ class RemoteAccess:
             box_only: Deploy the box and stop: nothing runs on the node.
             ca_scope: The domain a new CA may sign under; by default the parent of the box's name
                 (`remote.dreamference.ai` → `dreamference.ai`). Ignored once the CA exists.
-            narrow_ca: Remake a wide (pre-0.9.11) CA constrained to the control plane's and the
-                relay's names and reissue the certificates; every enrolled client must join again.
+            narrow_ca: Remake a wide (pre-0.9.11) CA, or one that does not name its curve,
+                constrained to the control plane's and the relay's names and reissue the
+                certificates; every enrolled client must join again.
 
         Returns:
             int: The exit status.
@@ -336,13 +337,19 @@ class RemoteAccess:
         """
         print("🔐 Certificates…")
         names = list(dict.fromkeys([run["dns_name"], RemoteSettings.relay_name(run["dns_name"])]))
-        if RemoteCertificateAuthority.is_wide(names):
+        wide = RemoteCertificateAuthority.is_wide(names)
+        unnamed = RemoteCertificateAuthority.spells_out_its_curve(
+            RemoteCertificateAuthority.ca_certificate()
+        )
+        if wide or unnamed:
             if run.get("narrow_ca"):
                 print(
                     f"🔐 Remaking the CA for {', '.join(names)}; every enrolled client must join again."
                 )
                 if not RemoteCertificateAuthority.rotate(names):
                     return False
+            elif unnamed:
+                print(f"⚠️  {RemoteCertificateAuthority.curve_notice(run['dns_name'])}")
             else:
                 print(f"⚠️  {RemoteCertificateAuthority.wide_notice(run['dns_name'])}")
         if not RemoteCertificateAuthority.ensure(names):
@@ -546,7 +553,7 @@ class RemoteAccess:
         cls._advertise(label)
         print(f"✅ Remote access is up. This node is {label} in the overlay.")
         print("   To enrol a laptop: on the node's LAN, run `ragon-admin remote code` here,")
-        print("   then `ragon node remote join --code <the 8 digits>` on the laptop.")
+        print("   then `ragon node remote join --code <the full pairing code>` on the laptop.")
         return True
 
     @classmethod
@@ -1480,14 +1487,16 @@ class RemoteAccess:
             print("Remote access is not set up (ragon-admin remote setup <box's DNS name>).")
             return 3
         code = RemoteEnrolment.new_code()
-        print(
-            f"🔢 Code: {code[:4]} {code[4:]}   (valid {CODE_MINUTES} minutes, for one client, on this LAN)"
-        )
-        print(f"   On the client, on this LAN:  ragon node remote join --code {code}")
-        print(f"   Waiting on port {ENROL_PORT}… (Ctrl-C withdraws it)")
         try:
+            tls, pin = RemoteEnrolment.pairing_tls()
+            print(
+                f"🔢 Code: {code}.{pin}   (valid {CODE_MINUTES} minutes, for one client, on this LAN)"
+            )
+            print(f"   On the client, on this LAN:  ragon node remote join --code {code}.{pin}")
+            print("   If the client answers with its usage text, update Ragon there first.")
+            print(f"   Waiting on port {ENROL_PORT}… (Ctrl-C withdraws it)", flush=True)
             outcome = RemoteEnrolment.serve(
-                code, lambda client: cls.bundle(record, token, node_id, client)
+                code, lambda client: cls.bundle(record, token, node_id, client), tls=tls
             )
         except OSError as error:
             print(f"❌ Could not listen on port {ENROL_PORT}: {error}")
@@ -1500,6 +1509,12 @@ class RemoteAccess:
                 f"✅ {outcome.split(':', 1)[1]} has its bundle and is joining the overlay (ragon-admin remote peers)."
             )
             return 0
+        if outcome == OLDER_CLIENT:
+            print(
+                "A client with an older Ragon used this code, so the code is withdrawn and nothing was"
+            )
+            print("enrolled. Update Ragon on the client, then make a new code.")
+            return 1
         print(
             "Code withdrawn after ten wrong attempts."
             if outcome == WITHDRAWN

@@ -3,11 +3,12 @@
 import json
 import os
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 TARGET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:\\-]{0,120}\.target")
+STATE_NAME = "state.json"
 PEER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
 
 
@@ -18,17 +19,46 @@ def valid_target(value: object) -> bool:
 
 @dataclass
 class AdvisorState:
-    """What is recorded on this box. `previous_target` is set only when setup changed it."""
+    """What is recorded on this box. `previous_target` is set only when setup changed it.
+
+    `url` and `ca_file` are the engine's address and pinned CA; the launcher exports them as
+    RAGON_ADVISOR_URL and RAGON_ADVISOR_CA only while `installed` is true.
+
+    `files` (name to bytes), `build`, `manifest` and `split` are what setup verified: the model files,
+    the engine program's SHA-256, the pinned manifest's digest and the layers of each half.
+
+    `program` is the stage program that a Windows setup registers with the service manager, and
+    `setup_id` the id it registers it under: the proof that the service is this setup's.
+    """
 
     installed: bool = False
     half: int | None = None
     peer: str = ""
     link: str = ""
     previous_target: str | None = None
+    peer_node: str = ""
+    url: str = ""
+    ca_file: str = ""
+    files: dict[str, int] = field(default_factory=dict)
+    build: str = ""
+    manifest: str = ""
+    split: str = ""
+    program: str = ""
+    setup_id: str = ""
+
+    def begin_setup(self, half: int, peer: str, peer_node: str, link: str) -> None:
+        """Records whom a new setup is made with."""
+        self.half, self.peer, self.peer_node, self.link = half, peer, peer_node, link
+
+    def forget_setup(self) -> None:
+        """Clears what a setup recorded about the half that ran here."""
+        self.installed, self.half, self.program, self.setup_id = False, None, "", ""
+        self.url = self.ca_file = ""
+        self.files, self.build, self.manifest, self.split = {}, "", "", ""
 
     @staticmethod
     def _path(root: Path) -> Path:
-        return root / "state.json"
+        return root / STATE_NAME
 
     @classmethod
     def read(cls, root: Path) -> "AdvisorState":
@@ -57,12 +87,22 @@ class AdvisorState:
     def _typed(known: dict[str, Any]) -> bool:
         """Whether every recorded field has the type the state declares (a bool is no half)."""
         half = known.get("half")
+        files = known.get("files", {})
         target = known.get("previous_target")
         return (
             isinstance(known.get("installed", False), bool)
             and (half is None or (isinstance(half, int) and not isinstance(half, bool)))
             and isinstance(known.get("peer", ""), str)
             and isinstance(known.get("link", ""), str)
+            and isinstance(known.get("peer_node", ""), str)
+            and isinstance(known.get("url", ""), str)
+            and isinstance(known.get("ca_file", ""), str)
+            and all(
+                isinstance(known.get(name, ""), str)
+                for name in ("build", "manifest", "split", "program", "setup_id")
+            )
+            and isinstance(files, dict)
+            and all(type(size) is int for size in files.values())
             and (target is None or isinstance(target, str))
         )
 

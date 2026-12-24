@@ -14,6 +14,9 @@ function pictureViolations(doc) {
     // An integration's official logo (JetBrains), in the editor section: the colour file and the white one.
     if (el.localName === "img" && el.closest("#editor .integration-mark a") &&
         (el.getAttribute("src") || "").startsWith("/assets/brands/") && el.getAttribute("alt")) continue;
+    // The one picture of the real desktop app, under the feature cards (tests/test_front_pages_show_the_app.py).
+    if (el.localName === "img" && el.closest("section#desktop-app") &&
+        el.getAttribute("src") === "/assets/desktop/review.webp" && el.getAttribute("alt")) continue;
     if (el.localName === "svg" && el.getAttribute("viewBox") === "0 0 24 24" &&
         ["width","height"].every(dim => {
           const value = Number(el.getAttribute(dim));
@@ -92,6 +95,13 @@ export async function checkLivePage({send, evaluate, navigate, point, text, visi
   assert.deepEqual(await evaluate("(" + viewViolations + ")()"), []);
   assert.equal(await evaluate('document.querySelectorAll("[data-product-view]").length'), 12);
   await evaluate('document.documentElement.style.scrollBehavior="auto"');
+  // The app's picture loads when the reader comes near it: load it now, so that only the controls are counted.
+  await evaluate(`new Promise(done => {
+    const picture = document.querySelector("#desktop-app img");
+    picture.onload = picture.onerror = done;
+    picture.loading = "eager";
+    if (picture.complete) done();
+  })`);
   const before = requests.length;
   const visited = new Set();
   async function act(selector) {

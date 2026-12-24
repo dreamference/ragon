@@ -404,6 +404,12 @@ fn remove_server_file_if_ours(state: &Path, pid: u32) {
     }
 }
 
+/// The process of the server that wrote this file last.
+pub fn server_pid(state: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(server_file(state)).ok()?;
+    u32::try_from(serde_json::from_str::<Value>(&text).ok()?.get("pid")?.as_u64()?).ok()
+}
+
 /// The port of the running server, from what it wrote at start; the default otherwise.
 pub fn running_port(state: &Path) -> u16 {
     std::fs::read_to_string(server_file(state))
@@ -1240,9 +1246,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let shutdown = stop.requested();
     #[cfg(target_os = "linux")]
     let scheduler = {
-        let model_host = environment.child_env.iter()
-            .find(|(name, _)| name == "DREAMFERENCE_VLLM_HOST")
-            .map(|(_, value)| value.clone());
+        let model_host = ragon_automations_sched::host::ModelHost::given(&environment.child_env);
         let (prepared, api) = ragon_automations_sched::serve::prepare(
             environment.codex_home.clone(),
             environment.home.clone(),
@@ -1398,7 +1402,7 @@ async fn close_public_route(home: &std::path::Path) {
 fn spawn_gated_scheduler(
     prepared: ragon_automations_sched::serve::PreparedScheduler,
     ragon: PathBuf,
-    model_host: Option<String>,
+    model_host: Option<ragon_automations_sched::host::ModelHost>,
     server: std::sync::Arc<Server>,
     gate: RunnerGate,
 ) -> GatedScheduler {

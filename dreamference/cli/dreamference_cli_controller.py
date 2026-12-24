@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Final
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
 from dreamference.cli.emergency_cmds import EmergencyCommand
 from dreamference.cli.host_root_helper_cmds import ROOT_HELPER_COMMAND, HostRootHelperCommand
+from dreamference.cli.installed_version import InstalledVersion
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
 from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
@@ -224,6 +225,7 @@ _ARG_WAIT: Final[str] = "wait"
 _ARG_UPGRADE: Final[str] = "upgrade"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
 _ARG_ADMIN_EXEC: Final[str] = "admin-exec"
+_ARG_AGENT_RUN: Final[str] = "agent-run"
 _ARG_SETUP: Final[str] = "setup"
 _ARG_SWE_BENCH_CMD: Final[str] = "swe-bench"
 _ARG_SYNC_MODEL: Final[str] = "sync-model"
@@ -3180,6 +3182,10 @@ class DreamferenceCLIController:
         push_authorize.add_argument("--follow-primary", action="store_true", help=argparse.SUPPRESS)
         push_authorize.add_argument("--revoke-push", metavar="TAG", help=argparse.SUPPRESS)
         node_subparsers.add_parser(_ARG_ADMIN_HOP, help=argparse.SUPPRESS)
+        agent_run = node_subparsers.add_parser(_ARG_AGENT_RUN, help=argparse.SUPPRESS)
+        asked = agent_run.add_mutually_exclusive_group(required=True)
+        asked.add_argument("--start", metavar="RUN_ID", help=argparse.SUPPRESS)
+        asked.add_argument("--leave", metavar="RUN_ID", help=argparse.SUPPRESS)
         node_serve_parser = node_subparsers.add_parser(
             "serve-job",
             help="(Run by sshd as a paired key's forced command) carry out one node operation",
@@ -3300,14 +3306,16 @@ class DreamferenceCLIController:
         advisor_subparsers = advisor_parser.add_subparsers(dest="advisor_command")
         advisor_setup_parser = advisor_subparsers.add_parser(
             "setup",
-            help="Measure the link, fetch this box's half of the model, switch to text-only",
+            help="Measure the link, download the model (every box keeps all its weight files), "
+            "switch to text-only. Needs the Advisor's engine program, which releases do not include yet: without it, "
+            "setup says so and changes nothing",
         )
         advisor_setup_parser.add_argument(
             "--half",
             type=int,
             choices=(0, 1),
             required=True,
-            help="Which half of the model this box fetches (0 or 1)",
+            help="Which half of the model this box runs (0 or 1)",
         )
         advisor_setup_parser.add_argument("--peer", required=True, help="The other advisor box")
         advisor_setup_parser.add_argument(
@@ -3464,7 +3472,8 @@ class DreamferenceCLIController:
         remote_setup_parser.add_argument(
             "--narrow-ca",
             action="store_true",
-            help="Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names "
+            help="Remake a wide (pre-0.9.11) CA, or one that does not name its curve, "
+            "constrained to the box's and the relay's names "
             "and reissue the certificates; every enrolled client must join again",
         )
         remote_setup_parser.add_argument(
@@ -3821,6 +3830,15 @@ class DreamferenceCLIController:
         return code
 
     @staticmethod
+    def _run_agent_run(start: str | None, leave: str | None) -> int:
+        """Answer the automation scheduler about one run's place; standard output is its protocol."""
+        from dreamference.node.agent_runs.automation_place import AutomationPlace
+
+        if leave is not None:
+            return AutomationPlace.leave(leave)
+        return AutomationPlace.ask(start or "", sys.stdin, lambda word: print(word, flush=True))
+
+    @staticmethod
     def _run_cloud_env_cli(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         """Dispatch `ragon-admin cloud environments {add,list,remove}`."""
         from dreamference.admin import cloud_actions
@@ -3940,11 +3958,7 @@ class DreamferenceCLIController:
         print(outcome["message"])
         unconfirmed = outcome.get("unconfirmed")
         # A node that is off is removed all the same; the message says what is still on it.
-        complete = (
-            not unconfirmed
-            or unconfirmed == ["cluster-secrets"]
-            or (args.local_only and unconfirmed == ["node-key"])
-        )
+        complete = not set(unconfirmed or ()) - {"cluster-secrets", "node-key"}
         return 0 if outcome["removed"] and complete else 1
 
     @staticmethod
@@ -5482,6 +5496,9 @@ class DreamferenceCLIController:
 
             sys.exit(NodeAdminRuntime.run(sys.stdin, sys.stdout))
 
+        if args.command == _ARG_NODE and args.node_command == _ARG_AGENT_RUN:
+            sys.exit(cls._run_agent_run(args.start, args.leave))
+
         # Loopback and the model server never go through a proxy a shell left set, for every request
         # made here and every process started from here (specs/DREAMFERENCE_RAGON_EGRESS.md §11).
         # The configured host is added below, once the configuration is read.
@@ -6446,6 +6463,8 @@ def main(argv: list[str] | None = None) -> None:
     """
     _utf8_output()
     try:
+        if argv is None:
+            InstalledVersion().hand_over()
         with command_span():
             DreamferenceCLIController.run_cli(argv, log_startup=True)
     except KeyboardInterrupt:

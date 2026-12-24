@@ -60,6 +60,21 @@ fn b1_only_one_version_back_is_kept() {
     machine.assert_installed(N1, &[N1]);
 }
 
+/// A store that no version lists, because it has no format to compare.
+#[test]
+fn b6_a_store_no_version_lists_stops_the_way_back_and_no_update() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = Machine::new(root.path());
+    let stores = machine.stores.as_mut().unwrap();
+    stores.insert("accounts".into(), "without a number".into());
+    assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
+    machine.assert_installed(N1, &[N, N1]);
+    machine.log.clear();
+    let words = ["does not know the store accounts"];
+    refuses(&mut machine, &words, Machine::rollback);
+    assert!(machine.log.is_empty(), "{:?}", machine.log);
+}
+
 #[test]
 fn b2_a_full_volume_stops_the_update_before_any_file_changes() {
     for volume in ["generations", "state", ""] {
@@ -474,6 +489,262 @@ fn b7_the_question() {
     assert_eq!(code, 1);
     assert!(out.contains("no previous version"), "{out}");
     machine.assert_installed(N, &[N]);
+}
+
+#[test]
+fn d1_the_offer_for_admin_names_both_versions_and_what_stops() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = Machine::new(root.path());
+    let offer = |machine: &mut Machine, enabled| -> serde_json::Value {
+        let (code, out) = machine.cli(enabled, &["--offer"], None);
+        assert_eq!(code, 0, "{out}");
+        serde_json::from_str(&out).unwrap()
+    };
+    // Set up, and nothing was updated yet.
+    let first = offer(&mut machine, true);
+    assert_eq!(
+        (&first["state"], &first["previous"], &first["stops"]),
+        (
+            &"stable".into(),
+            &serde_json::Value::Null,
+            &serde_json::Value::Null
+        )
+    );
+    assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
+    let before = machine.files();
+    assert_eq!(
+        offer(&mut machine, true),
+        serde_json::json!({
+            "state": "stable",
+            "enabled": true,
+            "installed": { "id": N1, "version": N1 },
+            "previous": { "id": N, "version": N },
+            "stops": ["ragon-web", "ragon-engine"],
+            "model_loads": true,
+            "needs_administrator": true,
+        })
+    );
+    let off = offer(&mut machine, false);
+    assert_eq!(
+        (&off["enabled"], &off["stops"]),
+        (&false.into(), &serde_json::Value::Null)
+    );
+    assert_eq!(machine.files(), before);
+    machine.rollback().unwrap();
+    let alone = offer(&mut machine, true);
+    assert_eq!(
+        (&alone["previous"], &alone["stops"]),
+        (&serde_json::Value::Null, &serde_json::Value::Null)
+    );
+    fs::remove_file(machine.layout.record()).unwrap();
+    assert_eq!(
+        offer(&mut machine, true),
+        serde_json::json!({ "state": "none", "enabled": true })
+    );
+}
+
+#[test]
+fn d9_a_confirmed_rollback_goes_only_to_the_version_it_names() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.update(true, N2).unwrap();
+    let before = machine.files();
+    let (code, out) = machine.cli(true, &["--rollback", "--yes", &format!("--to={N}")], None);
+    assert!(
+        code == 1 && out.contains("no longer the confirmed one"),
+        "{out}"
+    );
+    // Without the confirmation it names nothing.
+    let to = format!("--to={N1}");
+    for args in [
+        vec!["--rollback", &to],
+        vec!["--rollback", "--check", &to],
+        vec!["--resume", &to],
+    ] {
+        assert_eq!(machine.cli(true, &args, None).0, 2, "{args:?}");
+    }
+    assert_eq!(machine.files(), before);
+    let (code, out) = machine.cli(true, &["--rollback", "--yes", &to], None);
+    assert_eq!(code, 0, "{out}");
+    machine.assert_installed(N1, &[N1]);
+}
+
+fn answer(machine: &mut Machine, job: &str) -> serde_json::Value {
+    let (code, out) = machine.cli(true, &[&format!("--answer={job}")], None);
+    assert_eq!(code, 0, "{out}");
+    serde_json::from_str(&out).unwrap()
+}
+
+fn waits() -> serde_json::Value {
+    serde_json::json!({ "ended": false })
+}
+
+fn asked_by_job(machine: &mut Machine, to: &str, job: &str) -> (i32, String) {
+    let (to, job) = (format!("--to={to}"), format!("--job={job}"));
+    machine.cli(true, &["--rollback", "--yes", &to, &job], None)
+}
+
+/// Tracker #1835: Admin hears how its own rollback ended, also a refusal after it was started.
+#[test]
+fn the_admin_job_that_asked_gets_the_answer() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.update(true, N2).unwrap();
+    assert_eq!(answer(&mut machine, "job-1"), waits());
+
+    let installed = machine.record();
+    let (code, out) = asked_by_job(&mut machine, N, "job-1");
+    assert_eq!(code, 1, "{out}");
+    let refused = answer(&mut machine, "job-1");
+    assert_eq!(
+        (&refused["ended"], &refused["done"], &refused["changed"]),
+        (&true.into(), &false.into(), &false.into())
+    );
+    let line = refused["line"].as_str().unwrap();
+    assert!(line.contains("no longer the confirmed one"), "{line}");
+    assert_eq!(out.trim_end(), line);
+    assert_eq!(machine.record(), installed);
+    assert_eq!(answer(&mut machine, "job-2"), waits());
+
+    let (code, out) = asked_by_job(&mut machine, N1, "job-2");
+    assert_eq!(code, 0, "{out}");
+    machine.assert_installed(N1, &[N1]);
+    let done = answer(&mut machine, "job-2");
+    assert_eq!(
+        done,
+        serde_json::json!({ "ended": true, "done": true, "changed": true, "line": out.trim_end() })
+    );
+    assert_eq!(answer(&mut machine, "job-1"), waits());
+}
+
+#[test]
+fn a_rollback_that_goes_back_is_no_success_for_its_job() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.sick.insert(N.into());
+    let (code, out) = asked_by_job(&mut machine, N, "job-1");
+    let told = answer(&mut machine, "job-1");
+    assert_eq!(
+        told,
+        serde_json::json!({ "ended": true, "done": code == 0, "changed": false, "line": out.trim_end() })
+    );
+    assert_eq!(code, 1, "{out}");
+}
+
+/// Without its kept answer, a job is told from the record.
+fn answer_of_the_record(machine: &mut Machine, job: &str) -> serde_json::Value {
+    fs::remove_file(machine.layout.state.join("rollback-answer.json")).unwrap();
+    answer(machine, job)
+}
+
+/// Tracker #1913: that a version changed and that it is healthy are two answers.
+#[test]
+fn a_job_hears_that_the_version_changed_although_it_is_unhealthy() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.sick.extend([N.to_string(), N1.to_string()]);
+    let (code, out) = asked_by_job(&mut machine, N, "job-1");
+    assert_eq!(code, 1, "{out}");
+    machine.assert_installed(N, &[N]);
+    assert_eq!(
+        answer(&mut machine, "job-1"),
+        serde_json::json!({ "ended": true, "done": false, "changed": true, "line": out.trim_end() })
+    );
+    let found = answer_of_the_record(&mut machine, "job-1");
+    assert_eq!(
+        (&found["done"], &found["changed"]),
+        (&false.into(), &true.into()),
+        "{found}"
+    );
+}
+
+/// Files outside the versions may be half restored, so neither yes nor no would be true.
+#[test]
+fn a_job_whose_rollback_needs_repair_hears_no_claim_about_the_version() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    let saved = machine.layout.state.join("saved").join(N).join("0");
+    fs::write(saved, "damaged").unwrap();
+    let (code, out) = asked_by_job(&mut machine, N, "job-1");
+    assert_eq!((code, machine.record().state), (1, State::Repair), "{out}");
+    for found in [
+        answer(&mut machine, "job-1"),
+        answer_of_the_record(&mut machine, "job-1"),
+    ] {
+        assert_eq!(found["done"], false, "{found}");
+        assert_eq!(found.get("changed"), Some(&serde_json::Value::Null));
+    }
+    // Another job is refused, and that changes nothing.
+    asked_by_job(&mut machine, N, "job-2");
+    assert_eq!(answer(&mut machine, "job-2")["changed"], false);
+}
+
+/// The next boot finishes a rollback without knowing the job, and its answer is still the job's.
+#[test]
+fn the_job_gets_its_answer_after_a_power_loss_anywhere() {
+    for sick in [false, true] {
+        a_power_loss_anywhere_leaves_the_job_its_answer(sick);
+    }
+}
+
+fn a_power_loss_anywhere_leaves_the_job_its_answer(sick: bool) {
+    let prepare = |root: &std::path::Path| {
+        let mut machine = updated(root);
+        if sick {
+            machine.sick.extend([N.to_string(), N1.to_string()]);
+        }
+        machine
+    };
+    let ask = |machine: &mut Machine| {
+        asked_by_job(machine, N, "job-1");
+        Ok(Outcome::Done)
+    };
+    let (told, silent) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    at_every_point(prepare, ask, |machine, point| {
+        let asked = machine.record().asked_by == "Admin job job-1";
+        let early = answer(machine, "job-1");
+        if machine.record().state != State::Stable {
+            assert_eq!(early, waits(), "point {point}");
+        }
+        machine
+            .resume()
+            .unwrap_or_else(|why| panic!("point {point}: {why}"));
+        let found = answer(machine, "job-1");
+        if !asked {
+            // It never began, so nothing speaks for the job: Admin says that there was no answer.
+            machine.assert_installed(N1, &[N, N1]);
+            assert_eq!(found, waits(), "point {point}");
+            silent.set(silent.get() + 1);
+            return;
+        }
+        let back = machine.record().installed.version == N;
+        assert_eq!(found["ended"], true, "point {point}");
+        assert_eq!(found["done"], back && !sick, "point {point}: {found}");
+        assert_eq!(found["changed"], back, "point {point}: {found}");
+        assert_eq!(answer(machine, "job-2"), waits());
+        told.set(told.get() + 1);
+    });
+    assert!(told.get() > 15 && silent.get() > 0, "{told:?} {silent:?}");
+}
+
+#[test]
+fn only_a_confirmed_rollback_can_name_a_job() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    let before = machine.files();
+    let to = format!("--to={N}");
+    let long = format!("--job={}", "a".repeat(65));
+    for args in [
+        vec!["--rollback", "--yes", "--job=job-1"],
+        vec!["--rollback", &to, "--job=job-1"],
+        vec!["--rollback", "--yes", &to, "--job="],
+        vec!["--rollback", "--yes", &to, "--job=../x"],
+        vec!["--rollback", "--yes", &to, &long],
+        vec!["--resume", "--job=job-1"],
+    ] {
+        assert_eq!(machine.cli(true, &args, None).0, 2, "{args:?}");
+    }
+    assert_eq!(machine.files(), before);
 }
 
 #[test]

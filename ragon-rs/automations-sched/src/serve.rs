@@ -10,7 +10,7 @@ use ragon_automations::AutomationStore;
 use tokio::sync::Notify;
 
 use crate::engine::{Control, MAX_SLEEP_MS, Scheduler, Settings};
-use crate::host::{HostMachine, runner_beside_launcher};
+use crate::host::{HostMachine, ModelHost, runner_beside_launcher};
 
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
@@ -91,7 +91,7 @@ fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachi
 
 /// What `ragon web` and `ragon-automations-serve` share: the loop and the API handlers over the
 /// same store. `airgapped` says whether `/airgapped` is `on` (no notifications then, §4.10).
-pub fn start(codex_home: PathBuf, home: &Path, model_host: Option<String>, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> (Handle, Arc<crate::api::Api>) {
+pub fn start(codex_home: PathBuf, home: &Path, model_host: Option<ModelHost>, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> (Handle, Arc<crate::api::Api>) {
     let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
     let (scheduler, api) = prepare(codex_home, home.to_path_buf(), airgapped);
     (scheduler.start(machine), api)
@@ -102,7 +102,7 @@ pub fn start_with_runner(
     codex_home: PathBuf,
     home: &Path,
     ragon: &Path,
-    model_host: Option<String>,
+    model_host: Option<ModelHost>,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> (Handle, Arc<crate::api::Api>) {
     let (scheduler, api) = prepare(codex_home, home.to_path_buf(), airgapped);
@@ -120,7 +120,7 @@ pub struct PreparedScheduler {
 
 impl PreparedScheduler {
     /// Starts ticking with the sibling runner path already checked by the caller.
-    pub fn start_with_runner_path(self, runner: PathBuf, model_host: Option<String>) -> Handle {
+    pub fn start_with_runner_path(self, runner: PathBuf, model_host: Option<ModelHost>) -> Handle {
         self.start_with_runner_and_socket(runner, model_host, None, None)
     }
 
@@ -128,7 +128,7 @@ impl PreparedScheduler {
     pub fn start_with_runner_and_socket(
         self,
         runner: PathBuf,
-        model_host: Option<String>,
+        model_host: Option<ModelHost>,
         app_server_socket: Option<PathBuf>,
         connect_app_server: Option<crate::host::ConnectAppServer>,
     ) -> Handle {
@@ -170,7 +170,7 @@ pub fn prepare(
 
 /// Runs the client scheduler until `stop` resolves. A service host that is not a signal (the
 /// Windows service control manager's stop request) passes its own future.
-pub async fn run_until_stopped<F>(codex_home: PathBuf, home: &Path, model_host: Option<String>, stop: F) -> std::io::Result<()>
+pub async fn run_until_stopped<F>(codex_home: PathBuf, home: &Path, model_host: Option<ModelHost>, stop: F) -> std::io::Result<()>
 where
     F: std::future::Future<Output = std::io::Result<()>>,
 {
@@ -197,7 +197,7 @@ async fn run_machine_until_stopped(
 
 /// Runs the client scheduler until the service manager stops the process or the user presses Ctrl-C.
 /// SIGTERM on Unix; on Windows also the console close and system shutdown events.
-pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Option<String>) -> std::io::Result<()> {
+pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Option<ModelHost>) -> std::io::Result<()> {
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     #[cfg(windows)]
@@ -239,8 +239,13 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    #[tokio::test]
-    async fn a_service_stop_releases_the_instance_lock_before_returning() {
+    #[test]
+    fn a_service_stop_releases_the_instance_lock_before_returning() {
+        let _alone = crate::starts_programs();
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(stop_releases_the_lock());
+    }
+
+    async fn stop_releases_the_lock() {
         let home = tempfile::TempDir::new().unwrap();
         let codex = home.path().join(".ragon");
         let runner = tempfile::NamedTempFile::new_in(home.path()).unwrap();

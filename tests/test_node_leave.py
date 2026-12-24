@@ -19,10 +19,13 @@ from pathlib import Path
 import pytest
 
 from dreamference.admin.runner import AdminRunner
+from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL
+from dreamference.advisor.link_binding import PEERS_NAME
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_authority_error import ClusterAuthorityError
+from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
@@ -33,9 +36,9 @@ from dreamference.node.node_leave import LEAVE_PURPOSE
 from dreamference.node.node_monitor_service import NodeMonitorService
 from dreamference.node.node_pairing import KEY_COMMENT, NodePairing
 from dreamference.node.node_pool_check import NodePoolCheck
-from dreamference.node.node_pool_timer import TIMER_UNIT
+from dreamference.node.node_pool_timer import TIMER_UNIT, NodePoolTimer
 from dreamference.node.node_remove import NodeRemove
-from dreamference.node.removed_nodes import RemovedNodes
+from dreamference.node.removed_nodes import NOT_CONFIRMED, RemovedNodes
 from dreamference.vllm_server import model_gate
 from tests.test_cluster_certificates import (  # noqa: F401 - three of them are fixtures
     NODE,
@@ -234,12 +237,12 @@ def test_a_node_that_is_off_is_removed_and_told_when_it_is_back(paired, primary,
     finally:
         port.close()
     said = capsys.readouterr().out
-    assert "still on it (no route to host)" in said and f"remove {NODE} --local-only" in said
+    assert f"{NOT_CONFIRMED} (no route to host)" in said and f"remove {NODE} --local-only" in said
     assert f"daily run: {OTHER_NAME}" in said, "it did not take the new list"
     assert [record["node"] for record in NodePairing.paired()] == [OTHER]
     assert NODE not in DoorNodeList.rows() and tree(paired[NODE].home) == before
     assert "tok" not in RemovedNodes.path(NODE).read_text(), "nobody asked for a wipe"
-    assert "secrets are still on it" in "\n".join(NodePoolCheck.lines())
+    assert NOT_CONFIRMED in "\n".join(NodePoolCheck.lines())
 
     # The last other node goes too: the timer stays for the one that has not answered yet.
     assert remove(OTHER_NAME, "--local-only") == 0
@@ -340,7 +343,7 @@ def test_an_older_node_lets_go_of_the_key_and_the_rest_is_named(
     )
     folder = re.search(r'STATE_DIR: &str = "([^"]+)"', launchd)[1]
     assert (f"{folder}/.local/share/dreamference/cluster-tls" in said) is left
-    assert ("secrets are still on it" in said) is not left
+    assert (NOT_CONFIRMED in said) is not left
     assert (RemovedNodes.all() == []) is left
 
 
@@ -350,6 +353,239 @@ def test_a_node_that_refuses_the_key_stays_listed_with_the_way_out(paired, monke
     assert remove(NAME, "--yes") == 0
     [line] = RemovedNodes.lines()
     assert "takes no request from this primary" in line and "--local-only" in line
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_lost_answer_to_leave_is_not_said_to_have_left_the_secrets(
+    paired, monkeypatch, capsys, again
+):
+    """#1751: the node had deleted them, and was said to have them still, also on a retry."""
+    node, send = paired[NODE], NodePairing.run
+
+    def lost(record, request, **options):
+        if record["node"] != NODE:
+            return send(record, request, **options)
+        if TAG not in (node.home / ".ssh/authorized_keys").read_text():
+            return answer(255, err="u@h: Permission denied (publickey).")
+        send(record, request, **options)
+        return answer(255, err="Connection reset by peer")
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(lost))
+    assert remove(NAME, "--yes") == 0
+    if again:
+        capsys.readouterr()
+        assert remove(NAME, "--yes") == 0
+    assert not (node.home / f"{CONFIG}/service-key").exists() and not node.pin.exists()
+    for said in (capsys.readouterr().out, RemovedNodes.lines()[0]):
+        assert "still on it" not in said and "has left already" not in said
+        assert "not confirmed that it deleted the cluster's secrets" in said
+        assert ("may have left already" in said) is again and "--local-only" in said
+
+
+def test_a_node_that_was_paired_again_is_not_said_to_have_deleted_the_secrets(
+    paired, monkeypatch, capsys
+):
+    """#1751: a pairing that ends between the removal and the request took it for a node that left."""
+    spread = NodeRemove._spread
+
+    def then_a_pairing(removal):
+        notes = spread(removal)
+        NodePairing.publish(paired[NODE].record)
+        return notes
+
+    monkeypatch.setattr(NodeRemove, "_spread", then_a_pairing)
+    before = tree(paired[NODE].home)
+    assert remove(NAME, "--yes") == 0
+    said = capsys.readouterr().out
+    assert "secrets on it are deleted" not in said and "paired again since" in said
+    assert tree(paired[NODE].home) == before and NodePairing.is_member(NODE)
+
+
+@pytest.mark.parametrize(
+    ("codes", "why"),
+    [
+        ({"cluster-leave": 1}, "it did not say why"),
+        ({"cluster-leave": 255}, "it did not answer"),
+        ({"cluster-leave": -9}, "it did not answer"),
+        ({"cluster-leave": 2, "certificate-install": 255}, "did not confirm that its certificate"),
+    ],
+)
+def test_the_reason_says_no_more_than_the_node_did(paired, monkeypatch, codes, why):
+    older_node(monkeypatch, codes)
+    assert remove(NAME, "--yes") == 0
+    [line] = RemovedNodes.lines()
+    assert why in line
+
+
+def test_a_node_that_is_being_paired_is_not_said_to_be_silent(paired, monkeypatch):
+    paired["offline"].add(NODE)
+    assert remove(NAME, "--yes") == 0
+    NodePairing._hold_pin(NODE)
+    NodePoolCheck.tell_removed()
+    [line] = RemovedNodes.lines()
+    assert "a pairing with it has begun, so it was not asked" in line
+
+
+@pytest.mark.parametrize("timer", [True, False])
+def test_the_node_is_said_to_be_asked_again_only_where_the_timer_runs(
+    paired, monkeypatch, capsys, timer
+):
+    """#1751: "It is asked every minute", and then "This machine does not ask by itself"."""
+    monkeypatch.setattr(NodePoolTimer, "install", classmethod(lambda _cls: timer))
+    paired["offline"].add(NODE)
+    assert remove(NAME, "--yes") == 0
+    said = capsys.readouterr().out
+    assert ("asked every minute" in said) is timer
+    assert ("`ragon-admin node check`" in said) is not timer
+    [line] = RemovedNodes.lines()
+    assert "every minute" not in line and "`ragon-admin node check` asks it again" in line
+
+
+def test_a_removal_that_ended_before_the_node_was_asked_says_so(paired, monkeypatch):
+    with NodePairing.member_lock(NODE):
+        RemovedNodes.detach(RemovedNodes.begin(NodePairing.stored(NODE), ask_node=True))
+    [line] = RemovedNodes.lines()
+    assert "it was not asked yet" in line and "did not answer" not in line
+    asked = NodeRemove.question(NAME, wipe=False)
+    assert NOT_CONFIRMED in asked and "if they are still on it" in asked
+
+
+@pytest.mark.parametrize("name", [NAME, NODE])
+@pytest.mark.parametrize("flags", [("--yes",), ("--local-only",)])
+def test_a_pairing_that_was_not_confirmed_can_be_removed(paired, monkeypatch, name, flags):
+    """#1756: the command that the message about such a pairing gives said that there is none."""
+    asked, send = [], NodePairing.run
+    NodePairing._save({**NodePairing.stored(NODE), "unconfirmed": True})
+
+    def run_there(given, request, **options):
+        asked.append(given["node"])
+        return send(given, request, **options)
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(run_there))
+    assert NAME in (NodeRemove.question(name, wipe=False) or ""), "a person is asked first"
+    assert remove(name, *flags) == 0
+    assert NodePairing.stored(NODE) is None and RemovedNodes.all() == []
+    assert (NODE in asked) is (flags == ("--yes",))
+
+
+@pytest.mark.parametrize("name", [NAME, NODE])
+def test_a_first_pairing_that_broke_off_is_removed_and_its_key_goes(nodes, capsys, name):  # noqa: F811
+    """#1756: the node took the key and nothing else yet: no certificate, row or secret."""
+    node = nodes[NODE]
+    line = f'command="serve-job --key {TAG}",restrict ssh-ed25519 K {KEY_COMMENT}\n'
+    write(node.home, ".ssh/authorized_keys", f"ssh-ed25519 OWN me\n{line}")
+    write(node.home, f"{CONFIG}/wipe-tokens", f"{TAG} digest\n")
+    NodePairing.publish({**node.record, "wipe_token": "tok", "unconfirmed": True}, confirmed=False)
+    NodePairing.known_hosts().write_text(f"{NodePairing.host_alias(NODE)} ssh-ed25519 {HOST_KEY}\n")
+    assert NodePairing.paired() == [], "the node never answered"
+    assert remove(name, "--yes") == 0, capsys.readouterr().out
+    assert (node.home / ".ssh/authorized_keys").read_text() == "ssh-ed25519 OWN me\n"
+    assert NodePairing.stored(NODE) is None and RemovedNodes.all() == []
+    assert NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_another_account_with_the_key_is_asked_and_named_when_it_stays(
+    paired, monkeypatch, capsys, gone
+):
+    """#1756: a primary removed the node, and knew of the key of one account only."""
+    send, asked = NodePairing.run, []
+    record = NodePairing.stored(NODE)
+    NodePairing._save({**record, "other_accounts": {"guest": ""}})
+
+    def run_there(given, request, **options):
+        if given["user"] != "guest":
+            return send(given, request, **options)
+        asked.append(request)
+        return answer(out="unpaired\n") if gone else answer(255, err="no route to host")
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(run_there))
+    assert remove(NAME, "--yes") == 0
+    said = capsys.readouterr().out
+    assert asked == ["unpair"]
+    assert ("its account guest may still have this machine's key" in said) is not gone
+    assert "the cluster's secrets on it are deleted" in said
+    if gone:
+        assert RemovedNodes.all() == []
+        return
+    [line] = RemovedNodes.lines()
+    assert "its account guest may still have" in line and NOT_CONFIRMED not in line
+    NodePoolCheck.tell_removed()
+    assert asked == ["unpair"] * 2 and RemovedNodes.all(), "it stays until the account confirms"
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: answer(out="unpaired\n"))
+    NodePoolCheck.tell_removed()
+    assert RemovedNodes.all() == []
+    assert NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
+
+
+def test_a_removal_asks_the_other_accounts_of_a_node_whose_first_one_is_silent(
+    paired, monkeypatch, capsys
+):
+    """#1756: they were asked only once the first account had confirmed."""
+    asked = []
+    NodePairing._save({**NodePairing.stored(NODE), "other_accounts": {"guest": "", "x": ""}})
+
+    def run_there(given, request, **_):
+        asked.append((given["user"], request))
+        gone = given["user"] == "guest"
+        return answer(out="unpaired\n") if gone else answer(255, err="no route to host")
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(run_there))
+    assert remove(NAME, "--yes") == 0
+    said = capsys.readouterr().out
+    assert {("guest", "unpair"), ("x", "unpair")} < set(asked)
+    assert NOT_CONFIRMED in said and "its account x may still have this machine's key" in said
+    assert "its account guest does not have this machine's key any more" in said
+    [entry] = RemovedNodes.all()
+    assert entry["other_accounts"].keys() == {"x"} and "node" in entry["open"]
+    assert remove(NAME, "--local-only") == 0
+    said = capsys.readouterr().out
+    assert "its account x may still have" in said and "authorized_keys" in said
+    assert RemovedNodes.all() == []
+
+
+@pytest.mark.parametrize("timer", [True, False])
+def test_the_daily_run_is_promised_only_where_its_timer_runs(paired, monkeypatch, capsys, timer):
+    """#1751: a node that missed the revocation list "gets it from the daily run", timer or not."""
+    monkeypatch.setattr(ClusterCertificateTimer, "install", classmethod(lambda _cls: timer))
+    monkeypatch.setattr(NodePoolTimer, "install", classmethod(lambda _cls: not timer))
+    paired["offline"].add(OTHER)
+    assert remove(NAME, "--yes") == 0
+    said = capsys.readouterr().out
+    assert ("daily run" in said) is timer
+    assert ("`ragon-admin node certificates --renew`" in said) is not timer
+    assert OTHER_NAME in said
+
+
+def test_a_removal_leaves_a_node_that_works_the_old_way_alone(paired, monkeypatch, capsys):
+    """#1751: the daily run passes over it, so nothing may be promised of it."""
+    NodePairing._save({**NodePairing.stored(OTHER), "old_way": True})
+    paired["offline"].add(OTHER)
+    assert remove(NAME, "--yes") == 0
+    assert OTHER_NAME not in capsys.readouterr().out
+
+
+def test_a_node_that_cannot_write_its_files_is_not_said_to_have_left(paired, monkeypatch):
+    """#1751: its own "Permission denied" was taken for ssh's, so it "has left already"."""
+    denied = "This node did not leave its cluster: [Errno 13] Permission denied: 'node.pem'"
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: answer(1, err=denied))
+    assert remove(NAME, "--yes") == 0
+    [line] = RemovedNodes.lines()
+    assert denied in line and "takes no request from this primary" not in line
+
+
+@pytest.mark.parametrize(("operation", "word"), [("cluster-leave", "left"), ("unpair", "unpaired")])
+def test_a_node_whose_last_word_arrived_has_left(paired, monkeypatch, operation, word):
+    """#1751: the connection was cut after it, and the node refuses the key from then on."""
+
+    def cut(_record, request, **_):
+        if request == operation:
+            return answer(255, f"{word}\n", "Connection reset by peer")
+        return answer(2 if request == "cluster-leave" else 0, "{}")
+
+    monkeypatch.setattr(NodePairing, "run", cut)
+    assert remove(NAME, "--yes") == 0
+    assert not [entry for entry in RemovedNodes.all() if "node" in entry["open"]]
 
 
 def test_a_node_leaves_only_for_the_primary_it_follows(paired):
@@ -574,7 +810,7 @@ def test_a_node_that_confirmed_is_not_asked_again(paired, monkeypatch, tmp_path,
     told = asked.count(NODE)
     NodePoolCheck.tell_removed()
     assert asked.count(NODE) == told and len(RemovedNodes.all()) == 1
-    assert "secrets are still on it" not in RemovedNodes.lines()[0]
+    assert NOT_CONFIRMED not in RemovedNodes.lines()[0]
     repair()
     NodePoolCheck.tell_removed()
     assert asked.count(NODE) == told and RemovedNodes.all() == []
@@ -624,7 +860,7 @@ def test_giving_up_during_a_pairing_changes_nothing(paired, capsys):
     capsys.readouterr()
     assert remove(NAME, "--local-only") == 1
     assert "pairing with it has begun" in capsys.readouterr().out
-    assert "secrets are still on it" in RemovedNodes.lines()[0]
+    assert NOT_CONFIRMED in RemovedNodes.lines()[0]
     pairing_began_long_ago(NODE)
     assert remove(NAME, "--local-only") == 0 and RemovedNodes.all() == []
     assert NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
@@ -691,7 +927,7 @@ def test_a_removal_outlives_a_new_pairing_that_fails(paired, monkeypatch, how):
     assert remove(NAME, "--yes") == 0
     pairs_in_vain(node, monkeypatch, how)
     assert not NodePairing.record_path(NODE).exists()
-    assert "secrets are still on it" in "".join(RemovedNodes.lines())
+    assert NOT_CONFIRMED in "".join(RemovedNodes.lines())
     paired["offline"].clear()
     pairing_began_long_ago(NODE)
     NodePoolCheck.tell_removed()
@@ -893,6 +1129,26 @@ def test_an_older_node_keeps_the_key_until_its_certificate_is_gone(paired, monke
     codes["certificate-install"] = 0
     NodePoolCheck.tell_removed()
     assert asked[-1] == "unpair"
+
+
+@pytest.mark.parametrize("release", ["this one", "without cluster-leave"])
+def test_a_removal_names_the_node_that_keeps_parts_of_an_advisor_setup(
+    paired, monkeypatch, capsys, release
+):
+    """#1554: `node remove` on a primary, for a node that has only the peer file of a setup."""
+    write(paired[NODE].home, f"{STATE_REL}/{PEERS_NAME}", "ssh-ed25519 K")
+    if release != "this one":
+        said = answer(0, out="unpaired")
+        said.stderr = f"{LEFT_OVER}\n"
+        codes = {"cluster-leave": answer(2), "unpair": said}
+        monkeypatch.setattr(
+            NodePairing, "run", lambda _, request, **__: codes.get(request, answer(0, out="{}"))
+        )
+    assert remove(NAME, "--yes") == 0
+    shown = "".join(capsys.readouterr())
+    assert f"run `ragon-admin advisor remove` on {NAME} to delete them." in shown
+    assert ("service-key" in shown) == (release != "this one")
+    assert RemovedNodes.all() == []
 
 
 def test_what_is_left_to_do_by_hand_is_shown_until_it_was_read(paired, monkeypatch, capsys):

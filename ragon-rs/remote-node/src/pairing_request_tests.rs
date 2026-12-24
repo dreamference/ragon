@@ -1,6 +1,7 @@
 //! The request against a primary that is a table of answers, and the first contact against a real
 //! TLS gate. The run against the real primary is tests/test_secondary_pairing_native.py.
 
+use crate::primary_pin::Pin;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::net::TcpListener;
@@ -55,11 +56,18 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 /// A machine whose folder is new; every step on its authorized keys is recorded.
 struct Machine {
     home: PathBuf,
+    id: Option<String>,
     enabled: bool,
     terminal: bool,
     ssh: bool,
     primaries: Vec<Primary>,
+    /// The service that keeps this node's files; None: this account does.
+    service: Option<NodeFiles>,
     steps: RefCell<Vec<String>>,
+    /// The authorized keys hold no key of the primary, and take none.
+    gone: bool,
+    /// They cannot be written.
+    full_disk: bool,
 }
 
 impl Machine {
@@ -67,7 +75,7 @@ impl Machine {
         let home = std::env::temp_dir().join(format!("ragon-request-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::SeqCst)));
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::write(home.join(".ssh/key"), key_file()).unwrap();
-        Machine { home, enabled: true, terminal: true, ssh: true, primaries: Vec::new(), steps: RefCell::default() }
+        Machine { home, id: Some(NODE.into()), enabled: true, terminal: true, ssh: true, primaries: Vec::new(), service: None, steps: RefCell::default(), gone: false, full_disk: false }
     }
 
     fn steps(&self) -> Vec<String> {
@@ -112,7 +120,10 @@ impl ThisNode for Machine {
         &self.home
     }
     fn node_id(&self) -> Option<String> {
-        Some(NODE.into())
+        self.id.clone()
+    }
+    fn files(&self) -> Result<NodeFiles, String> {
+        Ok(self.service.clone().unwrap_or_else(|| NodeFiles::Own(self.home.clone(), self.node_id())))
     }
     fn primaries(&self) -> Vec<Primary> {
         self.steps.borrow_mut().push("browse".into());
@@ -145,7 +156,13 @@ impl ThisNode for Machine {
     }
     fn promote(&self, _key: &str) -> Result<(), String> {
         self.steps.borrow_mut().push("promote".into());
-        Ok(())
+        if self.gone || self.full_disk { Err("the key was not written".into()) } else { Ok(()) }
+    }
+    fn holds(&self, _key: &str) -> Result<bool, String> {
+        Ok(!self.gone)
+    }
+    fn lets_in(&self, _primary: &str) -> Result<bool, String> {
+        Ok(!self.gone)
     }
     fn unstage(&self, tag: &str) {
         self.steps.borrow_mut().push(format!("unstage {tag}"));
@@ -259,7 +276,7 @@ fn the_list_is_numbered_and_may_not_steer_the_terminal() {
     let mut machine = Machine::new();
     let primary = Primary { title: "lab\x1b[2J\u{202e}".into(), address: "192.0.2.7".into(), port: 8080, node: PRIMARY.into() };
     machine.primaries = vec![primary];
-    let choose = |input: &str| part(&machine, input, false, |mut flow| flow.choose().map_err(|_| ()));
+    let choose = |input: &str| part(&machine, input, false, |mut flow| flow.choose(&machine.primaries).map_err(|_| ()));
     let (choice, said) = choose("1\n");
     assert_eq!(choice, Ok(("192.0.2.7".into(), 8080, Some(PRIMARY.into()))));
     assert!(said.starts_with("  1. lab[2J (192.0.2.7)\n"), "{said:?}");
@@ -268,6 +285,45 @@ fn the_list_is_numbered_and_may_not_steer_the_terminal() {
     assert_eq!(said.matches("Choose a listed number or").count(), 3);
     assert_eq!(choose("primary.example\n").0, Ok(("primary.example".into(), 8000, None)));
     assert_eq!(run(&machine, "\n", false).0, 0, "Enter cancels");
+}
+
+/// FRONTDOOR R2: the installer's "Add to my cluster" takes 0 for a member and 4 for a first machine.
+#[test]
+fn a_machine_that_joins_can_be_the_first_one_and_never_ends_well_unpaired() {
+    let mut machine = Machine::new();
+    let join = |machine: &Machine, input: &str| part(machine, input, false, |flow| flow.joining().run(false));
+    for (input, code) in [("\n", 4), ("Yes\n", 4), ("n\n\n", 1), ("", 130)] {
+        let (answer, said) = join(&machine, input);
+        assert!(answer == code && said.starts_with(&format!("{NONE_FOUND}\n{OFFER_FIRST}")), "{input:?}: {answer} {said}");
+    }
+    machine.primaries = vec![Primary { title: "lab".into(), address: "192.0.2.7".into(), port: 8080, node: PRIMARY.into() }];
+    let (code, said) = join(&machine, "\n");
+    assert!(code == 1 && said.starts_with(&format!("{FOUND}\n  1. lab (192.0.2.7)\n")), "{code} {said}");
+    machine.terminal = false;
+    assert_eq!(join(&machine, "").0, 1, "the installer hears that nothing was asked");
+}
+
+/// tracker #1455: a Mac installed with --no-advertise has no node id. It looks, and can be the first
+/// machine; a request, which names the id, ends with the way to get one.
+#[test]
+fn a_machine_without_an_id_can_still_be_the_first_one() {
+    let mut machine = Machine::new();
+    (machine.id, machine.ssh) = (None, false);
+    let join = |machine: &Machine, input: &str| part(machine, input, false, |flow| flow.joining().run(false));
+    let offer = format!("{NONE_FOUND}\n{OFFER_FIRST}");
+    for (input, code, end) in [("\n", 4, ""), ("y\n", 4, ""), ("n\n", 1, NO_NODE_ID), ("", 130, "Pairing cancelled.")] {
+        let (answer, said) = join(&machine, input);
+        assert!(answer == code && said.starts_with(&offer) && said.trim_end().ends_with(end), "{input:?}: {answer} {said}");
+    }
+    machine.primaries = vec![Primary { title: "lab".into(), address: "192.0.2.7".into(), port: 8080, node: PRIMARY.into() }];
+    assert_eq!(join(&machine, "1\n"), (1, format!("{NO_NODE_ID}\n")), "nothing is asked that cannot be sent");
+    assert_eq!(machine.steps(), ["browse"; 5]);
+    // Asked for by hand it is no node, and one that follows a primary does not look at all.
+    assert_eq!(run(&machine, "", false), (1, format!("{NOT_ALONE}\n")));
+    assert_eq!(run(&machine, "", true), (0, String::new()));
+    private_file::write(&primary_pin::path(&machine.home), b"Primary-Node: other\nkey").unwrap();
+    assert_eq!(join(&machine, ""), (1, format!("{NOT_ALONE}\n")));
+    assert_eq!(machine.steps().len(), 5);
 }
 
 #[test]
@@ -288,7 +344,7 @@ fn an_approved_request_makes_this_node_a_member() {
         assert!(said.contains(words), "{words}: {said}");
     }
     assert_eq!(machine.steps(), ["stage", "promote"], "the key counts in full only once the primary confirmed");
-    assert_eq!(Pin::read(&primary_pin::path(&machine.home)).unwrap().primary, PRIMARY);
+    assert_eq!(Pin::read(&primary_pin::path(&machine.home)).unwrap().unwrap().primary, PRIMARY);
     assert_eq!(machine.saved(), None);
     let receipt = "a".repeat(64);
     let sent = table.sent("/complete").remove(0);
@@ -299,6 +355,50 @@ fn an_approved_request_makes_this_node_a_member() {
     assert!(text(&sent, "certificate_request").contains("BEGIN CERTIFICATE REQUEST"));
     assert!(sent.get("overlay_name").is_none());
     assert!(table.sent("/status").iter().all(|fields| *fields == object(&[("receipt", &receipt)])));
+}
+
+/// The service takes a certificate only with the primary's signature, which this answer has not.
+#[cfg(unix)]
+#[test]
+fn a_node_whose_service_did_not_take_the_certificate_is_no_member_yet() {
+    use crate::cluster_certificate::{NODE_FILE, TRUST_FILE, directory};
+    use crate::node_account::{NodeKeeper, SOCKET_NAME, ServiceNode, administers};
+    let mut machine = Machine::new();
+    // Short: a socket's address has room for about 100 characters.
+    let state = Path::new("/tmp").join(format!("ragon-declined-{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("node-id"), NODE).unwrap();
+    NodeKeeper::new(&state, &state.join("node-id"), administers).open(&state.join(SOCKET_NAME)).unwrap();
+    machine.service = Some(NodeFiles::Service(ServiceNode::new(&state)));
+    machine.record().save(&machine.home).unwrap();
+
+    let finish = |answers| part(&machine, "", false, |mut flow| flow.finish(&Table::new(answers), machine.record(), false));
+    let prepare = |status| ("/prepare", ok(200, prepared(status, &primary_key(PRIMARY, NODE))));
+    let completed = format!(r#"{{"status":"completed","id":"{REQUEST}","certificate":"c","trust":"t"}}"#);
+    let over = || part(&machine, "", false, |mut flow| flow.over(&Table::default(), machine.record()));
+    let unfinished = |(code, said): (i32, String)| {
+        assert!(code == 1 && said.contains("not complete") && said.contains("certificates --renew"), "{code} {said}");
+        assert!(!said.contains("now a member"), "{said}");
+        assert!(machine.saved().is_some(), "the next run looks again");
+    };
+    unfinished(finish(vec![prepare("approved"), ("/complete", ok(200, completed))]));
+    assert_eq!(Pin::read(&primary_pin::path(&state)).unwrap().unwrap().primary, PRIMARY);
+    // Run again: the primary answers that it is done, or has forgotten the request.
+    unfinished(finish(vec![prepare("completed")]));
+    let (code, said) = over();
+    unfinished((code.unwrap(), said));
+
+    // The primary's own run brought it.
+    let folder = directory(&state);
+    std::fs::write(folder.join(NODE_FILE), "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n").unwrap();
+    std::fs::write(folder.join(TRUST_FILE), "x").unwrap();
+    let (code, said) = finish(vec![prepare("completed")]);
+    assert!(code == 0 && said.contains("now a member"), "{said}");
+    machine.record().save(&machine.home).unwrap();
+    let (code, said) = over();
+    assert!(code == Some(0) && said.contains("now a member"), "{said}");
+    assert_eq!(machine.saved(), None);
+    std::fs::remove_dir_all(state).unwrap();
 }
 
 #[test]
@@ -376,6 +476,101 @@ fn an_unfinished_pairing_names_the_cause_and_keeps_what_a_new_run_needs() {
         let mut steps: Vec<&str> = if staged { vec!["stage"] } else { vec![] };
         steps.extend((staged && !kept).then_some("unstage probe-0123456789abcdef"));
         assert_eq!(machine.steps(), steps, "{words}");
+    }
+}
+
+/// Tracker #1559: the primary answers a used request the same every time, so a retry changed nothing.
+#[test]
+fn a_used_request_whose_key_is_gone_is_closed_and_a_new_one_pairs() {
+    let words = "The primary has used this approval, but its SSH key is no longer on this machine. \
+                 That request is closed here. To pair again, run `ragon node request --switched-on`.\n";
+    let key = primary_key(PRIMARY, NODE);
+    let done = || ok(200, format!(r#"{{"status":"completed","id":"{REQUEST}"}}"#));
+    for (status, follows) in [("approved", false), ("completed", false), ("completed", true)] {
+        let mut machine = Machine::new();
+        machine.gone = true;
+        let pin = primary_pin::path(&machine.home);
+        if follows {
+            primary_pin::keep(&pin, &key, Some(NODE), || Ok(())).unwrap();
+        }
+        machine.record().save(&machine.home).unwrap();
+        let mut answers = vec![("/prepare", ok(200, prepared(status, &key)))];
+        answers.extend((status == "approved").then(|| ("/complete", done())));
+        let (code, said) = part(&machine, "", false, |mut flow| flow.finish(&Table::new(answers), machine.record(), false));
+        assert_eq!((code, said.as_str()), (1, words), "{status} {follows}");
+        assert_eq!(machine.saved(), None);
+        assert!(!pin.exists(), "it follows nobody whom it does not let in");
+
+        // The command it names asks anew, and pairs.
+        assert_eq!(part(&machine, "", false, |flow| flow.available(Some(NODE.into()), None)).0, Ok(Some(NODE.into())));
+        machine.gone = false;
+        let table = Table::new(vec![
+            ("/requests", ok(201, pending())),
+            ("/status", ok(200, approved())),
+            ("/prepare", ok(200, prepared("approved", &key))),
+            ("/complete", done()),
+        ]);
+        let (code, said) = part(&machine, "", false, |mut flow| flow.request(&table, machine.record()));
+        assert!(code == 0 && pin.exists(), "{said}");
+    }
+}
+
+/// Tracker #1559: `ragon node request` alone is no command on a machine whose installer switched it on.
+#[test]
+fn every_message_names_the_command_that_works() {
+    let machine = Machine::new();
+    let expired = Some(("complete", 404));
+    for said in [KEY_GONE.to_string(), RUN_AGAIN.into(), unfinished(expired, &machine.record())] {
+        assert!(said.contains(&format!("`{COMMAND}`")), "{said}");
+    }
+}
+
+/// Tracker #1559: it named the start of another service, without `sudo`, whatever was wrong.
+#[cfg(unix)]
+#[test]
+fn a_request_beside_a_stopped_service_names_its_start() {
+    use crate::node_account::ServiceNode;
+    let mut machine = Machine::new();
+    machine.service = Some(NodeFiles::Service(ServiceNode::new(Path::new("/tmp/no service")).named("my-node")));
+    let (code, said) = part(&machine, "", false, |flow| flow.run(false));
+    assert!(code == 1 && said.contains("`sudo ragon server start --name my-node --state-dir '/tmp/no service'`"), "{code} {said}");
+}
+
+/// Tracker #1559: the key is there but could not be written: that is one for a retry.
+#[test]
+fn a_used_request_whose_key_cannot_be_written_is_kept() {
+    let mut machine = Machine::new();
+    machine.full_disk = true;
+    machine.record().save(&machine.home).unwrap();
+    let table = Table::new(vec![("/prepare", ok(200, prepared("completed", &primary_key(PRIMARY, NODE))))]);
+    let (code, said) = part(&machine, "", false, |mut flow| flow.finish(&table, machine.record(), false));
+    assert!(code == 1 && said.contains("can be written") && machine.saved().is_some(), "{said}");
+}
+
+/// Tracker #1559: a node that let its primary in no more said that it was its member.
+#[test]
+fn a_forgotten_request_makes_no_member_without_the_primarys_key() {
+    for gone in [false, true] {
+        let mut machine = Machine::new();
+        machine.gone = gone;
+        let pin = primary_pin::path(&machine.home);
+        primary_pin::keep(&pin, &primary_key(PRIMARY, NODE), Some(NODE), || Ok(())).unwrap();
+        let folder = crate::cluster_certificate::directory(&machine.home);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(crate::cluster_certificate::NODE_FILE), "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n").unwrap();
+        std::fs::write(folder.join(crate::cluster_certificate::TRUST_FILE), "x").unwrap();
+        machine.record().save(&machine.home).unwrap();
+        let table = Table::new(if gone { vec![("/prepare", ok(404, "{}"))] } else { vec![] });
+        let (code, said) = part(&machine, "", false, |mut flow| flow.over(&table, machine.record()));
+        assert_eq!(machine.saved(), None);
+        assert_eq!(pin.exists(), !gone);
+        if gone {
+            assert!(code.is_none() && said == "That request expired.\n", "{said}");
+            machine.gone = false;
+            assert_eq!(part(&machine, "", false, |flow| flow.available(Some(NODE.into()), None)).0, Ok(Some(NODE.into())));
+        } else {
+            assert!(code == Some(0) && said.contains("now a member"), "{said}");
+        }
     }
 }
 

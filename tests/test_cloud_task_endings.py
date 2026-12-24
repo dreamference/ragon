@@ -29,6 +29,7 @@ from dreamference.remote import cloud_task_check, cloud_task_step
 from dreamference.remote import cloud_task_worker as worker
 from dreamference.remote.cloud_task_claim import Claim
 from dreamference.remote.cloud_task_claims import CLAIMS_DIR, TaskClaims
+from dreamference.remote.cloud_task_diffs import KeptDiffs
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.remote.cloud_task_space import Space
@@ -181,8 +182,9 @@ def test_a_unit_that_has_not_started_yet_is_not_taken_for_dead(primary):
 def test_a_container_that_cannot_be_ended_yet_keeps_the_claim_and_the_folders(primary, monkeypatch):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1
+    cjc._take_job(primary.state, task_id)
     # The unit ended without a word, as after a power cut, and the runtime does not answer.
-    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    monkeypatch.setattr(cjc.JobRecords, "status", classmethod(lambda _cls, _job: None))
     assert Isolation(str(primary.spaces), lambda _n: True, lambda _n: None).create(task_id)
     (primary.folder / "containers" / f"ragon-task-{task_id}").write_text(f"ragon.task={task_id}")
     (primary.folder / "down").touch()
@@ -237,7 +239,8 @@ def test_a_relay_folder_stays_until_its_container_is_confirmed_gone(primary):
 def test_a_runtime_that_is_missing_confirms_nothing(primary, monkeypatch):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1
-    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    cjc._take_job(primary.state, task_id)
+    monkeypatch.setattr(cjc.JobRecords, "status", classmethod(lambda _cls, _job: None))
     assert Isolation(str(primary.spaces), lambda _n: True, lambda _n: None).create(task_id)
     (primary.folder / "containers" / f"ragon-task-{task_id}").write_text(f"ragon.task={task_id}\n")
     with monkeypatch.context() as patch:
@@ -264,7 +267,7 @@ def test_a_dead_workers_finished_report_is_not_replaced(primary, monkeypatch):
     (claim,) = TaskClaims(primary.state).all()
     report = {"status": "completed", "turns": [], "diff": DIFF, "error": None}
     assert cjc.persist_report(primary.state, task_id, claim.secret, report)
-    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    monkeypatch.setattr(cjc.JobRecords, "status", classmethod(lambda _cls, _job: None))
     primary.consumer.tick()
     ended = primary.record(task_id)
     assert (ended["status"], ended["diff"]) == ("completed", DIFF)
@@ -346,6 +349,40 @@ def test_a_finished_diff_is_kept_until_its_report_is_stored(primary, monkeypatch
     assert not (primary.spaces / task_id).exists()
 
 
+@pytest.mark.parametrize("blocked_write", [False, True])
+def test_a_finished_diff_survives_the_members_storage_limit(primary, monkeypatch, blocked_write):
+    store = primary.state / mgc.STORE_DIR
+    store.mkdir(mode=0o700)
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    other = primary.send()
+    state = primary.tasks.load()
+    occupied = sum(len(json.dumps(task)) for task in state["tasks"].values())
+    monkeypatch.setattr(mgc, "USER_LIMIT", occupied + 1024)
+    diff = DIFF + "+" + "x" * 4096 + "\n"
+    (primary.folder / "diff").write_text(diff)
+
+    folder = store / "cloud-diffs"
+    kept = folder / f"{task_id}.diff"
+    if blocked_write:
+        folder.touch()
+    assert AdminRunner.execute_job(primary.units.pop()) == 0
+    if blocked_write:
+        assert primary.record(task_id)["status"] == mgc.RUNNING
+        assert (store / cjc.REPORTS_DIR / f"{task_id}.json").is_file()
+        folder.unlink()
+
+    ended = primary.record(task_id)
+    assert ended["status"] == "completed"
+    assert f"{mgc.STORE_DIR}/cloud-diffs/{task_id}.diff" in ended["error"]
+    assert kept.read_text() == diff and kept.stat().st_mode & 0o777 == 0o600
+    assert not (store / cjc.REPORTS_DIR / f"{task_id}.json").exists()
+    assert primary.record(other)["status"] == mgc.RUNNING
+    primary.consumer.clock = lambda: time.time() + cjc.REPORT_KEEP_S + 60
+    primary.consumer.tick()
+    assert not kept.exists()
+
+
 def no_room(monkeypatch):
     """A disk on which no file can be made any more, in the folders of the gate."""
     real = os.open
@@ -373,7 +410,8 @@ def test_a_result_goes_into_the_room_its_claim_kept_when_the_disk_is_full(primar
 
 def test_a_result_that_waits_for_room_is_taken_after_the_tasks_time(primary):
     task_id = primary.send()
-    (primary.state / cjc.REPORTS_DIR).mkdir(mode=0o700)
+    assert primary.consumer.tick()["started"] == 1  # one that still waits for a place has a day
+    cjc._take_job(primary.state, task_id)
     path = primary.state / cjc.REPORTS_DIR / f"{task_id}.json"
     path.write_text("{}")
     primary.tasks.clock = lambda: time.time() + 2 * mgc.JOB_LIMIT_S
@@ -446,7 +484,7 @@ def test_a_worker_killed_while_it_waits_for_room_loses_no_result(primary, monkey
         patch.setattr(cjc.time, "sleep", kill)
         with pytest.raises(Killed):
             AdminRunner.execute_job(primary.units.pop())
-    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    monkeypatch.setattr(cjc.JobRecords, "status", classmethod(lambda _cls, _job: None))
     primary.consumer.tick()
     ended = primary.record(task_id)
     assert (ended["status"], ended["diff"]) == ("completed", DIFF)
@@ -598,6 +636,48 @@ def test_a_large_diff_stays_when_its_report_is_taken_after_the_machine_was_off(p
     days[0] = 14.0
     primary.consumer.tick()
     assert not kept.exists()
+
+
+@pytest.mark.parametrize("seen", [False, True])
+def test_a_large_diff_stays_seven_days_when_its_task_leaves_the_history(primary, monkeypatch, seen):
+    """A full history drops the oldest ended task, with it the time at which its user was told."""
+    task_id = primary.send()
+    (primary.folder / "diff").write_text(LONG_DIFF)
+    assert primary.consumer.tick()["started"] == 1
+    assert AdminRunner.execute_job(primary.units.pop()) == 1
+    began, days = time.time(), [6.9]
+    primary.consumer.clock = primary.tasks.clock = lambda: began + days[0] * DAY_S
+    assert primary.record(task_id)["status"] == "failed"
+    if seen:  # a pass saw the ended task while the history still had it
+        days[0] = 6.95
+        primary.consumer.tick()
+    monkeypatch.setattr(mgc, "TASKS_PER_USER", 1)
+    primary.send()
+    assert task_id not in primary.tasks.load()["tasks"]
+    kept = primary.state / "cloud-diffs" / f"{task_id}.diff"
+    for days[0] in (7.1, 13.8):
+        primary.consumer.tick()
+        assert kept.is_file(), "the diff went with its task's place in the history"
+    # From the time the user was told, or from the first pass after it when that time is gone.
+    days[0] = 14.0
+    primary.consumer.tick()
+    assert kept.exists() is not seen
+    days[0] = 14.2
+    primary.consumer.tick()
+    assert list(kept.parent.iterdir()) == []
+
+
+def test_a_large_diff_starts_its_seven_days_again_when_its_report_waits_after_all(tmp_path):
+    """On a node whose tasks another primary holds, a pass can come before the report is stored."""
+    kept = KeptDiffs(tmp_path)
+    assert kept.keep("task_a", DIFF)
+    began = time.time()
+    file = kept.folder / "task_a.diff"
+    for day, waits in ((0.0, False), (8.0, True), (14.0, False), (15.1, False), (20.9, False)):
+        kept.prune(began + day * DAY_S, cjc.REPORT_KEEP_S, lambda _task, waits=waits: waits)
+        assert file.is_file(), f"the diff went on day {day}"
+    kept.prune(began + 21.1 * DAY_S, cjc.REPORT_KEEP_S, lambda _task: False)
+    assert list(kept.folder.iterdir()) == []
 
 
 def test_a_large_diff_that_cannot_be_kept_as_a_file_keeps_its_checkout(primary, monkeypatch):

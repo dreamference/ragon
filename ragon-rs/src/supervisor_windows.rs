@@ -7,7 +7,8 @@
 //! installed service runs) it adds the node's hooks: the mDNS registration
 //! (src/node_advertise_windows.rs) follows the supervisor's state, and is withdrawn while a
 //! connected network is marked Public (read again every minute), with the reason in the state
-//! directory's `supervisor.log`.
+//! directory's `supervisor.log`. Once the node follows a primary, the service also holds the ports
+//! that let only that primary in (src/node_link.rs).
 //!
 //! macOS goes through src/supervisor_macos.rs (same crate). On Linux the model server is
 //! `ragon-admin server start` (the Python node tooling), so `ragon server` says so and exits 2.
@@ -28,11 +29,11 @@ pub fn run_cli(args: &[String]) -> i32 {
             Ok(opts) if opts.command == "run" => match opts.advertise.clone() {
                 Some(node_id) => ragon_supervisor::cli::run_with_owned(
                     args,
-                    Box::new(win::WinNode::new(node_id, opts.port, opts.state_dir.clone(), opts.jobs_dir.clone())),
+                    Box::new(win::WinNode::new(node_id, &opts)),
                 ),
                 // No advertisement, but the same air-gap reader: a sidecar that reaches out must
                 // hear the node's level whether or not the node is advertised.
-                None => ragon_supervisor::cli::run_with_owned(args, Box::new(win::WinLocal)),
+                None => ragon_supervisor::cli::run_with_owned(args, Box::new(win::WinLocal::new(&opts))),
             },
             _ => ragon_supervisor::cli::run(args),
         }
@@ -178,6 +179,9 @@ pub fn forge_browser(
 mod win {
     use crate::node_advertise_macos::Advertisement;
     use crate::node_advertise_windows::{network_categories, public_reason, Registration};
+    use crate::node_link;
+    use ragon_remote_node::node_doors::NodeDoors;
+    use ragon_supervisor::cli::Options;
     use std::io::Write;
     use std::path::PathBuf;
 
@@ -186,10 +190,39 @@ mod win {
         crate::airgapped::resolve(None).level == ragon_airgapped::Level::On
     }
 
-    /// The Windows node's hooks for `server run` without `--advertise`: only the air-gap reader.
-    pub struct WinLocal;
+    /// The ports of the node once it follows a primary (src/node_link.rs), and the folder its pin
+    /// is in; from here on the paired account can ask the service.
+    fn doors(opts: &Options) -> (NodeDoors, PathBuf) {
+        let home = crate::node_pairing::home().unwrap_or_default();
+        node_link::keep_for_paired_account(&home, opts);
+        (node_link::doors(&home, opts), node_link::kept_in(&home, opts).to_path_buf())
+    }
+
+    /// The Windows node's hooks for `server run` without `--advertise`: the ports and the air-gap
+    /// reader.
+    pub struct WinLocal {
+        doors: NodeDoors,
+    }
+
+    impl WinLocal {
+        pub fn new(opts: &Options) -> Self {
+            WinLocal { doors: doors(opts).0 }
+        }
+    }
 
     impl ragon_supervisor::cli::NodeHooks for WinLocal {
+        fn engine_port(&mut self) -> Option<u16> {
+            self.doors.engine_port()
+        }
+
+        fn follow_ports(&mut self, moved: bool) {
+            self.doors.follow(moved);
+        }
+
+        fn on_state(&mut self, _state: &str, admitting: bool) {
+            self.doors.admit(admitting);
+        }
+
         fn airgapped(&self) -> Option<bool> {
             Some(airgap_on())
         }
@@ -208,14 +241,19 @@ mod win {
         registration: Option<Registration>,
         said: Option<String>,
         sidecar_ports: ragon_supervisor::sidecar_run::RecordPorts,
+        doors: NodeDoors,
+        /// Where the pin of the node's primary is kept.
+        kept: PathBuf,
     }
 
     impl WinNode {
-        pub fn new(node_id: String, port: u16, state_dir: PathBuf, jobs_dir: Option<PathBuf>) -> Self {
+        pub fn new(node_id: String, opts: &Options) -> Self {
+            let (port, state_dir, jobs_dir) = (opts.port, opts.state_dir.clone(), opts.jobs_dir.clone());
+            let (doors, kept) = doors(opts);
             let host_name = super::mdns_host_name(&ragon_supervisor::host::host_name().unwrap_or_default());
             let log = state_dir.join(ragon_supervisor::cli::SUPERVISOR_LOG);
             let data_root = state_dir.parent().map(PathBuf::from).unwrap_or_else(|| state_dir.clone());
-            WinNode { node_id, port, log, data_root, jobs_dir, host_name, advertised: None, registration: None, said: None, sidecar_ports: Default::default() }
+            WinNode { node_id, port, log, data_root, jobs_dir, host_name, advertised: None, registration: None, said: None, sidecar_ports: Default::default(), doors, kept }
         }
 
         /// A line in the state directory's supervisor.log: the service's own stderr goes nowhere.
@@ -232,6 +270,14 @@ mod win {
         fn sidecars(&self) -> Vec<(String, Vec<String>)> {
             let Ok(exe) = std::env::current_exe() else { return Vec::new() };
             super::night_sidecar(&exe, self.port, self.jobs_dir.as_deref()).into_iter().collect()
+        }
+
+        fn engine_port(&mut self) -> Option<u16> {
+            self.doors.engine_port()
+        }
+
+        fn follow_ports(&mut self, moved: bool) {
+            self.doors.follow(moved);
         }
 
         // The network's category can change under a healthy engine (marked Private in Settings, or
@@ -256,6 +302,7 @@ mod win {
         }
 
         fn on_state(&mut self, state: &str, admitting: bool) {
+            self.doors.admit(admitting);
             let blocked = match network_categories() {
                 Ok(categories) => public_reason(&categories),
                 Err(e) => Some(format!("the network's category could not be read ({e}), so nothing is advertised")),
@@ -270,7 +317,8 @@ mod win {
             }
             let ad = super::advertisement(&self.node_id, self.port, state, admitting, blocked.as_deref())
                 .map(|ad| super::with_sidecars(ad, &self.sidecar_ports, super::forge_role(&self.data_root)))
-                .map(|ad| ad.in_cluster(&self.data_root.join("web")));
+                .map(|ad| ad.in_cluster(&self.data_root.join("web")))
+                .map(|ad| if ad.follows.is_none() { ad.in_cluster(&self.kept) } else { ad });
             if ad == self.advertised {
                 return;
             }

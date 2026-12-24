@@ -762,6 +762,16 @@ jobs:
           python -m pytest -q -rs tests/test_ragon_privacy.py
       - name: Build ragon
         run: ragon-admin codex build --force
+      # The ordinary suite has no built ragon or task image. Make missing prerequisites fail here.
+      - name: Run a real cloud task with the built ragon
+        env:
+          RAGON_REQUIRE_CLOUD_TASK: "1"
+        run: |
+          python -m pip install pytest
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          ragon-admin cloud image
+          python -m pytest -q -rs tests/test_cloud_task_real.py
       - name: Check app-server daemon lifecycle
         run: |
           python -m pip install pytest
@@ -816,9 +826,10 @@ jobs:
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_night_shift_compaction_audit_real_ledger.py
-      # Tracker #1260: `ragon exec` ends a turn whose node refuses, falls silent or never answers.
-      - name: Check exec ends when its model node goes away
+      # Tracker #1260: a turn whose node falls silent or never answers ends, in `ragon exec` and in the apps.
+      - name: Check a turn ends when its model node goes away
         run: |
+          python -m pip install pexpect pyte
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_node_silence.py
@@ -985,7 +996,7 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
-            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-queue -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-primary-watchdog -p ragon-queue -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
       # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
       # `cargo test` above built the example; a missing one fails the tests, it skips none.
       # #1118: the same for its report and its two ports.
@@ -1063,7 +1074,7 @@ jobs:
           set -o pipefail
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_heartbeat_real_app_server.py 2>&1 | tee "$RUNNER_TEMP/heartbeat.log"
-          grep -q '^1 passed in ' "$RUNNER_TEMP/heartbeat.log" || { echo "::error::the heartbeat test did not run"; exit 1; }
+          grep -q '^7 passed in ' "$RUNNER_TEMP/heartbeat.log" || { echo "::error::not all seven heartbeat tests ran"; exit 1; }
       # Tracker #1230: a phone starts turns and answers approvals on another machine, through the real hub,
       # sync agent and app-server. Without a built ragon the test returns ok having run nothing; the
       # release gate turns that into a failure, and a filter that matches no test fails on the count.
@@ -1200,10 +1211,10 @@ jobs:
       - name: Test the leaf ragon-rs crates
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
-          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",\n    "ragon/watchdog",|' Cargo.toml
+          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",|' Cargo.toml
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service -p ragon-primary-watchdog --features ragon-image-search/onnx
+            ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service --features ragon-image-search/onnx
       - name: Check the documented commands against the built launcher
         run: |
           launcher="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
@@ -1402,12 +1413,8 @@ jobs:
       # The built watchdog and node monitor against services of their own, in a computer of their own.
       - name: Test the primary's watchdog against real services
         run: |
-          ~/.cargo/bin/cargo build --release --manifest-path "$HOME/.cache/dreamference/ragon-codex/src/codex-rs/Cargo.toml" \
-            --target-dir "$HOME/.cache/dreamference/ragon-codex/target" -p ragon-primary-watchdog
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
-          mkdir "$RUNNER_TEMP/watchdog"
-          cp "$bin/ragon-node-monitor" "$HOME/.cache/dreamference/ragon-codex/target/release/ragon-primary-watchdog" "$RUNNER_TEMP/watchdog/"
-          sudo python3 scripts/ci/primary_watchdog_container.py "$RUNNER_TEMP/watchdog"
+          sudo python3 scripts/ci/primary_watchdog_container.py "$bin"
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
@@ -1433,6 +1440,12 @@ jobs:
           gzip -9 -c "$bin/ragon-automation-run-one" > "dist/ragon-automation-run-one-$target.gz"
           # Scheduled automations' CLI, dispatched beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §6.3).
           gzip -9 -c "$bin/ragon-automations" > "dist/ragon-automations-$target.gz"
+          # The update rollback's program (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md). It has no
+          # installation to act on here, and says so.
+          { "$bin/ragon-rescue" --status || true; } | grep "not set up"
+          gzip -9 -c "$bin/ragon-rescue" > "dist/ragon-rescue-$target.gz"
+          # The primary's watchdog, off until its own `install` (specs/DREAMFERENCE_PRIMARY_WATCHDOG.md).
+          gzip -9 -c "$bin/ragon-primary-watchdog" > "dist/ragon-primary-watchdog-$target.gz"
           # Ragon began as a fork of the Codex CLI (Apache 2.0), whose licence and notice must
           # travel with the binaries (Apache 2.0 section 4); the names say what they belong to.
           cp codex/LICENSE dist/THIRD-PARTY-LICENSE-codex-cli.txt
@@ -1441,7 +1454,8 @@ jobs:
           (cd dist && sha256sum "ragon-$target.gz" "codex-code-mode-host-$target.gz" \
             "ragon-search-$target.gz" "ragon-fetch-$target.gz" "ragon-code-$target.gz" \
             "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" \
-            "ragon-node-monitor-$target.gz" "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" > "ragon-$target.sha256sums")
+            "ragon-node-monitor-$target.gz" "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" \
+            "ragon-rescue-$target.gz" "ragon-primary-watchdog-$target.gz" > "ragon-$target.sha256sums")
           ls -l dist
       - name: Build plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')

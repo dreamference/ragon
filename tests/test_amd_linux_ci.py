@@ -38,6 +38,8 @@ NODE_BINARIES = {
     "ragon-signal",
     "ragon-automation-run-one",
     "ragon-automations",
+    "ragon-rescue",
+    "ragon-primary-watchdog",
 }
 
 

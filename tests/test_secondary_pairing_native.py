@@ -9,6 +9,7 @@ ragon-rs/src/node_pairing.rs cover the file).
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -37,9 +38,17 @@ from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_requests import PENDING_TTL_S, PairingRequests
+from dreamference.node.secondary_pairing import KEY_GONE
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
+from tests import test_install_mac_node as mac
 from tests.test_cluster_certificates import authority  # noqa: F401 - the real certificate authority
 from tests.test_e2e_node_request import LOOPBACK, PASSWORD, SWITCH, _gate
+
+# The installer's fixtures, registered here under their own names.
+release_keys = mac.release_keys
+release_server = mac.release_server
+remote_login = mac.remote_login
+mac_sudo = mac.mac_sudo
 
 NATIVE = os.environ.get("RAGON_PAIRING_NODE", "")
 NODE = "11111111-2222-4333-8444-555555555555"
@@ -227,6 +236,24 @@ def test_a_node_the_primary_cannot_reach_joins_with_the_next_run(pair):
     assert pair.follows() == pair.id and not pair.record().exists()
 
 
+def test_a_used_request_whose_key_is_gone_is_closed_and_the_next_run_pairs(pair):
+    """#1559: each retry got the same answer, and advice about file permissions."""
+    gone = pair.home / "key-gone"
+    gone.touch()
+    command = pair.requested()
+    pair.approve()
+    code, text = _end(command)
+    assert code == 1 and KEY_GONE.format(command="ragon node request --switched-on") in text, text
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+    assert pair.follows() is None and not pair.record().exists()
+    gone.unlink()
+    command = pair.requested()
+    pair.approve()
+    code, text = _end(command)
+    assert code == 0 and MEMBER in text, text
+    assert pair.follows() == pair.id and not pair.record().exists()
+
+
 def test_an_expired_request_changes_nothing(pair):
     command = pair.requested()
     pair.clock[0] += PENDING_TTL_S + 1
@@ -239,3 +266,64 @@ def test_a_primary_that_is_another_node_gets_no_request(pair):
     code, text = _end(pair.command(node=OTHER), "1\n")
     assert code == 1 and "Could not verify the primary" in text, text
     assert pair.waiting() == [] and not pair.record().exists()
+
+
+@pytest.fixture
+def quiet_mac(tmp_path, release_server, remote_login, built_example):
+    """Installs a Mac node; `ragon node request --join` is the Rust decision, with this Mac's id."""
+    node_id = tmp_path / "mac/state-root/.config/dreamference/node-id"
+    marker = tmp_path / ".config/dreamference/joins-cluster"
+
+    def install(answers, *options, primaries=()):
+        command = [built_example(NATIVE), "--join", str(tmp_path)]
+        launcher = f"""#!/bin/bash
+[ "$1 $2" = "node request" ] || exit 0
+echo "$*" >> "$HOME/launcher-calls"
+exec {shlex.join(command)} "$(cat {shlex.quote(str(node_id))} 2>/dev/null)" "" {shlex.join(primaries)}
+"""
+        result = mac.installed(
+            tmp_path,
+            release_server,
+            "--no-model",
+            *options,
+            release=mac.mac_release(launcher=launcher.encode()),
+            kind="" if marker.exists() else "2\n",
+            # No Remote Login, which a first machine does not need.
+            terminal_input="n\n" + answers,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    return install, marker, node_id
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_a_mac_kept_off_the_network_can_be_the_first_machine(tmp_path, quiet_mac, resumed):
+    """Tracker #1455: --no-advertise writes no node id, and an empty network needs none."""
+    install, marker, node_id = quiet_mac
+    if resumed:
+        text = install("n\n", "--no-advertise")
+        assert mac.WORDS["none_found"] in text and marker.exists()
+        assert "Run this installer again without --no-advertise" in text
+        assert "run `ragon node request" not in text, "a command that would refuse"
+    text = install("\n", "--no-advertise")
+    assert mac.WORDS["none_found"] in text and mac.WORDS["offer_first"] in text
+    assert ("Going on with" in text) == resumed
+    assert "👉 not paired yet" not in text and "🎉 Done." in text
+    assert mac.saved(tmp_path, "install-kind") == "first\n" and not marker.exists()
+    assert not node_id.exists(), "it is offered on the network"
+    assert mac.pairing_calls(tmp_path) == [mac.REQUEST] * (1 + resumed)
+
+
+def test_a_mac_kept_off_the_network_is_told_how_to_join_a_primary(tmp_path, quiet_mac):
+    install, marker, node_id = quiet_mac
+    primaries = [f"box|{LOOPBACK}|9|{OTHER}"]
+    text = install("", "--no-advertise", primaries=primaries)
+    assert "This machine has no node id" in text and mac.WORDS["offer_first"] not in text
+    assert "Run this installer again without --no-advertise" in text
+    assert marker.exists() and not node_id.exists()
+    # What it says works: the next run gets past the id, to the SSH server this Mac still lacks.
+    text = install("", primaries=primaries)
+    assert "Going on with" in text and "This machine has no node id" not in text
+    assert "No SSH server." in text
+    assert marker.exists() and node_id.exists()

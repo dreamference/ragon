@@ -21,9 +21,9 @@
 //! The job account reads the queue's `tasks\` (for `night-status`), and nothing else in it: a task's
 //! `homes\<id>` (its `CODEX_HOME`, with the session's transcript), its logs and its report are the
 //! service's alone (`PRIVATE`, closed by `close_private`), so the forced command's account reads
-//! no task's files. A paired client's `node run` job is another matter: it runs as the service's
-//! account in the unelevated sandbox, which restricts writes only, so it reads what the service
-//! reads, these folders included; closing them to it needs a sandbox that also restricts reads.
+//! no task's files. Nor does a paired client's `node run` job: it runs under an account of its own
+//! (ragon-rs/supervisor/src/job_service.rs). A task's own commands do run as the service's account,
+//! in the unelevated sandbox, which restricts writes only, so they read what the service reads.
 
 use std::fs::OpenOptions;
 use std::io::Read as _;

@@ -71,6 +71,14 @@ ragon-node-monitor = { path = "../node-monitor" }
 # The node's name as its advertisement gives it (the DNS host name, not the 15-character NetBIOS
 # COMPUTERNAME), so the certificate and the Host check cover the name the LAN resolves.
 ragon-supervisor = { path = "../supervisor" }
+# Who can open the public page's own files (src/windows_access.rs); the supervisor's version.
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 # The bridge's own way to ask on the answers-only link (tests/answers_real.rs).

@@ -102,7 +102,7 @@ export function ImportPanel(props: { client: RpcClient; listen: Listen; cwd: str
           <h3>{t("earlierImports")}</h3>
           <ul className="import-history">
             {history.slice(0, 10).map((entry) => (
-              <li key={entry.importId}><time title={new Date(Number(entry.completedAtMs)).toLocaleString()}>{new Date(Number(entry.completedAtMs)).toLocaleDateString(locale ?? undefined, { dateStyle: "medium" })}</time><span>{importedLine(entry.successes.length, entry.failures.length, locale)}</span></li>
+              <li key={entry.importId}><time title={new Date(Number(entry.completedAtMs)).toLocaleString(locale ?? undefined)}>{new Date(Number(entry.completedAtMs)).toLocaleDateString(locale ?? undefined, { dateStyle: "medium" })}</time><span>{importedLine(entry.successes.length, entry.failures.length, locale)}</span></li>
             ))}
           </ul>
         </>

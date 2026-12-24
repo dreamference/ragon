@@ -13,10 +13,12 @@ import ipaddress
 import json
 import shutil
 import socket
+import ssl
 import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_model_gate_control import Host
@@ -989,7 +991,19 @@ def test_failed_upgrade_preserves_previous_placement(tmp_path, entry):
     run(go())
 
 
-@pytest.mark.parametrize("kind", ["oversize", "link", "peer-limit"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "oversize",
+        pytest.param(
+            "link",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="the gate's container is Linux: O_NOFOLLOW"
+            ),
+        ),
+        "peer-limit",
+    ],
+)
 def test_invalid_placement_inputs_refuse_configuration(tmp_path, kind):
     path = tmp_path / mgp.PLACEMENT_FILE
     value = {"role": "primary", "node_id": "P"}
@@ -1727,9 +1741,6 @@ def test_a_ticketed_attach_is_not_handed_on_to_a_node_that_resolves_off_the_loca
     run(go())
 
 
-@pytest.mark.xfail(
-    sys.platform == "darwin", strict=True, reason="bug #1399: a silent address uses the whole limit"
-)
 def test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_answer(
     tmp_path, monkeypatch
 ):
@@ -1743,6 +1754,129 @@ def test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_ans
             assert len(c.nodes["P"]["app"].heads) == 1 and not c.nodes["S"]["app"].heads
 
     run(go())
+
+
+@contextlib.contextmanager
+def silent_address(port, host="127.0.0.9"):
+    """An address that never answers a dial: its listener's queue is full.
+
+    macOS has no such loopback address and is silent there by itself.
+    """
+    with contextlib.ExitStack() as stack:
+        listener = stack.enter_context(socket.socket())
+        try:
+            listener.bind((host, port))
+        except OSError:
+            assert sys.platform == "darwin"
+        else:
+            listener.listen(0)
+            for _ in range(4):
+                caller = stack.enter_context(socket.socket())
+                caller.setblocking(False)
+                caller.connect_ex((host, port))
+        yield host
+
+
+def test_a_silent_address_does_not_keep_the_node_from_its_next_one(tmp_path, monkeypatch):
+    async def go():
+        async with cluster(tmp_path) as c:
+            rename_host(c.nodes["S"], "primary")
+            with silent_address(c.nodes["P"]["port"]) as silent:
+                with pytest.raises(TimeoutError):
+                    dial = asyncio.open_connection(silent, c.nodes["P"]["port"])
+                    await asyncio.wait_for(dial, 0.5)
+                resolve_to(monkeypatch, silent, "127.0.0.1")
+                _, writer, head = await attach_at(c.nodes["S"], BOB)
+                writer.close()
+            assert status(head) == 101
+            assert len(c.nodes["P"]["app"].heads) == 1 and not c.nodes["S"]["app"].heads
+
+    run(go())
+
+
+class Dials:
+    """Stands in for `asyncio.open_connection`: each address answers after a delay, or never."""
+
+    def __init__(self, monkeypatch, answers):
+        self.answers, self.started, self.ended, self.closed = answers, [], [], []
+        monkeypatch.setattr(mgp.asyncio, "open_connection", self.open)
+        monkeypatch.setattr(mgp, "NEXT_ADDRESS_S", 0.05)
+        resolve_to(monkeypatch, *answers)
+
+    def close(self, address):
+        self.closed.append(address)
+
+    async def open(self, address, _port, **_options):
+        self.started.append(address)
+        delay, error = self.answers[address]
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            if error != "too late to stop":
+                raise
+        finally:
+            self.ended.append(address)
+        if isinstance(error, Exception):
+            raise error
+        return address, SimpleNamespace(close=lambda: self.close(address))
+
+    async def connect(self):
+        target = mgp.Target("P", "node.example", 1, "ca", "localhost")
+        return (await target.connect())[0]
+
+
+NEVER = 5
+
+
+def test_the_first_address_that_accepts_wins_and_the_other_dials_are_ended(monkeypatch):
+    dials = Dials(
+        monkeypatch,
+        {
+            "127.0.0.2": (NEVER, None),
+            "127.0.0.3": (NEVER, "too late to stop"),
+            "127.0.0.4": (0, None),
+            "127.0.0.5": (0, None),
+        },
+    )
+    assert run(dials.connect()) == "127.0.0.4"
+    assert dials.started == ["127.0.0.2", "127.0.0.3", "127.0.0.4"], "in order, no more than needed"
+    assert sorted(dials.ended) == dials.started
+    assert dials.closed == ["127.0.0.3"], "one that got through as it was ended is closed"
+
+
+def test_a_slow_first_address_may_still_answer(monkeypatch):
+    dials = Dials(monkeypatch, {"127.0.0.2": (0.2, None), "127.0.0.3": (NEVER, None)})
+    assert run(dials.connect()) == "127.0.0.2"
+    assert dials.started == ["127.0.0.2", "127.0.0.3"]
+
+
+def test_a_tls_failure_ends_the_dial_of_every_address(monkeypatch):
+    dials = Dials(
+        monkeypatch,
+        {
+            "127.0.0.2": (NEVER, None),
+            "127.0.0.3": (0, ssl.SSLError("not the node trusted here")),
+            "127.0.0.4": (0, None),
+        },
+    )
+    with pytest.raises(ssl.SSLError, match="not the node"):
+        run(dials.connect())
+    assert dials.started == ["127.0.0.2", "127.0.0.3"]
+    assert sorted(dials.ended) == dials.started
+
+
+def test_a_caller_that_gives_up_leaves_no_dial_behind(monkeypatch):
+    dials = Dials(monkeypatch, {"127.0.0.2": (NEVER, None), "127.0.0.3": (NEVER, None)})
+    with pytest.raises(TimeoutError):
+        run(asyncio.wait_for(dials.connect(), 0.3))
+    assert sorted(dials.ended) == dials.started == ["127.0.0.2", "127.0.0.3"]
+
+
+def test_the_last_refusal_is_told_when_no_address_accepts(monkeypatch):
+    refusals = {"127.0.0.2": (0, OSError("first")), "127.0.0.3": (0, OSError("last"))}
+    dials = Dials(monkeypatch, refusals)
+    with pytest.raises(OSError, match="last"):
+        run(dials.connect())
 
 
 # -- counts and model lists from another node or the file -----------------------------------------

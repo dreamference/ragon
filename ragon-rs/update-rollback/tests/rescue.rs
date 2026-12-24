@@ -23,7 +23,8 @@ fn client(root: &Path, user: &str) -> Place {
     fs::create_dir_all(&bin).unwrap();
     fs::write(bin.join("ragon"), "cannot start").unwrap();
     fs::write(bin.join(program()), format!("rescue of {user}")).unwrap();
-    let config = root.join(user).join("config.toml");
+    let config = root.join(user).join(".config/dreamference/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&config, "[features]\nupdate_rollback = true\n").unwrap();
     let installed = Installed {
         client: Some(bin),
@@ -48,7 +49,10 @@ fn set_up(root: &Path, place: &Place, state: State) -> Layout {
         reserve_bytes: 0,
         ..place.layout(&folders)
     };
-    fs::create_dir_all(&layout.state).unwrap();
+    // What an update saves of the files that belong to no version; here there were none.
+    let saved = layout.state.join("saved").join(N);
+    fs::create_dir_all(&saved).unwrap();
+    fs::write(saved.join("index.json"), "[]").unwrap();
     fs::create_dir_all(&layout.generations).unwrap();
     let mut machine = Machine {
         trusted: anybody,
@@ -124,6 +128,34 @@ fn the_set_up_leaves_the_program_at_one_path_and_says_where_the_installation_is(
     }
 }
 
+/// What `ragon-containers.service` runs. This installation has no node, so no container is looked at.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_containers_are_started_only_by_files_that_no_user_can_write() {
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = set_up(root.path(), &place, State::Stable);
+    fn nobody(path: &Path) -> Result<()> {
+        Err(format!("{} is open", path.display()))
+    }
+    let run = |trusted| ask(root.path(), trusted, &["--containers"]);
+    // Without the policies of before there is nothing to do.
+    assert_eq!(run(nobody), (0, String::new()));
+    fs::write(layout.state.join("containers.json"), "{}").unwrap();
+    // The folder comes first, because a lock is made in it.
+    let (code, said) = run(nobody);
+    let state = layout.state.display();
+    assert_eq!((code, said), (1, format!("{state} is open\n")));
+    assert!(!layout.state.join("containers.lock").exists());
+    assert_eq!(run(anybody), (0, String::new()));
+    // An undo takes the record and not the place, which the service needs once more.
+    fs::remove_file(layout.record()).unwrap();
+    assert_eq!(run(anybody), (0, String::new()));
+    fs::remove_file(layout.state.join("place.json")).unwrap();
+    let (code, said) = run(anybody);
+    assert!(code == 1 && said.contains("place.json"), "{said}");
+}
+
 #[test]
 fn a_program_of_a_generation_finds_its_installation() {
     let root = tempfile::tempdir().unwrap();
@@ -140,6 +172,139 @@ fn a_program_of_a_generation_finds_its_installation() {
     assert_eq!(Place::of_generation(&folders, &other).unwrap(), None);
 }
 
+thread_local! {
+    /// The undo of an installation ends before this file or folder is checked: its name, and the record.
+    static UNDONE: std::cell::RefCell<Option<(&'static str, std::path::PathBuf)>> = Default::default();
+}
+
+/// As the real check does for a file that is gone.
+fn undone_meanwhile(path: &Path) -> Result<()> {
+    if let Some((_, record)) =
+        UNDONE.with_borrow_mut(|undo| undo.take_if(|(name, _)| path.ends_with(name)))
+    {
+        fs::remove_file(record).unwrap();
+    }
+    let found = fs::symlink_metadata(path);
+    found.map_or_else(
+        |error| Err(format!("{}: {error}", path.display())),
+        |_| Ok(()),
+    )
+}
+
+/// Every command first lists the installations that have a record. One whose undo ends right after that is
+/// as one that was never there.
+#[test]
+fn an_installation_whose_undo_ends_meanwhile_does_not_count() {
+    for at in ["record.json", "place.json", "generations"] {
+        let folder = tempfile::tempdir().unwrap();
+        let root = &folder.path().canonicalize().unwrap();
+        let place = client(root, "501");
+        let layout = set_up(root, &place, State::Stable);
+        let undo = || UNDONE.set(Some((at, layout.record())));
+        undo();
+        let said = ask(root, undone_meanwhile, &["--resume"]);
+        assert_eq!(said, (1, format!("{NOT_SET_UP}\n")), "{at}");
+        assert!(UNDONE.take().is_none(), "{at}");
+
+        // Another one is still finished, and nothing is said of the first.
+        fs::remove_dir_all(root.join("unpacked")).unwrap();
+        set_up(root, &client(root, "502"), State::Stable);
+        fs::write(layout.record(), "{}").unwrap();
+        undo();
+        let (_, out) = ask(root, undone_meanwhile, &["--resume"]);
+        assert!(
+            out.contains("502") && out.lines().count() == 1,
+            "{at}: {out}"
+        );
+
+        #[cfg(unix)]
+        {
+            fs::write(layout.record(), "{}").unwrap();
+            undo();
+            let old = root.join("501/bin/ragon");
+            let old = old.to_str().unwrap();
+            let (code, out) = ask(root, undone_meanwhile, &["--which", "--", old]);
+            assert_eq!((code, out), (0, format!("[\"{old}\"]\n")), "{at}");
+        }
+    }
+}
+
+/// The command line that `--which` answers with.
+#[cfg(unix)]
+fn which(root: &Path, program: &Path) -> Vec<String> {
+    let (code, out) = ask(root, anybody, &["--which", "--", program.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    serde_json::from_str(&out).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_at_its_old_path_asks_which_version_to_start() {
+    let folder = tempfile::tempdir().unwrap();
+    // A Mac's folder for temporary files is behind a link.
+    let root = &folder.path().canonicalize().unwrap();
+    let place = client(root, "501");
+    let old = root.join("501/bin/ragon");
+    // Never set up: every program goes on itself.
+    assert_eq!(which(root, &old), [old.to_str().unwrap()]);
+
+    let layout = set_up(root, &place, State::Stable);
+    let new = layout.generation(N1).join("client/ragon");
+    assert_eq!(which(root, &old), [new.to_str().unwrap()]);
+    // A link names the program behind it.
+    let link = root.join("ragon-link");
+    std::os::unix::fs::symlink(&old, &link).unwrap();
+    assert_eq!(which(root, &link), [new.to_str().unwrap()]);
+    // The program of a version, and one that belongs to no installation.
+    for own in [new.clone(), "/usr/bin/env".into()] {
+        assert_eq!(which(root, &own), [own.to_str().unwrap()]);
+    }
+
+    let another = |name: &str| {
+        ask(
+            root,
+            anybody,
+            &["--which", "--", root.join(name).to_str().unwrap()],
+        )
+    };
+    fs::write(root.join("501/bin/gone"), "of the old version only").unwrap();
+    let (code, out) = another("501/bin/gone");
+    assert!(code == 1 && out.contains("is missing"), "{out}");
+    let (code, out) = ask(root, anybody, &["--which", "--"]);
+    assert!(code == 2 && out.contains("usage"), "{out}");
+    // It looks where root would look, and nowhere else.
+    let (code, out) = ask(
+        root,
+        |_| Err("not ours".into()),
+        &["--which", "--", old.to_str().unwrap()],
+    );
+    assert_eq!((code, out), (1, "not ours\n".into()));
+
+    // Between two versions, and with a record nobody can read, nothing starts.
+    fs::remove_dir_all(root.join("unpacked")).unwrap();
+    set_up_again(&layout, State::Held);
+    let (code, out) = another("501/bin/ragon");
+    assert!(code == 1 && out.contains("unfinished"), "{out}");
+    set_up_again(&layout, State::Adopting);
+    assert_eq!(which(root, &old), [old.to_str().unwrap()]);
+    fs::write(layout.record(), "torn").unwrap();
+    assert_eq!(another("501/bin/ragon").0, 1);
+}
+
+/// The same installation in another state.
+#[cfg(unix)]
+fn set_up_again(layout: &Layout, state: State) {
+    let record = Record::read(layout).unwrap().unwrap();
+    let busy = state == State::Held;
+    let record = Record {
+        state,
+        operation: busy.then_some(Operation::Rollback),
+        target: record.previous.clone().filter(|_| busy),
+        ..record
+    };
+    atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
 #[test]
 fn it_answers_for_an_installation_whose_ragon_cannot_start() {
     let root = tempfile::tempdir().unwrap();
@@ -153,9 +318,34 @@ fn it_answers_for_an_installation_whose_ragon_cannot_start() {
         code == 1 && out.contains("501") && out.lines().count() == 1,
         "{out}"
     );
-    // Both versions are whole. This program cannot look at the live services and data yet.
+    // It is still seen when nobody read the output of that job.
+    let (code, out) = ask(root.path(), anybody, &["--status"]);
+    let status: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &status["state"]), (0, &"stable".into()), "{out}");
+    assert!(
+        status["open"]
+            .as_str()
+            .is_some_and(|open| open.contains("501")),
+        "{out}"
+    );
+    // Both versions are whole. On a Mac and on Windows the rollback needs the boot job of the set-up;
+    // tests/mac_rollback.rs and tests/windows_rollback.rs have one. On Linux this program cannot look at the
+    // live services and data yet.
     let (code, out) = ask(root.path(), anybody, &["--rollback", "--yes"]);
-    assert_eq!((code, out), (1, format!("{}\n", machine::NOT_YET)));
+    if cfg!(any(target_os = "macos", windows)) {
+        assert!(code == 1 && out.contains("boot job"), "{out}");
+    } else {
+        assert_eq!((code, out), (1, format!("{}\n", machine::NOT_YET)));
+    }
+}
+
+#[test]
+fn it_says_which_stores_its_own_version_reads() {
+    let root = tempfile::tempdir().unwrap();
+    let (code, out) = ask(root.path(), anybody, &["--stores"]);
+    let stores: BTreeMap<String, Vec<String>> = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &stores), (0, &known_stores()));
+    assert!(stores["state"].contains(&"5".into()));
 }
 
 #[test]

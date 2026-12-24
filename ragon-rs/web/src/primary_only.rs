@@ -22,13 +22,20 @@
 //! A node that is not paired yet (`"unpaired": true` and neither key; FRONTDOOR R4) serves nothing at
 //! all: every request gets one plain line that says how to pair it.
 //!
+//! On a node whose service keeps the pin and the certificate itself (Windows), pairing writes nothing
+//! into this server's home. A server that such a service started also looks in the service's folder:
+//! a pin and a certificate there make it a secondary, whatever its settings say. One that somebody
+//! else started (a LaunchAgent, a person) may not read them, and reads what the service says to every
+//! account ([`primary_only::published`]). A Mac or Windows node without such a service keeps both in
+//! the home of the person who runs it, where its settings do not name them either.
+//!
 //! All three are one check in front of every route of the server ([`before_routes`]). The settings and
 //! the certificate are read at each request, so pairing, and leaving the cluster, change a server that
 //! is already running.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -36,8 +43,11 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use ragon_remote_node::cluster_certificate::{self, NODE_FILE, TRUST_FILE};
+use ragon_remote_node::node_account::{FoundNode, InstalledNode, Unsure};
+use ragon_remote_node::primary_only::{self, LOOKUP, Places, Said, certified};
 use serde_json::{Value, json};
+
+use crate::node_sidecars;
 
 /// How long one browse's answer is reused for the requests that follow it (memory only).
 pub const FRESH: Duration = Duration::from_secs(5);
@@ -56,8 +66,143 @@ pub enum Role {
     Unpaired,
 }
 
-/// The role in `<home>/.config/dreamference/node-advertise.json`.
+/// This machine's role: a node that its service paired follows the pinned primary, any other has
+/// the role in `<home>/.config/dreamference/node-advertise.json`.
 pub fn role(home: &Path) -> Role {
+    role_beside(node_primary(home, installed_now), home)
+}
+
+fn role_beside(node: Option<String>, home: &Path) -> Role {
+    node.map_or_else(|| settings_role(home), Role::Secondary)
+}
+
+/// Where the service of the installed node says whom it follows, when it has an account of its own;
+/// None without one, or why it cannot be found out.
+pub type Installed = Result<Option<Places>, Unsure>;
+
+/// [`Installed`] of this machine, looked up again after [`LOOKUP`]: a node may be installed while this
+/// server runs.
+fn installed_now() -> Installed {
+    static LAST: Mutex<Option<(Instant, Installed)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    match last.as_ref() {
+        Some((at, found)) if at.elapsed() < LOOKUP => found.clone(),
+        _ => {
+            let found = InstalledNode::find().map(|node| node.map(|node| Places::installed(&node.state).run_by(&node.program)));
+            *last = Some((Instant::now(), found.clone()));
+            found
+        }
+    }
+}
+
+/// Those of a service that was installed without `--state-dir`.
+fn usual_places() -> Places {
+    Places::installed(&InstalledNode::usual_state())
+}
+
+/// The primary's id when this machine is a node without Python that serves its primary alone, as
+/// [`primary_only::primary`] says it; empty when it is not known which. Asked at each request.
+fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
+    static SUPERVISED: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let primary = match SUPERVISED.get_or_init(service_folder) {
+        Some(folder) => primary_only::primary(folder),
+        None => told(installed(), home, &usual_places(), cfg!(any(windows, target_os = "macos"))),
+    }?;
+    say_unread(primary.as_ref().err());
+    Some(primary.unwrap_or_default())
+}
+
+/// The id of the primary that this machine's installed node follows, as its service tells every
+/// account; empty when it cannot be told, also by a service that has not said it yet, for it may hold a
+/// pin. None when it follows nobody, and without such a service.
+pub fn service_primary() -> Option<String> {
+    service_primary_in(installed_now(), &usual_places())
+}
+
+/// [`service_primary`] of the node that is `installed`, with the `usual` places as in [`told`]. What the
+/// service says is read once, and that answer alone decides.
+pub fn service_primary_in(installed: Installed, usual: &Places) -> Option<String> {
+    let certain = installed.is_ok();
+    let places = match installed {
+        Ok(places) => places?,
+        Err(Unsure::Unread(_)) => usual.clone(),
+        // This machine follows nobody only when each of them says so. Whom it follows is not known otherwise,
+        // also when one names a primary: nothing says which of them is this machine's node.
+        Err(Unsure::Several { nodes, .. }) => {
+            return (!each_says(nodes.as_deref(), |said| *said == Said::Nobody)).then(String::new);
+        }
+    };
+    match primary_only::said(&places) {
+        Said::Primary(id) => Some(id),
+        Said::Nobody => None,
+        // When it cannot be found out whether there is a service, only the folder it left behind says so. This look
+        // comes after the answer: a service that starts in between is not known, never one that follows nobody.
+        Said::Nothing => (certain || places.state.exists()).then(String::new),
+        Said::Unreadable(_) => Some(String::new()),
+    }
+}
+
+/// Whether every one of several `nodes` says what `counts`; not when some of them are not known.
+fn each_says(nodes: Option<&[FoundNode]>, counts: impl Fn(&Said) -> bool) -> bool {
+    nodes.is_some_and(|nodes| nodes.iter().all(|node| counts(&primary_only::said(&Places::of_several(node)))))
+}
+
+/// What a server that no service started learns of its node: from the installed service, which is
+/// taken for the one with the `usual` places when this account may not look for it; of several, that it is closed
+/// unless none of them is paired. Without a service, from from the `home` of the person who
+/// runs a node here (`without_python`; elsewhere the settings say it).
+fn told(installed: Installed, home: &Path, usual: &Places, without_python: bool) -> Option<Result<String, String>> {
+    match installed {
+        Ok(Some(places)) => primary_only::published(&places),
+        Ok(None) if without_python => primary_only::primary(home),
+        Ok(None) => None,
+        Err(Unsure::Unread(_)) => primary_only::published(usual),
+        Err(Unsure::Several { reason, nodes }) => {
+            let open = each_says(nodes.as_deref(), |said| matches!(said, Said::Nobody | Said::Nothing));
+            (!open).then_some(Err(reason))
+        }
+    }
+}
+
+/// Tells the log why the pin cannot be read, once for each reason.
+fn say_unread(reason: Option<&String>) {
+    static SAID: Mutex<Option<String>> = Mutex::new(None);
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    if said.as_ref() != reason {
+        if let Some(reason) = reason {
+            eprintln!("This machine is a node of a cluster, but {reason}. This server stays closed to other machines.");
+        }
+        *said = reason.cloned();
+    }
+}
+
+/// The state folder of the service that started this server; None for a server that no supervisor
+/// started. It is in the folder the supervisor names to its sidecars.
+fn service_folder() -> Option<PathBuf> {
+    let root = node_sidecars::node_dir_from(std::env::var_os(node_sidecars::NODE_DIR_VAR))?;
+    let installed = match InstalledNode::find() {
+        Ok(node) => node.map(|node| node.state).into_iter().collect(),
+        Err(unsure) => {
+            let nodes = if let Unsure::Several { nodes: Some(nodes), .. } = &unsure { &nodes[..] } else { &[] };
+            let folders: Vec<_> = nodes.iter().map(|node| node.state.clone()).collect();
+            eprintln!("ragon web: the node's folder is taken for {}: {unsure}", state_folder(&root, folders.clone()).display());
+            folders
+        }
+    };
+    Some(state_folder(&root, installed))
+}
+
+/// The folder of the one `installed` service that is in `root`, whatever its name; else the folder a
+/// service has there by default.
+fn state_folder(root: &Path, installed: Vec<PathBuf>) -> PathBuf {
+    let mut there = installed.into_iter().filter(|state| state.parent() == Some(root));
+    match (there.next(), there.next()) {
+        (Some(state), None) => state,
+        _ => root.join("node"),
+    }
+}
+
+fn settings_role(home: &Path) -> Role {
     let Ok(bytes) = std::fs::read(home.join(".config/dreamference/node-advertise.json")) else {
         return Role::Single;
     };
@@ -83,9 +228,15 @@ pub fn role(home: &Path) -> Role {
 /// certificate is here. The same rule as `NodePrimaryOnly.on` (dreamference/node/node_primary_only.py).
 /// A node paired before 0.9.12 has no certificate and stays as it was until it gets one (R57).
 pub fn only_primary(home: &Path) -> Option<String> {
-    let Role::Secondary(primary) = role(home) else { return None };
-    let folder = cluster_certificate::directory(home);
-    [NODE_FILE, TRUST_FILE].iter().all(|name| folder.join(name).is_file()).then_some(primary)
+    only_primary_beside(node_primary(home, installed_now), home)
+}
+
+fn only_primary_beside(node: Option<String>, home: &Path) -> Option<String> {
+    if node.is_some() {
+        return node;
+    }
+    let Role::Secondary(primary) = settings_role(home) else { return None };
+    certified(home).then_some(primary)
 }
 
 /// What an unpaired node says, in the words of `dreamference/node/unpaired_node.py`.
@@ -198,6 +349,8 @@ type Browse = (String, Instant, Option<PrimaryPage>);
 #[derive(Default)]
 pub struct Primary {
     home: OnceLock<PathBuf>,
+    /// Another way than this machine's to find the installed node.
+    installed: OnceLock<fn() -> Installed>,
     last: tokio::sync::Mutex<Option<Browse>>,
     said: AtomicBool,
 }
@@ -209,14 +362,25 @@ impl Primary {
         let _ = self.home.set(home.to_path_buf());
     }
 
+    /// [`Primary::follow`] on a machine whose installed node is the one `installed` finds.
+    pub fn follow_beside(&self, home: &Path, installed: fn() -> Installed) {
+        let _ = self.installed.set(installed);
+        self.follow(home);
+    }
+
+    fn node_primary(&self, home: &Path) -> Option<String> {
+        node_primary(home, self.installed.get().copied().unwrap_or(installed_now))
+    }
+
     /// This machine's place in the installation, read now.
     fn role(&self) -> Role {
-        self.home.get().map_or(Role::Single, |home| role(home))
+        self.home.get().map_or(Role::Single, |home| role_beside(self.node_primary(home), home))
     }
 
     /// The primary's id while this machine accepts only it ([`only_primary`]), read now.
     pub fn closed(&self) -> Option<String> {
-        let primary = only_primary(self.home.get()?)?;
+        let home = self.home.get()?;
+        let primary = only_primary_beside(self.node_primary(home), home)?;
         if !self.said.swap(true, Ordering::Relaxed) {
             eprintln!("This machine is a node of the cluster of {}: this server is closed to other machines.", short_id(&primary));
         }
@@ -344,6 +508,7 @@ pub fn kept(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ragon_remote_node::cluster_certificate::{self, NODE_FILE, TRUST_FILE};
 
     fn home_with(text: Option<&str>) -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
@@ -353,6 +518,200 @@ mod tests {
             std::fs::write(dir.join("node-advertise.json"), text).unwrap();
         }
         home
+    }
+
+    #[test]
+    fn the_services_folder_is_found_whatever_its_name() {
+        let root = Path::new("/srv/ragon");
+        let (other, elsewhere) = (root.join("other-node"), PathBuf::from("/elsewhere/node"));
+        assert_eq!(state_folder(root, vec![other.clone()]), other);
+        assert_eq!(state_folder(root, vec![]), root.join("node"));
+        assert_eq!(state_folder(root, vec![elsewhere.clone()]), root.join("node"), "not the service that started this server");
+        assert_eq!(state_folder(root, vec![elsewhere, other.clone()]), other, "one of two services");
+    }
+
+    /// Tracker #1744: the service names its primary while a shell asks for it. The shell finds that, or
+    /// nothing yet; never that the node follows nobody.
+    #[test]
+    fn a_service_that_speaks_while_it_is_asked_is_not_taken_for_one_that_follows_nobody() {
+        let state = tempfile::tempdir().unwrap();
+        let (places, file) = (Places::only(state.path()), state.path().join(primary_only::FACT_FILE));
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Where a file that is being read cannot be replaced or removed, the next turn does it.
+                while !done.load(Ordering::Relaxed) {
+                    let _ = primary_only::publish(&places, Some(&Ok("node-7c1e0c7a".into())));
+                    let _ = std::fs::remove_file(&file);
+                }
+            });
+            let until = Instant::now() + Duration::from_secs(2);
+            let mut found = std::collections::BTreeSet::new();
+            while Instant::now() < until {
+                found.insert(service_primary_in(Ok(Some(places.clone())), &places));
+            }
+            done.store(true, Ordering::Relaxed);
+            assert!(found.contains(&Some("node-7c1e0c7a".to_string())) && !found.contains(&None), "None: follows nobody: {found:?}");
+        });
+    }
+
+    /// Tracker #1744.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_that_is_not_there_says_nothing() {
+        let state = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(state.path().join("gone"), state.path().join(primary_only::FACT_FILE)).unwrap();
+        let places = Places::only(state.path());
+        for installed in [Ok(Some(places.clone())), Err(Unsure::Unread("closed".into()))] {
+            assert_eq!(service_primary_in(installed, &places), Some(String::new()));
+        }
+    }
+
+    const OFFICE: &str = "node-7c1e0c7a";
+
+    /// What stands in the folder of a service.
+    #[derive(Clone, Copy, Debug)]
+    enum Holds {
+        Primary,
+        Nobody,
+        Damaged,
+        /// The service has not said anything, and runs a program of this release; empty: nothing says which.
+        Nothing(&'static str),
+        /// The same, beside a pin.
+        Pinned(&'static str),
+        /// Not even the folder.
+        NoFolder,
+    }
+
+    /// A service `name` in `root`, with the program and the record that Ragon's installer puts there.
+    fn service(root: &Path, name: &str, holds: Holds) -> FoundNode {
+        let (installed, state) = (root.join(format!("{name}-program")), root.join(name));
+        let node = FoundNode { name: name.into(), program: installed.join("current/bin/ragon.exe"), state };
+        if matches!(holds, Holds::NoFolder) {
+            return node;
+        }
+        std::fs::create_dir_all(&node.state).unwrap();
+        std::fs::create_dir_all(&installed).unwrap();
+        let publish = |primary| primary_only::publish(&Places::only(&node.state), primary).unwrap();
+        match holds {
+            Holds::Primary => publish(Some(&Ok(OFFICE.into()))),
+            Holds::Nobody => publish(None),
+            Holds::Damaged => std::fs::write(node.state.join(primary_only::FACT_FILE), "{").unwrap(),
+            Holds::Nothing("") | Holds::NoFolder => {}
+            Holds::Nothing(tag) | Holds::Pinned(tag) => {
+                std::fs::write(installed.join("node-install"), format!("tag={tag}\r\nservice={name}\r\n")).unwrap();
+            }
+        }
+        if let Holds::Pinned(_) = holds {
+            let pin = ragon_remote_node::primary_pin::path(&node.state);
+            std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+            std::fs::write(&pin, "Primary-Node: node-7c1e0c7a\nkey").unwrap();
+        }
+        node
+    }
+
+    /// Tracker #1744: what the search for the service finds, and what each service says, decide whom a shell and
+    /// a web server take this machine to follow. The words: a primary's id, "nobody", "not known".
+    #[test]
+    fn only_a_machine_whose_every_service_follows_nobody_follows_nobody() {
+        use Holds::{Damaged, NoFolder, Nobody, Nothing, Pinned, Primary};
+        let word = |found: Option<Result<String, String>>| match found {
+            None => "nobody".to_string(),
+            Some(Ok(id)) if !id.is_empty() => id,
+            Some(_) => "not known".to_string(),
+        };
+        let answers = |installed: Installed, usual: &Places| {
+            let home = tempfile::tempdir().unwrap();
+            let shell = service_primary_in(installed.clone(), usual).map(Ok);
+            (word(shell), word(told(installed, home.path(), usual, true)))
+        };
+        let (old, new, unknown) = (Nothing("v0.9.11"), Nothing("v0.9.12"), Nothing(""));
+        let (nobody, closed, silent) = (("nobody", "nobody"), ("not known", "not known"), ("not known", "nobody"));
+        let mut wrong = Vec::new();
+        let mut check = |case: String, found: (String, String), wanted: (&str, &str)| {
+            if (found.0.as_str(), found.1.as_str()) != wanted {
+                wrong.push(format!("{case}: {found:?}, not {wanted:?}"));
+            }
+        };
+
+        for (holds, one, unread) in [
+            (Primary, (OFFICE, OFFICE), (OFFICE, OFFICE)),
+            (Nobody, nobody, nobody),
+            (Damaged, closed, closed),
+            (new, silent, silent),
+            (Nothing("v0.9.12-rc.1"), silent, silent),
+            (unknown, silent, silent),
+            // An account that may not look for the service does not know its program either.
+            (old, nobody, silent),
+            (Nothing("v0.9.9.2"), nobody, silent),
+            (Pinned("v0.9.11"), silent, silent),
+            (NoFolder, silent, nobody),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let node = service(root.path(), "node", holds);
+            let places = Places::only(&node.state);
+            check(format!("one, {holds:?}"), answers(Ok(Some(places.clone().run_by(&node.program))), &places), one);
+            check(format!("may not look, {holds:?}"), answers(Err(Unsure::Unread("closed".into())), &places), unread);
+            check(format!("no service, {holds:?}"), answers(Ok(None), &places), nobody);
+        }
+
+        for (first, second, wanted) in [
+            (Nobody, Nobody, nobody),
+            (Nobody, old, nobody),
+            (old, old, nobody),
+            (Nobody, Primary, closed),
+            (old, Primary, closed),
+            (Primary, Primary, closed),
+            (Nobody, Damaged, closed),
+            (Nobody, new, silent),
+            (Nobody, unknown, silent),
+            (Nobody, Pinned("v0.9.11"), silent),
+            (Nobody, NoFolder, silent),
+        ] {
+            for turned in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let (one, other) = if turned { (second, first) } else { (first, second) };
+                // The usual service is the first one.
+                let nodes = vec![service(root.path(), "node", one), service(root.path(), "custom", other)];
+                let usual = Places::only(&nodes[0].state);
+                let several = Err(Unsure::Several { reason: "two nodes are installed".into(), nodes: Some(nodes) });
+                check(format!("two, {one:?} and {other:?}"), answers(several, &usual), wanted);
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let usual = Places::only(&service(root.path(), "node", Nobody).state);
+        let unclear = Err(Unsure::Several { reason: "a service does not say where its folder is".into(), nodes: None });
+        check("one of them is unclear".into(), answers(unclear, &usual), closed);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_server_that_no_service_started_learns_whom_its_node_follows() {
+        let (home, state, usual) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let learns = |installed: Installed, without_python| told(installed, home.path(), &Places::only(usual.path()), without_python);
+        let service = || Ok(Some(Places::only(state.path())));
+        assert_eq!(learns(service(), true), None, "a service from before it said so");
+        primary_only::publish(&Places::only(state.path()), Some(&Ok("node-7c1e0c7a".into()))).unwrap();
+        assert_eq!(learns(service(), true), Some(Ok("node-7c1e0c7a".into())));
+        // Which service is installed cannot be found out: the usual one is asked.
+        let unknown = || Err(Unsure::Unread("closed".into()));
+        assert_eq!(learns(unknown(), true), None);
+        primary_only::publish(&Places::only(usual.path()), Some(&Ok("node-0c7a7c1e".into()))).unwrap();
+        assert_eq!(learns(unknown(), true), Some(Ok("node-0c7a7c1e".into())));
+        assert_eq!(learns(Ok(None), true), None, "no node is installed");
+
+        // The node of the person who runs it: a pin and a certificate in that home.
+        let pin = ragon_remote_node::primary_pin::path(home.path());
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, "Primary-Node: node-7c1e0c7a\nkey").unwrap();
+        assert_eq!(learns(Ok(None), true), None, "without a certificate it is open");
+        let folder = cluster_certificate::directory(home.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        [NODE_FILE, TRUST_FILE].iter().for_each(|name| std::fs::write(folder.join(name), "x").unwrap());
+        assert_eq!(learns(Ok(None), true), Some(Ok("node-7c1e0c7a".into())));
+        assert_eq!(learns(Ok(None), false), None, "a Linux node's settings say it");
+        primary_only::publish(&Places::only(state.path()), None).unwrap();
+        assert_eq!(learns(service(), true), None, "the installed service decides, not what is left in a home");
     }
 
     #[test]

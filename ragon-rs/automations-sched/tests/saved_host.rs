@@ -1,0 +1,329 @@
+//! Which model server a scheduler takes that is given a saved `vllm_host`, or that finds it in the file. The
+//! tests here set this process's environment, as the scheduler reads it, so they have a program of their own.
+#![cfg(unix)]
+
+mod common;
+
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener, UdpSocket};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, RunRecord, Sidecar, SidecarKind};
+use ragon_automations_sched::engine::Machine;
+use ragon_automations_sched::host::HostMachine;
+
+const OWN: &str = "http://127.0.0.1:8000";
+const PRIMARY: &str = "http://192.0.2.10:8000";
+
+/// Held by the test that uses the environment.
+static ENVIRONMENT: Mutex<()> = Mutex::new(());
+
+/// The environment of a scheduler of the person at `home`, with `more` in it.
+fn environment(home: &Path, more: &[(&str, &str)]) {
+    // SAFETY: each test holds ENVIRONMENT, and nothing else in this program reads the environment now.
+    unsafe {
+        for name in ["RAGON_NODE", "RAGON_SESSION_NODE", "RAGON_SAVED_VLLM_HOST", "DREAMFERENCE_VLLM_HOST", "DREAMFERENCE_CONFIG_PATH"] {
+            std::env::remove_var(name);
+        }
+        std::env::set_var("HOME", home);
+        std::env::set_var("CODEX_HOME", home.join(".ragon"));
+        for (name, value) in more {
+            std::env::set_var(name, value);
+        }
+    }
+}
+
+/// The model server that a Night Shift window is started with: the one run a paired machine still does.
+fn the_window_calls(home: &Path) -> String {
+    let told = home.join("told");
+    let _ = std::fs::remove_file(&told);
+    let admin = home.join("ragon-admin");
+    common::script(&admin, 0o755, &format!("#!/bin/sh\nprintf %s \"$DREAMFERENCE_VLLM_HOST\" > '{}'\n", told.display()));
+    let mut machine = HostMachine::new(home, &home.join(".ragon")).with_night_admin(vec![admin.into_os_string()]);
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("night-shift".to_string()),
+            kind: AutomationKind::Cron,
+            name: "Night Shift".to_string(),
+            prompt: "Run the queue.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=DAILY;BYHOUR=1;BYMINUTE=0".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        0,
+    )
+    .unwrap();
+    let window = Sidecar { kind: Some(SidecarKind::Night), role: Some(NightRole::Window), ..Sidecar::default() };
+    machine.start(&file, &window, &RunRecord::starting("run-1", "night-shift", 0, 0, None)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while machine.running(true) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+        machine.refresh();
+    }
+    std::fs::read_to_string(&told).unwrap()
+}
+
+/// Tracker #1745.
+#[test]
+fn a_saved_address_of_a_paired_machine_leads_to_its_primary_and_a_typed_one_stays() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path();
+    let (config, ragon) = (home.join(".config/dreamference"), home.join(".ragon"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&ragon).unwrap();
+    std::fs::write(config.join("node-id"), "this-node\n").unwrap();
+    let given = |host: &str, saved: bool| {
+        let typed = ("DREAMFERENCE_VLLM_HOST", host);
+        let both = [typed, ("RAGON_SAVED_VLLM_HOST", host)];
+        environment(home, if saved { &both } else { &both[..1] });
+        the_window_calls(home)
+    };
+    assert_eq!(given(OWN, true), OWN, "a machine that follows nobody serves itself");
+
+    let pin = config.join("primary-jwt.pub.pem");
+    if cfg!(target_os = "macos") {
+        std::fs::write(&pin, "damaged").unwrap();
+        assert!(given(OWN, true).contains("primary-not-known.invalid"), "the pin names nobody");
+        assert_eq!(given(OWN, false), OWN, "typed");
+        std::fs::remove_file(&pin).unwrap();
+    }
+
+    std::fs::write(config.join("node-advertise.json"), r#"{"primary": "primary-id"}"#).unwrap();
+    assert!(given(OWN, true).contains("primary-not-known.invalid"), "its address is not known here yet");
+    std::fs::write(ragon.join("node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000}"#).unwrap();
+    for saved in [OWN, "http://localhost:8000", "http://localhost.:8000"] {
+        assert_eq!(given(saved, true), PRIMARY, "{saved}");
+    }
+    assert_eq!(given(OWN, false), OWN, "typed");
+}
+
+/// Tracker #1805: the service of `ragon automations enable` gets no address from a launcher.
+#[test]
+fn a_scheduler_that_is_given_no_address_reads_the_saved_one() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path();
+    let config = home.join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(home.join(".ragon")).unwrap();
+    let save = |text: &str| std::fs::write(config.join("config.toml"), text).unwrap();
+    let calls = |more: &[(&str, &str)]| {
+        environment(home, more);
+        the_window_calls(home)
+    };
+    let own = calls(&[]);
+    assert!(own.starts_with("http://127.0.0.1:"), "nothing is saved: {own}");
+    save("vllm_host = \"http://192.0.2.7:9000\"\n");
+    assert_eq!(calls(&[]), "http://192.0.2.7:9000");
+    assert_eq!(calls(&[("DREAMFERENCE_VLLM_HOST", OWN)]), OWN, "typed");
+    save("vllm_host = \"192.0.2.7\"\n");
+    assert_eq!(calls(&[]), "http://192.0.2.7:8000", "an address alone, as the launcher reads it");
+    for nothing in ["vllm_host = \" \"\n", "vllm_host = 7\n", "vllm_host = \n"] {
+        save(nothing);
+        assert_eq!(calls(&[]), own, "{nothing}");
+    }
+    let named = home.join("named.toml");
+    std::fs::write(&named, format!("vllm_host = \"{PRIMARY}\"\n")).unwrap();
+    assert_eq!(calls(&[("DREAMFERENCE_CONFIG_PATH", named.to_str().unwrap())]), PRIMARY);
+
+    // On a paired machine a saved address of its own is its primary's.
+    save("vllm_host = \"http://localhost:8000\"\n");
+    std::fs::write(config.join("node-id"), "this-node\n").unwrap();
+    std::fs::write(config.join("node-advertise.json"), r#"{"primary": "primary-id"}"#).unwrap();
+    std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000}"#).unwrap();
+    assert_eq!(calls(&[]), PRIMARY);
+}
+
+/// This machine's address on its network. A loopback one would be the scheduler's own machine.
+fn own_address() -> IpAddr {
+    let socket = UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+    socket.connect(("192.0.2.1", 9)).expect("this test needs a machine with a network");
+    socket.local_addr().unwrap().ip()
+}
+
+/// A server that speaks TLS alone, with a certificate nobody knows, and says `info` of itself. Returns its
+/// port and the requests it got. It has the document `below` that path alone.
+fn behind_tls(ip: IpAddr, below: &'static str, info: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let made = rcgen::generate_simple_self_signed(vec!["ragon.local".to_string()]).unwrap();
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key.into())
+        .unwrap();
+    let (config, asked) = (Arc::new(config), Arc::new(Mutex::new(Vec::new())));
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    let (port, seen) = (listener.local_addr().unwrap().port(), asked.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config.clone()).unwrap(), stream);
+            let (mut request, mut some) = (Vec::new(), [0; 1024]);
+            while !request.ends_with(b"\r\n\r\n") {
+                match tls.read(&mut some) {
+                    Ok(read) if read > 0 => request.extend_from_slice(&some[..read]),
+                    _ => break,
+                }
+            }
+            if request.is_empty() {
+                continue; // It did not speak TLS.
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let here = request.starts_with(&format!("GET {below}/ragon/v1/info "));
+            seen.lock().unwrap().push(request);
+            let (status, info) = if here { ("200 OK", info) } else { ("404 Not Found", "") };
+            let length = info.len();
+            let _ = write!(tls, "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{info}");
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        }
+    });
+    (port, asked)
+}
+
+/// Tracker #1806.
+#[test]
+fn a_saved_https_address_of_another_node_leads_to_its_primary() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path();
+    std::fs::create_dir_all(home.join(".ragon")).unwrap();
+    std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000}"#).unwrap();
+    let calls = |host: &str, saved: bool| {
+        let both = [("DREAMFERENCE_VLLM_HOST", host), ("RAGON_SAVED_VLLM_HOST", host)];
+        environment(home, if saved { &both } else { &both[..1] });
+        the_window_calls(home)
+    };
+    let ip = own_address();
+    let (port, asked) = behind_tls(ip, "", r#"{"node_id": "secondary-id", "follows": "primary-id", "more": {"nested": []}}"#);
+    for saved in [format!("https://{ip}:{port}"), format!("http://{ip}:{port}")] {
+        assert_eq!(calls(&saved, true), PRIMARY, "{saved}");
+    }
+    assert_eq!(calls(&format!("https://user:password@{ip}:{port}"), true), PRIMARY);
+    let asked = std::mem::take(&mut *asked.lock().unwrap());
+    assert_eq!(asked.len(), 3);
+    for request in &asked {
+        assert!(request.starts_with("GET /ragon/v1/info ") && !request.to_ascii_lowercase().contains("authorization"), "{request}");
+    }
+    let typed = format!("https://{ip}:{port}");
+    assert_eq!(calls(&typed, false), typed, "typed");
+
+    // A primary, and an answer that names nobody properly, are used as saved.
+    for info in [r#"{"node_id": "primary-id", "follows": null}"#, r#"{"node_id": "secondary-id", "follows": "no/id"}"#, "no document"] {
+        let saved = format!("https://{ip}:{}", behind_tls(ip, "", info).0);
+        assert_eq!(calls(&saved, true), saved, "{info}");
+    }
+}
+
+/// A server without TLS that has the document `info` below /team alone. Returns its port.
+fn plain_below_team(ip: IpAddr, info: &'static str) -> u16 {
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let here = request[..read].starts_with(b"GET /team/ragon/v1/info ");
+            let (status, info) = if here { ("200 OK", info) } else { ("404 Not Found", "") };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{info}", info.len());
+        }
+    });
+    port
+}
+
+/// Tracker #1868.
+#[test]
+fn a_saved_address_with_a_path_is_asked_below_it() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path();
+    std::fs::create_dir_all(home.join(".ragon")).unwrap();
+    std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000}"#).unwrap();
+    let calls = |host: &str| {
+        environment(home, &[("DREAMFERENCE_VLLM_HOST", host), ("RAGON_SAVED_VLLM_HOST", host)]);
+        the_window_calls(home)
+    };
+    let ip = own_address();
+    let info = r#"{"node_id": "secondary-id", "follows": "primary-id"}"#;
+    // A node older than `follows` names the primary of its accounts.
+    let older = r#"{"node_id": "secondary-id", "primary_id": "primary-id"}"#;
+    let (tls, plain) = (behind_tls(ip, "/team", info).0, plain_below_team(ip, older));
+    for saved in [format!("https://{ip}:{tls}/team"), format!("http://{ip}:{tls}/team/"), format!("http://{ip}:{plain}/team")] {
+        assert_eq!(calls(&saved), PRIMARY, "{saved}");
+    }
+    let elsewhere = format!("https://{ip}:{tls}/other");
+    assert_eq!(calls(&elsewhere), elsewhere, "nothing says who is there");
+}
+
+/// Tracker #1898: before, such an address was asked for its health, which failed on a certificate that only
+/// the pin knows, and a heartbeat was skipped as "model down".
+#[test]
+fn a_saved_overlay_name_is_asked_nothing_and_is_up_while_the_overlay_is() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path();
+    std::fs::create_dir_all(home.join(".ragon")).unwrap();
+    // A name that this machine resolves stands for the overlay name of the node it remembers.
+    std::fs::write(home.join(".ragon/node.json"), r#"{"node": "primary-id", "address": "192.0.2.10", "model_port": 8000, "remote": "localhost"}"#).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let path = std::env::var("PATH").unwrap();
+    for up in [true, false] {
+        common::script(&home.join("netbird"), 0o755, &format!("#!/bin/sh\necho '{{\"management\": {{\"connected\": {up}}}}}'\n"));
+        for saved in ["https://box.netbird.selfhosted:8000".to_string(), format!("http://localhost:{port}"), format!("https://localhost:{port}")] {
+            environment(home, &[("DREAMFERENCE_VLLM_HOST", &saved), ("RAGON_SAVED_VLLM_HOST", &saved), ("PATH", &format!("{}:{path}", home.display()))]);
+            assert_eq!(HostMachine::new(home, &home.join(".ragon")).model_up(), up, "{saved}");
+            assert!(listener.accept().is_err(), "{saved} was asked");
+        }
+    }
+    environment(home, &[("PATH", &path)]);
+}
+
+/// Tracker #1898: a node's own certificate is trusted under its pin, which `ragon` has and the scheduler has not.
+#[test]
+fn a_model_server_with_a_nodes_own_certificate_is_up_and_gets_no_password() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let ip = own_address();
+    let (port, asked) = behind_tls(ip, "", r#"{"node_id": "primary-id", "follows": null}"#);
+    let saved = format!("https://user:password@{ip}:{port}/team/");
+    environment(dir.path(), &[("DREAMFERENCE_VLLM_HOST", &saved), ("RAGON_SAVED_VLLM_HOST", &saved)]);
+    assert!(HostMachine::new(dir.path(), &dir.path().join(".ragon")).model_up());
+    let asked = asked.lock().unwrap();
+    assert!(asked.last().unwrap().starts_with("GET /team/health "));
+    assert!(asked.iter().all(|request| !request.to_ascii_lowercase().contains("authorization")), "{asked:?}");
+}
+
+/// Tracker #1944 and the credentials of the address: whoever answers has not proved who it is.
+#[test]
+fn the_health_of_a_saved_address_is_asked_below_its_path_and_without_its_credentials() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let ip = own_address();
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    let saved = format!("http://user:password@{ip}:{}/team/", listener.local_addr().unwrap().port());
+    let (told, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let _ = told.send(String::from_utf8_lossy(&request[..read]).to_ascii_lowercase());
+            let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    environment(dir.path(), &[("DREAMFERENCE_VLLM_HOST", &saved), ("RAGON_SAVED_VLLM_HOST", &saved)]);
+    assert!(HostMachine::new(dir.path(), &dir.path().join(".ragon")).model_up());
+    let asked: Vec<String> = asked.try_iter().filter(|request| request.contains("/health ")).collect();
+    let [health] = &asked[..] else { panic!("{asked:?}") };
+    assert!(!health.contains("authorization"), "{health}");
+    assert!(health.starts_with("get /team/health "), "{health}");
+}

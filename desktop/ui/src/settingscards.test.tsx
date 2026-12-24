@@ -6,8 +6,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as bridge from "./bridge";
-import type { AdminLocale } from "./i18n";
-import { DesktopLanguage } from "./i18n/desktop";
+import { adminLocales, type AdminLocale } from "./i18n";
+import { desktopLabel, DesktopLanguage } from "./i18n/desktop";
 import { KEYMAP } from "./keymap";
 import { DEFAULT_PREFS, type Prefs } from "./prefs";
 import { SettingsDialog, type SettingsPage, type SettingsProps } from "./SettingsDialog";
@@ -319,12 +319,28 @@ describe("every Settings group is the one card", () => {
     expect([...main().querySelectorAll("h4")].map((title) => title.textContent)).toEqual(["On this computer", "Messenger bridges"]);
   });
 
-  // bug #1416: the note still names a pairing code
-  it.fails("Devices says that a phone signs in with a Ragon username and password", async () => {
-    await show("connections");
-    const note = [...main().querySelectorAll("p, small, span, div")].map((el) => el.textContent ?? "").find((text) => text.startsWith("A phone or another computer"));
-    expect(note).toMatch(/username and password/);
-    expect(note).not.toMatch(/pairing code/);
+  it("Devices says that a phone signs in with a Ragon username and password", async () => {
+    const devices = { connection: { pane: "devices" } } as const;
+    const card = (locale: AdminLocale | null = null) =>
+      [...main().querySelectorAll("fieldset")].find((item) => item.getAttribute("aria-label") === desktopLabel("pairingAndRemote", locale))!;
+    const note = (locale: AdminLocale | null = null) => card(locale).querySelector(".setting-row .setting-note")?.textContent;
+
+    await show("connections", devices);
+    expect(note()).toMatch(/a phone or another computer.*sign in with a Ragon username and password/i);
+    expect(note()).toMatch(/ragon login.*first account/);
+    expect(note()).not.toMatch(/pairing code/);
+    const commands = [...card().querySelectorAll("details code")].map((item) => item.textContent);
+    expect(commands).toContain("ragon login");
+    expect(commands).not.toContain("ragon web pair");
+    expect(commands).toContain("ragon node remote join --code <code>");
+
+    const english = note();
+    for (const locale of adminLocales.filter((locale) => locale !== "en")) {
+      await show("connections", devices, locale);
+      expect(note(locale), locale).toBe(desktopLabel("pairingAndRemoteNote", locale));
+      expect(note(locale), locale).not.toBe(english);
+      expect(note(locale), locale).toContain("ragon login");
+    }
   });
 
   it("with memories off the three switches under it wait", async () => {

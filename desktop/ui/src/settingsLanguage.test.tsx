@@ -5,6 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as bridge from "./bridge";
 import type { AdminLocale } from "./i18n";
 import { adminLanguageNames, loadAdminLocale } from "./i18n";
 import { DesktopLanguage } from "./i18n/desktop";
@@ -24,7 +25,7 @@ vi.mock("./bridge", async (original) => {
     preview: { available: () => true, clear: vi.fn(async () => {}) },
     recall: { available: () => true },
     listEditors: vi.fn(async () => [{ id: "ed", name: "ed" }]),
-    quickStatus: vi.fn(async () => ({ registered: true, shortcut: "Alt+Space", problem: null })),
+    quickStatus: vi.fn(async () => ({ on: true, registered: true, shortcut: "Alt+Space", problem: null, code: null })),
     memoryFiles: {
       available: () => true, save: vi.fn(),
       list: vi.fn(async () => [{ name: "memory_summary.md", about: "What every new chat starts with", text: "- x", cut: false }, { name: "MEMORY.md", about: "The index the agent searches when a task needs it", text: "- y", cut: true }]),
@@ -146,8 +147,26 @@ const views: [name: string, page: SettingsPage, extra?: Partial<SettingsProps>, 
   ["no agent's server", "hooks", { customize: null }],
 ];
 
+/** What Quick Entry says when its shortcut does not work: the app's own English, and the code of it. */
+const quickProblems: [code: "keys" | "wayland" | "taken", problem: string][] = [
+  ["keys", "K cannot be a system-wide shortcut: use Ctrl, Alt or Super with a letter, a digit, a function key or Space."],
+  ["wayland", "On a Wayland session an app cannot take a system-wide shortcut: bind `xdg-open ragon://quick` to a key in your desktop's keyboard settings instead."],
+  ["taken", "Alt+K is taken by another app or by the desktop: choose another."],
+];
+const nodeStates = { thisMachine: "client" as const, rememberedAway: null,
+  hint: "Hint: Wi-Fi power saving is on for w0 (home), and it loses most of the multicast a node is found by. Turn it off: sudo iw dev w0 set power_save off",
+  nodes: ["loading", "ready", "stopped"].map((state, index) => ({ id: state, name: `n${index}`, model: null, contextTokens: null, state, coding: true, version: "", inUse: false, choice: null })) };
+/** What the launcher's status commands print, as electron/src/nodes.ts puts it together. */
+const printed = {
+  messengers: ["ragon chat status", "Bridge: running", "Telegram: on (less private), 0 paired user(s); pair one with `ragon pair telegram`", "Matrix: off (`ragon-admin matrix start`)",
+    "Discord: on (least private), gateway stopped: the bot token was refused, 2 paired user(s), 7 connection(s) in the last 24 hours", "WeChat: off (`ragon chat wechat setup`)", "WeCom: off (`ragon chat wecom setup`)",
+    "", "ragon signal status", "Ragon over Signal: running", "  mode:              linked", "  owner paired:      no (`ragon signal setup` shows a code to send)", "  ragon web:          not answering", "  air gap:           off",
+    "  last message:      4 min ago", "  strangers ignored: 3", "  versions:          bridge 0.9.12, signal-cli 0.13"].join("\n"),
+  devices: ["ragon web devices", "a1b2  my phone  phone bridge, control, paired 3 days ago, last used just now", "c3d4  tablet  watch, paired 2 h ago, last used 5 min ago"].join("\n"),
+};
+
 /** Names of things, the test's own data, and the words that are the same in Portuguese. */
-const SAME = /^(Git|Hooks|Mini|Plugins( .*)?|.*Alias|SSH|Inter|JetBrains Mono|Atkinson Hyperlegible|MEMORY\.md|memory_summary\.md|example\.com|fetcher\/client\.py|ConnectionError|Ragon(\n[\s\S]*)?|· Ragon 1|ed|terminal|plugin p1|\/home\/you\/.*|1\/1\/1970.*)$/;
+const SAME = /^(Git|Hooks|Mini|Plugins( .*)?|.*Alias|SSH|Inter|JetBrains Mono|Atkinson Hyperlegible|MEMORY\.md|memory_summary\.md|example\.com|fetcher\/client\.py|ConnectionError|Ragon(\n[\s\S]*)?|· Ragon 1|ed|terminal|plugin p1|\/home\/you\/.*)$/;
 
 describe("Settings in the chosen language", () => {
   it("has the pages' texts in that language, so that the pages below prove something", () => {
@@ -155,7 +174,8 @@ describe("Settings in the chosen language", () => {
     expect(keys.filter((key) => desktopMessages.pt[key] === settingsEnglish[key]).sort()).toEqual(["fromPlugin", "importPlugins", "pageGit", "pageHooks", "sizeMini", "sshAlias"]);
   });
 
-  it.each(views)("%s has no text of the English list left", async (_name, page, extra, then) => {
+  /** Reads the page in English and in Portuguese: what stayed as it was is a name, or a text nobody put into the lists. */
+  const noEnglishLeft = async (page: SettingsPage, extra?: Partial<SettingsProps>, then?: (say: Words) => Promise<void>) => {
     const read = async (locale: AdminLocale) => {
       const language = { locale, choice: locale };
       await show(locale, <div key={locale}>{dialog(page, { language, ...extra })}</div>);
@@ -163,12 +183,66 @@ describe("Settings in the chosen language", () => {
       return words();
     };
     const languages = new Set<string>(Object.values(adminLanguageNames));
-    const english = new Set(await read("en"));
+    const english = await read("en");
     const portuguese = await read("pt");
     expect(portuguese.length).toBeGreaterThan(20);
-    // Read twice: what stayed as it was is a name, or a text nobody put into the lists.
-    expect(portuguese.filter((text) => english.has(text) && /[A-Za-z]{2}/.test(text) && !SAME.test(text) && !languages.has(text))).toEqual([]);
+    expect(portuguese.filter((text) => english.includes(text) && /[A-Za-z]{2}/.test(text) && !SAME.test(text) && !languages.has(text))).toEqual([]);
     expect(portuguese.filter((text) => /\{\w+\}/.test(text))).toEqual([]);
+    return english;
+  };
+
+  it.each(views)("%s has no text of the English list left", async (_name, page, extra, then) => {
+    await noEnglishLeft(page, extra, then);
+  });
+
+  // The machine's language and time zone do not decide it: a hosted Windows machine reads 12/31/1969 here.
+  it("dates of an archived chat and of an earlier import are written in that language", async () => {
+    for (const locale of ["en", "pt"] as const) {
+      const language = { locale, choice: locale };
+      await show(locale, <div key={`archived ${locale}`}>{dialog("archived", { language })}</div>);
+      expect(document.body.textContent).toContain(`· ${new Date(1000).toLocaleDateString(locale)}`);
+      await show(locale, <div key={`import ${locale}`}>{dialog("import", { language })}</div>);
+      expect(document.querySelector(".import-history time")?.getAttribute("title")).toBe(new Date(1).toLocaleString(locale));
+    }
+  });
+
+  it.each(quickProblems)("the Quick Entry problem '%s' is said in that language", async (code, problem) => {
+    vi.mocked(bridge.quickStatus).mockResolvedValue({ on: true, registered: false, shortcut: code === "keys" ? "K" : "Alt+K", problem, code });
+    try {
+      // The page asks a moment after it opens, when the main process has taken the settings in.
+      const asked = () => act(async () => { await new Promise((done) => setTimeout(done, 300)); });
+      expect(await noEnglishLeft("general", { prefs: { ...DEFAULT_PREFS, quickEntry: true } }, asked)).toContain(problem);
+    } finally {
+      vi.mocked(bridge.quickStatus).mockResolvedValue({ on: true, registered: true, shortcut: "Alt+Space", problem: null, code: null });
+    }
+  });
+
+  it("a node's state and the hint about the network are said in that language", async () => {
+    const before = await bridge.nodes.list();
+    vi.mocked(bridge.nodes.list).mockResolvedValue(nodeStates);
+    try {
+      expect(await noEnglishLeft("connections")).toEqual(expect.arrayContaining(["loading", "ready", "stopped", nodeStates.hint]));
+    } finally {
+      vi.mocked(bridge.nodes.list).mockResolvedValue(before);
+    }
+  });
+
+  it.each([["messengers", "notifications"], ["devices", "connections"]] as const)("the status of the %s is said in that language", async (kind, page) => {
+    vi.mocked(bridge.statusText).mockImplementation(async (asked) => printed[asked]);
+    const read = async (locale: AdminLocale | null) => {
+      await show(locale, <div key={locale}>{dialog(page)}</div>);
+      return [...host.querySelectorAll(".status-text")].map((block) => block.textContent!).find((text) => text.startsWith(printed[kind].split("\n")[0]))!;
+    };
+    try {
+      // Without a language, and in English, it is what the commands printed, to the letter.
+      expect(await read(null)).toBe(printed[kind]);
+      expect(await read("en")).toBe(printed[kind]);
+      const [english, portuguese] = [printed[kind].split("\n"), (await read("pt")).split("\n")];
+      expect(portuguese).toHaveLength(english.length);
+      expect(portuguese.filter((line, index) => line === english[index] && line !== "" && !line.startsWith("ragon "))).toEqual([]);
+    } finally {
+      vi.mocked(bridge.statusText).mockImplementation(async () => null as never);
+    }
   });
 
   it("asks in that language before something is deleted or dropped", async () => {

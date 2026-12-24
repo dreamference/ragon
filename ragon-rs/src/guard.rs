@@ -58,6 +58,7 @@ pub const FINISH: &str = "finish";
 /// After every tool call: the tree's fingerprint, test runs, and the test guard's note.
 pub const POST_HOOK: SessionHook = SessionHook {
     subcommand: "guard",
+    takes_argument: true,
     matcher: "",
     timeout: 30,
     event: "PostToolUse",
@@ -68,6 +69,7 @@ pub const POST_HOOK: SessionHook = SessionHook {
 /// When a turn would end: the holds.
 pub const STOP_HOOK: SessionHook = SessionHook {
     subcommand: "guard",
+    takes_argument: true,
     matcher: "",
     timeout: 30,
     event: "Stop",

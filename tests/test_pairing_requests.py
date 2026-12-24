@@ -12,6 +12,7 @@ from typing import NamedTuple
 from unittest.mock import Mock
 
 import pytest
+from conftest import A_RAGON_ADMIN, only_its_user_reads
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -54,6 +55,8 @@ from dreamference.node.pairing_requests import GRANT_TTL_S, PairingRequests
 from dreamference.node.removed_nodes import RemovedNodes
 from dreamference.vllm_server import model_gate
 
+ADMIN_COMMAND = rf"\"{A_RAGON_ADMIN}\"" if sys.platform == "win32" else A_RAGON_ADMIN
+
 
 @pytest.fixture(autouse=True)
 def certificate_timer(monkeypatch, tmp_path):
@@ -95,7 +98,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 assert not NodeSettings.features()[NODE_PAIRING_V2]
-NodeServe.admin_executable = lambda: "/opt/ragon/bin/ragon-admin"
+NodeServe.admin_executable = lambda: __import__("os").environ["TEST_ADMIN"]
 key = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
 assert NodeServe.authorize(key.decode("ascii"), issue_wipe=False)
 """,
@@ -121,7 +124,7 @@ def test_fresh_pairing_entry_points(entry_point: str) -> None:
         # `ragon-admin` sets its output to UTF-8 itself (tests/test_cli_entry_points.py); these
         # snippets call the classes, and a pipe on Windows is cp1252 (bug #1379).
         encoding="utf-8",
-        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", "TEST_ADMIN": A_RAGON_ADMIN},
         check=False,
         timeout=30,
     )
@@ -939,7 +942,7 @@ def _record_locked_probe(argv, kwargs, pair, monkeypatch):
         assert not NodeAdminHop.primary_key_path().exists()
         [line] = NodeServe.authorized_keys().read_text().splitlines()
         tag = PAIRING_PROBE_PREFIX + NodeServe.key_tag(pair.primary_ssh_key)
-        assert line.startswith(f'command="/opt/ragon/bin/ragon-admin node serve-job --key {tag}"')
+        assert line.startswith(f'command="{ADMIN_COMMAND} node serve-job --key {tag}"')
         assert f",{KEY_RESTRICTIONS} {pair.primary_ssh_key} " in line
         assert NodeServe.serve("info", key_tag=tag) == 0
         assert NodeServe.serve("stop", key_tag=tag) == 2
@@ -1008,7 +1011,7 @@ def test_completion_retries_with_one_locked_pairing(
 
     monkeypatch.setattr(NodePairing, "save_approved_peer", save_then_interrupt)
     monkeypatch.setattr(NodePairing, "_advertised", lambda _node: {"address": "fixture.invalid"})
-    monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/opt/ragon/bin/ragon-admin")
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: A_RAGON_ADMIN)
     monkeypatch.setattr(subprocess, "run", record_ssh)
     monkeypatch.setattr(NodeServe, "run_admin", lambda _operation: pytest.fail("unexpected action"))
     with _node_home(monkeypatch, pair.secondary_home):
@@ -1029,7 +1032,7 @@ def test_completion_retries_with_one_locked_pairing(
         assert _used_at(pair) == (clock[0] if interruption == "reply" else None)
         pending = NodeSettings.path().with_name("pairing-completion.json")
         assert pending.is_file()
-        assert pending.stat().st_mode & 0o077 == 0
+        assert only_its_user_reads(pending)
         assert PairingCompletion(pair.primary_id, post).resume()
         assert not pending.exists()
         assert adapter.complete(**options)
@@ -1322,7 +1325,9 @@ class PushSession:
     def host_key_lines(self) -> list[str]:
         return [self.host_key]
 
-    def run(self, _command: str, input_text: str = "") -> subprocess.CompletedProcess:
+    def run(
+        self, _command: str, input_text: str = "", timeout: float | None = None
+    ) -> subprocess.CompletedProcess:
         self.during()
         return subprocess.CompletedProcess([], 0, "", "")
 
@@ -1508,7 +1513,7 @@ def test_completion_brings_the_certificate_only_once_membership_is_confirmed(
         lambda: renewals.append(NodePairing.record_path(pair.secondary_id).exists()),
     )
     monkeypatch.setattr(NodeCertificateReceiver, "install", lambda *sent: installed.append(sent))
-    monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/opt/ragon/bin/ragon-admin")
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: A_RAGON_ADMIN)
     with _node_home(monkeypatch, pair.secondary_home):
         adapter = PairingCompletion(pair.primary_id, post)
         assert not _complete_fixture_pair(pair, adapter)
@@ -1543,7 +1548,7 @@ def test_completion_stands_when_a_certificate_step_fails(
 
     monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda *_: True)
     monkeypatch.setattr(NodeCertificate, "answer_request", lambda *_: {})
-    monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/opt/ragon/bin/ragon-admin")
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: A_RAGON_ADMIN)
     if fault == "renewal-not-started":
         monkeypatch.setattr(ClusterCertificateTimer, "install", classmethod(lambda cls: False))
     else:
@@ -1567,7 +1572,7 @@ def test_terminal_completion_refusal_allows_pairing_with_another_primary(
 ):
     pair = completion_pair
     _approve(pair)
-    monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/opt/ragon/bin/ragon-admin")
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: A_RAGON_ADMIN)
     monkeypatch.setattr(NodePairing, "_advertised", lambda _node: {"address": "fixture.invalid"})
 
     def verify_peer(_record, _public_key):

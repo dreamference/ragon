@@ -28,6 +28,7 @@ use axum::extract::ws::Message;
 use axum::extract::ws::WebSocket;
 use futures::SinkExt;
 use futures::StreamExt;
+use ragon_automations_sched::TurnOwner;
 use ragon_log::telemetry::TraceContext;
 use ragon_log::telemetry::TurnTraces;
 use serde_json::Value;
@@ -115,14 +116,27 @@ pub struct Shared {
     /// `turn/completed`), whether the tab started it or only follows the thread: interrupted when an
     /// internet session's tab closes because the session is gone.
     pub running_turns: Mutex<HashMap<String, String>>,
+    /// The places of the turns of an internet session's account (§8); unset for every other tab.
+    public_turns: std::sync::OnceLock<PublicTurns>,
     /// The traces of the turns this tab sent; `None` while telemetry is off (OBSERVABILITY O2).
     pub traces: Mutex<Option<TurnTraces>>,
     /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
     /// thread's `automation_update`: it asks the phone for YES before it answers.
     pub bridge: bool,
-    /// Runner-owned turn IDs by thread, seen on this connection.
-    pub heartbeat_turns: Mutex<HashMap<String, String>>,
+    /// Each `automation_update` request kept back until it is known whose turn it is, by request id.
+    /// A request is claimed for the person and handed over under this lock, and closing the tab
+    /// empties the list: what a closed tab still kept stays the heartbeat's.
+    held: Mutex<HashMap<String, HeldRequest>>,
 }
+
+/// A request kept back, and which arrival of it: the same request comes again, with the same id, on a
+/// connection opened after the first one closed.
+struct HeldRequest {
+    turn: String,
+    arrival: u64,
+}
+
+static NEXT_ARRIVAL: AtomicU64 = AtomicU64::new(1);
 
 impl Default for Shared {
     fn default() -> Self {
@@ -152,9 +166,10 @@ impl Shared {
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
             running_turns: Mutex::new(HashMap::new()),
+            public_turns: std::sync::OnceLock::new(),
             traces: Mutex::new(None),
             bridge: false,
-            heartbeat_turns: Mutex::new(HashMap::new()),
+            held: Mutex::new(HashMap::new()),
         }
     }
 
@@ -171,51 +186,240 @@ impl Shared {
     }
 }
 
-/// Withholds only the runner's turn, even when the thread also has interactive callers.
-fn is_heartbeat_automation_request(server: &Server, shared: &Shared, method: &str, value: &Value) -> bool {
-    if method != "item/tool/call" {
-        return false;
-    }
-    let namespace = value.pointer("/params/namespace").and_then(Value::as_str);
-    let Some(tool) = value.pointer("/params/tool").and_then(Value::as_str) else { return false };
-    if !crate::automation_tool::is_automation_tool(namespace, tool) {
-        return false;
-    }
-    let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str) else { return false };
-    let Some(turn) = value.pointer("/params/turnId").and_then(Value::as_str) else { return false };
-    is_heartbeat_turn(server, shared, thread, turn)
+/// The requests that start a turn in the thread they name.
+const TURN_REQUESTS: [&str; 4] = ["turn/start", "review/start", "thread/queue/add", "thread/queue/start"];
+
+const TURNS_FULL: &str = "Too many turns are running for this account. Wait for one to finish.";
+
+/// How an internet tab tells the places of its account's running turns what it hears
+/// ([`crate::public::TurnSlots`]). The tab itself owns none: its end gives back nothing, since a turn
+/// runs until the app-server says otherwise.
+struct PublicTurns {
+    slots: Arc<dyn crate::public::TurnSlots>,
+    /// The places of this connection's unanswered requests, by request id, and each one's thread.
+    asked: Mutex<HashMap<String, (u64, String)>>,
 }
 
-/// Whether the automation runner started this turn: seen by its reserved message ID, or named by
-/// the run's record when the tab joined too late to see it.
-fn is_heartbeat_turn(server: &Server, shared: &Shared, thread: &str, turn: &str) -> bool {
-    let observed = shared.heartbeat_turns.lock().unwrap_or_else(|p| p.into_inner())
-        .get(thread).is_some_and(|id| id == turn);
-    observed || ragon_automations_sched::heartbeat_run_owns_turn(&server.config.codex_home, thread, turn)
-}
+impl PublicTurns {
+    fn new(slots: Arc<dyn crate::public::TurnSlots>) -> Self {
+        Self { slots, asked: Mutex::default() }
+    }
 
-/// Uses the app-server's structured client message ID, which the UI policy reserves for the runner.
-fn note_heartbeat_turn(shared: &Shared, method: &str, params: Option<&Value>) {
-    use ragon_automations_sched::ragon_automations::HEARTBEAT_CLIENT_ID_PREFIX;
+    /// Takes a place for the turn that `request` starts in `thread`. A full account is first cleared
+    /// of the places whose turn the app-server does not run: their end was heard by no tab.
+    async fn take(&self, server: &Server, method: &str, thread: &str, request: &Value) -> Result<(), String> {
+        let detached = method == "review/start" && request.pointer("/params/delivery").and_then(Value::as_str) == Some("detached");
+        let mut taken = self.slots.take(thread, detached);
+        if taken.is_none() {
+            // Each place is read anew before it is asked about: settling one can change another.
+            let mut seen = HashSet::new();
+            while let Some(place) = self.slots.askable().into_iter().find(|place| !seen.contains(&place.id)) {
+                seen.insert(place.id);
+                if !still_runs(server, self.slots.as_ref(), &place).await {
+                    self.slots.idle(&place);
+                }
+            }
+            taken = self.slots.take(thread, detached);
+        }
+        let place = taken.ok_or(TURNS_FULL)?;
+        if let Some(id) = request.get("id") {
+            self.asked.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), (place, thread.to_string()));
+        }
+        Ok(())
+    }
 
-    let Some(params) = params else { return };
-    let Some(thread) = params.get("threadId").and_then(Value::as_str) else { return };
-    let mut turns = shared.heartbeat_turns.lock().unwrap_or_else(|p| p.into_inner());
-    match method {
-        "item/started" | "item/completed"
-            if params.pointer("/item/type").and_then(Value::as_str) == Some("userMessage")
-                && params.pointer("/item/clientId").and_then(Value::as_str)
-                    .is_some_and(|id| id.starts_with(HEARTBEAT_CLIENT_ID_PREFIX)) =>
-        {
-            if let Some(turn) = params.get("turnId").and_then(Value::as_str) {
-                turns.insert(thread.to_owned(), turn.to_owned());
+    fn answered(&self, id: &str, answer: &Value) {
+        let Some((place, thread)) = self.asked.lock().unwrap_or_else(|p| p.into_inner()).remove(id) else { return };
+        let text = |path: &str| answer.pointer(path).and_then(Value::as_str);
+        if answer.get("error").is_some() {
+            self.slots.give_back(place);
+        } else if let Some(turn) = text("/result/turn/id") {
+            // A detached review runs, and ends, in a thread of its own.
+            self.slots.named(place, text("/result/reviewThreadId").unwrap_or(&thread), turn);
+        } else {
+            self.slots.queued(place);
+        }
+    }
+
+    fn notified(&self, method: &str, params: Option<&Value>) {
+        let text = |path: &str| params.and_then(|p| p.pointer(path)).and_then(Value::as_str);
+        let Some(thread) = text("/threadId") else { return };
+        match (method, text("/turn/id")) {
+            ("turn/started", Some(turn)) => self.slots.started(thread, turn),
+            ("turn/completed", Some(turn)) => self.slots.ended(thread, turn),
+            ("thread/closed", _) => self.slots.closed(thread),
+            _ => {}
+        }
+    }
+
+    /// The connection ended, and with it every answer still to come. `lost`: the app-server ended it,
+    /// so what it had not answered it can be asked about at once; a request the tab itself left behind
+    /// may be about to start.
+    fn disconnected(&self, lost: bool) {
+        for (_, (place, _)) in self.asked.lock().unwrap_or_else(|p| p.into_inner()).drain() {
+            if lost {
+                self.slots.unanswered(place);
             }
         }
-        "turn/completed"
-            if turns.get(thread).map(String::as_str) == params.pointer("/turn/id").and_then(Value::as_str) =>
-        {
-            turns.remove(thread);
+    }
+}
+
+/// The app-server's error code for a thread it does not have (JSON-RPC's "invalid request").
+const NO_SUCH_THREAD: i64 = -32600;
+
+/// Whether the app-server runs a turn of `place`; true when it cannot be asked or could not say. A
+/// detached review whose answer was lost is looked for among the loaded threads, as one that runs and
+/// was forked from the thread it was asked for in; found, the place is that thread's.
+async fn still_runs(server: &Server, slots: &dyn crate::public::TurnSlots, place: &crate::public::Place) -> bool {
+    let asked = tokio::time::timeout(OWNER_WAIT, async {
+        let (mut upstream, _) = server.app_server.connect().await.ok()?;
+        let info = json!({ "clientInfo": { "name": "ragon-web-turns", "title": null, "version": env!("CARGO_PKG_VERSION") } });
+        crate::app_session::ask(&mut upstream, "ragon-web-turns-1", "initialize", info).await?;
+        upstream.send(UpstreamMessage::Text(json!({ "method": "initialized" }).to_string().into())).await.ok()?;
+        let candidates = if place.detached {
+            let loaded = crate::app_session::ask(&mut upstream, "ragon-web-turns-2", "thread/loaded/list", json!({})).await?;
+            loaded.pointer("/result/data")?.as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect()
+        } else {
+            vec![place.thread.clone()]
+        };
+        let mut runs = false;
+        for (n, thread) in candidates.iter().enumerate() {
+            let id = format!("ragon-web-turns-{}", n + 3);
+            let answer = crate::app_session::ask(&mut upstream, &id, "thread/read", json!({ "threadId": thread })).await?;
+            if let Some(error) = answer.get("error") {
+                if error.get("code").and_then(Value::as_i64) != Some(NO_SUCH_THREAD) {
+                    return None;
+                }
+                continue;
+            }
+            let text = |path: &str| answer.pointer(path).and_then(Value::as_str);
+            let active = text("/result/thread/status/type") == Some("active");
+            let forked = [text("/result/thread/forkedFromId"), text("/result/thread/parentThreadId")].contains(&Some(place.thread.as_str()));
+            if active && (!place.detached || (forked && slots.found(place, thread))) {
+                runs = true;
+                break;
+            }
         }
+        let _ = upstream.close(None).await;
+        Some(runs)
+    });
+    asked.await.ok().flatten().unwrap_or(true)
+}
+
+/// How long a request waits for a heartbeat run to say which turn is its own.
+const OWNER_WAIT: Duration = Duration::from_secs(5);
+
+/// The thread and turn of an `automation_update` request: the automation runner answers its own
+/// turn's, and a tab everybody else's.
+fn automation_request_turn(method: &str, value: &Value) -> Option<(String, String)> {
+    let text = |path: &str| value.pointer(path).and_then(Value::as_str);
+    let ours = method == "item/tool/call"
+        && crate::automation_tool::is_automation_tool(text("/params/namespace"), text("/params/tool")?);
+    ours.then(|| Some((text("/params/threadId")?.to_owned(), text("/params/turnId")?.to_owned()))).flatten()
+}
+
+fn turn_owner(server: &Server, thread: &str, turn: &str) -> TurnOwner {
+    ragon_automations_sched::turn_owner(&server.config.codex_home, thread, turn)
+}
+
+/// Whether the turn is a heartbeat's, once its run says so. When a run does not say it in time, the
+/// turn is claimed for the person in its record, so the runner cannot answer in it later. Until one of
+/// the two is written the turn counts as the heartbeat's; `wanted` says how long to go on asking.
+async fn is_heartbeat_turn(server: &Server, thread: &str, turn: &str, wanted: impl Fn() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + OWNER_WAIT;
+    loop {
+        match turn_owner(server, thread, turn) {
+            TurnOwner::Heartbeat => return true,
+            TurnOwner::Person => return false,
+            TurnOwner::Undecided if !wanted() => return true,
+            TurnOwner::Undecided => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            ragon_automations_sched::claim_turn_for_person(&server.config.codex_home, thread, turn);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// [`deliver`]s a message, but keeps an `automation_update` request back while a heartbeat run has not
+/// said yet whether the turn is its own: only one of the two may answer.
+pub fn receive(
+    server: &Arc<Server>,
+    shared: &Arc<Shared>,
+    out: &mpsc::UnboundedSender<Value>,
+    tab: u64,
+    text: &str,
+    upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
+) {
+    let request = text.contains("item/tool/call").then(|| serde_json::from_str::<Value>(text).ok()).flatten();
+    let asked = request.as_ref().and_then(|value| {
+        let (thread, turn) = automation_request_turn(value["method"].as_str()?, value)?;
+        Some((value["id"].to_string(), thread, turn))
+    });
+    let Some((key, thread, turn)) = asked else {
+        deliver(server, shared, out, tab, text, upstream_tx);
+        return;
+    };
+    let arrival = NEXT_ARRIVAL.fetch_add(1, Ordering::Relaxed);
+    let token = format!("{}-{arrival}", std::process::id());
+    // Hands the request to the page if the turn is the person's; whether that was tried. A page that
+    // is gone by then gets nothing, and the claim is taken back.
+    let hand_over = move |server: &Server, shared: &Shared, out: &_, text: &str, upstream_tx: &_, thread: &str, turn: &str| {
+        let mut tried = false;
+        ragon_automations_sched::give_turn_to_person(&server.config.codex_home, thread, turn, &token, || {
+            tried = true;
+            deliver(server, shared, out, tab, text, upstream_tx)
+        });
+        tried
+    };
+    match turn_owner(server, &thread, &turn) {
+        TurnOwner::Heartbeat => return,
+        TurnOwner::Person if hand_over(server, shared, out, text, upstream_tx, &thread, &turn) => return,
+        _ => {}
+    }
+    shared.held.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), HeldRequest { turn: turn.clone(), arrival });
+    let (server, shared, text) = (server.clone(), shared.clone(), text.to_owned());
+    // The tab may close meanwhile; a kept request does not hold its connection open.
+    let (out, upstream_tx) = (out.downgrade(), upstream_tx.downgrade());
+    let deadline = tokio::time::Instant::now() + OWNER_WAIT;
+    tokio::spawn(async move {
+        loop {
+            {
+                // Locked until the request is with the tab: a close comes before the claim, and there
+                // is none, or after the hand-over.
+                let mut held = shared.held.lock().unwrap_or_else(|p| p.into_inner());
+                if held.get(&key).is_none_or(|request| request.arrival != arrival) {
+                    return;
+                }
+                let page = out.upgrade().filter(|out| !out.is_closed());
+                let (Some(out), Some(upstream_tx)) = (page, upstream_tx.upgrade()) else {
+                    held.remove(&key);
+                    return;
+                };
+                let done = match turn_owner(&server, &thread, &turn) {
+                    TurnOwner::Heartbeat => true,
+                    TurnOwner::Undecided if tokio::time::Instant::now() < deadline => false,
+                    _ => hand_over(&server, &shared, &out, &text, &upstream_tx, &thread, &turn),
+                };
+                if done {
+                    held.remove(&key);
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+}
+
+/// Forgets the kept requests that somebody answered or whose turn ended.
+fn forget_held(shared: &Shared, method: &str, params: Option<&Value>) {
+    let Some(params) = params else { return };
+    let mut held = shared.held.lock().unwrap_or_else(|p| p.into_inner());
+    match method {
+        "serverRequest/resolved" => {
+            held.remove(&params["requestId"].to_string());
+        }
+        "turn/completed" => held.retain(|_, request| params.pointer("/turn/id").and_then(Value::as_str) != Some(&request.turn)),
         _ => {}
     }
 }
@@ -304,9 +508,9 @@ pub async fn run_tab_held(
     watch: bool,
     public: Option<crate::public::PublicSocket>,
 ) {
-    let (public_check, mut public_ended, public_gone) = match public {
-        Some(hold) => (Some(hold.check), Some(hold.ended), Some(hold.session_gone)),
-        None => (None, None, None),
+    let (public_check, mut public_ended, public_gone, turns) = match public {
+        Some(hold) => (Some(hold.check), Some(hold.ended), Some(hold.session_gone), Some(hold.turns)),
+        None => (None, None, None, None),
     };
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
@@ -368,6 +572,9 @@ pub async fn run_tab_held(
         answers,
         watch,
     };
+    if let Some(slots) = turns {
+        let _ = tab.shared.public_turns.set(PublicTurns::new(slots));
+    }
     let mut check_device = tokio::time::interval(Duration::from_secs(30));
     check_device.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // A machine that becomes a node of a cluster, or waits for one, closes its open tabs too (primary_only.rs).
@@ -425,6 +632,7 @@ pub async fn run_tab_held(
     }
     if session_ended {
         let _ = stop.send(());
+        tab.forget_requests();
         // The session's access ends with it: a turn running in the tab's threads is not left at
         // work on the app-server (which keeps a turn going when a connection closes). A socket
         // closed while its session lives on (the account's sixth socket, a primary that could not
@@ -555,12 +763,16 @@ impl Tab {
                         continue;
                     }
                 }
-                deliver(&server, &shared, &out, tab, &text, &tx_deliver);
+                receive(&server, &shared, &out, tab, &text, &tx_deliver);
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            shared.held.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            if let Some(turns) = shared.public_turns.get() {
+                turns.disconnected(true);
+            }
             shared.trace(TurnTraces::disconnected);
             server.forget_tab(tab);
             let _ = out.send(event("work://exit", Value::Null));
@@ -705,6 +917,13 @@ impl Tab {
                 }
             }
         }
+        if let Some(turns) = self.shared.public_turns.get()
+            && let Some(method) = method
+            && TURN_REQUESTS.contains(&method)
+            && let Some(thread) = vetted.pointer("/params/threadId").and_then(Value::as_str)
+        {
+            turns.take(&self.server, method, thread, &vetted).await?;
+        }
         // A duration, because a phone's clock is not this machine's.
         let waited = waited_ms.filter(|ms| (0.0..=WAITED_MAX_MS).contains(ms)).unwrap_or_default();
         self.shared.trace(|traces| {
@@ -714,6 +933,9 @@ impl Tab {
         });
         upstream_tx.send(UpstreamMessage::Text(vetted.to_string().into())).map_err(|err| {
             self.shared.trace(|traces| traces.unsent(&vetted["id"]));
+            if let Some(turns) = self.shared.public_turns.get() {
+                turns.answered(&vetted["id"].to_string(), &json!({ "error": "not sent" }));
+            }
             format!("could not reach the agent's server: {err}")
         })
     }
@@ -724,8 +946,11 @@ impl Tab {
     /// answers, so the requests are written before the connection closes.
     async fn interrupt_running_turns(&self) {
         let Some(tx) = &self.upstream_tx else { return };
-        let mut running: Vec<(String, String)> = self.shared.running_turns.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
-        running.retain(|(thread, turn)| !is_heartbeat_turn(&self.server, &self.shared, thread, turn));
+        let running: Vec<(String, String)> = self.shared.running_turns.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
+        let asked = tokio::time::Instant::now();
+        let wanted = || asked.elapsed() < OWNER_WAIT * 2;
+        let scheduled = futures::future::join_all(running.iter().map(|(thread, turn)| is_heartbeat_turn(&self.server, thread, turn, wanted))).await;
+        let running: Vec<_> = running.into_iter().zip(scheduled).filter_map(|(turn, scheduled)| (!scheduled).then_some(turn)).collect();
         if running.is_empty() {
             return;
         }
@@ -738,7 +963,13 @@ impl Tab {
         }
     }
 
+    /// Leaves the requests this tab still keeps back to the heartbeat's runner.
+    fn forget_requests(&self) {
+        self.shared.held.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
     async fn close(&mut self, announce: bool) {
+        self.forget_requests();
         if let Some(tx) = self.upstream_tx.take() {
             let _ = tx.send(UpstreamMessage::Close(None));
         }
@@ -751,11 +982,16 @@ impl Tab {
         if let Some(reader) = self.reader.take() {
             reader.abort();
             let _ = reader.await;
+            // The reader may have kept one more before it ended.
+            self.forget_requests();
             self.shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            if let Some(turns) = self.shared.public_turns.get() {
+                turns.disconnected(false);
+            }
             self.shared.trace(TurnTraces::disconnected);
             self.server.forget_tab(self.id);
             if announce {
@@ -1118,17 +1354,17 @@ pub fn deliver(
     tab: u64,
     text: &str,
     upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
-) {
+) -> bool {
     if text.trim().is_empty() {
-        return;
+        return false;
     }
     let (kind, value) = classify(text);
     let Some(value) = value.filter(|_| kind != Incoming::NotProtocol) else {
         let _ = out.send(event("work://protocol-error", Value::String(text.to_string())));
-        return;
+        return false;
     };
     if take_internal_id(shared, &value) || server.login.take_login_answer(&value) {
-        return;
+        return false;
     }
     if matches!(kind, Incoming::Response) {
         let key = value["id"].to_string();
@@ -1137,7 +1373,7 @@ pub fn deliver(
             let id = value.pointer("/result/thread/id").and_then(Value::as_str).unwrap_or_default();
             if let Err(error) = crate::desk_phone::record_thread(&server.config.codex_home, id, &folder) {
                 let _ = out.send(event("work://message", json!({"id":value["id"], "error":{"code":-32603,"message":format!("Could not record desk thread: {error}")}})));
-                return;
+                return false;
             }
         }
     }
@@ -1157,22 +1393,24 @@ pub fn deliver(
             let answer = server.refresh_answer(id).await;
             let _ = tx.send(UpstreamMessage::text(answer.to_string()));
         });
-        return;
+        return false;
     }
     match kind {
         Incoming::ServerRequest { key, method } => {
             // A phone thread's automation_update goes to the bridge alone: a tab that merely views
             // the thread must neither answer it nor see it, or the phone's YES is bypassed.
             if !shared.bridge && is_phone_automation_request(server, shared, &method, &value) {
-                return;
+                return false;
             }
-            // While a heartbeat turn runs on the thread, its run's connection alone answers.
-            if is_heartbeat_automation_request(server, shared, &method, &value) {
-                return;
+            // What a heartbeat's own turn asks, its run's connection alone answers.
+            if automation_request_turn(&method, &value)
+                .is_some_and(|(thread, turn)| turn_owner(server, &thread, &turn) == TurnOwner::Heartbeat)
+            {
+                return false;
             }
             // So with what the browser asks in a phone's thread (phone_browser.rs).
             if !shared.bridge && crate::phone_browser::is_question(&method, &value) {
-                return;
+                return false;
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone());
             if matches!(
@@ -1204,13 +1442,19 @@ pub fn deliver(
                 shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
             }
             shared.trace(|traces| traces.notification(&method, value.get("params")));
-            note_heartbeat_turn(shared, &method, value.get("params"));
+            forget_held(shared, &method, value.get("params"));
+            if let Some(turns) = shared.public_turns.get() {
+                turns.notified(&method, value.get("params"));
+            }
             server.observe_busy(tab, &method, value.get("params"));
             handle_notification_repo_limits(server, shared, &method, value.get("params"), upstream_tx);
         }
         Incoming::Response => {
             shared.trace(|traces| traces.response(&value));
             let key = value.get("id").map(Value::to_string).unwrap_or_default();
+            if let Some(turns) = shared.public_turns.get() {
+                turns.answered(&key, &value);
+            }
             let folder = shared.openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
             if let Some(folder) = folder
                 && let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str)
@@ -1260,7 +1504,7 @@ pub fn deliver(
         }
         Incoming::NotProtocol => {}
     }
-    let _ = out.send(event("work://message", value));
+    out.send(event("work://message", value)).is_ok()
 }
 
 /// A path without Windows' verbatim prefix. `canonicalize` answers `\\?\C:\...` there, while a
@@ -1279,6 +1523,7 @@ fn plain_path(path: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
 
     fn phone_test_server(tag: &str) -> Arc<Server> {
         let dir = std::env::temp_dir().join(format!("ragon-relay-{tag}-{}", std::process::id()));
@@ -1339,18 +1584,20 @@ mod tests {
         assert!(rx.try_recv().is_ok());
     }
 
-    #[tokio::test]
-    async fn a_heartbeat_turns_automation_update_reaches_neither_tabs_nor_bridges() {
-        use ragon_automations_sched::ragon_automations::{
-            AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord,
-        };
-        let server = phone_test_server("hb-auto");
+    use ragon_automations_sched::ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord, RunState,
+    };
+
+    const HEARTBEAT_THREAD: &str = "33333333-3333-4333-8333-333333333333";
+
+    /// A server whose store has the heartbeat `hb` in [`HEARTBEAT_THREAD`].
+    fn heartbeat_server(tag: &str) -> (Arc<Server>, AutomationStore) {
+        let server = phone_test_server(tag);
         std::fs::create_dir_all(&server.config.codex_home).unwrap();
         std::fs::write(
             server.config.codex_home.join("config.toml"),
             "[features]\nchat_heartbeats = true\n",
         ).unwrap();
-        let thread = "33333333-3333-4333-8333-333333333333";
         let file = AutomationFile::new(
             AutomationCreate {
                 id: Some("hb".to_string()),
@@ -1362,7 +1609,7 @@ mod tests {
                 cwds: Vec::new(),
                 model: None,
                 reasoning_effort: None,
-                target_thread_id: Some(thread.to_string()),
+                target_thread_id: Some(HEARTBEAT_THREAD.to_string()),
                 destination: Some("thread".to_string()),
                 extra: Default::default(),
             },
@@ -1371,6 +1618,13 @@ mod tests {
         .unwrap();
         let store = AutomationStore::new(&server.config.codex_home);
         store.create(&file, None).unwrap();
+        (server, store)
+    }
+
+    #[tokio::test]
+    async fn an_automation_update_is_answered_by_the_heartbeats_runner_or_by_a_tab_never_by_both_or_none() {
+        let (server, store) = heartbeat_server("hb-auto");
+        let thread = HEARTBEAT_THREAD;
         let call = |id: u64, turn: &str, args: Value| {
             json!({"id": id, "method": "item/tool/call", "params": {
                 "threadId": thread, "turnId": turn, "callId": "c", "namespace": "codex_app",
@@ -1394,7 +1648,7 @@ mod tests {
         assert!(delivered(false, 1, modes[0].clone()).0);
         // A run in flight: no tab and no bridge sees or answers it, whatever the mode.
         let mut rec = RunRecord::starting("run-1", "hb", 1_796_000_000_000, 1_796_000_000_000, None);
-        rec.state = ragon_automations_sched::ragon_automations::RunState::Running;
+        rec.state = RunState::Running;
         rec.thread_id = Some(thread.to_owned());
         rec.turn_id = Some("t".to_owned());
         store.save_run(&rec).unwrap();
@@ -1412,32 +1666,310 @@ mod tests {
         assert!(rx.try_recv().is_ok());
 
         // The run ends: the thread is ordinary again.
-        rec.state = ragon_automations_sched::ragon_automations::RunState::Done;
+        rec.state = RunState::Done;
         store.save_run(&rec).unwrap();
         assert!(delivered(false, 20, modes[0].clone()).0);
-        // A quoted tag in interactive input must not divert its tool request.
-        let shared = Shared::for_tab(9);
-        let (out, mut rx) = mpsc::unbounded_channel();
-        let item = |client_id: &str, text: &str| {
-            json!({"method": "item/started", "params": {"threadId": thread, "turnId": "t", "item": {
-                "type": "userMessage", "clientId": client_id, "content": [{"type": "text", "text": text}]}}})
-            .to_string()
-        };
-        deliver(&server, &shared, &out, 9, &item("composer-1", "Can you describe `<heartbeat>` and change my schedule?"), &up_tx);
-        assert!(rx.try_recv().is_ok());
-        deliver(&server, &shared, &out, 9, &call(29, "t", modes[1].clone()), &up_tx);
-        assert!(rx.try_recv().is_ok(), "quoted markup must reach the tool handler");
 
-        // A structured runner marker also works before the runner saves the turn ID.
-        deliver(&server, &shared, &out, 9, &item("ragon-heartbeat:run-2", "<heartbeat>\n</heartbeat>"), &up_tx);
-        assert!(rx.try_recv().is_ok());
-        deliver(&server, &shared, &out, 9, &call(30, "t", modes[1].clone()), &up_tx);
-        assert!(rx.try_recv().is_err());
-        let done = json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "t", "status": "completed"}}});
-        deliver(&server, &shared, &out, 9, &done.to_string(), &up_tx);
-        assert!(rx.try_recv().is_ok());
-        deliver(&server, &shared, &out, 9, &call(31, "t", modes[1].clone()), &up_tx);
-        assert!(rx.try_recv().is_ok());
+        let run = |n: u64, state: RunState, turn: Option<&str>| {
+            let mut rec = RunRecord::starting(format!("run-{n}"), "hb", 1_796_000_000_000, 1_796_000_000_000, None);
+            (rec.state, rec.turn_id) = (state, turn.map(str::to_owned));
+            rec.thread_id = (state != RunState::Starting).then(|| thread.to_owned());
+            store.save_run(&rec).unwrap();
+        };
+        let message = |turn: &str, client_id: &str| {
+            json!({"method": "item/started", "params": {"threadId": thread, "turnId": turn, "item": {
+                "type": "userMessage", "clientId": client_id, "content": []}}})
+        };
+        let work = |turn: &str| json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "item": {"type": "agentMessage", "text": "Working."}}});
+        // Which of these tabs were given request 40, once `decide` has run and the time given is over.
+        let handled = async |turn: &str, before: Vec<Value>, wait: u64, decide: &dyn Fn(&Arc<Shared>, &mpsc::UnboundedSender<Value>)| {
+            let shared = Arc::new(Shared::for_tab(9));
+            let (out, mut rx) = mpsc::unbounded_channel();
+            for line in before {
+                receive(&server, &shared, &out, 9, &line.to_string(), &up_tx);
+                assert!(rx.try_recv().is_ok());
+            }
+            receive(&server, &shared, &out, 9, &call(40, turn, modes[1].clone()), &up_tx);
+            decide(&shared, &out);
+            let _ = tokio::time::timeout(Duration::from_millis(wait), async {
+                while !shared.pending.lock().unwrap().contains("40") {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await;
+            let asked = std::iter::from_fn(|| rx.try_recv().ok()).filter(|m| m.to_string().contains("item/tool/call")).count();
+            assert_eq!(asked, usize::from(shared.pending.lock().unwrap().contains("40")), "delivered once or not at all");
+            asked
+        };
+        let nothing: &dyn Fn(&Arc<Shared>, &mpsc::UnboundedSender<Value>) = &|_, _| {};
+
+        // The heartbeat's message joined a person's turn. The runner says so and answers nothing: the
+        // tab does, whatever it saw of the turn, or nobody would.
+        run(2, RunState::Skipped, None);
+        assert_eq!(handled("p1", vec![message("p1", "composer-1"), message("p1", "ragon-heartbeat:run-2")], 0, nothing).await, 1);
+        assert_eq!(handled("p1", vec![message("p1", "ragon-heartbeat:run-2")], 0, nothing).await, 1, "a tab that came between the two");
+        assert_eq!(handled("p1", vec![work("p1"), message("p1", "ragon-heartbeat:run-2")], 0, nothing).await, 1, "a goal's turn");
+
+        // The heartbeat's own turn: the runner answers, so no tab does, whatever it saw.
+        run(3, RunState::Running, Some("h1"));
+        assert_eq!(handled("h1", vec![message("h1", "ragon-heartbeat:run-3")], 300, nothing).await, 0);
+        assert_eq!(handled("h1", vec![], 300, nothing).await, 0);
+        assert_eq!(handled("p2", vec![], 0, nothing).await, 1, "another turn of the chat");
+        run(3, RunState::Done, Some("h1"));
+
+        // Not said yet: the request waits, and one of the two gets it once the run says whose it is.
+        for (n, state) in [(4, RunState::Starting), (5, RunState::Running)] {
+            run(n, state, None);
+            assert_eq!(handled("u1", vec![], 300, nothing).await, 0, "before the run says it");
+            assert_eq!(handled("u1", vec![], 2_000, &|_, _| run(n, RunState::Skipped, None)).await, 1);
+            run(n + 10, state, None);
+            assert_eq!(handled("u1", vec![], 500, &|_, _| run(n + 10, RunState::Running, Some("u1"))).await, 0);
+            run(n + 10, RunState::Done, None);
+        }
+        // Answered or over meanwhile: nobody is asked any more.
+        for over in [
+            json!({"method": "serverRequest/resolved", "params": {"threadId": thread, "requestId": 40}}),
+            json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "u1", "status": "completed"}}}),
+        ] {
+            run(6, RunState::Running, None);
+            assert_eq!(handled("u1", vec![], 500, &|shared, out| {
+                receive(&server, shared, out, 9, &over.to_string(), &up_tx);
+                run(6, RunState::Skipped, None);
+            }).await, 0, "{over}");
+        }
+
+        // The runner's side of it: whether the run may answer in this turn, asked as the runner asks.
+        let runner_gets = |n: u64, turn: &str| {
+            let mut rec = store.load_run("hb", &format!("run-{n}")).unwrap();
+            store.claim_turn(&mut rec, turn).unwrap()
+        };
+        // A run that does not say it: the person's after five seconds. The tab has not answered yet
+        // when the runner gets there, and the runner stays out of the turn.
+        run(7, RunState::Running, None);
+        let asked = std::time::Instant::now();
+        assert_eq!(handled("u1", vec![], 8_000, nothing).await, 1);
+        assert!((5..8).contains(&asked.elapsed().as_secs()), "{:?}", asked.elapsed());
+        assert!(!runner_gets(7, "u1"), "the tab has the request");
+        run(7, RunState::Running, None); // the runner saves its own copy of the record
+        assert!(!runner_gets(7, "u1"), "the tab has the request");
+        // `ragon web` starts again before the tab answered: the tab gets it again, at once.
+        assert_eq!(handled("u1", vec![], 0, nothing).await, 1, "after a restart");
+        // The next turn of the chat may still be the heartbeat's.
+        assert!(runner_gets(7, "u2"));
+        assert_eq!(handled("u2", vec![], 300, nothing).await, 0);
+        run(7, RunState::Done, None);
+
+        // The runner gets there just before the limit: the tab never sees the request.
+        run(8, RunState::Running, None);
+        let (home, runner_won) = (server.config.codex_home.clone(), Arc::new(AtomicBool::new(false)));
+        let won = runner_won.clone();
+        assert_eq!(handled("u3", vec![], 6_000, &|_, _| {
+            let (home, won) = (home.clone(), won.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(4_800)).await;
+                let store = AutomationStore::new(home);
+                let mut rec = store.load_run("hb", "run-8").unwrap();
+                won.store(store.claim_turn(&mut rec, "u3").unwrap(), Ordering::SeqCst);
+            });
+        }).await, 0);
+        assert!(runner_won.load(Ordering::SeqCst), "one of the two answers");
+        run(8, RunState::Done, None);
+
+        // The claim cannot be written: the tab waits for it, for the runner could still get the turn.
+        run(9, RunState::Running, None);
+        let (lock, aside) = (store.lock_path(), store.lock_path().with_extension("aside"));
+        std::fs::rename(&lock, &aside).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(handled("u4", vec![], 5_600, nothing).await, 0);
+        std::fs::remove_dir(&lock).unwrap();
+        std::fs::rename(&aside, &lock).unwrap();
+        assert_eq!(handled("u4", vec![], 8_000, nothing).await, 1);
+        assert!(!runner_gets(9, "u4"));
+    }
+
+    /// A run of `hb` that has not said yet which turn is its own.
+    fn undecided_run(store: &AutomationStore) {
+        let mut rec = RunRecord::starting("run-1", "hb", 1_796_000_000_000, 1_796_000_000_000, None);
+        (rec.state, rec.thread_id) = (RunState::Running, Some(HEARTBEAT_THREAD.to_owned()));
+        store.save_run(&rec).unwrap();
+    }
+
+    /// Whether the runner may answer in the turn, asked as the runner asks.
+    fn runner_gets(store: &AutomationStore, turn: &str) -> bool {
+        store.claim_turn(&mut store.load_run("hb", "run-1").unwrap(), turn).unwrap()
+    }
+
+    fn schedule_request(turn: &str) -> String {
+        json!({"id": 40, "method": "item/tool/call", "params": {
+            "threadId": HEARTBEAT_THREAD, "turnId": turn, "callId": "c", "namespace": "codex_app",
+            "tool": "automation_update", "arguments": {"mode": "delete", "id": "other"}}})
+        .to_string()
+    }
+
+    /// Connects the tab to an app-server that says nothing: its reader never reaches its own end.
+    fn connect(tab: &mut Tab) -> mpsc::UnboundedReceiver<UpstreamMessage> {
+        let (upstream_tx, upstream_rx) = mpsc::unbounded_channel();
+        tab.upstream_tx = Some(upstream_tx);
+        tab.reader = Some(tokio::spawn(std::future::pending()));
+        upstream_rx
+    }
+
+    fn open_tab(server: &Arc<Server>) -> (Tab, mpsc::UnboundedReceiver<Value>) {
+        let (out, rx) = mpsc::unbounded_channel();
+        let tab = Tab {
+            id: 9,
+            server: server.clone(),
+            out,
+            upstream_tx: None,
+            upstream_writer: None,
+            timer_task: None,
+            reader: None,
+            shared: Arc::new(Shared::for_tab(9)),
+            bridge: false,
+            answers: false,
+            watch: false,
+        };
+        (tab, rx)
+    }
+
+    fn ask(tab: &Tab, turn: &str) {
+        receive(&tab.server, &tab.shared, &tab.out, tab.id, &schedule_request(turn), tab.upstream_tx.as_ref().unwrap());
+    }
+
+    fn requests(rx: &mut mpsc::UnboundedReceiver<Value>) -> usize {
+        std::iter::from_fn(|| rx.try_recv().ok()).filter(|m| m.to_string().contains("item/tool/call")).count()
+    }
+
+    #[tokio::test]
+    async fn a_tab_closed_before_the_limit_leaves_the_request_to_the_heartbeat() {
+        let (server, store) = heartbeat_server("hb-closed");
+        undecided_run(&store);
+        let (mut tab, mut rx) = open_tab(&server);
+        let _upstream = connect(&mut tab);
+        ask(&tab, "u1");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        tab.close(false).await;
+        tokio::time::sleep(OWNER_WAIT + Duration::from_millis(500)).await;
+        assert_eq!(requests(&mut rx), 0);
+        assert!(runner_gets(&store, "u1"), "nobody else is left to answer");
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_page_is_gone_is_not_claimed_for_the_person() {
+        // The page's side ends first, or the app-server's: the tab has not been closed yet.
+        for page_gone in [true, false] {
+            let (server, store) = heartbeat_server(if page_gone { "hb-page-gone" } else { "hb-server-gone" });
+            undecided_run(&store);
+            let (mut tab, rx) = open_tab(&server);
+            let _upstream = connect(&mut tab);
+            ask(&tab, "u1");
+            if page_gone { drop(rx) } else { tab.upstream_tx = None }
+            tokio::time::sleep(OWNER_WAIT + Duration::from_millis(500)).await;
+            assert!(runner_gets(&store, "u1"), "page_gone={page_gone}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tab_closed_while_its_claim_cannot_be_written_claims_nothing_later() {
+        let (server, store) = heartbeat_server("hb-unwritable");
+        undecided_run(&store);
+        let (mut tab, mut rx) = open_tab(&server);
+        let _upstream = connect(&mut tab);
+        let (lock, aside) = (store.lock_path(), store.lock_path().with_extension("aside"));
+        std::fs::rename(&lock, &aside).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        ask(&tab, "u1");
+        tokio::time::sleep(OWNER_WAIT + Duration::from_millis(500)).await;
+        tab.close(false).await;
+        std::fs::remove_dir(&lock).unwrap();
+        std::fs::rename(&aside, &lock).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(requests(&mut rx), 0);
+        assert!(runner_gets(&store, "u1"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_tab_that_closes_during_its_claim_has_been_given_the_request() {
+        let (server, store) = heartbeat_server("hb-midclaim");
+        undecided_run(&store);
+        let (mut tab, mut rx) = open_tab(&server);
+        let _upstream = connect(&mut tab);
+        // Another process has the store: the claim starts at the limit and waits.
+        let store_lock = std::fs::File::open(store.lock_path()).unwrap();
+        store_lock.lock().unwrap();
+        ask(&tab, "u1");
+        // Timed by threads: the waiting claim blocks a worker of the runtime, and its timers may stop.
+        let runtime = tokio::runtime::Handle::current();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(OWNER_WAIT + Duration::from_millis(500));
+            runtime.block_on(tab.close(false));
+        });
+        std::thread::sleep(OWNER_WAIT + Duration::from_millis(1_000));
+        store_lock.unlock().unwrap();
+        closing.join().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let given = requests(&mut rx) == 1;
+        assert_ne!(given, runner_gets(&store, "u1"), "given to the tab: {given}; one of the two has the request");
+    }
+
+    /// Another process has the store until the page's receiver is gone; the claim waits meanwhile.
+    #[cfg(unix)]
+    fn page_goes_during_the_claim(store: &AutomationStore, rx: mpsc::UnboundedReceiver<Value>, start: impl FnOnce(), wait: Duration) {
+        let store_lock = std::fs::File::open(store.lock_path()).unwrap();
+        store_lock.lock().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(wait + Duration::from_millis(500));
+                drop(rx);
+                std::thread::sleep(Duration::from_millis(300));
+                store_lock.unlock().unwrap();
+            });
+            start();
+        });
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_page_that_goes_during_the_claim_leaves_the_request_to_the_heartbeat() {
+        let (server, store) = heartbeat_server("hb-page-midclaim");
+        undecided_run(&store);
+        let (mut tab, rx) = open_tab(&server);
+        let _upstream = connect(&mut tab);
+        page_goes_during_the_claim(&store, rx, || ask(&tab, "u1"), OWNER_WAIT);
+        assert!(runner_gets(&store, "u1"), "nobody else is left to answer");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_page_that_goes_leaves_another_tab_the_request_it_was_given() {
+        let (server, store) = heartbeat_server("hb-second-tab");
+        undecided_run(&store);
+        let (mut first, mut first_rx) = open_tab(&server);
+        let _first_upstream = connect(&mut first);
+        ask(&first, "u1");
+        tokio::time::sleep(OWNER_WAIT + Duration::from_millis(500)).await;
+        assert_eq!(requests(&mut first_rx), 1);
+        let (mut second, rx) = open_tab(&server);
+        let _second_upstream = connect(&mut second);
+        page_goes_during_the_claim(&store, rx, || ask(&second, "u1"), Duration::ZERO);
+        assert!(!runner_gets(&store, "u1"), "the first tab has the request");
+    }
+
+    #[tokio::test]
+    async fn a_request_asked_again_on_a_new_connection_is_not_lost_to_the_old_one() {
+        let (server, store) = heartbeat_server("hb-reconnect");
+        undecided_run(&store);
+        let (mut tab, mut rx) = open_tab(&server);
+        let _first = connect(&mut tab);
+        ask(&tab, "u1");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        tab.close(true).await;
+        let _second = connect(&mut tab);
+        ask(&tab, "u1");
+        tokio::time::sleep(OWNER_WAIT + Duration::from_millis(500)).await;
+        assert_eq!(requests(&mut rx), 1);
+        assert!(!runner_gets(&store, "u1"));
     }
 
     #[test]

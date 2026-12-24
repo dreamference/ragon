@@ -45,8 +45,8 @@ the release when the folder does not (a node's engine zip carries it).
 
 Windows node installs use native components, without WSL.
 
-With [features] node_pairing_v2 = true in the user's .config\dreamference\config.toml,
-an interactive node install offers to configure and start an already installed, initialized
+After "Add to my cluster", or with [features] node_pairing_v2 = true in the user's
+.config\dreamference\config.toml, an interactive node install offers to configure and start an already installed, initialized
 Windows OpenSSH Server. Run -Role node -UndoSsh from an elevated local console to undo
 that choice. -NoSshd skips the offer.
 
@@ -110,6 +110,8 @@ function Get-NodePaths([string]$ProgramFiles, [string]$ProgramData, [string]$Lin
         Engine = (Join-Path $Root "current\engine"); Record = (Join-Path $Root "node-install")
         State = $State; NodeState = (Join-Path $State "node"); Models = (Join-Path $State "models")
         Advert = (Join-Path $State "advert"); Jobs = (Join-Path $State "jobs"); NodeId = (Join-Path $State "node-id")
+        Rescue = (Join-Path $ProgramFiles "Ragon-Generations\ragon-rescue.exe")
+        UpdateRecord = (Join-Path $ProgramData "Ragon-Update\record.json")
         LinkRoot = $LinkRoot; LinkBin = $(if ($LinkRoot) { Join-Path $LinkRoot "bin" } else { "" })
     }
 }
@@ -520,10 +522,142 @@ function Invoke-NodePairingRequest([bool]$Enabled, [string]$Record, [string]$Rag
     try { $Answer = & $Control.Ask "Ask an existing primary to pair with this PC now? Type yes to ask [default: no]" }
     catch { $Answer = "" }
     if ($Answer -eq "yes") {
-        try { & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request --switched-on"; return }
+        try { & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request --switched-on" | Out-Null; return }
         catch { & $Control.Tell "The pairing request did not start: $($_.Exception.Message)" }
     }
     & $Control.Tell $ByHand
+}
+
+# -- first machine, or one more (specs/DREAMFERENCE_FRONTDOOR.md R2, OP25) --------------------
+
+# The words of contracts/install-question.json, which the other installers show too (a test compares them).
+function Get-NodeKindWords {
+    return @{
+        question = 'Is this the first Ragon machine here?'
+        first = 'First machine'
+        alone_note = 'It works alone for now: it can be added to a cluster, but it cannot have nodes yet.'
+        join = 'Add to my cluster'
+        join_note = 'it works for a primary you already have'
+        choose = 'Choose 1 or 2 [1]: '
+    }
+}
+
+# "first" or "join", as somebody at this console answers, or "join" as answered in a run that was
+# stopped ($Joining). Nothing when the node was set up before or nobody can be asked. "Add to my
+# cluster" is kept in $Joining until this PC is paired, or is the first machine after all.
+function Get-NodeInstallKind($Control, [string]$Joining, [bool]$SetUp) {
+    $Words = Get-NodeKindWords
+    # Paired since then, by the command that a stopped install names.
+    if ((Test-Path -LiteralPath $Joining) -and (& $Control.Paired)) { Remove-Item -Force -LiteralPath $Joining }
+    if (Test-Path -LiteralPath $Joining) {
+        & $Control.Tell "Going on with `"$($Words.join)`", as answered before (to leave it a machine that works alone: Remove-Item '$Joining')."
+        return "join"
+    }
+    if ($SetUp -or -not (& $Control.CanAsk)) { return }
+    & $Control.Tell $Words.question
+    & $Control.Tell "  1. $($Words.first): $($Words.alone_note)"
+    & $Control.Tell "  2. $($Words.join): $($Words.join_note)"
+    while ($true) {
+        try { $Answer = & $Control.Ask ($Words.choose -replace ':\s*$', '') } catch { return }
+        if ($null -eq $Answer) { return }
+        $Answer = "$Answer".Trim()
+        if ($Answer -eq "" -or $Answer -eq "1") { return "first" }
+        if ($Answer -eq "2") {
+            try { Save-NodeInstallKind $Joining "join" }
+            catch { & $Control.Tell "Could not save the answer in ${Joining}: a stopped install asks again." }
+            return "join"
+        }
+    }
+}
+
+# The arguments of the cmd.exe that shows a request in a window: it waits for a key, so the result can
+# be read, and ends with the program's own exit code.
+function Get-NodeWindowWords([string]$Program, [string]$Words) {
+    return "/v:on /c `"`"$Program`" $Words & set `"code=!errorlevel!`" & pause & exit !code!`""
+}
+
+# Runs a program in this console and returns its exit code. Not captured and not piped: the question
+# it may ask needs a terminal at both ends.
+function Invoke-NodeLook([string]$Program, [string]$Words) {
+    return (Start-Process -FilePath $Program -ArgumentList $Words -NoNewWindow -Wait -PassThru).ExitCode
+}
+
+# Shows a request in a window of its own and returns its exit code once it has ended: a request that
+# waits for the admin is not paired yet, and whoever asks right after its start would hear "no".
+function Invoke-NodeWindow([string]$Program, [string]$Words, $Login) {
+    $Options = @{ FilePath = "$env:SystemRoot\System32\cmd.exe"; ArgumentList = (Get-NodeWindowWords $Program $Words)
+                  WorkingDirectory = (Split-Path -Parent $Program) }
+    if ($Login) { $Options.Credential = $Login; $Options.LoadUserProfile = $true }
+    return (Start-Process @Options -Wait -PassThru).ExitCode
+}
+
+# "Add to my cluster", at the end of the install. First the look for a primary (ragon-rs/src/
+# node_request.rs), as the person here: with none on the network it offers a first machine instead,
+# which needs neither SSH nor the job account. Then the request itself, which lists the primaries and
+# waits for the admin, as the job account the primary logs in to. Returns what the machine is in the
+# end; $Joining stays until it is paired or a first machine.
+function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Control, [string]$Joining) {
+    $Look = $null
+    if (& $Control.CanAsk) {
+        try { $Look = & $Control.Look $Ragon "node request --join --switched-on" }
+        catch { & $Control.Tell "The search for a primary did not start: $($_.Exception.Message)" }
+    }
+    if ("$Look" -eq "4") {
+        Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
+        return "first"
+    }
+    if (-not (Test-Path -LiteralPath $Record)) {
+        & $Control.Tell "Not paired yet: the primary reaches this PC over SSH (Windows OpenSSH Server), which was not set up. To go on, run this install again at this PC and allow the SSH change."
+        return "join"
+    }
+    $Line = "cmd /k ragon node request --switched-on"
+    $Code = $null
+    if (& $Control.CanAsk) {
+        try {
+            # Somebody who just said no to a first machine is not offered it again.
+            $Join = if ("$Look" -in @("", "0")) { "--join " } else { "" }
+            if (-not $Secret) {
+                & $Control.Tell "Type the password of $NodeJobAccount to ask a primary (it was shown at the end of the install; to set a new one: net user $NodeJobAccount * in an elevated shell)."
+                $Secret = & $Control.AskSecret "Password of $NodeJobAccount"
+            }
+            # Not runas.exe, which returns as soon as the window is open.
+            if ($Secret) { $Code = & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request $Join--switched-on" }
+        } catch { & $Control.Tell "The pairing request did not start: $($_.Exception.Message)" }
+    }
+    if ("$Code" -eq "4") {
+        Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
+        return "first"
+    }
+    if (& $Control.Paired) {
+        Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
+        & $Control.Tell "This PC was added to the cluster."
+        if ("$Code" -notin @("", "0")) {
+            & $Control.Tell "The pairing is not complete yet: the primary sends the certificate within a day, or at once with ``ragon-admin node certificates --renew`` there."
+        }
+        return "join"
+    }
+    & $Control.Tell "Until a primary's admin has approved this PC, it is not paired. To ask again: runas /user:$NodeJobAccount `"$Line`""
+    & $Control.Tell "The primary needs node_pairing_v2 = true under [features] in its config.toml."
+    return "join"
+}
+
+# Whether this PC follows a primary: whether one of these homes holds the key of the primary it was
+# paired with (ragon-rs/remote-node/src/primary_pin.rs). A key that may not be looked at is there all
+# the same: Windows says of a missing file that it is missing, also in a closed folder.
+function Test-NodePaired([string[]]$Homes) {
+    foreach ($Folder in $Homes) {
+        if (-not $Folder) { continue }
+        try { [IO.File]::GetAttributes((Join-Path $Folder ".config\dreamference\primary-jwt.pub.pem")) | Out-Null; return $true }
+        catch [UnauthorizedAccessException] { return $true }
+        catch { } # Missing, or no answer: then the join goes on, and a request made twice is refused.
+    }
+    return $false
+}
+
+# The answer, where the desktop app looks before it asks the same question at its first start.
+function Save-NodeInstallKind([string]$Path, [string]$Kind) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    [IO.File]::WriteAllText($Path, "$Kind`n")
 }
 
 # The machine PATH, edited as the registry value itself, unexpanded and of the kind it was (the .NET
@@ -576,13 +710,29 @@ function Get-NodeAclShape([string]$Path) {
 # The processes that run as the job account or a sandbox account (the desktop clients share the
 # sandbox accounts): while one is alive it can write in the job folder and plant a link in it.
 function Get-NodeBusyProcesses {
-    $Names = @($NodeJobAccount) + $NodeSandboxAccounts
+    $Names = @($NodeJobAccount, "$NodeServiceName-jobs") + $NodeSandboxAccounts
     $Found = @()
     foreach ($Process in @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)) {
         $User = [string]$Process.UserName
         if ($User -and @($Names | Where-Object { $User -like "*\$_" }).Count) { $Found += "$($Process.ProcessName) ($User)" }
     }
     return $Found
+}
+
+# Whether a registered service is the one that runs the jobs of the node whose program is $Program:
+# the supervisor's own command line, with that program or one of its name below the same install
+# folder (never the root of a drive or share), and the virtual account. The rule of job_service.rs
+# (is_ours); ragon-rs/supervisor/tests/job-service-cases.json holds the cases of both.
+function Test-NodeJobService([string]$Service, [string]$Program, [string]$Line, [string]$Account) {
+    if ($Account -ne "NT SERVICE\$Service-jobs") { return $false }
+    $Fixed = @("server", "job", "runner", "--service", "$Service-jobs", "--jobs-dir") | ForEach-Object { '\s+(?:"{0}"|{0})' -f [regex]::Escape($_) }
+    $Words = '^\s*(?:"([^"]+)"|([^\s"]+))' + (-join $Fixed) + '\s+(?:"[^"]*"|[^\s"]+)\s*$'
+    if ($Line -notmatch $Words) { return $false }
+    $Exe = "$($Matches[1])$($Matches[2])"
+    if (@($Exe -split '[\\/]') -contains "..") { return $false }
+    if ($Exe -eq $Program) { return $true }
+    if ($Program -notmatch '^((?:\\\\[^\\]+\\[^\\]+|[^\\]+)\\.+)\\current\\bin\\([^\\]+)$') { return $false }
+    return $Exe.StartsWith("$($Matches[1])\", [StringComparison]::OrdinalIgnoreCase) -and ($Exe -split '\\')[-1] -eq $Matches[2]
 }
 
 # Why a folder that exists already may not be adopted, judged on its access list, because an owner
@@ -773,7 +923,8 @@ function Get-NodeId($Paths) {
 
 # The placed ragon's server usage: --advertise (the node that advertises on the LAN also gets its
 # firewall rules from `server install`: Ragon-Node-<service>-TCP for the engine's port and
-# Ragon-Node-<service>-Web for the web UI's port 3100, Ragon-Node-<service>-mDNS for UDP 5353,
+# Ragon-Node-<service>-Web for the web UI's port 3100, Ragon-Node-<service>-mDNS for UDP 5353, and
+# Ragon-Node-<service>-Front and -Link for the ports ragon.exe holds once the node is paired,
 # program-scoped, Private and Domain only) and --jobs-dir (the service runs node jobs from that
 # queue; `ragon update` lists it before it moves the node on) are passed only when it names them.
 function Get-NodeServerUsage($Tools) {
@@ -861,7 +1012,7 @@ function Remove-NodeNightTimer($Paths, $Tools, $Hooks) {
 }
 
 # Installs the node. $Tools: Ragon (the placed ragon.exe), Sc, Icacls, Sshd (paths of executables).
-# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters,
+# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters, JobService,
 # RemoveNightTask, RemoveFirewall (scriptblocks).
 # Called only after every download has been checked. $ClientBinaries are the unpacked executables
 # to place next to ragon.exe; $Expect holds the SHA-256 each was checked with (Binaries, by file
@@ -1077,7 +1228,25 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
 # Removes what Install-RagonNode made: the service (and its firewall rules, through the supervisor),
 # the distribution, the sshd block, the job account if this installer made it. Weights and the
 # forge's data stay unless $RemoveData.
+# Where update rollback is set up (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md), the program folder is closed
+# to every writer and the service runs from a kept version: that is taken back before anything is removed.
+# A record without ragon-rescue is no set-up of ours: any account may write one there.
+function Remove-NodeRollback($Paths, $Tools) {
+    if (-not ((Test-Path -LiteralPath $Paths.Rescue) -and (Test-Path -LiteralPath $Paths.UpdateRecord))) { return }
+    # A program that runs cannot be deleted.
+    Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
+    for ($Try = 1; $Try -le 8; $Try++) {
+        if ((Invoke-NodeNative $Paths.Rescue @("--undo", "--yes")) -eq 0) { return }
+        $Said = $script:NodeNativeOutput -join " "
+        if (-not (Test-Path -LiteralPath $Paths.UpdateRecord)) { return }
+        Start-Sleep -Seconds 2
+    }
+    Invoke-NodeNative $Tools.Sc @("start", $NodeServiceName) | Out-Null
+    throw "update rollback is set up on this machine and could not be taken back ($Said). Nothing was removed."
+}
+
 function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData) {
+    Remove-NodeRollback $Paths $Tools
     $Created = ""
     $Choice = ""
     $UsedConsent = $false
@@ -1106,10 +1275,20 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
         Start-Sleep -Seconds 2
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
-        # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules).
-        & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP")
         & $Hooks.RevokeCounters $NodeServiceName
     }
+    # The service that runs the jobs (ragon-rs/supervisor/src/job_service.rs), after the one that starts
+    # it, and only when it is that one: another program's service of the name stays. Also after the
+    # supervisor's own uninstall: the ragon.exe of a rolled back node does not know it.
+    $JobService = & $Hooks.JobService "$NodeServiceName-jobs"
+    if ($JobService -and (Test-NodeJobService $NodeServiceName $Ragon $JobService.Line $JobService.Account)) {
+        Invoke-NodeNative $Tools.Sc @("stop", "$NodeServiceName-jobs") | Out-Null
+        Invoke-NodeNative $Tools.Sc @("delete", "$NodeServiceName-jobs") | Out-Null
+    }
+    # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules), also
+    # after its own uninstall: the ragon.exe of a rolled back node knows only the rules of its version.
+    & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP",
+        "Ragon-Node-$NodeServiceName-Front", "Ragon-Node-$NodeServiceName-Link")
     $Removed += "service"
     Remove-NodeChoice $Choice
     if (-not $UsedConsent -and $SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
@@ -1471,6 +1650,8 @@ try {
         $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
             $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
             $(if ($env:RAGON_NODE_LINK_ROOT) { $env:RAGON_NODE_LINK_ROOT } else { Join-Path $env:SystemDrive "Ragon" })
+        $NodeKindFile = Join-Path $env:USERPROFILE ".config\dreamference\install-kind"
+        $NodeJoinFile = Join-Path $env:USERPROFILE ".config\dreamference\joins-cluster"
         $NodePaths.Choice = Join-Path $env:USERPROFILE ".config\dreamference\node-advertise.json"
         $NodeSshdConfig = if ($NoSshd) { "" } elseif ($env:RAGON_NODE_SSHD_CONFIG) { $env:RAGON_NODE_SSHD_CONFIG } else { Join-Path $env:ProgramData "ssh\sshd_config" }
         # The web UI the service serves (on unless -NoWeb) and the primary its sign-in goes through.
@@ -1527,6 +1708,11 @@ try {
             # so over ssh the script says so instead.
             OwnerSid = { param($Path) (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value }
             RevokeCounters = { param($Service) Remove-NodeCounterGrant $Service }
+            JobService = {
+                param($Name)
+                $Found = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -ErrorAction SilentlyContinue
+                if ($Found) { @{ Line = [string]$Found.ImagePath; Account = [string]$Found.ObjectName } }
+            }
             # Only when ragon.exe cannot remove it (night_timer.rs): the same ownership check.
             RemoveNightTask = {
                 $Task = Get-ScheduledTask -TaskPath "\" -TaskName "Ragon-Night-Shift" -ErrorAction SilentlyContinue
@@ -1544,14 +1730,26 @@ try {
                     if ($Service) { @{ Status = [string]$Service.Status; Startup = [string]$Service.StartType } }
                 }
                 Ask = { param($Question) Read-Host $Question }
+                AskSecret = { param($Question) (New-Object Net.NetworkCredential "", (Read-Host $Question -AsSecureString)).Password }
                 Tell = { param($Text) Say $Text }
+                Look = { param($Program, $Words) Invoke-NodeLook $Program $Words }
                 # The first login makes the account's profile, where its pairing key is kept. The window
                 # waits for a key at the end, so the result can be read.
                 RunAs = {
                     param($Name, $Password, $Program, $Words)
                     $Login = New-Object Management.Automation.PSCredential ".\$Name", (ConvertTo-SecureString $Password -AsPlainText -Force)
-                    Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/c `"`"$Program`" $Words & pause`"" `
-                        -WorkingDirectory (Split-Path -Parent $Program) -Credential $Login -LoadUserProfile -Wait
+                    Invoke-NodeWindow $Program $Words $Login
+                }
+                # The service keeps the key of the primary in its state folder (ragon-rs/remote-node/src/
+                # node_account.rs). A node paired before it did has the key with the job account.
+                Paired = {
+                    $Homes = @($NodePaths.NodeState)
+                    $User = Get-LocalUser -Name $NodeJobAccount -ErrorAction SilentlyContinue
+                    if ($User) {
+                        $Key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($User.SID.Value)"
+                        $Homes += (Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue).ProfileImagePath
+                    }
+                    Test-NodePaired $Homes
                 }
                 Start = { Start-Service -Name sshd }
                 Stop = { Stop-Service -Name sshd }
@@ -1586,6 +1784,7 @@ try {
         }
         if ($Uninstall) {
             $Gone = Uninstall-RagonNode $NodePaths $NodeTools $NodeHooks $NodeSshdConfig ([bool]$RemoveData)
+            Remove-Item -Force -LiteralPath $NodeKindFile, $NodeJoinFile -ErrorAction SilentlyContinue
             Say "Removed the node: $($Gone -join ', ')."
             if (-not $RemoveData) { Say "Weights and the forge's data under $($NodePaths.State) were kept; -RemoveData removes them too." }
             return
@@ -1599,10 +1798,19 @@ try {
             @(@($NodeJobAccount) + $NodeSandboxAccounts | ForEach-Object { (Get-LocalUser -Name $_ -ErrorAction SilentlyContinue).SID.Value } | Where-Object { $_ })
         $Problems = @(Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso)
         if ($Problems.Count -gt 0) { Fail ("the node cannot be installed: " + ($Problems -join " ") + " Nothing was changed.") }
+
+        # An install that was stopped after "Add to my cluster" goes on with it. With the SSH consent
+        # recorded the node itself is complete, and only the pairing is missing.
+        $NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile (Test-Path -LiteralPath $NodePaths.Record)
+        if ($NodeKind -eq "join" -and (Test-Path -LiteralPath $NodePaths.SshConsent)) {
+            Save-NodeInstallKind $NodeKindFile (Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl $NodeJoinFile)
+            Say "The node was installed before and stays as it is."
+            return
+        }
     }
 
     $Required = @("ragon", "codex-code-mode-host")
-    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "codex-windows-sandbox-setup", "codex-command-runner")
+    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog", "codex-windows-sandbox-setup", "codex-command-runner")
     $SumsName = "ragon-$Target.sha256sums"
     foreach ($Name in $Required) {
         if (-not $Assets.ContainsKey("$Name-$Target.gz")) { Fail "release $Tag carries no $Name for $Target." }
@@ -1992,7 +2200,8 @@ if ($Role -eq "node") {
     try {
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
         if ($EngineArgs.Count -eq 0) { $EngineArgs = Get-DefaultEngineArgs $NodePaths.Models $Port }
-        $PairingV2 = Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml")
+        # "Add to my cluster" stands for the switch: the SSH setup is offered, and no setting is written.
+        $PairingV2 = $NodeKind -eq "join" -or (Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml"))
         $NodeExpect.PluginMirror = $PluginMirrorInstalled
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $NodeWeb $PairingV2
     } finally {
@@ -2019,8 +2228,17 @@ if ($Role -eq "node") {
     } elseif (& $NodeHooks.UserExists $NodeJobAccount) {
         Say "Pairing: the account $NodeJobAccount was kept with its password; set a new one with net user $NodeJobAccount * (elevated) if you do not know it."
     }
-    Invoke-NodePairingRequest $PairingV2 $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword $NodeHooks.SshControl
+    if ($NodeKind -eq "join") {
+        Say ""
+        $NodeKind = Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword $NodeHooks.SshControl $NodeJoinFile
+    } elseif (-not $NodeKind) {
+        Invoke-NodePairingRequest $PairingV2 $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword $NodeHooks.SshControl
+    }
     $script:NodeJobPassword = ""
+    if ($NodeKind) {
+        try { Save-NodeInstallKind $NodeKindFile $NodeKind }
+        catch { Say "Could not save the answer in $NodeKindFile; the desktop app asks again." }
+    }
     # C:\Ragon\bin stays on the machine PATH: the job account has no profile and its first pairing
     # login runs plain `ragon`. The machine PATH comes before the user's, so new shells here find
     # the node's copy, which refuses `ragon update`.

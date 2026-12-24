@@ -48,10 +48,14 @@ pub mod phone;
 pub mod phone_browser;
 pub mod limits;
 pub mod ocr;
+pub mod old_servers;
 pub mod policy;
 pub mod public;
 pub mod public_cert;
 mod public_restart;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code, reason = "the rule is tested everywhere, used on Windows"))]
+mod windows_access;
 pub mod public_wiring;
 pub mod public_names;
 pub mod primary_only;

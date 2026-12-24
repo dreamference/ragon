@@ -20,6 +20,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use ragon_remote_node::cluster_certificate::{self, NODE_FILE, TRUST_FILE};
+use ragon_remote_node::primary_only::Places;
 use ragon_web_server::auth;
 use ragon_web_server::cli;
 use ragon_web_server::primary_only::{self, PrimaryPage};
@@ -65,6 +66,8 @@ struct Node {
     log: PathBuf,
     child: Option<Child>,
     port: u16,
+    /// The folder of the supervisor that starts this server, if one does.
+    node_dir: Option<PathBuf>,
 }
 
 impl Drop for Node {
@@ -85,7 +88,7 @@ impl Node {
             std::fs::write(home.join(".config/dreamference/node-advertise.json"), text).unwrap();
         }
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Node { log: dir.join(format!("{name}.log")), home, child: None, port }
+        Node { log: dir.join(format!("{name}.log")), home, child: None, port, node_dir: None }
     }
 
     fn command(&self, args: &str, pages: &str) -> Command {
@@ -99,6 +102,9 @@ impl Node {
             .env("USERPROFILE", &self.home)
             .env_remove("RAGON_NODE_DIR")
             .stdin(Stdio::null());
+        if let Some(dir) = &self.node_dir {
+            command.env("RAGON_NODE_DIR", dir);
+        }
         command
     }
 
@@ -450,6 +456,61 @@ async fn a_node_with_the_clusters_certificate_refuses_every_other_machine_signed
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A Windows node: its service keeps the pin and the certificate, and pairing changes nothing in the
+/// home of the web server, whose settings name no primary.
+#[test]
+fn a_node_that_its_service_paired_is_closed_too() {
+    use ragon_remote_node::primary_pin;
+    let dir = scratch("service");
+    let mut node = Node::new(&dir, "web", Some(r#"{"advertise": true, "web": true}"#));
+    let state = dir.join("node");
+    let (pin, folder) = (primary_pin::path(&state), cluster_certificate::directory(&state));
+    std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    node.node_dir = Some(dir.clone());
+    node.serve("");
+    node.wait_serving();
+    let open = |node: &Node| assert_eq!(request(node.port, "GET", "/").status, 401, "it shows its sign-in page");
+    open(&node);
+    std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+    open(&node);
+    std::fs::write(folder.join(TRUST_FILE), "x").unwrap();
+    std::fs::write(folder.join(NODE_FILE), "x").unwrap();
+    let closed = |node: &Node| {
+        for (method, path) in [("GET", "/"), ("GET", "/api/threads"), ("POST", "/login")] {
+            let answer = request(node.port, method, path);
+            assert!(answer.status == 403 && answer.body.contains("primary_only") && answer.body.contains("node-7c1e0c7a"), "{method} {path}: {} {}", answer.status, answer.body);
+        }
+        let page = request_with(node.port, "GET", "/", &format!("Accept: {PAGE}\r\n"));
+        assert!(page.status == 503 && page.body.contains("node-7c1e0c7a"), "{}", page.body);
+    };
+    closed(&node);
+    // A pin that is there and cannot be read keeps the server closed, and the log says why.
+    let whole = std::fs::read(&pin).unwrap();
+    for damaged in [&b"Primary-Node: "[..], b"\xff\xfe"] {
+        std::fs::write(&pin, damaged).unwrap();
+        for (method, path) in [("GET", "/"), ("GET", "/api/threads"), ("POST", "/login")] {
+            assert_eq!(request(node.port, method, path).status, 403, "{method} {path}");
+        }
+    }
+    assert!(node.output().contains(pin.to_str().unwrap()), "{}", node.output());
+    std::fs::write(&pin, whole).unwrap();
+    closed(&node);
+    // The primary removed the node.
+    std::fs::remove_file(folder.join(NODE_FILE)).unwrap();
+    open(&node);
+    drop(node);
+
+    std::fs::write(folder.join(NODE_FILE), "x").unwrap();
+    let mut later = Node::new(&dir, "web", None);
+    later.node_dir = Some(dir.clone());
+    later.serve("");
+    later.wait_serving();
+    closed(&later);
+    drop(later);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The same through the real server: started as a node, or paired while it runs, and unpaired again.
 #[test]
 fn a_real_node_sends_browsers_to_the_primary_and_refuses_programs() {
@@ -485,6 +546,73 @@ fn a_real_node_sends_browsers_to_the_primary_and_refuses_programs() {
         assert!(page.status == 401 && page.body.contains("<html"), "{}: {}", page.status, page.body);
     }
     drop((node, later));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A web server that a LaunchAgent or a person started beside the installed service of a Mac or
+/// Windows node: its own home says nothing, and it closes and opens with what the service says.
+#[tokio::test]
+async fn a_server_beside_the_nodes_service_closes_with_what_the_service_says() {
+    static PLACES: std::sync::OnceLock<Places> = std::sync::OnceLock::new();
+    let dir = scratch("beside");
+    let (home, private, common) = (dir.join("home"), dir.join("private"), dir.join("common"));
+    let state = private.join("state");
+    [&home, &state, &common].iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
+    PLACES.set(Places { state: state.clone(), common: Some(common.clone()), program: None }).unwrap();
+    let places = PLACES.get().unwrap();
+    let server = Server::new(Config::for_test(&dir, home.join(".ragon"), 3100)).unwrap();
+    server.primary.follow_beside(&home, || Ok(PLACES.get().cloned()));
+    let session = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
+    let call = async || {
+        let request = Request::builder().uri("/api/airgapped").header(header::HOST, "127.0.0.1:3100").header(header::COOKIE, &session);
+        let mut request = request.body(Body::empty()).unwrap();
+        request.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.0.2.9:40000".parse().unwrap()));
+        let answer = server::router(server.clone()).oneshot(request).await.unwrap();
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    };
+    use ragon_remote_node::primary_only::{FACT_FILE, publish};
+    let publish = |primary: Option<&Result<String, String>>| publish(places, primary);
+    assert_eq!(call().await.0, StatusCode::OK, "the service said nothing: not paired");
+    publish(None).unwrap();
+    assert_eq!(call().await.0, StatusCode::OK, "not paired");
+
+    publish(Some(&Ok(PRIMARY_ID.into()))).unwrap();
+    let (status, body) = call().await;
+    assert!(status == StatusCode::FORBIDDEN && body.contains(r#""primary_only""#) && body.contains("node-7c1e0c7a"), "{status}: {body}");
+
+    // There, but damaged, or not to be read as a file: closed.
+    let fact = state.join(FACT_FILE);
+    for text in ["", "{}", r#"{"primary": 5}"#, r#"{"primary": "a b"}"#] {
+        std::fs::write(&fact, text).unwrap();
+        assert_eq!(call().await.0, StatusCode::FORBIDDEN, "{text:?}");
+    }
+    std::fs::remove_file(&fact).unwrap();
+    std::fs::create_dir(&fact).unwrap();
+    assert_eq!(call().await.0, StatusCode::FORBIDDEN, "it cannot be read");
+    std::fs::remove_dir(&fact).unwrap();
+
+    publish(None).unwrap();
+    assert_eq!(call().await.0, StatusCode::OK, "out of the cluster again");
+
+    // The state folder is below one that only the service enters: that alone says nothing.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |mode| std::fs::set_permissions(&private, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0);
+        assert!(std::fs::metadata(&state).is_err(), "this test needs an account that is not root");
+        assert_eq!(call().await.0, StatusCode::OK, "not paired");
+        mode(0o700);
+        publish(Some(&Ok(PRIMARY_ID.into()))).unwrap();
+        mode(0);
+        let (status, body) = call().await;
+        assert!(status == StatusCode::FORBIDDEN && body.contains("node-7c1e0c7a"), "paired: {status}: {body}");
+        std::fs::remove_file(common.join(FACT_FILE)).unwrap();
+        assert_eq!(call().await.0, StatusCode::FORBIDDEN, "it is not known");
+        mode(0o700);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

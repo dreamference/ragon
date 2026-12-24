@@ -291,7 +291,8 @@ fn a_ca_made_by_the_linux_openssl_command_issues_here() {
     fs::create_dir_all(ca_dir(&scratch.dirs)).unwrap();
     // remote_certificate_authority.py `ensure`, argument for argument.
     let made = Command::new(openssl)
-        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "3650"])
+        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"])
+        .args(["-pkeyopt", "ec_param_enc:named_curve", "-nodes", "-days", "3650"])
         .args(["-subj", "/O=Ragon/CN=Ragon node CA", "-keyout"])
         .arg(ca_key(&scratch.dirs))
         .arg("-out")
@@ -528,6 +529,38 @@ fn a_wide_ca_is_reported_and_a_narrow_one_is_not() {
     ensure(&narrow.dirs, &["remote.example.org", "relay.example.org"]).unwrap();
     assert!(!is_wide(&narrow.dirs, &["relay.example.org", "REMOTE.example.org."]), "order and case do not matter");
     assert!(is_wide(&narrow.dirs, &["remote.example.org"]), "a name the CA permits and the node does not use is wide too");
+}
+
+/// #1488: the certificate `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -pkeyopt
+/// ec_param_enc:explicit` made, as macOS's own openssl does unasked.
+const EXPLICIT: &str = "-----BEGIN CERTIFICATE-----\n\
+    MIICbjCCAhWgAwIBAgIUani9vO6BaAA4nJJy1ioyNbaVwNkwCgYIKoZIzj0EAwIw\n\
+    EzERMA8GA1UEAwwIZXhwbGljaXQwHhcNMjYxMjIzMjM1NDIwWhcNMzYxMjIwMjM1\n\
+    NDIwWjATMREwDwYDVQQDDAhleHBsaWNpdDCCAUswggEDBgcqhkjOPQIBMIH3AgEB\n\
+    MCwGByqGSM49AQECIQD/////AAAAAQAAAAAAAAAAAAAAAP///////////////zBb\n\
+    BCD/////AAAAAQAAAAAAAAAAAAAAAP///////////////AQgWsY12Ko6k+ez671V\n\
+    dpiGvGUdBrDMU7D2O848PifSYEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+kARBBGsX\n\
+    0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivO\n\
+    M1drMV7Oy7ZAaDe/UfUCIQD/////AAAAAP//////////vOb6racXnoTzucrC/GMl\n\
+    UQIBAQNCAATme8EGEzlGFGnYgFq9aXPKC2l2XAd5BSAMCc9RDkesKJKKUOdUgzBz\n\
+    OSQuEVYnnY1DzBUMu6BjeJI1CFoEsWnLo1MwUTAdBgNVHQ4EFgQUutH1qeJWduO7\n\
+    wSkP9599GmPBECgwHwYDVR0jBBgwFoAUutH1qeJWduO7wSkP9599GmPBECgwDwYD\n\
+    VR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiALJ69KQMTy6WpDuEU+l9/0\n\
+    Ok9VE80G4Bq+BcZt6fmaYAIgZwwMd++vOg4jjY9VVLLQWunO4Gk40L+eQ5DGHoFf\n\
+    nx0=\n\
+    -----END CERTIFICATE-----\n";
+
+#[test]
+fn a_ca_that_spells_out_its_curve_is_reported_and_remade() {
+    let scratch = Scratch::new();
+    assert!(!spells_out_its_curve(&scratch.dirs), "no CA, nothing to report");
+    ensure(&scratch.dirs, &["remote.example.org"]).unwrap();
+    assert!(!spells_out_its_curve(&scratch.dirs), "this program's own CA names its curve");
+    fs::write(ca_certificate(&scratch.dirs), EXPLICIT).unwrap();
+    assert!(spells_out_its_curve(&scratch.dirs));
+    assert!(curve_notice("remote.example.org").contains("`ragon node remote setup remote.example.org --narrow-ca`"));
+    rotate(&scratch.dirs, &["remote.example.org"]).unwrap();
+    assert!(!spells_out_its_curve(&scratch.dirs));
 }
 
 #[test]

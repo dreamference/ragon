@@ -13,7 +13,6 @@ the installed one; with `RAGON_E2E_REQUIRE=1` a missing prerequisite fails inste
 
 import json
 import os
-import pwd
 import shutil
 import subprocess
 import tempfile
@@ -23,8 +22,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from conftest import profile_home
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 RAGON = (
     os.environ.get("RAGON_E2E_RAGON")
@@ -38,6 +39,7 @@ SWITCH = "DREAMFERENCE_RAGON_MEMORIES"
 
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(RAGON),
     pytest.mark.skipif(os.name == "nt", reason="the helper processes need a POSIX home"),
 ]
 
@@ -181,7 +183,7 @@ def node() -> Iterator[Node]:
     server.bodies, server.prompt, server.call = [], "", {}
     threading.Thread(target=server.serve_forever, daemon=True).start()
     # Not under /tmp: the app-server refuses to create its helper binaries there.
-    cache = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache"
+    cache = profile_home() / ".cache"
     cache.mkdir(exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix="ragon-memory-", dir=cache))
     try:

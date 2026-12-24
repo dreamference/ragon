@@ -820,11 +820,6 @@ async fn a_setting_that_would_not_be_used_keeps_the_page_closed_and_says_which()
         ("[limits]\nconnections = 20\n", "connections"),
         ("[limits]\npair_failures = 30\n", "pair_failures"),
         ("conns_per_addr = 20\n", "conns_per_addr"),
-        // Numbers of the table that nothing enforces yet.
-        ("[limits]\nturns_per_account = 1\n", "turns_per_account"),
-        ("[limits]\nbody_max = 1000\n", "body_max"),
-        ("[limits]\nupload_file_max = 1000\n", "upload_file_max"),
-        ("[limits]\nupload_account_day_max = 1000\n", "upload_account_day_max"),
     ] {
         home.settings(&format!("{}{text}", enabled(false)));
         match start(&home, Arc::default()).await {

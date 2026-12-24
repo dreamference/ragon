@@ -155,8 +155,25 @@ def test_the_supervisor_drills_run_as_an_administrator_and_exist():
     assert drills["runs-on"] == "windows-latest" and "if" not in drills
     run = drills["steps"][-1]["run"]
     named = re.findall(r"\b(?:registered::)?(a_\w+)", run)
-    assert len(named) == 3
+    assert len(named) == 5
     source = (ROOT / "ragon-rs" / "supervisor" / "tests" / "drills.rs").read_text(encoding="utf-8")
     for name in named:
         assert f"fn {name}()" in source
     assert "--include-ignored" in run and 'grep -q "^test result: ok. 1 passed"' in run
+
+
+def test_the_guarded_services_are_tested_with_the_real_service_manager():
+    """Trackers #1253 and #217: the ignored tests run, and a run without them is red."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
+    )
+    steps = data["jobs"]["supervisor-drills"]["steps"]
+    run = next(step["run"] for step in steps if "update-rollback" in step.get("run", ""))
+    for name in ("services", "windows_rollback", "firewall"):
+        source = ROOT / "ragon-rs/update-rollback/tests" / f"{name}.rs"
+        tests = source.read_text(encoding="utf-8").count("#[test]")
+        assert re.search(
+            rf"--test {name} -- --include-ignored .*\n"
+            rf' *grep -q "\^test result: ok\. {tests} passed"',
+            run,
+        )

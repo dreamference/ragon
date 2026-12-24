@@ -1,5 +1,6 @@
 //! The fence for the old paths (§7 of the spec, tracker #1254): no updater from before 0.9.12 can write
-//! there, as an administrator either, with one limit on Windows that the tests below show. On a Mac it is the immutable flag, on Windows a deny rule for
+//! there, as an administrator either, with one limit on Windows that the tests below show. On Linux and a Mac it
+//! is the immutable flag, on Windows a deny rule for
 //! everybody at the head of the access list. The updater's lock file stays writable.
 
 use crate::files::{self, at};
@@ -46,7 +47,7 @@ pub(crate) fn verify(layout: &Layout, fence: os::Fence) -> Result<()> {
 /// Whether this account and these file systems allow the fence. Changes nothing.
 pub(crate) fn check(layout: &Layout) -> Result<()> {
     if !os::is_administrator() {
-        return Err("it needs administrator rights (on a Mac: sudo)".into());
+        return Err("it needs administrator rights (on Linux and a Mac: sudo)".into());
     }
     layout.old.iter().try_for_each(|old| {
         for path in [Some(old.path.clone()), target(&old.path)]
@@ -120,8 +121,8 @@ fn below(
     Ok(())
 }
 
-/// With real files. On a Mac the flag is the one that needs no root; everything else is the same code.
-#[cfg(all(test, any(target_os = "macos", windows)))]
+/// With real files. On Linux and a Mac the flag is one that needs no root; everything else is the same code.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod tests {
     use super::*;
     use crate::os::TEST_FENCE as FENCE;
@@ -129,6 +130,7 @@ mod tests {
 
     struct Install {
         _root: tempfile::TempDir,
+        fence: os::Fence,
         base: PathBuf,
         layout: Layout,
     }
@@ -150,11 +152,12 @@ mod tests {
             };
             let mut layout = Layout::unix(&folders, &installed);
             #[cfg(unix)]
+            std::os::unix::fs::symlink("nowhere", base.join("Ragon/bin/link")).unwrap();
+            #[cfg(target_os = "macos")]
             {
                 fs::create_dir_all(base.join("engines/1")).unwrap();
                 fs::write(base.join("engines/1/model"), "old").unwrap();
                 std::os::unix::fs::symlink(base.join("engines/1"), base.join("engine")).unwrap();
-                std::os::unix::fs::symlink("nowhere", base.join("Ragon/bin/link")).unwrap();
                 layout
                     .old
                     .push(crate::Old::new(base.join("engine"), "engine"));
@@ -164,6 +167,7 @@ mod tests {
                 .push(crate::Old::new(base.join("not installed"), "app"));
             Self {
                 _root: root,
+                fence: FENCE,
                 base,
                 layout,
             }
@@ -186,7 +190,7 @@ mod tests {
                     fs::rename(&bin, self.base.join("Ragon/moved")),
                 ),
             ];
-            if cfg!(unix) {
+            if cfg!(target_os = "macos") {
                 done.push((
                     "engine",
                     fs::write(self.base.join("engines/1/model"), "new"),
@@ -202,24 +206,78 @@ mod tests {
 
     impl Drop for Install {
         fn drop(&mut self) {
-            let _ = set(&self.layout, FENCE, false);
+            let _ = set(&self.layout, self.fence, false);
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn no_old_path_can_be_written_until_the_undo_opens_it() {
         #[cfg(windows)]
         os::restore_right(false);
+        closes_until_the_undo(Install::new());
+    }
+
+    /// The real flag, on a disk that keeps it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs root"]
+    fn as_root_no_old_path_can_be_written_until_the_undo_opens_it() {
+        let mut install = Install::new();
+        install.fence = os::FENCE;
+        check(&install.layout).unwrap();
+        closes_until_the_undo(install);
+    }
+
+    /// Nobody can replace a link in a closed folder; the flag itself does not go onto one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_old_path_has_the_flag_until_the_undo_takes_it() {
         let install = Install::new();
         let layout = &install.layout;
-        let why = verify(layout, FENCE).unwrap_err();
+        let marked = |path: &str| os::is_fenced(&install.base.join(path), FENCE, true).unwrap();
+        let every = [
+            "Ragon/bin",
+            "Ragon/bin/ragon",
+            "Ragon/bin/data/list",
+            "Ragon/bin/link",
+        ];
+        for _ in 0..2 {
+            set(layout, FENCE, true).unwrap();
+            verify(layout, FENCE).unwrap();
+            assert!(every.iter().all(|path| marked(path)));
+        }
+        assert!(!os::is_fenced(&layout.install_lock, FENCE, true).unwrap());
+        for _ in 0..2 {
+            set(layout, FENCE, false).unwrap();
+            verify(layout, FENCE).unwrap_err();
+            assert!(!every.iter().any(|path| marked(path)));
+        }
+        // An old path that is a link itself is in a folder that stays open.
+        let link = install.base.join("engine");
+        std::os::unix::fs::symlink(install.base.join("Ragon"), &link).unwrap();
+        assert!(!os::can_fence(&link).unwrap());
+        os::fence(&link, FENCE, true, true).unwrap_err();
+        assert!(!os::can_fence(Path::new("/proc")).unwrap());
+        // Without the right to it, the real flag is refused, and the set-up asks before it starts.
+        if !os::is_administrator() {
+            os::fence(&install.base.join("Ragon"), os::FENCE, true, true).unwrap_err();
+            let why = check(layout).unwrap_err();
+            assert!(why.contains("administrator rights"), "{why}");
+        }
+    }
+
+    fn closes_until_the_undo(install: Install) {
+        let layout = &install.layout;
+        let fence = install.fence;
+        let why = verify(layout, fence).unwrap_err();
         assert!(
             why.contains("ragon") && why.contains("can still be changed"),
             "{why}"
         );
         for _ in 0..2 {
-            set(layout, FENCE, true).unwrap();
-            verify(layout, FENCE).unwrap();
+            set(layout, fence, true).unwrap();
+            verify(layout, fence).unwrap();
         }
         for (what, result) in install.write_all() {
             assert!(result.is_err(), "{what}");
@@ -234,8 +292,8 @@ mod tests {
         fs::remove_file(&layout.install_lock).unwrap_err();
         drop(files::lock(&layout.install_lock).unwrap());
         for _ in 0..2 {
-            set(layout, FENCE, false).unwrap();
-            verify(layout, FENCE).unwrap_err();
+            set(layout, fence, false).unwrap();
+            verify(layout, fence).unwrap_err();
         }
         for (what, result) in install.write_all() {
             assert!(result.is_ok(), "{what}: {result:?}");
@@ -302,6 +360,7 @@ mod tests {
         assert_eq!(read(), before);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn the_disk_of_this_machine_can_be_closed() {
         let install = Install::new();

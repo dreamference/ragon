@@ -160,14 +160,12 @@ class _HiddenStateOnlySession:
     def run(self, output_names: None, input_feed: dict[str, np.ndarray]) -> list[np.ndarray]:
         batch = next(iter(input_feed.values())).shape[0]
         hidden = np.zeros((batch, 3, 768), dtype=np.float32)
-        hidden[:, 0, 0] = 1.0
+        # Each input its own direction, spread over the sequence.
+        for row in range(batch):
+            hidden[row, :, row] = [3.0, 0.0, 3.0]
         return [hidden]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #53: TypeError from [float(x) for x in row] on the 3D last_hidden_state output",
-)
 def test_text_embeddings_from_a_last_hidden_state_tower_are_one_768_vector_per_text() -> None:
     backend = OnnxSiglipBackend(
         _HiddenStateOnlySession("input_ids"),
@@ -177,6 +175,22 @@ def test_text_embeddings_from_a_last_hidden_state_tower_are_one_768_vector_per_t
     )
     vectors = backend.embed_texts(["a cat", "a dog"])
     assert len(vectors) == 2
-    for vector in vectors:
+    for row, vector in enumerate(vectors):
         assert len(vector) == 768
-        assert np.isclose(np.linalg.norm(vector), 1.0)
+        assert vector == [float(place == row) for place in range(768)]
+
+
+def test_image_embeddings_from_a_last_hidden_state_tower_are_one_768_vector_per_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        siglip_onnx_backend, "preprocess_image", lambda _raw: np.zeros((3, 224, 224))
+    )
+    backend = OnnxSiglipBackend(
+        _HiddenStateOnlySession("input_ids"),
+        _HiddenStateOnlySession("pixel_values"),
+        _FakeTokenizer(),
+        "m",
+    )
+    vectors = backend.embed_images([b"a", b"b", b"c"])
+    assert vectors == [[float(place == row) for place in range(768)] for row in range(3)]

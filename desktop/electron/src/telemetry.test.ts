@@ -292,11 +292,70 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
       await new Promise((resolve) => setTimeout(resolve, 1100));
       producer.emit(spans[0]);
       await until(() => writer.got.length === 2);
-      expect(writer.got[0]).toEqual({ dropped: { ...producer.dropped } });
+      expect(writer.got[0]).toEqual({ producer: expect.stringMatching(/^[0-9a-f]{16}$/), dropped: { ...producer.dropped } });
       expect(writer.got[1]).toEqual(spans[0]);
+      // The same connection is told again only when more was lost.
+      producer.emit(spans[0]);
+      await until(() => writer.got.length === 3);
+      expect(writer.got[2]).toEqual(spans[0]);
     } finally {
       producer.close();
       writer.close();
     }
   });
+
+  it("tells a connection the shared drop reports", async () => {
+    const reports = read("drop-reports.json").totals as { producer: string; dropped: Record<string, number> }[];
+    expect(reports.length).toBeGreaterThan(0);
+    for (const [number, wanted] of reports.entries()) {
+      const where = path.join(dir, `w${number}`);
+      const writer = await new StandInWriter().listen(where);
+      const producer = new Producer(endpoint(where, "app"));
+      Object.assign(producer, { id: wanted.producer, dropped: { ...wanted.dropped } });
+      const traces = new TurnTraces((span) => producer.emit(span));
+      try {
+        traces.begin(start(1), undefined);
+        traces.unsent(1);
+        await until(() => writer.got.length > 1);
+        expect(writer.got[0]).toEqual(wanted);
+      } finally {
+        producer.close();
+        writer.close();
+      }
+    }
+  });
+
+  it("tells the next writer the drops that the last one never read", async () => {
+    const where = path.join(dir, "w");
+    const producer = new Producer(endpoint(where, "app"));
+    const traces = new TurnTraces((span) => producer.emit(span));
+    const lose = () => {
+      traces.begin(start(1), undefined);
+      traces.unsent(1);
+    };
+    lose();
+    await until(() => producer.dropped.unavailable === 2);
+    // It takes the connection and never reads it.
+    const held: net.Socket[] = [];
+    const deaf = net.createServer({ pauseOnConnect: true }, (socket) => void held.push(socket));
+    if (process.platform !== "win32") fs.mkdirSync(where, { recursive: true });
+    await new Promise<void>((resolve) => deaf.listen(endpoint(where, "app"), resolve));
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    lose();
+    await until(() => held.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(producer.dropped).toEqual({ unavailable: 2 });
+    held[0].destroy();
+    await new Promise((resolve) => deaf.close(resolve));
+    const writer = await new StandInWriter().listen(where);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      lose();
+      await until(() => writer.got.length === 3);
+      expect(writer.got[0]).toEqual({ producer: expect.stringMatching(/^[0-9a-f]{16}$/), dropped: { unavailable: 2 } });
+    } finally {
+      producer.close();
+      writer.close();
+    }
+  }, 20_000);
 });

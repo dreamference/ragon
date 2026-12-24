@@ -67,31 +67,54 @@ wait after the single guarded model-start attempt.
 
 W-B1 is the crate's `service` module: the systemd, launchd and Windows service definitions with
 their install and removal steps. With the switch off, or away from the confirmed primary, the
-install does nothing. The program exists (W-D), but no release ships it yet, so no installer calls it.
+install does nothing. The releases bring the program (W-D) beside `ragon`; nothing starts it by itself, and no
+installer calls it.
 
 W-C1 is the crate's `manifest`, `repair`, `reclaim` and `shared` modules, behind the same switch.
 `Repairs` decides what may be done, for the sample and once more right before the action. A
-`Machine` reads and acts. The `linux` module is the one for Linux; a Mac and Windows have none yet, so
-there the program alerts only and the page says that Ragon cannot repair services on this system.
+`Machine` reads and acts: the `linux` module on Linux, `mac` with `launchd` on a Mac, `windows` on
+Windows.
 
 - **Services.** The names of W10 and no others. A service that is off is left off. A name that is
   taken by something Ragon did not install in this form is reported and never touched.
-- **Hangs.** On Linux only the web server's can be told: it takes connections and answers none for 60
+- **Hangs.** Only the web server's can be told: it takes connections and answers none for 60
   seconds. A closed port proves nothing. Chat, Signal and the node monitor are repaired once dead.
-- **Not on Linux yet.** The model is watched and alerted on, but not started: the manual start has no
+- **Not yet.** The model is watched and alerted on, but not started: the manual start has no
   way to ask for its safety check alone. A rollback (#198) and a reboot are refused.
 - **Shared tries.** On Linux the account's services are looked at and restarted by
   `ragon-node-monitor watchdog-repair`, run as the installation's account. It answers one word and
   keeps the three tries of NODE_HEALTH N3, also for a service that runs and does not answer, which
   only the watchdog can tell. While another watcher repairs or a wait runs, the watchdog waits.
   Signal is a system service, so the watchdog restarts it itself, once per incident.
+- **On a Mac.** All five names are launchd's system services, so the watchdog reads and restarts them
+  itself, once per incident; the shared tries need the node monitor, which no Mac has yet. Ragon's own is
+  a service whose definition is `/Library/LaunchDaemons/<label>.plist`, whose program is in
+  `/usr/local/lib/ragon`, and both of which only root can change. Nothing installs the five in this form
+  yet: `ragon web start` writes an agent of the account's login session, which is reported and left
+  alone. launchd never says that it gave up, so a service that has not stayed up for 60 seconds is dead.
+  A service that ended without an error, or was stopped, switched off or unloaded, is off. A restart waits
+  until the service's own `ThrottleInterval` has passed. Locked memory and protection when memory runs
+  out do not exist for a macOS process and are shown as unavailable. An update is seen by asking the
+  kernel who holds its lock, without taking it.
+- **On Windows.** All five names are services of the service manager, and the watchdog asks it directly
+  and restarts them itself, once per incident. Ragon's own is a service that starts with the computer,
+  whose program is in `C:\Program Files\Ragon\current\bin`, alone or behind `ragon-rescue --start`, and
+  that program and every folder above it belong to administrators and can be changed by nobody else.
+  Nothing installs the five in this form yet. Windows does not say that it gave up either, so the
+  60 seconds of the Mac hold here. A service that ended without an error, or was stopped, or does not
+  start with the computer, is off. A restart asks the service to stop, and ends its program after 30
+  seconds if it does not. The watchdog keeps 15 of its 16 MiB in memory by a hard working-set minimum.
+  Protection when memory runs out does not exist for one Windows process and is shown as unavailable.
+  Memory pressure is low while a tenth of the memory, or 8 GiB, is free. An update is seen because
+  Windows refuses to read its locked file; no lock is taken.
 - **Group.** Only after the web server has failed in this incident, and only the services that
   failed. The web server comes first; a bridge is not started while the web server does not answer,
   and the code index not without a fresh reading of low memory pressure.
 - **Caches.** One listed folder: `~/.cache/dreamference/tmp`, which Admin's clean-up empties too. A
   file is deleted only if the installation's account or the system account owns it, it has one name
   and it is on the home's volume. No link is followed, also not one that is put there meanwhile.
-  Windows has no such deletion yet, so there the step is shown as skipped.
+  On Windows no file is deleted, because that cannot be done there yet without following a link; the step
+  is shown as skipped.
 - **Model.** One start, only through the manual start, with locked memory, protection when memory
   runs out, a low pressure reading of at most ten seconds ago, the safety check and the load guard
   all in place.
@@ -104,17 +127,29 @@ status page. The page shows the last outcome, the last probe, the ledger's actio
 the current incident and the alerts, without an account name.
 
 - **Program.** `ragon-primary-watchdog` (the crate's `program` module). `run` is what the service
-  starts: every 5 seconds it reads the switch and the role again and calls `Console::step`. On Linux it
-  reads and repairs through W-C's `Machine`. Elsewhere it alerts only: every reading is `Unknown`, so
-  the page says "waiting", never "healthy", and every repair is refused. A role file that cannot be read is an unknown role: no page and
+  starts: every 5 seconds it reads the switch and the role again and calls `Console::step`. It
+  reads and repairs through W-C's `Machine`. A role file that cannot be read is an unknown role: no page and
   no alert. `test-alert` leaves a request in the watchdog's folder, and the running program sends it.
+- **Install, on Linux and on a Mac.** After `setup`, `sudo ~/.local/share/dreamference/ragon/bin/ragon-primary-watchdog
+  install` copies the program to `/usr/local/lib/ragon`, where only root can change it, and starts the
+  service. With the switch off, or away from the primary, it refuses and changes nothing. An update of
+  Ragon does not renew that copy: run `install` again. `uninstall` removes the service and the copy, and
+  with `--purge` the key, the recipients and the ledger too. `ragon uninstall --node` calls
+  it first; without `--node` the watchdog stays and is named, since it may be another account's.
+  On an Intel Mac where Homebrew's account owns `/usr/local/lib`, `install` refuses and names the folder:
+  that account could change a program that root runs.
+- **Install, on Windows.** The same commands, in a terminal that was started as administrator, with
+  `ragon-primary-watchdog.exe` from the client's folder. The copy goes to
+  `C:\Program Files\Ragon-Primary-Watchdog`, outside of the folders that an update changes. A copy that
+  removes itself is only renamed, and goes when the computer starts again.
 - **Setup.** `ragon-primary-watchdog setup --home DIR` takes `{"sender": …, "recipients": …}` on
   standard input, each part in the form of its file below. It refuses what the sender would refuse,
   never repeats its input, and creates the folder (0700), both files (0600) and the ledger. Later,
   `setup` with either part replaces that part alone and never makes a new ledger. The folder is
   systemd's `StateDirectory`, or `/var/lib/ragon-primary-watchdog`; on a Mac
-  `/Library/Application Support/ragon-primary-watchdog`. On Windows the setup refuses: a new folder
-  there is readable by every user until the installer protects it.
+  `/Library/Application Support/ragon-primary-watchdog`. On Windows it is
+  `C:\ProgramData\Ragon-Primary-Watchdog`, made with an access list for the system and administrators
+  only. One that is there already and that another account owns or can open is refused.
 
 - **Key.** `sender.json` in the watchdog's protected folder, mode 0600: `id`, `homeserver`,
   `access_token`, `expires_at` (Unix seconds). It is a login of its own Matrix account, never a

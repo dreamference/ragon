@@ -1,6 +1,8 @@
 //! The public page of a scratch node, as `ragon-admin web public enable --staging` leaves it, and
-//! the relay box's PROXY header. Shared by `public_browser.rs` and `public_deny_cli.rs`.
+//! the relay box's PROXY header. Shared by `public_browser.rs`, `public_deny_cli.rs`
+//! and `public_windows.rs`.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -12,9 +14,16 @@ pub const NAME: &str = "ragon-test.dreamference.ai";
 pub const TAG: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 pub const AUTHORITY: &str = "Ragon test staging authority";
 
+#[cfg(unix)]
 pub fn private(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+/// Owned by this account, which alone stands in the access list.
+#[cfg(windows)]
+pub fn private(path: &Path, bytes: &[u8]) {
+    ragon_supervisor::private_file::write(path, bytes).unwrap();
 }
 
 /// A test authority and the staging pair it signs for NAME, written where `ragon-admin web public
@@ -53,6 +62,7 @@ pub fn enable(home: &Path) {
     let store = home.join(public_wiring::STORE);
     std::fs::create_dir_all(&store).unwrap();
     // Owner only, as the command keeps it: it refuses a store others can write.
+    #[cfg(unix)]
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
     private(&store.join("names.json"), json!({ "project": NAME, "own": null }).to_string().as_bytes());
     assert_eq!(public_wiring::page_names(home), [NAME]);

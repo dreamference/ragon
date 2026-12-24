@@ -5,7 +5,7 @@ import { AdminLayout } from "../../AdminShell";
 import { connectAdmin, webAdminMessage } from "../../production";
 import { JobDrawer } from "./JobsPage";
 import { parseJobRecord } from "./jobs";
-import type { Session } from "../../transport";
+import type { Job, Session } from "../../transport";
 
 const admin: Session = {
   reachable: true,
@@ -313,6 +313,28 @@ describe("an operation's log over v1", () => {
     expect([job?.state, job?.log]).toEqual(["running", ["line 1"]]);
   });
 
+  it("says that a job kept no log once it has ended, and not before or when the log cannot be read", async () => {
+    let [state, status] = ["running", 200];
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") return { status: 200, body: NODES };
+      if (message.type === "admin/catalogue") return { status: 200, body: CATALOGUE };
+      if (message.type === "admin/v1/operation") return { status: 200, body: operation(id, "primary", "diag.bundle", state) };
+      if (message.type === "admin/v1/operations") return { status: 200, body: { items: [operation(id, "primary", "diag.bundle", state)], nextPageToken: null } };
+      if (message.type === "admin/v1/operationLog") return { status, body: { items: [], nextPageToken: null } };
+      return { status: 404, body: {} };
+    }, true);
+    const drawer = (job: Job) => render(h(JobDrawer, { transport, job, node: transport.nodes[0], session: admin, close: () => {}, openJob: () => {} }));
+    const read = async () => drawer((await transport.readJob!(id))!);
+    expect(await read()).toContain("No log output recorded yet.");
+    [state, status] = ["succeeded", 404];
+    expect(await read()).toContain("No log output recorded yet.");
+    status = 200;
+    expect(await read()).toContain("No log is kept for this job.");
+    // The list, which has no log, does not take it back.
+    await transport.refreshJobs!("primary");
+    expect(drawer(transport.jobs("primary")[0])).toContain("No log is kept for this job.");
+  });
+
   it("asks the operation's log route", async () => {
     const seen: string[] = [];
     vi.stubGlobal("localStorage", { getItem: () => null });
@@ -335,6 +357,18 @@ describe("parseJobRecord carry-over", () => {
     expect(done?.state).toBe("done");
     expect(done?.progress).toBeUndefined();
     expect(done?.stage).toBeUndefined();
+  });
+});
+
+// Tracker #1913: such a job failed, and the version on the node is another one all the same.
+describe("a failed rollback says what is installed", () => {
+  const line = "The previous version is installed, but version 0.9.12 failed its health check.";
+  it.each([
+    ["the job record", { state: "failed", result: { ok: false, summary: line, fields: { changed: true } } }],
+    ["the v1 operation", { state: "failed", result: { summary: line, changed: true }, error: { code: "operation_failed", message: line } }],
+  ])("from %s", (_name, raw) => {
+    const job = parseJobRecord({ id: "j1", node: "n1", action: "update.rollback", ...raw }, id => id);
+    expect([job?.state, job?.summary, job?.error]).toEqual(["failed", line, line]);
   });
 });
 

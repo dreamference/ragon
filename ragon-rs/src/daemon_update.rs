@@ -115,6 +115,13 @@ async fn drop_selection(home: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// Leaves a selection for the daemon's next start to drop.
+async fn drop_later(home: &Path) -> anyhow::Result<()> {
+    // As in `lock`: a plain folder here would stop every later `daemon` command on Windows.
+    codex_uds::prepare_private_socket_directory(state(home)).await.context("could not prepare the daemon's folder")?;
+    crate::node_pairing::write_private(&state(home).join(DROP_LATER), "").context("could not note the old daemon package")
+}
+
 /// Before the daemon may be started: drops a selection an update had to leave because a chat was at
 /// work. A daemon that still runs keeps it, unless this command restarts it.
 pub(crate) async fn settle(home: &Path, words: &[String]) {
@@ -142,7 +149,8 @@ enum Daemon {
 async fn connect(home: &Path) -> Result<codex_uds::UnixStream, Daemon> {
     let socket = home.join("app-server-control").join("app-server-control.sock");
     codex_uds::UnixStream::connect(&socket).await.map_err(|err| match err.kind() {
-        ErrorKind::NotFound | ErrorKind::ConnectionRefused => Daemon::Stopped,
+        // Windows calls the network down when the socket's folder is not there.
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::NetworkDown => Daemon::Stopped,
         _ => Daemon::Silent(err.to_string()),
     })
 }
@@ -262,21 +270,22 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
         json!({ "status": status, "managedCodexPath": ragon, "installedVersion": installed, "runningVersion": running, "message": message })
     };
     let changed = |changed: bool| if changed { "updated" } else { "noUpdate" };
-    let left_alone = |running: Option<String>, why: String| -> anyhow::Result<Value> {
-        if selected {
-            crate::node_pairing::write_private(&state(home).join(DROP_LATER), "").context("could not note the old daemon package")?;
-        }
-        Ok(answer(
+    let daemon = daemon(home).await;
+    if selected && matches!(daemon, Daemon::Working { .. } | Daemon::Silent(_)) {
+        drop_later(home).await?;
+    }
+    let left_alone = |running: Option<String>, why: String| {
+        answer(
             changed(selected || installed != before || running.is_some() && running != installed),
             running,
             format!("{why}, so the daemon was not restarted. It uses the installed ragon when it is next started."),
-        ))
+        )
     };
-    match daemon(home).await {
+    match daemon {
         Daemon::Working { version, chats } => {
-            left_alone(Some(version), if chats == 1 { "A chat is at work".into() } else { format!("{chats} chats are at work") })
+            Ok(left_alone(Some(version), if chats == 1 { "A chat is at work".into() } else { format!("{chats} chats are at work") }))
         }
-        Daemon::Silent(why) => left_alone(None, format!("The daemon did not say whether a chat is at work ({why})")),
+        Daemon::Silent(why) => Ok(left_alone(None, format!("The daemon did not say whether a chat is at work ({why})"))),
         Daemon::Stopped => {
             if selected {
                 drop_selection(home).await?;
@@ -363,6 +372,9 @@ fn run_script(script: &[u8], home: &Path, ragon: &Path) -> anyhow::Result<()> {
 /// A new process, so that the daemon is the updated binary and Codex takes its own lock. It has
 /// this terminal's environment, which decides who may share the daemon (daemon_env.rs).
 fn restart(ragon: &Path) -> anyhow::Result<Option<String>> {
+    // The daemon would hold this command's own output open, and who reads it would wait for its end.
+    #[cfg(windows)]
+    ragon_supervisor::cli::keep_std_handles_from_children();
     let output = Command::new(ragon)
         .args(["app-server", "daemon", "restart"])
         .stdin(Stdio::null())
@@ -380,9 +392,17 @@ fn restart(ragon: &Path) -> anyhow::Result<Option<String>> {
 mod tests {
     use super::*;
 
-    fn home(files: &[&str]) -> tempfile::TempDir {
+    /// A home with these files. The daemon's folder is made as Codex makes it: Windows refuses one
+    /// that others can open.
+    async fn home(files: &[&str]) -> tempfile::TempDir {
+        // A socket's path has at most 104 bytes on a Mac, which the case's own folder there fills.
+        #[cfg(unix)]
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        #[cfg(not(unix))]
         let home = tempfile::tempdir().unwrap();
-        
+        if files.iter().any(|file| file.starts_with("app-server-daemon/")) {
+            codex_uds::prepare_private_socket_directory(state(home.path())).await.unwrap();
+        }
         for file in files {
             let path = home.path().join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -405,7 +425,7 @@ mod tests {
 
     #[test]
     async fn a_pinned_package_is_dropped_and_kept_on_disk() {
-        let home = home(&["packages/app-server-daemon/releases/1.0.0/bin/codex", "packages/app-server-daemon/auto-update-version", "app-server-daemon/daemon.pid"]);
+        let home = home(&["packages/app-server-daemon/releases/1.0.0/bin/codex", "packages/app-server-daemon/auto-update-version", "app-server-daemon/daemon.pid"]).await;
         let packages = packages(home.path());
         #[cfg(unix)]
         std::os::unix::fs::symlink("releases/1.0.0", packages.join("current")).unwrap();
@@ -426,7 +446,7 @@ mod tests {
     async fn a_legacy_daemon_keeps_its_record_under_the_new_name() {
         // The log alone, left by a stopped daemon, selects the legacy package too.
         for files in [&["app-server-daemon/app-server.stderr.log"][..], &["app-server-daemon/app-server.pid", "app-server-daemon/app-server-updater.pid"]] {
-            let home = home(files);
+            let home = home(files).await;
             assert!(package_selected(home.path()));
             drop_selection(home.path()).await.unwrap();
             assert!(!package_selected(home.path()));
@@ -439,22 +459,38 @@ mod tests {
 
     #[test]
     async fn a_legacy_record_beside_a_daemon_that_ran_is_left_alone() {
-        let home = home(&["app-server-daemon/app-server.pid", "app-server-daemon/daemon.pid"]);
+        let home = home(&["app-server-daemon/app-server.pid", "app-server-daemon/daemon.pid"]).await;
         assert!(!package_selected(home.path()));
         drop_selection(home.path()).await.unwrap();
         assert_eq!(std::fs::read_to_string(state(home.path()).join("daemon.pid")).unwrap(), "app-server-daemon/daemon.pid");
         assert!(state(home.path()).join("app-server.pid").is_file());
     }
 
+    /// A daemon that does not answer may have no folder yet, and Windows refuses one that is not
+    /// private to the user, for good.
+    #[test]
+    async fn a_selection_left_for_later_makes_the_daemons_folder_private() {
+        let home = tempfile::tempdir().unwrap();
+        drop_later(home.path()).await.unwrap();
+        assert!(exists(&state(home.path()).join(DROP_LATER)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(state(home.path())).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        drop_selection(home.path()).await.unwrap();
+        assert!(!exists(&state(home.path()).join(DROP_LATER)));
+    }
+
     #[test]
     async fn a_selection_left_by_an_update_is_dropped_once_no_daemon_runs() {
-        let left = home(&["app-server-daemon/app-server.pid", "app-server-daemon/drop-selection"]);
+        let left = home(&["app-server-daemon/app-server.pid", "app-server-daemon/drop-selection"]).await;
         settle(left.path(), &words("app-server daemon start")).await;
         assert!(!package_selected(left.path()));
         assert!(!exists(&state(left.path()).join(DROP_LATER)));
 
         // Nothing was left by an update: the selection is the user's.
-        let own = home(&["app-server-daemon/app-server.pid"]);
+        let own = home(&["app-server-daemon/app-server.pid"]).await;
         settle(own.path(), &words("app-server daemon start")).await;
         assert!(package_selected(own.path()));
     }
@@ -497,12 +533,12 @@ mod tests {
     #[test]
     async fn a_daemon_says_whether_a_chat_is_at_work() {
         let version = "0.9.11".to_string();
-        let idle = answering(home(&[]).path(), |method, params| two_pages("idle", method, params)).await;
+        let idle = answering(home(&[]).await.path(), |method, params| two_pages("idle", method, params)).await;
         assert_eq!(idle, Daemon::Idle { version: version.clone() });
         // On the second page of the list.
-        let working = answering(home(&[]).path(), |method, params| two_pages("active", method, params)).await;
+        let working = answering(home(&[]).await.path(), |method, params| two_pages("active", method, params)).await;
         assert_eq!(working, Daemon::Working { version, chats: 1 });
-        assert_eq!(daemon(home(&[]).path()).await, Daemon::Stopped);
+        assert_eq!(daemon(home(&[]).await.path()).await, Daemon::Stopped);
     }
 
     #[cfg(unix)]
@@ -511,7 +547,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static READS: AtomicUsize = AtomicUsize::new(0);
         // The daemon still calls it idle when it is first asked.
-        let working = answering(home(&[]).path(), |method, params| {
+        let working = answering(home(&[]).await.path(), |method, params| {
             let seen = READS.fetch_add(usize::from(method == "thread/read"), Ordering::Relaxed);
             two_pages(if seen < 2 { "idle" } else { "active" }, method, params)
         })
@@ -522,13 +558,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     async fn a_daemon_that_does_not_say_is_not_taken_for_idle() {
-        let refused = answering(home(&[]).path(), |method, params| match method {
+        let refused = answering(home(&[]).await.path(), |method, params| match method {
             "thread/read" => json!({ "error": { "code": -1, "message": "unknown method" } }),
             _ => two_pages("idle", method, params),
         })
         .await;
         assert!(matches!(&refused, Daemon::Silent(why) if why.contains("unknown method")), "{refused:?}");
-        let unknown = answering(home(&[]).path(), |method, params| match method {
+        let unknown = answering(home(&[]).await.path(), |method, params| match method {
             "thread/read" => json!({ "result": { "thread": {} } }),
             _ => two_pages("idle", method, params),
         })

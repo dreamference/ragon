@@ -18,6 +18,8 @@ use x509_parser::prelude::FromDer;
 use x509_parser::public_key::PublicKey;
 use x509_parser::x509::SubjectPublicKeyInfo;
 
+use crate::cluster_certificate::ClusterNode;
+
 pub const PIN_FILE: &str = "primary-jwt.pub.pem";
 /// What the comment of a primary's pairing key starts with.
 pub const PIN_COMMENT: &str = "ragon-admin-primary-v1";
@@ -42,16 +44,30 @@ pub fn path(home: &Path) -> PathBuf {
     home.join(".config").join("dreamference").join(PIN_FILE)
 }
 
-fn is_node_id(id: &str) -> bool {
+/// The home that [`path`] made this path of.
+fn home_of(path: &Path) -> Option<&Path> {
+    path.ancestors().nth(3)
+}
+
+pub(crate) fn is_node_id(id: &str) -> bool {
     id.len() <= NODE_ID_MAX
         && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 impl Pin {
-    /// Reads the pin; None when there is none, or none that can be read.
-    pub fn read(path: &Path) -> Option<Pin> {
-        Pin::parse(&fs::read_to_string(path).ok()?)
+    /// Reads the pin; None only when there is no such file. Whoever asks whether this node follows
+    /// somebody asks here.
+    ///
+    /// # Errors
+    /// Why a pin that is there says nothing: it is damaged, or may not be read. The node follows a
+    /// primary then, though not which; it never counts as one that follows nobody.
+    pub fn read(path: &Path) -> Result<Option<Pin>, String> {
+        match fs::read_to_string(path) {
+            Ok(text) => Pin::parse(&text).map(Some).ok_or_else(|| format!("the pin of its primary, {}, is damaged", path.display())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("the pin of its primary, {}, cannot be read: {error}", path.display())),
+        }
     }
 
     fn parse(text: &str) -> Option<Pin> {
@@ -130,8 +146,7 @@ pub fn keep(path: &Path, public_key: &str, member: Option<&str>, grant: impl FnO
         return grant();
     }
     let _lock = pin_lock(path)?;
-    let new = !path.exists();
-    pin(path, comment(public_key), member)?;
+    let new = pin(path, comment(public_key), member)?;
     grant().inspect_err(|_| {
         if new {
             let _ = fs::remove_file(path);
@@ -142,6 +157,12 @@ pub fn keep(path: &Path, public_key: &str, member: Option<&str>, grant: impl FnO
 /// Whether a primary sent this pairing key, to be followed.
 pub fn is_primarys(public_key: &str) -> bool {
     comment(public_key).split(':').next() == Some(PIN_COMMENT)
+}
+
+/// The id of the primary that sends this pairing key, to be followed; None for any other key.
+pub fn named_in(public_key: &str) -> Option<&str> {
+    let mut fields = comment(public_key).split(':');
+    (fields.next() == Some(PIN_COMMENT)).then(|| fields.next())?.filter(|id| is_node_id(id))
 }
 
 fn comment(public_key: &str) -> &str {
@@ -159,21 +180,81 @@ fn pin_lock(path: &Path) -> Result<fs::File, String> {
 /// As [`keep`].
 pub fn follow(path: &Path, public_key: &str, member: Option<&str>) -> Result<bool, String> {
     let _lock = pin_lock(path)?;
-    let new = !path.exists();
-    pin(path, comment(public_key), member).map(|()| new)
+    pin(path, comment(public_key), member)
 }
 
-/// Takes back what [`follow`] pinned for this key; the pin of any other key stays.
+/// Takes back what [`follow`] pinned for this key, or the pin of the primary with this id; the pin of
+/// any other stays.
 ///
 /// # Errors
 /// The pin could not be deleted.
 pub fn unfollow(path: &Path, public_key: &str, member: Option<&str>) -> Result<(), String> {
     let _lock = pin_lock(path)?;
+    if is_node_id(public_key) {
+        if Pin::read(path)?.is_none_or(|pin| pin.primary != public_key) {
+            return Ok(());
+        }
+        return fs::remove_file(path).map_err(|error| format!("Could not take back the pin: {error}"));
+    }
     let asked = member.and_then(|member| Pin::from_comment(comment(public_key), member));
-    if asked.is_none() || Pin::read(path) != asked {
+    if asked.is_none() || Pin::read(path) != Ok(asked) {
         return Ok(());
     }
     fs::remove_file(path).map_err(|error| format!("Could not take back the pin: {error}"))
+}
+
+/// The mark beside the pin at `path`: the primary that it names took its certificate back, which it
+/// does when it removes this node.
+fn withdrawn(path: &Path) -> PathBuf {
+    path.with_extension("withdrawn")
+}
+
+/// Notes whether the pinned primary, by a request it signed, is removing this node ([`leave`]).
+///
+/// # Errors
+/// The mark could not be written or deleted.
+pub(crate) fn mark_withdrawn(path: &Path, leaving: bool) -> Result<(), String> {
+    let mark = withdrawn(path);
+    let done = if leaving { private_file::write(&mark, b"") } else { fs::remove_file(&mark) };
+    match done {
+        Err(error) if leaving || error.kind() != io::ErrorKind::NotFound => Err(format!("could not note who removes this node: {error}")),
+        _ => Ok(()),
+    }
+}
+
+/// Ends the pairing with the primary that is removing this node: its pin goes, so that another one
+/// may take the node. The pin stays when that primary took nothing back: then a key is removed that
+/// is not known to be its own (a laptop's that only runs jobs here).
+///
+/// # Errors
+/// The pin could not be deleted.
+pub fn leave(path: &Path) -> Result<(), String> {
+    if !withdrawn(path).exists() {
+        return Ok(());
+    }
+    let _lock = pin_lock(path)?;
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(format!("Could not delete the pin of the primary: {error}")),
+        _ => mark_withdrawn(path, false),
+    }
+}
+
+/// Keeps a pin that another account held for `member` until now, after `before`, unless there is
+/// one here already: that one stays, and `before` does not run.
+///
+/// # Errors
+/// It is no pin that names a primary, or it could not be written; or the one here cannot be read.
+pub(crate) fn take_over(path: &Path, text: &str, member: Option<&str>, before: impl FnOnce()) -> Result<(), String> {
+    let pin = Pin::parse(text).filter(|pin| !pin.primary.is_empty() && member.is_some_and(|member| member != pin.primary));
+    let key = pin.and_then(|pin| rsa_key(&x509_parser::pem::parse_x509_pem(pin.pem.as_bytes()).ok()?.1.contents));
+    key.ok_or("this is not the pin of a primary")?;
+    let _lock = pin_lock(path)?;
+    if Pin::read(path)?.is_some() {
+        return Ok(());
+    }
+    forget_former(path)?;
+    before();
+    private_file::write(path, text.as_bytes()).map_err(|error| format!("Could not pin the primary Admin signing key: {error}"))
 }
 
 /// The primary whose pairing key this is, when `member` may follow it: the pin that [`keep`] would
@@ -185,29 +266,59 @@ pub fn admissible(path: &Path, public_key: &str, member: Option<&str>) -> Result
     admit(path, comment(public_key), member).map(|(wanted, _)| wanted)
 }
 
-/// The wanted pin and whether it is the one already held.
-fn admit(path: &Path, comment: &str, member: Option<&str>) -> Result<(Pin, bool), String> {
-    let wanted = member.and_then(|member| Pin::from_comment(comment, member)).ok_or("Could not pin the primary Admin signing key.")?;
-    let remedy = format!("To follow the new one, delete {} here, then pair again.", path.display());
-    if path.exists() {
-        match Pin::read(path) {
-            Some(held) if held == wanted => return Ok((wanted, true)),
-            // A pin from before the id was kept: the same key, now with its id.
-            Some(held) if held.primary.is_empty() && held.pem == wanted.pem => {}
-            Some(held) if !held.primary.is_empty() && held.primary != wanted.primary => {
-                return Err(format!("This node follows the primary {}. {remedy}", held.primary));
-            }
-            _ => return Err(format!("This node holds another key for its primary. {remedy}")),
-        }
-    }
-    Ok((wanted, false))
+/// The pin a node has when a primary asks to be followed.
+enum Held {
+    Nobody,
+    /// The wanted one.
+    Same,
+    /// The wanted one, from before the id was kept.
+    Nameless,
 }
 
-fn pin(path: &Path, comment: &str, member: Option<&str>) -> Result<(), String> {
+/// The wanted pin and the one already held.
+fn admit(path: &Path, comment: &str, member: Option<&str>) -> Result<(Pin, Held), String> {
+    let wanted = member.and_then(|member| Pin::from_comment(comment, member)).ok_or("Could not pin the primary Admin signing key.")?;
+    let remedy = |former: &str| {
+        format!(
+            "To follow the new one, delete {} here, then pair again. That also removes the SSH key of {former} from the \
+             .ssh/authorized_keys of the account the new one logs in to. In any other account's, or where a line ends in \
+             `ragon-node` without `primary=` before it (from an earlier version), delete the line of {former} yourself.",
+            path.display()
+        )
+    };
+    match Pin::read(path) {
+        Ok(None) => Ok((wanted, Held::Nobody)),
+        Ok(Some(held)) if held == wanted => Ok((wanted, Held::Same)),
+        Ok(Some(held)) if held.primary.is_empty() && held.pem == wanted.pem => Ok((wanted, Held::Nameless)),
+        Ok(Some(held)) if !held.primary.is_empty() && held.primary != wanted.primary => {
+            Err(format!("This node follows the primary {}. {}", held.primary, remedy(&held.primary)))
+        }
+        Ok(Some(_)) => Err(format!("This node holds another key for its primary. {}", remedy("the former primary"))),
+        Err(reason) => Err(format!("This node follows a primary, but {reason}. {}", remedy("the former primary"))),
+    }
+}
+
+/// Deletes the certificate of a former primary, whose pin was deleted here: it would still let that
+/// one in. This comes before the next pin is written, so a pairing that is cut off leaves a node
+/// without a certificate, never one that is pinned to a primary and lets in another.
+fn forget_former(path: &Path) -> Result<(), String> {
+    let home = home_of(path).ok_or("this is not the path of a pin")?;
+    ClusterNode::new(home, None).forget_former()
+}
+
+/// Pins the primary; whether the node had no pin before.
+fn pin(path: &Path, comment: &str, member: Option<&str>) -> Result<bool, String> {
     let (wanted, held) = admit(path, comment, member)?;
-    if held {
-        return Ok(());
+    mark_withdrawn(path, false)?; // It takes this node again.
+    let new = match held {
+        Held::Same => return Ok(false),
+        Held::Nameless => false,
+        Held::Nobody => true,
+    };
+    if new {
+        forget_former(path)?;
     }
     let text = format!("{PIN_HEADER}{}\n{}", wanted.primary, wanted.pem);
-    private_file::write(path, text.as_bytes()).map_err(|error| format!("Could not pin the primary Admin signing key: {error}"))
+    private_file::write(path, text.as_bytes()).map_err(|error| format!("Could not pin the primary Admin signing key: {error}"))?;
+    Ok(new)
 }

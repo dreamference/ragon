@@ -111,16 +111,35 @@ pub struct Holder {
     pub accounts: bool,
 }
 
-/// Asks the machine at `host` who it is (`/ragon/v1/info`; over TLS not verified yet, else plain, as
-/// the document is public): only to turn away from a machine, never to trust one. `None` for a
-/// server without that document, one that does not answer, and an address on the VPN, where a node
-/// proves itself instead ([`prove_overlay`]).
+/// What a machine says when it is asked who it is ([`ask_who`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Holder(Holder),
+    /// It has no such document, or one without an id: an older node, or another program's server.
+    NoId,
+    /// It would not say. Ragon's own gate gives the document to everybody.
+    Refused,
+    /// It does not answer, or it was not asked.
+    Silent,
+}
+
+/// The [`Holder`] at `host` when it says who it is ([`ask_who`]).
 pub async fn who_answers(host: &str, codex_home: &Path) -> Option<Holder> {
+    match ask_who(host, codex_home).await {
+        Answer::Holder(holder) => Some(holder),
+        Answer::NoId | Answer::Refused | Answer::Silent => None,
+    }
+}
+
+/// Asks the machine at `host` who it is (`/ragon/v1/info`; over TLS not verified yet, else plain, as
+/// the document is public): only to turn away from a machine, never to trust one. An address on the
+/// VPN is not asked: a node proves itself there instead ([`prove_overlay`]).
+pub async fn ask_who(host: &str, codex_home: &Path) -> Answer {
     let host = host.trim().trim_end_matches('/');
     if crate::proxy::is_overlay_host(host) {
-        return None;
+        return Answer::Silent;
     }
-    let route = crate::destination::require_direct(host, codex_home).ok()?;
+    let Ok(route) = crate::destination::require_direct(host, codex_home) else { return Answer::Silent };
     let client = route
         .apply(reqwest::Client::builder())
         .no_proxy()
@@ -128,17 +147,28 @@ pub async fn who_answers(host: &str, codex_home: &Path) -> Option<Holder> {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(1))
         .timeout(Duration::from_secs(3))
-        .build()
-        .ok()?;
-    for base in same_authority_https(host).into_iter().chain([host.to_string()]) {
-        if let Some(text) = fetch(&client, &format!("{base}/ragon/v1/info")).await
-            && let Some(info) = parse_info(&text)
-        {
-            let own_primary = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|json| json["primary_id"] == info.node_id.as_str());
-            return Some(Holder { node_id: info.node_id, name: info.node_name, follows: info.follows, own_primary, accounts: info.accounts });
+        .build();
+    let Ok(client) = client else { return Answer::Silent };
+    let mut answer = Answer::Silent;
+    for url in ragon_node_locator::info_urls(host) {
+        let Ok(response) = client.get(url).send().await else { continue };
+        let status = response.status();
+        if !status.is_success() {
+            // A server with TLS may answer the plain request with an error of its own: its first word counts.
+            if answer == Answer::Silent {
+                answer = if status == reqwest::StatusCode::NOT_FOUND { Answer::NoId } else { Answer::Refused };
+            }
+            continue;
         }
+        let Some(text) = document_text(response).await else { continue };
+        let Some(info) = parse_info(&text) else {
+            answer = Answer::NoId;
+            continue;
+        };
+        let own_primary = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|json| json["primary_id"] == info.node_id.as_str());
+        return Answer::Holder(Holder { node_id: info.node_id, name: info.node_name, follows: info.follows, own_primary, accounts: info.accounts });
     }
-    None
+    answer
 }
 
 /// Reads the info document; `None` when it is not one (an older node answers something else).
@@ -153,7 +183,7 @@ pub fn parse_info(text: &str) -> Option<Info> {
         primary_id: primary_id.to_string(),
         primary_name: field("primary_name").unwrap_or(primary_id).to_string(),
         accounts: json.get("accounts").is_some_and(|v| v.as_bool().unwrap_or(!v.is_null())),
-        follows: field("follows").or(Some(primary_id).filter(|id| *id != node_id)).map(str::to_string),
+        follows: ragon_node_locator::followed(node_id, field("primary_id"), field("follows")).map(str::to_string),
     })
 }
 
@@ -460,13 +490,6 @@ pub fn https_gate_for(http_host: &str, node_name: &str) -> Option<String> {
     Some(format!("https://{name}:{port}"))
 }
 
-/// The same URL over TLS: `http://h:p` -> `https://h:p` (the gate tells TLS from plain by the first
-/// byte, so one port serves both).
-fn same_authority_https(http_host: &str) -> Option<String> {
-    let rest = http_host.trim().trim_end_matches('/').strip_prefix("http://")?;
-    Some(format!("https://{rest}"))
-}
-
 /// What [`secure_gate`] decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Secured {
@@ -567,7 +590,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
             _ => bail!("{NO_PIN_OVERLAY}"),
         };
     }
-    let Some(tls) = same_authority_https(host).filter(|_| !crate::host_is_local(host)) else {
+    let Some(tls) = ragon_node_locator::over_tls(host).filter(|_| !crate::host_is_local(host)) else {
         return Ok(Secured::AsIs);
     };
     let pin_of = |id: &str| Some(pin::path(codex_home, id)).filter(|path| !id.is_empty() && path.is_file());
@@ -1169,6 +1192,26 @@ mod codex_env_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tracker #1868: as `a_saved_address_with_a_path_is_asked_below_it` of the scheduler.
+    #[test]
+    async fn a_machine_is_asked_who_it_is_below_the_path_of_its_address_and_gets_no_password() {
+        use wiremock::matchers::{method, path};
+        let server = wiremock::MockServer::start().await;
+        let info = serde_json::json!({"node_id": "secondary-id", "follows": "primary-id"});
+        wiremock::Mock::given(method("GET"))
+            .and(path("/team/ragon/v1/info"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(info))
+            .mount(&server)
+            .await;
+        let (home, at) = (tempfile::tempdir().unwrap(), server.address());
+        for host in [format!("http://{at}/team"), format!("HTTP://{at}/team/?a#b"), format!("http://user:password@{at}/team")] {
+            let who = who_answers(&host, home.path()).await;
+            assert_eq!(who.and_then(|who| who.follows).as_deref(), Some("primary-id"), "{host}");
+        }
+        let asked = server.received_requests().await.unwrap();
+        assert!(asked.len() == 3 && asked.iter().all(|request| !request.headers.contains_key("authorization")), "{asked:?}");
+    }
 
     #[test]
     fn client_onboarding_switch_requires_an_explicit_true() {

@@ -35,6 +35,7 @@ const KEY_NAMES: u32 = 9;
 /// The longest key name the accounts service takes (`KEY_NAME`).
 const KEY_NAME_MAX: usize = 64;
 const TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+const BASE_URL: &str = "ANTHROPIC_BASE_URL";
 
 /// Variables that would send the session elsewhere, or hand the node a credential that is not its
 /// own. Remove them from the child process and clear them in both settings files.
@@ -131,6 +132,20 @@ async fn run(args: &[String]) -> anyhow::Result<i32> {
     let (env, name) = settings_of(&node, &home).await?;
     match asked {
         Request::Env(shell) => {
+            // The client applies its settings file over the shell, so the lines cannot keep it to the
+            // node: print none, and let a caller that reads the exit code stop.
+            let address = env.iter().find(|(name, _)| *name == BASE_URL).map_or("", |(_, value)| value.as_str());
+            match user_settings().and_then(|file| Ok((user_provider_settings(&file, address)?, file))) {
+                Ok((names, file)) if !names.is_empty() => bail!(
+                    "Claude Code's user settings ({}) set {}, which overrides these shell exports, so the client could send your prompts to another provider. Nothing was printed. Start it with `ragon claude`, or take the setting out of that file.",
+                    file.display(),
+                    names.join(", ")
+                ),
+                Err(_) => eprintln!(
+                    "Could not check Claude Code's user settings for provider overrides. Use `ragon claude --settings` to inspect and update that file."
+                ),
+                Ok(_) => {}
+            }
             print!("{}", shell_lines(&env, shell));
             Ok(0)
         }
@@ -221,7 +236,7 @@ fn key_name(machine: &str) -> String {
 
 /// The whole block of §9.1.
 fn session_env(gate: &str, key: &str, ca: Option<&Path>, model: &ClaudeModel) -> Vec<(&'static str, String)> {
-    let mut env = vec![("ANTHROPIC_BASE_URL", crate::reachable_gate(gate).trim_end_matches('/').to_string()), (TOKEN, key.to_string())];
+    let mut env = vec![(BASE_URL, crate::reachable_gate(gate).trim_end_matches('/').to_string()), (TOKEN, key.to_string())];
     for name in [
         "ANTHROPIC_MODEL",
         "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -304,6 +319,8 @@ fn start(program: &Path, args: &[String], env: &[(&'static str, String)], file: 
         command.env_remove(name);
     }
     command.envs(env.iter().map(|(name, value)| (name, value)));
+    // Its commands (ragon-search and the like) use the primary this session went to.
+    command.envs(crate::node::session_env());
     // The node is never asked through a proxy (proxy.rs).
     let now = |name: &str| std::env::var(name).ok();
     let direct = crate::proxy::merged(now("NO_PROXY").as_deref(), now("no_proxy").as_deref(), &[gate.to_string()]);
@@ -327,11 +344,12 @@ fn start(program: &Path, args: &[String], env: &[(&'static str, String)], file: 
 fn shell_lines(env: &[(&'static str, String)], shell: Shell) -> String {
     let ca = env.iter().find(|(name, _)| *name == "NODE_EXTRA_CA_CERTS").map(|(_, value)| ("SSL_CERT_FILE", value.clone()));
     let mut lines = String::new();
-    // Both credentials would be sent, and the key in the shell is not this node's.
-    lines.push_str(match shell {
-        Shell::Posix => "unset ANTHROPIC_API_KEY\n",
-        Shell::PowerShell => "Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue\n",
-    });
+    for name in REMOVED {
+        lines.push_str(&match shell {
+            Shell::Posix => format!("unset {name}\n"),
+            Shell::PowerShell => format!("Remove-Item Env:{name} -ErrorAction SilentlyContinue\n"),
+        });
+    }
     for (name, value) in env.iter().cloned().chain(ca) {
         lines.push_str(&match shell {
             Shell::Posix => format!("export {name}='{}'\n", value.replace('\'', r"'\''")),
@@ -339,6 +357,38 @@ fn shell_lines(env: &[(&'static str, String)], shell: Shell) -> String {
         });
     }
     lines
+}
+
+/// Whether the client reads VALUE, in a settings file's `env`, as a switch that is on. Measured with
+/// 2.1.355 and 2.1.357: `1`, `true`, `yes` and `on` in any case, trimmed; every other value is off.
+fn switched_on(value: &Value) -> bool {
+    let text = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+    matches!(text.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
+/// The names, never the values, of what FILE sets over a session with the node at ADDRESS. Empty
+/// strings are how Ragon clears credentials, and a switch that is off chooses nothing; an address other than the node's, empty too, leads away.
+fn user_provider_settings(file: &Path, address: &str) -> anyhow::Result<Vec<&'static str>> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    // Some Windows editors write a byte order mark, which the client reads past.
+    let doc: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+    let doc = doc.as_object().context("settings must be an object")?;
+    let Some(env) = doc.get("env") else { return Ok(Vec::new()) };
+    let env = env.as_object().context("settings env must be an object")?;
+    let elsewhere = env.get(BASE_URL).is_some_and(|value| value.as_str().map(|value| value.trim_end_matches('/')) != Some(address));
+    Ok(REMOVED
+        .iter()
+        .copied()
+        .filter(|name| {
+            let switch = name.starts_with("CLAUDE_CODE_USE_") || *name == "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST";
+            env.get(*name).is_some_and(|value| if switch { switched_on(value) } else { value.as_str() != Some("") })
+        })
+        .chain(elsewhere.then_some(BASE_URL))
+        .collect())
 }
 
 // -- `--settings` ----------------------------------------------------------------------------------
@@ -572,6 +622,41 @@ mod tests {
         let power = shell_lines(&env(), Shell::PowerShell);
         assert!(power.contains("$env:ANTHROPIC_AUTH_TOKEN = 'sk-ragon-it''s'\n"), "{power}");
         assert!(power.contains("$env:SSL_CERT_FILE = '/pins/ca.pem'\n"), "{power}");
+    }
+
+    #[test]
+    fn env_lines_unset_each_alternate_provider_variable() {
+        let posix = shell_lines(&env(), Shell::Posix);
+        let power = shell_lines(&env(), Shell::PowerShell);
+        for name in REMOVED {
+            assert!(posix.lines().any(|line| line == format!("unset {name}")), "{name}");
+            assert!(power.lines().any(|line| line == format!("Remove-Item Env:{name} -ErrorAction SilentlyContinue")), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_user_settings_that_beat_env_lines_are_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let node = "http://127.0.0.1:8000";
+        let named = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            user_provider_settings(&file, node).unwrap()
+        };
+        assert!(named("{}").is_empty());
+        assert!(named(r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"","ANTHROPIC_BASE_URL":"http://127.0.0.1:8000/"}}"#).is_empty());
+        assert_eq!(named("\u{feff}{\"env\":{\"CLAUDE_CODE_USE_VERTEX\":\"1\"}}"), ["CLAUDE_CODE_USE_VERTEX"]);
+        for off in [r#""0""#, r#""false""#, r#""FALSE""#, r#""no""#, r#""off""#, r#"" 0 ""#, r#""2""#, "false", "0", "null"] {
+            assert!(named(&format!(r#"{{"env":{{"CLAUDE_CODE_USE_BEDROCK":{off}}}}}"#)).is_empty(), "{off}");
+        }
+        for on in [r#""1""#, r#""TRUE""#, r#""yes""#, r#"" On ""#, "true", "1"] {
+            let text = format!(r#"{{"env":{{"CLAUDE_CODE_USE_BEDROCK":{on}}}}}"#);
+            assert_eq!(named(&text), ["CLAUDE_CODE_USE_BEDROCK"], "{on}");
+        }
+        assert_eq!(named(r#"{"env":{"ANTHROPIC_API_KEY":"0"}}"#), ["ANTHROPIC_API_KEY"]);
+        for elsewhere in [r#""http://127.0.0.1:9""#, r#""""#, "null"] {
+            assert_eq!(named(&format!(r#"{{"env":{{"ANTHROPIC_BASE_URL":{elsewhere}}}}}"#)), [BASE_URL], "{elsewhere}");
+        }
     }
 
     #[test]

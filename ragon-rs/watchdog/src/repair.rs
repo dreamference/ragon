@@ -4,8 +4,7 @@
 //! for the sample and once more right before the action. The switch and the primary's role are
 //! [`crate::tick`]'s: with either missing, nothing in here is called.
 //!
-//! `linux` implements [`Machine`] for Linux. On a Mac and on Windows nothing does yet: the program
-//! alerts only and says so.
+//! `linux`, `mac` and `windows` implement [`Machine`].
 
 use crate::service::Platform;
 use crate::status::service_name;
@@ -126,8 +125,6 @@ pub enum Skip {
 /// Fixed words only: the status page shows them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Ragon has no repairs for this system yet, so nothing was read.
-    pub unsupported: bool,
     pub unmanaged: Vec<Service>,
     pub unavailable: Vec<Control>,
     pub skipped: Vec<(Step, Skip)>,
@@ -140,13 +137,9 @@ impl Report {
     }
 
     pub(crate) fn unavailable(&self) -> Vec<String> {
-        let reason = "every repair: Ragon cannot repair services on this system yet";
         let controls = self.unavailable.iter();
-        let controls = controls.map(|control| control_text(*control).to_owned());
-        self.unsupported
-            .then(|| reason.to_owned())
-            .into_iter()
-            .chain(controls)
+        controls
+            .map(|control| control_text(*control).to_owned())
             .collect()
     }
 

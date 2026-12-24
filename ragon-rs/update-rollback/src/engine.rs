@@ -1,3 +1,4 @@
+use crate::cli::{by_job, told};
 use crate::files::{self, Change, Launch, Manifest};
 use crate::record::{Attempt, Generation, Operation, Record, State, check_id};
 use crate::{Host, Layout, Result};
@@ -7,6 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const OFF: &str = "Update rollback is off ([features] update_rollback), so no previous version is kept. Nothing was changed.";
 pub const NOT_SET_UP: &str = "Update rollback is not set up on this machine, and this version cannot set it up yet. Nothing was changed.";
+
+/// How an operation ended, in [`Record::result`].
+const DONE: &str = "done";
+const UNHEALTHY: &str = "unhealthy";
+const RETURNED: &str = "returned: ";
+const NOT_STARTED: &str = "not started: ";
 
 /// The watchdog may go back until this many seconds after an update, and in the last one still.
 pub const WATCHDOG_WINDOW_S: u64 = 1800;
@@ -91,6 +98,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         let bytes = files::tree_bytes(&self.layout.generation(&installed.installed.id))?;
         self.guard_space(2 * bytes, &[], true)?;
         self.host.guards()?;
+        self.host.busy()?;
         if let Err(why) = files::stage(self.layout, &installed.installed, &folder) {
             let _ = files::remove_tree(&folder);
             return Err(format!("{why}; nothing was changed"));
@@ -102,9 +110,16 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         })
     }
 
-    /// Install what an updater made of `stage`. Engine, models and stores stay those of the installed
-    /// version, because such an updater changes programs only.
-    pub fn install(&mut self, stage: Stage, version: &str, asked_by: &str) -> Result<Outcome> {
+    /// Install what an updater made of `stage`. The launch record and the models stay those of the
+    /// installed version, because such an updater changes programs only. `stores` is what the new version
+    /// says that it reads.
+    pub fn install(
+        &mut self,
+        stage: Stage,
+        version: &str,
+        stores: BTreeMap<String, Vec<String>>,
+        asked_by: &str,
+    ) -> Result<Outcome> {
         let manifest = files::manifest(self.layout, stage.installed())?;
         // The same version again, to add a program that was missing.
         let mut id = version.to_owned();
@@ -118,7 +133,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             version,
             source: &stage.folder,
             launch: manifest.launch,
-            stores: manifest.stores,
+            stores,
             changes: Vec::new(),
             asked_by,
         };
@@ -172,7 +187,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     }
 
     fn prepare_update(
-        &self,
+        &mut self,
         record: &Record,
         update: &Update,
         paths: &[PathBuf],
@@ -187,12 +202,16 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             &update.launch,
             &update.stores,
         )?;
-        self.check(&target)?;
+        self.check(&target, Some(&record.installed))?;
+        self.host.open_firewall(
+            Some(&self.layout.generation(&record.installed.id)),
+            &self.layout.generation(update.id),
+        )?;
         Ok(target)
     }
 
-    /// For the watchdog: which update is installed, and whether a rollback may be asked for. Reads the
-    /// record only.
+    /// For the watchdog: which update is installed, and whether a rollback may be asked for. For a person
+    /// also what the last boot found open. Reads the record and that report only.
     pub(crate) fn status(&self) -> serde_json::Value {
         let record = match Record::read(self.layout) {
             Ok(None) => return serde_json::json!({ "state": "none" }),
@@ -204,7 +223,94 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             "update": record.installed.number(),
             "activated": record.activated,
             "untried": self.enabled && record.previous.is_some() && record.watchdog.is_none(),
+            "open": crate::open_paths(self.layout),
         })
+    }
+
+    /// For the button in Admin: whether a rollback is offered, between which two versions, and what stops.
+    /// Reads the record and the services only. [`Engine::plan`] checks the files of the previous version
+    /// too, which takes too long for a page.
+    pub(crate) fn offer(&self) -> serde_json::Value {
+        let record = match Record::read(self.layout) {
+            Ok(None) => return serde_json::json!({ "state": "none", "enabled": self.enabled }),
+            Ok(Some(record)) => record,
+            Err(_) => {
+                return serde_json::json!({ "state": State::Repair, "enabled": self.enabled });
+            }
+        };
+        let names = |version: &Generation| serde_json::json!({ "id": version.id, "version": version.version });
+        let mut offer = serde_json::json!({
+            "state": record.state,
+            "enabled": self.enabled,
+            "installed": names(&record.installed),
+            "previous": record.previous.as_ref().map(names),
+        });
+        if self.enabled
+            && record.state == State::Stable
+            && let Some(previous) = &record.previous
+        {
+            offer["stops"] = self.host.services().into();
+            // Where it cannot be told, it may.
+            offer["model_loads"] = files::manifest(self.layout, previous)
+                .map_or(true, |manifest| self.host.model_loads(&manifest.launch))
+                .into();
+            offer["needs_administrator"] = self.host.needs_administrator().into();
+        }
+        offer
+    }
+
+    /// How the rollback of an Admin job ended, for the page that waits for it. The answer kept by
+    /// [`Engine::keep_answer`] counts first; the record tells the end of one that was cut off, because
+    /// the next boot finishes it without knowing the job.
+    pub(crate) fn answer(&self, job: &str) -> serde_json::Value {
+        let kept = std::fs::read(self.layout.answer())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .filter(|kept| kept["job"] == job);
+        if let Some(kept) = kept {
+            return serde_json::json!({
+                "ended": true,
+                "done": kept["done"],
+                "changed": kept["changed"],
+                "line": kept["line"],
+            });
+        }
+        let ended = Record::read(self.layout)
+            .ok()
+            .flatten()
+            .filter(|record| record.asked_by == by_job(job))
+            .and_then(ended);
+        let Some(result) = ended else {
+            return serde_json::json!({ "ended": false });
+        };
+        let changed = self.changed(job, &result);
+        let (line, code) = told(result);
+        serde_json::json!({ "ended": true, "done": code == 0, "changed": changed, "line": line })
+    }
+
+    /// Whether the rollback of this job installed the other version, healthy or not. `None` when it is not
+    /// known: the job's own rollback stopped halfway, or the record cannot be read.
+    fn changed(&self, job: &str, result: &Result<Outcome>) -> Option<bool> {
+        if let Ok(outcome) = result {
+            return Some(matches!(outcome, Outcome::Done | Outcome::Unhealthy(_)));
+        }
+        let record = Record::read(self.layout).ok()?;
+        let halfway =
+            record.is_some_and(|it| it.asked_by == by_job(job) && it.state != State::Stable);
+        (!halfway).then_some(false)
+    }
+
+    /// Kept until the next Admin job asks: a refusal leaves no trace in the record.
+    pub(crate) fn keep_answer(&mut self, job: &str, result: &Result<Outcome>) -> Result<()> {
+        let changed = self.changed(job, result);
+        let (line, code) = told(result.clone());
+        let kept =
+            serde_json::json!({ "job": job, "done": code == 0, "changed": changed, "line": line });
+        let path = self.layout.answer();
+        files::with_room(&self.layout.reserve(), || {
+            files::atomic_write(&path, kept.to_string().as_bytes())
+        })
+        .map_err(|error| files::at(&path, error))
     }
 
     /// What a rollback would do, or why none is possible. Changes nothing.
@@ -219,7 +325,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 record.installed.version
             ));
         };
-        let manifest = self.check(&previous)?;
+        let manifest = self.check(&previous, None)?;
         files::manifest(self.layout, &record.installed)?;
         self.guard_space(
             0,
@@ -227,6 +333,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             false,
         )?;
         self.host.guards()?;
+        self.host.busy()?;
         Ok(Plan {
             installed: record.installed,
             previous,
@@ -343,6 +450,19 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         result
     }
 
+    /// Whether every old path is still closed. What is open is written down too: this runs at a boot, and
+    /// nobody reads its output.
+    fn report_open_paths(&self) -> Result<()> {
+        let report = self.layout.open_report();
+        let Err(why) = self.host.fenced(self.layout) else {
+            return files::forget(&report);
+        };
+        match files::atomic_write(&report, why.as_bytes()) {
+            Ok(()) => Err(why),
+            Err(error) => Err(format!("{why}; {}", files::at(&report, error))),
+        }
+    }
+
     fn resume_from(&mut self, mut record: Record) -> Result<Outcome> {
         let interrupted = "it was interrupted";
         match record.state {
@@ -350,7 +470,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 self.host.open();
                 self.clean_up(&mut record);
                 // Last: no service depends on the old paths any more, so an open one is only reported.
-                self.host.fenced(self.layout)?;
+                self.report_open_paths()?;
                 Ok(Outcome::Nothing)
             }
             State::Adopting => self.finish_adoption(record),
@@ -377,7 +497,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                     );
                 }
                 let target = target(&record);
-                if let Err(why) = self.check(&target) {
+                if let Err(why) = self.check(&target, None) {
                     return self.go_back(record, &why);
                 }
                 if record.retries == 0 {
@@ -411,7 +531,9 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             return Err(self.abandon(record, &why));
         }
         // The stores are compared again now that nothing writes to them.
-        let stopped = self.host.stop().and_then(|()| self.check_stores(&target));
+        let from = changes.map(|_| record.installed.clone());
+        let stopped = self.host.stop();
+        let stopped = stopped.and_then(|()| self.check_stores(&target, from.as_ref()));
         let manifest = match stopped {
             Ok(manifest) => manifest,
             Err(why) => return self.go_back(record, &why),
@@ -474,12 +596,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         }
         record.activated = self.host.now().unwrap_or(0);
         record.watchdog = None;
-        record.result = if unhealthy.is_some() {
-            "unhealthy"
-        } else {
-            "done"
-        }
-        .into();
+        record.result = if unhealthy.is_some() { UNHEALTHY } else { DONE }.into();
         settle(&mut record);
         self.write(&record)?;
         self.host.open();
@@ -519,7 +636,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         if record.operation == Some(Operation::Update) {
             record.leftovers.push(target(&record).id);
         }
-        record.result = format!("returned: {why}");
+        record.result = format!("{RETURNED}{why}");
         settle(&mut record);
         self.write(&record)?;
         self.host.open();
@@ -557,16 +674,13 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         if record.operation == Some(Operation::Update) {
             record.leftovers.push(target(&record).id);
         }
-        record.result = format!("not started: {why}");
+        record.result = format!("{NOT_STARTED}{why}");
         settle(&mut record);
         match self.write(&record) {
             Ok(()) => self.clean_up(&mut record),
             Err(error) => return format!("{why}; then {error}"),
         }
-        format!(
-            "{why}. Version {} stays installed.",
-            record.installed.version
-        )
+        stays(why, &record.installed)
     }
 
     fn repair(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
@@ -631,12 +745,16 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             }
         }
         let before = record.leftovers.len();
-        let left: Vec<String> = record
-            .leftovers
-            .iter()
-            .filter(|id| !kept(id) && files::remove_tree(&self.layout.generation(id)).is_err())
-            .cloned()
-            .collect();
+        let (_, mut left): (Vec<String>, Vec<String>) =
+            record.leftovers.iter().cloned().partition(|id| kept(id));
+        if !left.is_empty() {
+            let gone: Vec<PathBuf> = left.iter().map(|id| self.layout.generation(id)).collect();
+            let installed = self.layout.generation(&record.installed.id);
+            // The rules first: later nothing would say which ones they were.
+            if self.host.close_firewall(&gone, Some(&installed)).is_ok() {
+                left.retain(|id| files::remove_tree(&self.layout.generation(id)).is_err());
+            }
+        }
         record.leftovers = left;
         if record.leftovers.len() != before {
             let _ = self.write(record);
@@ -663,7 +781,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     }
 
     /// Seal, hashes, data, images and models of a target.
-    fn check(&self, target: &Generation) -> Result<Manifest> {
+    fn check(&self, target: &Generation, from: Option<&Generation>) -> Result<Manifest> {
         let manifest = files::verify(self.layout, target)?;
         for (name, id) in &manifest.launch.images {
             if !self.host.image_present(id) {
@@ -678,14 +796,22 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             .models
             .iter()
             .try_for_each(files::check_snapshot)?;
-        self.check_stores(target)?;
+        self.check_stores(target, from)?;
         Ok(manifest)
     }
 
-    fn check_stores(&self, target: &Generation) -> Result<Manifest> {
+    /// Whether `target` reads the live data. A store that it does not list stops a rollback. An update
+    /// `from` a version that does not list it either goes on: that says nothing about the new version,
+    /// and the store was there before.
+    fn check_stores(&self, target: &Generation, from: Option<&Generation>) -> Result<Manifest> {
         let manifest = files::manifest(self.layout, target)?;
+        let before = from.map(|from| files::manifest(self.layout, from));
+        let before = before.transpose()?;
         for (name, format) in self.host.stores()? {
             match manifest.stores.get(&name) {
+                None if before
+                    .as_ref()
+                    .is_some_and(|before| !before.stores.contains_key(&name)) => {}
                 None => {
                     return Err(format!(
                         "version {} does not know the store {name}",
@@ -754,6 +880,30 @@ pub(crate) fn settled(record: Record) -> Result<Record> {
         }
         _ => Err("an update or rollback is unfinished; run ragon-rescue --resume".into()),
     }
+}
+
+/// How the last operation of a record ended; `None` while it runs.
+fn ended(record: Record) -> Option<Result<Outcome>> {
+    match record.state {
+        State::Stable => {}
+        State::Repair => return Some(settled(record).map(|_| Outcome::Nothing)),
+        _ => return None,
+    }
+    let result = record.result.as_str();
+    Some(if result == DONE {
+        Ok(Outcome::Done)
+    } else if result == UNHEALTHY {
+        Ok(Outcome::Unhealthy("it failed its health check".into()))
+    } else if let Some(why) = result.strip_prefix(RETURNED) {
+        Ok(Outcome::Returned(why.into()))
+    } else {
+        let why = result.strip_prefix(NOT_STARTED).unwrap_or(result);
+        Err(stays(why, &record.installed))
+    })
+}
+
+fn stays(why: &str, installed: &Generation) -> String {
+    format!("{why}. Version {} stays installed.", installed.version)
 }
 
 fn target(record: &Record) -> Generation {

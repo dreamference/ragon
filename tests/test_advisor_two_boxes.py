@@ -1,0 +1,115 @@
+"""The two halves together: the shipped commands of two boxes, joined by the stage link and the pair ssh."""
+
+import contextlib
+import json
+import os
+import signal
+import socket
+import time
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from advisor_box import AdvisorBox
+from advisor_stage_peer import StagePeer, public_line, read_key, write_key
+from test_advisor_real import _chat, _free_port, needs_proc
+
+pytestmark = needs_proc
+
+
+@pytest.fixture
+def boxes(tmp_path: Path):
+    """Half 0 and half 1, paired and not set up."""
+    homes = [tmp_path / name for name in ("box0", "box1")]
+    for home in homes:
+        key = AdvisorBox.key(home)
+        key.parent.mkdir(parents=True)
+        own = write_key(key)
+        key.with_name(f"{key.name}.pub").write_text(f"{public_line(own)} me@box\n")
+    ports = {"link": _free_port(), "front": _free_port()}
+    pair = [AdvisorBox(homes[half], homes[1 - half], half, ports) for half in (0, 1)]
+    for box in pair:
+        box.write()
+    yield pair
+    for box in pair:
+        box.run("remove")
+
+
+def _wait_free(port: int) -> None:
+    """Returns once nothing listens on `port`."""
+    deadline = time.monotonic() + 10
+    with contextlib.suppress(ConnectionRefusedError):
+        while time.monotonic() < deadline:
+            socket.create_connection(("localhost", port), 1).close()
+            time.sleep(0.05)
+
+
+def _state(box: AdvisorBox) -> str:
+    """What `/v1/models` tells the launcher."""
+    url = f"http://127.0.0.1:{box.ports['front']}/v1/models"
+    with urllib.request.urlopen(url, timeout=10) as reply:
+        return json.load(reply)["data"][0]["state"]
+
+
+def _verdicts(pair: list[AdvisorBox]) -> tuple[int, str, int]:
+    """Every way to ask: half 0's status, its HTTP, and half 1's status through the peer request."""
+    return pair[0].run("status").returncode, _state(pair[0]), pair[1].run("status").returncode
+
+
+def test_two_boxes_of_one_setup_answer_and_a_lost_file_or_program_ends_that(boxes) -> None:
+    for box in (boxes[1], boxes[0]):
+        box.setup()
+    assert _verdicts(boxes) == (0, "ready", 0), boxes[0].run("status").stdout
+    assert _chat(f"http://127.0.0.1:{boxes[0].ports['front']}")[0] == 200
+    for box in boxes:
+        for path in (box.root / "model" / "mixed.safetensors", box.program):
+            kept, mode = path.read_bytes(), path.stat().st_mode
+            path.unlink()
+            assert _verdicts(boxes) == (1, "loading", 1), f"half {box.half} without {path.name}"
+            path.write_bytes(kept)
+            path.chmod(mode)
+    assert _verdicts(boxes) == (0, "ready", 0)
+
+
+@pytest.mark.parametrize("other", ["build", "manifest", "split"])
+def test_two_halves_that_do_not_belong_together_are_not_healthy(boxes, other: str) -> None:
+    boxes[1].write(other)
+    for box in (boxes[1], boxes[0]):
+        box.setup()
+    assert _verdicts(boxes) == (1, "loading", 1)
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_the_engines_link_check_in_the_place_of_half_1_is_not_a_healthy_pair(
+    boxes, removed
+) -> None:
+    """`ragon-link-probe serve` holds the pinned key, speaks the link and has no model."""
+    for box in (boxes[1], boxes[0]):
+        box.setup()
+    assert _verdicts(boxes)[:2] == (0, "ready")
+    if removed:
+        assert boxes[1].run("remove").returncode == 0
+    else:  # its stage died and the setup is still recorded
+        os.kill(int((boxes[1].root / "engine.pid").read_text().split()[0]), signal.SIGKILL)
+        _wait_free(boxes[0].ports["link"])
+    client = SimpleNamespace(path=AdvisorBox.key(boxes[0].home))
+    key = read_key(AdvisorBox.key(boxes[1].home))
+    responder = StagePeer(client, key=key, port=boxes[0].ports["link"])
+    with contextlib.closing(responder):
+        assert boxes[0].run("status").returncode == 1
+        assert _state(boxes[0]) == "loading"
+        assert responder.hellos  # it was asked, and it did reply
+
+
+def test_two_boxes_set_up_as_the_same_half_are_not_healthy_and_do_not_ask_forever(boxes) -> None:
+    boxes[0].half, boxes[0].ports = 1, {"link": _free_port(), "front": _free_port()}
+    boxes[0].write()
+    for box in boxes:
+        config = json.loads((box.home / "box.json").read_text())
+        config["node"] = ("b" * 32, "a" * 32)[box is boxes[1]]
+        (box.home / "box.json").write_text(json.dumps(config))
+        peer = config["node"]
+        done = box.run("setup", "--half", "1", "--peer", peer, "--keep-desktop")
+        assert done.returncode == 0, done.stdout
+    assert [box.run("status").returncode for box in boxes] == [1, 1]

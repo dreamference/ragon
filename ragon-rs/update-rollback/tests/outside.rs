@@ -117,6 +117,44 @@ fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
     assert_eq!(why, Some("the record".into()));
 }
 
+/// Tracker #1327: a sandbox on Linux is a user namespace, where root's folders show the overflow owner.
+/// The test runs itself again in such a namespace.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_root_owns_counts_inside_a_user_namespace() {
+    use std::process::Command;
+    const INSIDE: &str = "RAGON_TEST_INSIDE_A_USER_NAMESPACE";
+    let name = "what_root_owns_counts_inside_a_user_namespace";
+    if let Some(users) = std::env::var_os(INSIDE) {
+        let bin = fs::canonicalize("/usr/bin").unwrap();
+        assert_eq!(only_administrators_write(&bin), Ok(()));
+        // With no user mapped, the folder of the test looks like root's too: the kernel tells no more.
+        if users == "own" {
+            let own = tempfile::tempdir_in("/var/tmp").unwrap();
+            assert!(only_administrators_write(own.path()).is_err());
+        }
+        return;
+    }
+    let inside = |users: &str, arguments: &[&str]| {
+        Command::new("unshare")
+            .args(arguments)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, users)
+            .output()
+            .unwrap()
+    };
+    let done = inside("none", &["--user"]);
+    assert!(done.status.success(), "{done:?}");
+    // Ubuntu may allow a namespace and forbid to map a user into it.
+    let mapped = ["--user", "--map-current-user"];
+    let allowed = Command::new("unshare").args(mapped).arg("true").status();
+    if allowed.is_ok_and(|status| status.success()) {
+        let done = inside("own", &mapped);
+        assert!(done.status.success(), "{done:?}");
+    }
+}
+
 /// The same with the access lists of the real `C:\ProgramData`, where every user may add a folder.
 #[cfg(windows)]
 #[test]
@@ -146,5 +184,36 @@ fn a_new_folder_in_program_data_is_ignored_until_an_administrator_closes_it() {
     {
         assert_eq!(ignored(layout, only_administrators_write), None);
         assert!(refused(&machine).contains("cannot be read"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_user_is_told_that_only_an_administrator_can_update() {
+    use ragon_update_rollback::{Folders, Installed, Layout, may_change};
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let client = root.path().join("client");
+    fs::create_dir_all(&client).unwrap();
+    let folders = Folders {
+        generations: root.path().join("generations"),
+        state: root.path().join("state"),
+    };
+    let installed = Installed {
+        client: Some(client),
+        ..Installed::default()
+    };
+    let layout = Layout::unix(&folders, &installed);
+    fs::create_dir_all(&layout.state).unwrap();
+    may_change(&layout).unwrap();
+    let lock = layout.state.join("update.lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o400)).unwrap();
+    // Root may open everything.
+    if fs::OpenOptions::new().write(true).open(&lock).is_err() {
+        assert!(
+            may_change(&layout)
+                .unwrap_err()
+                .contains("sudo ragon update")
+        );
     }
 }

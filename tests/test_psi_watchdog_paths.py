@@ -5,6 +5,7 @@ kernel files, `docker`, `os.kill` and Docker's socket replaced by stand-ins unde
 """
 
 import io
+import re
 import shutil
 import socket
 import subprocess
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from dreamference.config import container_restart
 from dreamference.vllm_server import psi_watchdog
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 
@@ -505,6 +507,19 @@ def test_a_direct_kill_turns_off_the_restart_policy_over_the_socket(
     assert b"\r\nContent-Type: application/json\r\n" in head
     assert b"\r\nContent-Length: %d\r\n" % len(body) in head
     assert no_docker_cli == []
+
+
+def test_a_direct_kill_is_written_down_where_the_update_record_starts_the_containers(
+    tmp_path, monkeypatch, docker_socket, no_docker_cli
+):
+    """There every policy is off, so only this line keeps the model down (#1566)."""
+    monkeypatch.setattr(container_restart, "STATE", tmp_path)
+    stops = tmp_path / container_restart.STOPPED
+    stops.write_text("dreamference-stt 2026-12-24T01:00:00Z\n")
+    assert _killed_directly(tmp_path, monkeypatch)._kill() is True
+    before, line = stops.read_text().splitlines()
+    assert before == "dreamference-stt 2026-12-24T01:00:00Z"
+    assert re.fullmatch(r"test-container \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", line)
 
 
 def test_without_the_socket_the_restart_policy_goes_through_the_cli(

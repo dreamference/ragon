@@ -70,11 +70,6 @@ pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-/// Whether any node is paired with this machine: a pinned CA of one is stored. Reads a folder only.
-pub fn any(codex_home: &Path) -> bool {
-    std::fs::read_dir(codex_home.join("nodes")).is_ok_and(|nodes| nodes.flatten().any(|node| node.path().join("ca.pem").is_file()))
-}
-
 /// The certificate's text without line endings and spacing, so a CRLF copy compares equal.
 fn canonical(pem: &str) -> String {
     pem.split_whitespace().collect()

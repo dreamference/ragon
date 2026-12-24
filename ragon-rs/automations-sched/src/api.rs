@@ -820,6 +820,7 @@ impl Api {
             machine: Some(self.machine.clone()),
             thread_id,
             turn_id: None,
+            person_turns: Default::default(),
             worktree,
             branch,
             diff_stat,
@@ -908,7 +909,8 @@ impl Api {
                     }
                 }
                 Err(_) => {
-                    if wt != expected.as_path() {
+                    // The home may be reached through a symlink (macOS `/var`), so resolve what is left of the path.
+                    if crate::host::canonicalize_existing_prefix(wt) != expected {
                         return refuse("worktree");
                     }
                 }

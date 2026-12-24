@@ -3063,7 +3063,9 @@ def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     assert outcomes["turn off Wi-Fi power saving"] == "manual"
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1401: the log of a finished host fix is empty")
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the job runs as a systemd unit, which Windows has not"
+)
 def test_the_log_of_a_host_setup_job_shows_what_was_done(monkeypatch):
     import subprocess
 
@@ -3101,6 +3103,54 @@ def test_the_log_of_a_host_setup_job_shows_what_was_done(monkeypatch):
     if AdminRunner.execute_job(started["job"]) != 0:
         pytest.fail(str(AdminJobs.read(started["job"])))
     assert "Setting up sysstat" in AdminJobs.read_log_tail(started["job"], 4096)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the job runs as a systemd unit, which Windows has not"
+)
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_handler_that_prints_a_secret_leaves_nothing_in_the_jobs_log(monkeypatch, fails):
+    import subprocess
+
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.admin.runner import KEPT_OUTPUT, SECRET_OUTPUT
+    from dreamference.node.node_identity import NodeIdentity
+
+    assert not KEPT_OUTPUT & SECRET_OUTPUT
+    ran = []
+
+    def prints(inputs):
+        ran.append(inputs)
+        print("sk-SYNTHETIC-1")
+        subprocess.run(["sh", "-c", "echo sk-SYNTHETIC-2; echo sk-SYNTHETIC-3 >&2"], check=True)
+        if fails:
+            raise RuntimeError("sk-SYNTHETIC-4")
+        return {"ok": True, "summary": "The forge is on."}
+
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(AdminRunner, "forge_on", staticmethod(prints))
+    monkeypatch.setattr(
+        AdminJobs,
+        "systemctl",
+        classmethod(lambda cls, args: subprocess.CompletedProcess(list(args), 0, "active\n", "")),
+    )
+    started = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": NodeIdentity.ensure(),
+            "action": "forge.on",
+            "inputs": {},
+            "admin": {"id": "u-host", "username": "ana"},
+            "requestKey": "d" * 64,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert started["ok"], started
+    assert AdminRunner.execute_job(started["job"]) == int(fails)
+    assert ran == [{}]
+    assert AdminJobs.read_log_tail(started["job"], 4096) == ""
+    assert "SYNTHETIC" not in json.dumps(AdminJobs.read(started["job"]))
 
 
 def test_t17_a1f3_airgap_switch_persists_and_blocks_every_net_action(tmp_path, monkeypatch):

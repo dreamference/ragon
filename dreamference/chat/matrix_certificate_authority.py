@@ -21,7 +21,7 @@ from typing import Final
 from cryptography import x509
 
 from dreamference.node.service_key import set_windows_acl
-from dreamference.remote.remote_certificate_authority import CA_DAYS, RemoteCertificateAuthority
+from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_settings import RemoteSettings
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -107,31 +107,11 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
         # An existing key (a name change regenerates it at the same path) is made owner-only
         # before openssl runs, so an old explicit ACL cannot outlive the rewrite or a failure.
         cls.protect(cls.ca_key().parent, cls.ca_key())
-        result = cls._run(
-            [
-                "openssl",
-                "req",
-                "-x509",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:P-256",
-                "-nodes",
-                "-days",
-                str(CA_DAYS),
-                "-subj",
-                "/O=Ragon/CN=Ragon node Matrix CA",
-                "-keyout",
-                str(cls.ca_key()),
-                "-out",
-                str(cls.ca_certificate()),
-                "-addext",
-                "basicConstraints=critical,CA:TRUE,pathlen:0",
-                "-addext",
-                "keyUsage=critical,keyCertSign,cRLSign",
-                "-addext",
-                f"nameConstraints={cls.matrix_constraints(names)}",
-            ]
+        result = cls.make_ca(
+            "Ragon node Matrix CA",
+            cls.matrix_constraints(names),
+            cls.ca_key(),
+            cls.ca_certificate(),
         )
         if result.returncode != 0:
             LOG.error(
@@ -179,4 +159,10 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
         if certificate.is_file() and not cls.verifies(certificate):
             # Signed by the remote-access CA (or by a Matrix CA made for another name).
             certificate.unlink()
+        if cls.spells_out_its_curve(cls.ca_certificate()):
+            LOG.warning(
+                "⚠️  The homeserver's CA was made by macOS's own openssl and does not name its curve, "
+                f"so OpenSSL and Python refuse its certificates: remove {cls.ca_certificate()}, run "
+                "this again, and install the new CA on each phone."
+            )
         return super().ensure_certificate(label, names, renew_before_days)

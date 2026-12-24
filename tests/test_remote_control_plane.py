@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 import dreamference.remote.remote_control_plane as control_plane_module
+from dreamference.config import container_restart
 from dreamference.remote import RemoteControlPlane, RemoteSettings
 from dreamference.remote.remote_box import RemoteBox
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
@@ -233,7 +234,13 @@ def test_a_restart_that_docker_refuses_is_false(monkeypatch):
     assert RemoteControlPlane.restart() is False
 
 
-def test_the_geolocation_fetch_runs_on_the_default_bridge_without_a_setup_token(monkeypatch):
+@pytest.mark.parametrize("recorded", [False, True])
+def test_the_geolocation_fetch_runs_on_the_default_bridge_without_a_setup_token(
+    monkeypatch, tmp_path, recorded
+):
+    if recorded:  # update rollback is set up (#1566)
+        (tmp_path / "record.json").touch()
+    monkeypatch.setattr(container_restart, "STATE", tmp_path)
     calls = _commands(monkeypatch)
     ready = iter([False, True, True])
     monkeypatch.setattr(
@@ -245,6 +252,7 @@ def test_the_geolocation_fetch_runs_on_the_default_bridge_without_a_setup_token(
     assert run[run.index("--network") + 1] == "bridge"
     assert "--ip" not in run and "-p" not in run and "NB_SETUP_PAT_ENABLED=true" not in run
     assert run[run.index("--restart") + 1] == "no"
+    assert not any("ragon.restart" in word for word in run), "nobody starts this one again"
     assert calls[-1][:3] == ["docker", "rm", "-f"], "the container is removed once the files are in"
 
 

@@ -56,7 +56,8 @@ class WindowsPairPacker:
     def _add(self, name: str, half: int | None) -> None:
         with (self._folder / name).open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        self._entries.append(ManifestEntry(name, digest, half))
+        size = (self._folder / name).stat().st_size
+        self._entries.append(ManifestEntry(name, digest, half, size))
 
     def _flush(self, half: int, tensors: dict[str, "torch.Tensor"]) -> None:
         from safetensors import safe_open

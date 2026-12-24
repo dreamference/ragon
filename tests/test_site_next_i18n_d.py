@@ -24,6 +24,7 @@ SECTIONS = (
     "hero-demo",
     "features",
     "surfaces",
+    "desktop-app",
     "docs-map",
     "editor",
     "platforms",

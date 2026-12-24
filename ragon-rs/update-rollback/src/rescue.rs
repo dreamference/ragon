@@ -1,19 +1,50 @@
 //! The program `ragon-rescue`: it finds the installations that were set up and runs [`cli`] on each.
 
 use crate::cli::{self, Io, say};
-use crate::engine::{Engine, NOT_SET_UP};
+#[cfg(target_os = "linux")]
+use crate::containers;
+use crate::engine::{Engine, NOT_SET_UP, OFF};
+#[cfg(unix)]
+use crate::entries;
+#[cfg(target_os = "linux")]
+use crate::machine::LOCK_PATIENCE;
 use crate::machine::{Machine, PLACE, Place};
-use crate::{Folders, RECORD, Result, os};
+#[cfg(windows)]
+use crate::services;
+use crate::{Folders, RECORD, Result, files, os};
 use std::path::Path;
 
 /// One client-only installation of several.
 const USER: &str = "--user=";
-#[cfg(unix)]
+/// Which stores this version reads, and in which formats.
+const STORES: &str = "--stores";
 const START: &str = "--start=";
+/// What `ragon-containers.service` asks for.
+#[cfg(target_os = "linux")]
+pub(crate) const CONTAINERS: &str = "--containers";
+const WHICH: &str = "--which";
+const WHICH_USAGE: &str = "usage: ragon-rescue --which -- <program>";
 
 /// Run `ragon-rescue <args>` on this machine and return its exit code.
 pub fn run(args: &[&str], io: &mut Io) -> i32 {
     match Folders::here() {
+        #[cfg(windows)]
+        Ok(folders) if args.first().is_some_and(|first| first.starts_with(START)) => {
+            // Nobody sees what a service prints.
+            let mut said = Vec::new();
+            let mut inner = Io {
+                input: &mut *io.input,
+                out: &mut said,
+                terminal: false,
+            };
+            let code = run_in(&folders, os::only_administrators_write, args, &mut inner);
+            let said = String::from_utf8_lossy(&said);
+            if !said.trim().is_empty() {
+                os::log_error(said.trim());
+                say(io, said.trim());
+            }
+            code
+        }
         Ok(folders) => run_in(&folders, os::only_administrators_write, args, io),
         Err(why) => {
             say(io, &why);
@@ -30,13 +61,51 @@ pub fn run_in(
     args: &[&str],
     io: &mut Io,
 ) -> i32 {
-    #[cfg(unix)]
+    run_on(folders, trusted, &|machine| machine, args, io)
+}
+
+/// [`run_in`], on a machine whose services a test has replaced.
+pub fn run_on(
+    folders: &Folders,
+    trusted: fn(&Path) -> Result<()>,
+    replace: &dyn for<'a> Fn(Machine<'a>) -> Machine<'a>,
+    args: &[&str],
+    io: &mut Io,
+) -> i32 {
     if let [first, "--", command @ ..] = args
         && let Some(service) = first.strip_prefix(START)
     {
-        let why = start(folders, trusted, service, command).unwrap_or_else(|why| why);
-        say(io, &why);
-        return 1;
+        return start(folders, trusted, service, command).unwrap_or_else(|why| {
+            say(io, &why);
+            1
+        });
+    }
+    // An updater asks the program of the new release this.
+    if args == [STORES] {
+        say(io, &serde_json::json!(crate::known_stores()).to_string());
+        return 0;
+    }
+    if let [WHICH, rest @ ..] = args {
+        let ["--", program] = rest else {
+            say(io, WHICH_USAGE);
+            return 2;
+        };
+        let (line, code) = match which(folders, trusted, program) {
+            Ok(command) => (serde_json::json!(command).to_string(), 0),
+            Err(why) => (why, 1),
+        };
+        say(io, &line);
+        return code;
+    }
+    #[cfg(target_os = "linux")]
+    if args == [CONTAINERS] {
+        return match start_containers(folders, trusted, replace) {
+            Ok(()) => 0,
+            Err(why) => {
+                say(io, &why);
+                1
+            }
+        };
     }
     let user = args.iter().find_map(|arg| arg.strip_prefix(USER));
     let args: Vec<&str> = args
@@ -77,6 +146,8 @@ pub fn run_in(
         _ => {}
     }
     let mut code = 0;
+    let mut undone = 0;
+    let count = found.len();
     for state in found {
         // The files too: a user's own file stays theirs in a folder that was closed later.
         let read = [
@@ -87,13 +158,41 @@ pub fn run_in(
         .iter()
         .try_for_each(|path| trusted(path))
         .and_then(|()| Place::read(&state));
-        code = code.max(match read {
-            Ok(place) => one(folders, trusted, &place, &args, io),
-            Err(why) => {
-                say(io, &why);
-                1
+        let asked = read.map(|place| {
+            if args != ["--resume"] {
+                return (
+                    String::new(),
+                    one(folders, trusted, replace, &place, &args, io),
+                );
             }
+            // It asks nothing, and says what it did at the end.
+            let mut said = Vec::new();
+            let mut inner = Io {
+                input: &mut *io.input,
+                out: &mut said,
+                terminal: false,
+            };
+            let failed = one(folders, trusted, replace, &place, &args, &mut inner);
+            (String::from_utf8_lossy(&said).trim().into(), failed)
         });
+        let is_refused = match &asked {
+            Ok((line, _)) => [NOT_SET_UP, OFF].contains(&line.as_str()),
+            Err(_) => true,
+        };
+        // Its undo has ended since it was found.
+        if is_refused && files::is_gone(&state.join(RECORD)) {
+            undone += 1;
+            continue;
+        }
+        let (line, failed) = asked.unwrap_or_else(|why| (why, 1));
+        if !line.is_empty() {
+            say(io, &line);
+        }
+        code = code.max(failed);
+    }
+    if undone == count {
+        say(io, NOT_SET_UP);
+        return 1;
     }
     code
 }
@@ -101,6 +200,7 @@ pub fn run_in(
 fn one(
     folders: &Folders,
     trusted: fn(&Path) -> Result<()>,
+    replace: &dyn for<'a> Fn(Machine<'a>) -> Machine<'a>,
     place: &Place,
     args: &[&str],
     io: &mut Io,
@@ -108,24 +208,105 @@ fn one(
     let layout = place.layout(folders);
     let mut engine = Engine {
         layout: &layout,
-        host: &mut Machine {
+        host: &mut replace(Machine {
             trusted,
             ..Machine::new(folders, place)
-        },
+        }),
         enabled: place.enabled(),
     };
     cli::run(args, &mut engine, "ragon-rescue", io)
 }
 
-/// `--start=<service> -- <command line>`: what a guarded launchd definition runs, in the account of its
-/// service. Returns only if nothing was started.
-#[cfg(unix)]
+/// `--containers`: see [`Machine::start_containers_locked`]. Another run can finish the undo of an
+/// installation at any time until the lock is held, and the saved list goes with it. So the list is looked
+/// at and checked only then, and one that is gone means that nothing is left to do.
+#[cfg(target_os = "linux")]
+fn start_containers(
+    folders: &Folders,
+    trusted: fn(&Path) -> Result<()>,
+    replace: &dyn for<'a> Fn(Machine<'a>) -> Machine<'a>,
+) -> Result<()> {
+    for state in folders.installations(containers::SAVED)? {
+        // First the folder, which no undo removes: the lock is made and written in it.
+        trusted(&state)?;
+        let lock = state.join(containers::LOCK);
+        let mut held = files::wait(&lock, LOCK_PATIENCE)?;
+        let saved = state.join(containers::SAVED);
+        if files::is_gone(&saved) {
+            continue;
+        }
+        // The files too: a user's own file stays theirs in a folder that was closed later.
+        [saved, state.join(PLACE)]
+            .iter()
+            .try_for_each(|path| trusted(path))?;
+        let place = Place::read(&state)?;
+        held.sign(&lock)?;
+        replace(Machine::new(folders, &place)).start_containers_locked()?;
+    }
+    Ok(())
+}
+
+/// `--which -- <program>`: the command line that starts the installed version of the program at an old
+/// path, for one that a person starts: `ragon-admin`, the desktop app or a command of
+/// [`crate::hand_over_at_start`]. It changes nothing and takes no lock. A program of no old path is its
+/// own answer, and so is every program without a record, also when an undo removes that meanwhile.
+///
+/// On Windows every user may create the state folder, so there a record that a user could have written
+/// does not count, as in [`crate::ignored`]. Elsewhere only root makes the folder, and it is an error.
+pub(crate) fn which(
+    folders: &Folders,
+    trusted: fn(&Path) -> Result<()>,
+    program: &str,
+) -> Result<Vec<String>> {
+    let foreign = |path: &Path| cfg!(windows) && trusted(path).is_err();
+    if folders.state.exists() && foreign(&folders.state) {
+        return Ok(vec![program.into()]);
+    }
+    for state in folders.installations(RECORD)? {
+        if foreign(&state) || foreign(&state.join(RECORD)) {
+            continue;
+        }
+        let found = [
+            state.join(RECORD),
+            state.join(PLACE),
+            folders.generations.clone(),
+        ]
+        .iter()
+        .try_for_each(|path| trusted(path))
+        .and_then(|()| {
+            let layout = Place::read(&state)?.layout(folders);
+            #[cfg(unix)]
+            return entries::installed(&layout, program);
+            #[cfg(windows)]
+            services::installed(&layout, program)
+        });
+        let command = match found {
+            Ok(Some(command)) => command,
+            Ok(None) => continue,
+            Err(_) if files::is_gone(&state.join(RECORD)) => continue,
+            Err(why) => return Err(why),
+        };
+        let missing = command.iter().find(|word| {
+            // The rest of a script's first line is no path.
+            word.starts_with(&*folders.generations.to_string_lossy()) && !Path::new(word).is_file()
+        });
+        return match missing {
+            Some(word) => Err(format!("{word} is missing")),
+            None => Ok(command),
+        };
+    }
+    Ok(vec![program.into()])
+}
+
+/// `--start=<service> -- <command line>`: what a guarded service entry runs, in the account of its
+/// service. On Windows it returns when the service has ended, with its exit code; elsewhere only if
+/// nothing was started.
 fn start(
     folders: &Folders,
     trusted: fn(&Path) -> Result<()>,
     service: &str,
     args: &[&str],
-) -> Result<String> {
+) -> Result<i32> {
     let lock = format!("services/{service}.lock");
     let found = folders.installations(&lock)?;
     let state = found
@@ -139,5 +320,8 @@ fn start(
     .iter()
     .try_for_each(|path| trusted(path))?;
     let layout = Place::read(state)?.layout(folders);
-    Ok(crate::entries::start(&layout, service, args))
+    #[cfg(unix)]
+    return Err(entries::start(&layout, service, args));
+    #[cfg(windows)]
+    services::start(&layout, service, args)
 }

@@ -73,7 +73,7 @@ def command(port, *args, key=KEY, scheme="http"):
             sys.executable,
             str(COMMAND),
             "--url",
-            f"{scheme}://localhost:{port}",
+            f"{scheme}://127.0.0.1:{port}",
             "--counts",
             "5",
             *args,

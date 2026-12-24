@@ -988,6 +988,16 @@ def test_reinstalling_replaces_the_binaries_in_place(tmp_path, release_server):
     assert not [path.name for path in bin_dir.iterdir() if path.name.startswith(".")]
 
 
+def test_installing_again_ends_an_admin_update_that_could_not_be_undone(tmp_path, release_server):
+    """#1305: Admin names this as the way out, so nothing may hold up the next update after it."""
+    state = tmp_path / ".local/share/dreamference/admin"
+    state.mkdir(parents=True)
+    (state / "update-pending.json").write_text('{"installing": true}', encoding="utf-8")
+    (state / "update-status.json").write_text("{}", encoding="utf-8")
+    assert run_install(tmp_path, release_server(binaries()), "--role", "client").returncode == 0
+    assert [path.name for path in state.iterdir()] == ["update-status.json"]
+
+
 def test_an_unknown_role_is_refused_before_anything_is_downloaded(tmp_path, release_server):
     server = release_server(binaries())
     result = run_install(tmp_path, server, "--role", "server")
@@ -1715,6 +1725,25 @@ def test_a_stopped_add_to_my_cluster_goes_on_when_it_is_run_again(
         assert "✅ added to the cluster" in again.stdout
     assert ("node request --installer" in calls) is not paired
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("code", ["0", "4"])
+def test_add_to_my_cluster_works_on_a_machine_kept_off_the_network(tmp_path, release_server, code):
+    """Tracker #1455: here --no-advertise leaves out the advert only, so the request has its id."""
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        "--no-advertise",
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_ADMIN_SCRIPT": STOPPING_ADMIN, "FAKE_REQUEST": code},
+        terminal_input="2\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = admin_calls(tmp_path)
+    assert calls.index("node id") < calls.index("node request --installer")
+    assert not [call for call in calls if call.startswith("node enable")]
+    assert ("server start" in calls) == (code == "4")
+    assert not (tmp_path / ".config/dreamference/joins-cluster").exists()
 
 
 def test_a_stopped_add_to_my_cluster_can_still_become_the_first_machine(tmp_path, release_server):
@@ -2459,6 +2488,27 @@ def test_help_from_the_file_prints_its_header(tmp_path):
     header = script[: script.index("\nset -")].splitlines()[1:]
     comment = [line.removeprefix("#").removeprefix(" ") for line in header if line.startswith("#")]
     assert result.stdout.splitlines() == comment
+
+
+def test_the_installer_keeps_to_the_bash_a_mac_has():
+    """A Mac ships bash 3.2, where newer syntax fails only when its line runs (ragon-tracker#1394)."""
+    newer = {
+        "a descriptor bash picks, 4.1": r"\{[A-Za-z_]\w*\}[<>]",
+        "an associative array or a name reference, 4.0 and 4.3": r"\b(declare|local|typeset) -\w*[An]",
+        "mapfile, readarray or coproc, 4.0": r"\b(mapfile|readarray|coproc)\b",
+        "a case-changing expansion, 4.0": r"\$\{\w+(\[[^]]*\])?(\^|,)",
+        "&>> or |&, 4.0": r"&>>|\|&",
+        "wait -n, 4.3": r"\bwait -n\b",
+        "a time from printf, 4.2": r"printf .*%\([^)]*\)T",
+    }
+    found = [
+        f"install.sh:{number}: {what}: {line.strip()}"
+        for number, line in enumerate(INSTALL_SH.read_text(encoding="utf-8").splitlines(), 1)
+        if not line.lstrip().startswith("#")
+        for what, pattern in newer.items()
+        if re.search(pattern, line)
+    ]
+    assert found == []
 
 
 def test_the_docker_group_note_names_sg_only_when_the_model_used_it(tmp_path, release_server):

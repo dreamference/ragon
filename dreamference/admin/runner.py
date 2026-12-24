@@ -40,9 +40,9 @@ from dreamference.admin.enterprise import AdminEnterprise
 from dreamference.admin.jobs import (
     FINAL_STATES,
     JOB_ID,
-    NO_CANCEL_ACTIONS,
     NODE_ID,
     OPEN_STATES,
+    ROLLBACK,
     STATE_CANCELLED,
     STATE_RUNNING,
     AdminJobs,
@@ -144,6 +144,7 @@ BEFORE_THE_ACTION: Final = ("busy", "busy_now", "busy_unreadable")
 WINDOWS: Final[str] = "win32"
 NO_ROOT: Final[str] = "none"
 READ_RISK: Final[str] = "read"
+DANGER_RISK: Final[str] = "danger"
 OP_SHOW: Final[str] = "show"
 OP_AVAILABILITY: Final[str] = "availability"
 OP_CHOICES: Final[str] = "choices"
@@ -266,6 +267,9 @@ _PICK_FORBIDDEN_CHARS: Final[tuple[str, str]] = ("/", "\\")
 _IMAGE_REF_SEPARATORS: Final[tuple[str, str]] = (":", "/")
 # The marker of an input chosen from a list: `pick:<list>` or `list:pick:<list>`.
 PICK: Final[str] = "pick:"
+# Handlers that print no secret: their jobs keep a log, scrubbed as every other one is. The output of
+# any other handler is thrown away, except a backup's.
+KEPT_OUTPUT: Final[frozenset[str]] = frozenset({HOST_SETUP})
 # Actions whose output is a secret shown once: greyed until a result function of their own hands
 # the secret over through `emit_once` (a printed line would reach `log` and `summary`).
 SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
@@ -711,6 +715,11 @@ class AdminRunner:
         """The initiating admin (`id`, `username`) bound to the active runner request, if any."""
         current = cls._admin.get()
         return dict(current) if current is not None else None
+
+    @classmethod
+    def current_job(cls) -> str | None:
+        """The id of the Admin job that runs in this process, if any."""
+        return cls._job_id.get()
 
     @classmethod
     def current_step_up(cls) -> bool:
@@ -1558,6 +1567,8 @@ class AdminRunner:
             )
         finally:
             cls._admin.reset(admin_token)
+        # Asked here too, so that the request itself is refused and no job starts.
+        refusal = refusal or cls._rollback_refusal(action, inputs, request.get("stepUp"))
         if refusal is not None:
             return refusal
         changing = catalogue.effective(action, inputs, section)["risk"] != READ_RISK
@@ -1569,12 +1580,27 @@ class AdminRunner:
             "secret_fields": [
                 name for name, kind in entry["inputs"].items() if str(kind).startswith("secret")
             ],
-            "cancellable": action not in NO_CANCEL_ACTIONS,
+            "cancellable": AdminJobs.may_cancel(action, inputs),
         }
         try:
             return cls._start_bound(job_request, request.get("requestKey"), changing)
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+
+    @classmethod
+    def _rollback_refusal(
+        cls, action: str, inputs: Mapping[str, Any], raw_step: object
+    ) -> dict[str, Any] | None:
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+
+        if action != ROLLBACK:
+            return None
+        # A named version is changed as root: only after an administrator confirmed it with the password.
+        if catalogue.effective(action, inputs)["risk"] == DANGER_RISK and raw_step is not True:
+            return cls._refused(
+                "This action needs the admin's password (step-up).", refused="step_up"
+            )
+        return AdminUpdatePowerActions.rollback_refusal(inputs)
 
     @classmethod
     def _accounts_job_gate(
@@ -1935,10 +1961,14 @@ class AdminRunner:
                 cls._step_up.reset(step_token)
                 cls._admin.reset(admin_token)
 
-        private_output = isinstance(action, str) and (
-            action in SECRET_OUTPUT
-            or action in cls.HANDLERS
-            or (cls.handler(action) is not None and not action.startswith(BACKUP_PREFIX))
+        private_output = (
+            isinstance(action, str)
+            and action not in KEPT_OUTPUT
+            and (
+                action in SECRET_OUTPUT
+                or action in cls.HANDLERS
+                or (cls.handler(action) is not None and not action.startswith(BACKUP_PREFIX))
+            )
         )
         status = cls.run_job(
             job_id,
@@ -3929,10 +3959,13 @@ class AdminRunner:
     def host_check(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`host.check`: structured ok/warn/fail checks, plain explanations, and fixes (RQ-22.1)."""
         del inputs
+        from dreamference.admin.update_generations import UpdateGenerations
         from dreamference.node.node_identity import NodeIdentity
         from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 
         report = HostSafetySetup.checks()
+        helper = report.get("rootHelper")
+        rollback = UpdateGenerations.for_page(helper if isinstance(helper, Mapping) else {})
         raw_checks = report.get("checks")
         checks = raw_checks if isinstance(raw_checks, list) else []
         attention = sum(
@@ -3952,6 +3985,7 @@ class AdminRunner:
                 "ok": bool(report.get("ok")),
                 "checks": checks,
                 "rootHelper": report.get("rootHelper", {}),
+                **({"rollback": rollback} if rollback is not None else {}),
             },
         }
 

@@ -3,13 +3,14 @@
 Everything between the schedule and the chat is the built product: `ragon web serve` starts the
 scheduler, which starts the shared `ragon app-server`, which `ragon-automation-run-one` drives.
 Only the model is a stand-in. It asks for a command outside the sandbox before it answers, so the
-run ends only when nobody has to approve anything, and the chat's own approval policy is read back
-afterwards.
+run ends only when nobody has to approve anything. The chat's own approval policy is read from its
+file before, during and after the heartbeat, also when a process dies in the middle.
 
 Run with `RAGON_BIN` naming a built `ragon` that has `ragon-automation-run-one` beside it;
 `RAGON_RELEASE_GATE=1` turns a missing binary into a failure.
 """
 
+import asyncio
 import json
 import os
 import shutil
@@ -19,13 +20,14 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty, Queue
 
 import pytest
 
+from tests.remote_conform import Rpc
 from tests.test_automation_run_one_real_app_server import StandIn, event
 
 # Only a named build: the installed `ragon` may be older than this checkout.
@@ -34,6 +36,8 @@ RUNNER = "ragon-automation-run-one"
 ASK = "Remember the word heron."
 PROMPT = "Look at the build once more."
 RESULT = "The build is still green."
+HELP = "Look at the log for me."
+OWN_HELP = "Ask a helper about the log."
 
 pytestmark = [
     pytest.mark.installed_binary,
@@ -42,7 +46,11 @@ pytestmark = [
 
 
 class Model(StandIn):
-    """Asks once to leave the sandbox in a scheduled turn, then reports."""
+    """Asks once to leave the sandbox in a scheduled turn, then reports.
+
+    With `with_helper` it starts a helper chat, which asks instead, and waits for it. In a chat where
+    `OWN_HELP` was asked, that turn started the helper, and the scheduled one only writes to it.
+    """
 
     def do_GET(self):  # noqa: N802
         if self.path.startswith("/health"):
@@ -52,30 +60,59 @@ class Model(StandIn):
         else:
             super().do_GET()
 
+    def wanted_call(self, body: dict) -> tuple[str, str, dict] | None:
+        """The tool call of this answer (its id, name and arguments), if it is not the last one."""
+        items = body.get("input", [])
+        text = json.dumps(items)
+        scheduled = PROMPT in text
+        answers = {
+            item["call_id"]: item["output"]
+            for item in items
+            if item.get("type") == "function_call_output"
+        }
+        persons = OWN_HELP in text
+        if persons or (scheduled and self.server.with_helper):
+            if "call-spawn" not in answers:
+                return "call-spawn", "spawn_agent", {"message": HELP}
+            agent = json.loads(answers["call-spawn"])["agent_id"]
+            if persons and scheduled and "call-send" not in answers:
+                return "call-send", "send_input", {"target": agent, "message": "Hurry up."}
+            if not persons and "call-wait" not in answers:
+                return "call-wait", "wait_agent", {"targets": [agent], "timeout_ms": 60_000}
+            return None
+        if "call-out" in answers or not (scheduled or HELP in text):
+            return None
+        names = {tool.get("name") for tool in body.get("tools", [])}
+        tool, key = (
+            ("exec_command", "cmd") if "exec_command" in names else ("shell_command", "command")
+        )
+        arguments = {
+            key: f"touch {self.server.outside}",
+            "sandbox_permissions": "require_escalated",
+            "justification": "write outside the project",
+        }
+        return "call-out", tool, arguments
+
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         self.server.requests.append(body)
-        items = body.get("input", [])
-        scheduled = PROMPT in json.dumps(items)
-        asked = any(item.get("call_id") == "call-out" for item in items)
-        if scheduled and not asked:
-            names = {tool.get("name") for tool in body.get("tools", [])}
-            tool, key = (
-                ("exec_command", "cmd") if "exec_command" in names else ("shell_command", "command")
-            )
-            arguments = {
-                key: f"touch {self.server.outside}",
-                "sandbox_permissions": "require_escalated",
-                "justification": "write outside the project",
-            }
+        scheduled = PROMPT in json.dumps(body.get("input", []))
+        call = self.wanted_call(body)
+        if call:
+            call_id, name, arguments = call
             item = {
                 "type": "function_call",
-                "id": "fc-out",
-                "call_id": "call-out",
-                "name": tool,
+                "id": f"fc-{call_id}",
+                "call_id": call_id,
+                "name": name,
                 "arguments": json.dumps(arguments),
             }
+            if name.endswith("_agent") or name == "send_input":
+                item["namespace"] = "multi_agent_v1"
         else:
+            if scheduled:
+                self.server.asked.set()
+                self.server.go_on.wait(60)
             text = RESULT if scheduled else "I will."
             item = {
                 "type": "message",
@@ -118,9 +155,12 @@ class AppServer:
 
     def __enter__(self) -> "AppServer":
         client = {"name": "test", "title": None, "version": "0"}
-        self.request(
-            "initialize", {"clientInfo": client, "capabilities": {"experimentalApi": True}}
-        )
+        hello = {"clientInfo": client, "capabilities": {"experimentalApi": True}}
+        try:
+            self.request("initialize", hello)
+        except BaseException:
+            self.proc.kill()
+            raise
         self._send({"method": "initialized"})
         return self
 
@@ -174,7 +214,8 @@ def ragon(request) -> Path:
     import pwd  # POSIX only, so not at the top: the file is collected on Windows too.
 
     # Not under /tmp: the app-server refuses to create its helper binaries there.
-    cache = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache"
+    # Resolved: `ragon web` takes a home it finds behind a link for a second one, with its own socket.
+    cache = (Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache").resolve()
     base = Path(tempfile.mkdtemp(prefix="heartbeat-", dir=cache))
     request.addfinalizer(lambda: shutil.rmtree(base, ignore_errors=True))
     shutil.copy2(built[RAGON.name], base / "ragon")
@@ -239,81 +280,301 @@ def policies(home: Path, thread: str) -> list[str]:
     return found
 
 
-def test_a_due_heartbeat_answers_in_its_chat_with_no_client_open(ragon):
-    base = ragon.parent
-    home, work = base / "home" / ".ragon", base / "work"
-    for folder in (home, work, base / "run"):
-        folder.mkdir(parents=True, mode=0o700)
-    (home / "config.toml").write_text("[features]\nchat_heartbeats = true\n", encoding="utf-8")
-    model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
-    model.requests, model.outside = [], base / "outside"
-    threading.Thread(target=model.serve_forever, daemon=True).start()
-    env = {
-        "PATH": os.defpath,
-        "HOME": str(home.parent),
-        "CODEX_HOME": str(home),
-        "XDG_RUNTIME_DIR": str(base / "run"),
-        "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{model.server_address[1]}",
-        "DREAMFERENCE_CONFIG_PATH": str(base / "none.toml"),
-        "DREAMFERENCE_RAGON_GMAIL": "false",
-        "NO_COLOR": "1",
-    }
+class Beat:
+    """A chat that asks for approval, and `ragon web` with a heartbeat due in it."""
+
+    def __init__(self, base: Path) -> None:
+        self.ragon, self.work = base / "ragon", base / "work"
+        self.home, self.run = base / "home" / ".ragon", base / "run"
+        for folder in (self.home, self.work, self.run):
+            folder.mkdir(parents=True, mode=0o700)
+        config = "[features]\nchat_heartbeats = true\n"
+        (self.home / "config.toml").write_text(config, encoding="utf-8")
+        self.model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        self.model.requests, self.model.outside = [], base / "outside"
+        self.model.with_helper = False
+        self.model.asked, self.model.go_on = threading.Event(), threading.Event()
+        self.env = {
+            "PATH": os.defpath,
+            "HOME": str(self.home.parent),
+            "CODEX_HOME": str(self.home),
+            "XDG_RUNTIME_DIR": str(self.run),
+            "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{self.model.server_address[1]}",
+            "DREAMFERENCE_CONFIG_PATH": str(base / "none.toml"),
+            "DREAMFERENCE_RAGON_GMAIL": "false",
+            "NO_COLOR": "1",
+        }
+
+    def chat(self) -> AppServer:
+        return AppServer(self.ragon, self.work, self.env)
+
+    def policies(self) -> list[str]:
+        return policies(self.home, self.thread)
+
+    def kill(self, program: str, argument: str = "") -> None:
+        """Kills the process of this test's folder that runs `program argument`."""
+        wanted = str(self.ragon.with_name(program).resolve())
+        for entry in Path("/proc").glob("[0-9]*"):
+            with suppress(OSError):
+                arguments = (entry / "cmdline").read_text().split("\0")[1:]
+                if str((entry / "exe").readlink()) == wanted and argument in arguments:
+                    os.kill(int(entry.name), signal.SIGKILL)
+                    return
+        pytest.fail(f"{program} {argument} is not running")
+
+    def reopened(self) -> dict:
+        with self.chat() as chat:
+            return chat.request("thread/resume", {"threadId": self.thread})
+
+
+@pytest.fixture
+def beat(ragon):
+    beat = Beat(ragon.parent)
+    threading.Thread(target=beat.model.serve_forever, daemon=True).start()
+    yield beat
+    beat.model.shutdown()
+    beat.model.server_close()
+
+
+@contextmanager
+def beating(beat: Beat):
+    """Runs `ragon web`; inside, the heartbeat waits for the model's last answer."""
+    with beat.chat() as chat:
+        settings = {
+            "cwd": str(beat.work),
+            "approvalPolicy": "on-request",
+            "sandbox": "workspace-write",
+        }
+        beat.thread = chat.request("thread/start", settings)["thread"]["id"]
+        text = {"type": "text", "text": ASK, "text_elements": []}
+        chat.request("turn/start", {"threadId": beat.thread, "input": [text]})
+        chat.until("the end of the first turn", lambda m: m.get("method") == "turn/completed")
+    beat.before = beat.policies()
+    assert set(beat.before) == {"on-request"}
+
+    beat.runs = heartbeat(beat.home, beat.thread)
+    log_path = beat.ragon.with_name("web.log")
+    with log_path.open("w") as log:
+        beat.web = subprocess.Popen(
+            [beat.ragon, "web", "serve", "--port", "0"],
+            cwd=beat.work,
+            env=beat.env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
     try:
-        with AppServer(ragon, work, env) as chat:
-            settings = {
-                "cwd": str(work),
-                "approvalPolicy": "on-request",
-                "sandbox": "workspace-write",
-            }
-            thread = chat.request("thread/start", settings)["thread"]["id"]
-            text = {"type": "text", "text": ASK, "text_elements": []}
-            chat.request("turn/start", {"threadId": thread, "input": [text]})
-            chat.until("the end of the first turn", lambda m: m.get("method") == "turn/completed")
-
-        runs = heartbeat(home, thread)
-        with (base / "web.log").open("w") as log:
-            web = subprocess.Popen(
-                [ragon, "web", "serve", "--port", "0"],
-                cwd=work,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=log,
-                start_new_session=True,
-            )
-        try:
-            record = finished_run(runs, web)
-            # The runner asks for the chat's policy last; the app-server writes it a moment later.
-            deadline = time.monotonic() + 15
-            while policies(home, thread)[-1] == "never" and time.monotonic() < deadline:
-                time.sleep(0.1)
-        finally:
-            web.terminate()
-            with suppress(subprocess.TimeoutExpired):
-                web.wait(timeout=10)
-            with suppress(ProcessLookupError):
-                os.killpg(web.pid, signal.SIGKILL)
-            web.wait(timeout=5)
-            print((base / "web.log").read_text(encoding="utf-8")[-2000:])
-
-        assert record["state"] == "done", record
-        assert record["thread_id"] == thread
-        assert record["final_message"] == RESULT
-        assert record["approval_policy"] == "never"
-        assert not model.outside.exists(), "the command ran outside the sandbox unasked"
-        # The model was given the chat so far, not a new one.
-        scheduled = [json.dumps(r["input"]) for r in model.requests if PROMPT in json.dumps(r)]
-        assert scheduled and all(ASK in sent for sent in scheduled)
-
-        # The heartbeat ran at `never`; the chat goes on with the last policy written to its file.
-        written = policies(home, thread)
-        assert "never" in written and written[-1] == "on-request", written
-
-        # Opened again, the chat shows the result and asks for approval as before.
-        with AppServer(ragon, work, env) as chat:
-            chat_now = chat.request("thread/resume", {"threadId": thread})
-            assert chat_now["approvalPolicy"] == "on-request"
-            assert RESULT in json.dumps(chat_now["thread"]["turns"])
+        assert beat.model.asked.wait(90), "the heartbeat's turn never went on after its request"
+        yield
     finally:
-        model.shutdown()
-        model.server_close()
+        beat.model.go_on.set()
+        beat.web.terminate()
+        with suppress(subprocess.TimeoutExpired):
+            beat.web.wait(timeout=10)
+        with suppress(ProcessLookupError):
+            os.killpg(beat.web.pid, signal.SIGKILL)
+        beat.web.wait(timeout=5)
+        print(log_path.read_text(encoding="utf-8")[-2000:])
+
+
+def test_a_due_heartbeat_answers_in_its_chat_with_no_client_open(beat):
+    with beating(beat):
+        during = beat.policies()
+        beat.model.go_on.set()
+        record = finished_run(beat.runs, beat.web)
+
+    assert record["state"] == "done", record
+    assert record["thread_id"] == beat.thread
+    assert record["final_message"] == RESULT
+    assert record["approval_policy"] == "on-request"
+    assert not beat.model.outside.exists(), "the command ran outside the sandbox unasked"
+    # The model was given the chat so far, not a new one.
+    scheduled = [json.dumps(r["input"]) for r in beat.model.requests if PROMPT in json.dumps(r)]
+    assert scheduled and all(ASK in sent for sent in scheduled)
+
+    # The chat's stored policy was the same all along.
+    assert len(during) > len(beat.before), "the heartbeat's own turn is in the file"
+    assert set(during) == set(beat.policies()) == {"on-request"}
+
+    # Opened again, the chat shows the result and asks for approval as before.
+    chat_now = beat.reopened()
+    assert chat_now["approvalPolicy"] == "on-request"
+    assert RESULT in json.dumps(chat_now["thread"]["turns"])
+
+
+@pytest.mark.parametrize("victim", [(RUNNER,), ("ragon", "app-server")], ids=lambda v: v[-1])
+def test_a_chat_still_asks_when_its_heartbeat_is_killed_in_the_middle(beat, victim):
+    with beating(beat):
+        beat.kill(*victim)
+        # The rest goes down with it, as when the node restarts.
+        with suppress(ProcessLookupError):
+            os.killpg(beat.web.pid, signal.SIGKILL)
+
+    assert set(beat.policies()) == {"on-request"}
+    assert beat.reopened()["approvalPolicy"] == "on-request"
+
+
+def test_a_policy_chosen_in_another_client_during_a_heartbeat_stays(beat):
+    async def choose_never() -> dict:
+        client = await Rpc.attach_unix(beat.run / "ragon" / "app-server.sock")
+        try:
+            await client.initialize(experimental_api=True)
+            choice = {"threadId": beat.thread, "approvalPolicy": "never"}
+            return await client.call("thread/settings/update", choice)
+        finally:
+            await client.close()
+
+    with beating(beat):
+        answer = asyncio.run(choose_never())
+        assert "error" not in answer, answer
+        beat.model.go_on.set()
+        assert finished_run(beat.runs, beat.web)["state"] == "done"
+
+    assert beat.reopened()["approvalPolicy"] == "never"
+
+
+def test_what_a_helper_chat_of_a_heartbeat_asks_is_declined_too(beat):
+    beat.model.with_helper = True
+    with beating(beat):
+        beat.model.go_on.set()
+        assert finished_run(beat.runs, beat.web)["state"] == "done"
+
+    assert not beat.model.outside.exists(), "the command ran outside the sandbox unasked"
+    answers = [
+        item["output"]
+        for request in beat.model.requests
+        for item in request["input"]
+        if item.get("call_id") == "call-out" and item["type"] == "function_call_output"
+    ]
+    assert answers, "the helper chat never had an answer to its request"
+
+
+class Person:
+    """Somebody with the chat open: another client of the shared app-server."""
+
+    def __init__(self, beat: Beat, rpc: Rpc) -> None:
+        self.beat, self.rpc, self.asked = beat, rpc, None
+
+    async def writes(self, text: str, *until: str) -> None:
+        """Starts a turn with `text` and reads until each of the `until` messages has come."""
+        seen = len(self.rpc.log)
+        words = {"type": "text", "text": text, "text_elements": []}
+        turn = await self.rpc.call("turn/start", {"threadId": self.beat.thread, "input": [words]})
+        assert "error" not in turn, turn
+        while missing := set(until) - {message.get("method") for _, message in self.rpc.log[seen:]}:
+            assert await self.rpc.read(60), f"closed while waiting for {missing}"
+        for _, message in self.rpc.log[seen:]:
+            if str(message.get("method")).endswith("/requestApproval"):
+                self.asked = message["id"]
+
+    async def approves(self) -> None:
+        """Allows what was asked; only a request nobody else has answered still runs the command."""
+        assert not self.beat.model.outside.exists()
+        await self.rpc.send({"id": self.asked, "result": {"decision": "accept"}})
+        for _ in range(300):
+            if self.beat.model.outside.exists():
+                return
+            await asyncio.sleep(0.1)
+        pytest.fail("somebody else had answered the request")
+
+
+async def beat_while(beat: Beat, method: str, act) -> tuple[dict, Person]:
+    """One heartbeat on a shared app-server; `act(person)` runs before the runner's `method` goes on.
+
+    The runner connects through a relay here, which holds that one message back.
+    """
+    beat.model.go_on.set()
+    server, relay = beat.run / "server.sock", beat.run / "relay.sock"
+    shared = subprocess.Popen(
+        [beat.ragon, "app-server", "--listen", f"unix://{server}"],
+        cwd=beat.work,
+        env=beat.env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    held, streams = asyncio.Event(), []
+
+    async def back(source, target):
+        with suppress(OSError):
+            while data := await source.read(1 << 16):
+                target.write(data)
+                await target.drain()
+        target.close()
+
+    async def connected(reader, writer):
+        from test_model_gate_session_ws import frame, read_frame
+
+        up_reader, up_writer = await asyncio.open_unix_connection(server)
+        streams.append(asyncio.create_task(back(up_reader, writer)))
+        with suppress(asyncio.IncompleteReadError, OSError):
+            up_writer.write(await reader.readuntil(b"\r\n\r\n"))
+            while True:
+                opcode, payload = await read_frame(reader)
+                if not held.is_set() and json.loads(payload).get("method") == method:
+                    await act(person)
+                    held.set()
+                up_writer.write(frame(opcode, payload, masked=True))
+                await up_writer.drain()
+        up_writer.close()
+
+    try:
+        for _ in range(300):
+            if server.exists():
+                break
+            await asyncio.sleep(0.1)
+        rpc = await Rpc.attach_unix(server)
+        await rpc.initialize(experimental_api=True)
+        person = Person(beat, rpc)
+        settings = {
+            "cwd": str(beat.work),
+            "approvalPolicy": "on-request",
+            "sandbox": "workspace-write",
+        }
+        beat.thread = (await rpc.call("thread/start", settings))["result"]["thread"]["id"]
+        await person.writes(ASK, "turn/completed")
+        runs = heartbeat(beat.home, beat.thread)
+        async with await asyncio.start_unix_server(connected, relay):
+            runner = await asyncio.create_subprocess_exec(
+                beat.ragon.with_name(RUNNER),
+                *("run-1", "--automation", "beat"),
+                cwd=beat.work,
+                env={**beat.env, "RAGON_APP_SERVER_SOCKET": str(relay)},
+            )
+            await asyncio.wait_for(runner.wait(), 90)
+            assert held.is_set(), f"the runner never sent {method}"
+            record = json.loads((runs / "run-1.json").read_text(encoding="utf-8"))
+            await person.approves()
+            await rpc.close()
+        return record, person
+    finally:
+        shared.kill()
+        shared.wait(timeout=5)
+
+
+def test_a_turn_a_person_started_first_stays_theirs(beat):
+    async def act(person: Person) -> None:
+        await person.writes(HELP, "item/commandExecution/requestApproval")
+
+    record, person = asyncio.run(beat_while(beat, "turn/start", act))
+    assert record["state"] == "skipped", record
+    assert "joined the turn that was running" in record["skip_reason"]
+    assert record.get("turn_id") is None
+    ended = [
+        m["params"]["turn"]["status"]
+        for _, m in person.rpc.log
+        if m.get("method") == "turn/completed"
+    ]
+    assert "interrupted" not in ended
+
+
+def test_a_helper_a_person_started_stays_theirs_when_the_heartbeat_writes_to_it(beat):
+    async def act(person: Person) -> None:
+        await person.writes(OWN_HELP, "item/commandExecution/requestApproval", "turn/completed")
+
+    record, _ = asyncio.run(beat_while(beat, "thread/resume", act))
+    assert record["state"] == "done", record
+    assert record["final_message"] == RESULT
+    sent = [r for r in beat.model.requests if "call-send" in json.dumps(r["input"])]
+    assert sent, "the heartbeat never wrote to the helper"

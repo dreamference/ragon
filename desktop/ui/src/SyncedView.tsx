@@ -214,6 +214,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
       {shown.transcript.map((item, index) => <Item key={index} item={item} />)}
       {shown.live.map((item) => <Item key={item.id} item={item} streaming={item.streaming} />)}
       {view.error ? <p className="synced-error">{view.error}</p> : null}
+      {view.stopped ? <p className="planned-note" role="status">{view.stopped}</p> : null}
       {(live?.pending ?? []).map((request) => <Approval key={String(request.id)} request={request} view={view} owner={owner} control={control} answering={answering.includes(JSON.stringify(request.id))} answer={answer} />)}
       {queued.length ? (
         <ul className="synced-queued" aria-label="Messages queued">

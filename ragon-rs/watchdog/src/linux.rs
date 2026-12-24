@@ -10,87 +10,39 @@
 //! safety check alone, so the model is watched and never started. The rollback (#198) and a restart of
 //! the computer are refused.
 
-use crate::child::{self, Answer};
+use crate::child;
+use crate::local::{self, Account, LOOK, Model, PROGRAMS, RESCUE, RESTART, Tries, WEB_PORT, Web};
 use crate::program::{role, settings};
 use crate::repair::{Control, Machine, Pressure, Turn, Unit};
 use crate::service::Platform;
 use crate::shared::{self, Monitor};
-use crate::{
-    Action, Observation, RECOVERY_S, Readiness, RecoveryWindow, RequestResult, Role, Service,
-    manifest, rollback,
-};
+use crate::{Action, Observation, Readiness, RequestResult, Role, Service, manifest};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-const LOOK: Duration = Duration::from_secs(10);
-/// Longer than the node monitor waits for systemd.
-const RESTART: Duration = Duration::from_secs(60);
-const SETTLE: Duration = Duration::from_secs(30);
-const PROBE: Duration = Duration::from_secs(3);
-/// A web server that takes connections and answers none for this long hangs. A slow start is over by
-/// then, and one long pause is not a fault.
-const HUNG: Duration = Duration::from_secs(60);
-/// Requests waiting and no new token for this long, as the node monitor has it.
-const WEDGED: Duration = Duration::from_secs(60);
-/// systemd refuses a start right after the ones that used up its own tries.
-const SIGNAL_WAIT: Duration = Duration::from_secs(15);
+use std::time::Instant;
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
-const PROGRAMS: &str = ".local/share/dreamference/ragon/bin";
-const WEB_PORT: u16 = 3100;
-const ENGINE_PORT: u16 = 18000;
-const METRICS_LIMIT: usize = 256 * 1024;
 
 const SIGNAL_FILE: &str = "/etc/systemd/system/ragon-signal.service";
 const SIGNAL_PROGRAM: &str = "/usr/local/lib/ragon/ragon-signal";
-const RESCUE: &str = "/usr/local/lib/ragon-generations/ragon-rescue";
 /// The guard of update rollback starts the unit's own command from the installed version.
 const GUARDED_WEB: &str = "--start=user.ragon-web.service";
-const UPDATE_STATE: &str = "/var/lib/ragon-update";
-
-const GIB: u64 = 1 << 30;
 
 pub struct Linux {
     home: PathBuf,
     locked: Option<bool>,
-    /// Since when the web server takes connections and answers none.
-    silent: Option<Instant>,
-    signal: Signal,
+    web: Web,
+    signal: Tries,
     model: Model,
     requests: u64,
 }
 
-/// The one try that Signal gets for each incident; the account's services share theirs (N3).
-#[derive(Default)]
-struct Signal {
-    failed: Option<Instant>,
-    passing: Option<Instant>,
-    tried: bool,
-}
-
-#[derive(Default)]
-struct Model {
-    tokens: Option<f64>,
-    progress: Option<Instant>,
-}
-
-/// The installation's account, as its programs are run.
-struct Account {
-    user: u32,
-    group: u32,
-    home: PathBuf,
-}
-
-impl Account {
-    fn run(&self, command: &[&str], limit: Duration) -> Option<(i32, String)> {
-        let mut line = shared::as_account(self.user, self.group, &self.home);
-        line.extend(command.iter().map(|word| (*word).to_owned()));
-        child::run(&line, limit)
-    }
+fn as_account(account: &Account, command: &[&str]) -> Option<(i32, String)> {
+    let mut line = shared::as_account(account.user, account.group, &account.home);
+    line.extend(command.iter().map(|word| (*word).to_owned()));
+    child::run(&line, LOOK)
 }
 
 impl Monitor for Account {
@@ -112,30 +64,20 @@ impl Linux {
         Self {
             home,
             locked: None,
-            silent: None,
-            signal: Signal::default(),
+            web: Web::default(),
+            signal: Tries::default(),
             model: Model::default(),
             requests: 0,
         }
     }
 
-    /// Looked up each time. A home of the system account names no ordinary one to repair for.
     fn account(&self) -> Option<Account> {
-        if !rustix::process::geteuid().is_root() {
-            return None;
-        }
-        let home = fs::symlink_metadata(&self.home).ok()?;
-        (home.is_dir() && home.uid() != 0).then(|| Account {
-            user: home.uid(),
-            group: home.gid(),
-            home: self.home.clone(),
-        })
+        Account::of(&self.home)
     }
 
-    /// The web server runs. Only one that takes connections and stays silent hangs: a port that is
-    /// closed, or not known, proves nothing.
     fn web(&mut self, account: &Account) -> Unit {
-        let shown = account.run(
+        let shown = as_account(
+            account,
             &[
                 &format!("XDG_RUNTIME_DIR=/run/user/{}", account.user),
                 SYSTEMCTL,
@@ -145,29 +87,11 @@ impl Linux {
                 "ExecStart",
                 manifest::identity(Platform::Linux, Service::Web).name,
             ],
-            LOOK,
         );
         let port = shown
             .filter(|(code, _)| *code == 0)
             .and_then(|(_, text)| web_port(&text));
-        let answer = port.map(|port| child::get(port, "/healthz", 1, PROBE));
-        match answer {
-            Some(Answer::Said(_)) => {
-                self.silent = None;
-                Unit::Passing
-            }
-            Some(Answer::Silent) => {
-                if self.silent.get_or_insert_with(Instant::now).elapsed() >= HUNG {
-                    Unit::Hung
-                } else {
-                    Unit::Starting
-                }
-            }
-            Some(Answer::Closed) | None => {
-                self.silent = None;
-                Unit::Unknown
-            }
-        }
+        self.web.look(port)
     }
 
     fn signal(&mut self) -> Unit {
@@ -195,12 +119,8 @@ impl Linux {
     /// that looking never stands in an update's way.
     fn updating(&self) -> Option<bool> {
         let locks = fs::read_to_string("/proc/locks").ok()?;
-        let files = [
-            self.home.join(PROGRAMS).join(".install.lock"),
-            Path::new(UPDATE_STATE).join("update.lock"),
-        ];
         Some(
-            files.iter().any(|file| {
+            local::update_locks(&self.home).iter().any(|file| {
                 fs::symlink_metadata(file).is_ok_and(|file| is_locked(&locks, file.ino()))
             }),
         )
@@ -222,9 +142,7 @@ impl Machine for Linux {
     }
 
     fn now(&mut self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs())
+        local::now()
     }
 
     fn boot(&mut self) -> u64 {
@@ -245,7 +163,7 @@ impl Machine for Linux {
         match (service, unit) {
             (Service::Web, Unit::Passing) => self.web(&account),
             (Service::Web, _) => {
-                self.silent = None;
+                self.web.forget();
                 unit
             }
             _ => unit,
@@ -273,22 +191,13 @@ impl Machine for Linux {
         let id = format!("watchdog-{}-{}", self.now(), self.requests);
         let result = shared::restart(&mut account, service, unit, &id);
         if service == Service::Web {
-            self.silent = None;
+            self.web.forget();
         }
         result
     }
 
     fn settled(&mut self, service: Service) -> bool {
-        let end = Instant::now() + SETTLE;
-        loop {
-            if self.unit(service) == Unit::Passing {
-                return true;
-            }
-            if Instant::now() >= end {
-                return false;
-            }
-            thread::sleep(Duration::from_secs(1));
-        }
+        local::settled(|| self.unit(service) == Unit::Passing)
     }
 
     fn has(&mut self, control: Control) -> bool {
@@ -317,22 +226,11 @@ impl Machine for Linux {
         })
     }
 
-    /// The home's own volume: only there can the listed caches make room.
     fn disk(&mut self) -> Readiness {
         if self.account().is_none() {
             return Readiness::Unknown;
         }
-        match rustix::fs::statvfs(&self.home) {
-            Ok(disk) if disk.f_blocks > 0 => {
-                let bytes = |blocks: u64| blocks.saturating_mul(disk.f_frsize);
-                if is_full(bytes(disk.f_blocks), bytes(disk.f_bavail)) {
-                    Readiness::Failed
-                } else {
-                    Readiness::Passing
-                }
-            }
-            _ => Readiness::Unknown,
-        }
+        local::disk(&self.home)
     }
 
     fn home(&mut self) -> (PathBuf, u32) {
@@ -345,13 +243,7 @@ impl Machine for Linux {
         if self.account().is_none() {
             return Readiness::Unknown;
         }
-        let answer = child::get(ENGINE_PORT, "/metrics", METRICS_LIMIT, PROBE);
-        let Answer::Said(text) = answer else {
-            // Stopped by its owner, or down: this alone does not tell.
-            return Readiness::Unknown;
-        };
-        self.model
-            .note(&String::from_utf8_lossy(&text), Instant::now())
+        self.model.look()
     }
 
     fn start_check(&mut self) -> bool {
@@ -363,102 +255,11 @@ impl Machine for Linux {
     }
 
     fn finish(&mut self, sample: &mut Observation) {
-        match self.updating() {
-            Some(false) => rollback::observe(sample, false, &mut Rescue),
-            Some(true) => sample.window = RecoveryWindow::ManualUpdate,
-            None => sample.window = RecoveryWindow::Unknown,
-        }
-        // Whether a failed service was ever ready since the update is not recorded yet (#198), and
-        // nothing proves that a boot loads no model.
-        sample.rollback_allowed = false;
-        sample.reboot_allowed = false;
+        local::finish(sample, self.updating());
     }
 
     fn escalate(&mut self, _action: Action) -> RequestResult {
         RequestResult::Refused
-    }
-}
-
-impl Signal {
-    fn note(&mut self, unit: Unit, now: Instant) {
-        match unit {
-            Unit::Dead => {
-                self.failed.get_or_insert(now);
-                self.passing = None;
-            }
-            Unit::Passing => {
-                let since = *self.passing.get_or_insert(now);
-                self.failed = None;
-                if now.duration_since(since) >= Duration::from_secs(RECOVERY_S) {
-                    self.tried = false;
-                }
-            }
-            Unit::Off => *self = Self::default(),
-            _ => self.passing = None,
-        }
-    }
-
-    fn turn(&self, now: Instant) -> Turn {
-        match self.failed {
-            _ if self.tried => Turn::Spent,
-            Some(since) if now.duration_since(since) >= SIGNAL_WAIT => Turn::Free,
-            _ => Turn::Later,
-        }
-    }
-}
-
-impl Model {
-    /// The node monitor's passive rule: work waits and no token comes.
-    fn note(&mut self, metrics: &str, now: Instant) -> Readiness {
-        let read = |name: &str| counter(metrics, name);
-        let (Some(tokens), Some(running), Some(queued)) = (
-            read("generation_tokens_total"),
-            read("num_running_reqs"),
-            read("num_queue_reqs"),
-        ) else {
-            return Readiness::Unknown;
-        };
-        let moved = self.tokens.replace(tokens) != Some(tokens);
-        if moved || running + queued <= 0.0 {
-            self.progress = Some(now);
-        }
-        let since = *self.progress.get_or_insert(now);
-        if now.duration_since(since) >= WEDGED {
-            Readiness::Failed
-        } else {
-            Readiness::Passing
-        }
-    }
-}
-
-/// The sum of a counter over its labels, under any of the engines' names.
-fn counter(metrics: &str, name: &str) -> Option<f64> {
-    metrics
-        .lines()
-        .filter_map(|line| {
-            let (series, value) = line.trim().rsplit_once(char::is_whitespace)?;
-            let (engine, bare) = series.split('{').next()?.split_once(':')?;
-            (matches!(engine, "ragon" | "sglang" | "vllm") && bare == name)
-                .then(|| value.parse::<f64>().ok())?
-        })
-        .reduce(|sum, value| sum + value)
-}
-
-/// `ragon-rescue`, which is asked for the state of an update and nothing more.
-struct Rescue;
-
-impl rollback::Rescue for Rescue {
-    fn installed(&mut self) -> bool {
-        Path::new(RESCUE).exists() || Path::new(UPDATE_STATE).join("record.json").exists()
-    }
-
-    fn run(&mut self, arguments: &[&str]) -> Option<(i32, String)> {
-        let line: Vec<String> = [RESCUE]
-            .iter()
-            .chain(arguments)
-            .map(|word| (*word).to_owned())
-            .collect();
-        child::run(&line, LOOK)
     }
 }
 
@@ -549,11 +350,6 @@ fn low_pressure(text: &str) -> Option<bool> {
             .find_map(|word| word.strip_prefix(key)?.parse().ok())
     };
     Some(read("avg10=")? < 5.0 && read("avg60=")? < 5.0)
-}
-
-/// Below the node monitor's 15 GiB, or below a twentieth of a volume that is small.
-fn is_full(total: u64, free: u64) -> bool {
-    free < (total / 20).min(15 * GIB)
 }
 
 #[cfg(test)]

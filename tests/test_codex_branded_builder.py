@@ -627,6 +627,12 @@ def test_the_patches_stay_small():
     # Tracker #1323: 0060 starts the launcher's own Windows hooks without PowerShell. Its allowance
     # is its own size and gives the rest no extra room.
     assert sizes.pop("0060-hooks-without-shell.patch") <= 1_762
+    # Tracker #1356: 0061 lets the launcher send Windows PowerShell to a hook's folder when its name
+    # has brackets. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0061-hooks-in-bracket-folders.patch") <= 939
+    # Tracker #1260: 0063 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
+    # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
+    assert sizes.pop("0063-node-silence-in-transcript.patch") <= 397
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
@@ -981,11 +987,14 @@ def test_the_build_compiles_the_exported_copy_not_the_submodule(tmp_path):
 def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1003,11 +1012,14 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
 def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1025,11 +1037,14 @@ def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, mo
 def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1047,11 +1062,14 @@ def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path
 def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1076,11 +1094,14 @@ def test_the_delegate_binary_is_installed_beside_ragon_and_linked_onto_path():
 def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -2040,11 +2061,14 @@ def test_the_build_key_changes_when_a_launcher_file_is_renamed(tmp_path, monkeyp
 def _installed_ragon(tmp_path, monkeypatch, key="k"):
     """`ragon` and its code-mode host installed under a stamp for `key`, nothing else required."""
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: key))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -2285,6 +2309,7 @@ def _codex_build(tmp_path, monkeypatch, **steps):
     result = {**defaults, **steps}
     monkeypatch.setattr(builder_module, "BUILD_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path / "install"))
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", True)

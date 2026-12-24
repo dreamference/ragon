@@ -27,7 +27,7 @@ Only a node that is **Ready** gets new requests.
 | **Draining** | You drained it, or a job such as a benchmark or Night Shift holds it. Its running answers finish | Select **Undrain** if you drained it. After a job it comes back by itself |
 | **Down** | It does not answer, or its model server does not | Check that it is on and connected, then run `ragon-admin status` on it |
 | **Certificate not accepted** | The node or the primary refuses the other's certificate | See [A certificate is not accepted](#certificate) |
-| **Not paired** | You removed it, but it still has the cluster's keys | Switch it on and connect it, so that the primary can delete them. If the row names files instead, delete those on the node yourself |
+| **Not paired** | You removed it, but it has not confirmed that it deleted the cluster's keys | Switch it on and connect it, so that the primary can ask it again. If the row names files instead, delete those on the node yourself |
 | **Not paired yet** | An older release paired it. It works as it did before the update | Update Ragon on it, then select **Pair**. A Mac or Windows node may show **Add again** instead: its old pairing does not name this primary. Select it, and run the command that it shows on the primary |
 | **Unknown** | The primary's model server does not report the nodes | Run `ragon-admin status` on the primary |
 
@@ -115,6 +115,10 @@ request over a limit waits for two minutes at most.
 
 ### Agent runs
 
-**Admin → Settings → Server** has the field `maxAgentRuns`, for runs that start without a person at the
-keyboard. No feature of this version uses it yet, so changing it has no effect. Night Shift has
-[its own settings](../night-shift/overview.md).
+**Admin → Settings → Server** has the field `maxAgentRuns`: how many runs that start without a person at
+the keyboard may run on the primary at the same time. These are cloud tasks and automations. Runs over
+the limit wait and start in the order in which they came. A cloud task that finds no place within a day
+ends as an error. 0 leaves the number to the free memory, which can also hold runs back below your limit.
+A lower limit stops no run; it counts from the next start.
+
+Night Shift has [its own settings](../night-shift/overview.md), but its running tasks count here too.

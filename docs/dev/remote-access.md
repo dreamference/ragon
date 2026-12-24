@@ -94,6 +94,10 @@ Android's relay client also trusts only the system store, so the relay gets a pu
 - **Status:** "Relay cert: <issuer>, valid N more days, presented by the box (<name>)": a handshake with the relay's port against the system store that must present lego's current leaf.
 - **Rollback:** `remote certificate relay-off` puts the node CA's relay certificate and the box's name back.
 
+## Protected LAN pairing
+
+Run the node's code command and copy the full code, including the suffix after the dot, into `ragon node remote join --code …`. The client checks the certificate fingerprint from the suffix before sending the pairing request over TLS 1.3. Update both the node and joining client before pairing. Existing enrolments continue to work after the update.
+
 ## Live-test plan after the migration (needs a client)
 
 1. Enrol the laptop on the LAN: `ragon-admin remote code` on the node, `ragon node remote join --code …` on the laptop; `node.json` gains `remote` and no address.

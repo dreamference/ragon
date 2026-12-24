@@ -6,7 +6,7 @@
 //! - no file, `enabled = false`, an unreadable or odd file: no public listener (fail closed; an
 //!   unreadable file is said on stderr);
 //! - `[limits]` sets the numbers of PUBLIC_WEB §8 for both listeners and the sign-in; a key that is
-//!   unknown, out of range or not enforced makes the file an odd one;
+//!   unknown or out of range makes the file an odd one;
 //! - `/airgapped on` (or a level that cannot be read): no public listener, and a running one is closed
 //!   within `AIRGAP_CHECK` of the level turning on (PW-55);
 //! - with restart permission and a tunnel credential, loopback HTTP answers live HTTP-01 challenges;
@@ -93,9 +93,6 @@ const AIRGAP_CHECK: Duration = Duration::from_secs(5);
 /// How long a shutdown waits for an unwritten "off" record before it reports failure.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
 
-/// Numbers of §8 that nothing enforces yet: a setting for one is refused, never passed over in silence.
-const NOT_ENFORCED: [&str; 4] = ["turns_per_account", "body_max", "upload_file_max", "upload_account_day_max"];
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Raw {
@@ -117,9 +114,6 @@ pub struct Settings {
 }
 
 fn limits(set: toml::Table) -> Result<Config, String> {
-    if let Some(key) = NOT_ENFORCED.into_iter().find(|key| set.contains_key(*key)) {
-        return Err(format!("[limits] {key} cannot be set yet: this version does not enforce it"));
-    }
     set.try_into::<Config>().map_err(|error| error.to_string()).and_then(Config::validated).map_err(|error| format!("[limits] {error}"))
 }
 
@@ -134,7 +128,8 @@ fn limits_text(limits: &Config) -> Result<String, String> {
 /// `Ok(None)` when the page is off (no file, or `enabled = false`); `Err` with a sentence when the file
 /// is there and cannot be trusted.
 pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
-    let (bytes, meta) = match public_cert::read_input(path, false, MAX_SETTINGS) {
+    // On Windows whoever may write it stands in the access list, which `private` judges.
+    let (bytes, meta) = match public_cert::read_input(path, cfg!(windows), MAX_SETTINGS) {
         Ok(input) => input,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", path.display())),
@@ -163,12 +158,33 @@ pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
     Ok(Some(Settings { name: raw.name, staging: raw.staging, limits }))
 }
 
-/// Rewrites the setting as `enabled = false` (name, authority and limits kept), by one rename, mode 0600: after
-/// the air gap closed the page, a restart must not reopen it (PW-55); only `enable` turns it on again.
+/// Rewrites the setting as `enabled = false` (name, authority and limits kept): after the air gap closed the
+/// page, a restart must not reopen it (PW-55); only `enable` turns it on again.
 pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> {
-    use std::io::Write;
     let limits = limits_text(&settings.limits)?;
     let text = format!("enabled = false\nname = \"{}\"\nstaging = {}\n{limits}", settings.name, settings.staging);
+    rewrite(path, &text)
+}
+
+/// In place on Windows, where a new file would take its access list from the folder and
+/// `read_settings` could refuse it. The handle written through is the one that was checked, and
+/// nothing changes before the check. Text cut short by a crash is no setting, so it opens nothing.
+#[cfg(windows)]
+fn rewrite(path: &Path, text: &str) -> Result<(), String> {
+    use crate::windows_access::{Readers, open};
+    use std::io::Write;
+    let mut file = match open(path, Readers::OwnAndMachine) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()), // absent is off
+        opened => opened.map_err(|error| format!("{}: {error}", path.display()))?,
+    };
+    let written = file.set_len(0).and_then(|()| file.write_all(text.as_bytes())).and_then(|()| file.sync_all());
+    written.map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// By one rename, mode 0600.
+#[cfg(not(windows))]
+fn rewrite(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
     let folder = path.parent().ok_or("no folder")?;
     let temporary = folder.join(format!(".web-public-{}-{}", std::process::id(), rand::random::<u64>()));
     let mut options = std::fs::OpenOptions::new();
@@ -181,7 +197,7 @@ pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> 
     let mut file = options.open(&temporary).map_err(|error| error.to_string())?;
     let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all())
         .and_then(|()| std::fs::rename(&temporary, path))
-        .and_then(|()| std::fs::File::open(folder)?.sync_all());
+        .and_then(|()| sync_folder(folder));
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temporary);
         return Err(format!("{}: {error}", path.display()));
@@ -189,10 +205,17 @@ pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> 
     Ok(())
 }
 
+/// Makes a rename or removal in `folder` durable.
+#[cfg(not(windows))]
+fn sync_folder(folder: &Path) -> std::io::Result<()> {
+    std::fs::File::open(folder)?.sync_all()
+}
+
 /// Records the page as off, durably: `persist_disabled`, and when that cannot be written (a full disk
 /// fails the temporary file) the setting is removed instead. An absent file is off, and only `enable`
 /// writes it again, so a restart cannot reopen the page from the old `enabled = true`. Err only when
 /// neither worked.
+#[cfg(not(windows))]
 pub fn record_off(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Err(write_error) = persist_disabled(path, settings) {
         match std::fs::remove_file(path) {
@@ -201,9 +224,17 @@ pub fn record_off(path: &Path, settings: &Settings) -> Result<(), String> {
             Err(error) => return Err(format!("{write_error}; and the setting could not be removed: {error}")),
         }
         let parent = path.parent().ok_or("no settings folder")?;
-        std::fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|error| error.to_string())?;
+        sync_folder(parent).map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// Records the page as off: `persist_disabled` alone. A setting that is no longer the private file
+/// this page started from is left as it is, neither written nor removed: `read_settings` refuses it
+/// and the start permission is spent, so a restart does not reopen the page.
+#[cfg(windows)]
+pub fn record_off(path: &Path, settings: &Settings) -> Result<(), String> {
+    persist_disabled(path, settings)
 }
 
 /// The names the internet page serves, for the server to answer to behind the sign-in: the

@@ -2373,6 +2373,18 @@
    "perNode": false
   },
   {
+   "page": "updates",
+   "id": "updates.rollback",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "updates",
+   "id": "updates.rollback-check",
+   "kind": "control",
+   "perNode": false
+  },
+  {
    "page": "usage",
    "id": "node.user.usage",
    "kind": "action",
@@ -9132,7 +9144,20 @@
     "authority": "Admin"
    },
    "risk": "risky",
-   "when": [],
+   "when": [
+    {
+     "field": "installed",
+     "present": true,
+     "risk": "danger",
+     "keyRefused": true
+    },
+    {
+     "field": "previous",
+     "present": true,
+     "risk": "danger",
+     "keyRefused": true
+    }
+   ],
    "inputs": {
     "nodes": {
      "kind": "list:pick:node.list",
@@ -9140,6 +9165,20 @@
      "pageOnly": false,
      "help": "",
      "helpKey": "update.rollback.nodes"
+    },
+    "installed": {
+     "kind": "id",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "update.rollback.installed"
+    },
+    "previous": {
+     "kind": "id",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "update.rollback.previous"
     }
    },
    "scope": "node",
@@ -9155,7 +9194,26 @@
     "kind": "click",
     "effect": "page",
     "cancel": true,
-    "destructive": false
+    "destructive": false,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    },
+    "typedWhen": [
+     {
+      "field": "installed",
+      "present": true,
+      "risk": "danger",
+      "keyRefused": true
+     },
+     {
+      "field": "previous",
+      "present": true,
+      "risk": "danger",
+      "keyRefused": true
+     }
+    ]
    },
    "undo": null,
    "proposable": false,
@@ -18748,12 +18806,12 @@
   },
   {
    "path": "advisor setup",
-   "help": "Measure the link, fetch this box's half of the model, switch to text-only",
+   "help": "Measure the link, download the model (every box keeps all its weight files), switch to text-only. Needs the Advisor's engine program, which releases do not include yet: without it, setup says so and changes nothing",
    "options": [
     {
      "name": "--half",
      "dest": "half",
-     "help": "Which half of the model this box fetches (0 or 1)",
+     "help": "Which half of the model this box runs (0 or 1)",
      "choices": [
       "0",
       "1"
@@ -19256,7 +19314,7 @@
     {
      "name": "--narrow-ca",
      "dest": "narrow_ca",
-     "help": "Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again"
+     "help": "Remake a wide (pre-0.9.11) CA, or one that does not name its curve, constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again"
     },
     {
      "name": "--box-only",
@@ -19562,6 +19620,63 @@
      "name": "user",
      "dest": "user",
      "help": "The account name"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public name",
+   "help": "A name under the project's domain (off by default: `[features] public_names`)",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "web public name claim",
+   "help": "Claim a name for the relay box; names are public",
+   "options": [
+    {
+     "name": "name",
+     "dest": "name",
+     "help": "3 to 32 letters, digits and hyphens"
+    },
+    {
+     "name": "--address",
+     "dest": "address",
+     "help": "The relay box's public IP address"
+    },
+    {
+     "name": "--service",
+     "dest": "service",
+     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public name update",
+   "help": "Tell the name service the relay box's new address",
+   "options": [
+    {
+     "name": "--address",
+     "dest": "address",
+     "help": "The relay box's public IP address"
+    },
+    {
+     "name": "--service",
+     "dest": "service",
+     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public name release",
+   "help": "Give the name back, or give up a claim that was never answered",
+   "options": [
+    {
+     "name": "--service",
+     "dest": "service",
+     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
     }
    ],
    "action": null

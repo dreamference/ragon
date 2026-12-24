@@ -2,12 +2,18 @@
 //! Platform adapters supply trusted local probes and execute typed requests.
 
 pub mod alert;
-#[cfg(target_os = "linux")]
 mod child;
 pub mod console;
+#[cfg(unix)]
+mod install;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod launchd;
 mod ledger;
 #[cfg(target_os = "linux")]
 mod linux;
+mod local;
+#[cfg(target_os = "macos")]
+mod mac;
 pub mod manifest;
 mod policy;
 pub mod program;
@@ -17,9 +23,13 @@ pub mod rollback;
 pub mod service;
 pub mod shared;
 pub mod status;
+#[cfg(any(windows, test))]
+mod windows;
 
 pub use ledger::FileLedger;
 pub use policy::*;
+#[cfg(windows)]
+pub use windows::install::program as installed_program;
 
 use serde::Deserialize;
 use std::io;

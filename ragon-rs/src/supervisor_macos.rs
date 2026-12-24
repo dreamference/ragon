@@ -26,6 +26,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         };
         let proj = std::env::var(crate::mac_engine::PROJ_ENV).ok();
         let mode = std::env::var(crate::mac_engine::MODE_ENV).ok();
+        let typed = args;
         let args = match crate::mac_engine::with_engine(
             args,
             crate::mac_engine::memory_gb,
@@ -45,11 +46,19 @@ pub fn run_cli(args: &[String]) -> i32 {
                 return 2;
             }
         };
-        match ragon_supervisor::cli::parse(&args) {
+        // A command the supervisor names repeats what was typed, not the engine added above.
+        match crate::mac_engine::options(typed, &args, proj.as_deref(), mode.as_deref()) {
             Ok(opts) if opts.command == "run" => {
-                ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(&opts))
+                // Making the hooks opens the pairing socket anew, also under a daemon that runs.
+                ragon_supervisor::cli::serve_if_allowed(&opts, || {
+                    ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(&opts))
+                })
             }
-            _ => ragon_supervisor::cli::run(&args),
+            Ok(opts) => {
+                let serve = || ragon_supervisor::cli::run_parsed(&opts);
+                and_the_web_servers(&opts.command, serve, ragon_web_server::old_servers::restart_replaced, &mut std::io::stdout())
+            }
+            Err(_) => ragon_supervisor::cli::run(&args),
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -58,6 +67,20 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("`ragon server` here is the Mac node's supervisor; it runs on macOS only.");
         2
     }
+}
+
+/// Runs `serve`, and after a command that may start this program for the first time since an update also
+/// `restart`, whose lines go to `out`. The updater runs `server start` with the new program even when it
+/// is the version before itself, so the first update restarts the old program's web servers too (#1486).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the rule is tested everywhere, used on macOS"))]
+fn and_the_web_servers(command: &str, serve: impl FnOnce() -> i32, restart: impl FnOnce() -> Vec<String>, out: &mut dyn std::io::Write) -> i32 {
+    let code = serve();
+    if matches!(command, "start" | "install") {
+        for line in restart() {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+    code
 }
 
 /// The web UI's port on a node (`ragon web`'s default).
@@ -120,6 +143,8 @@ mod mac {
     /// The Mac node's hooks for `server run`.
     pub struct MacNode {
         home: PathBuf,
+        /// Where the pin of the node's primary is kept.
+        kept: PathBuf,
         port: u16,
         web: bool,
         advertised: Option<Advertisement>,
@@ -129,11 +154,31 @@ mod mac {
 
     impl MacNode {
         pub fn new(opts: &ragon_supervisor::cli::Options) -> Self {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            MacNode::at(std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(), opts)
+        }
+
+        /// The node of the account whose home is `home`.
+        fn at(home: PathBuf, opts: &ragon_supervisor::cli::Options) -> Self {
             let web = ragon_web_server::cli::advertised_web(&home);
             crate::node_link::keep_for_paired_account(&home, opts);
             let doors = crate::node_link::doors(&home, opts);
-            MacNode { home, port: opts.port, web, advertised: None, registration: None, doors }
+            let kept = crate::node_link::kept_in(&home, opts).to_path_buf();
+            MacNode { home, kept, port: opts.port, web, advertised: None, registration: None, doors }
+        }
+
+        /// What the node advertises in this state ([`super::advertisement`]), with its cluster.
+        fn announced(&self, state: &str, admitting: bool) -> Option<Advertisement> {
+            let node_id = std::fs::read_to_string(self.home.join(".config/dreamference/node-id")).ok();
+            super::advertisement(
+                node_id.as_deref(),
+                crate::update::RAGON_VERSION.unwrap_or(""),
+                self.port,
+                self.web,
+                ragon_web_server::cli::overlay_name(&self.home),
+                state,
+                admitting,
+            )
+            .map(|ad| ad.in_cluster(&self.kept))
         }
     }
 
@@ -167,17 +212,7 @@ mod mac {
 
         fn on_state(&mut self, state: &str, admitting: bool) {
             self.doors.admit(admitting);
-            let node_id = std::fs::read_to_string(self.home.join(".config/dreamference/node-id")).ok();
-            let ad = super::advertisement(
-                node_id.as_deref(),
-                crate::update::RAGON_VERSION.unwrap_or(""),
-                self.port,
-                self.web,
-                ragon_web_server::cli::overlay_name(&self.home),
-                state,
-                admitting,
-            )
-            .map(|ad| ad.in_cluster(&self.home));
+            let ad = self.announced(state, admitting);
             if ad == self.advertised {
                 return;
             }
@@ -195,10 +230,50 @@ mod mac {
             self.advertised = ad;
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        /// The pin is where the installed service keeps it, not in its account's home.
+        #[test]
+        fn an_installed_node_announces_the_primary_it_follows() {
+            let root = std::path::Path::new("/tmp").join(format!("ragon-announce-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let (home, state) = (root.join("home"), root.join("state"));
+            for folder in [&home, &state] {
+                std::fs::create_dir_all(folder.join(".config/dreamference")).unwrap();
+            }
+            std::fs::write(home.join(".config/dreamference/node-id"), "node-m\n").unwrap();
+            let words = ["run", "--service", "--state-dir", state.to_str().unwrap(), "--", "/x/ragon-serve"];
+            let opts = ragon_supervisor::cli::parse(&words.map(String::from)).unwrap();
+            let node = super::MacNode::at(home, &opts);
+            let follows = || node.announced("healthy", true).expect("a node with an id").follows;
+            assert_eq!(follows(), None);
+            std::fs::write(ragon_remote_node::primary_pin::path(&state), "Primary-Node: primary-p\nkey").unwrap();
+            assert_eq!(follows().as_deref(), Some("primary-p"));
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_first_start_after_an_update_restarts_the_web_servers() {
+        for (command, wanted) in [("start", "restarted\n"), ("install", "restarted\n"), ("status", ""), ("stop", ""), ("uninstall", "")] {
+            let (mut out, started) = (Vec::new(), std::cell::Cell::new(false));
+            let serve = || {
+                started.set(true);
+                3
+            };
+            let restart = || {
+                assert!(started.get(), "the node comes first");
+                vec!["restarted".to_string()]
+            };
+            assert_eq!(super::and_the_web_servers(command, serve, restart, &mut out), 3, "{command}");
+            assert_eq!(String::from_utf8(out).unwrap(), wanted, "{command}");
+        }
+    }
+
     #[test]
     fn a_bad_call_exits_2_everywhere() {
         // macOS: the usage (`--help` is not a command); elsewhere: the "macOS only" notice.

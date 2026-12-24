@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Final
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.service_key import set_windows_acl
@@ -33,6 +34,22 @@ LOG: Final[logging.Logger] = logging.getLogger(__name__)
 CA_DAYS: Final[int] = 3650
 # The ceiling Apple's and the browsers' stores accept for a server certificate.
 LEAF_DAYS: Final[int] = 825
+# A P-256 key that names its curve: macOS's own openssl (LibreSSL) can write the curve's numbers
+# instead, and OpenSSL refuses such a chain. `ecparam` makes it because LibreSSL 2.8.3 (macOS 12.3)
+# has no working `-pkeyopt ec_paramgen_curve`; `pkcs8` puts it in the form `req -newkey` writes,
+# the one `ragon node` reads.
+NEW_EC_KEY: Final[tuple[str, ...]] = (
+    "openssl",
+    "ecparam",
+    "-name",
+    "prime256v1",
+    "-param_enc",
+    "named_curve",
+    "-genkey",
+    "-noout",
+)
+# The object identifier `prime-field`, encoded: only a key that spells its curve out holds it.
+PRIME_FIELD: Final[bytes] = bytes.fromhex("06072a8648ce3d0101")
 
 
 class RemoteCertificateAuthority:
@@ -148,38 +165,87 @@ class RemoteCertificateAuthority:
         Returns:
             bool: Whether openssl made them.
         """
-        result = cls._run(
-            [
-                "openssl",
-                "req",
-                "-x509",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:P-256",
-                "-nodes",
-                "-days",
-                str(CA_DAYS),
-                "-subj",
-                "/O=Ragon/CN=Ragon node CA",
-                "-keyout",
-                str(key),
-                "-out",
-                str(certificate),
-                "-addext",
-                "basicConstraints=critical,CA:TRUE,pathlen:0",
-                "-addext",
-                "keyUsage=critical,keyCertSign,cRLSign",
-                "-addext",
-                f"nameConstraints={cls.constraints(hosts)}",
-            ]
-        )
+        result = cls.make_ca("Ragon node CA", cls.constraints(hosts), key, certificate)
         if result.returncode != 0:
             LOG.error(f"❌ openssl could not make the node's CA: {result.stderr.strip()[:300]}")
             return False
         key.chmod(0o600)
         set_windows_acl(key, private=True)
         return True
+
+    @classmethod
+    def make_key(cls, key: Path) -> subprocess.CompletedProcess:
+        """Makes a P-256 key that names its curve, as PKCS#8.
+
+        Args:
+            key: Where it is written; the folder is already private.
+
+        Returns:
+            subprocess.CompletedProcess: The last openssl run; its exit code says whether it worked.
+        """
+        made = cls._run(list(NEW_EC_KEY))
+        if made.returncode != 0:
+            return made
+        return cls._run(["openssl", "pkcs8", "-topk8", "-nocrypt", "-out", str(key)], made.stdout)
+
+    @classmethod
+    def make_ca(
+        cls, name: str, constraints: str, key: Path, certificate: Path
+    ) -> subprocess.CompletedProcess:
+        """Makes a CA key and its self-signed certificate.
+
+        The extensions are in a file: `req -addext` does not exist in LibreSSL 2.8.3 (macOS 12.3).
+
+        Args:
+            name: The CA's common name.
+            constraints: The value of its `nameConstraints`.
+            key: Where the private key is written.
+            certificate: Where the certificate is written.
+
+        Returns:
+            subprocess.CompletedProcess: The last openssl run; its exit code says whether it worked.
+        """
+        made = cls.make_key(key)
+        if made.returncode != 0:
+            return made
+        config = key.parent / "ca.cnf"
+        config.write_text(
+            "\n".join(
+                [
+                    "[req]",
+                    "distinguished_name = name",
+                    "x509_extensions = ca",
+                    "[name]",
+                    "[ca]",
+                    "basicConstraints = critical,CA:TRUE,pathlen:0",
+                    "keyUsage = critical,keyCertSign,cRLSign",
+                    f"nameConstraints = {constraints}",
+                    "subjectKeyIdentifier = hash",
+                    "authorityKeyIdentifier = keyid:always",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        return cls._run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-new",
+                "-sha256",
+                "-config",
+                str(config),
+                "-key",
+                str(key),
+                "-days",
+                str(CA_DAYS),
+                "-subj",
+                f"/O=Ragon/CN={name}",
+                "-out",
+                str(certificate),
+            ]
+        )
 
     @classmethod
     def permitted_names(cls) -> list[str] | None:
@@ -241,6 +307,36 @@ class RemoteCertificateAuthority:
         return (
             "remote-access CA is wide (pre-0.9.11): run "
             f"`ragon-admin remote setup {dns_name} --narrow-ca`"
+        )
+
+    @classmethod
+    def spells_out_its_curve(cls, path: Path) -> bool:
+        """Whether a certificate's key holds the curve's numbers instead of its name.
+
+        Args:
+            path: The certificate file.
+
+        Returns:
+            bool: False when there is no such certificate or it cannot be read.
+        """
+        certificate = cls.read_certificate(path)
+        return certificate is not None and PRIME_FIELD in certificate.tbs_certificate_bytes
+
+    @classmethod
+    def curve_notice(cls, dns_name: str) -> str:
+        """What `remote setup` says about a CA whose key does not name its curve.
+
+        Args:
+            dns_name: The control plane's name.
+
+        Returns:
+            str: The warning, with the exact command.
+        """
+        return (
+            "the node's CA was made by macOS's own openssl and does not name its curve, so "
+            "OpenSSL and Python refuse its certificates: run "
+            f"`ragon-admin remote setup {dns_name} --narrow-ca`; every enrolled client must "
+            "then join again"
         )
 
     @classmethod
@@ -346,23 +442,21 @@ class RemoteCertificateAuthority:
         # Both are made beside the pair in use and replace it only once signed: a failed signing
         # leaves the old key with its own certificate.
         new_key, new_certificate = folder / f"{label}.key.new", folder / f"{label}.crt.new"
-        made = cls._run(
-            [
-                "openssl",
-                "req",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:P-256",
-                "-nodes",
-                "-subj",
-                f"/O=Ragon/CN={names[0]}",
-                "-keyout",
-                str(new_key),
-                "-out",
-                str(request),
-            ]
-        )
+        made = cls.make_key(new_key)
+        if made.returncode == 0:
+            made = cls._run(
+                [
+                    "openssl",
+                    "req",
+                    "-new",
+                    "-key",
+                    str(new_key),
+                    "-subj",
+                    f"/O=Ragon/CN={names[0]}",
+                    "-out",
+                    str(request),
+                ]
+            )
         if made.returncode != 0:
             LOG.error(f"❌ openssl could not make the {label} key: {made.stderr.strip()[:300]}")
             return None
@@ -383,6 +477,8 @@ class RemoteCertificateAuthority:
                 "openssl",
                 "x509",
                 "-req",
+                # LibreSSL signs with SHA-1 unasked, and OpenSSL refuses such a certificate.
+                "-sha256",
                 "-in",
                 str(request),
                 "-CA",
@@ -411,7 +507,7 @@ class RemoteCertificateAuthority:
     def ensure_certificate(
         cls, label: str, names: list[str], renew_before_days: int = 60
     ) -> tuple[Path, Path] | None:
-        """Keeps a server certificate for `names`, issuing a new one when it is due.
+        """Keeps a server certificate for `names`; one that is due, or signed with SHA-1, is issued again.
 
         Args:
             label: The file name under `certs/` (`matrix`).
@@ -428,7 +524,7 @@ class RemoteCertificateAuthority:
             expires = cls.expiry(certificate)
             parsed = cls.read_certificate(certificate)
             covered = False
-            if parsed is not None:
+            if parsed is not None and not isinstance(parsed.signature_hash_algorithm, hashes.SHA1):
                 try:
                     san = parsed.extensions.get_extension_for_class(x509.SubjectAlternativeName)
                     present = {n.lower() for n in san.value.get_values_for_type(x509.DNSName)}

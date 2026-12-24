@@ -5,7 +5,11 @@ use std::io;
 use std::path::Path;
 
 #[cfg(unix)]
+pub use unix::is_administrator;
+#[cfg(unix)]
 pub(crate) use unix::*;
+#[cfg(windows)]
+pub use windows::is_administrator;
 #[cfg(windows)]
 pub(crate) use windows::*;
 
@@ -27,6 +31,24 @@ pub fn only_administrators_write(itself: &Path) -> crate::Result<()> {
 pub(crate) fn replace(new: &Path, path: &Path) -> io::Result<()> {
     rename(new, path)?;
     path.parent().map_or(Ok(()), sync_folder)
+}
+
+/// An account of this machine.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Debug)]
+pub struct Account {
+    pub name: String,
+    pub user: u32,
+    pub group: u32,
+    pub home: std::path::PathBuf,
+}
+
+/// A running program.
+pub(crate) struct Program {
+    pub id: u32,
+    pub parent: u32,
+    pub path: std::path::PathBuf,
 }
 
 #[cfg(unix)]
@@ -59,6 +81,19 @@ mod unix {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
+    }
+
+    /// To read and write, and made if it is not there. A pipe does not wait for its other end.
+    pub(crate) fn open_or_make_not_followed(path: &Path) -> io::Result<File> {
+        private(
+            OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .read(true),
+        )
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
     }
 
     /// As [`open_not_followed`], for a path whose folders belong to a user: on a Mac no link in it is
@@ -111,15 +146,25 @@ mod unix {
         pub parents: bool,
     }
 
-    /// `SF_IMMUTABLE`: not even root writes, and only root takes it away.
+    /// `SF_IMMUTABLE`, on Linux `FS_IMMUTABLE_FL`: not even root writes, and only root takes it away.
     pub(crate) const FENCE: Fence = Fence {
-        flag: 0x2_0000,
+        flag: if cfg!(target_os = "linux") {
+            0x10
+        } else {
+            0x2_0000
+        },
         parents: false,
     };
     /// `UF_IMMUTABLE` does the same for the owner, who may set it without being root.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) const TEST_FENCE: Fence = Fence {
         flag: 0x2,
+        parents: false,
+    };
+    /// `FS_NODUMP_FL`: the owner may set it. It closes nothing, so it shows only that every file has it.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) const TEST_FENCE: Fence = Fence {
+        flag: 0x40,
         parents: false,
     };
 
@@ -187,32 +232,105 @@ mod unix {
         Ok(())
     }
 
-    /// Linux has a flag too; its set-up is not written yet (#216).
-    #[cfg(not(target_os = "macos"))]
-    pub(crate) use elsewhere::*;
-    #[cfg(not(target_os = "macos"))]
-    mod elsewhere {
+    #[cfg(target_os = "linux")]
+    pub(crate) use linux::*;
+    #[cfg(target_os = "linux")]
+    mod linux {
         use super::*;
 
-        fn none<T>() -> io::Result<T> {
-            Err(io::ErrorKind::Unsupported.into())
+        /// Itself and not what a link leads to. `None`: the kernel keeps no flags for it, as for a link.
+        fn open_itself(path: &Path) -> io::Result<Option<File>> {
+            let kind = fs::symlink_metadata(path)?;
+            if !kind.is_file() && !kind.is_dir() {
+                return Ok(None);
+            }
+            let mut options = OpenOptions::new();
+            options
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            options.open(path).map(Some)
         }
-        pub(crate) fn is_fenced(_: &Path, fence: Fence, _: bool) -> io::Result<bool> {
-            let _ = fence.flag;
-            none()
+
+        fn flags(file: &File) -> io::Result<u32> {
+            let mut flags: libc::c_uint = 0;
+            // SAFETY: the kernel writes one `int` to `flags`, which lives through the call.
+            match unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETFLAGS, &raw mut flags) } {
+                0 => Ok(flags),
+                _ => Err(io::Error::last_os_error()),
+            }
         }
-        pub(crate) fn fence(_: &Path, _: Fence, _: bool, _: bool) -> io::Result<()> {
-            none()
+
+        /// Nobody can replace a link in a closed folder, so there it is closed as well.
+        pub(crate) fn is_fenced(path: &Path, fence: Fence, _whole: bool) -> io::Result<bool> {
+            match (open_itself(path)?, path.parent()) {
+                (Some(file), _) => Ok(flags(&file)? & fence.flag != 0),
+                (None, Some(folder)) => is_fenced(folder, fence, true),
+                (None, None) => Ok(false),
+            }
         }
-        pub(crate) fn can_fence(_: &Path) -> io::Result<bool> {
-            Ok(false)
+
+        pub(crate) fn fence(path: &Path, fence: Fence, whole: bool, on: bool) -> io::Result<()> {
+            let Some(file) = open_itself(path)? else {
+                return if on && !is_fenced(path, fence, whole)? {
+                    Err(io::Error::other("is a link in an open folder"))
+                } else {
+                    Ok(())
+                };
+            };
+            let now = flags(&file)?;
+            let wanted = if on {
+                now | fence.flag
+            } else {
+                now & !fence.flag
+            };
+            // SAFETY: the kernel reads one `int` from `wanted`, which lives through the call.
+            if wanted != now
+                && unsafe {
+                    libc::ioctl(file.as_raw_fd(), libc::FS_IOC_SETFLAGS, &raw const wanted)
+                } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         }
-        pub(crate) fn sync_volume(_: &Path) -> io::Result<()> {
-            none()
+
+        /// The file systems that keep the flag, while they can be written.
+        pub(crate) fn can_fence(path: &Path) -> io::Result<bool> {
+            const F2FS: u32 = 0xF2F5_2010;
+            const KEEP: [u32; 4] = [
+                libc::EXT4_SUPER_MAGIC as u32,
+                libc::XFS_SUPER_MAGIC as u32,
+                libc::BTRFS_SUPER_MAGIC as u32,
+                F2FS,
+            ];
+            let Some(file) = open_itself(path)? else {
+                return Ok(false);
+            };
+            // SAFETY: zeroed ones are valid, and the calls fill them.
+            let (mut data, mut mount): (libc::statfs, libc::statvfs) =
+                unsafe { std::mem::zeroed() };
+            // SAFETY: the descriptor is open for as long as `file` lives.
+            if unsafe { libc::fstatfs(file.as_raw_fd(), &raw mut data) } != 0
+                || unsafe { libc::fstatvfs(file.as_raw_fd(), &raw mut mount) } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let open = mount.f_flag & libc::ST_RDONLY == 0;
+            Ok(open && KEEP.contains(&(data.f_type as u32)))
+        }
+
+        /// Returns when everything written to the volume of `path` survives loss of power.
+        pub(crate) fn sync_volume(path: &Path) -> io::Result<()> {
+            let file = File::open(path)?;
+            // SAFETY: the descriptor is open for as long as `file` lives.
+            match unsafe { libc::syncfs(file.as_raw_fd()) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
         }
     }
 
-    pub(crate) fn is_administrator() -> bool {
+    pub fn is_administrator() -> bool {
         // SAFETY: it has no arguments and cannot fail.
         unsafe { libc::geteuid() == 0 }
     }
@@ -257,12 +375,192 @@ mod unix {
         }
         if let Some(account) = account {
             let name = std::ffi::CString::new(account)?;
-            // SAFETY: `name` ends with a zero; the result is read before the next call.
-            let user = unsafe { libc::getpwnam(name.as_ptr()).as_ref() };
-            let user = user.ok_or_else(|| io::Error::other(format!("no account {account}")))?;
-            std::os::unix::fs::chown(path, Some(user.pw_uid), None)?;
+            // SAFETY: `name` ends with a zero, and the rest is as `account` asks.
+            let user = self::account(|found, text, size, result| unsafe {
+                libc::getpwnam_r(name.as_ptr(), found, text, size, result)
+            })?
+            .ok_or_else(|| io::Error::other(format!("no account {account}")))?;
+            std::os::unix::fs::chown(path, Some(user.user), None)?;
         }
         fs::set_permissions(path, Permissions::from_mode(0o600))
+    }
+
+    /// The account that owns `path`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn account_of(path: &Path) -> io::Result<Account> {
+        let user = fs::metadata(path)?.uid();
+        // SAFETY: as `account` asks.
+        account(|found, text, size, result| unsafe {
+            libc::getpwuid_r(user, found, text, size, result)
+        })?
+        .ok_or_else(|| io::Error::other("its owner has no account"))
+    }
+
+    /// The account that `look` finds. The plain calls answer in one place for the whole process, so
+    /// another thread could put a different account there before it is read.
+    fn account(
+        look: impl Fn(
+            *mut libc::passwd,
+            *mut libc::c_char,
+            libc::size_t,
+            *mut *mut libc::passwd,
+        ) -> libc::c_int,
+    ) -> io::Result<Option<Account>> {
+        let mut size = 4096;
+        loop {
+            let mut text = vec![0; size];
+            // SAFETY: a zeroed `passwd` is valid, and the call fills it.
+            let mut found: libc::passwd = unsafe { std::mem::zeroed() };
+            let mut result = std::ptr::null_mut();
+            match look(&raw mut found, text.as_mut_ptr(), size, &raw mut result) {
+                0 if result.is_null() => return Ok(None),
+                0 => {}
+                libc::ERANGE if size < 1 << 20 => {
+                    size *= 2;
+                    continue;
+                }
+                error => return Err(io::Error::from_raw_os_error(error)),
+            }
+            // SAFETY: both end with a zero and are in `text`.
+            let read = |text| unsafe { std::ffi::CStr::from_ptr(text) }.to_bytes();
+            return Ok(Some(Account {
+                name: String::from_utf8_lossy(read(found.pw_name)).into_owned(),
+                user: found.pw_uid,
+                group: found.pw_gid,
+                home: std::ffi::OsStr::from_bytes(read(found.pw_dir)).into(),
+            }));
+        }
+    }
+
+    /// Reach files with the rights of `account`, so that a link it has made in its folders leads this
+    /// program nowhere the account could not go itself. The rest of the process keeps its rights.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn as_account<T>(account: &Account, work: impl FnOnce() -> T) -> io::Result<T> {
+        struct Back(libc::c_int, libc::c_int);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                // SAFETY: both take a number and change this thread only.
+                unsafe {
+                    libc::setfsuid(self.0.cast_unsigned());
+                    libc::setfsgid(self.1.cast_unsigned());
+                }
+            }
+        }
+        // The group first: without root's rights it cannot be changed. Both return what was there.
+        // SAFETY: as above.
+        let _back = unsafe {
+            let group = libc::setfsgid(account.group);
+            Back(libc::setfsuid(account.user), group)
+        };
+        // They report no failure; an impossible number changes nothing and shows what is there.
+        // SAFETY: as above.
+        let now = unsafe { (libc::setfsuid(u32::MAX), libc::setfsgid(u32::MAX)) };
+        if now != (account.user.cast_signed(), account.group.cast_signed()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(work())
+    }
+
+    /// The home folder of an account.
+    pub(crate) fn home_of(account: &str) -> io::Result<std::path::PathBuf> {
+        let name = std::ffi::CString::new(account)?;
+        // SAFETY: `name` ends with a zero, and the rest is as `account` asks.
+        let found = self::account(|found, text, size, result| unsafe {
+            libc::getpwnam_r(name.as_ptr(), found, text, size, result)
+        })?;
+        found
+            .map(|account| account.home)
+            .ok_or_else(|| io::Error::other(format!("no account {account}")))
+    }
+
+    /// A new file with `text`, which [`read_held`] finds for as long as the returned one is open.
+    pub(crate) fn write_held(path: &Path, text: &[u8]) -> io::Result<File> {
+        let mut file = File::create_new(path)?;
+        file.lock()?;
+        std::io::Write::write_all(&mut file, text)?;
+        Ok(file)
+    }
+
+    /// The text of a file of [`write_held`]; `None` when the program that wrote it is gone.
+    pub(crate) fn read_held(path: &Path) -> io::Result<Option<String>> {
+        let file = open_not_followed(path)?;
+        match file.try_lock_shared() {
+            Err(std::fs::TryLockError::WouldBlock) => io::read_to_string(file).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// The user in front of this machine; `None` at the login window.
+    pub(crate) fn signed_in() -> Option<u32> {
+        let user = fs::metadata("/dev/console").ok()?.uid();
+        (user != 0).then_some(user)
+    }
+
+    /// Every running program that this account may look at: root sees all.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn programs() -> io::Result<Vec<Program>> {
+        let mut found = Vec::new();
+        for item in fs::read_dir("/proc")? {
+            let folder = item?.path();
+            let id = folder
+                .file_name()
+                .and_then(|name| name.to_str()?.parse().ok());
+            // One that ends meanwhile is none.
+            let (Some(id), Ok(path), Ok(state)) = (
+                id,
+                fs::read_link(folder.join("exe")),
+                fs::read_to_string(folder.join("stat")),
+            ) else {
+                continue;
+            };
+            // <id> (<name>) <state> <parent>, and the name can hold anything.
+            let parent = state
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse().ok());
+            found.extend(parent.map(|parent| Program { id, parent, path }));
+        }
+        Ok(found)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn programs() -> io::Result<Vec<Program>> {
+        // SAFETY: without a place to write it answers with the number of processes.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        let count = usize::try_from(count).map_err(|_| io::Error::last_os_error())?;
+        // Room for those that start meanwhile.
+        let mut ids: Vec<libc::pid_t> = vec![0; count + 256];
+        let size = libc::c_int::try_from(size_of_val(&ids[..])).map_err(io::Error::other)?;
+        // SAFETY: `ids` has room for `size` bytes.
+        let count = unsafe { libc::proc_listallpids(ids.as_mut_ptr().cast(), size) };
+        ids.truncate(usize::try_from(count).map_err(|_| io::Error::last_os_error())?);
+        let mut found = Vec::new();
+        for id in ids {
+            // SAFETY: a zeroed `proc_bsdinfo` is valid, and the call fills it.
+            let mut data: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+            let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            let place = (&raw mut data).cast();
+            // SAFETY: `data` has room for `size` bytes.
+            let read = unsafe { libc::proc_pidinfo(id, libc::PROC_PIDTBSDINFO, 0, place, size) };
+            let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+            // SAFETY: `path` has room for as many bytes as are named.
+            let length = unsafe {
+                libc::proc_pidpath(
+                    id,
+                    path.as_mut_ptr().cast(),
+                    libc::PROC_PIDPATHINFO_MAXSIZE as u32,
+                )
+            };
+            // One that ends meanwhile is none.
+            let (true, Ok(length @ 1..)) = (read == size, usize::try_from(length)) else {
+                continue;
+            };
+            found.push(Program {
+                id: data.pbi_pid,
+                parent: data.pbi_ppid,
+                path: std::ffi::OsStr::from_bytes(&path[..length]).into(),
+            });
+        }
+        Ok(found)
     }
 
     /// Hand an open file, and the lock on it, to the program that this process becomes.
@@ -290,7 +588,49 @@ mod unix {
         data: &Metadata,
         _above: bool,
     ) -> io::Result<bool> {
-        Ok(data.uid() == 0 && data.mode() & 0o022 == 0)
+        Ok(data.uid() == root() && data.mode() & 0o022 == 0)
+    }
+
+    /// The owner that this process sees on what root owns. A user namespace without root, as a sandbox on
+    /// Linux makes one, shows the overflow owner there, and 0 is then a user of the namespace.
+    fn root() -> u32 {
+        #[cfg(target_os = "linux")]
+        {
+            let read = |name: &str| fs::read_to_string(name).unwrap_or_default();
+            let top = fs::symlink_metadata("/").map_or(0, |data| data.uid());
+            root_shows_as(
+                top,
+                &read("/proc/sys/kernel/overflowuid"),
+                &read("/proc/self/uid_map"),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        0
+    }
+
+    /// `top` owns `/`; the other two are the kernel's files. Other users that the namespace does not map
+    /// show the overflow owner as well. Only a folder that root gave to such a user could pass for root's.
+    #[cfg(target_os = "linux")]
+    fn root_shows_as(top: u32, overflow: &str, map: &str) -> u32 {
+        let everybody = map.split_whitespace().eq(["0", "0", "4294967295"]);
+        match overflow.trim().parse() {
+            Ok(overflow) if !everybody && top == overflow => overflow,
+            _ => 0,
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn root_is_the_overflow_owner_only_where_a_namespace_hides_it() {
+        let everybody = "         0          0 4294967295\n";
+        let sandbox = "      1000       1000          1\n";
+        assert_eq!(root_shows_as(0, "65534\n", everybody), 0);
+        assert_eq!(root_shows_as(65534, "65534\n", sandbox), 65534);
+        assert_eq!(root_shows_as(65534, "65534\n", ""), 65534);
+        // The real `nobody`, a sandbox with a `/` of its user, and a kernel that does not say.
+        assert_eq!(root_shows_as(65534, "65534\n", everybody), 0);
+        assert_eq!(root_shows_as(1000, "65534\n", sandbox), 0);
+        assert_eq!(root_shows_as(65534, "", sandbox), 0);
     }
 
     /// What a user without special rights can still write on the volume of `path`.
@@ -357,27 +697,60 @@ mod unix {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use crate::machine::{Running, Service, Services};
     use crate::sddl;
     use std::fs::OpenOptions;
+    use std::io::Write;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::PathBuf;
     use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SERVICE_ALREADY_RUNNING,
+        ERROR_SERVICE_NEVER_STARTED, ERROR_SERVICE_NOT_ACTIVE, ERROR_SHARING_VIOLATION,
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, NO_ERROR, SetHandleInformation,
+    };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW,
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetFileSecurityW,
-        OWNER_SECURITY_INFORMATION, SetFileSecurityW,
+        LookupAccountNameW, OWNER_SECURITY_INFORMATION, SetFileSecurityW,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_OPEN_REPARSE_POINT, GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW,
-        GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING,
-        MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, GetDiskFreeSpaceExW,
+        GetDriveTypeW, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
+        GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+    use windows_sys::Win32::System::EventLog::{
+        DeregisterEventSource, EVENTLOG_ERROR_TYPE, RegisterEventSourceW, ReportEventW,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
     use windows_sys::Win32::System::Registry::{
-        HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_NOEXPAND, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
+        RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegFlushKey, RegGetValueW, RegOpenKeyExW,
+    };
+    use windows_sys::Win32::System::Services::{
+        ChangeServiceConfigW, CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW,
+        QueryServiceStatusEx, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_CHANGE_CONFIG,
+        SERVICE_CONTROL_STOP, SERVICE_DISABLED, SERVICE_NO_CHANGE, SERVICE_QUERY_STATUS,
+        SERVICE_RUNNING, SERVICE_START, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP,
+        SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS, SERVICE_WIN32_SHARE_PROCESS, StartServiceW,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
     };
     use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
@@ -435,6 +808,16 @@ mod windows {
     }
 
     pub(crate) use open_not_followed as open_foreign;
+
+    /// To write, and made if it is not there. A link is opened itself, and that is no plain file.
+    pub(crate) fn open_or_make_not_followed(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
 
     /// Owner, group and access list as text (SDDL).
     pub(crate) fn access(path: &Path, _data: &Metadata) -> io::Result<String> {
@@ -629,7 +1012,7 @@ mod windows {
         OpenOptions::new().write(true).open(volume)?.sync_all()
     }
 
-    pub(crate) fn is_administrator() -> bool {
+    pub fn is_administrator() -> bool {
         // SAFETY: it has no arguments and cannot fail.
         unsafe { IsUserAnAdmin() != 0 }
     }
@@ -658,9 +1041,12 @@ mod windows {
         }
     }
 
-    /// A new file has the rights of its folder.
-    #[expect(clippy::unnecessary_wraps, reason = "the Unix version can fail")]
-    pub(crate) fn publish(_path: &Path) -> io::Result<()> {
+    /// A new file has the rights of its folder. But its owner may be the account of the administrator who
+    /// made it, and only the administrators as a group are trusted at the next start.
+    pub(crate) fn publish(path: &Path) -> io::Result<()> {
+        if is_administrator() {
+            set_rights(path, "O:BA", OWNER_SECURITY_INFORMATION)?;
+        }
         Ok(())
     }
 
@@ -686,6 +1072,488 @@ mod windows {
             path,
             "O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)",
         )
+    }
+
+    /// Only `account`, the administrators and the system may open the lock of a service. `account` may
+    /// also write into it: whoever may only read a file cannot keep others from reading it.
+    pub(crate) fn lock_belongs_to(path: &Path, account: &str) -> io::Result<()> {
+        let account = match account.to_lowercase().as_str() {
+            "" | "localsystem" | r"nt authority\system" => None,
+            r"nt authority\localservice" => Some("LS".into()),
+            r"nt authority\networkservice" => Some("NS".into()),
+            _ => Some(sid_of(account.strip_prefix(r".\").unwrap_or(account))?),
+        };
+        let account = account.map_or_else(String::new, |sid| format!("(A;;FRFW;;;{sid})"));
+        let access = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA){account}");
+        set_rights(path, &access, DACL_SECURITY_INFORMATION)
+    }
+
+    fn sid_of(account: &str) -> io::Result<String> {
+        let account = wide(account.as_ref());
+        // The longest identifier has 68 bytes, and eight-byte words align it.
+        let mut sid = [0u64; 9];
+        let mut domain = [0u16; 256];
+        let (mut size, mut length, mut kind) = (72, 256, 0);
+        // SAFETY: the name ends with a zero, and both buffers have the sizes that are given.
+        done(unsafe {
+            LookupAccountNameW(
+                null(),
+                account.as_ptr(),
+                sid.as_mut_ptr().cast(),
+                &raw mut size,
+                domain.as_mut_ptr(),
+                &raw mut length,
+                &raw mut kind,
+            )
+        })?;
+        let mut text = null_mut::<u16>();
+        // SAFETY: `sid` was filled above; the call allocates `text`.
+        done(unsafe { ConvertSidToStringSidW(sid.as_mut_ptr().cast(), &raw mut text) })?;
+        // SAFETY: `text` ends with a zero, and is freed once.
+        unsafe {
+            let length = (0..).take_while(|&at| *text.add(at) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+            LocalFree(text.cast());
+            Ok(sid)
+        }
+    }
+
+    /// Opens a file that nobody else can open for as long as this handle or an inherited one lives.
+    pub(crate) fn open_alone(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+
+    /// The answer to opening a file that somebody has open with [`open_alone`].
+    pub(crate) fn is_in_use(error: &io::Error) -> bool {
+        is_error(error, ERROR_SHARING_VIOLATION)
+    }
+
+    fn is_error(error: &io::Error, code: u32) -> bool {
+        error.raw_os_error() == Some(code as i32)
+    }
+
+    /// A new file with `text`, which [`read_held`] finds for as long as the returned one is open. A lock
+    /// would keep every other program from reading it.
+    pub(crate) fn write_held(path: &Path, text: &[u8]) -> io::Result<File> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(path)?;
+        file.write_all(text)?;
+        Ok(file)
+    }
+
+    /// The text of a file of [`write_held`]; `None` when the program that wrote it is gone: only then can
+    /// it be opened by someone who lets nobody write.
+    pub(crate) fn read_held(path: &Path) -> io::Result<Option<String>> {
+        let alone = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path);
+        match alone {
+            Ok(_) => Ok(None),
+            Err(error) if is_in_use(&error) => {
+                io::read_to_string(open_not_followed(path)?).map(Some)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Every running program that this account may look at: an administrator sees all.
+    pub(crate) fn programs() -> io::Result<Vec<Program>> {
+        let mut found = Vec::new();
+        // SAFETY: zero is a valid value of every field; the size is set before the first call, and both
+        // handles are closed once.
+        unsafe {
+            let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if all == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            let mut one: PROCESSENTRY32W = std::mem::zeroed();
+            one.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(all, &raw mut one);
+            while more != 0 {
+                found.extend(path_of(one.th32ProcessID).map(|path| Program {
+                    id: one.th32ProcessID,
+                    parent: one.th32ParentProcessID,
+                    path,
+                }));
+                more = Process32NextW(all, &raw mut one);
+            }
+            CloseHandle(all);
+        }
+        Ok(found)
+    }
+
+    /// `None` for one that ended meanwhile, and for one that is not ours to look at.
+    fn path_of(id: u32) -> Option<PathBuf> {
+        // The longest path that Windows has.
+        let mut path = vec![0u16; 1 << 15];
+        let mut length = path.len() as u32;
+        // SAFETY: `path` has room for `length` letters, and the handle is closed once.
+        let read = unsafe {
+            let program = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+            if program == 0 {
+                return None;
+            }
+            let read = QueryFullProcessImageNameW(program, 0, path.as_mut_ptr(), &raw mut length);
+            CloseHandle(program);
+            read
+        };
+        (read != 0).then(|| String::from_utf16_lossy(&path[..length as usize]).into())
+    }
+
+    fn home_of(account: &str) -> io::Result<Option<PathBuf>> {
+        let sid = match account.to_lowercase().as_str() {
+            "" | "localsystem" | r"nt authority\system" => "S-1-5-18".into(),
+            r"nt authority\localservice" => "S-1-5-19".into(),
+            r"nt authority\networkservice" => "S-1-5-20".into(),
+            _ => sid_of(account.strip_prefix(r".\").unwrap_or(account))?,
+        };
+        let home = Key::open(PROFILES).and_then(|key| key.text(&sid, "ProfileImagePath"));
+        match home {
+            Ok(home) => Ok(home.map(|home| expanded(&home).into())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Every program started from now on has this file open too.
+    pub(crate) fn inherit(file: &File) -> io::Result<()> {
+        // SAFETY: the handle is open for as long as `file` lives.
+        done(unsafe {
+            SetHandleInformation(
+                file.as_raw_handle() as isize,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            )
+        })
+    }
+
+    /// However this program ends, Windows then ends every program that it started.
+    pub(crate) fn end_with_this_program() -> io::Result<()> {
+        // SAFETY: both pointers may be null: a job without a name that nobody inherits.
+        let job = unsafe { CreateJobObjectW(null(), null()) };
+        if job == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: zero is a valid value of every field.
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        // A program may still start one that it wants to outlive it, as without this job.
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        // SAFETY: `job` was made above and `limits` has the size that is given. The job is never closed
+        // here: Windows does that when this program ends.
+        unsafe {
+            done(SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            ))?;
+            done(AssignProcessToJobObject(job, GetCurrentProcess()))
+        }
+    }
+
+    /// One line in the application log of this machine.
+    pub(crate) fn log_error(text: &str) {
+        let (source, text) = (wide("Ragon".as_ref()), wide(text.as_ref()));
+        // SAFETY: all names end with a zero and live through the calls. Nothing can be done on failure.
+        unsafe {
+            let log = RegisterEventSourceW(null(), source.as_ptr());
+            if log != 0 {
+                ReportEventW(
+                    log,
+                    EVENTLOG_ERROR_TYPE,
+                    0,
+                    1,
+                    null_mut(),
+                    1,
+                    0,
+                    &text.as_ptr(),
+                    null(),
+                );
+                DeregisterEventSource(log);
+            }
+        }
+    }
+
+    /// The text with every `%name%` replaced.
+    pub(crate) fn expanded(text: &str) -> String {
+        let from = wide(text.as_ref());
+        // SAFETY: `from` ends with a zero; without a buffer the call only asks for the size.
+        let size = unsafe { ExpandEnvironmentStringsW(from.as_ptr(), null_mut(), 0) };
+        let mut to = vec![0u16; size as usize];
+        // SAFETY: as above, and the buffer has the size that is given.
+        let size = unsafe { ExpandEnvironmentStringsW(from.as_ptr(), to.as_mut_ptr(), size) };
+        to.truncate((size as usize).saturating_sub(1));
+        String::from_utf16_lossy(&to)
+    }
+
+    /// The service manager of this machine.
+    pub(crate) struct ServiceManager;
+
+    const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
+    const PROFILES: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+
+    /// Work with one service, opened with these rights.
+    fn with_service<T>(
+        name: &str,
+        rights: u32,
+        work: impl FnOnce(isize) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let name = wide(name.as_ref());
+        // SAFETY: the name ends with a zero and lives through the call, null is this machine and its list
+        // of services, and each handle is closed once.
+        unsafe {
+            let manager = OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT);
+            if manager == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let service = OpenServiceW(manager, name.as_ptr(), rights);
+            let done = if service == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                let done = work(service);
+                CloseServiceHandle(service);
+                done
+            };
+            CloseServiceHandle(manager);
+            done
+        }
+    }
+
+    struct Key(HKEY);
+
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: opened by `Key::open` and closed once.
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    fn registry(result: u32) -> io::Result<()> {
+        match result {
+            0 => Ok(()),
+            error => Err(io::Error::from_raw_os_error(error as i32)),
+        }
+    }
+
+    impl Key {
+        fn open(name: &str) -> io::Result<Self> {
+            let (name, mut key) = (wide(name.as_ref()), 0);
+            // SAFETY: `name` ends with a zero, and the call fills `key`.
+            registry(unsafe {
+                RegOpenKeyExW(HKEY_LOCAL_MACHINE, name.as_ptr(), 0, KEY_READ, &raw mut key)
+            })?;
+            Ok(Self(key))
+        }
+
+        fn names(&self) -> io::Result<Vec<String>> {
+            let mut names = Vec::new();
+            loop {
+                // No name of a key is longer.
+                let mut name = [0u16; 256];
+                let mut length = 256;
+                // SAFETY: the buffer has the length that is given; the rest may be null.
+                let result = unsafe {
+                    RegEnumKeyExW(
+                        self.0,
+                        names.len() as u32,
+                        name.as_mut_ptr(),
+                        &raw mut length,
+                        null(),
+                        null_mut(),
+                        null_mut(),
+                        null_mut(),
+                    )
+                };
+                if result == ERROR_NO_MORE_ITEMS {
+                    return Ok(names);
+                }
+                registry(result)?;
+                names.push(String::from_utf16_lossy(&name[..length as usize]));
+            }
+        }
+
+        /// A text value as it is stored; `None` when there is none.
+        fn text(&self, service: &str, value: &str) -> io::Result<Option<String>> {
+            let (service, value) = (wide(service.as_ref()), wide(value.as_ref()));
+            let read = |buffer: *mut u16, size: &mut u32| {
+                // SAFETY: the names end with a zero, and `size` is the size of `buffer`, which may be null.
+                registry(unsafe {
+                    RegGetValueW(
+                        self.0,
+                        service.as_ptr(),
+                        value.as_ptr(),
+                        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                        null_mut(),
+                        buffer.cast(),
+                        size,
+                    )
+                })
+            };
+            let mut size = 0;
+            match read(null_mut(), &mut size) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                other => other?,
+            }
+            let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+            read(buffer.as_mut_ptr(), &mut size)?;
+            let end = buffer.iter().position(|unit| *unit == 0);
+            buffer.truncate(end.unwrap_or(buffer.len()));
+            String::from_utf16(&buffer)
+                .map(Some)
+                .map_err(|_| io::Error::other("the command line is not text"))
+        }
+
+        fn number(&self, service: &str, value: &str) -> io::Result<u32> {
+            let (service, value) = (wide(service.as_ref()), wide(value.as_ref()));
+            let (mut number, mut size) = (0u32, 4u32);
+            // SAFETY: the names end with a zero, and `size` is the size of `number`.
+            registry(unsafe {
+                RegGetValueW(
+                    self.0,
+                    service.as_ptr(),
+                    value.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    null_mut(),
+                    (&raw mut number).cast(),
+                    &raw mut size,
+                )
+            })?;
+            Ok(number)
+        }
+    }
+
+    impl Services for ServiceManager {
+        fn all(&self) -> crate::Result<Vec<Service>> {
+            let read = || -> io::Result<Vec<Service>> {
+                let key = Key::open(SERVICES)?;
+                let mut found = Vec::new();
+                for name in key.names()? {
+                    let one = || -> io::Result<Option<Service>> {
+                        let kind = key.number(&name, "Type")?;
+                        let Some(command) = key.text(&name, "ImagePath")? else {
+                            return Ok(None);
+                        };
+                        // The rest are drivers.
+                        let program =
+                            kind & (SERVICE_WIN32_OWN_PROCESS | SERVICE_WIN32_SHARE_PROCESS);
+                        Ok((program != 0).then_some(Service {
+                            account: key.text(&name, "ObjectName")?.unwrap_or_default(),
+                            alone: kind & SERVICE_WIN32_SHARE_PROCESS == 0,
+                            disabled: key.number(&name, "Start")? == SERVICE_DISABLED,
+                            name: name.clone(),
+                            command,
+                        }))
+                    };
+                    match one() {
+                        Ok(service) => found.extend(service),
+                        // Removed just now, no service at all, or one that hides itself from administrators.
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                            ) => {}
+                        Err(error) => return Err(io::Error::other(format!("{name}: {error}"))),
+                    }
+                }
+                Ok(found)
+            };
+            read().map_err(|error| format!("the services of this machine cannot be read: {error}"))
+        }
+
+        fn set(&self, name: &str, command: &str) -> crate::Result<()> {
+            let change = || -> io::Result<()> {
+                let command = wide(command.as_ref());
+                with_service(name, SERVICE_CHANGE_CONFIG, |service| {
+                    // SAFETY: the service is open, the command line ends with a zero and lives through the
+                    // call, and null leaves a value as it is.
+                    done(unsafe {
+                        ChangeServiceConfigW(
+                            service,
+                            SERVICE_NO_CHANGE,
+                            SERVICE_NO_CHANGE,
+                            SERVICE_NO_CHANGE,
+                            command.as_ptr(),
+                            null(),
+                            null_mut(),
+                            null(),
+                            null(),
+                            null(),
+                            null(),
+                        )
+                    })
+                })?;
+                let key = Key::open(&format!(r"{SERVICES}\{name}"))?;
+                // SAFETY: the key is open.
+                registry(unsafe { RegFlushKey(key.0) })
+            };
+            change().map_err(|error| format!("the service {name} cannot be changed: {error}"))
+        }
+
+        fn home(&self, account: &str) -> crate::Result<Option<PathBuf>> {
+            home_of(account).map_err(|error| format!("the home folder of {account}: {error}"))
+        }
+
+        fn running(&self, name: &str) -> crate::Result<Running> {
+            let status = with_service(name, SERVICE_QUERY_STATUS, |service| {
+                // SAFETY: zero is a valid value of every field, and `status` has the size that is given.
+                unsafe {
+                    let mut status: SERVICE_STATUS_PROCESS = std::mem::zeroed();
+                    let mut size = 0;
+                    done(QueryServiceStatusEx(
+                        service,
+                        SC_STATUS_PROCESS_INFO,
+                        (&raw mut status).cast(),
+                        size_of_val(&status) as u32,
+                        &raw mut size,
+                    ))?;
+                    Ok(status)
+                }
+            })
+            .map_err(|error| format!("the state of the service {name}: {error}"))?;
+            Ok(match (status.dwCurrentState, status.dwWin32ExitCode) {
+                (SERVICE_RUNNING, _) => Running::Yes(status.dwProcessId),
+                (SERVICE_STOPPED, NO_ERROR | ERROR_SERVICE_NEVER_STARTED) => Running::No,
+                (SERVICE_STOPPED, _) => Running::Failed,
+                _ => Running::Changing,
+            })
+        }
+
+        fn start(&self, name: &str) -> crate::Result<()> {
+            // SAFETY: the service is open, and it gets no arguments.
+            let started = with_service(name, SERVICE_START, |service| {
+                done(unsafe { StartServiceW(service, 0, null()) })
+            });
+            match started {
+                Err(error) if is_error(&error, ERROR_SERVICE_ALREADY_RUNNING) => Ok(()),
+                started => started.map_err(|error| error.to_string()),
+            }
+        }
+
+        fn stop(&self, name: &str) -> crate::Result<()> {
+            // SAFETY: zero is a valid value of every field; the service is open and `status` is filled.
+            let stopped = with_service(name, SERVICE_STOP, |service| unsafe {
+                let mut status: SERVICE_STATUS = std::mem::zeroed();
+                done(ControlService(
+                    service,
+                    SERVICE_CONTROL_STOP,
+                    &raw mut status,
+                ))
+            });
+            match stopped {
+                Err(error) if is_error(&error, ERROR_SERVICE_NOT_ACTIVE) => Ok(()),
+                stopped => stopped.map_err(|error| error.to_string()),
+            }
+        }
     }
 
     /// What this user can still write on the volume of `path`.
