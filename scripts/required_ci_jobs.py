@@ -306,31 +306,24 @@ def touches_engine(workflow: str, event: str, base: str, head: str) -> bool:
     return subprocess.run([*git, *paths], check=False, timeout=60).returncode != 0
 
 
-def runs_that_count(runs: list[dict[str, Any]], pull_request: int | None) -> list[dict[str, Any]]:
-    """Keep the runs of one workflow and commit that this landing has to pass.
+def landing_title(event: str, pull_request: int | None, merge: str) -> str:
+    """Name the runs of this landing: the `run-name` of every required workflow makes the same text.
 
-    Two pull requests can share a commit. GitHub lists with a run the open pull requests of its commit
-    or branch, not the one that started it. A run listed with this pull request alone is its own, and the
-    newest of those counts. One listed only with others is not. One listed with several or with none may
-    be this landing's, so each of them counts. A merge group has its commit for itself.
+    All workflows of one event have one `github.sha`: GitHub's merge of the pull request, or the head of
+    the merge group. Neither the commit of a run nor the pull requests GitHub lists with it say which
+    merge it tested.
     """
-    if pull_request is None:
-        return [max(runs, key=lambda run: run["id"])] if runs else []
-    own, unclear = [], []
-    for run in runs:
-        listed = {request["number"] for request in run.get("pull_requests") or []}
-        if listed == {pull_request}:
-            own.append(run)
-        elif not listed or pull_request in listed:
-            unclear.append(run)
-    newest = [max(own, key=lambda run: run["id"])] if own else []
-    return sorted(newest + unclear, key=lambda run: run["id"])
+    if (event == PULL_REQUEST) != (pull_request is not None):
+        raise ValueError("a pull request, and only a pull request, needs its number")
+    if not re.fullmatch(r"[0-9a-f]{40}", merge):
+        raise ValueError("landing requires the full commit SHA of the tested merge")
+    return f"{event} {pull_request or 'none'} {merge}"
 
 
 def latest_landing_runs(
-    repo: str, head: str, event: str, pull_request: int | None
-) -> dict[str, list[dict[str, Any]]]:
-    """Find the runs of each required workflow that count for this landing."""
+    repo: str, head: str, event: str, title: str
+) -> dict[str, dict[str, Any] | None]:
+    """Find the newest run of each required workflow that has exactly the landing's title."""
     runs = {}
     query = urlencode({"head_sha": head, "event": event, "per_page": 100})
     for workflow in LANDING_JOBS:
@@ -345,64 +338,70 @@ def latest_landing_runs(
             raise ValueError(
                 f"{workflow}: workflow runs did not match the requested head and event"
             )
-        runs[workflow] = runs_that_count(matches, pull_request)
+        own = [run for run in matches if run.get("display_title") == title]
+        runs[workflow] = max(own, key=lambda run: run["id"], default=None)
     return runs
 
 
 def landing_runs_ready(
-    repo: str, head: str, event: str, pull_request: int | None, wait_seconds: int
-) -> dict[str, list[dict[str, Any]]]:
+    repo: str, head: str, event: str, title: str, wait_seconds: int
+) -> dict[str, dict[str, Any]]:
     """Allow concurrent workflows to finish, with a deadline for missing runs."""
     deadline = time.monotonic() + wait_seconds
     while True:
-        runs = latest_landing_runs(repo, head, event, pull_request)
-        pending = [
-            workflow
-            for workflow, counted in runs.items()
-            if not counted or any(run["status"] != COMPLETED for run in counted)
-        ]
-        if not pending:
-            return runs
+        runs = latest_landing_runs(repo, head, event, title)
+        ready = {
+            workflow: run
+            for workflow, run in runs.items()
+            if run is not None and run["status"] == COMPLETED
+        }
+        if len(ready) == len(runs):
+            return ready
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ValueError(f"required workflows missing or incomplete: {', '.join(pending)}")
+            pending = ", ".join(workflow for workflow in runs if workflow not in ready)
+            raise ValueError(
+                f"required workflows missing or incomplete: {pending}. Only a run with the title "
+                f"'{title}' counts. If the base branch moved, start the workflows for the new merge: "
+                "push a commit, or close and reopen the pull request, or queue it again. "
+                "Re-running an old run tests its old merge."
+            )
         time.sleep(min(20, remaining))
 
 
 def landing_failures(
-    repo: str, head: str, event: str, base: str, pull_request: int | None, wait_seconds: int
+    repo: str, head: str, event: str, base: str, title: str, wait_seconds: int
 ) -> list[str]:
-    """Verify every checked-in landing requirement against this pull request or merge group."""
+    """Verify every checked-in landing requirement against this merge of a pull request or group."""
     if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", repo):
         raise ValueError("landing requires an owner/repository name")
     if not re.fullmatch(r"[0-9a-f]{40}", head):
         raise ValueError("landing requires a full commit SHA")
-    if (event == PULL_REQUEST) != (pull_request is not None):
-        raise ValueError("a pull request, and only a pull request, needs its number")
-    runs = landing_runs_ready(repo, head, event, pull_request, wait_seconds)
+    runs = landing_runs_ready(repo, head, event, title, wait_seconds)
+    counted = ", ".join(f"{workflow} {run['id']}" for workflow, run in runs.items())
+    sys.stdout.write(f"Runs with the title '{title}': {counted}\n")
     failures = []
-    for workflow, counted in runs.items():
-        may_skip = workflow in ENGINE_PATHS and not touches_engine(workflow, event, base, head)
-        for run in counted:
-            if run["conclusion"] != SUCCESS:
-                failures.append(f"{workflow}: workflow concluded {run['conclusion']}")
-                continue
-            endpoint = f"repos/{repo}/actions/runs/{run['id']}"
-            jobs = paginated_records(
-                f"{endpoint}/attempts/{run['run_attempt']}/jobs?per_page=100", "jobs"
+    for workflow, run in runs.items():
+        if run["conclusion"] != SUCCESS:
+            failures.append(f"{workflow}: workflow concluded {run['conclusion']}")
+            continue
+        endpoint = f"repos/{repo}/actions/runs/{run['id']}"
+        jobs = paginated_records(
+            f"{endpoint}/attempts/{run['run_attempt']}/jobs?per_page=100", "jobs"
+        )
+        failures.extend(
+            f"{workflow}: {failure}"
+            for failure in check_required_jobs(
+                jobs,
+                LANDING_JOBS[workflow],
+                head=head,
+                run_id=run["id"],
+                attempt=run["run_attempt"],
+                may_skip=workflow in ENGINE_PATHS
+                and not touches_engine(workflow, event, base, head),
             )
-            failures.extend(
-                f"{workflow}: {failure}"
-                for failure in check_required_jobs(
-                    jobs,
-                    LANDING_JOBS[workflow],
-                    head=head,
-                    run_id=run["id"],
-                    attempt=run["run_attempt"],
-                    may_skip=may_skip,
-                )
-            )
-    if not failures and runs != latest_landing_runs(repo, head, event, pull_request):
+        )
+    if not failures and runs != latest_landing_runs(repo, head, event, title):
         raise ValueError("landing workflow runs changed during verification")
     return failures
 
@@ -475,6 +474,7 @@ def main() -> int:
     landing.add_argument("--head", required=True)
     landing.add_argument("--event", choices=(PULL_REQUEST, MERGE_GROUP), default=MERGE_GROUP)
     landing.add_argument("--base", default="", help="the commit a merge group starts from")
+    landing.add_argument("--merge", required=True, help="github.sha of the event: the tested merge")
     landing.add_argument("--pull-request", type=int, help="its number, for a pull_request event")
     landing.add_argument("--wait-seconds", type=int, default=0)
     select = modes.add_parser(
@@ -492,8 +492,9 @@ def main() -> int:
     try:
         if args.mode == LANDING:
             head = args.head
+            title = landing_title(args.event, args.pull_request, args.merge)
             failures = landing_failures(
-                args.repo, head, args.event, args.base, args.pull_request, args.wait_seconds
+                args.repo, head, args.event, args.base, title, args.wait_seconds
             )
             count = sum(map(len, LANDING_JOBS.values()))
             outcome = "passed or had nothing to test"

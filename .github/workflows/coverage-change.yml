@@ -6,6 +6,8 @@
 # Rust and TypeScript changes are named as not measured. By pull request, or from a push to a
 # coverage-change/** branch, whose last commit is then the change.
 name: Coverage of the changed code
+# The landing check counts a run by this title (`landing_title` in scripts/required_ci_jobs.py).
+run-name: ${{ github.event_name }} ${{ github.event.pull_request.number || 'none' }} ${{ github.sha }}
 
 on:
   # Every pull request, as `Landing required CI` waits for this job on each head.

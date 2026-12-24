@@ -1,4 +1,6 @@
 name: Pinned server chat
+# The landing check counts a run by this title (`landing_title` in scripts/required_ci_jobs.py).
+run-name: ${{ github.event_name }} ${{ github.event.pull_request.number || 'none' }} ${{ github.sha }}
 
 # GitHub's runners have no GB10. They build the pinned server, compare its contracts with the required set and check
 # the record of the run a person made on a GB10 (docs/dev/engine-hand-run.md). Nothing here waits for another runner.
