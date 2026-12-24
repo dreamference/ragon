@@ -4,8 +4,10 @@
 //! file away (#1738). An account that had it may have put a link anywhere below the home, which is
 //! root's, so root takes each level before it looks into it, and follows no link.
 
-use std::fs::{self, Permissions};
+use std::ffi::{CString, c_char};
+use std::fs::{self, File, Permissions};
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -13,10 +15,12 @@ use crate::macos_launchd::FACT_FILE;
 
 const ROOT: u32 = 0;
 
-/// The two levels below `home`, the upper one first.
+/// The two levels below the node's home, the upper one first.
+const LEVELS: [&str; 2] = [".config", "dreamference"];
+
 fn levels(home: &Path) -> [PathBuf; 2] {
-    let config = home.join(".config");
-    let folder = config.join("dreamference");
+    let config = home.join(LEVELS[0]);
+    let folder = config.join(LEVELS[1]);
     [config, folder]
 }
 
@@ -46,7 +50,7 @@ pub fn give(home: &Path, uid: u32, own: impl Fn(&Path, u32) -> io::Result<()>) -
         }
         fs::set_permissions(level, Permissions::from_mode(0o755))?;
     }
-    delete(&folder.join(FACT_FILE))?;
+    forget(home)?;
     own(folder, uid)?;
     own(config, uid)
 }
@@ -56,13 +60,64 @@ pub fn give(home: &Path, uid: u32, own: impl Fn(&Path, u32) -> io::Result<()>) -
 /// # Errors
 /// The file is there and could not be deleted.
 pub fn forget(home: &Path) -> io::Result<()> {
-    let levels = levels(home);
-    if levels.iter().any(|level| level.is_symlink()) { Ok(()) } else { delete(&levels[1].join(FACT_FILE)) }
+    forget_after(home, || ())
 }
 
-fn delete(file: &Path) -> io::Result<()> {
-    fs::remove_file(file).or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
+/// The folder may still be the service account's (#1778): it is opened level by level, no link is
+/// followed, and the file goes from the folder that was opened, whatever is at its path by then.
+fn forget_after(home: &Path, opened: impl FnOnce()) -> io::Result<()> {
+    let mut folder = match File::open(home) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        home => home?,
+    };
+    for level in LEVELS {
+        let name = c_name(level)?;
+        // SAFETY: the folder is open and the name ends with a zero byte.
+        let below = unsafe { openat(folder.as_raw_fd(), name.as_ptr(), O_DIRECTORY | O_NOFOLLOW) };
+        if below < 0 {
+            let error = io::Error::last_os_error();
+            let nothing = matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) || error.raw_os_error() == Some(ELOOP);
+            return if nothing { Ok(()) } else { Err(error) };
+        }
+        // SAFETY: `openat` just returned it and nothing else has it.
+        folder = unsafe { File::from_raw_fd(below) };
+    }
+    opened();
+    let name = c_name(FACT_FILE)?;
+    // SAFETY: as above; without a flag it deletes a file or a link, never a folder.
+    if unsafe { unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) }
 }
+
+fn c_name(name: &str) -> io::Result<CString> {
+    CString::new(name).map_err(io::Error::from)
+}
+
+unsafe extern "C" {
+    fn openat(folder: i32, name: *const c_char, flags: i32, ...) -> i32;
+    fn unlinkat(folder: i32, name: *const c_char, flags: i32) -> i32;
+}
+
+// This crate has no libc; the numbers are the systems' own.
+#[cfg(target_os = "macos")]
+const O_DIRECTORY: i32 = 0x10_0000;
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW: i32 = 0x100;
+#[cfg(target_os = "macos")]
+const ELOOP: i32 = 62;
+#[cfg(all(not(target_os = "macos"), target_arch = "aarch64"))]
+const O_DIRECTORY: i32 = 0o4_0000;
+#[cfg(all(not(target_os = "macos"), target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0o10_0000;
+#[cfg(all(not(target_os = "macos"), not(target_arch = "aarch64")))]
+const O_DIRECTORY: i32 = 0o20_0000;
+#[cfg(all(not(target_os = "macos"), not(target_arch = "aarch64")))]
+const O_NOFOLLOW: i32 = 0o40_0000;
+#[cfg(not(target_os = "macos"))]
+const ELOOP: i32 = 40;
 
 #[cfg(test)]
 mod tests {
@@ -154,6 +209,32 @@ mod tests {
             assert!(facts.iter().all(|fact| fact.exists()), "nothing behind the link changes");
             assert!(touched.borrow().iter().all(|at| levels(&home).contains(at)), "{touched:?}");
             assert!(link.is_symlink());
+            fs::remove_dir_all(&home).unwrap();
+        }
+    }
+
+    /// #1778: at the uninstall the folder is still the service account's, which may put a link in its
+    /// place between the check and the deletion.
+    #[test]
+    fn a_folder_that_is_exchanged_during_the_uninstall_loses_nothing() {
+        for level in [0, 1] {
+            let home = home(&format!("exchanged-{level}"));
+            let [_, folder] = levels(&home);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(FACT_FILE), PAIRED).unwrap();
+            let elsewhere = home.join("elsewhere");
+            fs::create_dir_all(elsewhere.join("dreamference")).unwrap();
+            let facts = [elsewhere.join(FACT_FILE), elsewhere.join("dreamference").join(FACT_FILE)];
+            facts.iter().for_each(|fact| fs::write(fact, PAIRED).unwrap());
+            let (checked, aside) = (&levels(&home)[level], home.join("aside"));
+            forget_after(&home, || {
+                fs::rename(checked, &aside).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, checked).unwrap();
+            })
+            .unwrap();
+            assert!(facts.iter().all(|fact| fact.exists()), "level {level}: another folder's file is deleted");
+            let was = if level == 0 { aside.join("dreamference") } else { aside };
+            assert!(!was.join(FACT_FILE).exists(), "level {level}: the checked folder's file stays");
             fs::remove_dir_all(&home).unwrap();
         }
     }
