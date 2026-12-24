@@ -11,8 +11,9 @@
 //!   cannot delete itself, so a detached PowerShell waits for this process to end and removes the
 //!   rest. The desktop app has its own uninstaller (Settings, Apps), and while it is installed its
 //!   firewall rules stay; the sandbox accounts stay too, since upstream Codex may use them.
+//!   The plugin mirror beside `bin` goes too.
 //! - **Linux and macOS** (`install.sh`'s client): the binaries in
-//!   `~/.local/share/dreamference/ragon/bin`, its `VERSION`, and the links in `~/.local/bin`
+//!   `~/.local/share/dreamference/ragon/bin`, its `VERSION`, the plugin mirror, and the links in `~/.local/bin`
 //!   that point there (on a Mac the desktop app install.sh put in Applications stays, as on
 //!   Windows; the installers' record of it goes once the app is gone). `install.sh` writes no PATH line into a shell's rc file, so there is none to
 //!   take out. A node's `ragon` is part of the node (Night Shift, jobs, the web UI), so a node is
@@ -25,7 +26,7 @@
 //! `server remove`),
 //! then `ragon-admin`'s venv (`RAGON_VENV` or `~/.local/share/dreamference/venv`), its link in
 //! `~/.local/bin`, node identity and advertisement state, docs and code runtimes, and the installer
-//! and admin logs and log salt. The release's plugin mirror is removed along with the binaries.
+//! and admin logs and log salt.
 //! The model weights and caches (`~/.cache/dreamference`), the Docker images and the host settings
 //! `sudo ragon-admin node prepare` made stay: they are not Ragon's alone. On Windows the node is
 //! `install.ps1 -Role node -Uninstall`'s (a service, accounts and ACLs: an elevated shell); the
@@ -338,6 +339,14 @@ pub fn app_record(bin: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
 #[cfg(windows)]
 pub fn registered_app_dir() -> Option<PathBuf> {
     platform::app_dir()
+}
+
+/// The plugin mirror the installers and the updater put beside `bin`, and a copy that a cut-off one
+/// left there (tracker #1673).
+fn mirror_files(bin: &Path) -> Vec<PathBuf> {
+    let mirror = crate::update::PLUGIN_MIRROR_ASSET;
+    let beside = |name: String| bin.parent().map(|dir| dir.join(name)).filter(|file| file.is_file());
+    [mirror.to_string(), format!(".{mirror}.new")].into_iter().filter_map(beside).collect()
 }
 
 /// The release files present in `dir`, by file name, sorted.
@@ -678,6 +687,7 @@ mod platform {
         let present = release_files_in(bin, &files);
         let install_dir = bin.parent().map(Path::to_path_buf);
         let version = install_dir.as_ref().map(|dir| dir.join("VERSION")).filter(|file| file.is_file());
+        let mirror = mirror_files(bin);
         let link_dir = home.map(|home| home.join(".local").join("bin"));
         let links = link_dir.as_ref().map(|dir| links_into(dir, bin, &files)).unwrap_or_default();
         let record = app_record(bin);
@@ -714,8 +724,6 @@ mod platform {
                         node_trees.push(parent.join(name));
                     }
                 }
-                let mirror = crate::update::PLUGIN_MIRROR_ASSET;
-                node_files.extend([dir.join(mirror), dir.join(format!(".{mirror}.new"))]);
             }
         }
         if let Ok(Some(logs)) = &logs {
@@ -735,9 +743,7 @@ mod platform {
             println!("Kept: the model weights and caches (~/.cache/dreamference), Docker images and the host settings `ragon-admin node prepare` made.");
         }
         plan.push(format!("{} ({} file(s): {})", bin.display(), present.len(), present.join(", ")));
-        if let Some(version) = &version {
-            plan.push(version.display().to_string());
-        }
+        plan.extend(version.iter().chain(&mirror).map(|file| file.display().to_string()));
         match &record {
             Some((_, Some(app))) => println!("{}", kept_app_line(app)),
             Some((file, None)) => plan.push(format!("{} (the record of a desktop app that is gone)", file.display())),
@@ -804,7 +810,7 @@ mod platform {
         {
             left.push(format!("the primary's CA in the system store: {error}; take it out with: {by_hand}"));
         }
-        for path in links.iter().cloned().chain(present.iter().map(|file| bin.join(file))).chain(version).chain(stale_record) {
+        for path in links.iter().cloned().chain(present.iter().map(|file| bin.join(file))).chain(version).chain(mirror).chain(stale_record) {
             if let Err(error) = std::fs::remove_file(&path) {
                 left.push(format!("{}: {error}", path.display()));
             }
@@ -930,6 +936,8 @@ mod platform {
         if let Some(file) = &stale_record {
             plan.push(format!("{} (the record of a desktop app that is gone)", file.display()));
         }
+        let mirror = mirror_files(bin);
+        plan.extend(mirror.iter().map(|file| file.display().to_string()));
         match (options.purge, codex_home) {
             (true, Some(home)) => plan.push(format!("{} (--purge: sessions, settings, the remembered node)", home.display())),
             (false, Some(home)) => println!("Kept: {} (sessions, settings; --purge removes it).", home.display()),
@@ -976,6 +984,11 @@ mod platform {
         }
         if let Some(file) = &stale_record {
             let _ = std::fs::remove_file(file);
+        }
+        for file in &mirror {
+            if let Err(error) = std::fs::remove_file(file) {
+                left.push(format!("{}: {error}", file.display()));
+            }
         }
         let remaining = release_files_in(bin, &files);
         let log = std::env::temp_dir().join("ragon-uninstall-left.txt");
