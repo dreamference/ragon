@@ -28,6 +28,7 @@ REFUSAL = (
     "This package is not part of Ragon's desk tools. "
     "Ask the user to run `ragon desk add <package>`."
 )
+WORK_REPORT_PREFIX = "RAGON_DESK_WORK_REPORT:"
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="exercises the POSIX bundle entry points")
 
 
@@ -1046,6 +1047,20 @@ def test_desk_check_pdf_caps_text_and_renders_eight_pages_at_80_dpi(desk):
     assert result.stdout.endswith("View each image with `view_image` before answering.\n")
 
 
+def _parse_work_report(output: str) -> dict[str, object]:
+    lines = [
+        line.rstrip("\r").removeprefix(WORK_REPORT_PREFIX)
+        for line in output.split("\n")
+        if line.startswith(WORK_REPORT_PREFIX)
+    ]
+    if len(lines) != 1:
+        raise ValueError(f"Expected one Work report line, got {len(lines)}: {output!r}")
+    report = json.loads(lines[0])
+    if not isinstance(report, dict):
+        raise ValueError(f"Expected a JSON object from Work helper, got {type(report).__name__}")
+    return report
+
+
 @pytest.mark.parametrize("with_ui", [False, True], ids=["checker", "work"])
 def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
     from reportlab.pdfgen import canvas
@@ -1082,7 +1097,7 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
         });
         try {
           const { DeskFolderSession } = await vite.ssrLoadModule("/src/desk.ts");
-          const { item, cwd, name, path } = JSON.parse(readFileSync(0, "utf8"));
+          const { item, cwd, name, path, prefix } = JSON.parse(readFileSync(0, "utf8"));
           const client = {
             request: async (method) => method === "fs/readDirectory"
               ? { entries: [{ fileName: name, isFile: true, isDirectory: false }] }
@@ -1094,7 +1109,9 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
             session.selectFile(path);
             session.setTurns([{ id: "turn", status: "completed", items: [item] }]);
             const { steps, checkPages } = session.snapshot();
-            console.log(JSON.stringify({ summary: steps[0].text, checkPages }));
+            process.stdout.write(
+              `\\n${prefix}${JSON.stringify({ summary: steps[0].text, checkPages })}\\n`
+            );
           } finally {
             session.stop();
           }
@@ -1106,14 +1123,20 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
             [os.path.realpath(node), "--input-type=module", "-e", script],
             cwd=ui,
             input=json.dumps(
-                {"item": item, "cwd": str(path.parent), "name": path.name, "path": str(path)}
+                {
+                    "item": item,
+                    "cwd": str(path.parent),
+                    "name": path.name,
+                    "path": str(path),
+                    "prefix": WORK_REPORT_PREFIX,
+                }
             ),
             capture_output=True,
             text=True,
             timeout=30,
             check=True,
         ).stdout
-        report = json.loads(output)
+        report = _parse_work_report(output)
         assert report["summary"] == f"Checked {path.name}: 1 page, no problems"
         images = list((path.parent / "tmp" / "check" / path.name).glob("run-*/page-*.png"))
         assert [image.name for image in images] == ["page-1.png"]
@@ -1198,6 +1221,20 @@ def test_desk_check_pdf_frames_work_reads_only_helper_json(
     monkeypatch.setenv("NODE_OPTIONS", " ".join(options))
 
     test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, True)
+
+
+@pytest.mark.parametrize(
+    "bad_output",
+    [
+        "1:23:45 PM [vite] helper exited before emitting report\n",
+        f"{WORK_REPORT_PREFIX}{{}}\n{WORK_REPORT_PREFIX}{{}}\n",
+        f"{WORK_REPORT_PREFIX}[]\n",
+    ],
+    ids=["missing-report", "duplicate-report", "non-object-report"],
+)
+def test_parse_work_report_refuses_unexpected_helper_output(bad_output):
+    with pytest.raises(ValueError, match="Work"):
+        _parse_work_report(bad_output)
 
 
 def test_desk_check_pdf_blank_form_field_and_missing_text_layer(desk):
