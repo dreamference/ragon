@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -667,6 +668,8 @@ def test_node_push_only_requests_installer_elevation_on_a_terminal(
 def test_node_push_installer_retries_failure_and_skips_a_completed_install(tmp_path):
     from dreamference.node.node_push_session import INSTALL
 
+    if shutil.which("flock") is None:
+        pytest.skip("the pushed installer needs flock")
     commands = tmp_path / "bin"
     commands.mkdir()
     scripts = {
@@ -692,7 +695,7 @@ printf 'fixture-id\n' > "$HOME/.config/dreamference/node-id"
         path.write_text(script)
         path.chmod(0o700)
 
-    env = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": f"{commands}:/usr/bin:/bin"}
+    env = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": f"{commands}{os.pathsep}{os.environ.get('PATH', os.defpath)}"}
     marker = tmp_path / ".local" / "state" / "dreamference" / "node-push-installed"
     interrupted = subprocess.run(
         ["/bin/sh", "-s"],
