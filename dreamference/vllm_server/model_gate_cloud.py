@@ -1169,6 +1169,8 @@ class CloudTasks:
         """Note that a job's unit is up: its hour begins now. The claim stands when that fails.
 
         The first note of a start stands: a unit that stays up and does not take its job has one hour.
+        For a task that another machine keeps, the note only says that the unit was seen: that machine
+        counts the hour.
         """
         with contextlib.suppress(OSError, ValueError), self._starts(wait=True):
             if not self._start_of(identifier, {})[2]:
@@ -1306,7 +1308,11 @@ class CloudTasks:
         return accepted
 
     def settle(self, user: str, identifier: str, status: str) -> None:
-        """After the hand-over: drop the secret, and fail the task when the node refused it."""
+        """After the hand-over: drop the secret, and fail the task when the node refused it.
+
+        A node that was told that the task's hour begins has the job, whatever its answer says here:
+        its worker may be running it.
+        """
         state = self.load()
         task = self.owned(user, state, identifier)
         if task is None:
@@ -1314,7 +1320,8 @@ class CloudTasks:
         task["secret"] = None
         task.pop(STARTING_DIFF, None)
         task.pop(MODEL_TOKEN, None)
-        if status == FAILED and task["status"] in (PENDING, RUNNING):
+        begun = STARTED_AT in task and not task.get(START_CLAIMED)
+        if status == FAILED and task["status"] in (PENDING, RUNNING) and not begun:
             task.update(status=FAILED, error=NOT_TAKEN, updated_at=self.clock())
         self.save(state)
 
@@ -1371,16 +1378,17 @@ class CloudTasks:
     ) -> tuple[int, dict[str, Any]]:
         """Let a placed node start a job it still holds, or note that the job's unit is up.
 
-        The task's hour begins with the second. A node that asks again has not started the job: its
-        last claim no longer keeps the end of the day off.
+        The task's hour begins with the first note after a claim, and a yes says that it is not over.
+        A node that asks again has not started the job: its last claim no longer keeps the end of the
+        day off.
         """
         now, claimed = self.clock(), bool(task.get(START_CLAIMED))
         if claim and claimed and self._ran(task, now) >= WAIT_LIMIT_S:
             return self.not_running()
-        if not claim and not claimed:
-            return HTTP_OK, {"ok": True}  # said twice: the hour has begun
         if self._overdue(task["id"], task, now) is not None:
             return self.not_running()
+        if not claim and not claimed and STARTED_AT in task:
+            return HTTP_OK, {"ok": True}  # said twice: the hour has begun
         paused = float(task.get("paused_s", 0.0))
         task.update({STARTED_AT: now, "paused_before_s": paused, START_CLAIMED: claim})
         try:
