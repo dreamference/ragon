@@ -9,7 +9,8 @@
 //!
 //! HTTPS trusts only pinned CAs: `<codex_home>/web/primary-ca.pem`, else the CAs pinned when this
 //! computer joined a node (`<codex_home>/nodes/<id>/{ca,web-ca}.pem`; in place of `ca.pem` the file
-//! beside it for the authority that the port shows, when there is one). A configured
+//! beside it for the authority that the port shows, when there is one). A cluster's certificate has to
+//! name that node too (`primary_trust`), and gets nothing over plain HTTP otherwise. A configured
 //! `http://` LAN primary is moved to HTTPS on the same port when `primary-ca.pem` is there, or
 //! when its certificate verifies against a join pin; a file in `web/https-primaries` then remembers it, so it
 //! is never spoken to in plaintext again. A LAN primary this computer holds no matching CA for
@@ -21,6 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ragon_remote_node::primary_trust::{self, Given};
 use rand::Rng;
 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use serde_json::{Value, json};
@@ -357,7 +359,10 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
     }
     let name = ServerName::try_from(endpoint.host.clone()).map_err(|_| "invalid HTTPS primary host")?;
     let provisioned = match read_ca(&codex_home.join("web/primary-ca.pem"))? {
-        Some(pem) => Some(tls_config(&[pem])?),
+        Some(pem) => {
+            let node = active_primary(codex_home).filter(|(_, own)| own.contains(&authorities(&pem))).map(|(id, _)| id);
+            Some(tls_config(&[Given { pem, node }])?)
+        }
         None => None,
     };
     if let Some(config) = provisioned {
@@ -373,7 +378,7 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
     let upgraded = https_remembered(codex_home, &endpoint.authority);
     if !joined.is_empty() {
         let config = tls_config(&joined)?;
-        if answers_tls(&config, &name, addr) {
+        if answers_tls(&config, &name, addr)? {
             remember_https(codex_home, &endpoint.authority)?;
             return Ok(Some((config, name)));
         }
@@ -418,48 +423,76 @@ fn remember_https(codex_home: &Path, authority: &str) -> Result<(), String> {
 }
 
 /// Whether `addr` completes a TLS handshake that verifies; nothing but the handshake is sent.
-fn answers_tls(config: &Arc<rustls::ClientConfig>, name: &ServerName<'static>, addr: SocketAddr) -> bool {
+///
+/// # Errors
+/// It showed the certificate of another machine of the cluster, and so gets nothing over plain HTTP either.
+fn answers_tls(config: &Arc<rustls::ClientConfig>, name: &ServerName<'static>, addr: SocketAddr) -> Result<bool, String> {
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else {
-        return false;
+        return Ok(false);
     };
     if verify_connected_peer(false, None, stream.peer_addr().unwrap_or(addr)).is_err()
         || stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
         || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
     {
-        return false;
+        return Ok(false);
     }
     let Ok(mut connection) = rustls::ClientConnection::new(config.clone(), name.clone()) else {
-        return false;
+        return Ok(false);
     };
     while connection.is_handshaking() {
-        if connection.complete_io(&mut stream).is_err() {
-            return false;
+        if let Err(error) = connection.complete_io(&mut stream) {
+            return match primary_trust::refusal(&error) {
+                Some(why) => Err(format!("the primary was not asked: {why}")),
+                None => Ok(false),
+            };
         }
     }
     // The client's last handshake message may still be waiting to go out.
     while connection.wants_write() {
         if connection.write_tls(&mut stream).is_err() {
-            return false;
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 /// The CA pins written when this computer joined a node, of each the one that `port` of `host` shows
-/// (`authority_file`). A damaged one is left out.
-fn joined_node_cas(codex_home: &Path, host: &str, port: u16) -> Vec<Vec<u8>> {
+/// (`authority_file`), and the node it is trusted for. A damaged one is left out. Of a cluster only the
+/// primary signed in to counts, though a former one was joined under its own id too.
+fn joined_node_cas(codex_home: &Path, host: &str, port: u16) -> Vec<Given> {
     let Ok(nodes) = std::fs::read_dir(codex_home.join("nodes")) else {
         return Vec::new();
     };
+    let active = active_primary(codex_home);
     nodes
         .flatten()
         .flat_map(|node| {
             let pin = ragon_node_locator::authority_file(&node.path().join("ca.pem"), host, port);
-            [pin, node.path().join("web-ca.pem")]
+            let id = node.file_name().to_string_lossy().into_owned();
+            [(pin, id.clone()), (node.path().join("web-ca.pem"), id)]
         })
-        .filter_map(|path| read_ca(&path).ok().flatten())
-        .filter(|pem| tls_config(std::slice::from_ref(pem)).is_ok())
+        .filter_map(|(path, id)| Some((read_ca(&path).ok().flatten()?, id)))
+        .map(|(pem, id)| {
+            let of_active = active.as_ref().filter(|(_, own)| own.contains(&authorities(&pem)));
+            Given { node: Some(of_active.map_or(id, |(active, _)| active.clone())), pem }
+        })
+        .filter(|given| tls_config(std::slice::from_ref(given)).is_ok())
         .collect()
+}
+
+/// The id of the primary signed in to (`active` in auth.json) and the authorities kept for it.
+fn active_primary(codex_home: &Path) -> Option<(String, Vec<Vec<CertificateDer<'static>>>)> {
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).ok()?).ok()?;
+    let id = state.get("active")?.as_str().filter(|id| !id.is_empty() && !id.contains(['/', '\\']))?.to_string();
+    let folder = codex_home.join("nodes").join(&id);
+    let own = ["ca.pem", "door-ca.pem", "machine-ca.pem"].iter().filter_map(|name| read_ca(&folder.join(name)).ok().flatten());
+    let own = own.map(|pem| authorities(&pem)).filter(|own| !own.is_empty()).collect();
+    Some((id, own))
+}
+
+/// The certificates in `pem`, to compare two files whatever their spacing.
+fn authorities(pem: &[u8]) -> Vec<CertificateDer<'static>> {
+    CertificateDer::pem_slice_iter(pem).filter_map(Result::ok).collect()
 }
 
 /// A CA file's bytes; None when there is no such file.
@@ -478,25 +511,8 @@ fn read_ca(path: &Path) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(pem))
 }
 
-fn tls_config(pems: &[Vec<u8>]) -> Result<Arc<rustls::ClientConfig>, String> {
-    let mut roots = rustls::RootCertStore::empty();
-    for pem in pems {
-        for cert in CertificateDer::pem_slice_iter(pem) {
-            roots.add(cert.map_err(|_| "invalid pinned primary CA PEM")?)
-                .map_err(|_| "invalid pinned primary CA certificate")?;
-        }
-    }
-    if roots.is_empty() {
-        return Err("no certificates in the pinned primary CA".into());
-    }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|err| format!("could not configure primary TLS: {err}"))?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    Ok(Arc::new(config))
+fn tls_config(authorities: &[Given]) -> Result<Arc<rustls::ClientConfig>, String> {
+    primary_trust::given(authorities).map(Arc::new).map_err(|why| format!("invalid pinned primary CA: {why}"))
 }
 
 fn parse_http_url(raw: &str) -> Result<Endpoint, String> {
