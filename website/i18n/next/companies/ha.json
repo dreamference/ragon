@@ -1,18 +1,17 @@
 {
   "companies.title": "Ragon don kamfanoni",
   "companies.lead": "Ragon yana nan kyauta kuma buɗaɗɗen tushe. Kamfanonin da ke son a riƙa ba su amsa za su iya sayen taimako.",
-  "companies.community": "Community",
+  "companies.community": "Al'umma",
   "companies.community_price": "Kyauta",
   "companies.community_text": "Tambayoyi da rahotannin kurakurai suna zuwa wurin bin diddigin matsaloli na jama'a. Ba a yi alkawarin lokacin amsawa ba.",
   "companies.community_link": "Buɗe wurin bin diddigin matsaloli",
-  "companies.business": "Business",
+  "companies.business": "Kasuwanci",
   "companies.business_price": "15 USD ga kowane mai amfani a wata",
   "companies.business_terms": "Farashin farawa, ana biya duk shekara. Mafi ƙaranci 10 000 USD a shekara.",
   "companies.business_text": "Taimako a lokutan aiki, da amsa cikin kwana ɗaya na aiki. Sanarwar tsaro, da sigar da ake tallafawa na dogon lokaci idan ta samu.",
-  "companies.enterprise": "Enterprise",
+  "companies.enterprise": "Babban kamfani",
   "companies.enterprise_price": "Tuntuɓe mu",
   "companies.enterprise_text": "Amsa cikin sauri, injiniya na musamman da aka ambaci sunansa, da taimako wajen shimfiɗawa da shigar kamfani.",
   "companies.available": "Ana samu daga sigar 0.9.13",
-  "companies.email_us": "Aika mana imel",
-  "companies.footer": "Ragon don kamfanoni"
+  "companies.email_us": "Aika mana imel"
 }

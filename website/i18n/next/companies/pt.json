@@ -1,18 +1,17 @@
 {
   "companies.title": "Ragon para empresas",
   "companies.lead": "O Ragon continua gratuito e de código aberto. As empresas que querem alguém para responder podem comprar suporte.",
-  "companies.community": "Community",
+  "companies.community": "Comunidade",
   "companies.community_price": "Gratuito",
   "companies.community_text": "As perguntas e os relatórios de bugs vão para o rastreador de problemas público. Nenhum prazo de resposta é prometido.",
   "companies.community_link": "Abrir o rastreador de problemas",
-  "companies.business": "Business",
+  "companies.business": "Empresarial",
   "companies.business_price": "15 USD por usuário por mês",
   "companies.business_terms": "Preço de introdução, cobrado por ano. Mínimo de 10 000 USD por ano.",
   "companies.business_text": "Suporte em horário comercial, com resposta em um dia útil. Avisos de segurança, e a versão de suporte a longo prazo quando existir.",
-  "companies.enterprise": "Enterprise",
+  "companies.enterprise": "Grandes empresas",
   "companies.enterprise_price": "Fale conosco",
   "companies.enterprise_text": "Resposta mais rápida, um engenheiro nomeado, e ajuda com o rollout e o login da empresa.",
   "companies.available": "Disponível a partir da versão 0.9.13",
-  "companies.email_us": "Envie-nos um e-mail",
-  "companies.footer": "Ragon para empresas"
+  "companies.email_us": "Envie-nos um e-mail"
 }

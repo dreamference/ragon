@@ -1,18 +1,17 @@
 {
   "companies.title": "Ragon dành cho doanh nghiệp",
   "companies.lead": "Ragon vẫn miễn phí và mã nguồn mở. Các doanh nghiệp muốn có người phụ trách trả lời có thể mua hỗ trợ.",
-  "companies.community": "Community",
+  "companies.community": "Cộng đồng",
   "companies.community_price": "Miễn phí",
   "companies.community_text": "Câu hỏi và báo lỗi được gửi tới trang theo dõi sự cố công khai. Không cam kết thời gian phản hồi.",
   "companies.community_link": "Mở trang theo dõi sự cố",
-  "companies.business": "Business",
+  "companies.business": "Doanh nghiệp",
   "companies.business_price": "15 USD cho mỗi người dùng mỗi tháng",
   "companies.business_terms": "Giá khởi điểm, thanh toán theo năm. Tối thiểu 10 000 USD một năm.",
   "companies.business_text": "Hỗ trợ trong giờ hành chính, phản hồi trong một ngày làm việc. Thông báo bảo mật, và bản phát hành hỗ trợ dài hạn khi có.",
-  "companies.enterprise": "Enterprise",
+  "companies.enterprise": "Tập đoàn",
   "companies.enterprise_price": "Liên hệ với chúng tôi",
   "companies.enterprise_text": "Phản hồi nhanh hơn, một kỹ sư được chỉ định, và hỗ trợ triển khai cùng đăng nhập doanh nghiệp.",
   "companies.available": "Có từ bản phát hành 0.9.13",
-  "companies.email_us": "Gửi cho chúng tôi một email",
-  "companies.footer": "Ragon dành cho doanh nghiệp"
+  "companies.email_us": "Gửi cho chúng tôi một email"
 }

@@ -1,18 +1,17 @@
 {
   "companies.title": "Şirketler için Ragon",
   "companies.lead": "Ragon ücretsiz ve açık kaynak olarak kalır. Yanıt verecek birini isteyen şirketler destek alabilir.",
-  "companies.community": "Community",
+  "companies.community": "Topluluk",
   "companies.community_price": "Ücretsiz",
   "companies.community_text": "Sorular ve hata raporları herkese açık sorun takipçisine gider. Yanıt süresi söz verilmez.",
   "companies.community_link": "Sorun takipçisini aç",
-  "companies.business": "Business",
+  "companies.business": "İş",
   "companies.business_price": "Kullanıcı başına aylık 15 USD",
   "companies.business_terms": "Başlangıç fiyatı, yıllık faturalandırılır. Yıllık en az 10 000 USD.",
   "companies.business_text": "Çalışma saatlerinde destek, bir iş günü içinde yanıt. Güvenlik bildirimleri ve var olduğunda uzun süreli destek sürümü.",
-  "companies.enterprise": "Enterprise",
+  "companies.enterprise": "Kurumsal",
   "companies.enterprise_price": "Bize ulaşın",
   "companies.enterprise_text": "Daha hızlı yanıt, adı belli bir mühendis, dağıtım ve şirket oturumu açma konusunda yardım.",
   "companies.available": "0.9.13 sürümünden itibaren kullanılabilir",
-  "companies.email_us": "Bize e-posta gönderin",
-  "companies.footer": "Şirketler için Ragon"
+  "companies.email_us": "Bize e-posta gönderin"
 }
