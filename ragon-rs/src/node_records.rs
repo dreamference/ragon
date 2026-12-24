@@ -86,8 +86,8 @@ fn is_written_id(said: &str) -> bool {
 /// (`NodePairing.check_old_pairing`). A pairing of an older release is asked for its node's id first,
 /// once. Only the id of another machine ends its confirmation; a node that says nothing stays paired
 /// and is asked again next time. The answer counts for the record that was asked and for no other.
-/// The reason when nothing may be sent.
-pub(crate) fn check_old_pairing(home: &Path, node: &str, user: &str, port: u16, address: &str) -> std::result::Result<(), String> {
+/// `chosen` is the record by which the sender found `address`. The reason when nothing may be sent.
+pub(crate) fn check_old_pairing(home: &Path, node: &str, chosen: &Entry, address: &str) -> std::result::Result<(), String> {
     let records = Records::new(home);
     let key = || std::fs::read_to_string(format!("{}.pub", crate::node_pairing::key_path(home).display())).unwrap_or_default();
     let stored = || records.stored(node).map_err(|error| format!("{NOT_SENT}{error}"));
@@ -106,14 +106,12 @@ pub(crate) fn check_old_pairing(home: &Path, node: &str, user: &str, port: u16, 
     if asked.get(UNCONFIRMED).is_some_and(|value| *value == true) {
         return Err(unconfirmed());
     }
-    let mut request = asked.clone();
-    request.insert("user".into(), user.into());
-    request.insert("ssh_port".into(), port.into());
-    if !same_way(&request, &asked) {
+    if !same_way(chosen, &asked) {
         return Err(changed(name));
     }
+    let port = asked.get("ssh_port").and_then(Value::as_u64).and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0).unwrap_or(22);
     let key_then = key();
-    let answer = crate::node_pairing::ask(home, &format!("{user}@{address}"), node, port, "info", CHECK_TIMEOUT);
+    let answer = crate::node_pairing::ask(home, &format!("{}@{address}", text(&asked, "user")), node, port, "info", CHECK_TIMEOUT);
     let said = answer.stdout.lines().find(|line| line.starts_with('{')).filter(|_| answer.code == 0);
     let said = said.and_then(crate::node_pairing::reported_node).unwrap_or_default();
     let failed = |error: Error| format!("{NOT_SENT}{error}");

@@ -96,12 +96,13 @@ fn paired_record(dir: &std::path::Path, peer: &str) -> Result<serde_json::Value>
 /// older release is checked first.
 fn connect(
     home: &Path,
+    record: &serde_json::Value,
     id: &str,
     user: &str,
     port: u16,
     addr: &str,
 ) -> Result<impl Fn(String, bool) -> Command> {
-    crate::node_records::check_old_pairing(home, id, user, port, addr)?;
+    crate::node_records::check_old_pairing(home, id, record.as_object().ok_or("invalid pairing record")?, addr)?;
     let options = node_pairing::ssh_options(
         &node_pairing::key_path(home),
         &node_pairing::nodes_dir(home).join("known_hosts"),
@@ -151,7 +152,7 @@ fn send(peer: &str, key: &str) -> Result<()> {
         .or_else(|| record["address"].as_str().map(str::to_owned))
         .or_else(|| record["name"].as_str().map(str::to_owned))
         .ok_or("no address for paired node")?;
-    let ssh = connect(&home, id, user, port, &addr)?;
+    let ssh = connect(&home, &record, id, user, port, &addr)?;
     let probe = ssh(format!("model-sync-version {key}"), false)
         .stdin(Stdio::null())
         .output()?;
@@ -298,10 +299,10 @@ mod tests {
         let old = OldPairing::new();
         let home = crate::node_pairing::home().unwrap();
         old.says(r#"{"node": "99999999-2222-4333-8444-555555555555"}"#, "");
-        assert!(connect(&home, NODE, "anna", 22, "node.invalid").is_err());
+        assert!(connect(&home, &old.record(), NODE, "anna", 22, "node.invalid").is_err());
         assert_eq!((old.asked(), &old.record()["unconfirmed"]), (vec!["info".to_string()], &true.into()));
         let old = OldPairing::new();
-        assert!(connect(&home, NODE, "anna", 22, "node.invalid").is_ok());
+        assert!(connect(&home, &old.record(), NODE, "anna", 22, "node.invalid").is_ok());
         assert_eq!((old.asked(), &old.record()["checked_after_upgrade"]), (vec!["info".to_string()], &true.into()));
     }
 

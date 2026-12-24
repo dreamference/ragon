@@ -4410,6 +4410,25 @@ def test_an_answer_that_names_no_other_machine_leaves_an_older_pairing_as_it_is(
     assert [record["node"] for record in NodePairing.paired()] == [NODE]
 
 
+def test_an_answer_that_is_not_text_does_not_end_the_check_of_the_other_nodes(
+    monkeypatch, tmp_path
+):
+    real = subprocess.run
+    old = OldPairing(monkeypatch, tmp_path)
+    second = {**old.record, "node": ANOTHER, "name": "spark-2", "user": "second"}
+    NodePairing.record_path(ANOTHER).write_text(json.dumps(second))
+    own = json.dumps({"node": ANOTHER})
+    says = f"case \"$*\" in *second@*) echo '{own}';; *) printf '\\377\\n';; esac"
+    monkeypatch.setattr(
+        node_pairing.subprocess,
+        "run",
+        lambda argv, **more: real(["sh", "-c", says, *argv], **more),
+    )
+    NodePairing.check_older_pairings()
+    assert NodePairing.stored(NODE) == old.record
+    assert NodePairing.stored(ANOTHER)["checked_after_upgrade"] is True
+
+
 def while_asked(monkeypatch, old, change):
     """Has `change` happen while the node is asked for its id."""
     ssh = node_pairing.subprocess.run
