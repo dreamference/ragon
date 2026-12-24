@@ -7,7 +7,8 @@
 #     packages, Docker, Node, NSIS, the pinned images, the reference Codex (checksum), an unprivileged user
 #     (default ragon-check) and DIR/.env, the environment file the Actions runner reads from its own folder
 #     (default: actions-runner in the user's home). --live-search permits the sidecar suite's 13 paced public
-#     searches; without it that suite is "not armed" and the job fails by design.
+#     searches; without it the variable says 0 and that suite fails by design, except for the release
+#     scripts/release_check_suites.py names (0.9.11), which reports them as not run.
 # Only on a machine made for this: setup, start, stop and admin refuse without /etc/ragon-release-check-machine, a
 # file of root's that the creation of the virtual machine writes (cloud-init: write_files). This script never
 # writes it. Do not make it by hand on a machine with any other use: setup changes packages, accounts and services.
@@ -177,11 +178,11 @@ setup() {
         echo "RAGON_SIDECAR_ON_NODE=1"
         echo "RAGON_SIDECAR_WEB_URL=http://127.0.0.1:3100"
         echo "RAGON_SIDECAR_FORGE_SSH=2222"
-        ((live)) && echo "RAGON_SIDECAR_LIVE_SEARCH_OK=1"
+        echo "RAGON_SIDECAR_LIVE_SEARCH_OK=$live"
         true
     } >"$work/env"
     install -m 644 -o "$user" -g "$user" "$work/env" "$runner/.env"
-    say "ready. Live searches: $( ((live)) && echo permitted || echo 'off, the sidecars suite is not armed')"
+    say "ready. Live searches: $( ((live)) && echo permitted || echo 'off; only 0.9.11 passes so, naming them as not run')"
 }
 
 # Names everything that is missing at once. `check machine` leaves out what the workflow's steps set.
