@@ -37,6 +37,8 @@
 /docs/dev/amd-linux-node.md                      @dreamference/docs
 /docs/dev/advisor.md                               @dreamference/docs
 /docs/dev/admin-api-remote.md                    @dreamference/docs
+/docs/dev/automations.md                         @dreamference/docs
+/tests/test_docs_automations.py                  @dreamference/docs
 /docs/javascripts/copy-markdown.js              @dreamference/docs
 /docs/javascripts/navigation.js                 @dreamference/docs
 /docs/assets/build-route.svg                    @dreamference/docs
