@@ -1988,8 +1988,11 @@ mod tests {
             }
             let options = Options { yes: true, ..Options::default() };
             assert_eq!(run_at(Some(&home), &options, &bin, None), 0);
-            let left: &[&str] = if changed { &["bin/ragon"] } else { &[] };
-            assert_eq!(tree(dir), left);
+            if changed {
+                assert_eq!(tree(dir), ["bin/ragon"]);
+            } else {
+                assert!(!dir.exists(), "the folder goes with the last of its files");
+            }
             let _ = std::fs::remove_dir_all(&home);
         }
     }
