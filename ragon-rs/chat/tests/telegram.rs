@@ -1304,8 +1304,18 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
         async move {
             let path = uri.path().to_string();
             let parsed = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+            let state = path.ends_with("/state");
             calls.lock().unwrap().push((path, parsed));
-            Json(json!({ "event_id": "$mx1" }))
+            Json(if state {
+                json!([
+                    { "type": "m.room.member", "state_key": "@ragon:node.tail.ts.net", "content": { "membership": "join" } },
+                    { "type": "m.room.member", "state_key": "@owner:node.tail.ts.net", "content": { "membership": "join" } },
+                    { "type": "m.room.join_rules", "state_key": "", "content": { "join_rule": "invite" } },
+                    { "type": "m.room.history_visibility", "state_key": "", "content": { "history_visibility": "invited" } },
+                ])
+            } else {
+                json!({ "event_id": "$mx1" })
+            })
         }
     });
     let mx_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1354,6 +1364,12 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     let (mx_out_tx, mut mx_out_rx) = mpsc::unbounded_channel();
     hub.add_adapter("matrix", mx_out_tx);
     let (mx_dummy_tx, _mx_dummy_rx) = mpsc::unbounded_channel();
+    // The direct room the bridge opened for the one allowed person.
+    let mx_config = json!({ "homeserver": mx_root, "user_id": "@ragon:node.tail.ts.net", "access_token": "bot-token", "allowed": ["@owner:node.tail.ts.net"] });
+    let mx_state = json!({ "rooms": { "@owner:node.tail.ts.net": "!dm:node.tail.ts.net" } });
+    for (name, value) in [("matrix.json", mx_config), ("matrix-state.json", mx_state)] {
+        ragon_chat::store::write_private(&root_dir.join("mx-state").join(name), &value.to_string()).unwrap();
+    }
     let (_, mx_renderer) = ragon_chat::matrix::pair_for_tests(
         MatrixApi::new(&mx_root, "bot-token"),
         root_dir.join("mx-state"),

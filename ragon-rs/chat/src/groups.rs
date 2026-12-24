@@ -501,6 +501,9 @@ pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, Strin
     };
     match args.as_slice() {
         ["allow", group, name @ ..] => match key(group) {
+            Some(chat) if messenger == "matrix" && crate::matrix::is_direct(dir, chat.trim_start_matches("matrix:")) => {
+                (1, "That room is a direct chat with Ragon, so it cannot be a group. Create another room and invite Ragon there.".to_string())
+            }
             Some(chat) => change(&Change::Allow { chat: &chat, name: &name.join(" ") }, &format!("Allowed {chat}."), "That group is allowed already."),
             None => (2, "A group id has no spaces or control characters and is at most 128 long.".to_string()),
         },
