@@ -5869,7 +5869,7 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     async fn a_primary_is_reached_at_its_door_while_its_model_port_is_closed() {
-        const CASES: [&str; 13] = ["remembered", "replaced", "unattended", "found", "benchmark", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted"];
+        const CASES: [&str; 15] = ["remembered", "replaced", "unattended", "found", "benchmark", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted", "both-open", "both-impostor"];
         const DOOR: &str = "https://fixture.local";
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
@@ -5910,6 +5910,12 @@ mod tests {
         let advert = Advert { node: node.clone(), addresses: vec![node.address.clone()], state: "stopped".into(), auth_primary: true, ..spark1() };
         let search = async |inputs: &Inputs, browser: &Fixed, session: bool| {
             reach(inputs, browser, NOTHING, false, session.then_some(None), &mut Told::default()).await
+        };
+        // The three places where a typed or saved HTTPS address meets the remembered certificate.
+        let met = async |entry: &str, gate: &str| match entry {
+            "wait" => crate::auth::trust_pinned_ca(gate, &home).await.map(|_| ()),
+            "start" => crate::auth::start(gate, &home, false).await.map(|_| ()),
+            _ => crate::auth::commands::connect(gate, &home).await.map(|_| ()),
         };
         match case.as_str() {
             // It holds the certificate that the model port showed, and is asked nothing about the other.
@@ -5997,6 +6003,49 @@ mod tests {
                 std::fs::write(&intercept, "").unwrap();
                 assert!(model_listing(DOOR).await.is_err(), "the session trusts the paired authority alone");
                 assert!(search(&remembered, &nobody, true).await.is_err(), "a door met before proves itself again");
+            }
+            // Tracker #2059: a client that knows the model port's authority is given the door's own
+            // address, and later the model port's again: one primary, no question at either.
+            "both-open" => {
+                let port = format!("{DOOR}:{}", node.model_port);
+                let (mut asked, mut kept) = (Vec::new(), Vec::new());
+                for entry in ["wait", "start", "login"] {
+                    hold("machine.pem");
+                    let _ = std::fs::remove_file(&at_door);
+                    for gate in [DOOR, &port, DOOR] {
+                        if let Err(error) = met(entry, gate).await {
+                            asked.push(format!("{entry} at {gate}: {error}"));
+                        }
+                    }
+                    assert!(holds("machine.pem"), "{entry}: the model port's authority stays remembered");
+                    kept.push(door_holds("cluster.pem"));
+                }
+                assert!(asked.is_empty(), "{}", asked.join("\n"));
+                assert_eq!(kept, [true; 3], "each of them keeps the cluster's authority");
+                // Somebody in between who passes on what the door says is asked about, and so is another
+                // primary at a name that this computer remembers: neither leaves a trace.
+                let refuses = async |entry: &str| met(entry, DOOR).await.unwrap_err().is::<crate::auth::pin::Replaced>();
+                std::fs::remove_file(&at_door).unwrap();
+                std::fs::write(home.join("intercepted"), "").unwrap();
+                for entry in ["wait", "start", "login"] {
+                    assert!(refuses(entry).await && holds("machine.pem") && !at_door.exists(), "{entry}: intercepted");
+                }
+                std::fs::remove_file(home.join("intercepted")).unwrap();
+                let former = crate::auth::pin::path(&home, "former-id");
+                std::fs::create_dir_all(former.parent().unwrap()).unwrap();
+                std::fs::rename(&pin, &former).unwrap();
+                std::fs::write(home.join("nodes/.names/fixture.local.id"), "former-id").unwrap();
+                for entry in ["wait", "start", "login"] {
+                    assert!(refuses(entry).await && !pin.exists() && !at_door.exists(), "{entry}: another primary");
+                }
+            }
+            "both-impostor" => {
+                for entry in ["wait", "start", "login"] {
+                    hold("machine.pem");
+                    let refused = met(entry, DOOR).await.unwrap_err();
+                    assert!(refused.is::<crate::auth::pin::Replaced>(), "{entry}: {refused}");
+                    assert!(holds("machine.pem") && !at_door.exists(), "{entry}");
+                }
             }
             "impostor" => {
                 hold("machine.pem");

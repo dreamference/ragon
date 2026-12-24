@@ -596,6 +596,16 @@ impl Door {
         Ok(proven.then_some(Some(held)))
     }
 
+    /// Keeps the authority of this door, proven by the pin `held`, beside that pin. Returns its file.
+    fn keep(&self, codex_home: &Path, held: &str) -> anyhow::Result<PathBuf> {
+        let (path, news) = pin::keep_door(codex_home, &node_label(&self.gate), &self.info.node_id, held, &self.presented)?;
+        if news && !pin::same(held, &self.presented) {
+            // Under a name of its own: the copy of the pin in that store stays too.
+            pin::import_into_trust_store(&self.presented, &format!("{}-door", self.info.node_id));
+        }
+        Ok(path)
+    }
+
     /// Whether the machine that `held` is the authority of says itself that the presented one is its
     /// cluster's. A door shows the model port's own certificate for the name `localhost`
     /// (`ClusterTls.door_server_context` in dreamference/node/cluster_tls.py): only who holds that key
@@ -674,13 +684,31 @@ pub(crate) async fn door_gate(host: &str, codex_home: &Path, node_id: &str, node
         meet(codex_home, &door.gate, &door.info, &door.presented)?;
     }
     let held = held.unwrap_or_else(|| door.presented.clone());
-    let (_, news) = pin::keep_door(codex_home, &name, &door.info.node_id, &held, &door.presented)?;
-    if news && !pin::same(&held, &door.presented) {
-        // Under a name of its own: the copy of the pin in that store stays too.
-        pin::import_into_trust_store(&door.presented, &format!("{}-door", door.info.node_id));
-    }
+    door.keep(codex_home, &held)?;
     crate::proxy::trust_door_ca(door.presented.as_bytes());
     Ok(Some(door.gate))
+}
+
+/// [`meet`] for an address that somebody typed or saved, which can be the door itself: [`door_gate`] is on
+/// the way from the model port's address only. A client that knows the primary by its model port is shown
+/// the cluster's authority there (tracker #2059): before that is a question, the machine is asked for the
+/// proof of [`Door::pinned`], and its authority is kept beside the pin.
+///
+/// # Errors
+/// As [`meet`]; without that proof nothing is written.
+pub(crate) async fn meet_at(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<PathBuf> {
+    let refused = match meet(codex_home, gate, info, presented) {
+        Err(error) if error.is::<pin::Replaced>() && pin::is_door(gate) => error,
+        met => return met,
+    };
+    let door = Door { gate: gate.to_string(), info: info.clone(), presented: presented.to_string() };
+    let Ok(client) = door.client(codex_home, Duration::from_secs(15)) else { return Err(refused) };
+    if fetch_info(&client, gate).await.is_none_or(|by_name| by_name.node_id != info.node_id) {
+        return Err(refused);
+    }
+    // With no pin of this id it is another primary at a remembered name: that stays a question.
+    let Some(Some(held)) = door.pinned(codex_home).await? else { return Err(refused) };
+    door.keep(codex_home, &held)
 }
 
 /// Moves a discovered node with accounts from plain HTTP to its HTTPS gate (AUTH §5.1, §6): the
@@ -807,7 +835,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
 /// [`secure_gate`] trusts the pin only for a node it moves from plain HTTP to HTTPS, so a host
 /// configured as HTTPS was asked with no node CA and the wait never ended (0.9.9).
 ///
-/// A gate that answers is met here ([`meet`]): its CA is pinned at first contact, before the wait,
+/// A gate that answers is met here ([`meet_at`]): its CA is pinned at first contact, before the wait,
 /// which could otherwise never end at a name the user typed; on this machine's own gate its own CA
 /// is enough. The connection must still verify against the CA chosen. Returns the CA's path, also
 /// handed to Codex (`CODEX_CA_CERTIFICATE`); [`start`] replaces it with the pin once it has one.
@@ -853,7 +881,7 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     let named_id = named.as_ref().map(|info| info.node_id.clone());
     let own = named_id.is_none() || named_id == own_id;
     let met = match (&named, &presented) {
-        (Some(info), Some(pem)) if !own || pin_of(&info.node_id).is_some() => Some(meet(codex_home, gate, info, pem)?),
+        (Some(info), Some(pem)) if !own || pin_of(&info.node_id).is_some() => Some(meet_at(codex_home, gate, info, pem).await?),
         _ => None,
     };
     let Some(path) = met
@@ -1220,7 +1248,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
         if let Some(info) = fetch(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info) {
             let presented = fetch(&client, &format!("{gate}/ragon/v1/ca.pem")).await;
             if let Some(presented) = presented.filter(|pem| pin::is_certificate(pem)) {
-                ca = Some(meet(codex_home, gate, &info, &presented)?);
+                ca = Some(meet_at(codex_home, gate, &info, &presented).await?);
             }
             if info.accounts {
                 switcher::set_active(codex_home, &info.primary_id)?;
