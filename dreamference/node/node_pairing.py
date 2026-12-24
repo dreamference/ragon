@@ -53,6 +53,8 @@ NODE_ID: Final[re.Pattern] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 
 # The marker that tells Ragon's lines in `authorized_keys` from the user's own.
 KEY_COMMENT: Final[str] = "ragon-node"
+# Before it on the line of a primary's key: whose key it is, so that the next primary's replaces it.
+KEY_PRIMARY: Final[str] = "primary="
 UNPAIR_CONFIRMED: Final[str] = "unpair_confirmed"
 LOCAL_ONLY_GUIDANCE: Final[str] = (
     " If it will not answer again, finish on this primary with "
@@ -157,7 +159,12 @@ class NodePairing:
 
     @classmethod
     def authorized_line(
-        cls, public_key: str, serve_command: str, *, windows_executable: str | None = None
+        cls,
+        public_key: str,
+        serve_command: str,
+        *,
+        windows_executable: str | None = None,
+        primary: str = "",
     ) -> str:
         """The `authorized_keys` line a node writes for a paired sender.
 
@@ -166,6 +173,7 @@ class NodePairing:
             serve_command: The forced command, by absolute path. With a Windows executable,
                 this is just the fixed serve-job arguments and the key tag.
             windows_executable: The absolute executable path for the Windows OpenSSH default shell.
+            primary: The id of the primary whose key it is; empty for any other sender.
 
         Returns:
             str: One line. Whatever the client asks for, sshd runs `serve_command` and passes the
@@ -200,7 +208,8 @@ class NodePairing:
                 raise ValueError("the forced command cannot be quoted")
             # OpenSSH decodes escaped quotes in command= and keeps native path separators.
             serve_command = rf"\"{path}\" {serve_command}"
-        return f'command="{serve_command}",{KEY_RESTRICTIONS} {fields[0]} {fields[1]} {KEY_COMMENT}'
+        comment = f"{KEY_PRIMARY}{primary} {KEY_COMMENT}" if primary else KEY_COMMENT
+        return f'command="{serve_command}",{KEY_RESTRICTIONS} {fields[0]} {fields[1]} {comment}'
 
     @classmethod
     def ensure_key(cls) -> str | None:
@@ -1146,7 +1155,7 @@ class NodePairing:
             if not public_key:
                 raise ValueError("Missing pairing key.")
             cls.authorized_line(public_key, "ragon node serve-job")
-            follow = NodeAdminRuntime.prepare_push(primary_id)
+            follow = NodeAdminRuntime.prepare_push(primary_id, public_key)
         except (OSError, ValueError):
             _say("❌ Could not prepare the primary's pairing key or trust.")
             return False

@@ -25,7 +25,9 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
     INFO_OPERATION,
     KEY_COMMENT,
+    KEY_PRIMARY,
     MIN_KEY_FIELDS,
+    NODE_ID,
     PAIRING_PREFIX,
     PAIRING_PROBE_PREFIX,
     WINDOWS_EXECUTABLE_SUFFIX,
@@ -239,14 +241,15 @@ class NodeServe:
         executable = cls.admin_executable()
         probe_tag = f"{PAIRING_PROBE_PREFIX}{tag}"
         arguments = f"node serve-job --key {probe_tag if probe_only else tag}"
+        primary = cls.primary_of(public_key)
         try:
             if sys.platform == WINDOWS:
                 line = NodePairing.authorized_line(
-                    public_key, arguments, windows_executable=executable
+                    public_key, arguments, windows_executable=executable, primary=primary
                 )
             else:
                 line = NodePairing.authorized_line(
-                    public_key, f"{shlex.quote(executable)} {arguments}"
+                    public_key, f"{shlex.quote(executable)} {arguments}", primary=primary
                 )
         except ValueError as exc:
             _say(f"❌ Could not authorise this key: {exc}.")
@@ -258,14 +261,13 @@ class NodeServe:
         ):
             _say(f"❌ {reason}")
             return False
+        if primary and not probe_only:
+            cls.revoke_former(primary)
         path = cls.authorized_keys()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
         if probe_only and any(
-            entry.startswith('command="')
-            and f'--key {tag}",' in entry
-            and entry.endswith(f" {' '.join(public_key.split()[:2])} {KEY_COMMENT}")
-            for entry in existing
+            f'--key {tag}",' in entry and cls.is_line_of(entry, public_key) for entry in existing
         ):
             return True
         kept = [
@@ -290,23 +292,84 @@ class NodeServe:
 
     @classmethod
     def finish_pairing(cls, public_key: str) -> bool:
-        """Promotes a staged key after the primary has accepted membership."""
+        """Promotes a staged key after the primary has accepted membership.
+
+        A key authorised in full before gets its line anew: it may not have named its primary.
+        """
         parts = public_key.split()
         path = cls.authorized_keys()
         if len(parts) < MIN_KEY_FIELDS or not path.is_file():
             return False
-        key = " ".join(parts[:2])
         tag = cls.key_tag(public_key)
-        matching = [
-            entry
+        return any(
+            re.search(rf'--key (?:{PAIRING_PROBE_PREFIX})?{tag}",', entry)
+            and cls.is_line_of(entry, public_key)
             for entry in path.read_text(encoding="utf-8").splitlines()
-            if entry.startswith('command="') and entry.endswith(f" {key} {KEY_COMMENT}")
-        ]
-        if any(f'--key {tag}",' in entry for entry in matching):
-            return True
-        return any(f'--key {PAIRING_PROBE_PREFIX}{tag}",' in entry for entry in matching) and (
-            cls.authorize(public_key, issue_wipe=False)
+        ) and cls.authorize(public_key, issue_wipe=False)
+
+    @staticmethod
+    def primary_of(public_key: str) -> str:
+        """The id of the primary that sends this pairing key to be followed; empty for another."""
+        from dreamference.node.node_admin_runtime import PIN_COMMENT
+
+        prefix, _, rest = public_key.strip().split()[-1].partition(":")
+        primary = rest.partition(":")[0]
+        return primary if prefix == PIN_COMMENT and NODE_ID.fullmatch(primary) else ""
+
+    @staticmethod
+    def is_line_of(entry: str, public_key: str) -> bool:
+        """Whether this is Ragon's line for the key, with or without its primary's name."""
+        key = re.escape(" ".join(public_key.split()[:2]))
+        return entry.startswith('command="') and bool(
+            re.search(rf" {key} (?:{KEY_PRIMARY}\S+ )?{KEY_COMMENT}$", entry)
         )
+
+    @classmethod
+    def paired_keys(cls) -> dict[str, str]:
+        """The tag of each key Ragon authorised here, with the primary its line names (or "")."""
+        path = cls.authorized_keys()
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        pattern = (
+            rf'command=".*--key ((?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}})\b'
+            rf".*? (?:{KEY_PRIMARY}(\S+) )?{KEY_COMMENT}"
+        )
+        found = (re.fullmatch(pattern, line.rstrip()) for line in lines)
+        return {match[1]: match[2] or "" for match in found if match}
+
+    @classmethod
+    def revoke_former(cls, primary: str) -> None:
+        """Removes the keys of every other primary: a node follows one, and lets no other in."""
+        for tag, named in cls.paired_keys().items():
+            if named and named != primary:
+                cls.revoke_push(tag) or cls.unauthorize(tag)
+
+    @classmethod
+    def name_primary(cls, tag: str, primary: str) -> None:
+        """Marks an authorised key as this primary's, and removes the former primary's.
+
+        Args:
+            tag: The key's tag; one that is not authorised here changes nothing.
+            primary: The id of the primary this node follows from now on.
+        """
+        keys = cls.paired_keys()
+        if tag not in keys:
+            return
+        cls.revoke_former(primary)
+        if keys[tag] == primary:
+            return
+        path = cls.authorized_keys()
+        lines = path.read_text(encoding="utf-8").splitlines()
+        ending = re.compile(rf" (?:{KEY_PRIMARY}\S+ )?{KEY_COMMENT}\s*$")
+        named = [
+            ending.sub(f" {KEY_PRIMARY}{primary} {KEY_COMMENT}", line)
+            if line.startswith('command="') and f'--key {tag}"' in line
+            else line
+            for line in lines
+        ]
+        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        staging.write_text("\n".join(named) + "\n", encoding="utf-8")
+        staging.chmod(0o600)
+        staging.replace(path)
 
     @classmethod
     def wipe_tokens(cls) -> Path:

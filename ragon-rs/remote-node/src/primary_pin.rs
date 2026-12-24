@@ -159,6 +159,12 @@ pub fn is_primarys(public_key: &str) -> bool {
     comment(public_key).split(':').next() == Some(PIN_COMMENT)
 }
 
+/// The id of the primary that sends this pairing key, to be followed; None for any other key.
+pub fn named_in(public_key: &str) -> Option<&str> {
+    let mut fields = comment(public_key).split(':');
+    (fields.next() == Some(PIN_COMMENT)).then(|| fields.next())?.filter(|id| is_node_id(id))
+}
+
 fn comment(public_key: &str) -> &str {
     public_key.split_whitespace().last().unwrap_or_default()
 }
@@ -265,16 +271,23 @@ enum Held {
 /// The wanted pin and the one already held.
 fn admit(path: &Path, comment: &str, member: Option<&str>) -> Result<(Pin, Held), String> {
     let wanted = member.and_then(|member| Pin::from_comment(comment, member)).ok_or("Could not pin the primary Admin signing key.")?;
-    let remedy = format!("To follow the new one, delete {} here, then pair again.", path.display());
+    let remedy = |former: &str| {
+        format!(
+            "To follow the new one, delete {} here, then pair again. That also removes the SSH key of {former} from the \
+             .ssh/authorized_keys of the account the new one logs in to. In any other account's, or where a line ends in \
+             `ragon-node` without `primary=` before it (from an earlier version), delete the line of {former} yourself.",
+            path.display()
+        )
+    };
     match Pin::read(path) {
         Ok(None) => Ok((wanted, Held::Nobody)),
         Ok(Some(held)) if held == wanted => Ok((wanted, Held::Same)),
         Ok(Some(held)) if held.primary.is_empty() && held.pem == wanted.pem => Ok((wanted, Held::Nameless)),
         Ok(Some(held)) if !held.primary.is_empty() && held.primary != wanted.primary => {
-            Err(format!("This node follows the primary {}. {remedy}", held.primary))
+            Err(format!("This node follows the primary {}. {}", held.primary, remedy(&held.primary)))
         }
-        Ok(Some(_)) => Err(format!("This node holds another key for its primary. {remedy}")),
-        Err(reason) => Err(format!("This node follows a primary, but {reason}. {remedy}")),
+        Ok(Some(_)) => Err(format!("This node holds another key for its primary. {}", remedy("the former primary"))),
+        Err(reason) => Err(format!("This node follows a primary, but {reason}. {}", remedy("the former primary"))),
     }
 }
 
