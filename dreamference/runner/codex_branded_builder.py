@@ -220,6 +220,13 @@ EXPORT_PACKAGE: Final[str] = "ragon-telemetry-export"
 EXPORT_BIN_NAME: Final[str] = "ragon-telemetry-export"
 BUILDS_EXPORT: Final[bool] = sys.platform in ("darwin", "win32")
 
+# The node's name-service client (`ragon-rs/names/`, specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md
+# §13): built in the same Cargo run as `ragon`, installed beside it for
+# `ragon-admin web public name claim|update|release` and never linked onto PATH.
+NAME_PACKAGE: Final[str] = "ragon-names"
+NAME_BIN_NAME: Final[str] = "ragon-name"
+BUILDS_NAME: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"))
+
 # Upstream's release profile keeps line tables (`debug = "line-tables-only"`, `strip = false`) so
 # its CI can archive symbols, and strips only when it packages. Built as-is, ragon-codex is 1.4 GB
 # rather than ~315 MB -- and the runner reads the whole file on every launch to recover its system
@@ -509,6 +516,7 @@ class CodexBrandedBuilder:
             (BUILDS_RESCUE, RESCUE_BIN_NAME + EXE_SUFFIX),
             (BUILDS_WATCHDOG, WATCHDOG_BIN_NAME + EXE_SUFFIX),
             (BUILDS_EXPORT, EXPORT_BIN_NAME + EXE_SUFFIX),
+            (BUILDS_NAME, NAME_BIN_NAME + EXE_SUFFIX),
         ):
             if built:
                 required.append(str(Path(INSTALL_DIR, "bin", name)))
@@ -585,9 +593,26 @@ class CodexBrandedBuilder:
         schema.mkdir(parents=True, exist_ok=True)
         shutil.copy(EXPERIMENTAL_PROTOCOL_EXPORT, schema)
         shutil.copy(STABLE_PROTOCOL_EXPORT, schema)
+        cls._include_exported_leaf_members(source_dir)
         return cls.stamp_version(
             str(Path(source_dir, "codex-rs", "Cargo.toml")), cls.ragon_version()
         )
+
+    @classmethod
+    def _include_exported_leaf_members(cls, source_dir: str) -> None:
+        """List standalone `ragon-rs` binary crates in the exported workspace's `members`."""
+        workspace_manifest = Path(source_dir, "codex-rs", "Cargo.toml")
+        names_manifest = Path(source_dir, RAGON_CRATE_DEST, "names", "Cargo.toml")
+        if not (workspace_manifest.is_file() and names_manifest.is_file()):
+            return
+        manifest_text = workspace_manifest.read_text(encoding="utf-8")
+        member_entry = '"ragon/names"'
+        members_header = "members = [\n"
+        if member_entry not in manifest_text and members_header in manifest_text:
+            manifest_text = manifest_text.replace(
+                members_header, f"{members_header}    {member_entry},\n", 1
+            )
+            workspace_manifest.write_text(manifest_text, encoding="utf-8")
 
     @classmethod
     def _drop_standalone_workspace_roots(cls, source_dir: str) -> None:
@@ -1169,6 +1194,9 @@ class CodexBrandedBuilder:
         if BUILDS_EXPORT:
             command += ["-p", EXPORT_PACKAGE, "--bin", EXPORT_BIN_NAME]
             installed_names.append((EXPORT_BIN_NAME, EXPORT_BIN_NAME))
+        if BUILDS_NAME:
+            command += ["-p", NAME_PACKAGE, "--bin", NAME_BIN_NAME]
+            installed_names.append((NAME_BIN_NAME, NAME_BIN_NAME))
         if IS_WINDOWS:
             command += ["-p", WINDOWS_SANDBOX_PACKAGE]
             for helper in WINDOWS_SANDBOX_HELPERS:

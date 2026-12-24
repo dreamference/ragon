@@ -242,6 +242,7 @@ jobs:
           # It has no installation to act on here, and says so.
           { "$bin/ragon-rescue.exe" --status || true; } | grep "not set up"
           "$bin/ragon-primary-watchdog.exe" --version
+          test -f "$bin/ragon-name.exe"
       - name: Sign and verify Windows client programs
         shell: pwsh
         env:
