@@ -365,6 +365,12 @@ fn program_arguments(plist: &str) -> Option<Vec<String>> {
     Some(list.split("<string>").skip(1).filter_map(|word| word.split_once("</string>")).map(|(word, _)| unescape(word)).collect())
 }
 
+/// The account a daemon's plist, as [`plist`] writes it, runs its service as.
+pub fn user_name(plist: &str) -> Option<String> {
+    let (_, rest) = plist.split_once("<key>UserName</key>")?;
+    Some(unescape(rest.split_once("<string>")?.1.split_once("</string>")?.0))
+}
+
 /// The installed kind from which plist exists (the daemon's first) and the console user's uid.
 pub fn installed_kind(service: &str, exists: impl Fn(&Path) -> bool, console_uid: Option<u32>) -> Option<Kind> {
     if exists(&plist_path(Kind::Daemon, service)) {
@@ -524,6 +530,13 @@ mod tests {
         );
         assert_eq!(bootout_args(agent, "ragon-node"), ["bootout", "gui/501/ai.dreamference.ragon-node"]);
         assert_eq!(kickstart_args(agent, "ragon-node"), ["kickstart", "gui/501/ai.dreamference.ragon-node"]);
+    }
+
+    #[test]
+    fn the_account_of_an_installed_daemon_is_read_from_its_plist() {
+        assert_eq!(user_name(&plist(&daemon())).as_deref(), Some(ROLE_ACCOUNT));
+        assert_eq!(user_name(&plist(&Daemon { user_name: "a&b".into(), ..daemon() })).as_deref(), Some("a&b"));
+        assert_eq!(user_name(&plist(&Daemon::agent("ragon-node", vec!["/x/ragon".into()], "/s"))), None);
     }
 
     #[test]
