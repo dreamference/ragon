@@ -759,11 +759,27 @@ pub(crate) fn node_files() -> Result<NodeFiles, String> {
 
 fn serve_certificate(operation: &str) -> i32 {
     match node_files() {
-        Ok(files) => files.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr()),
+        Ok(files) => {
+            let code = files.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr());
+            if code == 0 && operation == cluster_certificate::INSTALL_OPERATION {
+                // The primary passes these lines on to the person who pairs.
+                open_web_servers(&files).iter().for_each(|line| eprintln!("{line}"));
+            }
+            code
+        }
         Err(reason) => {
             eprintln!("{reason}");
             1
         }
+    }
+}
+
+/// A line for each web server of this machine that did not close although the node is paired
+/// ([`ragon_web_server::old_servers`]); none for a node that is not.
+pub(crate) fn open_web_servers(files: &NodeFiles) -> Vec<String> {
+    match (files.certified(), ragon_airgapped::codex_home()) {
+        (Ok(true), Some(home)) => ragon_web_server::old_servers::open_here(&ragon_web_server::auth::state_dir(&home)),
+        _ => Vec::new(),
     }
 }
 
