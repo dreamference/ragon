@@ -230,10 +230,15 @@ class _VisibleCopyParser(HTMLParser):
 # The owner ruled one version on the site: paid support starts with a named release (#2261).
 SUPPORT_FROM_KEY: Final[str] = "companies.available"
 SUPPORT_FROM_RE: Final[re.Pattern[str]] = re.compile(r'<p class="companies-when">[^<]*</p>')
+# The Business card names the release long-term support starts with (#2272); only that number is let by.
+LTS_KEY: Final[str] = "companies.business_text"
+LTS_RE: Final[re.Pattern[str]] = re.compile(r"<p data-lts>[^<]*</p>")
+LTS_RELEASE: Final[str] = "1.0"
 
 
 def _extract_page_copy_without_release_badge(page_html: str) -> str:
     stripped = SUPPORT_FROM_RE.sub("", RELEASE_BADGE_RE.sub("", page_html, count=1))
+    stripped = LTS_RE.sub(lambda found: found.group(0).replace(LTS_RELEASE, ""), stripped)
     parser = _VisibleCopyParser()
     parser.feed(stripped)
     return "\n".join(parser.chunks)
@@ -270,6 +275,8 @@ def test_no_novelty_or_history_remarks_in_any_i18n_file() -> None:
         for key, value in data.items():
             if key == SUPPORT_FROM_KEY:
                 continue
+            if key == LTS_KEY:
+                value = value.replace(LTS_RELEASE, "")
             plain = html.unescape(re.sub(r"<[^>]+>", " ", value))
             for hit in _find_violations(plain):
                 problems.append(f"{rel}:{key} -> {hit}")
