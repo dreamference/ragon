@@ -638,6 +638,9 @@ def test_the_patches_stay_small():
     # Tracker #1260: 0063 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
     # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
     assert sizes.pop("0063-node-silence-in-transcript.patch") <= 397
+    # Tracker #2147: 0065 lets a damaged value of an opt-in switch in [features] count as off.
+    # Its allowance is its own size (1,674 bytes) and gives the rest no extra room.
+    assert sizes.pop("0065-feature-switch-values.patch") <= 1_674
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
     # `apply_patch` replaces or deletes it. Its allowance is its own size.
     assert sizes.pop("0066-move-to-the-same-file.patch") <= 7_813

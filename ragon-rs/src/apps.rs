@@ -494,3 +494,30 @@ mod desk_send_settings_tests {
         assert_eq!(availability(home, &["ragon"]).await, 0);
     }
 }
+
+#[cfg(test)]
+mod desk_switch_value_tests {
+    use codex_config::config_toml::ConfigToml;
+    use codex_core::config::ConfigBuilder;
+    use codex_features::Feature;
+
+    #[test]
+    async fn a_damaged_opt_in_switch_leaves_the_configuration_readable() {
+        for value in ["\"true\"", "1", "[]", "{ on = true }"] {
+            let text = format!("[features]\ndesk_work = {value}\nshell_tool = false\n");
+            // What `config/read` turns the file into.
+            toml::from_str::<ConfigToml>(&text).unwrap_or_else(|e| panic!("{value}: {e}"));
+            // What a session starts from.
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("config.toml"), &text).unwrap();
+            let config = ConfigBuilder::default()
+                .codex_home(dir.path().to_path_buf())
+                .build()
+                .await
+                .unwrap_or_else(|e| panic!("{value}: {e}"));
+            assert!(!config.features.enabled(Feature::ShellTool), "{value}");
+        }
+        // A damaged value of a Codex feature stays an error.
+        assert!(toml::from_str::<ConfigToml>("[features]\nshell_tool = \"false\"\n").is_err());
+    }
+}

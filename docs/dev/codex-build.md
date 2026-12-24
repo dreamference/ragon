@@ -169,6 +169,8 @@ One patch is counted outside the cap: `0055-ragon-shared-realtime` (5,699 bytes;
 
 `0062-advisor-stream` (1,020 bytes, tracker issue #224) and `0064-advisor-ui-progress` (4,572 bytes, tracker issue #225) have allowances of their own too, and do nothing unless `[features] advisor_stream` is on. While an Advisor hook runs, 0062 shows its first words in the terminal's status line, and 0064 sends them as `advisor/progress` to every window that is subscribed to the thread. The notification is raw JSON, so the generated protocol files stay as they are. Which hook is followed is decided in `ragon-rs/src/advise.rs`.
 
+`0065-feature-switch-values` (1,674 bytes, tracker issue #2147) has an allowance of its own too, to be confirmed before it lands. In `[features]`, a value that is no boolean under a name that is no Codex feature, such as `desk_work = "true"`, leaves that switch off; upstream refuses the whole `config.toml`. A damaged value of a Codex feature stays an error.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.
