@@ -527,7 +527,7 @@ run_file.write_text(json.dumps(rec))
     let min = 60_000_i64;
     let mut sched = Scheduler::new(store.clone(), Settings::new("node-local", "UTC"));
     let mut machine = HostMachine::new(&home, &codex_home)
-        .with_model_host(Some(format!("http://127.0.0.1:{model_port}")))
+        .with_model_host(Some(ragon_automations_sched::host::ModelHost { url: format!("http://127.0.0.1:{model_port}"), saved: false }))
         .with_app_server_socket(Some(server.app_server.socket().to_path_buf()))
         .with_runner(vec![runner_script.into_os_string()])
         .with_search_path(""); // the test host's own ragon-admin is not asked

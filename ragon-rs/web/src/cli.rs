@@ -1240,9 +1240,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let shutdown = stop.requested();
     #[cfg(target_os = "linux")]
     let scheduler = {
-        let model_host = environment.child_env.iter()
-            .find(|(name, _)| name == "DREAMFERENCE_VLLM_HOST")
-            .map(|(_, value)| value.clone());
+        let model_host = ragon_automations_sched::host::ModelHost::given(&environment.child_env);
         let (prepared, api) = ragon_automations_sched::serve::prepare(
             environment.codex_home.clone(),
             environment.home.clone(),
@@ -1398,7 +1396,7 @@ async fn close_public_route(home: &std::path::Path) {
 fn spawn_gated_scheduler(
     prepared: ragon_automations_sched::serve::PreparedScheduler,
     ragon: PathBuf,
-    model_host: Option<String>,
+    model_host: Option<ragon_automations_sched::host::ModelHost>,
     server: std::sync::Arc<Server>,
     gate: RunnerGate,
 ) -> GatedScheduler {
