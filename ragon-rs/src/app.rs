@@ -595,10 +595,9 @@ pub(crate) fn installer_client(
     if url.scheme() == "https"
         && let Some(pin) = pin
     {
-        let pin = reqwest::Certificate::from_pem(&std::fs::read(pin)?)?;
-        builder = builder
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(pin);
+        let node = crate::auth::pin::node_of(pin).context("the certificate is no node's")?;
+        let trust = crate::auth::pin::trust(&std::fs::read(pin)?, &node, url.as_str());
+        builder = builder.use_preconfigured_tls(trust.config().map_err(anyhow::Error::msg)?);
     }
     Ok(builder.build()?)
 }
