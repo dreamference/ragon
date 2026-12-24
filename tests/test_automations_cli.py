@@ -68,22 +68,39 @@ def test_the_cli_crate_pins_codex_workspace_dependency_versions() -> None:
         assert expected == actual, f"{name}: {actual} != {expected}"
 
 
+def path_dependencies(crate: Path) -> list[Path]:
+    """The folders that a crate's manifest names as path dependencies, for every target."""
+    manifest = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+    kinds = ("dependencies", "dev-dependencies", "build-dependencies")
+    tables = [
+        table.get(kind, {})
+        for table in [manifest, *manifest.get("target", {}).values()]
+        for kind in kinds
+    ]
+    wanted = [entry for table in tables for entry in table.values() if isinstance(entry, dict)]
+    return [(crate / entry["path"]).resolve() for entry in wanted if "path" in entry]
+
+
+def crate_folder(path: Path) -> str:
+    """The folder that `test.sh` copies for a path in the repository."""
+    parts = path.relative_to(REPO.resolve()).parts
+    return parts[0] if parts[0] == "contracts" else "/".join(parts[:2])
+
+
 def test_the_scratch_tree_holds_every_crate_the_cli_depends_on():
     """`test.sh` builds outside the repository: a path dependency it does not copy fails the release build (#1914)."""
-    copied = set(re.findall(r'cp -r "\$root/(ragon-rs/[\w-]+|contracts)"', (CRATE / "test.sh").read_text(encoding="utf-8")))
-    needed, waiting = set(), [CRATE.resolve()]
+    copied = set(
+        re.findall(
+            r'cp -r "\$root/(ragon-rs/[\w-]+|contracts)"',
+            (CRATE / "test.sh").read_text(encoding="utf-8"),
+        )
+    )
+    needed = {}
+    waiting = [CRATE.resolve()]
     while waiting:
-        crate = waiting.pop()
-        manifest = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
-        for table in [manifest, *manifest.get("target", {}).values()]:
-            for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
-                for wanted in table.get(kind, {}).values():
-                    if isinstance(wanted, dict) and "path" in wanted:
-                        found = (crate / wanted["path"]).resolve()
-                        parts = found.relative_to(REPO.resolve()).parts
-                        name = parts[0] if parts[0] == "contracts" else "/".join(parts[:2])
-                        if name not in needed:
-                            needed.add(name)
-                            waiting.append(found)
-    assert {"ragon-rs/node-locator", "ragon-rs/supervisor"} <= needed
-    assert needed <= copied, f"not copied: {sorted(needed - copied)}"
+        found = {crate_folder(path): path for path in path_dependencies(waiting.pop())}
+        new = {name: path for name, path in found.items() if name not in needed}
+        needed.update(new)
+        waiting.extend(new.values())
+    assert {"ragon-rs/node-locator", "ragon-rs/supervisor"} <= needed.keys()
+    assert needed.keys() <= copied, f"not copied: {sorted(needed.keys() - copied)}"
