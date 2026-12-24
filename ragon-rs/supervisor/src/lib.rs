@@ -9,6 +9,8 @@ pub mod canary;
 pub mod cli;
 #[cfg(unix)]
 pub mod common_folder;
+#[cfg(unix)]
+pub mod held_folder;
 pub mod confine;
 pub mod core;
 pub mod counters;
