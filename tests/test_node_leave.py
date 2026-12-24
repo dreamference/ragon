@@ -449,6 +449,29 @@ def test_a_removal_that_ended_before_the_node_was_asked_says_so(paired, monkeypa
     assert NOT_CONFIRMED in asked and "if they are still on it" in asked
 
 
+@pytest.mark.parametrize("gone", [True, False])
+def test_another_account_with_the_key_is_asked_and_named_when_it_stays(
+    paired, monkeypatch, capsys, gone
+):
+    """#1756: a primary removed the node, and knew of the key of one account only."""
+    send, asked = NodePairing.run, []
+    record = NodePairing.stored(NODE)
+    NodePairing._save({**record, "other_accounts": {"guest": ""}})
+
+    def run_there(given, request, **options):
+        if given["user"] != "guest":
+            return send(given, request, **options)
+        asked.append(request)
+        return answer(out="unpaired\n") if gone else answer(255, err="no route to host")
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(run_there))
+    assert remove(NAME, "--yes") == 0
+    said = capsys.readouterr().out
+    assert asked == ["unpair"]
+    assert ("its account guest may still have this machine's key" in said) is not gone
+    assert ("the cluster's secrets on it are deleted" in said) is gone
+
+
 def test_a_node_that_cannot_write_its_files_is_not_said_to_have_left(paired, monkeypatch):
     """#1751: its own "Permission denied" was taken for ssh's, so it "has left already"."""
     denied = "This node did not leave its cluster: [Errno 13] Permission denied: 'node.pem'"
