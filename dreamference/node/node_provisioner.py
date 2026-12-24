@@ -740,7 +740,7 @@ class NodeProvisioner:
                     and NodePairing.leaving(record) == leaving
                 ):
                     return self._changed_meanwhile(host)
-                record = NodePairing.pair_over_session(session)
+                record = NodePairing.pair_over_session(session, held=node_id if record else None)
             if record is None:
                 return self._fail(host, "pair", "pairing failed", f"ragon-admin node add {host}")
             self._done(host, "paired")

@@ -648,7 +648,7 @@ def fleet(tmp_path, monkeypatch):
         NodePairing, "find", classmethod(lambda cls, name, browse=True: paired.get(name))
     )
 
-    def pair(cls, session):
+    def pair(cls, session, held):
         record = {
             "node": session.machine.state["node_id"] + session.host,
             "name": session.host,

@@ -9,6 +9,8 @@ import os
 import socket
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -3014,3 +3016,59 @@ def test_a_failed_repeat_pairing_does_not_leave_the_key_as_given_back(pair_as, p
     pairing["info"] = FAILED_ANSWERS["no answer"]
     assert not pair_as("by name", "owner")
     assert NodePairing.stored(NODE) == {**old, "wipe_token": "second"}
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+def test_a_repeat_pairing_that_is_cut_off_leaves_the_token_that_counts(
+    pair_as, attempt, monkeypatch
+):
+    """#1315: the node had replaced its token, and only the process that ended knew the new one."""
+    assert pair_as("by name", "owner")
+    old = NodePairing.stored(NODE)
+
+    def cut_off(*_, **__):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(NodePairing, "run", cut_off)
+    with pytest.raises(KeyboardInterrupt):
+        pair_as(attempt, "owner")
+    assert NodePairing.stored(NODE) == {**old, "wipe_token": "second"}
+
+
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+def test_one_pairing_with_a_node_goes_on_at_a_time(pair_as, attempt, monkeypatch, capsys):
+    """#1315: the last to be confirmed saved its token, although the other's was the later one."""
+    began, go_on = threading.Event(), threading.Event()
+    info = NodePairing.run
+
+    def answers(*args, **options):
+        if not began.is_set():
+            began.set()
+            assert go_on.wait(10)
+        return info(*args, **options)
+
+    monkeypatch.setattr(NodePairing, "run", answers)
+    with ThreadPoolExecutor(2) as pool:
+        one = pool.submit(pair_as, attempt, "owner")
+        assert began.wait(10)
+        other = pool.submit(pair_as, attempt, "owner")
+        with pytest.raises(TimeoutError):
+            other.result(timeout=0.5)
+        waits = "Waiting for it to end" in "".join(capsys.readouterr())
+        go_on.set()
+        assert one.result(10) and other.result(10)
+    assert waits and NodePairing.stored(NODE)["wipe_token"] == "second"
+
+
+def test_a_change_of_a_record_read_before_a_repeat_pairing_keeps_the_new_token(pair_as, pairing):
+    """#1315: provisioning saved what it had read, with the token that the node refuses by now."""
+    assert pair_as("by name", "owner")
+    ended = {node_pairing.UNPAIR_CONFIRMED: True, "wipe_confirmed": True}
+    NodePairing._save({**NodePairing.stored(NODE), **ended})
+    read = NodePairing.stored(NODE)
+    pairing["info"] = FAILED_ANSWERS["no answer"]
+    assert not pair_as("by name", "owner")
+    now = NodePairing.stored(NODE)
+    read["provisioned"] = {"model": "m"}
+    assert NodePairing._update(read)
+    assert NodePairing.stored(NODE) == {**now, "provisioned": {"model": "m"}} == read
