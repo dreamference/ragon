@@ -4,8 +4,8 @@
 //! held for as long as the service runs.
 
 use crate::files::{self, at};
-use crate::launchd::admitted;
 use crate::record::{Entry, check_id, entry};
+use crate::stopping::admitted;
 use crate::{Layout, Result, os};
 use std::fs;
 use std::io::{self, Read};

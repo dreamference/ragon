@@ -243,10 +243,11 @@ fn it_answers_for_an_installation_whose_ragon_cannot_start() {
             .is_some_and(|open| open.contains("501")),
         "{out}"
     );
-    // Both versions are whole. On a Mac the rollback needs the boot job of the set-up; tests/mac_rollback.rs
-    // has one. Elsewhere this program cannot look at the live services and data yet.
+    // Both versions are whole. On a Mac and on Windows the rollback needs the boot job of the set-up;
+    // tests/mac_rollback.rs and tests/windows_rollback.rs have one. On Linux this program cannot look at the
+    // live services and data yet.
     let (code, out) = ask(root.path(), anybody, &["--rollback", "--yes"]);
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         assert!(code == 1 && out.contains("boot job"), "{out}");
     } else {
         assert_eq!((code, out), (1, format!("{}\n", machine::NOT_YET)));
