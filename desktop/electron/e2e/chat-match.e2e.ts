@@ -41,6 +41,15 @@ async function open() {
 
 const last = (page: Page) => page.locator(".turn").last();
 
+test("the Worked for row has a line under it and stands 20 px above what follows (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    const row = page.locator(".worked-for").first();
+    await row.waitFor();
+    const gap = await row.evaluate((element) => { const own = element.getBoundingClientRect(); return [getComputedStyle(element).borderBottomWidth, Math.round(element.nextElementSibling!.getBoundingClientRect().top - own.bottom)]; });
+    expect(gap).toEqual(["1px", 20]);
+  } finally { await close(); }
+});
 test("R24: a step's commands are one folded row; under the reply Copy and Fork from here come before the time", async () => {
   const { page, shoot, close } = await open();
   try {
