@@ -35,7 +35,7 @@ from dreamference.node.node_leave import LEAVE_PURPOSE
 from dreamference.node.node_monitor_service import NodeMonitorService
 from dreamference.node.node_pairing import KEY_COMMENT, NodePairing
 from dreamference.node.node_pool_check import NodePoolCheck
-from dreamference.node.node_pool_timer import TIMER_UNIT
+from dreamference.node.node_pool_timer import TIMER_UNIT, NodePoolTimer
 from dreamference.node.node_remove import NodeRemove
 from dreamference.node.removed_nodes import NOT_CONFIRMED, RemovedNodes
 from dreamference.vllm_server import model_gate
@@ -405,6 +405,7 @@ def test_a_node_that_was_paired_again_is_not_said_to_have_deleted_the_secrets(
     [
         ({"cluster-leave": 1}, "it did not say why"),
         ({"cluster-leave": 255}, "it did not answer"),
+        ({"cluster-leave": -9}, "it did not answer"),
         ({"cluster-leave": 2, "certificate-install": 255}, "did not confirm that its certificate"),
     ],
 )
@@ -422,6 +423,30 @@ def test_a_node_that_is_being_paired_is_not_said_to_be_silent(paired, monkeypatc
     NodePoolCheck.tell_removed()
     [line] = RemovedNodes.lines()
     assert "a pairing with it has begun, so it was not asked" in line
+
+
+@pytest.mark.parametrize("timer", [True, False])
+def test_the_node_is_said_to_be_asked_again_only_where_the_timer_runs(
+    paired, monkeypatch, capsys, timer
+):
+    """#1751: "It is asked every minute", and then "This machine does not ask by itself"."""
+    monkeypatch.setattr(NodePoolTimer, "install", classmethod(lambda _cls: timer))
+    paired["offline"].add(NODE)
+    assert remove(NAME, "--yes") == 0
+    said = capsys.readouterr().out
+    assert ("asked every minute" in said) is timer
+    assert ("`ragon-admin node check`" in said) is not timer
+    [line] = RemovedNodes.lines()
+    assert "every minute" not in line and "`ragon-admin node check` asks it again" in line
+
+
+def test_a_removal_that_ended_before_the_node_was_asked_says_so(paired, monkeypatch):
+    with NodePairing.member_lock(NODE):
+        RemovedNodes.detach(RemovedNodes.begin(NodePairing.stored(NODE), ask_node=True))
+    [line] = RemovedNodes.lines()
+    assert "it was not asked yet" in line and "did not answer" not in line
+    asked = NodeRemove.question(NAME, wipe=False)
+    assert NOT_CONFIRMED in asked and "if they are still on it" in asked
 
 
 def test_a_node_that_cannot_write_its_files_is_not_said_to_have_left(paired, monkeypatch):
