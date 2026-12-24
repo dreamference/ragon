@@ -144,6 +144,41 @@ fn a_scheduler_learns_the_primary_from_the_nodes_service() {
     assert_eq!(calls(&[installed[0], ("DREAMFERENCE_VLLM_HOST", OWN)]), OWN, "typed");
 }
 
+/// Tracker #1822: the scheduler of a paired machine whose person has not started `ragon` yet.
+#[test]
+fn a_primary_that_is_not_remembered_is_named_and_this_machine_is_not_used_instead() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let (home, ragon) = (dir.path(), dir.path().join(".ragon"));
+    let config = home.join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&ragon).unwrap();
+    std::fs::write(config.join("node-id"), "this-node\n").unwrap();
+    let role = |text: &str| std::fs::write(config.join("node-advertise.json"), text).unwrap();
+    let calls = |more: &[(&str, &str)]| {
+        environment(home, more);
+        (the_window_calls(home), HostMachine::new(home, &ragon).model_down_reason())
+    };
+    for own in ["{}", r#"{"auth": "primary"}"#] {
+        role(own);
+        let (url, reason) = calls(&[]);
+        assert!(url.starts_with("http://127.0.0.1:"), "{own}: {url}");
+        assert_eq!(reason, "model down", "{own}");
+    }
+    role(r#"{"primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#);
+    let remembered = ragon.join("node.json");
+    for other in [None, Some(r#"{"node": "another", "address": "192.0.2.3", "model_port": 8000}"#)] {
+        if let Some(other) = other {
+            std::fs::write(&remembered, other).unwrap();
+        }
+        let (url, reason) = calls(&[]);
+        assert!(url.contains("primary-not-known.invalid"), "{other:?}: {url}");
+        assert!(reason.contains("primary node-7c1e0c7a") && reason.contains("start ragon once"), "{other:?}: {reason}");
+        assert!(!HostMachine::new(home, &ragon).model_up(), "{other:?}");
+        assert_eq!(calls(&[("DREAMFERENCE_VLLM_HOST", OWN)]), (OWN.to_string(), "model down".to_string()), "typed");
+    }
+}
+
 /// Tracker #1805: the service of `ragon automations enable` gets no address from a launcher.
 #[test]
 fn a_scheduler_that_is_given_no_address_reads_the_saved_one() {

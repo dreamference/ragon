@@ -619,8 +619,8 @@ pub fn remembered_at(path: &Path) -> Option<Node> {
 /// What a program that is not the launcher should use for a service that defaults to loopback:
 /// in a session, the node that session went to ([`SESSION_ENV`]), or `None` when that is this
 /// machine. Elsewhere `None` on a node that follows no primary, or on a client that remembers no node
-/// (loopback, as before the split), its cluster's primary on any other node once `ragon` has
-/// remembered it, and the remembered node otherwise. A node is used as [`reachable`] says.
+/// (loopback, as before the split), its cluster's primary on any other node, which leads nowhere and
+/// says so until `ragon` has remembered it, and the remembered node otherwise. A node is used as [`reachable`] says.
 pub fn remote_node() -> Option<Node> {
     remote_node_beside(remembered())
 }
@@ -665,7 +665,15 @@ fn node_beside(
     let seen = [session_node_from(session), remembered.clone()];
     let (is_node, remembered) = as_client(is_node, primary, remembered);
     let known = session_node_from(session).or_else(|| remembered.clone());
-    let node = remote_node_in_session(pin, is_node, session, remembered)?;
+    let Some(node) = remote_node_in_session(pin, is_node, session, remembered) else {
+        // Its primary is named and nothing here says where that is: loopback would be this machine.
+        let id = primary.filter(|id| !id.is_empty() && session != Some(SESSION_OWN))?;
+        let short = short_node_id(id);
+        let name = format!(
+            "primary {short}, not known here yet: this machine is a node of its cluster; start ragon once, or name the primary in {PIN_ENV}"
+        );
+        return Some(nowhere(id.to_string(), name));
+    };
     Some(if named {
         its_primary(with_overlay_name(node, seen), known, follows)
     } else {
@@ -2456,6 +2464,37 @@ mod tests {
             ..node()
         };
         assert_eq!(as_client(true, Some(""), Some(by_address)), (false, None));
+    }
+
+    /// Tracker #1822: the launcher refuses here with the primary's id, and so does what runs without it.
+    #[test]
+    fn a_named_primary_that_is_not_remembered_leads_nowhere_and_is_named() {
+        let id = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b002";
+        let beside = |pin, session, primary, remembered| {
+            node_beside(pin, session, true, primary, remembered, |_| None)
+        };
+        // Nothing is remembered, or a machine that is not the primary.
+        for remembered in [None, Some(node())] {
+            for session in [None, Some(""), Some("not a node")] {
+                let nowhere = beside(None, session, Some(id), remembered.clone());
+                let nowhere = nowhere.expect("never loopback");
+                assert!(nowhere.leads_nowhere(), "{nowhere:?}");
+                assert_eq!(nowhere.node, id);
+                assert!(nowhere.name.contains("primary node-7c1e0c7a"), "{nowhere:?}");
+                assert!(nowhere.search_url().unwrap().contains(".invalid:"));
+            }
+        }
+        // What was named for this command or this session stays.
+        let pinned = beside(Some("192.0.2.7"), None, Some(id), None).unwrap();
+        assert_eq!(pinned.address, "192.0.2.7");
+        let session = node().render_line();
+        assert_eq!(
+            beside(None, Some(&session), Some(id), None),
+            Some(node())
+        );
+        assert_eq!(beside(None, Some(SESSION_OWN), Some(id), None), None);
+        // A single machine, and the primary itself, follow nobody: their own server.
+        assert_eq!(beside(None, None, None, None), None);
     }
 
     /// Tracker #1742: search and the scheduler run without the launcher, which refuses here.
