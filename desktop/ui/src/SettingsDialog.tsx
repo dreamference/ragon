@@ -1130,7 +1130,7 @@ function NodePage({ notice }: { notice: (error: unknown) => void }) {
 }
 
 function Archived({ listArchived, unarchive, notice, removedProjects, restoreProject }: SettingsProps) {
-  const { text: t } = useDesktopText();
+  const { locale, text: t } = useDesktopText();
   const [threads, setThreads] = useState<Thread[] | null>(null);
   useEffect(() => {
     listArchived().then(setThreads).catch((error) => { setThreads([]); notice(error); });
@@ -1160,7 +1160,7 @@ function Archived({ listArchived, unarchive, notice, removedProjects, restorePro
             {threads.map((thread) => (
               <tr key={thread.id}>
                 <td>{thread.name || thread.preview || t("unnamedChat")}</td>
-                <td className="planned-note">{thread.cwd.split(/[\\/]/).filter(Boolean).pop()} · {new Date(thread.updatedAt * 1000).toLocaleDateString()}</td>
+                <td className="planned-note">{thread.cwd.split(/[\\/]/).filter(Boolean).pop()} · {new Date(thread.updatedAt * 1000).toLocaleDateString(locale ?? undefined)}</td>
                 <td className="shortcut-actions"><button className="link-button" onClick={() => unarchive(thread.id).then(() => setThreads((list) => list?.filter((entry) => entry.id !== thread.id) ?? null)).catch(notice)}>{t("unarchive")}</button></td>
               </tr>
             ))}
