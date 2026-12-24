@@ -176,6 +176,7 @@ def test_rig_pairing_rejects_authorization_without_a_wipe_token(tmp_path, monkey
     keys = tmp_path / "member" / ".ssh" / "authorized_keys"
     keys.parent.mkdir(parents=True)
     keys.touch()
+    (tmp_path / "admin").touch()
     monkeypatch.setattr(NODE["NodePairing"], "ensure_key", lambda: "fixture-public-key")
     monkeypatch.setattr(NODE["NodeAdminRuntime"], "pairing_key", lambda key, node: key)
     monkeypatch.setattr(NODE["NodeAdminRuntime"], "choose_primary", lambda node: None)

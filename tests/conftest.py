@@ -3439,6 +3439,7 @@ LINKS_ONLY_ELSEWHERE = {
     "clean_browser_installer.py",  # the Linux and the Mac browser; Windows' runs in place
     "codex_branded_builder.py",  # the commands in ~/.local/bin; Windows has its folder on PATH
     "run_phone_qa.py",  # systemd's timer
+    "report.py",  # the live messenger suite, a systemd timer too
 }
 
 
