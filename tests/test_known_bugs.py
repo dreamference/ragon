@@ -5,6 +5,7 @@ has its mark. Also the outcome rules of ``scripts/known_bugs_rust.py``, with sta
 """
 
 import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -175,7 +176,10 @@ class Checkout:
     def drop_stale(self) -> subprocess.CompletedProcess[str]:
         script = [sys.executable, str(REPO / "scripts/known_bugs.py")]
         return subprocess.run(
-            [*script, "drop-stale", "--repo", str(self.root)], capture_output=True, text=True
+            [*script, "drop-stale", "--repo", str(self.root)],
+            capture_output=True,
+            text=True,
+            timeout=60,  # a named pipe has no end (#1696)
         )
 
 
@@ -293,7 +297,15 @@ def test_a_tracked_file_that_is_not_on_disk_changes_nothing(merged: Checkout) ->
 
 KEPT: Final[str] = "7 tests/test_kept.py::test_kept\n"
 STALE: Final[str] = "7 tests/test_gone.py::test_gone\n"
-ON_DISK: Final[tuple[str, ...]] = ("file", "missing", "sparse", "folder", "link", "dangling link")
+ON_DISK: Final[tuple[str, ...]] = (
+    "file",
+    "missing",
+    "sparse",
+    "folder",
+    "link",
+    "dangling link",
+    "pipe",
+)
 
 
 def put(checkout: Checkout, name: str, how: str) -> None:
@@ -307,6 +319,8 @@ def put(checkout: Checkout, name: str, how: str) -> None:
         file.unlink()
         if how == "folder":
             file.mkdir()
+        elif how == "pipe":
+            os.mkfifo(file)
         elif how.endswith("link"):
             file.symlink_to(elsewhere)
 
@@ -351,6 +365,16 @@ def test_the_index_decides_which_marks_count(merged: Checkout, tracked: bool, ho
     assert merged.rows() == (KEPT if tracked else "")
     said = f"{LIST} is unchanged: {name} is in the index and not a readable file on disk\n"
     assert done.stderr == ("" if readable or not tracked else said)
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r"])
+def test_a_mark_is_found_with_every_line_end(merged: Checkout, end: str) -> None:
+    """The mark of a TypeScript test is on the line above it (#1694)."""
+    marked, test, row = FORMS["desktop/old.test.ts"]
+    merged.commit(
+        {LIST: row, "desktop/old.test.ts": ("let a = 1;\n" + marked + test).replace("\n", end)}
+    )
+    assert (merged.drop_stale().returncode, merged.rows()) == (0, row)
 
 
 def test_a_list_that_is_no_text_stays_as_it_is(merged: Checkout) -> None:
