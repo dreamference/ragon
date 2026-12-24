@@ -15,8 +15,8 @@
 //!    ([`give_back`]). One that did not start is noted as such and tried again. A note goes before each
 //!    policy too: after a stop between the two, nobody can tell our `no` from the one of a person, so the
 //!    container keeps it and is named.
-//! 6. In a later boot step 5 comes once more. Then the units go, the service last, and then the files
-//!    ([`forget`]).
+//! 6. In a later boot step 5 comes once more. Then the units go, the service last, and then the files:
+//!    [`SAVED`], by which `ragon-rescue` finds the installation, and [`UNDONE`] last ([`forget`]).
 //!
 //! From step 1 on, the service runs at every start of Docker. With a record it starts what is due, and
 //! without one it does steps 5 and 6.
@@ -229,11 +229,7 @@ pub(crate) fn convert(data: &Path, state: &Path, docker: Tool) -> Result<()> {
         // An undo has given it back since, so `no` is what somebody wants now.
         let is_back = undone.containers.contains(&found.id) || undone.unsure(found).is_some();
         if is_back && !found.is_killed(&notes) {
-            let now = Saved {
-                name: found.name.clone(),
-                restart: NEVER.into(),
-            };
-            notes.saved.insert(found.id.clone(), now);
+            notes.saved.insert(found.id.clone(), found.never());
         }
     }
     let starting: Vec<_> = found
@@ -256,8 +252,8 @@ pub(crate) fn convert(data: &Path, state: &Path, docker: Tool) -> Result<()> {
 }
 
 /// Make what the service needs to find this installation, and the two files that its `account` writes.
-/// Repeatable: what is written down stays.
-pub(crate) fn open(state: &Path, account: Option<&str>) -> Result<()> {
+/// Repeatable: what is written down stays. `first`: there is no record.
+pub(crate) fn open(data: &Path, state: &Path, account: Option<&str>, first: bool) -> Result<()> {
     if account.is_some() {
         for name in [ASK, STOPPED] {
             let path = state.join(name);
@@ -268,7 +264,18 @@ pub(crate) fn open(state: &Path, account: Option<&str>) -> Result<()> {
     }
     let path = state.join(SAVED);
     if !path.exists() {
-        write(&path, &AllSaved::new())?;
+        let mut saved = AllSaved::new();
+        if first {
+            // No undo is at work either. So a container of an earlier record that has `no` was given that.
+            let notes = Notes::read(state)?;
+            for found in all(data)? {
+                let has_none = found.policy.starts().is_none() && found.restart(&notes).is_some();
+                if has_none && !found.is_killed(&notes) {
+                    saved.insert(found.id.clone(), found.never());
+                }
+            }
+        }
+        write(&path, &saved)?;
     }
     // A boot of before does not count for the undo that may follow.
     let path = state.join(UNDONE);
@@ -360,7 +367,8 @@ pub(crate) fn forget(data: &Path, state: &Path) -> Result<()> {
     if !all(data)?.iter().any(|found| found.is_killed(&notes)) {
         files::forget(&state.join(STOPPED))?;
     }
-    [UNDONE, SAVED]
+    // Without the first nothing finds this installation. Until then the second says what was given back.
+    [SAVED, UNDONE]
         .iter()
         .try_for_each(|name| files::forget(&state.join(name)))
 }
@@ -405,6 +413,13 @@ impl Container {
                 Some(saved) => Some(saved.restart.clone()).filter(|restart| restart != NEVER),
                 None => label(),
             })
+    }
+
+    fn never(&self) -> Saved {
+        Saved {
+            name: self.name.clone(),
+            restart: NEVER.into(),
+        }
     }
 
     /// The guard against a full memory stopped it, and nobody has started it since.

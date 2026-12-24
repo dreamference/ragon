@@ -341,14 +341,15 @@ impl Machine<'_> {
     /// first record until after the last: see the steps in `containers.rs`.
     #[cfg(target_os = "linux")]
     fn open_containers(&self) -> Result<()> {
-        if self.docker.is_none() {
+        let Some(data) = &self.docker else {
             return Ok(());
-        }
+        };
         let account = self.units.iter().find_map(|folder| match &folder.runs {
             Runs::Account(account) => Some(&*account.name),
             _ => None,
         });
-        containers::open(&self.place.layout(self.folders).state, account)?;
+        let layout = self.place.layout(self.folders);
+        containers::open(data, &layout.state, account, !layout.record().exists())?;
         for unit in [containers::SERVICE, containers::WATCH] {
             self.with_unit(unit, |job| job.enable())?;
         }
