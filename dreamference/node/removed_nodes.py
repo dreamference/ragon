@@ -29,6 +29,7 @@ from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_leave import LEAVE_PURPOSE, OTHER_PAIRING
 from dreamference.node.node_pairing import (
     FORCED_COMMAND_REFUSAL_EXIT,
+    KEY_COMMENT,
     PIN_IN_USE,
     SSH_FAILED,
     UNPAIRED,
@@ -56,6 +57,10 @@ LEFT: Final[str] = "left"  # what a node prints once it has left (`NodeLeave.ser
 NOT_REACHED: Final[str] = "it did not answer"
 NO_REASON: Final[str] = "it did not say why"
 NOT_ASKED: Final[str] = "it was not asked yet"
+KEY_LEFT: Final[str] = (
+    "its account {user} may still have this machine's key; to delete it, take the line that ends in "
+    f"{KEY_COMMENT} out of ~/.ssh/authorized_keys there"
+)
 PAIRED_NOW: Final[str] = "a pairing with it has begun, so it was not asked"
 NOT_CONFIRMED: Final[str] = "has not confirmed that it deleted the cluster's secrets"
 PIN_LATER: Final[str] = (
@@ -369,7 +374,7 @@ class RemovedNodes:
         ):
             answer = cls._ask_to_leave(removal)
         if NodePairing.confirmed(answer, LEFT):
-            return True, cls._left_there(removal, answer)
+            return True, cls._by_hand(removal, answer)
         if answer.returncode == FORCED_COMMAND_REFUSAL_EXIT:
             # An older release, or a Mac or Windows node: it can only let go of this machine's key,
             # and takes no other request afterwards. So its certificate has to be gone first.
@@ -379,12 +384,19 @@ class RemovedNodes:
                 return False, PAIRED_NOW
             answer = NodePairing.run(removal, UNPAIR_OPERATION, timeout=NODE_TIMEOUT_S)
             if NodePairing.confirmed(answer, UNPAIRED):
-                return True, "; ".join([CANNOT, *filter(None, [cls._left_there(removal, answer)])])
+                return True, "; ".join([CANNOT, *filter(None, [cls._by_hand(removal, answer)])])
         said = " ".join((answer.stderr or "").split())[-MAX_REASON:]
         # 255 and a signal are of the ssh here: nobody knows then what the node did.
         ended = 0 <= answer.returncode < SSH_FAILED
         why = said or (NO_REASON if ended else NOT_REACHED)
         return False, KEY_REFUSED if NodePairing.key_refused(answer) else why
+
+    @classmethod
+    def _by_hand(cls, removal: dict[str, Any], answer: subprocess.CompletedProcess[str]) -> str:
+        """All that is left to do by hand; asks the other accounts that may have the key first."""
+        accounts = NodePairing.end_other_accounts(removal)
+        kept = [KEY_LEFT.format(user=user) for user in accounts]
+        return "; ".join(filter(None, [cls._left_there(removal, answer), *kept]))
 
     @staticmethod
     def _left_there(removal: dict[str, Any], answer: subprocess.CompletedProcess[str]) -> str:

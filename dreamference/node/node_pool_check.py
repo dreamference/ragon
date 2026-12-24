@@ -191,7 +191,7 @@ class NodePoolCheck:
     def lines() -> list[str]:
         """Return each paired node with its state and the reason."""
         rows, out = DoorNodeList.rows(), []
-        for record in NodePairing.paired():
+        for record in NodePairing.on_record():
             row = rows.get(str(record["node"]))
             if record.get(UNCONFIRMED) is True:
                 state = "its pairing is not confirmed: pair it again, or remove it"
@@ -215,8 +215,7 @@ class NodePoolCheck:
         """Look at each paired node once and bring the list in line."""
         NodePairing.resolve_wait_s = LOOKUP_S  # this command is a process of its own
         DoorNodeList.keep()
-        # Nobody has confirmed yet which machine an unconfirmed record is of.
-        paired = [each for each in NodePairing.paired() if each.get(UNCONFIRMED) is not True]
+        paired = NodePairing.paired()
         old = {str(record["node"]): record for record in paired if OldWayNodes.waits(record)}
         records = {
             str(record["node"]): record for record in paired if str(record["node"]) not in old

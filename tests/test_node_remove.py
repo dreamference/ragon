@@ -172,6 +172,24 @@ def test_wipe_revokes_too_and_sends_the_token_and_skips_unpair(paired, store):
     assert not any(file.exists() for file in certificates)
 
 
+def test_a_wipe_also_ends_the_key_of_another_account(paired, store, monkeypatch):
+    """#1756: the wipe is of one account; a key in another one stayed, and the record went."""
+    path, send = NodePairing.record_path(NODE_ID), NodePairing.run
+    path.write_text(json.dumps({**json.loads(path.read_text()), "other_accounts": {"guest": ""}}))
+
+    def lost(record, request, **options):
+        if record["user"] == "guest":
+            return subprocess.CompletedProcess([], 255, "", "no route to host")
+        return send(record, request, **options)
+
+    monkeypatch.setattr(NodePairing, "run", lost)
+    kept = NodeRemove.remove("spark-2", store, wipe=True)
+    assert not kept["removed"] and kept["wiped"] and "account guest" in kept["message"]
+    monkeypatch.setattr(NodePairing, "run", send)
+    assert NodeRemove.remove("spark-2", store, wipe=True)["removed"]
+    assert paired[-1] == "unpair" and not path.exists()
+
+
 def test_a_wipe_the_node_does_not_confirm_keeps_the_record_to_retry(paired, store, monkeypatch):
     monkeypatch.setattr(
         NodePairing,
