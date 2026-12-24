@@ -2188,7 +2188,7 @@ for line in sys.stdin:
                 let mut buf = [0u8; 512];
                 let _ = stream.read(&mut buf).await;
                 let _ = stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"session_pool\":3}")
                     .await;
             }
         });
