@@ -5,6 +5,7 @@ scratch folder and refuses sudo, and the two binds are checked through the comma
 `.env` values they would apply.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -3717,6 +3718,68 @@ def test_a_copy_cannot_reach_outside_its_model_folder_through_a_link(tmp_path, m
     assert receive(monkeypatch, hub, members) == 0
     assert (hub / snapshot / "model.bin").read_bytes() == good
     assert (hub / snapshot / "sub" / "tokenizer.bin").read_bytes() == good
+
+
+@pytest.mark.parametrize("blobs_first", [True, False])
+def test_a_model_copy_arrives_without_the_symlink_privilege(
+    tmp_path, monkeypatch, no_symlinks, blobs_first
+):
+    """Bugs #1400, #1675: an ordinary Windows account may not make a symbolic link."""
+    from dreamference.node import NodeModelSync
+
+    folder = "models--" + NodeModelSync.repos(SYNC_KEY)[0].replace("/", "--")
+    hub, good = tmp_path / "hub", b"weights"
+    digest = hashlib.sha256(good).hexdigest()
+    snapshot = f"{folder}/snapshots/{'a' * 40}"
+    links = [
+        (f"{snapshot}/model.bin", f"../../blobs/{digest}"),
+        (f"{snapshot}/sub/tokenizer.bin", f"../../../blobs/{digest}"),
+    ]
+    blobs = [(f"{folder}/blobs/{digest}", good)]
+    # The sender's tar carries the snapshot first.
+    members = blobs + links if blobs_first else links + blobs
+    assert receive(monkeypatch, hub, members) == 0
+    for name in ("model.bin", "sub/tokenizer.bin"):
+        assert (hub / snapshot / name).read_bytes() == good
+        assert (hub / snapshot / name).samefile(hub / folder / "blobs" / digest)
+    assert receive(monkeypatch, hub, members) == 0, "what is there is kept"
+
+
+@pytest.mark.parametrize("last", ["file", "link", "below"])
+def test_a_copy_cannot_put_two_things_in_one_place(tmp_path, monkeypatch, last):
+    from dreamference.node import NodeModelSync
+
+    folder = "models--" + NodeModelSync.repos(SYNC_KEY)[0].replace("/", "--")
+    hub, snapshot = tmp_path / "hub", f"{folder}/snapshots/{'a' * 40}"
+    second = {
+        "file": (f"{snapshot}/model.bin", b"x"),
+        "link": (f"{snapshot}/model.bin", "../../blobs/two"),
+        "below": (f"{snapshot}/model.bin/more", "../../../blobs/two"),
+    }[last]
+    members = [
+        (f"{folder}/blobs/one", b"1"),
+        (f"{folder}/blobs/two", b"2"),
+        (f"{snapshot}/model.bin", "../../blobs/one"),
+        second,
+    ]
+    assert receive(monkeypatch, hub, members) == 1
+    assert list(hub.iterdir()) == []
+
+
+def test_a_copy_cannot_bring_in_a_file_of_the_receiver(tmp_path, monkeypatch, capsys, no_symlinks):
+    """Where a link becomes the file itself, its target must have come with the copy."""
+    from dreamference.node import NodeModelSync
+
+    folder = "models--" + NodeModelSync.repos(SYNC_KEY)[0].replace("/", "--")
+    hub = tmp_path / "hub"
+    (tmp_path / "secret").write_bytes(b"mine")
+    link = f"{folder}/snapshots/{'a' * 40}/model.bin"
+    for name in ("..\\..\\..\\..\\secret", "C:\\secret", "C:secret"):  # each a path on Windows
+        assert receive(monkeypatch, hub, [(link, f"../../blobs/{name}")]) == 1
+        assert "not a folder of this model" in capsys.readouterr().err
+        assert list(hub.iterdir()) == []
+    assert receive(monkeypatch, hub, [(link, "../../blobs/gone")]) == 1
+    assert list(hub.iterdir()) == []
 
 
 def test_a_copy_cannot_carry_more_than_it_declared(tmp_path, monkeypatch, capsys):
