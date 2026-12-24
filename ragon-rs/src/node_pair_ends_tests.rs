@@ -11,13 +11,32 @@ use serde_json::Value;
 use crate::night_send::Transport as _;
 
 const NODE: &str = "11111111-1111-4111-8111-111111111111";
+/// Another node, whose id begins as the first one's.
+const OTHER: &str = "11111111-2222-4222-8222-222222222222";
 const ARGS: &str = "PAIR_TEST_ARGS";
 
-/// The node. `key-<user>` is the line in that account's authorized_keys; `asked` lists each request;
-/// `at-<step>` is the launcher's record at the moment of that step.
+/// The nodes. `key-<user>-<node>` is the line in that account's authorized_keys; `asked` lists each
+/// request; `at-<step>` is the launcher's record at the moment of that step. As sshd does, a login that
+/// offers a key on file there gets that key's forced command, also where the person has a password.
 const SSH: &str = r#"#!/bin/sh
-for a; do target=$cmd; cmd=$a; case $a in UserKnownHostsFile=*) known=${a#*=};; HostKeyAlias=*) alias=${a#*=};; esac; done
-user=${target%%@*}; key="$PAIR_TEST_DIR/key-$user"; record="$HOME/.config/dreamference/nodes/$PAIR_TEST_NODE.json"
+offers=
+for a; do
+  target=$cmd; cmd=$a
+  case $a in
+    UserKnownHostsFile=*) known=${a#*=};; HostKeyAlias=*) alias=${a#*=};; StrictHostKeyChecking=*) strict=${a#*=};;
+    */ragon-node_ed25519) offers=yes;;
+  esac
+done
+node=${alias#ragon-node-}; [ "$node" = pending ] && node=$PAIR_TEST_NODE
+user=${target%%@*}; key="$PAIR_TEST_DIR/key-$user-$node"; record="$HOME/.config/dreamference/nodes/$node.json"
+host_key="$alias ssh-ed25519 ${PAIR_TEST_HOST_KEY:-AAAAone}"
+if ! grep -qxF "$host_key" "$known" 2> /dev/null; then
+  if [ "$strict" != accept-new ] || grep -q "^$alias " "$known" 2> /dev/null; then
+    echo "Host key verification failed." >&2; exit 255
+  fi
+  echo "$host_key" >> "$known"
+fi
+let_in=; [ -n "$offers" ] && [ -e "$key" ] && let_in=yes
 denied() { echo "$target: Permission denied (publickey,password)." >&2; exit 255; }
 end() {
   case $1 in
@@ -30,7 +49,11 @@ end() {
   esac
 }
 case $cmd in
-  *"node id"*) echo "$alias ssh-ed25519 AAAAone" >> "$known"; echo "$PAIR_TEST_NODE"; echo spark; exit 0;;
+  *"node id"*|*"node authorize")
+    [ -z "$let_in" ] || { echo "ragon node serve-job: this key may only ask for Ragon node operations" >&2; exit 2; };;
+esac
+case $cmd in
+  *"node id"*) echo "$node"; echo spark; exit 0;;
   *"node authorize") step=authorize; cat > /dev/null;;
   *) step=$cmd;;
 esac
@@ -41,10 +64,11 @@ case $step in
     case $PAIR_TEST_AUTHORIZE in no|denied|gone) ;; *) touch "$key";; esac
     end "$PAIR_TEST_AUTHORIZE"; echo "Authorised for Ragon node operations only (there).";;
   info)
-    [ -e "$key" ] || denied
-    end "$PAIR_TEST_INFO"; echo "{\"node\": \"${PAIR_TEST_ANSWERS:-$PAIR_TEST_NODE}\", \"name\": \"spark\"}";;
+    [ -n "$let_in" ] || denied
+    end "$PAIR_TEST_INFO"; echo "{\"node\": \"${PAIR_TEST_ANSWERS:-$node}\", \"name\": \"spark\"}";;
   unpair)
-    [ -e "$key" ] || denied
+    [ -n "$let_in" ] || denied
+    [ "$user" = "$PAIR_TEST_KEEPS" ] && end lost
     case $PAIR_TEST_UNPAIR in no|lost) end "$PAIR_TEST_UNPAIR";; esac
     rm "$key"; echo unpaired; [ "$PAIR_TEST_UNPAIR" = cut ] && exit 255; exit 0;;
   *) exit 2;;
@@ -114,8 +138,12 @@ impl Play {
         serde_json::from_str(&std::fs::read_to_string(self.dir.join(format!("at-{step}"))).unwrap()).unwrap_or_default()
     }
 
+    fn key(&self, user: &str, node: &str) -> PathBuf {
+        self.dir.join(format!("key-{user}-{node}"))
+    }
+
     fn has_key(&self, user: &str) -> bool {
-        self.dir.join(format!("key-{user}")).exists()
+        self.key(user, NODE).exists()
     }
 
     fn asked(&self) -> Vec<String> {
@@ -125,6 +153,13 @@ impl Play {
     fn pinned(&self) -> bool {
         let known = std::fs::read_to_string(self.record_path().with_file_name("known_hosts")).unwrap_or_default();
         known.contains(&crate::node_pairing::host_alias(NODE))
+    }
+
+    /// No node is offered for work by any name of this one.
+    fn assert_not_offered(&self) {
+        for name in ["spark", NODE] {
+            assert!(crate::night_send::Real::new().find(name).is_none(), "{name}");
+        }
     }
 
     /// The record stays as not confirmed, nothing here takes the node for a paired one, and each
@@ -305,7 +340,7 @@ fn unpairing_keeps_the_record_until_the_node_says_that_the_key_is_gone() {
 fn a_node_that_refuses_the_key_is_ended_here_by_the_command_it_names() {
     let play = Play::new();
     assert!(play.pair(&[]).ok);
-    std::fs::remove_file(play.dir.join("key-anna")).unwrap();
+    std::fs::remove_file(play.key("anna", NODE)).unwrap();
     let said = play.ragon("ragon node unpair spark", &[]);
     assert!(!said.ok && play.record().is_some());
     let named = said.text.split('`').nth(1).unwrap_or_default();
@@ -314,4 +349,222 @@ fn a_node_that_refuses_the_key_is_ended_here_by_the_command_it_names() {
     assert!(play.ragon(named, &[]).ok);
     assert!(play.record().is_none() && !play.pinned());
     assert_eq!(play.asked().len(), asked);
+}
+
+/// Tracker #1954: the login that authorises the key is the person's. The pairing key would get its forced
+/// command there, which refuses.
+#[test]
+fn pairing_again_works_after_every_ending() {
+    let play = Play::new();
+    for ends in [
+        &[][..],
+        &[("authorize", "no")],
+        &[("authorize", "denied")],
+        &[("authorize", "gone")],
+        &[("authorize", "killed")],
+        &[("authorize", "ctrl-c")],
+        &[("authorize", "lost")],
+        &[("authorize", "lost"), ("unpair", "lost")],
+        &[("info", "killed")],
+        &[("info", "ctrl-c")],
+        &[("info", "lost")],
+        &[("info", "lost"), ("unpair", "cut")],
+        &[("info", "lost"), ("unpair", "lost")],
+        &[("info", "no"), ("unpair", "no")],
+    ] {
+        assert_eq!(play.pair(ends).ok, ends.is_empty(), "{ends:?}");
+        assert!(play.pair(&[]).ok, "{ends:?}");
+        play.assert_paired("anna");
+        // The node keeps the key of a pairing that is ended here alone.
+        assert!(play.ragon("ragon node unpair spark --local-only", &[]).ok);
+        assert!(play.has_key("anna") && play.record().is_none());
+        assert!(play.pair(&[]).ok, "{ends:?}");
+        play.assert_paired("anna");
+        assert!(play.ragon("ragon node unpair spark", &[]).ok);
+        assert!(!play.has_key("anna") && play.record().is_none());
+    }
+}
+
+/// Tracker #1951: what was saved for the node goes with the record, whichever way the pairing ends.
+#[test]
+fn no_way_to_end_a_pairing_leaves_a_host_key_behind() {
+    let play = Play::new();
+    let cache = play.record_path().with_file_name("model-probe").join(format!("{NODE}.json"));
+    for ends in [
+        &[("authorize", "no")][..],
+        &[("authorize", "denied")],
+        &[("authorize", "gone")],
+        &[("authorize", "lost")],
+        &[("info", "lost")],
+        &[("info", "no")],
+        &[("info", "lost"), ("unpair", "cut")],
+    ] {
+        assert!(!play.pair(ends).ok);
+        assert!(play.record().is_none() && !play.pinned(), "{ends:?}");
+        assert!(play.pair(&[("host_key", "AAAAtwo")]).ok, "the machine was set up again, after {ends:?}");
+        assert!(play.pinned());
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(&cache, "{}").unwrap();
+        assert!(play.ragon("ragon node unpair spark", &[("host_key", "AAAAtwo")]).ok);
+        assert!(play.record().is_none() && !play.pinned() && !cache.exists(), "{ends:?}");
+    }
+}
+
+/// Tracker #1951: each command that is named goes on, until the node with its new host key is paired.
+#[test]
+fn a_changed_host_key_locks_nobody_out() {
+    let new = ("host_key", "AAAAtwo");
+    let named = |said: &Said| said.text.split('`').nth(1).unwrap_or_default().to_string();
+    let play = Play::new();
+    for ends in [&[][..], &[("info", "lost"), ("unpair", "lost")], &[("info", "killed")]] {
+        play.pair(ends);
+        let said = play.pair(&[new]);
+        assert!(!said.ok && play.pinned() && play.record().is_some(), "{ends:?}");
+        assert_eq!(named(&said), format!("ragon node unpair {NODE}"));
+        let said = play.ragon(&named(&said), &[new]);
+        assert!(!said.ok && play.record().is_some(), "nobody asked the node: {}", said.text);
+        assert_eq!(named(&said), format!("ragon node unpair {NODE} --local-only"));
+        assert!(play.ragon(&named(&said), &[new]).ok);
+        assert!(play.record().is_none() && !play.pinned());
+        assert!(play.pair(&[new]).ok);
+        play.assert_paired("anna");
+        assert!(play.ragon("ragon node unpair spark", &[new]).ok);
+    }
+}
+
+/// Tracker #1951: an attempt that was killed early, or an earlier version, left a host key and no record.
+#[test]
+fn unpair_removes_a_host_key_that_no_record_goes_with() {
+    let play = Play::new();
+    assert!(play.pair(&[]).ok);
+    std::fs::remove_file(play.record_path()).unwrap();
+    let said = play.pair(&[("host_key", "AAAAtwo")]);
+    assert!(!said.ok && play.pinned());
+    let command = said.text.split('`').nth(1).unwrap_or_default();
+    assert_eq!(command, format!("ragon node unpair {NODE}"));
+    assert!(!play.ragon(&format!("ragon node unpair {OTHER}"), &[]).ok);
+    // A primary's removal of this node that is not finished needs the host key.
+    let removal = play.record_path().with_file_name("removed").join(format!("{NODE}.json"));
+    std::fs::create_dir_all(removal.parent().unwrap()).unwrap();
+    std::fs::write(&removal, "{}").unwrap();
+    assert!(!play.ragon(command, &[]).ok && play.pinned());
+    std::fs::remove_file(&removal).unwrap();
+    assert!(play.ragon(command, &[]).ok && !play.pinned());
+    assert!(play.pair(&[("host_key", "AAAAtwo")]).ok);
+    play.assert_paired("anna");
+}
+
+/// Tracker #1949.
+#[test]
+fn a_name_of_two_nodes_ends_neither_and_an_id_always_works() {
+    let play = Play::new();
+    let known = play.record_path().with_file_name("known_hosts");
+    let other = play.record_path().with_file_name(format!("{OTHER}.json"));
+    assert!(play.pair(&[]).ok && play.pair(&[("node", OTHER)]).ok);
+    let on_disk = || [play.record_path(), other.clone(), known.clone()].map(|path| std::fs::read(path).ok());
+    let (before, asked) = (on_disk(), play.asked());
+    for wanted in ["spark", "Spark", "11111111"] {
+        for flag in ["", " --local-only"] {
+            let said = play.ragon(&format!("ragon node unpair {wanted}{flag}"), &[]);
+            assert!(!said.ok && said.text.contains(NODE) && said.text.contains(OTHER), "{}", said.text);
+            assert!(on_disk() == before && play.asked() == asked, "{wanted}{flag}");
+        }
+    }
+    assert!(play.ragon(&format!("ragon node unpair {OTHER}"), &[]).ok);
+    assert!(!other.exists() && !play.key("anna", OTHER).exists());
+    play.assert_paired("anna");
+    assert!(play.pair(&[("node", OTHER)]).ok);
+    assert!(play.ragon(&format!("ragon node unpair {NODE} --local-only"), &[]).ok);
+    assert!(play.record().is_none() && other.exists());
+    // A name that is one node's again is enough.
+    assert!(play.ragon("ragon node unpair spark", &[]).ok);
+    assert!(!other.exists());
+}
+
+/// Tracker #1949: a record that says less than it should, or nothing that can be read.
+#[test]
+fn an_id_ends_a_pairing_whose_record_is_damaged() {
+    let play = Play::new();
+    let local = format!("ragon node unpair {NODE} --local-only");
+    assert!(play.pair(&[]).ok);
+    let mut record = play.record().unwrap();
+    record.as_object_mut().unwrap().remove("name");
+    std::fs::write(play.record_path(), record.to_string()).unwrap();
+    assert!(play.ragon(&format!("ragon node unpair {NODE}"), &[]).ok);
+    assert!(play.record().is_none() && !play.pinned() && !play.has_key("anna"));
+
+    assert!(play.pair(&[]).ok);
+    std::fs::write(play.record_path(), "{").unwrap();
+    let said = play.ragon(&format!("ragon node unpair {NODE}"), &[]);
+    assert!(!said.ok && play.record_path().exists() && said.text.contains(&format!("`{local}`")), "{}", said.text);
+    assert!(play.ragon(&local, &[]).ok);
+    assert!(!play.record_path().exists() && !play.pinned());
+}
+
+/// Tracker #1950: two accounts have the key and one gives it back.
+#[test]
+fn an_account_whose_key_is_gone_is_offered_for_no_work() {
+    let play = Play::new();
+    let berta = "ragon node pair berta@there 2200";
+    assert!(play.pair(&[]).ok && play.ragon(berta, &[]).ok);
+    // The other account's key is gone: the one of the record is still in use.
+    assert!(!play.ragon("ragon node unpair spark", &[("keeps", "berta")]).ok);
+    assert!(!play.has_key("anna"));
+    play.assert_paired("berta");
+
+    assert!(play.pair(&[]).ok && play.ragon(berta, &[]).ok);
+    let said = play.ragon("ragon node unpair spark", &[("keeps", "anna")]);
+    assert!(!said.ok && play.has_key("anna") && !play.has_key("berta"));
+    assert!(play.record().unwrap()["other_accounts"]["anna"].is_string());
+    play.assert_not_offered();
+    // Going on asks only the account that is left.
+    let asked = play.asked().len();
+    assert!(play.ragon("ragon node unpair spark", &[]).ok);
+    assert_eq!(play.asked()[asked..], ["anna unpair"]);
+    assert!(play.record().is_none() && !play.pinned() && !play.has_key("anna"));
+}
+
+/// Tracker #1950: the account that gave its key back is paired again, and that can end in every way too.
+#[test]
+fn an_account_whose_key_is_gone_is_offered_again_only_once_it_answers() {
+    let play = Play::new();
+    let (anna, berta) = ("ragon node pair anna@there 2200", "ragon node pair berta@there 2200");
+    let one_gone = || {
+        assert!(play.ragon(anna, &[]).ok && play.ragon(berta, &[]).ok);
+        assert!(!play.ragon("ragon node unpair spark", &[("keeps", "anna")]).ok);
+        play.assert_not_offered();
+    };
+    one_gone();
+    for (ends, has_key) in [
+        (&[("authorize", "no")][..], false),
+        (&[("info", "lost")], false),
+        (&[("info", "lost"), ("unpair", "lost")], true),
+        (&[("info", "killed")], true),
+        (&[("authorize", "ctrl-c")], true),
+    ] {
+        let said = play.ragon(berta, ends);
+        assert!(!said.ok);
+        play.assert_not_offered();
+        assert_eq!(play.has_key("berta"), has_key, "{ends:?}");
+        assert!(!said.text.contains("pairing removed") && !said.text.contains("earlier pairing"), "{ends:?}: {}", said.text);
+        assert!(play.record().unwrap()["other_accounts"]["anna"].is_string(), "{ends:?}");
+    }
+    assert!(play.ragon(berta, &[]).ok);
+    play.assert_paired("berta");
+    assert!(play.record().unwrap()["other_accounts"]["anna"].is_string());
+    assert!(play.ragon("ragon node unpair spark", &[]).ok);
+    assert!(play.record().is_none() && !play.has_key("anna") && !play.has_key("berta"));
+
+    // The account that is left fails: nobody has the key then, or it is still named.
+    one_gone();
+    let said = play.ragon(anna, &[("info", "lost"), ("unpair", "lost")]);
+    assert!(said.text.contains("The account anna on spark may still have this machine's key"), "{}", said.text);
+    play.assert_not_offered();
+    assert!(!play.ragon(anna, &[("info", "lost")]).ok);
+    assert!(play.record().is_none() && !play.pinned() && !play.has_key("anna"));
+
+    one_gone();
+    assert!(play.ragon(anna, &[]).ok);
+    play.assert_paired("anna");
+    assert!(play.record().unwrap()["other_accounts"].is_null());
 }
