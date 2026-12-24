@@ -19,7 +19,7 @@ use std::time::Duration;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 
-use crate::remote_attach::{Host, load_pin};
+use crate::remote_attach::{Host, load_pin_at};
 
 const CLAIM_PATH: &str = "/ragon/v1/relay/claim";
 const HOSTS_PATH: &str = "/ragon/v1/relay/hosts";
@@ -148,7 +148,7 @@ async fn relay_client(
     let (base, builder) = if base.scheme() == "https" {
         // Read here and not with the account: a call on this machine over plain HTTP needs no CA.
         let pin = Host::current()
-            .and_then(|host| load_pin(host, &account.home, &account.primary))
+            .and_then(|host| load_pin_at(host, &account.home, &account.primary, base.as_str()))
             .map_err(|refusal| refusal.to_string())?;
         let ca = reqwest::Certificate::from_pem(pin.pem.as_bytes())
             .map_err(|_| "Cannot load the primary CA.")?;

@@ -1886,7 +1886,8 @@ async fn at_its_door(host: &str, node: &Node) -> anyhow::Result<Option<String>> 
 }
 
 /// What the model server of an advertised `node` lists, and the door it was asked at when its model
-/// port is closed to the network. Nothing is remembered of a node that is only looked at.
+/// port is closed to the network. Nothing is remembered of a node that is only looked at, and one that
+/// does not prove to be the primary this computer holds a pin of is no answer.
 async fn listed(node: &Node) -> (Option<crate::ServedModel>, Option<String>) {
     let url = node.model_url();
     if let Some(model) = served(&url).await {
@@ -1895,7 +1896,10 @@ async fn listed(node: &Node) -> (Option<crate::ServedModel>, Option<String>) {
     let Some(home) = locator::codex_home() else { return (None, None) };
     let door = crate::auth::door(&url, &home, &node.name).await.filter(|door| node.node.is_empty() || door.info.node_id == node.node);
     let Some(door) = door else { return (None, None) };
-    let Ok(client) = door.client(&home) else { return (None, None) };
+    if !matches!(door.pinned(&home).await, Ok(Some(_))) {
+        return (None, None);
+    }
+    let Ok(client) = door.client(&home, Duration::from_secs(5)) else { return (None, None) };
     match crate::served_listing(&client, &door.gate, crate::configured_context_window()).await {
         Ok((model, _)) => (Some(model), Some(door.gate)),
         Err(_) => (None, None),
