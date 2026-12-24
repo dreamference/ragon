@@ -239,6 +239,10 @@ impl ServerCertVerifier for OneAuthority {
 
 fn tls_config(authority: Option<(&[u8], Arc<Holder>)>) -> Result<Arc<rustls::ClientConfig>, Fault> {
     let invalid = |error: rustls::Error| Fault::Invalid(error.to_string());
+    // Under an authority no server name is sent, as with a typed IP: for `localhost`, by which a relay on
+    // this machine is reached, the door shows the model port's own certificate, of another authority
+    // (`GATE_PROOF_NAME` in dreamference/node/cluster_tls.py).
+    let named = authority.is_none();
     let trust = authority
         .map(|(der, holder)| {
             let mut roots = rustls::RootCertStore::empty();
@@ -252,6 +256,7 @@ fn tls_config(authority: Option<(&[u8], Arc<Holder>)>) -> Result<Arc<rustls::Cli
     let mut config = builder.dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth();
     // A resumed session shows no certificate, and every connection has to show its own.
     config.resumption = rustls::client::Resumption::disabled();
+    config.enable_sni = named;
     Ok(Arc::new(config))
 }
 

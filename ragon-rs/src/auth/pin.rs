@@ -318,6 +318,16 @@ pub fn trusted_at(codex_home: &Path, host: &str) -> std::io::Result<Option<Strin
     }
 }
 
+/// Whether `node_id`, of which no pin is held, took the place of the id last `trusted` at its name,
+/// which is held under another certificate. Nothing is written.
+///
+/// # Errors
+/// A pin cannot be read.
+pub(crate) fn replaces(codex_home: &Path, trusted: Option<&str>, node_id: &str, presented: &str) -> anyhow::Result<bool> {
+    let Some(former) = trusted.filter(|former| *former != node_id) else { return Ok(false) };
+    Ok(held_matches(&path(codex_home, node_id), presented)?.is_none() && held_matches(&path(codex_home, former), presented)? == Some(false))
+}
+
 /// [`check_or_pin`] for a primary reached at `host`, a name or an address without its port.
 ///
 /// First contact is remembered silently. It is a change when the id holds another certificate, or
@@ -332,10 +342,7 @@ pub fn meet(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> an
     let record = name_file(codex_home, host);
     let _names = lock_pins(&record)?;
     let trusted = trusted_at(codex_home, host)?;
-    if held_matches(&path(codex_home, node_id), presented)?.is_none()
-        && let Some(former) = trusted.as_deref().filter(|former| *former != node_id)
-        && held_matches(&path(codex_home, former), presented)? == Some(false)
-    {
+    if replaces(codex_home, trusted.as_deref(), node_id, presented)? {
         return Ok(Outcome::Changed);
     }
     let outcome = check_or_pin(codex_home, node_id, presented)?;

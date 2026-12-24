@@ -1,5 +1,6 @@
 """What a machine that joins trusts: one authority, and under it one primary (FRONTDOOR R35)."""
 
+import socket
 import ssl
 from typing import Final, Self
 
@@ -37,6 +38,24 @@ class PrimaryTrust(ssl.SSLContext):
         self._node = node
         self._has_role = False
         self._names: list[str] | None = None
+
+    def wrap_socket(
+        self,
+        sock: socket.socket,
+        server_side: bool = False,
+        do_handshake_on_connect: bool = True,
+        suppress_ragged_eofs: bool = True,
+        server_hostname: str | bytes | None = None,
+        session: ssl.SSLSession | None = None,
+    ) -> ssl.SSLSocket:
+        """Connects without naming the server, as with a typed IP: no name is compared here.
+
+        For `localhost`, by which a relay on this machine is reached, the door would show the model
+        port's own certificate (`cluster_tls.GATE_PROOF_NAME`), which is of another authority.
+        """
+        return super().wrap_socket(
+            sock, server_side, do_handshake_on_connect, suppress_ragged_eofs, None, session
+        )
 
     def check(self, link: ssl.SSLSocket) -> None:
         """Checks whose certificate a connection shows, before anything is sent on it.

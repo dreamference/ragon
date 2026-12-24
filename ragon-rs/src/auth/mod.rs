@@ -578,14 +578,18 @@ impl Door {
     }
 
     /// Whether this is the machine it says it is, by the pin held for that one, which is returned;
-    /// `Some(None)` when none is held (first contact), `None` when it does not prove it. A pin that is
+    /// `Some(None)` when none is held (first contact), `None` when it does not prove it, or when it took
+    /// the place of another primary at its name ([`pin::replaces`]). A pin that is
     /// the cluster's authority itself was proven when the door was reached by name under it alone
     /// ([`door`]); any other only by [`Door::vouched_by`]. Nothing is written.
     ///
     /// # Errors
-    /// The pin cannot be read.
+    /// The pin, or the record of its name, cannot be read.
     pub(crate) async fn pinned(&self, codex_home: &Path) -> anyhow::Result<Option<Option<String>>> {
-        let Some(held) = pin::held(codex_home, &self.info.node_id)? else { return Ok(Some(None)) };
+        let Some(held) = pin::held(codex_home, &self.info.node_id)? else {
+            let trusted = pin::trusted_at(codex_home, &node_label(&self.gate))?;
+            return Ok((!pin::replaces(codex_home, trusted.as_deref(), &self.info.node_id, &self.presented)?).then_some(None));
+        };
         let proven = pin::same(&held, &self.presented) || self.vouched_by(&held).await;
         Ok(proven.then_some(Some(held)))
     }
