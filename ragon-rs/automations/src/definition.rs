@@ -447,6 +447,10 @@ pub struct RunRecord {
     pub approval_policy: Option<String>,
     #[serde(default)]
     pub findings: bool,
+    /// The messenger bridges may have this result: `/airgapped` was off when it was saved. A record
+    /// that does not say so, as every one from before 0.9.12, stays local.
+    #[serde(default)]
+    pub report_eligible: bool,
     #[serde(default)]
     pub read: bool,
     #[serde(default)]
@@ -508,6 +512,7 @@ impl RunRecord {
             sandbox: None,
             approval_policy: None,
             findings: false,
+            report_eligible: false,
             read: false,
             archived: false,
             pinned: false,
@@ -545,6 +550,7 @@ impl RunRecord {
             sandbox: None,
             approval_policy: None,
             findings: false,
+            report_eligible: false,
             read: false,
             archived: true,
             pinned: false,
@@ -581,6 +587,7 @@ impl RunRecord {
             sandbox: None,
             approval_policy: None,
             findings: false,
+            report_eligible: false,
             read: false,
             archived: true,
             pinned: false,

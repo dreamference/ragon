@@ -399,6 +399,10 @@ fn ms(limit: u64) -> Duration {
 }
 
 fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
+    go_with_host(fx, auto, stub, &FakeHost { airgapped, desk_work: fx.desk_work }, wait)
+}
+
+fn go_with_host(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, host: &dyn Host, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
     let (transport, log) = spawn_stub(stub);
     let connected = Arc::new(Mutex::new(false));
     let flag = connected.clone();
@@ -412,7 +416,7 @@ fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: 
         limits: Limits::new(None, None),
         deadline_override: wait,
     };
-    let rec = run(&input, &FakeHost { airgapped, desk_work: fx.desk_work }, |_cwd, air, unattended_browser| {
+    let rec = run(&input, host, |_cwd, air, unattended_browser| {
         *flag.lock().unwrap() = true;
         LAST_AIRGAPPED.with(|a| a.set(Some(air)));
         LAST_UNATTENDED_BROWSER.with(|value| value.set(Some(unattended_browser)));
@@ -606,6 +610,64 @@ fn feature_requirement_off_skips_the_run() {
         assert!(sent(&log, "thread/start").is_none());
         assert!(sent(&log, "turn/start").is_none());
     }
+}
+
+/// `/airgapped` at the start of a run, and once its record names its chat.
+struct Levels {
+    start: bool,
+    end: bool,
+    record: PathBuf,
+}
+
+impl Host for Levels {
+    fn airgapped_on(&self, _cwd: &Path) -> bool {
+        let begun = std::fs::read_to_string(&self.record).is_ok_and(|text| text.contains("\"thread_id\": \""));
+        if begun { self.end } else { self.start }
+    }
+    fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool { false }
+    fn desk_work_enabled(&self) -> bool { false }
+    fn now_ms(&self) -> i64 { 1_800_000_000_000 }
+}
+
+#[test]
+fn a_result_goes_to_a_messenger_only_when_the_whole_run_was_off_the_air_gap() {
+    for (start, end, eligible) in [(false, true, false), (true, false, false), (false, false, true)] {
+        let fx = fixture();
+        let auto = automation(&fx, AutomationKind::Cron, "Check.", RunMode::Local);
+        let host = Levels { start, end, record: fx.store.run_record_path(&auto.id, "run-1") };
+        let stub = Stub::new(Turn::Complete { text: "result", touch: false });
+        let (record, _, _) = go_with_host(&fx, &auto, stub, &host, None);
+        assert_eq!(record.state, RunState::Done);
+        let saved = AutomationStore::new(&fx.codex_home).load_run(&auto.id, "run-1").unwrap();
+        assert_eq!(serde_json::to_value(&saved).unwrap()["report_eligible"], json!(eligible), "start {start}, end {end}");
+    }
+}
+
+/// Puts a folder where the run's record is, so that its result cannot be saved.
+struct BlockRecord(PathBuf);
+
+impl Host for BlockRecord {
+    fn airgapped_on(&self, _cwd: &Path) -> bool {
+        if self.0.is_file() {
+            std::fs::remove_file(&self.0).unwrap();
+            std::fs::create_dir(&self.0).unwrap();
+        }
+        false
+    }
+    fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool { false }
+    fn desk_work_enabled(&self) -> bool { false }
+    fn now_ms(&self) -> i64 { 1_800_000_000_000 }
+}
+
+#[test]
+fn a_result_that_cannot_be_saved_fails_the_run() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "Check.", RunMode::Local);
+    let host = BlockRecord(fx.store.run_record_path(&auto.id, "run-1"));
+    let stub = Stub::new(Turn::Complete { text: "result", touch: false });
+    let (record, _, _) = go_with_host(&fx, &auto, stub, &host, None);
+    assert_eq!(record.state, RunState::Failed);
+    assert!(record.error.as_deref().unwrap().contains("cannot save the run result"), "{:?}", record.error);
 }
 
 #[test]

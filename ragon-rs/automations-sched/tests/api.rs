@@ -155,7 +155,14 @@ fn finished(run: &str, automation: &str, at: i64, findings: bool) -> RunRecord {
     record.ended_at_ms = Some(at + 1000);
     record.findings = findings;
     record.final_message = Some("found something".to_string());
-    record
+    eligible(&record)
+}
+
+/// A result that was saved at `/airgapped off`: only such a one goes to a bridge.
+fn eligible(record: &RunRecord) -> RunRecord {
+    let mut value = serde_json::to_value(record).unwrap();
+    value["report_eligible"] = json!(true);
+    serde_json::from_value(value).unwrap()
 }
 
 #[test]
@@ -228,7 +235,7 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     foreign_machine_run.ended_at_ms = Some(NOW + 20_000);
     rig.store.save_run(&foreign_machine_run).unwrap();
 
-    // Scheduled earlier, ended later: reports follow completion stamp order, not scheduled order.
+    // Reports to a bridge follow the order in which the results were saved, whatever ended first.
     let mut slow = finished("run-slow", "audit-deps", NOW, true);
     slow.ended_at_ms = Some(NOW + 9_000);
     slow.final_message = Some("\n  Two vulnerable crates found  \n\nDetails follow".to_string());
@@ -242,22 +249,22 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
 
     let res = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
     assert_eq!(res.status, 200);
-    assert_eq!(res.body["latest"], NOW + 9_000, "foreign-node and foreign-machine runs do not advance latest");
     let items = res.body["reports"].as_array().unwrap();
     assert_eq!(items.len(), 2, "night kind and foreign runs are excluded from /api/automations/reports");
-    assert_eq!(items[0]["run_id"], "run-fast");
-    assert_eq!(items[1]["run_id"], "run-slow");
+    assert_eq!(items[0]["run_id"], "run-slow");
+    assert_eq!(items[1]["run_id"], "run-fast");
+    assert_eq!(res.body["latest"], items[1]["cursor"]);
 
     // A bridge gets counts and the title, never the run's message (AU-2).
-    assert_eq!(items[0]["text"], "**Audit dependencies** (app, lib)\nDone, findings\nragon://automations/run-fast");
-    assert!(items[0].get("final_message").is_none() && items[0].get("error").is_none());
+    assert_eq!(items[1]["text"], "**Audit dependencies** (app, lib)\nDone, findings\nragon://automations/run-fast");
+    assert!(items[1].get("final_message").is_none() && items[1].get("error").is_none());
 
-    assert_eq!(items[1]["project"], "app, lib");
-    assert_eq!(items[1]["summary"], "Done, 3 files changed, findings");
-    assert_eq!(items[1]["link"], "ragon://automations/run-slow");
-    assert_eq!(items[1]["stamp_ms"], NOW + 9_000);
+    assert_eq!(items[0]["project"], "app, lib");
+    assert_eq!(items[0]["summary"], "Done, 3 files changed, findings");
+    assert_eq!(items[0]["link"], "ragon://automations/run-slow");
+    assert_eq!(items[0]["stamp_ms"], NOW + 9_000);
     assert_eq!(
-        items[1]["text"],
+        items[0]["text"],
         "**Audit dependencies** (app, lib)\nDone, 3 files changed, findings\nragon://automations/run-slow"
     );
 }

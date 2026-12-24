@@ -1130,6 +1130,15 @@ impl HostMachine {
 }
 
 impl Machine for HostMachine {
+    fn airgapped(&self, file: Option<&AutomationFile>) -> bool {
+        let on = |resolved: ragon_airgapped::Resolved| resolved.level != ragon_airgapped::Level::Off || !resolved.invalid.is_empty();
+        let folders = file.map(|file| file.cwds.as_slice()).unwrap_or_default();
+        let thread = file.and_then(|file| file.target_thread_id.as_deref());
+        on(ragon_airgapped::resolve_automation_in(&self.home))
+            || folders.iter().any(|folder| on(ragon_airgapped::resolve_automation_in(Path::new(folder))))
+            || thread.is_some_and(|thread| on(ragon_airgapped::resolve_automation_thread_in(thread, &self.home)))
+    }
+
     fn refresh(&mut self) {
         self.held = None;
         self.reap();

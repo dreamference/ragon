@@ -12974,6 +12974,7 @@ version = "0.1.0"
 dependencies = [
  "iana-time-zone",
  "libc",
+ "ragon-airgapped",
  "ragon-automations",
  "ragon-node-locator",
  "ragon-safegit",
