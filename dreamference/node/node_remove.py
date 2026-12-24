@@ -22,7 +22,7 @@ import os
 import shutil
 import sqlite3
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -587,22 +587,37 @@ class NodeRemove:
         return found
 
     @classmethod
-    def wipe_here(cls, home: Path | None = None) -> bool:
+    def wipe_here(cls, home: Path | None = None, keep: Sequence[Path] = ()) -> bool:
         """Deletes this machine's Ragon data (runs on the removed node).
 
         Args:
             home: The home folder (tests pass a mocked one); the user's own by default.
+            keep: What a repeat of the wipe needs; it stays, and so does a link that leads to it.
 
         Returns:
-            bool: True once no Ragon data folder remains.
+            bool: True once nothing but `keep` remains in the Ragon data folders.
         """
         base = home if home is not None else Path.home()
-        for folder in DATA_FOLDERS:
-            target = base / folder.removeprefix("~/")
-            if target.is_symlink() or target.is_file():
-                target.unlink()
-            elif target.exists():
-                shutil.rmtree(target, ignore_errors=True)
-        with contextlib.suppress(OSError):
-            return not any((base / f.removeprefix("~/")).exists() for f in DATA_FOLDERS)
-        return False
+        needed = [Path(os.path.realpath(path)) for path in keep if path.exists()]
+        gone = [cls._delete(base / each.removeprefix("~/"), needed) for each in DATA_FOLDERS]
+        return all(gone)
+
+    @classmethod
+    def _delete(cls, target: Path, needed: list[Path]) -> bool:
+        """Deletes all of `target` but what is `needed`; True once nothing else is left."""
+        real = Path(os.path.realpath(target))
+        holds = any(path.is_relative_to(real) for path in needed)
+        if target.is_symlink():
+            if holds:
+                return True
+            target.unlink()
+        elif real in needed:
+            return True
+        elif holds and target.is_dir():
+            gone = [cls._delete(each, needed) for each in sorted(target.iterdir())]
+            return all(gone)
+        elif target.is_file():
+            target.unlink()
+        elif target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        return not os.path.lexists(target)

@@ -347,8 +347,9 @@ class NodeServe:
     def wipe(cls, token: str, key_tag: str) -> int:
         """Deletes this node's Ragon data for the key that holds the wipe token.
 
-        Remove the key before deleting data. If replacing authorized_keys fails, the
-        installation and the token are available for retry.
+        The data goes first and the key after it: until then the installed program and the
+        token's digest stay, so that a wipe that failed part-way can be asked again. They are
+        deleted last.
 
         Args:
             token: What the caller sent.
@@ -357,24 +358,35 @@ class NodeServe:
         Returns:
             int: 0 once wiped, else 1.
         """
-        from dreamference.node.node_remove import NodeRemove
+        from dreamference.node.node_remove import DATA_FOLDERS, NodeRemove
 
         if not cls.consume_wipe_token(key_tag, token, spend=False):
             _say("not wiped: this key holds no valid wipe token")
+            return 1
+        # What the request needs to arrive and be accepted a second time.
+        keep = [cls.wipe_tokens(), Path(sys.prefix), Path(sys.base_prefix)]
+        try:
+            wiped = NodeRemove.wipe_here(keep=keep)
+        except OSError:
+            wiped = False
+        if not wiped:
+            _say("not wiped: some of the data could not be deleted; retry wipe")
             return 1
         try:
             cls.unauthorize(key_tag)
         except OSError:
             _say("not wiped: could not update authorized_keys; retry wipe")
             return 1
+        # Nothing can be asked again from here on, and what is left is no data of the user's.
         try:
-            wiped = NodeRemove.wipe_here()
-            if wiped:
-                cls.consume_wipe_token(key_tag, token)
+            cls.consume_wipe_token(key_tag, token)
+            deleted = NodeRemove.wipe_here()
         except OSError:
-            wiped = False
-        _say("wiped" if wiped else "not wiped")
-        return 0 if wiped else 1
+            deleted = False
+        folders = [Path(folder).expanduser() for folder in DATA_FOLDERS]
+        left = ", ".join(str(folder) for folder in folders if os.path.lexists(folder))
+        _say("wiped" if deleted else f"wiped; delete by hand on it: {left}")
+        return 0
 
     @classmethod
     def issue_wipe_token(cls, tag: str) -> str:
