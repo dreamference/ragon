@@ -36,7 +36,7 @@ from dreamference.node.group_endpoint.door_nodes import SERVED_FILE
 from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import NodeReport
-from dreamference.node.key_accounts import UNCONFIRMED
+from dreamference.node.key_accounts import SENT, TAKEN_BACK, KeyAccounts
 from dreamference.node.node_certificate import NODE_TIMEOUT_S, NodeCertificate
 from dreamference.node.node_first_model import IN_USE, LEFT_ALONE
 from dreamference.node.node_pairing import INFO_OPERATION, NODE_ID, NodePairing
@@ -194,7 +194,10 @@ class NodePoolCheck:
         rows, out = DoorNodeList.rows(), []
         for record in NodePairing.on_record():
             row = rows.get(str(record["node"]))
-            if record.get(UNCONFIRMED) is True:
+            own = KeyAccounts.own_state(record)
+            if own == TAKEN_BACK:  # before SENT: a record may say both
+                state = f"gave the key back: finish with ragon-admin node remove {record['name']}"
+            elif own == SENT:
                 state = "its pairing is not confirmed: pair it again, or remove it"
             elif OldWayNodes.waits(record):
                 state = WAITS.format(name=record["name"])
@@ -226,6 +229,7 @@ class NodePoolCheck:
             {
                 node: partial(self._test.report, node, row["host"], row["port"])
                 for node, row in rows.items()
+                if node in records
             },
             2 * REPORT_S,
         )

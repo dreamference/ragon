@@ -18,6 +18,8 @@ pub mod schema;
 pub mod search;
 pub mod setup;
 pub mod store;
+pub mod stream;
 pub mod stub;
+pub mod terminal;
 
 pub use hook::{Env, Event, Level, ask, run_hook, run_hook_finding};

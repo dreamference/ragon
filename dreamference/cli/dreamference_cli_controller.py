@@ -6452,6 +6452,15 @@ def _utf8_output() -> None:
                 reconfigure(encoding="utf-8", errors="replace")
 
 
+def _current_folder_is_gone() -> bool:
+    """Tells whether the folder this program was started in has been removed."""
+    try:
+        pathlib.Path.cwd()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def main(argv: list[str] | None = None) -> None:
     """Standalone CLI main function.
 
@@ -6470,3 +6479,13 @@ def main(argv: list[str] | None = None) -> None:
     except KeyboardInterrupt:
         print("\nGoodbye!")
         sys.exit(0)
+    except FileNotFoundError as error:
+        # A relative path, or none at all, in a removed folder is the folder's fault (#1650).
+        absolute = error.filename is not None and pathlib.Path(error.filename).is_absolute()
+        if absolute or not _current_folder_is_gone():
+            raise
+        print(
+            "❌ The current folder was removed: change to another folder and run this again.",
+            file=sys.stderr,
+        )
+        sys.exit(1)

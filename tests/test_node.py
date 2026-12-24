@@ -1527,6 +1527,7 @@ def paired_record(node_id="2222-bbbb", address="192.168.50.106"):
         "address": address,
         "user": "owner",
         "ssh_port": 22,
+        "old_way": False,
     }
     NodePairing._save(record)
     return record
@@ -2997,6 +2998,7 @@ def test_a_paired_node_serving_the_same_model_is_a_lane_and_every_other_is_named
                 "address": f"192.168.50.10{number + 4}",
                 "user": "owner",
                 "ssh_port": 22,
+                "old_way": False,
             }
         )
     seen = {f"{n}{n}{n}{n}-x": f"192.168.50.10{n + 4}" for n in (3, 4, 5)}
@@ -3976,6 +3978,7 @@ def test_a_lane_and_a_job_follow_the_node_to_its_new_address(monkeypatch):
             "address": "192.168.50.109",
             "user": "owner",
             "ssh_port": 22,
+            "old_way": False,
         }
     )  # paired, not on the network
     monkeypatch.setattr(
@@ -4112,6 +4115,7 @@ def test_job_sender_jobs_logs_cancel_and_fetch_branches(tmp_path, monkeypatch, c
         "address": "192.168.50.107",
         "user": "owner",
         "ssh_port": 22,
+        "old_way": False,
     }
     NodePairing._save(record_b)
 

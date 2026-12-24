@@ -59,7 +59,7 @@ html[data-host="electron"] .sidebar-body { padding-top: 8px; }
 .row-preview-place { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted); }
 .row-preview p { margin: 6px 0 0; color: var(--muted); font-size: 12px; white-space: pre-line; }
 .empty.small { color: var(--faint); font-size: 14px; margin: 0; padding: 8px; }
-.sidebar .no-projects { margin: 6px 10px; color: var(--faint); font-size: 14px; }
+.sidebar .no-projects { margin: 6px 8px; color: var(--faint); font-size: 14px; }
 .page-side-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 14px; padding-inline-end: 4px; }
 .page-side-head .section-label { margin-top: 0; margin-bottom: 0; }
 .page-side-head select { max-width: 55%; font-size: 12px; }

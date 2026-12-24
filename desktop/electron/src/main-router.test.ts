@@ -961,6 +961,14 @@ const cases = {
     switchOn(agent, "remote_sessions");
     return [{}, value(true)];
   },
+  "handoff/interrupted": ({ agent }) => {
+    // Told also with the switch off meanwhile; a folder without the line is not a handoff's to tell.
+    for (const name of ["handoff-a", "handoff-b"]) fs.mkdirSync(path.join(agent, name));
+    fs.writeFileSync(path.join(agent, "handoff-a", "interrupted.txt"), "A handoff was cut off.");
+    return [{}, value(["A handoff was cut off."], () => {
+      expect(fs.readdirSync(agent).filter((name) => name.startsWith("handoff-"))).toEqual(["handoff-b"]);
+    })];
+  },
   "handoff/send": ({ agent, home }) => {
     switchOn(agent, "remote_sessions");
     return [{ thread, cwd: home }, value(null, () => {

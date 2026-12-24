@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -30,6 +31,25 @@ case "$2" in
   *) exit 99 ;;
 esac
 """
+
+
+def _supports_gnu_base64() -> bool:
+    """Return whether `base64 -w0 FILE`, the release step's call, prints one encoded line."""
+    binary = shutil.which("base64")
+    if binary is None:
+        return False
+    content = b"scoop" * 40
+    with tempfile.TemporaryDirectory() as temp:
+        (Path(temp) / "scoop-ragon.json").write_bytes(content)
+        probe = subprocess.run(
+            [binary, "-w0", "scoop-ragon.json"],
+            cwd=temp,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    return probe.returncode == 0 and probe.stdout == base64.b64encode(content)
 
 
 @unittest.skipUnless(shutil.which("jq"), "the release step needs jq")
@@ -62,8 +82,10 @@ class ScoopManifestTests(unittest.TestCase):
 
     def run_step(self, **overrides: str) -> subprocess.CompletedProcess:
         """Run with only synthetic environment variables."""
+        py_bin = str(Path(sys.executable).parent)
+        caller_path = os.environ.get("PATH", os.defpath)
         env = {
-            "PATH": os.pathsep.join((str(self.work), str(Path(sys.executable).parent), os.defpath)),
+            "PATH": os.pathsep.join((str(self.work), py_bin, caller_path)),
             "GH_TOKEN": "fixture",
             "RELEASE_READ_TOKEN": "read-fixture",
             "DRAFT": "false",
@@ -86,6 +108,8 @@ class ScoopManifestTests(unittest.TestCase):
 
     def test_publishes_signed_hashes_and_executable_names(self) -> None:
         """Enable publishing and verify both create and update payloads."""
+        if not _supports_gnu_base64():
+            self.skipTest("the release step uses GNU base64 -w0 (Linux runner)")
         for sha in ("", "b" * 40):
             with self.subTest(sha=sha):
                 result = self.run_step(BUCKET_SHA=sha)
@@ -152,6 +176,54 @@ class ScoopManifestTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Expected exactly one SHA-256 entry", result.stderr)
                 self.assertFalse((self.work / "request.json").exists())
+
+    def test_caller_path_reaches_step_and_bsd_base64_skips_publish(self) -> None:
+        """Find tools on caller PATH behind fake gh, and skip publish on BSD base64."""
+        real_jq = shutil.which("jq")
+        assert real_jq is not None
+        extra_bin = self.work / "extra-bin"
+        extra_bin.mkdir()
+        jq_marker = self.work / "jq-called"
+        jq_wrap = extra_bin / "jq"
+        jq_wrap.write_text(
+            f'#!/bin/sh\n: > "{jq_marker}"\nexec "{real_jq}" "$@"\n',
+            encoding="utf-8",
+        )
+        jq_wrap.chmod(0o755)
+        decoy_gh = extra_bin / "gh"
+        decoy_gh.write_text("#!/bin/sh\nexit 98\n", encoding="utf-8")
+        decoy_gh.chmod(0o755)
+
+        caller_path = f"{extra_bin}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+        with patch.dict(os.environ, {"PATH": caller_path}):
+            result = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(jq_marker.is_file())
+
+        real_base64 = shutil.which("base64")
+        assert real_base64 is not None
+        # Older BSD tools refuse -w0; newer ones take it on stdin but refuse a file name.
+        for name, refused in (("flag", '[ "${1:-}" = "-w0" ]'), ("file", '[ "$#" -gt 1 ]')):
+            with self.subTest(refuses=name):
+                bsd_bin = self.work / f"bsd-{name}"
+                bsd_bin.mkdir()
+                bsd_base64 = bsd_bin / "base64"
+                bsd_base64.write_text(
+                    "#!/bin/sh\n"
+                    f"if {refused}; then\n"
+                    '  echo "base64: invalid argument" >&2\n'
+                    "  exit 64\n"
+                    "fi\n"
+                    f'exec "{real_base64}" "$@"\n',
+                    encoding="utf-8",
+                )
+                bsd_base64.chmod(0o755)
+                bsd_path = f"{bsd_bin}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+                with (
+                    patch.dict(os.environ, {"PATH": bsd_path}),
+                    self.assertRaisesRegex(unittest.SkipTest, "GNU base64 -w0"),
+                ):
+                    self.test_publishes_signed_hashes_and_executable_names()
 
 
 if __name__ == "__main__":

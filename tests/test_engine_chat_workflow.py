@@ -997,7 +997,10 @@ class Build:
 
     def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
         python = Path(sys.executable).as_posix()
-        cmake = Path(shutil.which("cmake")).as_posix()
+        cmake_path = shutil.which("cmake")
+        if cmake_path is None:
+            pytest.skip("the engine chat build fixture needs cmake")
+        cmake = Path(cmake_path).as_posix()
         (self.build / "server/CTestTestfile.cmake").write_text(
             "\n".join(
                 # The engine registers its contracts through CMake's env, which starts Python as a child.

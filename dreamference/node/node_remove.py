@@ -38,7 +38,7 @@ from dreamference.node.key_accounts import (
     KeyAccounts,
 )
 from dreamference.node.node_certificate import FAILURES, NodeCertificate
-from dreamference.node.node_pairing import KEY_REFUSED, NODE_ID, NodePairing
+from dreamference.node.node_pairing import KEY_REFUSED, MAX_REFUSAL, NODE_ID, NodePairing
 from dreamference.node.removed_nodes import KEY_LEFT, NOT_CONFIRMED, REASON, RemovedNodes
 from dreamference.node.service_key import KEY_NAME
 
@@ -71,6 +71,9 @@ TELL_S: Final[float] = 60.0
 CERTIFICATE_SUFFIXES: Final[tuple[str, ...]] = (".crt", ".key", ".csr")
 MESSAGES: Final[dict[str, str]] = {
     "node.remove.unknown": "No paired node named {name}.",
+    "node.remove.pin_only": (
+        "The host key that was saved for {name} is removed. No pairing with it was on record here."
+    ),
     "node.remove.paired_again": (
         "{name} was paired again meanwhile. Nothing was removed; to remove the new pairing, run "
         "this command again."
@@ -156,8 +159,11 @@ MESSAGES: Final[dict[str, str]] = {
 
 
 def _is_link(path: Path) -> bool:
-    """A symbolic link, or the junction that Windows has beside it."""
-    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+    """A symbolic link, or the junction that Windows has beside it; what cannot be read is taken for none."""
+    try:
+        return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+    except OSError:
+        return False
 
 
 class NodeRemove:
@@ -434,12 +440,21 @@ class NodeRemove:
         return result
 
     @classmethod
+    def _without_record(cls, name: str, *, wipe: bool) -> dict[str, Any]:
+        """Answers for a name that nothing here knows but, maybe, the host pin of a node id."""
+        try:
+            pinned = not wipe and NodePairing.drop_left_pin(name)
+        except OSError as error:
+            return cls.answer(False, False, [], ["host-key"], f"{error}; try again.")
+        message = MESSAGES[f"node.remove.{'pin_only' if pinned else 'unknown'}"].format(name=name)
+        return cls.answer(pinned, False, ["host-key"] if pinned else [], [], message)
+
+    @classmethod
     def _not_paired(cls, name: str, *, wipe: bool, local_only: bool) -> dict[str, Any]:
         """Answers for a name that is not paired: unknown, or removed and not confirmed by the node."""
         removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
         if removal is None:
-            message = MESSAGES["node.remove.unknown"].format(name=name)
-            return cls.answer(False, False, [], [], message)
+            return cls._without_record(name, wipe=wipe)
         label, asking = str(removal["name"]), NODE in removal[STEPS]
         if wipe:
             message = MESSAGES["node.remove.wipe_later"].format(name=label)
@@ -488,10 +503,10 @@ class NodeRemove:
         said = next((line for line in (done.stdout or "").splitlines() if WIPED in line), "")
         confirmed = NodePairing.confirmed(done, WIPED)
         if confirmed and said not in ("", WIPED):
-            sys.stderr.write(f"⚠️  {label}: {NodePairing.node_reason(said)}\n")
+            sys.stderr.write(f"⚠️  {label}: {NodePairing.node_reason(said, MAX_REFUSAL)}\n")
         if not confirmed:
             message = f"{MESSAGES['node.remove.wipe_failed'].format(name=label)} "
-            message += NodePairing.node_reason(said or done.stderr)
+            message += NodePairing.node_reason(said or done.stderr, MAX_REFUSAL)
             if NodePairing.key_refused(done):
                 message = f"{KEY_REFUSED.format(name=label)} "
             message += NodePairing.local_only_guidance(label).lstrip()
@@ -775,33 +790,77 @@ class NodeRemove:
         Returns:
             bool: True once nothing but `keep` remains in the Ragon data folders.
         """
-        needed = [Path(os.path.realpath(path)) for path in keep if path.exists()]
-        gone = True
-        for at, real in cls._places(home):
-            # The link goes last: while it is there, a repeat finds what it leads to.
-            if real is None or not cls._delete(real if _is_link(at) else at, needed):
-                gone = False
-            elif _is_link(at) and not any(path.is_relative_to(real) for path in needed):
-                at.unlink()
-        return gone
+        needed = cls._needed(keep)
+        places = [(at, real, _is_link(at)) for at, real in cls._places(home)]
+        roots = [real if linked else at for at, real, linked in places if real is not None]
+        for root in roots:
+            # One refusal does not stop the rest; what it left is seen below.
+            with contextlib.suppress(OSError):
+                cls._delete(root, needed)
+        # The links go last: while one is there, a repeat finds what it leads to.
+        for at, real, linked in places:
+            if not linked or real is None or any(path.is_relative_to(real) for path in needed):
+                continue
+            if not any(True for _ in cls._left(real, needed)):
+                at.unlink(missing_ok=True)
+        # Every folder is looked at again: a program may have written in one after its turn.
+        left = any(True for root in roots for _ in cls._left(root, needed))
+        return not left and all(real is not None for _, real, _ in places)
 
     @classmethod
-    def _delete(cls, target: Path, needed: list[Path]) -> bool:
-        """Deletes all of `target` but what is `needed`; True once nothing else is left."""
+    def left_behind(cls, keep: Sequence[Path] = (), home: Path | None = None) -> list[Path]:
+        """Lists what is in the data folders now, but for `keep`: after a wipe, what it left.
+
+        A folder that cannot be looked into is listed itself. Not listed: a link that
+        `linked_elsewhere` names.
+        """
+        needed = cls._needed(keep)
+        roots = [real if _is_link(at) else at for at, real in cls._places(home) if real is not None]
+        return sorted({path for root in roots for path in cls._left(root, needed)})
+
+    @staticmethod
+    def _needed(keep: Sequence[Path]) -> list[Path]:
+        return [Path(os.path.realpath(path)) for path in keep if path.exists()]
+
+    @classmethod
+    def _left(cls, target: Path, needed: list[Path], top: bool = True) -> Iterator[Path]:
+        """Yields what is at `target` and not `needed`: files, links and folders with nothing in them.
+
+        Not so an empty folder at the `top`: the root of a disk, or a folder in one that is not the
+        account's, stays. What cannot be read is yielded: nobody knows that it is gone.
+        """
+        real = Path(os.path.realpath(target))
+        holds = any(path.is_relative_to(real) for path in needed)
+        try:
+            is_folder = stat.S_ISDIR(target.lstat().st_mode) and not _is_link(target)
+            inside = sorted(target.iterdir()) if is_folder else []
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except OSError:
+            yield target
+            return
+        if real in needed or (holds and not is_folder):
+            return
+        for each in inside:
+            yield from cls._left(each, needed, top=holds)
+        if not inside and not (is_folder and (top or holds)):
+            yield target
+
+    @classmethod
+    def _delete(cls, target: Path, needed: list[Path]) -> None:
+        """Deletes all of `target` but what is `needed`, as far as the system lets it."""
         real = Path(os.path.realpath(target))
         holds = any(path.is_relative_to(real) for path in needed)
         if _is_link(target):
             if not holds:
                 target.unlink()
         elif real in needed:
-            return True
+            return
         elif holds and target.is_dir():
-            gone = [cls._delete(each, needed) for each in sorted(target.iterdir())]
-            return all(gone)
+            for each in sorted(target.iterdir()):
+                with contextlib.suppress(OSError):
+                    cls._delete(each, needed)
         elif target.is_file():
             target.unlink()
         elif target.exists():
             shutil.rmtree(target, ignore_errors=True)
-            # The root of a disk, or a folder in one that is not the account's, stays, empty.
-            return not target.exists() or not any(target.iterdir())
-        return holds or not os.path.lexists(target)

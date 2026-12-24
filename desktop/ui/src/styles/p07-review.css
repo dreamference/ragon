@@ -23,6 +23,8 @@ html[data-host="electron"] .review-bar button, html[data-host="electron"] .revie
 .review-empty p { margin: 0; max-width: 360px; color: var(--muted); }
 .review-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
 .review-empty-actions button { min-height: 32px; border-radius: var(--radius-pill); }
+.review-empty-actions button:first-child { border-color: var(--text); background: var(--text); color: var(--canvas); }
+.review-empty-actions button:first-child:hover { opacity: 0.82; }
 .review-status { display: flex; gap: 10px; flex-wrap: wrap; padding: 0 16px 8px; color: var(--muted); font-size: 12px; }
 .review-status .against { color: var(--faint); }
 .review-status span { display: inline-flex; align-items: center; gap: 4px; }

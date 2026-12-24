@@ -262,6 +262,7 @@ button.worked-for:hover { background: none; color: var(--text); }
 
 /* Subagent marks (DESKTOP §16 B21): the hue from the id, a lightness that reads on both themes. */
 .agent-mark { display: inline-block; font-size: 12px; line-height: 1; margin: 0 2px; vertical-align: middle; }
+.thread-row > .agent-mark:not(:has(+ .agent-mark)) { margin-inline-end: 10px; }
 
 /* Recommended MCP servers under the Add server form (mcprecommended.ts, DESKTOP §16 B26). */
 .mcp-recommended { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
