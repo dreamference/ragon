@@ -103,7 +103,9 @@ def test_the_readme_and_the_sign_in_page_match_the_site() -> None:
         assert text in plain, key
     assert SITE_LINK in part
     # The band sits where the page has it: before the closing call to action.
-    assert readme.index("\n## ", start + 1) == readme.index("\n## Your code stays on your desk, and")
+    assert readme.index("\n## ", start + 1) == readme.index(
+        "\n## Your code stays on your desk, and"
+    )
     sign_in = (ROOT / "docs" / "nodes" / "enterprise-sign-in.md").read_text(encoding="utf-8")
     assert SITE_LINK in sign_in
 
