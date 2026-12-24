@@ -183,6 +183,14 @@ jobs:
             echo "::error::'$VERSION' is a full version; a pre-release carries a suffix like -beta.1 or -rc.1"
             exit 1
           fi
+      # The job token cannot create a release on a commit whose .github/workflows differs from the
+      # default branch's (HTTP 403, bug #1661): said here, not by the last job after hours of builds.
+      # The repository variable RELEASE_WORKFLOW_CHECK is off, shadow (a warning; the default) or live.
+      - name: Check that the workflow files equal the default branch's
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MODE: ${{ vars.RELEASE_WORKFLOW_CHECK || 'shadow' }}
+        run: python3 scripts/release_workflow_files.py --default-branch "$DEFAULT_BRANCH" --mode "$MODE"
       - name: Require release CI jobs
         env:
           CANDIDATE: ${{ inputs.prerelease || inputs.draft }}
