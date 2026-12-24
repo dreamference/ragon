@@ -74,6 +74,55 @@ pub enum Cmd {
     Forward(Vec<String>),
 }
 
+const LOGIN_USAGE: &str = "\
+usage: ragon login [--create] [--username <name> [--password-stdin]]
+       ragon login --device-auth
+       ragon login --with-api-key
+       ragon login status [--all | --json]
+       ragon login sessions [--revoke <id>]
+       ragon login --reset-pin [--certificate <sha256>]
+
+Signs in to your node. Without arguments it asks how.
+
+Options:
+  --create                Create an account instead of signing in
+  --username <name>       The account; its password is asked for
+  --password-stdin        Read the password from standard input (needs --username)
+  --device-auth           Show a one-time code to approve on another device
+  --with-api-key          Read an sk-ragon- key from standard input
+  --reset-pin             Trust the node's certificate after it changed
+  --certificate <sha256>  Trust it only if it has this fingerprint
+
+Commands:
+  status    Who is signed in here; --all lists every node this machine knows, --json is for programs
+  sessions  The machines signed in as you; --revoke signs one of them out";
+
+const LOGOUT_USAGE: &str = "\
+usage: ragon logout [--all]
+
+Signs this machine out of your node.
+
+Options:
+  --all  Sign out every machine that is signed in as you; API keys stay";
+
+const SESSIONS_USAGE: &str = "\
+usage: ragon sessions [--revoke <id>]
+
+Lists the machines signed in as you, with the last use of each.
+
+Options:
+  --revoke <id>  Sign that machine out";
+
+/// The usage text of `login`, `logout` or `sessions` when `args` ask for it. The launcher prints it
+/// before it looks for a node, so it is there without one.
+pub fn help(which: &str, args: &[String]) -> Option<&'static str> {
+    args.iter().any(|arg| arg == "--help" || arg == "-h").then_some(match which {
+        "login" => LOGIN_USAGE,
+        "logout" => LOGOUT_USAGE,
+        _ => SESSIONS_USAGE,
+    })
+}
+
 /// Reads the arguments after `login` (`logout` for `logout_args`).
 ///
 /// # Errors
@@ -86,7 +135,7 @@ pub fn parse_login(args: &[String]) -> Result<Cmd, String> {
         Some("sessions") => return parse_sessions(&args[1..]),
         _ => {}
     }
-    if has("--device-auth") || has("--with-api-key") || has("--help") || has("-h") {
+    if has("--device-auth") || has("--with-api-key") {
         let mut forward = vec!["login".to_string()];
         forward.extend(args.iter().cloned());
         return Ok(Cmd::Forward(forward));
