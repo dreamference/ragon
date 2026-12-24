@@ -455,14 +455,15 @@ class FleetHubFetch:
                 return False
             # `expiry-time` (the donor's own clock) ends the key even when the removal below never
             # reaches the donor: the link is failing, which is why this copy runs at all.
-            authorised = donor.run(
-                f"umask 077; mkdir -p ~/.ssh && {AUTHORIZED_KEYS_ENDS_IN_NEWLINE} && "
+            authorise = (
+                f"{AUTHORIZED_KEYS_ENDS_IN_NEWLINE} && "
                 f"expires=\"$(date -d '+{KEY_EXPIRY_HOURS} hours' +%Y%m%d%H%M 2>/dev/null "
                 f'|| date -v+{KEY_EXPIRY_HOURS}H +%Y%m%d%H%M)" && '
                 'printf \'restrict,expiry-time="%s",from="%s",command="%s" %s\\n\' "$expires" '
                 f"{shlex.quote(network)} {shlex.quote(forced)} "
                 f"{shlex.quote(public)} >> ~/.ssh/authorized_keys"
             )
+            authorised = donor.run(FleetSession.under_keys_lock(authorise))
             if authorised.returncode != 0:
                 return False
             transport = (
@@ -482,7 +483,10 @@ class FleetHubFetch:
             return self.session.run(copy, timeout=HF_TIMEOUT_S).returncode == 0
         finally:
             removed = donor.run(
-                f"sed -i.bak '/{token}/d' ~/.ssh/authorized_keys && rm -f ~/.ssh/authorized_keys.bak"
+                FleetSession.under_keys_lock(
+                    f"sed -i.bak '/{token}/d' ~/.ssh/authorized_keys "
+                    "&& rm -f ~/.ssh/authorized_keys.bak"
+                )
             )
             if removed.returncode != 0:
                 LOG.warning(

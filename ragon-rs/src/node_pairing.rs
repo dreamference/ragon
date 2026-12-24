@@ -29,6 +29,8 @@ pub const KEY_COMMENT: &str = "ragon-node";
 /// is `%USERPROFILE%`; the path does not come from the state layout (that is the service's
 /// ProgramData tree) but from what OpenSSH reads for a non-administrator account.
 pub const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
+/// The lock of that file, beside it.
+const KEYS_LOCK: &str = ".ragon-keys.lock";
 
 /// The name a node's host key is stored under until the node has said its id.
 const PENDING_ALIAS: &str = "ragon-node-pending";
@@ -185,8 +187,25 @@ fn restrict(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Held from reading `authorized_keys` to replacing it, so that two changes cannot undo each other.
+/// The file is the one of `NodeServe.keys_lock` (node_serve.py), which every other writer takes.
+fn keys_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    // Windows locks no file that is open only for appending.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join(KEYS_LOCK))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// The node half of `authorize`: puts the restricted line for `public_key` into `path`.
 pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<(), String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     let text = with_authorised(&existing, public_key, serve_command_for)?;
     write_private(path, &text).map_err(|e| e.to_string())
@@ -194,6 +213,7 @@ pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str)
 
 /// Authorises a primary's key for its first proof only: which node this is ([`with_probe`]).
 pub fn stage(path: &Path, public_key: &str) -> Result<(), String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
     // A file that is there but cannot be read holds somebody's keys: it is not written over.
     let existing = match std::fs::read_to_string(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
@@ -207,6 +227,7 @@ pub fn stage(path: &Path, public_key: &str) -> Result<(), String> {
 
 /// Authorises a staged key in full, once its primary confirmed the membership.
 pub fn promote(path: &Path, public_key: &str) -> Result<(), String> {
+    let _lock = keys_lock(path).map_err(|e| e.to_string())?;
     let existing = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let text = with_probe_promoted(&existing, public_key, &serve_command)?.ok_or("the primary's key is no longer staged here")?;
     if text == existing { Ok(()) } else { write_private(path, &text).map_err(|e| e.to_string()) }
@@ -217,6 +238,7 @@ pub fn unauthorize(path: &Path, tag: &str) -> std::io::Result<bool> {
     if !is_tag(tag) {
         return Ok(false);
     }
+    let _lock = keys_lock(path)?;
     let existing = match std::fs::read_to_string(path) {
         Ok(existing) => existing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -1430,6 +1452,43 @@ mod tests {
         // A key authorised in full is not the probe's to answer.
         assert_eq!(asked(&with_authorised("", KEY, &command).unwrap(), "info", &keys).0, None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn every_change_of_the_keys_waits_for_the_one_that_goes_on() {
+        type Change = fn(&Path);
+        let changes: [(&str, Change); 4] = [
+            ("authorize", |keys| authorize(keys, KEY, &command).unwrap()),
+            ("stage", |keys| stage(keys, KEY).unwrap()),
+            ("promote", |keys| promote(keys, KEY).unwrap()),
+            ("unauthorize", |keys| assert!(unauthorize(keys, &key_tag(KEY).unwrap()).unwrap())),
+        ];
+        for (name, change) in changes {
+            let d = dir(&format!("lock-{name}"));
+            let keys = authorized_keys_path(&d);
+            std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+            let before = match name {
+                "promote" => with_probe("", KEY, &command).unwrap().unwrap(),
+                "unauthorize" => with_authorised("", KEY, &command).unwrap(),
+                _ => String::new(),
+            };
+            std::fs::write(&keys, &before).unwrap();
+            // As `NodeServe.keys_lock` holds it.
+            let held = std::fs::File::create(keys.with_file_name(".ragon-keys.lock")).unwrap();
+            held.lock().unwrap();
+            let own = "ssh-ed25519 AAAAown my laptop\n";
+            std::thread::scope(|scope| {
+                let changing = scope.spawn(|| change(&keys));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                assert!(!changing.is_finished(), "{name} did not wait");
+                std::fs::write(&keys, format!("{own}{before}")).unwrap();
+                held.unlock().unwrap();
+                changing.join().unwrap();
+            });
+            let after = std::fs::read_to_string(&keys).unwrap();
+            assert!(after.starts_with(own) && after != format!("{own}{before}"), "{name}: {after}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

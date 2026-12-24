@@ -18,6 +18,7 @@ from dreamference.node import node_pairing, node_remove
 from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_pool_check import NodePoolCheck
 from dreamference.node.node_pool_timer import NodePoolTimer
@@ -813,3 +814,109 @@ def test_a_repeated_push_reads_the_record_again_once_it_has_its_turn(cluster, mo
     assert not NodePairing._push_locked("192.0.2.7", "u", 22, None, "primary")
     said = capsys.readouterr().out
     assert "already paired" not in said and "again" in said
+
+
+KEY_A = "ssh-ed25519 AAAAdeparting a"
+KEY_B = "ssh-ed25519 AAAAarriving b"
+
+
+def _meanwhile(monkeypatch, target: Path, other) -> list[threading.Thread]:
+    """Runs `other` while the next new `target` is being written, after the old one was read."""
+    threads: list[threading.Thread] = []
+    write = Path.write_text
+
+    def hooked(path, *args, **kwargs):
+        if not threads and path.name.startswith(f".{target.name}."):
+            threads.append(threading.Thread(target=other))
+            threads[0].start()
+            threads[0].join(0.5)  # it ends here unless it waits for the writer
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", hooked)
+    return threads
+
+
+@pytest.mark.parametrize("first", ["authorize", "unpair", "revoke a push"])
+def test_two_changes_of_the_authorized_keys_do_not_undo_each_other(monkeypatch, first):
+    tag_a = NodeServe.key_tag(KEY_A)
+    assert NodeServe.authorize(KEY_A, issue_wipe=False)
+
+    def authorize() -> None:
+        assert NodeServe.authorize(KEY_B, issue_wipe=False)
+
+    def unpair() -> None:
+        assert NodeServe.unauthorize(tag_a)
+
+    def revoke() -> None:
+        assert NodeServe.revoke_push(tag_a)
+
+    outer, other = {
+        "authorize": (authorize, unpair),
+        "unpair": (unpair, authorize),
+        "revoke a push": (revoke, authorize),
+    }[first]
+    threads = _meanwhile(monkeypatch, NodeServe.authorized_keys(), other)
+    outer()
+    threads[0].join(10)
+    keys = NodeServe.authorized_keys().read_text()
+    assert "AAAAarriving" in keys
+    assert "AAAAdeparting" not in keys
+
+
+@pytest.mark.parametrize("first", ["issue", "revoke a push"])
+def test_two_changes_of_the_wipe_tokens_do_not_undo_each_other(monkeypatch, first):
+    other_tag = "f" * 16
+    spent = NodeServe.issue_wipe_token(TAG)
+    NodeServe.issue_wipe_token("e" * 16)
+
+    def outer() -> None:
+        if first == "issue":
+            NodeServe.issue_wipe_token(other_tag)
+        else:
+            NodeServe.revoke_push("e" * 16)
+
+    threads = _meanwhile(
+        monkeypatch, NodeServe.wipe_tokens(), lambda: NodeServe.consume_wipe_token(TAG, spent)
+    )
+    outer()
+    threads[0].join(10)
+    assert not NodeServe.consume_wipe_token(TAG, spent, spend=False)
+
+
+def test_a_revocation_while_a_pairing_is_finished_is_not_undone(monkeypatch):
+    probe = f"{node_pairing.PAIRING_PROBE_PREFIX}{NodeServe.key_tag(KEY_A)}"
+    assert NodeServe.authorize(KEY_A, probe_only=True)
+    authorize = NodeServe.authorize.__func__
+    revoked: list[bool] = []
+
+    def hooked(cls, *args, **kwargs):
+        # The probe key was found, the promoted line is not written yet.
+        revoked.append(NodeServe.unauthorize(probe))
+        return authorize(cls, *args, **kwargs)
+
+    monkeypatch.setattr(NodeServe, "authorize", classmethod(hooked))
+    assert not NodeServe.finish_pairing(KEY_A)
+    assert revoked == [True]
+    assert "AAAAdeparting" not in NodeServe.authorized_keys().read_text()
+
+
+@pytest.mark.parametrize("change", ["authorize", "finish a pairing"])
+def test_a_pairing_takes_the_lock_of_the_pin_before_that_of_the_keys(monkeypatch, change):
+    """`cluster-leave` holds the pin's when it asks for the keys': the other way round both wait."""
+    if change != "authorize":
+        assert NodeServe.authorize(KEY_A, probe_only=True)
+    free: list[bool] = []
+
+    def leave() -> None:
+        with NodeServe.keys_lock():
+            free.append(True)
+
+    def refusal(cls, *args, **kwargs):
+        thread = threading.Thread(target=leave, daemon=True)
+        thread.start()
+        thread.join(2)
+        free.append(not thread.is_alive())
+
+    monkeypatch.setattr(NodeAdminRuntime, "pairing_refusal", classmethod(refusal))
+    assert (NodeServe.authorize if change == "authorize" else NodeServe.finish_pairing)(KEY_A)
+    assert free == [True, True]

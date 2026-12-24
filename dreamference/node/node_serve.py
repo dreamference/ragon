@@ -19,9 +19,12 @@ import shlex
 import socket
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
     INFO_OPERATION,
@@ -122,6 +125,9 @@ def _say(message: str, stream=None, flush: bool = False) -> None:
 class NodeServe:
     """The node's side of a pairing."""
 
+    # Set in the thread that holds `keys_lock`, so that it can take it again.
+    _keys_held: Final = threading.local()
+
     @classmethod
     def authorized_keys(cls) -> Path:
         """Locates the authorized keys file.
@@ -220,8 +226,41 @@ class NodeServe:
         return hashlib.sha256(body.encode()).hexdigest()[:16]
 
     @classmethod
+    @contextlib.contextmanager
+    def keys_lock(cls) -> Iterator[None]:
+        """Held from reading `authorized_keys` or the wipe tokens to replacing the file.
+
+        One lock for both, across processes and threads. Whoever holds it may take it again.
+        The commands that the fleet runs here over SSH (`under_keys_lock` in `fleet_session.py`) and the
+        launcher of a Mac or Windows node (`node_pairing.rs`) take the same file.
+
+        The locks have one order for every path, and none takes them the other way round:
+            on a node: the pin (`NodeAdminRuntime.pin_lock`), the advisor stage's (the box, the
+                profile: `stage_ended`), then this one. It is the last: nothing inside takes another.
+            on a primary: `NodePairing.member_lock`, the known hosts, the advisor stage's, then
+                `NodePairing.node_lock`.
+        """
+        if getattr(cls._keys_held, "value", False):
+            yield
+            return
+        path = cls.authorized_keys().with_name(".ragon-keys.lock")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.open("a+b") as lock:
+            FileLock.lock(lock)
+            cls._keys_held.value = True
+            try:
+                yield
+            finally:
+                cls._keys_held.value = False
+
+    @classmethod
     def authorize(
-        cls, public_key: str, *, issue_wipe: bool = True, probe_only: bool = False
+        cls,
+        public_key: str,
+        *,
+        issue_wipe: bool = True,
+        probe_only: bool = False,
+        staged_only: bool = False,
     ) -> bool:
         """Authorises a sender's key for `serve-job` only.
 
@@ -231,6 +270,7 @@ class NodeServe:
             public_key: The sender's public key.
             issue_wipe: Whether the provisioning caller can receive a separate wipe capability.
             probe_only: Installs a node-id probe until approved membership is confirmed.
+            staged_only: Promotes such a probe, and adds nothing once it was removed.
 
         Returns:
             bool: True if the line is in place (it is not added twice).
@@ -262,54 +302,63 @@ class NodeServe:
         ):
             _say(f"❌ {reason}")
             return False
-        path = cls.authorized_keys()
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        if probe_only and any(
-            entry.startswith('command="')
-            and f'--key {tag}",' in entry
-            and entry.endswith(f" {' '.join(public_key.split()[:2])} {KEY_COMMENT}")
-            for entry in existing
-        ):
+        with cls.keys_lock():
+            path = cls.authorized_keys()
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            if staged_only and not cls._authorised_as(public_key, existing):
+                return False
+            if probe_only and any(
+                entry.startswith('command="')
+                and f'--key {tag}",' in entry
+                and entry.endswith(f" {' '.join(public_key.split()[:2])} {KEY_COMMENT}")
+                for entry in existing
+            ):
+                return True
+            kept = [
+                entry
+                for entry in existing
+                if not any(
+                    f'--key {candidate}",' in entry and entry.endswith(f" {KEY_COMMENT}")
+                    for candidate in (tag, probe_tag)
+                )
+            ]
+            kept.append(line)
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            Path(staging).chmod(0o600)
+            Path(staging).replace(path)
+            _say(f"✅ Authorised for Ragon node operations only ({path}).")
+            if issue_wipe and not probe_only:
+                _say(f"{WIPE_TOKEN_PREFIX}{cls.issue_wipe_token(tag)}")
+                if f" {PIN_COMMENT}:" in public_key:
+                    _say(f"{PAIRING_PREFIX}{NodeSettings.pairing()}")
             return True
-        kept = [
-            entry
-            for entry in existing
-            if not any(
-                f'--key {candidate}",' in entry and entry.endswith(f" {KEY_COMMENT}")
-                for candidate in (tag, probe_tag)
-            )
+
+    @classmethod
+    def _authorised_as(cls, public_key: str, lines: list[str]) -> str:
+        """Returns the tag of a key's line, a probe's with its prefix; empty without a line."""
+        key, tag = " ".join(public_key.split()[:2]), cls.key_tag(public_key)
+        own = [
+            line
+            for line in lines
+            if line.startswith('command="') and line.endswith(f" {key} {KEY_COMMENT}")
         ]
-        kept.append(line)
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
-        Path(staging).chmod(0o600)
-        Path(staging).replace(path)
-        _say(f"✅ Authorised for Ragon node operations only ({path}).")
-        if issue_wipe and not probe_only:
-            _say(f"{WIPE_TOKEN_PREFIX}{cls.issue_wipe_token(tag)}")
-            if f" {PIN_COMMENT}:" in public_key:
-                _say(f"{PAIRING_PREFIX}{NodeSettings.pairing()}")
-        return True
+        for candidate in (tag, f"{PAIRING_PROBE_PREFIX}{tag}"):
+            if any(f'--key {candidate}",' in line for line in own):
+                return candidate
+        return ""
 
     @classmethod
     def finish_pairing(cls, public_key: str) -> bool:
         """Promotes a staged key after the primary has accepted membership."""
-        parts = public_key.split()
         path = cls.authorized_keys()
-        if len(parts) < MIN_KEY_FIELDS or not path.is_file():
+        if len(public_key.split()) < MIN_KEY_FIELDS or not path.is_file():
             return False
-        key = " ".join(parts[:2])
-        tag = cls.key_tag(public_key)
-        matching = [
-            entry
-            for entry in path.read_text(encoding="utf-8").splitlines()
-            if entry.startswith('command="') and entry.endswith(f" {key} {KEY_COMMENT}")
-        ]
-        if any(f'--key {tag}",' in entry for entry in matching):
-            return True
-        return any(f'--key {PAIRING_PROBE_PREFIX}{tag}",' in entry for entry in matching) and (
-            cls.authorize(public_key, issue_wipe=False)
+        found = cls._authorised_as(public_key, path.read_text(encoding="utf-8").splitlines())
+        # `authorize` takes the lock of the pin first, so this holds no lock; it looks again.
+        return found == cls.key_tag(public_key) or (
+            bool(found) and cls.authorize(public_key, issue_wipe=False, staged_only=True)
         )
 
     @classmethod
@@ -376,15 +425,16 @@ class NodeServe:
             str: The token.
         """
         token = secrets.token_hex(24)
-        path = cls.wipe_tokens()
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        kept = [entry for entry in existing if not entry.startswith(f"{tag} ")]
-        kept.append(f"{tag} {hashlib.sha256(token.encode()).hexdigest()}")
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
-        Path(staging).chmod(0o600)
-        Path(staging).replace(path)
+        with cls.keys_lock():
+            path = cls.wipe_tokens()
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            kept = [entry for entry in existing if not entry.startswith(f"{tag} ")]
+            kept.append(f"{tag} {hashlib.sha256(token.encode()).hexdigest()}")
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            Path(staging).chmod(0o600)
+            Path(staging).replace(path)
         return token
 
     @classmethod
@@ -399,17 +449,20 @@ class NodeServe:
         Returns:
             bool: True if the token is the one issued for that key (it is then spent).
         """
-        path = cls.wipe_tokens()
-        if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
-            return False
-        wanted = hashlib.sha256(token.encode()).hexdigest()
-        lines = path.read_text(encoding="utf-8").splitlines()
-        match = [entry for entry in lines if entry.startswith(f"{tag} ")]
-        if not match or not hmac.compare_digest(match[0].split(" ", 1)[1], wanted):
-            return False
-        if spend:
-            path.write_text("\n".join(e for e in lines if e not in match) + "\n", encoding="utf-8")
-        return True
+        with cls.keys_lock():
+            path = cls.wipe_tokens()
+            if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
+                return False
+            wanted = hashlib.sha256(token.encode()).hexdigest()
+            lines = path.read_text(encoding="utf-8").splitlines()
+            match = [entry for entry in lines if entry.startswith(f"{tag} ")]
+            if not match or not hmac.compare_digest(match[0].split(" ", 1)[1], wanted):
+                return False
+            if spend:
+                path.write_text(
+                    "\n".join(e for e in lines if e not in match) + "\n", encoding="utf-8"
+                )
+            return True
 
     @classmethod
     def _stage_interval(
@@ -475,23 +528,24 @@ class NodeServe:
 
     @classmethod
     def _drop_authorized_key(cls, tag: str) -> bool:
-        path = cls.authorized_keys()
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            return False
-        kept = [
-            entry
-            for entry in lines
-            if not (f"--key {tag}" in entry and entry.rstrip().endswith(KEY_COMMENT))
-        ]
-        if len(kept) == len(lines):
-            return False
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-        Path(staging).chmod(0o600)
-        Path(staging).replace(path)
-        return True
+        with cls.keys_lock():
+            path = cls.authorized_keys()
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except FileNotFoundError:
+                return False
+            kept = [
+                entry
+                for entry in lines
+                if not (f"--key {tag}" in entry and entry.rstrip().endswith(KEY_COMMENT))
+            ]
+            if len(kept) == len(lines):
+                return False
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+            Path(staging).chmod(0o600)
+            Path(staging).replace(path)
+            return True
 
     @classmethod
     def revoke_all(cls) -> int:
@@ -544,16 +598,17 @@ class NodeServe:
 
     @classmethod
     def _drop_wipe_token(cls, tag: str) -> None:
-        path = cls.wipe_tokens()
-        if not path.is_file():
-            return
-        lines = path.read_text().splitlines(keepends=True)
-        kept = [line for line in lines if not line.startswith(f"{tag} ")]
-        if kept != lines:
-            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            staging.write_text("".join(kept))
-            staging.chmod(0o600)
-            staging.replace(path)
+        with cls.keys_lock():
+            path = cls.wipe_tokens()
+            if not path.is_file():
+                return
+            lines = path.read_text().splitlines(keepends=True)
+            kept = [line for line in lines if not line.startswith(f"{tag} ")]
+            if kept != lines:
+                staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+                staging.write_text("".join(kept))
+                staging.chmod(0o600)
+                staging.replace(path)
 
     @classmethod
     def serve(cls, request: str | None, key_tag: str | None = None) -> int:
