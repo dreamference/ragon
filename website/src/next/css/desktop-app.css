@@ -1,0 +1,2 @@
+.desktop-app { padding: 0; }
+.desktop-app > img { display: block; width: 100%; height: auto; border-block-start: 1px solid var(--color-line); }
