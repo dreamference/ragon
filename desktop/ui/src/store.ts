@@ -119,6 +119,8 @@ export interface WorkState {
   notices: string[];
   /** Each thread's queued follow-ups (`thread/queue/list`), refreshed on `thread/queue/changed`. */
   queues: Record<string, QueuedSubmission[]>;
+  /** Why Ragon stopped a turn, by turn id (`readStops`). */
+  stops: Record<string, string>;
   /** Each thread's goal (`thread/goal/get`, `thread/goal/updated`, `thread/goal/cleared`). */
   goals: Record<string, ThreadGoal | null>;
   /** The advisor's hook runs in flight (run id -> thread id): the Advisor line says "waiting" while one runs. */
@@ -135,8 +137,33 @@ export const initialState: WorkState = {
   notices: [],
   advisorRuns: {},
   queues: {},
+  stops: {},
   goals: {},
 };
+
+const STOPS_KEY = "ragon.work.stops";
+const STOPS_KEPT = 100;
+
+/** Why Ragon stopped each turn (`NODE_SILENT`), by turn id, as this window or an earlier one kept it: the server's history has no warnings. */
+export function readStops(): Record<string, string> {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(STOPS_KEY) ?? "{}");
+    if (typeof kept !== "object" || kept === null) return {};
+    return Object.fromEntries(Object.entries(kept).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+  } catch {
+    return {};
+  }
+}
+
+/** Keeps `stops` for the next window, with those another window kept meanwhile; the latest `STOPS_KEPT` stay. */
+export function keepStops(stops: Record<string, string>): void {
+  if (Object.keys(stops).length === 0) return;
+  try {
+    localStorage.setItem(STOPS_KEY, JSON.stringify(Object.fromEntries(Object.entries({ ...readStops(), ...stops }).slice(-STOPS_KEPT))));
+  } catch {
+    // No storage, or a full one: the line then lasts as long as the window.
+  }
+}
 
 export type Action =
   | { type: "server"; status: ServerStatus }
@@ -417,7 +444,7 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
       const view = threadId ? state.threads[threadId] : undefined;
       const turnId = view?.activeTurnId ?? view?.turns.at(-1)?.id;
       if (!threadId || !turnId || !message.startsWith(NODE_SILENT)) return state;
-      return withThread(state, threadId, (known) => withTurn(known, turnId, (turn) => ({ ...turn, stopped: message })));
+      return withThread({ ...state, stops: { ...state.stops, [turnId]: message } }, threadId, (known) => withTurn(known, turnId, (turn) => ({ ...turn, stopped: message })));
     }
     case "hook/started": {
       const { threadId, turnId, run } = notification.params;
@@ -560,7 +587,8 @@ function laidOver(state: WorkState, answered: Thread): WorkState {
   const known = state.threads[answered.id];
   const thread = withLastActivity(answered, known?.thread ?? null);
   const fresh = emptyView(thread);
-  const merged = known ? mergedTurns(fresh.turns, known.turns) : fresh.turns;
+  const merged = (known ? mergedTurns(fresh.turns, known.turns) : fresh.turns)
+    .map((turn) => (state.stops[turn.id] ? { ...turn, stopped: state.stops[turn.id] } : turn));
   const listed = new Set(fresh.turns.map((turn) => turn.id));
   const lost = known?.lostTurnId;
   const turns = lost ? merged.map((turn) => (turn.id === lost && !listed.has(turn.id) && turn.status === "inProgress" ? { ...turn, status: "interrupted" as const } : turn)) : merged;
