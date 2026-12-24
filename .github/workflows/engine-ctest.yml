@@ -5,6 +5,9 @@ on:
   push:
     branches: [main, "next/**"]
   pull_request:
+  merge_group:
+    branches: ["next/0.9.12"]
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -42,7 +45,7 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: paths
         env:
-          BASE: ${{ github.event.pull_request.base.sha || steps.green.outputs.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || steps.green.outputs.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           paths=(ragon-engine dreamference/hardware/model_matrix_registry.py .gitmodules

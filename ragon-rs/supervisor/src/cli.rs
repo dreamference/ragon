@@ -677,7 +677,7 @@ fn supervise_engine(
     let mut airgap_read_at: Option<Instant> = None;
     let mut reported = (String::new(), true);
     let mut told_at = Instant::now();
-    let mut telemetry = crate::telemetry::Lifecycle::of_the_user();
+    let mut telemetry = crate::telemetry::Lifecycle::of_the_user(&opts.engine);
     let mut engine_was_healthy = false;
     let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
     loop {

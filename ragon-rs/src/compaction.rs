@@ -477,15 +477,16 @@ pub(crate) fn direct_windows_hook(command: &str) -> Option<Invocation> {
     WINDOWS_HOOK_LINES.lock().unwrap_or_else(PoisonError::into_inner).get(command).cloned()
 }
 
-/// Runs the script in `$ragon` as a script block, see [`windows_hook_line_in`].
+/// Runs the script in `$ragon` as a script block, see [`windows_hook_line_in`]. The script sees the
+/// variables set here, so all but `$ragon` stay in a block of their own.
 const WINDOWS_USER_HOOK: &str = concat!(
     "; $ragon = $(try { [scriptblock]::Create($ragon + '\nif (!$?) { exit 1 }') } ",
     "catch { try { [scriptblock]::Create($ragon) } catch { throw } }); ",
-    "$isInput = { $args[0] -is [Management.Automation.Language.VariableExpressionAst] ",
+    "if (& { $isInput = { $args[0] -is [Management.Automation.Language.VariableExpressionAst] ",
     "-and $args[0].VariablePath.UserPath -eq 'input' }; ",
     "$first = $ragon.Ast.Find($isInput, $false); ",
-    "if ($first -and !($first.Parent -is [Management.Automation.Language.AssignmentStatementAst] ",
-    "-and !$first.Parent.Right.Find($isInput, $true))) ",
+    "$first -and !($first.Parent -is [Management.Automation.Language.AssignmentStatementAst] ",
+    "-and !$first.Parent.Right.Find($isInput, $true)) }) ",
     "{ & { while ($null -ne ($line = [Console]::In.ReadLine())) { $line } } | . $ragon } else { . $ragon }",
 );
 
@@ -1255,12 +1256,30 @@ mod tests {
     }
 
     /// Hooks that put the event in `$input` themselves (ragon-tracker#1546).
-    const ASSIGNS_INPUT: [&str; 4] = [
+    const ASSIGNS_INPUT: [&str; 5] = [
         "$input = [Console]::In.ReadToEnd(); $input.Trim()",
         "using namespace System.IO\n${INPUT}=[Console]::In.ReadToEnd(); $input.Trim()",
         "if ($true) { $input = [Console]::In.ReadToEnd() | ConvertFrom-Json }; if ($input.tool -eq 1) { '{\"tool\": 1}' }",
         "$input = $input | ConvertFrom-Json; if ($input.tool -eq 1) { '{\"tool\": 1}' }",
+        // It counts on names nobody has set (ragon-tracker#1803).
+        "$input = [Console]::In.ReadToEnd(); if (!$first -and !$isInput) { $input.Trim() }",
     ];
+
+    #[test]
+    fn the_wrapper_sets_no_variable_of_a_users_hook() {
+        let mut depth = 0;
+        for (at, sign) in WINDOWS_USER_HOOK.match_indices(['{', '}', '$']) {
+            match sign {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {
+                    let set = WINDOWS_USER_HOOK[at + 1..].split_once(" = ").map_or("", |(name, _)| name);
+                    let name = set.chars().all(|c| c.is_ascii_alphanumeric());
+                    assert!(depth > 0 || !name || matches!(set, "" | "ragon"), "${set}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_hook_that_assigns_input_is_wrapped_in_every_folder() {

@@ -23,6 +23,10 @@ on:
       - scripts/engine_hand_run.py
       - scripts/engine_hand_run_plugin/**
       - scripts/engine_server_build.sh
+  # GitHub has no path filter for a merge group, so every group runs this.
+  merge_group:
+    branches: ["next/0.9.12"]
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       engine_commit:

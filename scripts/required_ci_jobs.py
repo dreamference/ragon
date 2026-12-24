@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlencode
 
@@ -40,6 +41,7 @@ RELEASE_LOCALES: Final = (
 )
 COMPLETED: Final = "completed"
 SUCCESS: Final = "success"
+SKIPPED: Final = "skipped"
 LANDING: Final = "landing"
 MERGE_GROUP: Final = "merge_group"
 PULL_REQUEST: Final = "pull_request"
@@ -61,7 +63,17 @@ LANDING_JOBS: Final = {
     "search-service-conformance.yml": ("conformance",),
     # Green while it only warns; it goes red on a lowered number once tests/coverage/floors.toml says so.
     "coverage-change.yml": ("Coverage of the changed code",),
+    # Both test the pinned engine, and only for a change that can break it (tracker #659): the first
+    # skips its test job then, the second does not start (see `nothing_to_run`).
+    "engine-ctest.yml": ("select", "engine-ctest"),
+    "engine-chat.yml": (
+        "Pinned server build and contract list (no GPU)",
+        "Recorded GB10 run of the pinned server",
+    ),
 }
+# The one job of a workflow that may be skipped: the workflow's own `select` job, required beside it,
+# is green and found nothing to test. Any other skipped job is a failure.
+SKIPPABLE_JOBS: Final = {"engine-ctest.yml": "engine-ctest"}
 DESKTOP_SIGNIN_STEP: Final = "Packaged desktop sign-in"
 # The release check's sign-in rows (tracker #862): the platform, the jobs that build it (by the start of
 # their name) and the steps of each such job that sign in for real. A job can be green with the step
@@ -171,6 +183,7 @@ def check_required_jobs(
     head: str,
     run_id: int,
     attempt: int,
+    skippable: str | None = None,
 ) -> list[str]:
     """Return one refusal reason per required job lacking unambiguous success."""
     failures: list[str] = []
@@ -186,6 +199,11 @@ def check_required_jobs(
             or job.get("run_attempt") != attempt
         ):
             failures.append(f"{name}: job belongs to a different commit, run or attempt")
+        elif name == skippable and (job.get("status"), job.get("conclusion")) == (
+            COMPLETED,
+            SKIPPED,
+        ):
+            continue
         elif job.get("status") != COMPLETED or job.get("conclusion") != SUCCESS:
             failures.append(
                 f"{name}: {job.get('status') or 'no status'} / {job.get('conclusion') or 'no conclusion'}"
@@ -262,17 +280,50 @@ def latest_landing_runs(repo: str, head: str, event: str) -> dict[str, dict[str,
     return runs
 
 
+def nothing_to_run(workflow: str, head: str, event: str) -> bool:
+    """Tell whether the workflow's own path filter keeps it from starting for this landing.
+
+    Reads the checkout of the landing: GitHub's merge of the pull request with its base, which is also
+    where GitHub reads the filter. Without a filter for the event the workflow always starts.
+    """
+    import yaml  # Only here: a landing on build hosts runs this file without any package.
+
+    source = Path(".github/workflows", workflow).read_text(encoding="utf-8")
+    trigger = yaml.safe_load(source)[True].get(event)  # PyYAML reads the key "on" as True.
+    paths = (trigger or {}).get("paths")
+    if not paths:
+        return False
+    if unknown := [path for path in paths if not re.fullmatch(r"[\w./-]+(/\*\*)?", path)]:
+        raise ValueError(f"{workflow}: path filter not understood: {', '.join(unknown)}")
+    git = ["git", "rev-parse", "--verify", "HEAD^2"]
+    merged = subprocess.run(git, check=True, capture_output=True, text=True, timeout=60)
+    if merged.stdout.strip() != head:
+        raise ValueError("the checkout is not the merge of the requested head")
+    git = ["git", "diff", "--quiet", "--no-renames", "--ignore-submodules=none", "HEAD^1", "HEAD"]
+    changed = subprocess.run([*git, "--", *(f":(top,glob){path}" for path in paths)], timeout=60)
+    if changed.returncode not in (0, 1):
+        raise ValueError(f"{workflow}: the changed files could not be read")
+    return changed.returncode == 0
+
+
 def landing_runs_ready(
     repo: str, head: str, event: str, wait_seconds: int
 ) -> dict[str, dict[str, Any]]:
-    """Allow concurrent workflows to finish, with a deadline for missing runs."""
+    """Allow concurrent workflows to finish, with a deadline for missing runs.
+
+    A run that exists always counts. One that is missing is waited for, unless it has nothing to run.
+    """
     deadline = time.monotonic() + wait_seconds
     while True:
         runs = latest_landing_runs(repo, head, event)
         pending = [
             workflow
             for workflow in LANDING_JOBS
-            if workflow not in runs or runs[workflow]["status"] != COMPLETED
+            if (
+                runs[workflow]["status"] != COMPLETED
+                if workflow in runs
+                else not nothing_to_run(workflow, head, event)
+            )
         ]
         if not pending:
             return runs
@@ -290,8 +341,7 @@ def landing_failures(repo: str, head: str, event: str, wait_seconds: int) -> lis
         raise ValueError("landing requires a full commit SHA")
     runs = landing_runs_ready(repo, head, event, wait_seconds)
     failures = []
-    for workflow, required in LANDING_JOBS.items():
-        run = runs[workflow]
+    for workflow, run in runs.items():
         if run["conclusion"] != SUCCESS:
             failures.append(f"{workflow}: workflow concluded {run['conclusion']}")
             continue
@@ -302,7 +352,12 @@ def landing_failures(repo: str, head: str, event: str, wait_seconds: int) -> lis
         failures.extend(
             f"{workflow}: {failure}"
             for failure in check_required_jobs(
-                jobs, required, head=head, run_id=run["id"], attempt=run["run_attempt"]
+                jobs,
+                LANDING_JOBS[workflow],
+                head=head,
+                run_id=run["id"],
+                attempt=run["run_attempt"],
+                skippable=SKIPPABLE_JOBS.get(workflow),
             )
         )
     if not failures and runs != latest_landing_runs(repo, head, event):
@@ -382,11 +437,13 @@ def main() -> int:
     hosts.add_argument("--head", required=True)
     modes.add_parser("release-build")
     args = parser.parse_args()
+    outcome = "passed"
     try:
         if args.mode == LANDING:
             head = args.head
             failures = landing_failures(args.repo, head, args.event, args.wait_seconds)
             count = sum(map(len, LANDING_JOBS.values()))
+            outcome = "passed or had nothing to test"
         elif args.mode == BUILD_HOSTS:
             head = args.head
             failures, count = build_host_failures(json.load(sys.stdin), head)
@@ -399,7 +456,7 @@ def main() -> int:
         for failure in failures:
             sys.stderr.write(f"Required CI job failed: {failure}\n")
         return 1
-    sys.stdout.write(f"All {count} required CI jobs passed on {head}.\n")
+    sys.stdout.write(f"All {count} required CI jobs {outcome} on {head}.\n")
     return 0
 
 

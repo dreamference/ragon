@@ -41,7 +41,7 @@ def workflow() -> dict:
 
 def test_triggers_cover_release_lines_the_engine_pin_and_a_manual_start() -> None:
     events = workflow()[True]  # PyYAML reads the unquoted "on" key as True.
-    assert set(events) == {"push", "pull_request", "workflow_dispatch"}
+    assert set(events) == {"push", "pull_request", "merge_group", "workflow_dispatch"}
     assert set(events["push"]) == {"branches", "paths"}
     assert set(events["push"]["branches"]) == {"main", "next/**"}
     assert set(events["pull_request"]) == {"paths"}
