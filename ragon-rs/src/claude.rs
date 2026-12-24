@@ -35,6 +35,7 @@ const KEY_NAMES: u32 = 9;
 /// The longest key name the accounts service takes (`KEY_NAME`).
 const KEY_NAME_MAX: usize = 64;
 const TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+const BASE_URL: &str = "ANTHROPIC_BASE_URL";
 
 /// Variables that would send the session elsewhere, or hand the node a credential that is not its
 /// own. Remove them from the child process and clear them in both settings files.
@@ -131,9 +132,13 @@ async fn run(args: &[String]) -> anyhow::Result<i32> {
     let (env, name) = settings_of(&node, &home).await?;
     match asked {
         Request::Env(shell) => {
-            match user_settings().and_then(|file| user_provider_settings(&file)) {
-                Ok(names) if !names.is_empty() => eprintln!(
-                    "Claude Code's user settings can override these shell exports with {}. Run `ragon claude --settings` to update that file.",
+            // The client applies its settings file over the shell, so the lines cannot keep it to the
+            // node: print none, and let a caller that reads the exit code stop.
+            let address = env.iter().find(|(name, _)| *name == BASE_URL).map_or("", |(_, value)| value.as_str());
+            match user_settings().and_then(|file| Ok((user_provider_settings(&file, address)?, file))) {
+                Ok((names, file)) if !names.is_empty() => bail!(
+                    "Claude Code's user settings ({}) set {}, which overrides these shell exports, so the client could send your prompts to another provider. Nothing was printed. Start it with `ragon claude`, or take the setting out of that file.",
+                    file.display(),
                     names.join(", ")
                 ),
                 Err(_) => eprintln!(
@@ -231,7 +236,7 @@ fn key_name(machine: &str) -> String {
 
 /// The whole block of §9.1.
 fn session_env(gate: &str, key: &str, ca: Option<&Path>, model: &ClaudeModel) -> Vec<(&'static str, String)> {
-    let mut env = vec![("ANTHROPIC_BASE_URL", crate::reachable_gate(gate).trim_end_matches('/').to_string()), (TOKEN, key.to_string())];
+    let mut env = vec![(BASE_URL, crate::reachable_gate(gate).trim_end_matches('/').to_string()), (TOKEN, key.to_string())];
     for name in [
         "ANTHROPIC_MODEL",
         "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -354,18 +359,26 @@ fn shell_lines(env: &[(&'static str, String)], shell: Shell) -> String {
     lines
 }
 
-/// Reports only the names of overrides. Empty strings are how Ragon clears these settings.
-fn user_provider_settings(file: &Path) -> anyhow::Result<Vec<&'static str>> {
+/// The names, never the values, of what FILE sets over a session with the node at ADDRESS. Empty
+/// strings are how Ragon clears the switches; an address other than the node's, empty too, leads away.
+fn user_provider_settings(file: &Path, address: &str) -> anyhow::Result<Vec<&'static str>> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    let doc: Value = serde_json::from_str(&text)?;
+    // Some Windows editors write a byte order mark, which the client reads past.
+    let doc: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
     let doc = doc.as_object().context("settings must be an object")?;
     let Some(env) = doc.get("env") else { return Ok(Vec::new()) };
     let env = env.as_object().context("settings env must be an object")?;
-    Ok(REMOVED.iter().copied().filter(|name| env.get(*name).is_some_and(|value| value.as_str() != Some(""))).collect())
+    let elsewhere = env.get(BASE_URL).is_some_and(|value| value.as_str().map(|value| value.trim_end_matches('/')) != Some(address));
+    Ok(REMOVED
+        .iter()
+        .copied()
+        .filter(|name| env.get(*name).is_some_and(|value| value.as_str() != Some("")))
+        .chain(elsewhere.then_some(BASE_URL))
+        .collect())
 }
 
 // -- `--settings` ----------------------------------------------------------------------------------
@@ -608,6 +621,23 @@ mod tests {
         for name in REMOVED {
             assert!(posix.lines().any(|line| line == format!("unset {name}")), "{name}");
             assert!(power.lines().any(|line| line == format!("Remove-Item Env:{name} -ErrorAction SilentlyContinue")), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_user_settings_that_beat_env_lines_are_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let node = "http://127.0.0.1:8000";
+        let named = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            user_provider_settings(&file, node).unwrap()
+        };
+        assert!(named("{}").is_empty());
+        assert!(named(r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"","ANTHROPIC_BASE_URL":"http://127.0.0.1:8000/"}}"#).is_empty());
+        assert_eq!(named("\u{feff}{\"env\":{\"CLAUDE_CODE_USE_VERTEX\":\"1\"}}"), ["CLAUDE_CODE_USE_VERTEX"]);
+        for elsewhere in [r#""http://127.0.0.1:9""#, r#""""#, "null"] {
+            assert_eq!(named(&format!(r#"{{"env":{{"ANTHROPIC_BASE_URL":{elsewhere}}}}}"#)), [BASE_URL], "{elsewhere}");
         }
     }
 
