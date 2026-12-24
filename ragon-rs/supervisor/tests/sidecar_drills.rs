@@ -6,10 +6,13 @@
 
 use std::collections::HashSet;
 use std::net::TcpListener;
+mod support;
+
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use support::Supervisor;
 
 const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
 const STANDIN: &str = env!("CARGO_BIN_EXE_ragon-standin-engine");
@@ -33,52 +36,6 @@ fn free_port() -> u16 {
 
 struct PortTaken;
 
-struct Running {
-    child: Option<Child>,
-    state: PathBuf,
-}
-
-impl Running {
-    fn new(child: Child, state: &Path) -> Self {
-        Self { child: Some(child), state: state.to_path_buf() }
-    }
-
-    fn id(&self) -> u32 {
-        self.child.as_ref().unwrap().id()
-    }
-
-    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        self.child.as_mut().unwrap().try_wait()
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let Some(mut child) = self.child.take() else { return };
-        let _ = std::fs::write(self.state.join("stop"), b"");
-        let until = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < until {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        if let Some(root) = self.state.parent()
-            && let Ok(entries) = std::fs::read_dir(root)
-        {
-            for entry in entries.flatten() {
-                if let Ok(text) = std::fs::read_to_string(entry.path().join("pid"))
-                    && let Ok(pid) = text.trim().parse::<u32>()
-                {
-                    best_effort_kill(pid);
-                }
-            }
-        }
-    }
-}
-
 /// `<root>/node` (the state directory), `<root>/sidecars` (the descriptors) and the stand-in's data
 /// folder; the settings file at `<root>/sidecars.json` moves the stand-in to `port`.
 fn layout(name: &str, port: u16, descriptors: &[(&str, String)]) -> (PathBuf, PathBuf) {
@@ -99,22 +56,28 @@ fn layout(name: &str, port: u16, descriptors: &[(&str, String)]) -> (PathBuf, Pa
     (state, dir)
 }
 
-fn run(state: &Path, dir: &Path) -> Running {
+/// A supervisor whose sidecars write their pids below `<root>`, beside its state folder.
+fn spawn(command: &mut Command, state: &Path) -> Supervisor {
+    let mut sup = Supervisor::spawn(command, state);
+    sup.sidecar_root = state.parent().map(Path::to_path_buf);
+    sup
+}
+
+fn run(state: &Path, dir: &Path) -> Supervisor {
     run_with(state, dir, &[])
 }
 
-fn run_with(state: &Path, dir: &Path, extra: &[&str]) -> Running {
+fn run_with(state: &Path, dir: &Path, extra: &[&str]) -> Supervisor {
     let engine_port = free_port();
-    let child = Command::new(SUPERVISOR)
+    let mut command = Command::new(SUPERVISOR);
+    command
         .args(["server", "run", "--state-dir"])
         .arg(state)
         .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
         .arg(dir)
         .args(extra)
-        .args(["--", STANDIN, "--port", &engine_port.to_string()])
-        .spawn()
-        .unwrap();
-    Running::new(child, state)
+        .args(["--", STANDIN, "--port", &engine_port.to_string()]);
+    spawn(&mut command, state)
 }
 
 fn line(state: &Path, id: &str) -> String {
@@ -169,22 +132,13 @@ fn with_ports<const N: usize, R>(
     panic!("could not start sidecar drill without another program taking its port after 8 attempts");
 }
 
-fn stop(mut sup: Running, state: &Path) {
-    let mut child = sup.child.take().unwrap();
+fn stop(mut child: Supervisor, state: &Path) {
     std::fs::write(state.join("stop"), b"").unwrap();
     let until = Instant::now() + Duration::from_secs(15);
     while child.try_wait().unwrap().is_none() {
         assert!(Instant::now() < until, "the supervisor did not stop");
         std::thread::sleep(Duration::from_millis(100));
     }
-}
-
-fn best_effort_kill(pid: u32) {
-    let _ = if cfg!(windows) {
-        Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output()
-    } else {
-        Command::new("kill").args(["-9", &pid.to_string()]).output()
-    };
 }
 
 fn kill_pid(pid: u32) {
@@ -204,17 +158,16 @@ fn a_stderr_that_refuses_writes_does_not_end_the_loop() {
     let (mut sup, state) = with_free_ports(|[port]| {
         let (state, dir) = layout("deadstderr", port, &[("standin", DESCRIPTOR.to_string())]);
         let engine_port = free_port();
-        let mut child = Command::new(SUPERVISOR)
+        let mut command = Command::new(SUPERVISOR);
+        command
             .args(["server", "run", "--state-dir"])
             .arg(&state)
             .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
             .arg(&dir)
             .args(["--", STANDIN, "--port", &engine_port.to_string()])
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        drop(child.stderr.take());
-        let sup = Running::new(child, &state);
+            .stderr(std::process::Stdio::piped());
+        let mut sup = spawn(&mut command, &state);
+        drop(sup.stderr.take());
         wait_ready(&state, "standin", 30, "): running")?;
         Ok((sup, state))
     });
