@@ -1599,8 +1599,8 @@ def test_pairing_checks_that_the_machine_that_answered_is_the_advertised_node(mo
         NodePairing,
         "run",
         classmethod(
-            lambda cls, record, request, capture=True, input_text=None: subprocess.CompletedProcess(
-                [], 0, answers[request], ""
+            lambda cls, record, request, capture=True, input_text=None, **_limits: (
+                subprocess.CompletedProcess([], 0, answers[request], "")
             )
         ),
     )
