@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "%{percent}",
   "admin.jobs.jobsText.logHeading": "Günlük çıktısı",
   "admin.jobs.jobsText.noLogYet": "Henüz günlük çıktısı kaydedilmedi.",
+  "admin.jobs.jobsText.noLogKept": "Bu iş için günlük tutulmaz.",
   "admin.jobs.jobsText.loadingDetails": "İş ayrıntıları yükleniyor…",
   "admin.jobs.jobsText.cancellingNotice": "İptal ediliyor… düğümün iş birimini durdurması bekleniyor.",
   "admin.jobs.jobsText.cancelFailed": "İş iptal edilemedi.",

@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "Salida del registro",
   "admin.jobs.jobsText.noLogYet": "Aún no se ha registrado salida.",
+  "admin.jobs.jobsText.noLogKept": "No se guarda ningún registro de este trabajo.",
   "admin.jobs.jobsText.loadingDetails": "Cargando detalles del trabajo…",
   "admin.jobs.jobsText.cancellingNotice": "Cancelando… esperando a que el nodo detenga la unidad del trabajo.",
   "admin.jobs.jobsText.cancelFailed": "No se pudo cancelar el trabajo.",

@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "لاگ آؤٹ پٹ",
   "admin.jobs.jobsText.noLogYet": "ابھی تک کوئی لاگ آؤٹ پٹ درج نہیں ہوا۔",
+  "admin.jobs.jobsText.noLogKept": "اس جاب کا کوئی لاگ نہیں رکھا جاتا۔",
   "admin.jobs.jobsText.loadingDetails": "جاب کی تفصیلات لوڈ ہو رہی ہیں…",
   "admin.jobs.jobsText.cancellingNotice": "منسوخ کیا جا رہا ہے… نوڈ کی طرف سے جاب یونٹ روکنے کا انتظار ہے۔",
   "admin.jobs.jobsText.cancelFailed": "جاب منسوخ نہیں ہو سکی۔",

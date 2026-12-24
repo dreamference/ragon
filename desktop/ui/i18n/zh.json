@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "日志输出",
   "admin.jobs.jobsText.noLogYet": "暂无日志输出。",
+  "admin.jobs.jobsText.noLogKept": "此任务不保留日志。",
   "admin.jobs.jobsText.loadingDetails": "正在加载任务详情…",
   "admin.jobs.jobsText.cancellingNotice": "正在取消… 等待节点停止任务单元。",
   "admin.jobs.jobsText.cancelFailed": "无法取消该任务。",
