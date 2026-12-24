@@ -727,7 +727,7 @@ mac_record_begin() {
         if [ "$older" = 1 ]; then mac_note older - "$MAC_PREFIX" || return 1; fi
     else
         # A line that a stopped run cut short goes, so the next one does not run into it.
-        mac_root sh -c '[ -z "$(tail -c 1 "$1")" ] || { sed "\$d" "$1" > "$1.new" && mv "$1.new" "$1"; }' sh "$MAC_RECORD" || return 1
+        mac_root sh -c '[ -z "$(tail -c 1 "$1")" ] || { sed "\$d" "$1" > "$1.new" && chmod 0644 "$1.new" && mv "$1.new" "$1"; }' sh "$MAC_RECORD" || return 1
     fi
     if [ "$made" = 1 ]; then mac_note dir - "$MAC_PREFIX" || return 1; fi
     mac_note root prefix "$MAC_PREFIX" && mac_note root state "$MAC_STATE" && mac_note root library "$MAC_LIBRARY"

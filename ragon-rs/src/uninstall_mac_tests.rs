@@ -16,7 +16,9 @@ struct Node {
 /// `sudo` runs the command as the test's user and writes it down; systemsetup is not for it to run, and
 /// `chown` does nothing. The daemons are files in `loaded/` with what `launchctl print` says of them, the
 /// accounts files in `Users/` and `Groups/` with what `dscl` prints of them.
+// Its umask is an open one: what root writes gets its mode from the uninstaller.
 const SUDO: &str = r#"#!/bin/sh
+umask 002
 [ "$1" = -v ] && exit 1
 [ "$1" = -n ] && shift
 [ -e "$ROOT/no-sudo" ] && { echo "sudo: a password is required" >&2; exit 1; }
@@ -815,7 +817,7 @@ fn what_stays_of_the_accounts_is_given_to_root_before_it_goes() {
     let given = log.lines().position(|line| line.starts_with("find ") && line.contains("-user 401 -exec chown -h 0:0")).unwrap();
     let gone = log.lines().position(|line| line.ends_with(&format!("-delete /Users/{ACCOUNT}"))).unwrap();
     assert!(given < gone, "{log}");
-    assert!(!log.contains("chmod"), "{log}");
+    assert!(!log.lines().any(|line| line.starts_with("chmod") || line.contains("-exec chmod")), "{log}");
     // An account that is not the node's keeps its files.
     let other = node();
     write(&other.root().join("Users/_ragon"), &account(Path::new("/var/elsewhere"), 401));
