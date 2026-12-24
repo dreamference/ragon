@@ -127,10 +127,6 @@ pub fn rule_name(program: &str) -> String {
 fn release_names() -> Vec<&'static str> {
     let mut names = vec!["ragon", crate::update::CODE_MODE_HOST];
     names.extend(crate::update::optional_commands());
-    if cfg!(target_os = "linux") {
-        // install.sh includes the standalone delegation server; the updater has no asset for it.
-        names.push("ragon-delegate");
-    }
     names.extend(crate::update::WINDOWS_SANDBOX_HELPERS);
     // Listed in §16.2; no release carries it yet, and one that does must not leave it behind.
     names.push("codex-windows-sandbox-service");

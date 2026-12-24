@@ -315,6 +315,7 @@
 /tests/test_homebrew_release.py                  @dreamference/release
 /scripts/scoop_manifest.py                       @dreamference/release
 /tests/test_scoop_manifest.py                    @dreamference/release
+/tests/test_shipped_programs.py                  @dreamference/release
 /.github/workflows/package-channels.yml          @dreamference/release
 /.github/workflows/windows-signing.yml           @dreamference/release
 /.github/scripts/windows_desktop_step.py         @dreamference/release

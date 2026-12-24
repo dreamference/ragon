@@ -107,6 +107,10 @@ pub const DOCS_COMMAND: &str = "ragon-docs";
 /// `ragon signal …`.
 pub const SIGNAL_COMMAND: &str = "ragon-signal";
 
+/// The delegation plugin's server (`ragon-rs/delegate/`, Linux only). The plugin runs it by its name, so
+/// it is linked onto PATH.
+pub const DELEGATE_COMMAND: &str = "ragon-delegate";
+
 /// The node monitor (`ragon-rs/node-monitor/`, Linux only). `ragon-node-monitor.service` runs the
 /// installed copy, and `ragon-admin monitor`, `ragon web` and the public-web notices run it from
 /// `~/.local/bin`, so it is linked onto PATH.
@@ -133,19 +137,39 @@ pub const WATCHDOG_COMMAND: &str = "ragon-primary-watchdog";
 
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 10] {
+pub fn optional_commands() -> [&'static str; 11] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
         CODE_COMMAND,
         DOCS_COMMAND,
         SIGNAL_COMMAND,
+        DELEGATE_COMMAND,
         MONITOR_COMMAND,
         AUTOMATIONS_RUNNER_COMMAND,
         AUTOMATIONS_CLI_COMMAND,
         RESCUE_COMMAND,
         WATCHDOG_COMMAND,
     ]
+}
+
+/// Those of them that a release has for the system `os`, and the programs of the sandbox on Windows. What
+/// the installers put there: a program missing here stays old in every update.
+fn optional_on(os: &str) -> Vec<&'static str> {
+    let mut names = optional_commands().to_vec();
+    names.retain(|&name| match name {
+        DOCS_COMMAND
+        | SIGNAL_COMMAND
+        | DELEGATE_COMMAND
+        | MONITOR_COMMAND
+        | AUTOMATIONS_RUNNER_COMMAND
+        | AUTOMATIONS_CLI_COMMAND => os == "linux",
+        _ => true,
+    });
+    if os == "windows" {
+        names.extend(WINDOWS_SANDBOX_HELPERS);
+    }
+    names
 }
 
 /// Whether an optional command is linked into `~/.local/bin` beside `ragon`.
@@ -446,7 +470,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 10] {
+pub fn optional_asset_names(target: &str) -> [String; 11] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -1378,24 +1402,7 @@ where
         }
     }
     let mut wanted = vec![(ragon_asset, exe_name), (host_asset, installed_name(CODE_MODE_HOST))];
-    let mut optional: Vec<&str> = optional_commands().to_vec();
-    if cfg!(windows) {
-        optional.extend(WINDOWS_SANDBOX_HELPERS);
-    }
-    for name in optional {
-        // Only Linux releases build the file index, the Signal bridge, and the automations
-        // runner and CLI; elsewhere their absence is not news.
-        if matches!(
-            name,
-            DOCS_COMMAND
-                | SIGNAL_COMMAND
-                | MONITOR_COMMAND
-                | AUTOMATIONS_RUNNER_COMMAND
-                | AUTOMATIONS_CLI_COMMAND
-        ) && !cfg!(target_os = "linux")
-        {
-            continue;
-        }
+    for name in optional_on(std::env::consts::OS) {
         let asset = format!("{name}-{target}.gz");
         if assets.contains_key(asset.as_str()) {
             wanted.push((asset, installed_name(name)));
@@ -2881,6 +2888,24 @@ mod tests {
         );
     }
 
+    /// As install.sh and install.ps1 have them (tests/test_update_rollback_packaging.py compares the lists).
+    #[test]
+    fn an_update_brings_every_program_that_an_installer_puts_there() {
+        const MAC: [&str; 5] = ["ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog"];
+        const WINDOWS: [&str; 7] = [
+            "ragon-search",
+            "ragon-fetch",
+            "ragon-code",
+            "ragon-rescue",
+            "ragon-primary-watchdog",
+            "codex-windows-sandbox-setup",
+            "codex-command-runner",
+        ];
+        assert_eq!(optional_on("macos"), MAC);
+        assert_eq!(optional_on("windows"), WINDOWS);
+        assert_eq!(optional_on("linux"), optional_commands());
+    }
+
     #[test]
     fn assets_are_named_after_the_target() {
         let [ragon, host, sums] = asset_names("aarch64-unknown-linux-gnu");
@@ -2896,6 +2921,7 @@ mod tests {
                 "ragon-code-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-docs-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-delegate-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
@@ -2914,11 +2940,29 @@ mod tests {
         assert!(!linked_onto_path("ragon-primary-watchdog"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
+        assert!(linked_onto_path("ragon-delegate"));
         assert!(!linked_onto_path("ragon-automations"));
         // The launcher finds the router and the file index by these names beside `ragon`
         // (code_index::binary, docs_index::binary).
         assert!(optional_commands().contains(&"ragon-code"));
         assert!(optional_commands().contains(&"ragon-docs"));
+    }
+
+    /// tests/test_shipped_programs.py compares this list with the installer and the packages.
+    #[test]
+    fn an_update_on_linux_brings_the_programs_that_only_linux_has() {
+        const LINUX_ONLY: [&str; 6] = [
+            "ragon-docs",
+            "ragon-signal",
+            "ragon-delegate",
+            "ragon-node-monitor",
+            "ragon-automation-run-one",
+            "ragon-automations",
+        ];
+        let elsewhere = [optional_on("macos"), optional_on("windows")].concat();
+        let mut only = optional_on("linux");
+        only.retain(|name| !elsewhere.contains(name));
+        assert_eq!(only, LINUX_ONLY);
     }
 
     #[test]
