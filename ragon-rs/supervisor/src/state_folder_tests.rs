@@ -422,7 +422,110 @@ fn a_deny_counts_where_it_is_and_as_far_as_it_is_handed_down() {
     }
 }
 
-/// The same with real lists: the upgrade of the issue, and the Mac's own answer to a deletion.
+/// The reaches an entry can have, by its flags; of two spellings the Mac treats both alike.
+const REACHES: [&[&str]; 12] = [
+    &["", ",limit_inherit"],
+    &[",file_inherit", ",file_inherit,limit_inherit"],
+    &[",directory_inherit,limit_inherit"],
+    &[",file_inherit,directory_inherit,limit_inherit"],
+    &[",directory_inherit"],
+    &[",file_inherit,directory_inherit"],
+    &[",only_inherit", ",limit_inherit,only_inherit"],
+    &[",file_inherit,only_inherit", ",file_inherit,limit_inherit,only_inherit"],
+    &[",directory_inherit,limit_inherit,only_inherit"],
+    &[",file_inherit,directory_inherit,limit_inherit,only_inherit"],
+    &[",directory_inherit,only_inherit"],
+    &[",file_inherit,directory_inherit,only_inherit"],
+];
+
+/// Tracker #1842: whether a deny (the row) takes the right from a later allow (the column) wherever
+/// that one reaches (`y`), both in the order of [`REACHES`].
+const HELD: [&str; 12] = [
+    // this folder, and in it: nothing, files, folders, both, folders at all levels, both at all levels
+    "y.....y.....",
+    "yy....yy....",
+    "y.y...y.y...",
+    "yyyy..yyyy..",
+    "y.y.y.y.y.y.",
+    "yyyyyyyyyyyy",
+    // the same without this folder
+    "......y.....",
+    "......yy....",
+    "......y.y...",
+    "......yyyy..",
+    "......y.y.y.",
+    "......yyyyyy",
+];
+
+/// Each pair of reaches in each spelling: the flags of the deny and of the allow, and `(refused on
+/// a folder above, refused in the state folder)`. Above, only what counts in the folder itself does.
+fn pairs_of_reaches() -> Vec<(&'static str, &'static str, (bool, bool))> {
+    let mut pairs = Vec::new();
+    for (row, denies) in REACHES.iter().enumerate() {
+        for (column, allows) in REACHES.iter().enumerate() {
+            let refused = (column < 6 && row >= 6, HELD[row].as_bytes()[column] != b'y');
+            pairs.extend(denies.iter().flat_map(|deny| allows.iter().map(move |allow| (*deny, *allow, refused))));
+        }
+    }
+    pairs
+}
+
+#[test]
+fn a_deny_holds_a_later_allow_when_it_reaches_as_far() {
+    let pairs = pairs_of_reaches();
+    assert_eq!(pairs.len(), 256, "all flags of both");
+    for (deny, allow, refused) in pairs {
+        let list = [(STAFF, &*format!("deny{deny}:delete")), (STAFF, &*format!("allow{allow}:delete"))];
+        assert_eq!(list_is_refused(&list), refused, "deny{deny} allow{allow}");
+    }
+    // A flag that is not known may let an allow count anywhere.
+    assert_eq!(list_is_refused(&[(STAFF, "deny:delete"), (STAFF, "allow,newflag:delete")]), (false, true));
+    assert_eq!(list_is_refused(&[(STAFF, "allow,newflag,only_inherit:delete")]), (true, true));
+}
+
+/// The table against the Mac: what it really hands down to files and folders, three levels deep.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_hands_entries_down_as_the_table_says() {
+    let node = empty("reach");
+    for (at, (deny, allow, refused)) in pairs_of_reaches().into_iter().enumerate() {
+        let folder = node.base.join(at.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        run("/bin/chmod", &["+a", &format!("staff allow delete{allow}")], &folder);
+        run("/bin/chmod", &["+a", &format!("staff deny delete{deny}")], &folder);
+        assert_eq!(access(&folder).unwrap().aces.iter().map(|ace| ace.0).collect::<Vec<_>>(), [1, 0], "deny{deny} allow{allow}");
+        let (one, two) = (folder.join("d"), folder.join("d/d"));
+        std::fs::create_dir_all(two.join("d")).unwrap();
+        let mut places = vec![folder.clone(), one.clone(), two.clone(), two.join("d")];
+        for parent in [&folder, &one, &two] {
+            std::fs::write(parent.join("f"), "").unwrap();
+            places.push(parent.join("f"));
+        }
+        // What counts in each of them itself.
+        let open = |place: &PathBuf| nobody_else_writes(&look(place, true).unwrap().aces, &["uid 0"]).is_err();
+        let judged = nobody_else_writes(&access(&folder).unwrap().aces, &["uid 0"]).is_err();
+        assert_eq!((open(&folder), places.iter().any(open)), refused, "deny{deny} allow{allow}");
+        assert_eq!(judged, refused.1, "deny{deny} allow{allow}");
+    }
+}
+
+/// The folder of the pin, as in tracker #1842, and one whose deny ends a level too early.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_folder_of_the_pin_with_a_deny_that_reaches_as_far_is_good() {
+    let node = paired("one-level");
+    let entries = |deny: &str, allow: &str| {
+        run("/bin/chmod", &["+a", &format!("staff allow add_file,file_inherit{allow}")], &node.settings);
+        run("/bin/chmod", &["+a", &format!("staff deny add_file,file_inherit{deny}")], &node.settings);
+    };
+    entries(",limit_inherit", ",limit_inherit");
+    assert_eq!(close(&node.state, me(), None), Ok(()));
+    run("/bin/chmod", &["-N"], &node.settings);
+    entries(",directory_inherit,limit_inherit", ",directory_inherit");
+    refused(&node, &node.settings, &["another account (group 20) may change it", NEXT]);
+}
+
+/// Real lists in both orders: the upgrade of tracker #1838, and the Mac's own answer to a deletion.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_mac_access_list_is_read_in_the_order_the_mac_reads_it() {
