@@ -874,6 +874,8 @@ impl ProductionPairedOwners<'_> {
                 .join("nodes")
                 .join(node_id.unwrap_or(&pairing.owner))
                 .join("ca.pem");
+            let pinned_ca_path =
+                ragon_node_locator::authority_file(&pinned_ca_path, &endpoint.host, endpoint.port);
             let file_ca = if pairing.ca_pem.is_none() {
                 read_regular_file(&pinned_ca_path, MAX_CA_FILE_BYTES, false)
                     .map_err(|_| api_error(503, "pinned node CA is unreadable"))?
