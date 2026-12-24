@@ -948,6 +948,18 @@ pub fn windows_sandbox_set_up(_codex_home: &Path) -> bool {
     false
 }
 
+/// Whether a scheduled run may start with this home's settings: on Windows only where its commands run
+/// in the elevated sandbox, since nobody is there to approve one; on every other system always.
+pub fn windows_commands_are_held(codex_home: &Path) -> bool {
+    !cfg!(windows) || elevated_sandbox_is_used(windows_sandbox_of(&[], &config_layers()), windows_sandbox_set_up(codex_home))
+}
+
+/// A home that chose no sandbox gets the elevated one at the app-server's start, once it is set up
+/// ([`select_elevated_sandbox`]).
+fn elevated_sandbox_is_used(sandbox: WindowsSandbox, set_up: bool) -> bool {
+    set_up && matches!(sandbox, WindowsSandbox::Elevated | WindowsSandbox::None)
+}
+
 fn windows_sandbox_set_up_now() -> bool {
     ragon_airgapped::codex_home().is_some_and(|home| windows_sandbox_set_up(&home))
 }
@@ -1488,6 +1500,23 @@ mod tests {
             assert!(lines[0].starts_with("Airgapped not changed: ") && lines[1].starts_with(remedy));
         }
         assert_eq!(windows_on_refusal(WindowsSandbox::Elevated, true), None);
+    }
+
+    #[test]
+    fn a_scheduled_run_needs_the_elevated_sandbox_set_up() {
+        // Nothing chosen counts: the app-server's start selects the elevated one.
+        assert!(elevated_sandbox_is_used(WindowsSandbox::Elevated, true));
+        assert!(elevated_sandbox_is_used(WindowsSandbox::None, true));
+        for (sandbox, set_up) in [
+            (WindowsSandbox::Elevated, false),
+            (WindowsSandbox::None, false),
+            (WindowsSandbox::Unelevated, true),
+        ] {
+            assert!(!elevated_sandbox_is_used(sandbox, set_up), "{sandbox:?} {set_up}");
+        }
+        if !cfg!(windows) {
+            assert!(windows_commands_are_held(Path::new("/nonexistent")));
+        }
     }
 
     #[test]
