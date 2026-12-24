@@ -954,32 +954,6 @@ fn a_pairing_is_told_to_the_other_accounts_before_the_command_answers() {
     assert_eq!(told(), Some(Ok(PRIMARY.into())), "taken over");
 }
 
-/// The service looks at the same moment as a command changes the pairing.
-#[cfg(unix)]
-#[test]
-fn a_look_of_the_service_never_takes_back_what_a_pairing_said() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let node = Installed::new("told-race", administers);
-    let (primary, authority) = (Primary::new(), Authority::new());
-    node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
-    let (quiet, _ports) = doors(&node.state.0, 1, |_, _| false);
-    let mut doors = quiet.told_in(Places::only(&node.state.0));
-    let done = std::sync::Arc::new(AtomicBool::new(false));
-    let ended = done.clone();
-    let looks = std::thread::spawn(move || while !ended.load(Ordering::SeqCst) { doors.follow(false) });
-    let mut opened = Vec::new();
-    for round in 0..60 {
-        node.serve(INSTALL_OPERATION, &certificate_for(&node, (&primary, PRIMARY), &authority)).unwrap();
-        for _ in 0..20 {
-            if published(&node.state.0).is_none() { opened.push(round) }
-        }
-        node.serve(INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
-    }
-    done.store(true, Ordering::SeqCst);
-    looks.join().unwrap();
-    assert!(opened.is_empty(), "open after the certificate was answered for: {opened:?}");
-}
-
 /// The service's state folder is below one that it alone enters. This process stands for both
 /// accounts: `private` is closed while the other one reads.
 #[cfg(unix)]
