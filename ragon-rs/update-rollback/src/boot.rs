@@ -3,7 +3,11 @@
 //! serves every installation. Nothing depends on it alone: while it does not run, the guards refuse.
 
 use crate::Result;
+#[cfg(target_os = "linux")]
+use crate::containers;
 use crate::files::{self, at};
+#[cfg(target_os = "linux")]
+use crate::rescue;
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
@@ -26,6 +30,9 @@ pub(crate) struct Job<'a> {
     /// `/etc/systemd/system` or `/Library/LaunchDaemons`; Windows keeps its tasks itself.
     #[cfg(unix)]
     pub folder: Option<&'a PathBuf>,
+    /// The folder of the record.
+    #[cfg(target_os = "linux")]
+    pub state: &'a Path,
     pub tool: Tool,
 }
 
@@ -38,10 +45,14 @@ pub(crate) fn tool(args: &[&str]) -> Result<String> {
     } else {
         "/bin/launchctl".into()
     };
-    let done = Command::new(&program)
+    run(&program, args)
+}
+
+pub(crate) fn run(program: &Path, args: &[&str]) -> Result<String> {
+    let done = Command::new(program)
         .args(args)
         .output()
-        .map_err(|error| at(&program, error))?;
+        .map_err(|error| at(program, error))?;
     if done.status.success() {
         return Ok(String::from_utf8_lossy(&done.stdout).into_owned());
     }
@@ -64,7 +75,12 @@ impl Job<'_> {
 impl Job<'_> {
     /// A job of systemd, which has its kind in its name.
     fn systemd(&self) -> bool {
-        self.name.ends_with(".service")
+        self.name != NAME
+    }
+
+    /// It only waits for a file, so it can run at once.
+    fn waits(&self) -> bool {
+        self.name.ends_with(".path")
     }
 
     fn file(&self) -> Result<PathBuf> {
@@ -84,7 +100,9 @@ impl Job<'_> {
             .map_err(|error| at(&file, error))?;
         crate::os::publish(&file).map_err(|error| at(&file, error))?;
         if self.systemd() {
-            return (self.tool)(&["enable", self.name]).map(|_| ());
+            let mut args = vec!["enable", self.name];
+            args.extend(self.waits().then_some("--now"));
+            return (self.tool)(&args).map(|_| ());
         }
         // Somebody may have switched off a job of this name; launchd remembers that without its file.
         (self.tool)(&["enable", &format!("system/{}", self.name)]).map(|_| ())
@@ -94,7 +112,9 @@ impl Job<'_> {
     pub fn remove(&self) -> Result<()> {
         let file = self.file()?;
         if self.systemd() && file.exists() {
-            (self.tool)(&["disable", self.name])?;
+            let mut args = vec!["disable", self.name];
+            args.extend(self.waits().then_some("--now"));
+            (self.tool)(&args)?;
         }
         files::forget(&file)
     }
@@ -121,17 +141,44 @@ impl Job<'_> {
 
     fn definition(&self) -> String {
         #[cfg(target_os = "linux")]
-        if self.systemd() {
-            // Nobody signs in, and no service of an account starts, before it is done. It has half an
-            // hour, so that a machine it cannot finish on can still be reached; the guards refuse then.
+        if self.waits() {
             return format!(
-                "[Unit]\nDescription=Finish or undo an interrupted Ragon update\nAfter=local-fs.target\n\
-                 Before=systemd-user-sessions.service multi-user.target\n\n\
+                "[Unit]\nDescription=Wait for a container of Ragon that ended\n\n\
+                 [Path]\nPathModified={}\nUnit={}\n\n\
+                 [Install]\nWantedBy=multi-user.target\n",
+                self.state.join(containers::ASK).display(),
+                containers::SERVICE
+            );
+        }
+        #[cfg(target_os = "linux")]
+        if self.systemd() {
+            let (unit, action, limit, wanted) = if self.name == containers::SERVICE {
+                // Docker starts it too, as it starts containers itself after an update of Docker.
+                (
+                    "Description=Start the containers of Ragon by the update record\n\
+                     After=docker.service ragon-rescue.service\n",
+                    rescue::CONTAINERS,
+                    "10min",
+                    "multi-user.target docker.service",
+                )
+            } else {
+                // Nobody signs in, and no service of an account starts, before it is done. It has half an
+                // hour, so that a machine it cannot finish on can still be reached; the guards refuse then.
+                (
+                    "Description=Finish or undo an interrupted Ragon update\nAfter=local-fs.target\n\
+                     Before=systemd-user-sessions.service multi-user.target\n",
+                    "--resume",
+                    "30min",
+                    "multi-user.target",
+                )
+            };
+            return format!(
+                "[Unit]\n{unit}\n\
                  [Service]\nSyslogIdentifier=ragon-launcher\n\
                  EnvironmentFile=-/etc/dreamference/log.env\nLogExtraFields=RAGON_COMPONENT=launcher\n\
                  LogRateLimitIntervalSec=30s\nLogRateLimitBurst=20000\n\
-                 Type=oneshot\nExecStart={} --resume\nTimeoutStartSec=30min\n\n\
-                 [Install]\nWantedBy=multi-user.target\n",
+                 Type=oneshot\nExecStart={} {action}\nTimeoutStartSec={limit}\n\n\
+                 [Install]\nWantedBy={wanted}\n",
                 crate::units::quoted(&self.rescue.to_string_lossy())
             );
         }
