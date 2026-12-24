@@ -4751,7 +4751,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     <section className={`turn turn-${turn.status}`}>
       {shown}
       <AdvisorAnswers entries={turn.advisor} />
-      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting} /> : null}
+      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting ?? turn.quiet} /> : null}
       {Object.entries(turn.approvalReviews ?? {}).map(([id, { review, action }]) => (
         <div key={id} className="turn-note" role="status">
           {action.type === "command" ? <><code>{action.command}</code>{" · "}</> : null}Local review {review.status}{review.riskLevel ? ` (${review.riskLevel} risk)` : ""}. {review.rationale}

@@ -46,6 +46,8 @@ export interface TurnView {
   approvalReviews?: Record<string, Pick<ItemGuardianApprovalReviewCompletedNotification, "action" | "review">>;
   /** The turn's place in the primary's queue while all seats are taken (`queueLine`); any other news of the turn ends it. */
   waiting?: string | null;
+  /** Ragon's line that the model node has sent nothing for a while (`isNodeQuiet`); the turn's next news ends it, a retry does not. */
+  quiet?: string | null;
   /** Why Ragon stopped the turn when its model node fell silent, and how to go on (`NODE_SILENT`). */
   stopped?: string | null;
 }
@@ -60,6 +62,11 @@ export interface AdvisorEntry {
 
 /** How the launcher's line begins when it stops a turn (`STOPPED` in ragon-rs/src/node_silence.rs). */
 export const NODE_SILENT = "The turn was stopped: ";
+
+/** The launcher's line, once a turn, that its model node is silent (`shown` in ragon-rs/src/node_silence.rs). */
+function isNodeQuiet(message: string): boolean {
+  return message.startsWith("Waiting for ") && message.includes(": nothing received for ");
+}
 
 const ADVISOR_FINDING = "Advisor finding about your task. Check it against the code; you may reject it.\n";
 
@@ -212,6 +219,7 @@ export function mergedTurns(snapshot: TurnView[], known: TurnView[]): TurnView[]
       advisorInterrupted: before.advisorInterrupted,
       advisorEnded: before.advisorEnded,
       stopped: before.stopped,
+      ...(turn.status === "inProgress" ? { waiting: before.waiting, quiet: before.quiet } : {}),
       approvalReviews: turn.approvalReviews ?? before.approvalReviews,
     };
   });
@@ -233,7 +241,7 @@ function withTurn(view: ThreadView, turnId: string, change: (turn: TurnView) => 
   if (index < 0) {
     turns.push(change({ id: turnId, status: "inProgress", items: [], error: null, diff: null }));
   } else {
-    turns[index] = change(turns[index].waiting ? { ...turns[index], waiting: null } : turns[index]);
+    turns[index] = change(turns[index].waiting || turns[index].quiet ? { ...turns[index], waiting: null, quiet: null } : turns[index]);
   }
   return { ...view, turns };
 }
@@ -412,6 +420,11 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     case "error":
       return onError(state, notification.params);
     case "warning": {
+      if (notification.params.threadId && isNodeQuiet(notification.params.message)) {
+        // Not through `withTurn`: it is no news of the turn, and the place in the queue stays.
+        const { threadId, message: quiet } = notification.params;
+        return withThread(state, threadId, (known) => ({ ...known, turns: known.turns.map((turn) => (turn.id === known.activeTurnId ? { ...turn, quiet } : turn)) }));
+      }
       // It names no turn: it is sent as the running one is ended, and may arrive after that end.
       const { threadId, message } = notification.params;
       const view = threadId ? state.threads[threadId] : undefined;
@@ -516,8 +529,9 @@ function onError(state: WorkState, params: ErrorNotification): WorkState {
   if (willRetry && view.thread.status.type === "systemError") return withThread(state, threadId, (known) => ({ ...known, pause: line }));
   if (willRetry) {
     const waiting = queueLine(params);
-    const shown = view.turns.find((turn) => turn.id === turnId)?.waiting ?? null;
-    return waiting === shown ? state : withThread(state, threadId, (known) => withTurn(known, turnId, (turn) => ({ ...turn, waiting })));
+    const before = view.turns.find((turn) => turn.id === turnId);
+    const shown = before?.waiting ?? null;
+    return waiting === shown ? state : withThread(state, threadId, (known) => withTurn(known, turnId, (turn) => ({ ...turn, waiting, quiet: before?.quiet })));
   }
   if (turnId !== "") {
     // On a thread that stands on systemError nothing more will come for the turn (no turn/completed
