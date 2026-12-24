@@ -1,6 +1,7 @@
 """`ragon-admin advisor {setup,status,remove,text-only}` against a stub engine and injected seams."""
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -2593,6 +2594,20 @@ def test_an_approved_pairing_leaves_alone_what_a_cut_off_end_left_here(
 
 
 @pytest.fixture
+def closed(monkeypatch):
+    """Paths whose files cannot be opened. `chmod(0)` leaves a file readable on Windows."""
+    paths, real = set(), io.open
+
+    def opened(file, *args, **kwargs):
+        if file in paths:
+            raise PermissionError(errno.EACCES, "Permission denied", str(file))
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", opened)
+    return paths
+
+
+@pytest.fixture
 def inert():
     """Only the peer file of an earlier setup is here, and its node is still paired."""
     path = Path.home() / STATE_REL / PEERS_NAME
@@ -2603,25 +2618,25 @@ def inert():
 
 
 @pytest.mark.parametrize("available", [True, False])
-def test_unpair_can_leave_an_unused_peer_file_in_place(inert, capsys, available):
+def test_unpair_can_leave_an_unused_peer_file_in_place(inert, closed, capsys, available):
     """#1556: whom an earlier setup was made with is asked only when a whole setup is here."""
     if not available:
-        inert.chmod(0)
+        closed.add(inert)
         with pytest.raises(PermissionError):
             inert.read_bytes()
     assert NodeServe.serve("unpair", PEER_TAG) == 0, capsys.readouterr().err
     said = capsys.readouterr()
     assert said.out == "unpaired\n" and FINISH in said.err
     assert PEER_TAG not in NodeServe.authorized_keys().read_text()
-    inert.chmod(0o600)
+    closed.clear()
     assert inert.read_text() == "ssh-ed25519 AAAApeer"
 
 
 @pytest.mark.parametrize("request_line", ["revoke-push", "cluster-leave", "certificate", "wipe"])
-def test_no_other_request_needs_an_unused_peer_file(inert, request_line, monkeypatch):
+def test_no_other_request_needs_an_unused_peer_file(inert, closed, request_line, monkeypatch):
     monkeypatch.setattr(NodeCertificateReceiver, "_authorised", lambda sent: ("", ""))
     monkeypatch.setattr(NodeCertificateReceiver, "install", lambda *_: None)
-    inert.chmod(0)
+    closed.add(inert)
     if request_line == "revoke-push":
         assert NodeServe.revoke_push(PEER_TAG)
     elif request_line == "cluster-leave":
@@ -2635,10 +2650,10 @@ def test_no_other_request_needs_an_unused_peer_file(inert, request_line, monkeyp
 
 
 def test_a_peer_file_that_cannot_be_read_keeps_the_pairing_of_a_registered_stage(
-    env, windows_scm, windows_pair, capsys
+    env, closed, windows_scm, windows_pair, capsys
 ):
     auth = _let_in("ssh-ed25519 AAAApeer")
-    (env.root / PEERS_NAME).chmod(0)
+    closed.add(env.root / PEERS_NAME)
     assert NodeServe.serve("unpair", PEER_TAG) == 1
     said = capsys.readouterr().err
     assert PEERS_NAME in said and "authorized_keys" not in said
@@ -2646,32 +2661,33 @@ def test_a_peer_file_that_cannot_be_read_keeps_the_pairing_of_a_registered_stage
 
 
 def test_a_wipe_ends_a_registered_stage_whose_peer_file_cannot_be_read(
-    env, windows_scm, windows_pair, monkeypatch
+    env, closed, windows_scm, windows_pair, monkeypatch
 ):
     _let_in("ssh-ed25519 AAAApeer")
-    (env.root / PEERS_NAME).chmod(0)
+    closed.add(env.root / PEERS_NAME)
     assert _wipe(monkeypatch, PEER_TAG) == (0, ["data"])
     assert windows_scm.image is None
 
 
 def test_a_peer_file_that_cannot_be_read_says_nothing_of_another_profiles_stage(
-    env, windows_scm, other_profile
+    env, closed, windows_scm, other_profile
 ):
     auth = _let_in("ssh-ed25519 AAAApeer")
-    (env.root / PEERS_NAME).chmod(0)
+    closed.add(env.root / PEERS_NAME)
     assert NodeServe.serve("unpair", PEER_TAG) == 0 and PEER_TAG not in auth.read_text()
     assert windows_scm.running and env.windows_service.configuration() == other_profile
 
 
+@pytest.mark.usefixtures("cluster")
 @pytest.mark.parametrize("registered", [False, True])
 @pytest.mark.parametrize("path", ["node unpair", "no primary", "primary", "failed confirmation"])
 def test_a_record_that_cannot_be_read_keeps_only_the_pairing_of_a_stage_that_is_here(
-    env, windows_scm, cluster, path, registered, monkeypatch
+    env, closed, windows_scm, path, registered, monkeypatch
 ):
     """The paths that go by the record here and not by the peer file."""
     if not registered:
         windows_scm.image, windows_scm.running = None, False
-    (env.root / "state.json").chmod(0)
+    closed.add(env.root / "state.json")
     done = subprocess.CompletedProcess([], 0, "", "")
     monkeypatch.setattr(NodePairing, "run", lambda *_, **__: done)
     if path == "node unpair":
@@ -2682,8 +2698,13 @@ def test_a_record_that_cannot_be_read_keeps_only_the_pairing_of_a_stage_that_is_
         _removes(monkeypatch, primary=path == "primary")
     assert (NodePairing.stored("a" * 32) is not None) == registered
     assert windows_scm.running == registered
-    (env.root / "state.json").chmod(0o600)
+    closed.clear()
     assert AdvisorState.read(env.root).peer == "stage-peer"
+
+
+def _live_in(patch: pytest.MonkeyPatch, home: Path) -> None:
+    for name in ("HOME", "USERPROFILE"):  # Windows finds a home by the second
+        patch.setenv(name, str(home))
 
 
 @pytest.mark.parametrize("where", ["local", "remote"])
@@ -2692,14 +2713,14 @@ def test_operator_sees_recovery_command_after_successful_unpair(
 ):
     """#1554: the person sits at this box, also when the other one has the left-over."""
     here, there = tmp_path / "primary", tmp_path / "secondary"
-    monkeypatch.setenv("HOME", str(here))
+    _live_in(monkeypatch, here)
     record = {"name": "peer-fixture", "node": "a" * 32}
     NodePairing.publish(record)
     left = (there if where == "remote" else here) / STATE_REL / PEERS_NAME
     left.parent.mkdir(parents=True)
     left.write_text("ssh-ed25519 AAAApeer")
     with monkeypatch.context() as other:
-        other.setenv("HOME", str(there))
+        _live_in(other, there)
         auth = _let_in("ssh-ed25519 AAAApeer")
 
     def request(record, operation):
@@ -2709,7 +2730,7 @@ def test_operator_sees_recovery_command_after_successful_unpair(
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
-            other.setenv("HOME", str(there))
+            _live_in(other, there)
             code = NodeServe.serve(operation, PEER_TAG)
         return subprocess.CompletedProcess([], code, out.getvalue(), err.getvalue())
 
