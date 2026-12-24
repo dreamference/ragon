@@ -2376,11 +2376,11 @@ class NodePairing:
         return LOCAL_ONLY_GUIDANCE.format(name=shlex.quote(name))
 
     @staticmethod
-    def node_reason(stderr: str | None) -> str:
+    def node_reason(stderr: str | None, most: int = MAX_REASON) -> str:
         """The last line a node, or ssh, gave for a refusal, fit for a terminal; "" without one."""
         lines = (stderr or "").strip().splitlines()
         said = "".join(char for char in lines[-1] if char.isprintable()) if lines else ""
-        return f"It said: {said[:MAX_REASON]} " if said else ""
+        return f"It said: {said[:most]} " if said else ""
 
     @staticmethod
     def left_over_there(name: str, answer: subprocess.CompletedProcess) -> str:
