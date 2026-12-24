@@ -861,8 +861,9 @@ class WebsiteBuilder:
                 )
             height = int(mark["render_height_px"])
             width = round(height * mark["width"] / mark["height"])
+            logo_class = "maker-logo maker-logo-dark" if mark.get("ground") == "dark" else "maker-logo"
             items.append(
-                f'<li class="maker"><img class="maker-logo" src="/{mark["file"]}" alt="{html.escape(mark["name"])}" '
+                f'<li class="maker"><img class="{logo_class}" src="/{mark["file"]}" alt="{html.escape(mark["name"])}" '
                 f'width="{width}" height="{height}"></li>'
             )
         return "\n".join(items)
