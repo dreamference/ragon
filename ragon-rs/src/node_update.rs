@@ -705,18 +705,32 @@ where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
 {
-    // The same folders as in an installed node, so the same checks and the same unpacking.
-    let install = NodeInstall { root: copy.join(".node"), ..live.clone() };
-    let node = copy.join("node");
+    // The same folders as in an installed node, so the same checks and the same unpacking. The model
+    // store among them holds only the models of this version's sidecars: the live one belongs to no
+    // version, and the installed version still needs its own.
+    let root = copy.join(".node");
+    let install = NodeInstall { state_dir: root.join("state"), root, ..live.clone() };
+    let (node, kept, store) = (copy.join("node"), copy.join(ragon_update_rollback::SIDECAR_MODELS), install.models());
     std::fs::create_dir(&install.root)?;
     std::fs::rename(&node, install.current())?;
-    stage_release(&install, tag, assets, download, all_sums, binaries).await?;
-    // The model store belongs to no version, so a rollback could not bring the replaced ones back.
-    if !ragon_node_package::models::staged(&install.models()).map_err(anyhow::Error::msg)?.is_empty() {
-        let _ = std::fs::remove_dir_all(install.models().join(ragon_node_package::models::INCOMING));
-        bail!("release {tag} has new models for its sidecars, which a machine that keeps its previous version cannot take yet; the node was not updated");
+    if kept.exists() {
+        std::fs::rename(&kept, &store)?;
     }
+    stage_release(&install, tag, assets, download, all_sums, binaries).await?;
+    let new = ragon_node_package::models::staged(&store).map_err(anyhow::Error::msg)?;
+    ragon_node_package::models::apply(&store, &new).map_err(anyhow::Error::msg)?;
+    ragon_node_package::models::commit(&store).map_err(anyhow::Error::msg)?;
     std::fs::rename(install.staging(), &node)?;
+    // A model that no sidecar of the release names stays behind.
+    let mut wanted = ragon_update_rollback::sidecar_models(&node.join("bin").join("sidecars"));
+    wanted.extend(new.iter().filter_map(|model| model.split('/').next()).map(str::to_string));
+    for item in std::fs::read_dir(&store).into_iter().flatten() {
+        let item = item?;
+        if wanted.iter().any(|name| item.file_name() == name.as_str()) {
+            std::fs::create_dir_all(&kept)?;
+            std::fs::rename(item.path(), kept.join(item.file_name()))?;
+        }
+    }
     std::fs::remove_dir_all(&install.root)?;
     Ok(())
 }
@@ -1314,7 +1328,7 @@ mod tests {
     /// stays as it is. Windows' own `tar` reads the archives, so this runs there.
     #[cfg(windows)]
     #[test]
-    fn a_node_in_a_copy_becomes_the_release_unless_its_sidecars_need_new_models() {
+    fn a_node_in_a_copy_becomes_the_release_with_the_models_of_its_sidecars() {
         let live = node("in-a-copy");
         let tag = "v0.9.11";
         let sidecars = sidecar_archive(&live.root, b"model v2");
@@ -1331,30 +1345,39 @@ mod tests {
         };
         let binaries = [("ragon.exe".to_string(), b"release".to_vec())];
         let copy = live.root.join("generations").join(".stage");
+        // The model of the installed version: in the copy it is another name of the same file.
+        let sealed = live.root.join("sealed.bin");
+        std::fs::write(&sealed, "model v1").unwrap();
         let put = || {
             let _ = std::fs::remove_dir_all(&copy);
             std::fs::create_dir_all(copy.join("node/bin")).unwrap();
             std::fs::write(copy.join("node/bin/ragon.exe"), "installed").unwrap();
             std::fs::write(copy.join("node/bin/only-old.exe"), "installed").unwrap();
+            std::fs::create_dir_all(copy.join("sidecar-models/whisper")).unwrap();
+            std::fs::hard_link(&sealed, copy.join("sidecar-models/whisper/ggml-small.bin")).unwrap();
+            std::fs::write(copy.join("sidecar-models/only-old.bin"), "installed").unwrap();
             futures::executor::block_on(put_into_copy(&copy, &live, tag, &assets, &download, sums.as_bytes(), &binaries))
         };
         let before = std::fs::read(live.ragon()).unwrap();
 
-        let error = put().unwrap_err().to_string();
-        assert!(error.contains("new models for its sidecars"), "{error}");
-        assert!(!live.models().join(ragon_node_package::models::INCOMING).exists());
-
-        let model = live.models().join("whisper/ggml-small.bin");
-        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
-        std::fs::write(&model, b"model v2").unwrap();
         put().unwrap();
+        // The new model is in the new version alone.
+        assert_eq!(std::fs::read(copy.join("sidecar-models/whisper/ggml-small.bin")).unwrap(), b"model v2");
+        assert!(!copy.join("sidecar-models/only-old.bin").exists());
+        assert_eq!(std::fs::read(&sealed).unwrap(), b"model v1");
+        assert!(!live.models().exists());
         let read = |file: &str| std::fs::read_to_string(copy.join("node").join(file)).unwrap();
         assert_eq!((read("bin/ragon.exe").as_str(), read("engine/server.exe").as_str()), ("release", "engine"));
         assert_eq!(read("bin/voice/ragon-voice.exe"), "MZ voice");
         assert!(!copy.join("node/bin/only-old.exe").exists());
         let left: Vec<_> = std::fs::read_dir(&copy).unwrap().map(|item| item.unwrap().file_name()).collect();
-        assert_eq!(left, ["node"]);
+        assert_eq!(left, ["node", "sidecar-models"]);
         assert_eq!(std::fs::read(live.ragon()).unwrap(), before);
+    }
+
+    #[test]
+    fn the_supervisor_looks_for_the_models_of_a_kept_version_where_the_update_puts_them() {
+        assert_eq!(ragon_supervisor::sidecar::KEPT_MODELS, ragon_update_rollback::SIDECAR_MODELS);
     }
 
     #[test]

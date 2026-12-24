@@ -180,7 +180,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     }
 
     fn prepare_update(
-        &self,
+        &mut self,
         record: &Record,
         update: &Update,
         paths: &[PathBuf],
@@ -196,6 +196,10 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             &update.stores,
         )?;
         self.check(&target, Some(&record.installed))?;
+        self.host.open_firewall(
+            Some(&self.layout.generation(&record.installed.id)),
+            &self.layout.generation(update.id),
+        )?;
         Ok(target)
     }
 
@@ -656,12 +660,16 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             }
         }
         let before = record.leftovers.len();
-        let left: Vec<String> = record
-            .leftovers
-            .iter()
-            .filter(|id| !kept(id) && files::remove_tree(&self.layout.generation(id)).is_err())
-            .cloned()
-            .collect();
+        let (_, mut left): (Vec<String>, Vec<String>) =
+            record.leftovers.iter().cloned().partition(|id| kept(id));
+        if !left.is_empty() {
+            let gone: Vec<PathBuf> = left.iter().map(|id| self.layout.generation(id)).collect();
+            let installed = self.layout.generation(&record.installed.id);
+            // The rules first: later nothing would say which ones they were.
+            if self.host.close_firewall(&gone, Some(&installed)).is_ok() {
+                left.retain(|id| files::remove_tree(&self.layout.generation(id)).is_err());
+            }
+        }
         record.leftovers = left;
         if record.leftovers.len() != before {
             let _ = self.write(record);
