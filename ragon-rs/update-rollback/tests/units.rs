@@ -34,6 +34,8 @@ thread_local! {
     static KILLED: Cell<Option<Kill>> = const { Cell::new(None) };
     /// What was started, by name.
     static STARTED: RefCell<Vec<String>> = RefCell::default();
+    /// What another program does before the first check of a file.
+    static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::default();
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1259,28 +1261,103 @@ fn before_the_last_run() -> Linux {
     linux
 }
 
+/// As the real check does for a file that is gone. Before the first one, [`MEANWHILE`] happens.
+fn there(path: &Path) -> Result<()> {
+    if let Some(run) = MEANWHILE.take() {
+        run();
+    }
+    let found = fs::symlink_metadata(path);
+    found.map_or_else(
+        |error| Err(format!("{}: {error}", path.display())),
+        |_| Ok(()),
+    )
+}
+
+/// `ragon-rescue --containers` with this check of the files: its exit code and what it says.
+fn by_hand(
+    linux: &Linux,
+    trusted: fn(&Path) -> Result<()>,
+    replace: &dyn for<'a> Fn(Machine<'a>) -> Machine<'a>,
+) -> (i32, String) {
+    STARTED.take();
+    let mut out = Vec::new();
+    let mut io = cli::Io {
+        input: &mut std::io::empty(),
+        out: &mut out,
+        terminal: false,
+    };
+    let code = rescue::run_on(&linux.folders, trusted, replace, &["--containers"], &mut io);
+    (code, String::from_utf8(out).unwrap())
+}
+
 /// A run by hand has found the installation, and then the service finishes the undo before it goes on.
 #[test]
 fn a_run_that_another_one_overtakes_changes_nothing() {
+    let linux = std::rc::Rc::new(before_the_last_run());
+    let base = linux.base();
+    let service = linux.clone();
+    MEANWHILE.set(Some(Box::new(move || {
+        assert_eq!(service.started(), (vec![], Ok(())));
+        service.leaves_nothing();
+    })));
+    let said = by_hand(&linux, there, &|machine| replaced(&base, machine));
+    assert!(MEANWHILE.take().is_none());
+    assert_eq!((said, STARTED.take()), ((0, String::new()), vec![]));
+    assert!(linux.policy("b1").contains("\"no\""));
+    linux.leaves_nothing();
+    // The end of the undo itself does the same without the search.
+    linux.machine().start_containers().unwrap();
+    assert_eq!(STARTED.take(), Vec::<String>::new());
+    assert!(linux.policy("b1").contains("\"no\""));
+    linux.leaves_nothing();
+}
+
+/// Only a list that is gone means that the undo is over.
+#[test]
+fn a_list_that_is_there_and_not_trusted_is_an_error() {
+    fn not_the_list(path: &Path) -> Result<()> {
+        if path.ends_with("containers.json") {
+            return Err(format!("{} is open", path.display()));
+        }
+        there(path)
+    }
     let linux = before_the_last_run();
     let base = linux.base();
-    let code = rescue::run_on(
-        &linux.folders,
-        |_| Ok(()),
-        &|machine| {
-            assert_eq!(linux.started(), (vec![], Ok(())));
-            linux.leaves_nothing();
-            replaced(&base, machine)
-        },
-        &["--containers"],
-        &mut cli::Io {
-            input: &mut std::io::empty(),
-            out: &mut Vec::new(),
-            terminal: false,
-        },
+    let undone = linux.layout().state.join("containers.undone");
+    let before = fs::read(&undone).unwrap();
+    let (code, said) = by_hand(&linux, not_the_list, &|machine| replaced(&base, machine));
+    assert!(
+        code == 1 && said.contains("containers.json is open"),
+        "{said}"
     );
-    assert_eq!((code, STARTED.take()), (0, vec![]));
+    assert_eq!(STARTED.take(), Vec::<String>::new());
     assert!(linux.policy("b1").contains("\"no\""));
+    assert_eq!(fs::read(&undone).unwrap(), before);
+}
+
+/// From the look at the list until the end nobody else gets the lock.
+#[test]
+fn the_containers_are_locked_from_the_first_look_at_the_list() {
+    fn is_held(state: &Path) {
+        let lock = fs::File::open(state.join("containers.lock")).unwrap();
+        assert!(lock.try_lock().is_err());
+    }
+    fn held(path: &Path) -> Result<()> {
+        if path.is_file() {
+            is_held(path.parent().unwrap());
+        }
+        there(path)
+    }
+    let linux = before_the_last_run();
+    let (base, state) = (linux.base(), linux.layout().state);
+    let asked = Cell::new(false);
+    let said = by_hand(&linux, held, &|machine| {
+        is_held(&state);
+        asked.set(true);
+        replaced(&base, machine)
+    });
+    assert_eq!((said, asked.get()), ((0, String::new()), true));
+    linux.leaves_nothing();
 }
 
 /// The service, a try by hand and a set-up wait for each other.
@@ -1302,11 +1379,12 @@ fn nothing_touches_the_containers_while_another_run_does() {
         let before = fs::read(&undone).unwrap();
         let (say, done) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
-            // Here, so that a failure ends the other run too.
+            // Here, so that a failure on one side ends the other too.
             let lock = lock;
-            scope.spawn(|| {
+            let linux = &linux;
+            scope.spawn(move || {
                 DOCKER.set(linux.base().join("docker"));
-                run(&linux);
+                run(linux);
                 say.send(()).unwrap();
             });
             let wait = std::time::Duration::from_millis(300);
