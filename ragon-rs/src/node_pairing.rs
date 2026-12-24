@@ -1401,7 +1401,7 @@ mod tests {
         assert_eq!(service.serve("certificate-read", &mut std::io::empty(), &mut Vec::new(), &mut Vec::new()), 0);
         assert!(cluster_certificate::directory(&state).join("node.key").is_file());
         std::fs::write(daemons.join("ai.dreamference.my-node.plist"), "bplist00").unwrap();
-        assert!(InstalledNode::in_plists(&daemons).is_err_and(|reason| reason.contains("my-node.plist")), "never the login account instead");
+        assert!(InstalledNode::in_plists(&daemons).is_err_and(|reason| reason.to_string().contains("my-node.plist")), "never the login account instead");
         for folder in [daemons, state] {
             std::fs::remove_dir_all(folder).unwrap();
         }
