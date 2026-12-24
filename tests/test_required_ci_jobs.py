@@ -627,16 +627,24 @@ def pull_request(repo: Path, *changed: str) -> str:
 
 
 def replay_engine(
-    head: str, hosted: dict[str, list[dict] | None], event: str = "pull_request"
+    head: str,
+    hosted: dict[str, list[dict] | None],
+    event: str = "pull_request",
+    judged: dict[str, set[str]] | None = None,
 ) -> tuple[int, str]:
-    """Run the landing check with these jobs for the named workflows (None: no run); all others are green."""
+    """Run the landing check with these jobs for the named workflows (None: no run); all others are green.
+
+    `judged` receives what the check read of each workflow: its "runs", its "jobs" or both.
+    """
     names = list(required_ci.LANDING_JOBS)
+    read = {} if judged is None else judged
 
     def api(endpoint: str, *, paginate: bool = False) -> list:
         assert paginate
         parts = endpoint.split("/")
         if parts[4] == "workflows":
             workflow_name = parts[5]
+            read.setdefault(workflow_name, set()).add("runs")
             jobs = hosted.get(workflow_name, [])
             bad = [
                 j["conclusion"] for j in jobs or [] if j["conclusion"] not in ("success", "skipped")
@@ -654,6 +662,7 @@ def replay_engine(
             return [{"total_count": len(runs), "workflow_runs": runs}]
         number = int(parts[5])
         name = names[number]
+        read[name].add("jobs")
         jobs = hosted.get(name) or [job(required) for required in required_ci.LANDING_JOBS[name]]
         jobs = [{**j, "head_sha": head, "run_id": number, "run_attempt": 1} for j in jobs]
         return [{"total_count": len(jobs), "jobs": jobs}]
@@ -687,7 +696,9 @@ def test_a_landing_that_leaves_the_engine_alone_needs_no_engine_run(
 ) -> None:
     head = pull_request(tmp_path, "docs/example.md", "scripts/engine_hand_run.py.md")
     monkeypatch.chdir(tmp_path)
-    assert replay_engine(head, UNTOUCHED) == (0, "")
+    judged: dict[str, set[str]] = {}
+    assert replay_engine(head, UNTOUCHED, judged=judged) == (0, "")
+    assert (judged.get(CTEST), judged.get(CHAT)) == ({"runs", "jobs"}, {"runs"})
 
 
 def test_a_landing_that_moves_the_engine_passes_with_both_workflows_green(
@@ -695,7 +706,9 @@ def test_a_landing_that_moves_the_engine_passes_with_both_workflows_green(
 ) -> None:
     head = pull_request(tmp_path, "ragon-engine")
     monkeypatch.chdir(tmp_path)
-    assert replay_engine(head, {}) == (0, "")
+    judged: dict[str, set[str]] = {}
+    assert replay_engine(head, {}, judged=judged) == (0, "")
+    assert (judged.get(CTEST), judged.get(CHAT)) == ({"runs", "jobs"}, {"runs", "jobs"})
 
 
 @pytest.mark.parametrize(
