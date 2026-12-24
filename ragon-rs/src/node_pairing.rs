@@ -836,10 +836,7 @@ pub fn run_serve_job(args: &[String]) -> i32 {
     match served {
         Served::ModelTransfer { key, probe } => crate::node_model_transfer::receive_windows(&key, tag, probe),
         Served::Info => serve_info(),
-        Served::Certificate(operation) => {
-            end_former(tag);
-            serve_certificate(&operation)
-        }
+        Served::Certificate(operation) => serve_certificate(&operation, tag),
         Served::Unpair => {
             let Some(home) = home() else {
                 eprintln!("Could not locate authorized_keys; retry unpair.");
@@ -862,10 +859,7 @@ pub fn run_serve_job(args: &[String]) -> i32 {
 pub fn serve_pairing(args: &[String], request: &str) -> Option<i32> {
     match split_request(request).and_then(|words| route(&words))? {
         Served::Info => Some(serve_info()),
-        Served::Certificate(operation) => {
-            end_former(serve_key(args).unwrap_or_default());
-            Some(serve_certificate(&operation))
-        }
+        Served::Certificate(operation) => Some(serve_certificate(&operation, serve_key(args).unwrap_or_default())),
         _ => None,
     }
 }
@@ -916,8 +910,20 @@ pub(crate) fn node_files() -> Result<NodeFiles, String> {
     Ok(NodeFiles::Service(service))
 }
 
-fn serve_certificate(operation: &str) -> i32 {
+/// Answers the certificate operation of the primary whose pairing key is `tag`.
+fn serve_certificate(operation: &str, tag: &str) -> i32 {
+    after_former(|| end_former(tag), |began| certificate_answer(operation, began))
+}
+
+/// Ends the former primary's keys, then `serve`s with the time at which the command began: the wait
+/// for the lock of the keys is a part of what the primary waits for (#1902).
+fn after_former<T>(end_former: impl FnOnce(), serve: impl FnOnce(Instant) -> T) -> T {
     let began = Instant::now();
+    end_former();
+    serve(began)
+}
+
+fn certificate_answer(operation: &str, began: Instant) -> i32 {
     match node_files() {
         Ok(files) => {
             let (mut source, mut out, mut err) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
@@ -1305,6 +1311,14 @@ mod tests {
         let taken_back = r#"{"token": "t", "certificate": "", "trust": ""}"#;
         assert_eq!(said(taken_back, 0), (0, String::new()), "nothing has to close");
         std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    /// #1902: another command may hold the lock of the keys while the primary already waits.
+    #[test]
+    fn the_wait_for_the_keys_of_a_former_primary_is_off_the_limit_too() {
+        let held = Duration::from_millis(200);
+        let elapsed = after_former(|| std::thread::sleep(held), |began| began.elapsed());
+        assert!(elapsed >= held, "{elapsed:?}");
     }
 
     #[test]
