@@ -594,7 +594,7 @@ def test_the_patches_stay_small():
     # Keep the allowance specific to 0042 so it gives the rest of the series no extra room.
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     # The terminal reads the active advisor hook status while its final JSON is pending.
-    assert sizes.pop("0063-advisor-stream.patch") <= 1020
+    assert sizes.pop("0062-advisor-stream.patch") <= 1020
     # The app-server sends the hook's preview to the thread's subscribed windows.
     assert sizes.pop("0064-advisor-ui-progress.patch") <= 4600
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
