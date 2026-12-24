@@ -135,7 +135,7 @@ async fn the_air_gap_closes_the_page_and_records_it_as_off() {
 #[test]
 fn the_off_record_is_written_only_to_the_private_file_itself() {
     let dir = tempfile::tempdir().unwrap();
-    let settings = Settings { name: NAME.into(), staging: true };
+    let settings = Settings { name: NAME.into(), staging: true, limits: Default::default() };
     let (path, other) = (dir.path().join("web-public.toml"), dir.path().join("other"));
     let untouched = |why: &str| {
         let refused = record_off(&path, &settings).expect_err(why);
