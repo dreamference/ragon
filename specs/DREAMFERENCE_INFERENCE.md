@@ -212,7 +212,7 @@ The main model's recipe sets its own context length and utilisation.
 - `--ipc=host --network host --restart unless-stopped --gpus all`;
 - `--cpus` and a memory limit derived from `gpu_memory_utilization` plus headroom, below total memory minus a 12 GB host reserve (`HOST_MEMORY_RESERVE_GB`);
 - `--memory-swap` equal to the memory limit, and `--oom-score-adj=800`;
-- env `VLLM_NO_USAGE_STATS=1` and `DO_NOT_TRACK=1` for every engine; for vLLM also `VLLM_CACHE_ROOT`, `CUTE_DSL_ARCH=sm_121a`, `VLLM_LOGGING_LEVEL=DEBUG` and API request/response debug logging; for SGLang `HF_HUB_OFFLINE=1` and `TORCHINDUCTOR_CACHE_DIR` (§5.3).
+- env `VLLM_NO_USAGE_STATS=1` and `DO_NOT_TRACK=1` for every engine; for vLLM also `VLLM_CACHE_ROOT`, `CUTE_DSL_ARCH=sm_121a`, `VLLM_LOGGING_LEVEL=DEBUG` and API request/response debug logging; for SGLang `HF_HUB_OFFLINE=1`, `SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE=false` (its idle memory check warns instead of ending the server) and `TORCHINDUCTOR_CACHE_DIR` (§5.3).
 
 ---
 
