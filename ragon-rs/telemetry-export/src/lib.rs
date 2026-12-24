@@ -12,4 +12,4 @@ pub mod policy;
 pub mod settings;
 mod wire;
 
-pub use wire::{Refusal, addresses};
+pub use wire::Refusal;
