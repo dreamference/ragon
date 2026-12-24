@@ -280,6 +280,11 @@ def test_the_page_is_complete_in_every_language(code: str) -> None:
     assert f'href="{builder.companies_path(code)}"' in (WEBSITE / code / "index.html").read_text(
         encoding="utf-8"
     )
+    alternates = re.findall(r'<link rel="alternate" hreflang="[^"]+" href="([^"]+)">', page)
+    expected = [BUILDER.SITE_URL + builder.companies_path(other) for other in CODES]
+    assert sorted(alternates) == sorted(
+        [*expected, BUILDER.SITE_URL + builder.companies_path("en")]
+    )
 
 
 @pytest.mark.parametrize("code", CODES)
