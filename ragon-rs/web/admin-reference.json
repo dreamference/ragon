@@ -7644,7 +7644,7 @@
    "flags": {
     "long": false,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "helper"
    },
    "pages": [],
@@ -9504,7 +9504,7 @@
      "kind": "timeRange",
      "optional": true,
      "pageOnly": false,
-     "help": "HH:MM-HH:MM (default: [night] window, 01:00-07:00)",
+     "help": "HH:MM-HH:MM (defaults to the configured Night Shift window)",
      "helpKey": "night.enable.window"
     }
    },
@@ -10942,7 +10942,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -11061,7 +11061,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -11354,7 +11354,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -11797,7 +11797,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -12089,7 +12089,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -12197,7 +12197,7 @@
    "flags": {
     "long": true,
     "cuts": false,
-    "network": false,
+    "network": true,
     "root": "none"
    },
    "pages": [
@@ -16392,7 +16392,7 @@
     {
      "name": "--window",
      "dest": "window",
-     "help": "HH:MM-HH:MM (default: [night] window, 01:00-07:00)"
+     "help": "HH:MM-HH:MM (defaults to the configured Night Shift window)"
     }
    ],
    "action": "night.enable"
