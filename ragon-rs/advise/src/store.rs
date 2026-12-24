@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -56,7 +56,8 @@ pub struct CommandState {
     pub rounds: u32,
     /// Item count when the last consult about this command ran.
     pub at: usize,
-    /// When that consult was over, in milliseconds since 1970.
+    /// When that consult was over, in milliseconds since 1970. Only the next consult changes it: a pass
+    /// starts the rounds afresh and leaves this as it is (see [`State::answered_ms`]).
     pub at_ms: u64,
     pub advice: String,
     pub told: bool,
@@ -71,9 +72,18 @@ pub struct State {
     pub blocked_turns: Vec<usize>,
     /// The last stuck consult, waiting to see whether the command passed afterwards.
     pub pending: Option<(String, String, usize)>,
+    /// An earlier build saved no time of a consult and forgot a command once it had passed. Every consult
+    /// it may have left out was over by this moment, in milliseconds since 1970; 0 when there was none.
+    pub untimed_until_ms: u64,
 }
 
 impl State {
+    /// When the last answer about a command was over; 0 without one. A run that was started before this
+    /// moment never counts for a later round, whatever happened in between ([`crate::rollout::Rollout::follows`]).
+    pub fn answered_ms(&self, slot: &str) -> u64 {
+        self.commands.get(slot).map_or(0, |command| command.at_ms).max(self.untimed_until_ms)
+    }
+
     fn to_json(&self) -> Value {
         let commands: serde_json::Map<String, Value> = self
             .commands
@@ -81,15 +91,17 @@ impl State {
             .map(|(k, c)| (k.clone(), json!({"rounds": c.rounds, "at": c.at, "at_ms": c.at_ms, "advice": c.advice, "told": c.told})))
             .collect();
         json!({"head": self.head, "consult_at": self.consult_at, "diff_hash": self.diff_hash,
-            "commands": commands, "blocked_turns": self.blocked_turns,
+            "commands": commands, "blocked_turns": self.blocked_turns, "untimed_until_ms": self.untimed_until_ms,
             "pending": self.pending.as_ref().map(|(id, key, at)| json!({"call": id, "key": key, "at": at}))})
     }
 
-    fn from_json(value: &Value) -> State {
+    /// `written_ms` is when the record was last written: no answer it holds can be later.
+    fn from_json(value: &Value, written_ms: u64) -> State {
         let mut state = State {
             head: value["head"].as_str().unwrap_or_default().into(),
             consult_at: value["consult_at"].as_u64().unwrap_or(0) as usize,
             diff_hash: value["diff_hash"].as_str().unwrap_or_default().into(),
+            untimed_until_ms: value["untimed_until_ms"].as_u64().unwrap_or(written_ms),
             ..State::default()
         };
         if let Some(map) = value["commands"].as_object() {
@@ -131,8 +143,11 @@ impl Store {
     }
 
     pub fn load(&self, session: &str) -> Option<State> {
-        let text = fs::read_to_string(self.root.join(format!("{}.state.json", safe(session)))).ok()?;
-        Some(State::from_json(&serde_json::from_str(&text).ok()?))
+        let mut file = fs::File::open(self.root.join(format!("{}.state.json", safe(session)))).ok()?;
+        let written = file.metadata().and_then(|metadata| metadata.modified()).map_or_else(|_| now_ms(), since_1970);
+        let mut text = String::new();
+        file.read_to_string(&mut text).ok()?;
+        Some(State::from_json(&serde_json::from_str(&text).ok()?, written))
     }
 
     pub fn save(&self, session: &str, state: &State) {
@@ -214,7 +229,11 @@ pub fn now() -> u64 {
 }
 
 pub(crate) fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    since_1970(SystemTime::now())
+}
+
+fn since_1970(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// `2026-12-19T12:00:00Z` from epoch seconds (civil-from-days, no calendar dependency).

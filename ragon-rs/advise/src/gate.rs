@@ -33,8 +33,9 @@ pub enum Consult {
 
 /// The command whose hook this is fails for the third time since it last passed or was consulted
 /// about; after a consult, one more failure asks for the second round; after the second, the user is
-/// told. `own` is its index. Only the commands that had ended when it did count: that way commands that
-/// run at the same time each see a different number of failures, and one of them asks.
+/// told. A pass starts the rounds afresh. `own` is its index. Only the commands that had ended when it did
+/// count: that way commands that run at the same time each see a different number of failures, and one of
+/// them asks.
 pub fn stuck(rollout: &Rollout, own: usize, state: &State) -> Option<Consult> {
     let ended = rollout.ended_by(own)?;
     let last = rollout.items.get(own)?;
@@ -42,22 +43,23 @@ pub fn stuck(rollout: &Rollout, own: usize, state: &State) -> Option<Consult> {
         return None;
     }
     let key = last.key()?;
-    let entry = state.commands.get(&crate::store::slot(&key)).cloned().unwrap_or_default();
-    if !rollout.follows(own, &entry) {
+    let slot = crate::store::slot(&key);
+    if !rollout.follows(own, &slot, state) {
         // It was started before the last consult was over, so it says nothing about the advice.
         return None;
     }
-    let mut failures = 0;
-    for item in ended.iter().filter(|index| rollout.follows(**index, &entry)).filter_map(|index| rollout.items.get(*index)) {
+    let entry = state.commands.get(&slot).cloned().unwrap_or_default();
+    let (mut rounds, mut failures) = (entry.rounds, 0);
+    for item in ended.iter().filter(|index| rollout.follows(**index, &slot, state)).filter_map(|index| rollout.items.get(*index)) {
         if item.key().as_deref() == Some(key.as_str()) {
             match item.exit_code() {
-                Some(0) => failures = 0,
+                Some(0) => (rounds, failures) = (0, 0),
                 Some(_) => failures += 1,
                 None => {}
             }
         }
     }
-    match entry.rounds {
+    match rounds {
         0 if failures >= 3 => Some(Consult::Stuck { key, round: 1, prior: None }),
         1 if failures >= 1 => Some(Consult::Stuck { key, round: 2, prior: Some(entry.advice) }),
         n if n >= 2 && failures >= 1 && !entry.told => Some(Consult::Exhausted { key }),

@@ -509,20 +509,18 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let rollout = rollout::parse(&rollout_text);
     let items = &rollout.items;
     let mut state = store.load(&session).unwrap_or_else(|| State { head: git_head(&cwd), ..State::default() });
-    let initial = state.clone();
 
     // Whether the retry after the last stuck consult passed.
     if let Some((_, key, at)) = state.pending.clone()
         && items.iter().enumerate().skip(at).any(|(index, item)| {
             item.exit_code() == Some(0)
                 && item.key().map(|k| crate::store::slot(&k)).as_deref() == Some(key.as_str())
-                && state.commands.get(&key).is_none_or(|consulted| rollout.follows(index, consulted))
+                && rollout.follows(index, &key, &state)
         })
     {
         store.record_retry(&session, "stuck", true);
         state.pending = None;
-        // It passed: the next failure of this command is a first failure again, not a second round.
-        state.commands.remove(&key);
+        store.save(&session, &state);
     }
 
     // Codex runs this hook after every tool. Only the event of the failed command itself is about the
@@ -547,12 +545,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
                     &format!("The advisor was consulted twice about `{key}` and it still fails. Stop trying new fixes: tell the user what fails and what you and the advisor tried."),
                 ));
             }
-            _ => {
-                if state != initial {
-                    store.save(&session, &state);
-                }
-                return None;
-            }
+            _ => return None,
         },
         Event::Stop => {
             let current = diff();
@@ -563,9 +556,6 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
                 Err(reason) => {
                     // A turn that is not reviewed is not logged as a skip: nothing was asked.
                     let _ = reason;
-                    if state != initial {
-                        store.save(&session, &state);
-                    }
                     return None;
                 }
             }
@@ -575,11 +565,8 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     if let Some(find) = find {
         find(&mut found);
         // As in `run_hook`: with no switch and no node nothing was asked, so no consult is recorded and
-        // the next failure asks again (ADV-N2). A retry seen above is kept, or it would count twice.
+        // the next failure asks again (ADV-N2).
         if found.deadline.is_none() && found.url.is_none() {
-            if state != initial {
-                store.save(&session, &state);
-            }
             return None;
         }
     }
@@ -589,10 +576,20 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
     }));
 
+    // Another command's hook may have saved its own answer while this one waited: keep it.
+    let mut state = store.load(&session).unwrap_or(state);
     // The consult counts as asked even when it failed: the same gate does not fire again at once.
     state.consult_at = items.len();
     state.diff_hash.clone_from(&current_diff.hash);
-    let key = if let Consult::Stuck { key, .. } = &consult_kind { Some(key.clone()) } else { None };
+    if let Consult::Stuck { key, .. } = &consult_kind {
+        // A failed or skipped consult must not leave the gate open to fire on the very next tool
+        // call; a spent second round is told to the user on the next failure.
+        let entry = state.commands.entry(crate::store::slot(key)).or_default();
+        entry.at = items.len();
+        entry.at_ms = crate::store::now_ms();
+        entry.rounds = if round == 2 { 2 } else { 0 };
+        entry.told = false;
+    }
     let output = match result {
         Err(failure) => {
             store.log(&session, kind, failure.outcome, &failure.reason);
@@ -604,11 +601,9 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             let advice = answer.render();
             store.record_call(&session, kind, round, "answered", millis);
             match consult_kind {
-                Consult::Stuck { .. } if !advice.is_empty() => {
-                    let key = key.clone().unwrap_or_default();
+                Consult::Stuck { key, .. } if !advice.is_empty() => {
                     let entry = state.commands.entry(crate::store::slot(&key)).or_default();
                     entry.rounds = round;
-                    entry.at = items.len();
                     entry.advice = advice.chars().take(1_500).collect();
                     state.pending = Some((String::new(), crate::store::slot(&key), items.len()));
                     Some(context_output(event_name, &framed(&advice)))
@@ -624,16 +619,6 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             }
         }
     };
-    if let Some(key) = key {
-        // A failed or skipped consult must not leave the gate open to fire on the very next tool
-        // call; a spent second round is told to the user on the next failure.
-        let entry = state.commands.entry(crate::store::slot(&key)).or_default();
-        entry.at = items.len();
-        entry.at_ms = crate::store::now_ms();
-        if round == 2 {
-            entry.rounds = 2;
-        }
-    }
     store.save(&session, &state);
     output
 }

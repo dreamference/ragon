@@ -1,5 +1,5 @@
 //! The session's rollout (Codex's JSONL), reduced to what the gate and the packet need.
-use crate::store::CommandState;
+use crate::store::State;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -109,11 +109,13 @@ impl Rollout {
         Some(&self.ended[..=place])
     }
 
-    /// Whether the command at `index` was started after the last consult about it was over, so that its
-    /// result says something about the advice. The place in the history does not tell for a command run
-    /// inside code mode: it has none before it ends.
-    pub fn follows(&self, index: usize, consulted: &CommandState) -> bool {
-        index >= consulted.at && self.started_ms.get(&index).is_none_or(|started| *started > consulted.at_ms)
+    /// The one rule for what counts: a run that was started before the last answer about its command never
+    /// counts for a later round, whatever happened in between (a pass, another command's answer, a new
+    /// build). The place in the history does not tell for a command run inside code mode: it has none
+    /// before it ends. So Codex's record of the start decides, and the place where there is none.
+    pub fn follows(&self, index: usize, slot: &str, state: &State) -> bool {
+        index >= state.commands.get(slot).map_or(0, |command| command.at)
+            && self.started_ms.get(&index).is_none_or(|started| *started > state.answered_ms(slot))
     }
 
     /// Gives the command at `index` a result. One that says how the command ended is not replaced by one

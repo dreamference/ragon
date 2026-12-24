@@ -90,7 +90,9 @@ fn a_state_file_from_an_older_shape_loads_with_defaults_and_a_new_run_resumes_it
     std::fs::write(d.join("s3.state.json"), r#"{"pending":{"key":"make"}}"#).unwrap();
     assert_eq!(Store::new(&d).load("s3").unwrap().pending, None, "a pending entry without its call id is not kept");
     std::fs::write(d.join("s4.state.json"), "[1,2]").unwrap();
-    assert_eq!(Store::new(&d).load("s4"), Some(State::default()), "valid JSON of the wrong shape is an empty state");
+    let odd = Store::new(&d).load("s4").unwrap();
+    assert_ne!(odd.untimed_until_ms, 0, "it does not say when an answer was over, so it goes by when it was written");
+    assert_eq!(State { untimed_until_ms: 0, ..odd }, State::default(), "valid JSON of the wrong shape is an empty state");
     let _ = std::fs::remove_dir_all(&d);
 }
 
