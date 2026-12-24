@@ -136,6 +136,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             &adopt.stores,
         )?;
         self.write(record)?;
+        self.host
+            .open_firewall(None, &self.layout.generation(adopt.id))?;
         self.host.guard_starts(true)?;
         self.host.guards()?;
         self.host.fence(self.layout, true)?;
@@ -202,9 +204,13 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             self.host.fence(self.layout, false)?;
             let kept = [Some(&record.installed), record.previous.as_ref()];
             let kept = kept.into_iter().flatten().map(|version| &version.id);
-            for id in kept.chain(&record.leftovers) {
-                files::remove_tree(&self.layout.generation(id))?;
-            }
+            let gone: Vec<_> = kept
+                .chain(&record.leftovers)
+                .map(|id| self.layout.generation(id))
+                .collect();
+            self.host.close_firewall(&gone, None)?;
+            gone.iter()
+                .try_for_each(|folder| files::remove_tree(folder))?;
             files::remove_tree(&self.layout.state.join("saved"))?;
             files::forget(&self.layout.reserve())?;
             files::forget(&self.layout.open_report())?;

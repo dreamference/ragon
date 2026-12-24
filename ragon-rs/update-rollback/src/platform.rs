@@ -1,6 +1,7 @@
 //! Where a Linux, a Mac and a Windows installation keep their parts (§3 of the spec).
 
 use crate::files::at;
+use crate::record::check_id;
 use crate::{Layout, Old, RESERVE_BYTES, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -97,6 +98,45 @@ pub struct Installed {
     pub user: Option<String>,
 }
 
+/// Where a kept version has the models of its sidecars. The supervisor looks there first
+/// (`ragon_supervisor::sidecar::KEPT_MODELS`; the launcher's tests hold the two together).
+pub const SIDECAR_MODELS: &str = "sidecar-models";
+/// How the description of a sidecar names a model in the node's model store.
+const MODEL: &str = "{models}/";
+
+/// The models that the sidecars described in `folder` name, each a file or a folder of the model store.
+/// The large models of the node are in that store too, and belong to no version.
+pub fn sidecar_models(folder: &Path) -> Vec<String> {
+    fn named(value: &serde_json::Value, found: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) => {
+                let models = text.split(MODEL).skip(1);
+                let first = models.filter_map(|path| path.split(['/', '\\']).next());
+                found.extend(
+                    first
+                        .filter(|name| check_id(name).is_ok())
+                        .map(String::from),
+                );
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| named(item, found)),
+            serde_json::Value::Object(items) => items.values().for_each(|item| named(item, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for item in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        // The supervisor starts no sidecar that it cannot read.
+        let text = std::fs::read(item.path()).unwrap_or_default();
+        named(
+            &serde_json::from_slice(&text).unwrap_or_default(),
+            &mut found,
+        );
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
 const MIRROR: &str = "plugins-mirror.tar.zst";
 
 impl Layout {
@@ -113,11 +153,19 @@ impl Layout {
     }
 
     pub fn windows(folders: &Folders, installed: &Installed) -> Self {
+        let store = folders.state.with_file_name("Ragon").join("models");
         let node = |root: &Path| {
-            vec![
-                Old::new(root.join("current"), "node"),
+            let current = root.join("current");
+            let models = sidecar_models(&current.join("bin").join("sidecars"));
+            let mut parts = vec![
+                Old::new(current, "node"),
                 Old::new(root.join(MIRROR), "node-plugins-mirror.tar.zst"),
-            ]
+            ];
+            parts.extend(models.iter().map(|name| {
+                let kept = Path::new(SIDECAR_MODELS).join(name);
+                Old::new(store.join(name), &kept.to_string_lossy())
+            }));
+            parts
         };
         Self::of(folders, installed, node)
     }

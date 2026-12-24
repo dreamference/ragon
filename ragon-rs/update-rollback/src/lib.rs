@@ -23,6 +23,8 @@ mod engine;
 mod entries;
 mod fence;
 mod files;
+#[cfg(any(windows, test))]
+mod firewall;
 #[cfg(unix)]
 mod launchd;
 pub mod machine;
@@ -48,7 +50,7 @@ pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Stage, Update, WATCHDOG
 pub use files::{Change, Launch, Manifest, Model, atomic_write, build};
 pub use os::{is_administrator, only_administrators_write};
 pub use outside::{UpdateLock, before_update, ignored, is_set_up, may_change, open_paths};
-pub use platform::{Folders, Installed};
+pub use platform::{Folders, Installed, SIDECAR_MODELS, sidecar_models};
 pub use record::{
     Attempt, Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program,
 };
@@ -146,6 +148,16 @@ pub trait Host {
     /// Make every service start through its guarded entry, enable the boot job and give the containers
     /// in scope the restart policy `no`; or, with `on` false, put back what was there. Repeatable.
     fn guard_starts(&mut self, on: bool) -> Result<()>;
+    /// Whatever the firewall says about a program of the generation `from`, or at an old path, it says about
+    /// the same program of the new generation `to` as well (§7). Asked before anything stops. Repeatable.
+    fn open_firewall(&mut self, _from: Option<&Path>, _to: &Path) -> Result<()> {
+        Ok(())
+    }
+    /// The generations `gone` are removed next, so the firewall forgets them. A rule that is nobody's copy
+    /// goes to the generation `to`, or to the old path. Repeatable.
+    fn close_firewall(&mut self, _gone: &[PathBuf], _to: Option<&Path>) -> Result<()> {
+        Ok(())
+    }
     /// Close the old paths of `layout` to every writer, administrators included, or open them again.
     /// The updater's lock file stays writable. Repeatable, and durable when it returns.
     fn fence(&mut self, layout: &Layout, on: bool) -> Result<()>;

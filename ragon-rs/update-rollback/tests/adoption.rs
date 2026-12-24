@@ -141,7 +141,23 @@ fn windows_client(root: &Path) -> Machine {
     at(root, Layout::windows, &installed, &programs)
 }
 
+/// The model of a sidecar in the node's model store, and a large model beside it.
+const MODEL: &str = "Ragon/models/whisper/ggml-small.bin";
+const LARGE: &str = "Ragon/models/large.safetensors";
+
 fn windows_node(root: &Path) -> Machine {
+    for (file, content) in [
+        (MODEL, "the model of N"),
+        (LARGE, "no sidecar names it"),
+        (
+            "Program Files/Ragon/current/bin/sidecars/voice.json",
+            r#"{"id":"voice","argv":["{bin}/voice.exe","-m","{models}/whisper/ggml-small.bin","{models}/none"]}"#,
+        ),
+    ] {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
     let installed = Installed {
         node: Some(root.join("Program Files/Ragon")),
         ..Installed::default()
@@ -183,7 +199,7 @@ fn assert_starts(machine: &Machine, version: &str) {
 
 /// Rollback was never set up, or all of it is gone again.
 fn assert_untouched(machine: &Machine) {
-    assert!(!machine.guarded && !machine.closed);
+    assert!(!machine.guarded && !machine.closed && machine.firewall().is_empty());
     assert!(!machine.layout.record().exists());
     assert!(!machine.layout.state.join("reserve").exists());
     assert!(!machine.layout.generation(N).exists());
@@ -208,6 +224,63 @@ fn c1_every_layout_updates_and_rolls_back() {
         machine.restart();
         machine.assert_installed(N, &[N]);
         assert_starts(&machine, N);
+    }
+}
+
+#[test]
+fn a_firewall_that_takes_no_rule_stops_the_set_up_and_an_update_and_nothing_else() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = windows_node(root.path());
+    machine.no_rules = Some("the firewall is off".into());
+    let outcome = machine.adopt(true);
+    let said = format!("{outcome:?}");
+    assert!(said.contains("the firewall is off"), "{said}");
+    assert_untouched(&machine);
+
+    machine.no_rules = None;
+    machine.set_up();
+    machine.no_rules = Some("the firewall is off".into());
+    let why = machine.update(true, N1).unwrap_err();
+    assert!(why.contains("the firewall is off"), "{why}");
+    let stopped = machine.log.iter().any(|step| step == "stop");
+    assert!(!stopped, "{:?}", machine.log);
+}
+
+#[test]
+fn a_windows_node_keeps_the_models_that_its_sidecars_name() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = windows_node(root.path());
+    machine.set_up();
+    let store = root.path().join(MODEL);
+    // A later version brings another one into the store.
+    fs::write(&store, "a newer model").unwrap();
+    let models = machine.layout.generation(N).join("sidecar-models");
+    let kept = models.join("whisper/ggml-small.bin");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "the model of N");
+    assert_eq!(fs::read_dir(&models).unwrap().count(), 1);
+    machine.assert_installed(N, &[N]);
+
+    // A kept version with another model than its own is no way back.
+    assert_eq!(machine.update(true, N1), Ok(Outcome::Done));
+    fs::remove_file(&kept).unwrap();
+    fs::write(&kept, "damaged").unwrap();
+    let why = machine.rollback().unwrap_err();
+    assert!(why.contains("ggml-small.bin"), "{why}");
+    assert_eq!(fs::read_to_string(&store).unwrap(), "a newer model");
+}
+
+#[test]
+fn the_undo_of_a_windows_node_leaves_its_model_store() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = windows_node(root.path());
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    machine.restart();
+    // Somebody replaced the model after it was copied.
+    fs::write(root.path().join(MODEL), "a newer model").unwrap();
+    assert!(matches!(machine.resume(), Ok(Outcome::Returned(_))));
+    assert_untouched(&machine);
+    for (file, content) in [(MODEL, "a newer model"), (LARGE, "no sidecar names it")] {
+        assert_eq!(fs::read_to_string(root.path().join(file)).unwrap(), content);
     }
 }
 
