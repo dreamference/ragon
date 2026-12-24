@@ -97,7 +97,7 @@ pub fn run_on(
     }
     #[cfg(target_os = "linux")]
     if args == [CONTAINERS] {
-        return match start_containers(folders, trusted) {
+        return match start_containers(folders, trusted, replace) {
             Ok(()) => 0,
             Err(why) => {
                 say(io, &why);
@@ -187,13 +187,17 @@ fn one(
 
 /// `--containers`: see [`Machine::start_containers`].
 #[cfg(target_os = "linux")]
-fn start_containers(folders: &Folders, trusted: fn(&Path) -> Result<()>) -> Result<()> {
+fn start_containers(
+    folders: &Folders,
+    trusted: fn(&Path) -> Result<()>,
+    replace: &dyn for<'a> Fn(Machine<'a>) -> Machine<'a>,
+) -> Result<()> {
     for state in folders.installations(containers::SAVED)? {
         [state.join(containers::SAVED), state.join(PLACE)]
             .iter()
             .try_for_each(|path| trusted(path))?;
         let place = Place::read(&state)?;
-        Machine::new(folders, &place).start_containers()?;
+        replace(Machine::new(folders, &place)).start_containers()?;
     }
     Ok(())
 }
