@@ -296,10 +296,11 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  // Trackers #1296 and #1350: a Mac without a running `ragon web`, and Windows.
+  // Trackers #1296 and #1350: a Mac and a PC without a scheduler that runs, and a system without one.
   describe.each([
     ["darwin", /Nothing on this Mac runs.*ragon web start/],
-    ["win32", /run on Linux and macOS only/],
+    ["win32", /Nothing on this PC runs.*ragon web start.*sandbox/],
+    ["freebsd", /run on Linux, macOS and Windows only/],
   ] as const)("where nothing runs a schedule (%s)", (platform, why) => {
     const DAILY = { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
     const on = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -372,16 +373,16 @@ describe("desktop automations bridge", () => {
     });
   });
 
-  it("saves on a Mac whose scheduler ticks, and refuses on Windows also then", async () => {
+  it.each(["darwin", "win32"] as const)("saves where the scheduler of `ragon web` ticks (%s)", async (platform) => {
     const { home, codexHome, cleanup } = tempHome();
     const daily = { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
     fs.mkdirSync(path.join(codexHome, "ragon-automations"), { recursive: true });
     fs.writeFileSync(path.join(codexHome, "ragon-automations", "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now() - 30_000, next_due_ms: {} }));
-    const ask = (method: string, platform: NodeJS.Platform) => automationsRequest(codexHome, home, method, "/api/automations", method === "POST" ? daily : undefined, undefined, platform);
+    const ask = (method: string, on: NodeJS.Platform) => automationsRequest(codexHome, home, method, "/api/automations", method === "POST" ? daily : undefined, undefined, on);
     try {
-      await expect(ask("POST", "win32")).rejects.toThrow(/run on Linux and macOS only/);
-      expect(await ask("POST", "darwin")).not.toHaveProperty("not_run_here");
-      const listed = await ask("GET", "darwin");
+      await expect(ask("POST", "freebsd")).rejects.toThrow(/run on Linux, macOS and Windows only/);
+      expect(await ask("POST", platform)).not.toHaveProperty("not_run_here");
+      const listed = await ask("GET", platform);
       expect(listed).toMatchObject({ automations: [{ file: { name: "Daily" } }] });
       expect(listed).not.toHaveProperty("not_run_here");
     } finally {
