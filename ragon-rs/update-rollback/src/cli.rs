@@ -4,9 +4,12 @@ use crate::engine::{Engine, Outcome, Plan};
 use crate::{Host, Result};
 use std::io::{BufRead, Write};
 
-const USAGE: &str = "usage: ragon-rescue --rollback [--yes [--to=<generation>] | --check [--json] | --watchdog=<update>] | --status | --offer | --resume | --undo [--yes]";
+const USAGE: &str = "usage: ragon-rescue --rollback [--yes [--to=<generation> [--job=<id>]] | --check [--json] | --watchdog=<update>] | --status | --offer | --answer=<id> | --resume | --undo [--yes]";
 /// The version that a confirmed rollback goes back to, by the name of its folder.
 const TO: &str = "--to=";
+/// The Admin job that asked for a rollback and waits for its answer.
+const JOB: &str = "--job=";
+const ANSWER: &str = "--answer=";
 pub(crate) const PREPARED: &str = "Update rollback is prepared. Restart this machine to finish.";
 
 pub struct Io<'a> {
@@ -31,6 +34,12 @@ pub fn run<H: Host + ?Sized>(
         say(io, &engine.offer().to_string());
         return 0;
     }
+    if let [asked] = args
+        && let Some(job) = asked.strip_prefix(ANSWER)
+    {
+        say(io, &engine.answer(job).to_string());
+        return 0;
+    }
     if let ["--undo", rest @ ..] = args
         && (rest.is_empty() || rest == ["--yes"])
     {
@@ -47,8 +56,10 @@ pub fn run<H: Host + ?Sized>(
     .and_then(|number| number.parse().ok());
     let has = |flag: &str| args.contains(&flag);
     let to = args.iter().find_map(|arg| arg.strip_prefix(TO));
+    let job = args.iter().find_map(|arg| arg.strip_prefix(JOB));
     let known = args.iter().all(|arg| {
         arg.starts_with(TO)
+            || arg.starts_with(JOB)
             || matches!(
                 *arg,
                 "--rollback" | "--resume" | "--yes" | "--check" | "--json"
@@ -59,7 +70,8 @@ pub fn run<H: Host + ?Sized>(
         && !(has("--resume") && args.len() > 1)
         && !(has("--check") && has("--yes"))
         && (has("--check") || !has("--json"))
-        && (to.is_none() || has("--yes"));
+        && (to.is_none() || has("--yes"))
+        && job.is_none_or(|job| to.is_some() && is_job(job));
     if !valid && update.is_none() {
         say(io, USAGE);
         return 2;
@@ -72,9 +84,32 @@ pub fn run<H: Host + ?Sized>(
     } else if let Some(update) = update {
         engine.rollback_for_watchdog(update)
     } else {
-        rollback(engine, has("--yes"), to, asked_by, io)
+        let asked_by = job.map_or_else(|| asked_by.into(), by_job);
+        rollback(engine, has("--yes"), to, &asked_by, io)
     };
-    let (line, code) = match result {
+    let (line, code) = told(result);
+    if let Some(job) = job
+        && let Err(why) = engine.keep_answer(job, code == 0, &line)
+    {
+        say(io, &why);
+    }
+    say(io, &line);
+    code
+}
+
+/// What [`crate::Record::asked_by`] says of a rollback that this Admin job asked for.
+pub(crate) fn by_job(job: &str) -> String {
+    format!("Admin job {job}")
+}
+
+fn is_job(job: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    (1..=64).contains(&job.len()) && job.bytes().all(plain)
+}
+
+/// The line for a person, and the exit code.
+pub(crate) fn told(result: Result<Outcome>) -> (String, i32) {
+    match result {
         Ok(Outcome::Nothing) => ("Nothing was unfinished.".into(), 0),
         Ok(Outcome::Restart) => (PREPARED.into(), 0),
         Ok(Outcome::Adopted) => ("Done: update rollback is set up.".into(), 0),
@@ -87,9 +122,7 @@ pub fn run<H: Host + ?Sized>(
             (format!("The previous version is installed, but {why}."), 1)
         }
         Err(why) => (why, 1),
-    };
-    say(io, &line);
-    code
+    }
 }
 
 fn rollback<H: Host + ?Sized>(
