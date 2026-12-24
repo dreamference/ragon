@@ -660,6 +660,8 @@ def fleet(tmp_path, monkeypatch):
 
     monkeypatch.setattr(NodePairing, "pair_over_session", classmethod(pair))
     monkeypatch.setattr(NodePairing, "_save", classmethod(lambda cls, record: None))
+    # These records are not on disk, so the locked update would find no pairing.
+    monkeypatch.setattr(NodePairing, "_update", classmethod(lambda cls, record: True))
     monkeypatch.setattr(
         NodePairing,
         "run",
