@@ -624,10 +624,21 @@ test.describe("packaged desktop languages", () => {
     await box.fill("/airgapped default on");
     await box.press("Enter");
     await expect(page.getByRole("region", { name: "Isolamento da rede", exact: true })).toBeVisible({ timeout: 30_000 });
+    if (process.platform === "win32") {
+      // Without the Windows sandbox, which a scratch profile never has, the command refuses `on`: a person's file says it.
+      const settings = path.join(running.home, ".config", "dreamference");
+      fs.mkdirSync(settings, { recursive: true });
+      fs.writeFileSync(path.join(settings, "config.toml"), 'ragon_airgapped = "on"\n');
+    }
     const work = await openWork(running);
     await expect(work.locator(".new-thread-button")).toHaveText("Nova conversa");
-    // A worktree is offered only in a Git project: the folder the app proposes is made one.
-    const folder = path.join(fs.realpathSync(running.home), "Documents", "Ragon");
+    // A worktree is offered only in a Git project: the folder the app proposes is made one. The app is asked
+    // where that is first: its button makes the folder, and must never do so in the profile of the person here.
+    const home = fs.realpathSync(running.home);
+    const appHome = await page.evaluate(() =>
+      (window as Window & { electronBridge: { sendMessageFromView(message: unknown): Promise<unknown> } }).electronBridge.sendMessageFromView({ type: "app/home" }));
+    expect(fs.realpathSync(appHome as string), "the app's home is the scratch one").toBe(home);
+    const folder = path.join(home, "Documents", "Ragon");
     fs.mkdirSync(folder, { recursive: true });
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: folder });
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "start"], { cwd: folder });
