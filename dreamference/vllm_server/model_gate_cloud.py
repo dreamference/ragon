@@ -236,7 +236,12 @@ class CloudTasks:
 
     @staticmethod
     def read_file(path: Path, limit: int) -> bytes:
-        """Read bounded data from the same regular file inspected before opening."""
+        """Read bounded data from the same regular file inspected before opening.
+
+        Raises:
+            ValueError: When it is no regular file or is over the limit.
+            OSError: When it cannot be read now, also because it changed meanwhile.
+        """
         before = path.lstat()
         if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
             raise ValueError("unusable cloud file")
@@ -244,10 +249,10 @@ class CloudTasks:
         with os.fdopen(os.open(path, flags), "rb") as stream:
             opened = os.fstat(stream.fileno())
             if not os.path.samestat(before, opened) or opened.st_size > limit:
-                raise ValueError("cloud file changed")
+                raise OSError("cloud file changed")
             data = stream.read(opened.st_size + 1)
         if len(data) != opened.st_size:
-            raise ValueError("cloud file changed during read")
+            raise OSError("cloud file changed during read")
         return data
 
     @classmethod
@@ -287,23 +292,25 @@ class CloudTasks:
         return isinstance(features, dict) and features.get("remote_sessions") is True
 
     def store_dir(self) -> Path:
-        """Writable subfolder for mutable state when present (Docker `:ro` gate), else `state_dir`."""
+        """Writable subfolder for mutable state when present (Docker `:ro` gate), else `state_dir`.
+
+        Raises:
+            OSError: When it cannot be told now whether it is present: the other one is not the store.
+        """
         sub = self.state_dir / STORE_DIR
         try:
             info = sub.lstat()
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             return self.state_dir
         return sub if stat.S_ISDIR(info.st_mode) else self.state_dir
 
     def load(self) -> dict[str, Any]:
         """The saved state; an absent file is empty, an unreadable one raises (fail closed)."""
-        path = self.store_dir() / STATE_FILE
-        if not path.exists() and (self.state_dir / STATE_FILE).exists():
-            path = self.state_dir / STATE_FILE
-        try:
-            state = self.read_document(path, STATE_LIMIT)
-        except FileNotFoundError:
-            return {"environments": {}, "tasks": {}}
+        state: Any = {"environments": {}, "tasks": {}}
+        for folder in dict.fromkeys((self.store_dir(), self.state_dir)):
+            with contextlib.suppress(FileNotFoundError):
+                state = self.read_document(folder / STATE_FILE, STATE_LIMIT)
+                break
         if not isinstance(state, dict) or not isinstance(state.get("tasks"), dict):
             raise ValueError("cloud state is not usable")
         state.setdefault("environments", {})
@@ -969,21 +976,38 @@ class CloudTasks:
             return True
         return False
 
+    @staticmethod
+    def _is_file(path: Path) -> bool:
+        """Whether a file is there. Not `Path.is_file`: from Python 3.14 on it hides a failed look.
+
+        Raises:
+            OSError: When that cannot be told now.
+        """
+        try:
+            return stat.S_ISREG(path.lstat().st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
     def _result_waits(self, identifier: str) -> bool:
-        """Whether this machine's runner has left a result that the store could not take yet."""
+        """Whether this machine's runner has left a result that the store could not take yet.
+
+        Raises:
+            OSError: When that cannot be told now.
+        """
         name = f"{identifier}.json"
         folders = {self.store_dir(), self.state_dir}
         held = self.state_dir / LOCAL_CLAIMS_DIR / (identifier + HELD_RESULT)
-        return held.is_file() or any(
-            (folder / LOCAL_REPORTS_DIR / name).is_file() for folder in folders
+        return self._is_file(held) or any(
+            self._is_file(folder / LOCAL_REPORTS_DIR / name) for folder in folders
         )
 
     def expire(self, state: dict[str, Any]) -> None:
         """End every unpaused task that has run past its limit as an error (saved on change).
 
         The time a job waits for its place on this machine is not its running time. One that finished
-        in time and whose result waits, as on a full disk, is not ended. While the runner decides
-        whether a job starts, nothing ends here; the next look does it.
+        in time and whose result waits, as on a full disk, is not ended, nor is one of which that
+        cannot be told now. While the runner decides whether a job starts, nothing ends here; the
+        next look does it.
         """
         if not any(self._open(task) for task in state["tasks"].values()):
             return
@@ -995,12 +1019,12 @@ class CloudTasks:
         now = self.clock()
         changed = False
         for identifier, task in state["tasks"].items():
-            error = self._overdue(identifier, task, now) if self._open(task) else None
-            if (
-                error is not None
-                and not self._result_waits(identifier)
-                and (error not in (NO_WORKER, NO_PLACE) or self._ends_wait(identifier, task))
-            ):
+            try:
+                error = self._overdue(identifier, task, now) if self._open(task) else None
+                ends = error is not None and not self._result_waits(identifier)
+            except OSError:
+                continue  # the next look can tell
+            if ends and (error not in (NO_WORKER, NO_PLACE) or self._ends_wait(identifier, task)):
                 task.update(status=FAILED, error=error, updated_at=now, secret=None)
                 task.pop(STARTING_DIFF, None)
                 task.pop(MODEL_TOKEN, None)
@@ -1061,20 +1085,32 @@ class CloudTasks:
         """Hold the lock under which a job's start and the end of its wait are decided.
 
         Args:
-            wait: Whether to wait for it; the answer is False when another process holds it.
+            wait: Whether to wait for it; the answer is False when another process holds it, or
+                when the folder cannot be opened now.
+
+        Raises:
+            OSError: When the folder cannot be opened now and the caller waits for the lock.
         """
         with contextlib.ExitStack() as stack:
-            held = True
+            held, failed = True, None
             # Where the folder cannot be locked there is no start to agree with (no `fcntl`, no spool).
             with contextlib.suppress(ImportError, OSError):
                 import fcntl
 
-                folder = os.open(self.store_dir(), os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    folder = os.open(self.store_dir(), os.O_RDONLY | os.O_DIRECTORY)
+                except (FileNotFoundError, NotADirectoryError):
+                    raise
+                except OSError as error:
+                    held, failed = False, error
+                    raise
                 stack.callback(os.close, folder)
                 try:
                     fcntl.flock(folder, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
                 except BlockingIOError:
                     held = False
+            if wait and failed is not None:
+                raise failed
             yield held
 
     def _overdue(self, identifier: str, task: dict[str, Any], now: float) -> str | None:
@@ -1083,6 +1119,9 @@ class CloudTasks:
         A job waits until its unit is known to be up; then its hour begins. A start that is only
         claimed may have no unit: such a job still waits, and the claim keeps the end of its day
         off for an hour at most, since the unit may be up without the runner having said so.
+
+        Raises:
+            OSError: When it cannot be told now whether the job is in the spool or when it started.
         """
         if task.get("paused_at") is not None:
             return None
@@ -1091,7 +1130,7 @@ class CloudTasks:
         # The spool first: a job leaves it only when its worker takes it, and its hour begins.
         # One that was ended there and is not reported yet did not begin either.
         spool = self.state_dir / SPOOL_DIR
-        spooled = any((spool / (identifier + suffix)).exists() for suffix in (JOB, ENDED))
+        spooled = any(self._is_file(spool / (identifier + suffix)) for suffix in (JOB, ENDED))
         start, before, up = self._start_of(identifier, task)
         known = start >= float(task["created_at"])
         ran = self._ran(task, now, start, before) if known else self._ran(task, now)
@@ -1119,6 +1158,9 @@ class CloudTasks:
         """When the runner started the task's job, how long its clock stood before, and if it is up.
 
         The first two are 0 when the runner did not say; the third is whether the job's unit was seen.
+
+        Raises:
+            OSError: When it cannot be told now what the runner said.
         """
         if STARTED_AT in task:
             up = not task.get(START_CLAIMED)
@@ -1127,7 +1169,7 @@ class CloudTasks:
             raw = self.read_file(self.state_dir / SPOOL_DIR / (identifier + SEEN), START_LIMIT)
             words = raw.decode("ascii").split()
             begun, paused = (float(word) for word in words[:2])
-        except (OSError, ValueError):
+        except (FileNotFoundError, NotADirectoryError, ValueError):
             return 0.0, 0.0, False
         if not (math.isfinite(begun) and math.isfinite(paused)):
             return 0.0, 0.0, False
@@ -1194,11 +1236,19 @@ class CloudTasks:
         return task.get("paused_at") is None and ran >= JOB_LIMIT_S
 
     def unit_seen(self, identifier: str) -> bool:
-        """Whether the unit of a job was seen up on this machine since its last start."""
+        """Whether the unit of a job was seen up on this machine since its last start.
+
+        Raises:
+            OSError: When that cannot be told now.
+        """
         return self._start_of(identifier, {})[2]
 
     def start_noted(self, identifier: str) -> bool:
-        """Whether a job's start is claimed or noted on this machine."""
+        """Whether a job's start is claimed or noted on this machine.
+
+        Raises:
+            OSError: When that cannot be told now.
+        """
         return self._start_of(identifier, {})[0] > 0
 
     def forget_start(self, directory: int, identifier: str) -> None:
@@ -1389,8 +1439,13 @@ class CloudTasks:
         now, claimed = self.clock(), bool(task.get(START_CLAIMED))
         if claim and claimed and self._ran(task, now) >= WAIT_LIMIT_S:
             return self.not_running()
-        if self._overdue(task["id"], task, now) is not None:
-            return self.not_running()
+        try:
+            if self._overdue(task["id"], task, now) is not None:
+                return self.not_running()
+        except OSError:
+            return HTTP_UNAVAILABLE, {
+                "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
+            }
         if not claim and not claimed and STARTED_AT in task:
             return HTTP_OK, {"ok": True}  # said twice: the hour has begun
         paused = float(task.get("paused_s", 0.0))
@@ -1470,8 +1525,8 @@ class CloudTasks:
 
     def record_notice(self, task: dict[str, Any], now: float) -> None:
         """Append one bounded completion notice for `ragon web` and the messenger bridges (S24)."""
-        path = self.store_dir() / NOTICES_FILE
         with contextlib.suppress(OSError, ValueError):
+            path = self.store_dir() / NOTICES_FILE
             if path.is_symlink():
                 return
             outbox = self.load_notices()
@@ -1515,11 +1570,11 @@ class CloudTasks:
         Args:
             own: The ids this machine's tasks were placed under (`LOCAL_NODE` before a pairing).
 
-        A result stays for the next pass only while the store cannot take it; a settled, malformed
-        or unknown one is dropped, as a node drops one its primary refuses.
+        A result stays for the next pass while it cannot be read or the store cannot take it; a
+        settled, malformed or unknown one is dropped, as a node drops one its primary refuses.
         """
-        folder = self.store_dir() / LOCAL_REPORTS_DIR
         try:
+            folder = self.store_dir() / LOCAL_REPORTS_DIR
             paths = sorted(path for path in folder.glob("*.json"))
         except OSError:
             return 0
@@ -1537,7 +1592,9 @@ class CloudTasks:
         """The store's answer to one left result, under whichever of this machine's ids fits."""
         try:
             left = self.read_document(path, REPORT_BODY_LIMIT)
-        except (OSError, ValueError):
+        except OSError:
+            return HTTP_UNAVAILABLE
+        except ValueError:
             return HTTP_BAD
         if not isinstance(left, dict) or not {"task_id", "secret", "report"} <= left.keys():
             return HTTP_BAD
