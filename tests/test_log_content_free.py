@@ -10,6 +10,7 @@ import base64
 import gzip
 import io
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -387,15 +388,12 @@ def test_a_long_debug_record_keeps_its_end(tmp_path):
         "HOME/elsewhere",
         "1798000000000-00000009",
         "",
-        pytest.param(
-            "1798000000002-00000003",
-            marks=pytest.mark.xfail(
-                sys.platform == "win32", strict=True, reason="bug #1569: the link is followed"
-            ),
-        ),
+        "1798000000002-00000003",
     ],
 )
-def test_a_record_that_is_none_writes_no_bundle(tmp_path, name):
+def test_a_record_that_is_none_writes_no_bundle(tmp_path, monkeypatch, name):
+    # Windows has no O_NOFOLLOW, so the open cannot be what refuses a linked record (#1569).
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
     _node(tmp_path, on=True)
     _debug_records(tmp_path)
     secret = tmp_path / "elsewhere.jsonl"
