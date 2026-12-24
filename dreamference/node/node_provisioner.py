@@ -50,7 +50,7 @@ from dreamference.node.fleet_session import REMOTE_ADMIN, FleetSession
 from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import READY
-from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 from dreamference.node.node_self_test import NodeSelfTest
@@ -719,7 +719,11 @@ class NodeProvisioner:
 
     def _step_pair(self, host: str, session: FleetSession) -> bool:
         node_id = self._state(host).get("node_id", "")
-        record = NodePairing.find(node_id, browse=False) if node_id else None
+        known = bool(NODE_ID.fullmatch(node_id))
+        # Both under the lock, so a removal that goes on now has ended, or begins after this look.
+        with NodePairing.member_lock(node_id) if known else contextlib.nullcontext():
+            record = NodePairing.find(node_id, browse=False) if known else None
+            begun = NodePairing.removal_begun(record) if record else None
         # The id is what the machine says; its host key must be the one that node's pairing pinned.
         if record is not None and not NodePairing.pin_host_keys(node_id, session.host_key_lines()):
             return self._fail(
@@ -728,16 +732,14 @@ class NodeProvisioner:
                 "its host key is not the paired node's",
                 f"ragon-admin node remove {record['name']}",
             )
-        leaving = record is not None and NodePairing.leaving(record)
         if record is not None and NodePairing.run(record, "info").returncode == 0:
             self.results[host]["paired_record"] = record
         else:
             # Without the lock a removal could end between the look at the record and the new pairing.
-            lock = NodePairing.member_lock(node_id) if record else contextlib.nullcontext()
-            with lock:
+            with NodePairing.member_lock(node_id) if record else contextlib.nullcontext():
                 if record and not (
                     NodePairing.same_pairing(NodePairing.stored(node_id), record)
-                    and NodePairing.leaving(record) == leaving
+                    and NodePairing.removal_begun(record) == begun
                 ):
                     return self._changed_meanwhile(host)
                 record = NodePairing.pair_over_session(session, held=node_id if record else None)
