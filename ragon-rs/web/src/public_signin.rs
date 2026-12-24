@@ -37,16 +37,19 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::task::Context;
+use std::task::Poll;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::body::HttpBody as _;
+use axum::body::HttpBody;
 use axum::extract::ConnectInfo;
 use axum::extract::Path;
 use axum::extract::Request;
@@ -1008,11 +1011,96 @@ pub fn csrf_presented(headers: &HeaderMap, expected: &str, upgrade: bool) -> boo
         .any(|t| same_secret(t, expected))
 }
 
-/// §8's sizes for a signed-in request: an upload within one file's size and the account's day, any
-/// other body within `body_max`. Under `/forge/` the files of a form (attachments) are uploads
-/// ([`form_within_size`]), JSON is held to `body_max`, and git's own data is not cut. A body that declares no length is read up to
-/// its limit before it goes on.
-async fn within_size(svc: &Service, account: &str, request: Request) -> Result<Request, Response> {
+/// What one upload holds of its account's day. It is taken before the bytes go on (all of a declared
+/// length at once, else each piece as it comes) and settled when this is dropped, however the upload
+/// ends: what was received stays counted, the rest is given back.
+struct Allowance {
+    svc: Arc<Service>,
+    account: String,
+    /// The day it was taken from.
+    day: u64,
+    taken: u64,
+    received: u64,
+}
+
+impl Allowance {
+    fn new(svc: &Arc<Service>, account: &str) -> Self {
+        Self { svc: svc.clone(), account: account.to_string(), day: 0, taken: 0, received: 0 }
+    }
+
+    /// Whether the day has `len` more bytes; they are taken if so.
+    fn take(&mut self, len: u64) -> bool {
+        let now = self.svc.now();
+        let mut limiter = lock(&self.svc.limiter);
+        if limiter.upload(&self.account, len, now) != Size::Ok {
+            return false;
+        }
+        let day = limiter.upload_day(now);
+        if day != self.day {
+            // What came before midnight is settled: that day is over.
+            (self.day, self.taken, self.received) = (day, 0, 0);
+        }
+        self.taken += len;
+        true
+    }
+
+    /// Gives back all of it: the page itself refused the upload for its size.
+    fn refuse(mut self) {
+        self.received = 0;
+    }
+}
+
+impl Drop for Allowance {
+    fn drop(&mut self) {
+        let unused = self.taken.saturating_sub(self.received);
+        if unused > 0 {
+            lock(&self.svc.limiter).upload_back(&self.account, unused, self.day);
+        }
+    }
+}
+
+/// The body of an upload of a declared length, noting what has come of it.
+struct Received {
+    inner: Body,
+    /// None once the body ended or broke off.
+    allowance: Option<Allowance>,
+}
+
+impl HttpBody for Received {
+    type Data = <Body as HttpBody>::Data;
+    type Error = <Body as HttpBody>::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        let step = Pin::new(&mut self.inner).poll_frame(cx);
+        match &step {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let (Some(data), Some(allowance)) = (frame.data_ref(), &mut self.allowance) {
+                    allowance.received += data.len() as u64;
+                }
+            }
+            Poll::Ready(None | Some(Err(_))) => self.allowance = None,
+            Poll::Pending => {}
+        }
+        step
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// §8's sizes for a signed-in request: an upload within one file's size and the account's day
+/// ([`Allowance`]), any other body within `body_max`. Under `/forge/` the files of a form
+/// (attachments) are uploads ([`form_within_size`]), JSON is held to `body_max`, and git's own data
+/// is not cut. A body that declares no length is read up to its limit before it goes on.
+async fn within_size(svc: &Arc<Service>, account: &str, request: Request) -> Result<Request, Response> {
     if request.body().is_end_stream() {
         return Ok(request);
     }
@@ -1027,33 +1115,41 @@ async fn within_size(svc: &Service, account: &str, request: Request) -> Result<R
     if forge && !media.contains("json") {
         return Ok(request);
     }
-    let upload = UPLOAD_PATHS.contains(&path);
-    let charge = |len: u64| {
-        let now = svc.now();
-        let mut limiter = lock(&svc.limiter);
-        let size = if upload { limiter.upload(account, len, now) } else { limiter.check_body(len) };
-        if size == Size::Ok { Ok(()) } else { Err(bare(StatusCode::PAYLOAD_TOO_LARGE)) }
-    };
+    let too_large = || bare(StatusCode::PAYLOAD_TOO_LARGE);
+    let mut allowance = UPLOAD_PATHS.contains(&path).then(|| Allowance::new(svc, account));
     let declared = request.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| crate::ascii_uint::<u64>(v));
     if let Some(len) = declared {
-        charge(len)?;
-        return Ok(request);
+        let Some(mut allowance) = allowance else {
+            let size = lock(&svc.limiter).check_body(len);
+            return if size == Size::Ok { Ok(request) } else { Err(too_large()) };
+        };
+        if !allowance.take(len) {
+            return Err(too_large());
+        }
+        return Ok(request.map(|inner| Body::new(Received { inner, allowance: Some(allowance) })));
     }
     let max = {
         let limiter = lock(&svc.limiter);
-        if upload { limiter.config().upload_file_max } else { limiter.config().body_max }
+        if allowance.is_some() { limiter.config().upload_file_max } else { limiter.config().body_max }
     };
     let (parts, body) = request.into_parts();
     let mut stream = body.into_data_stream();
     let mut read = Vec::new();
     while let Some(piece) = stream.next().await {
         let piece = piece.map_err(|_| bare(StatusCode::BAD_REQUEST))?;
-        if (read.len() + piece.len()) as u64 > max {
-            return Err(bare(StatusCode::PAYLOAD_TOO_LARGE));
+        let len = piece.len() as u64;
+        let fits = read.len() as u64 + len <= max && allowance.as_mut().is_none_or(|allowance| allowance.take(len));
+        if !fits {
+            if let Some(allowance) = allowance {
+                allowance.refuse();
+            }
+            return Err(too_large());
+        }
+        if let Some(allowance) = &mut allowance {
+            allowance.received += len;
         }
         read.extend_from_slice(&piece);
     }
-    charge(read.len() as u64)?;
     Ok(Request::from_parts(parts, Body::from(read)))
 }
 
@@ -1090,6 +1186,25 @@ impl Drop for Reading<'_> {
     }
 }
 
+/// What has come of a form. Dropped before the form is over (the visitor broke it off, or it took too
+/// long), the bytes of its files that came count for the account's day.
+struct Form<'a> {
+    svc: &'a Service,
+    account: &'a str,
+    boundary: &'a str,
+    read: Vec<u8>,
+    over: bool,
+}
+
+impl Drop for Form<'_> {
+    fn drop(&mut self) {
+        if !self.over {
+            let came = form_files(&self.read, self.boundary).iter().sum();
+            lock(&self.svc.limiter).upload_cut(self.account, came, self.svc.now());
+        }
+    }
+}
+
 /// A form sent to the forge: each of its files within a file's size, all of them within the account's
 /// day, and the rest (its fields and the frame around the files) within `body_max`. It is read whole
 /// before it goes on; an account's forms together hold no more than a day's files and one body.
@@ -1107,14 +1222,17 @@ async fn form_within_size(svc: &Service, account: &str, request: Request, bounda
     let mut reading = Reading { svc, key: name_key(account), bytes: 0 };
     let (parts, body) = request.into_parts();
     let mut stream = body.into_data_stream();
-    let mut read = Vec::new();
+    let mut form = Form { svc, account, boundary, read: Vec::new(), over: false };
     while let Some(piece) = stream.next().await {
         let piece = piece.map_err(|_| bare(StatusCode::BAD_REQUEST))?;
         if !reading.add(piece.len() as u64, max) {
+            form.over = true;
             return Err(too_large());
         }
-        read.extend_from_slice(&piece);
+        form.read.extend_from_slice(&piece);
     }
+    form.over = true;
+    let read = std::mem::take(&mut form.read);
     let files = form_files(&read, boundary);
     let rest = (read.len() as u64).saturating_sub(files.iter().sum());
     if rest > rest_max || lock(&svc.limiter).upload_files(account, &files, svc.now()) != Size::Ok {
