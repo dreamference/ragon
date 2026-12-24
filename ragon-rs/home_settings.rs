@@ -1,5 +1,5 @@
 // The settings in the agent's own `config.toml` (`$CODEX_HOME`, else `~/.ragon`) that Ragon reads and Codex
-// does not know. Codex's start warning about ignored settings leaves them out (codex-patches/0065, which
+// does not know. Codex's start warning about ignored settings leaves them out (codex-patches/0068, which
 // includes this list). A setting that Ragon reads only from `~/.config/dreamference/config.toml` does not
 // belong here: in the agent's file it is ignored, and the warning is right (tracker #2009).
 [

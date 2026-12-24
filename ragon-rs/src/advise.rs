@@ -42,7 +42,7 @@ pub fn skip_file_on_this_thread(file: PathBuf) {
     SKIP_FILE.with(|slot| *slot.borrow_mut() = Some(file));
 }
 
-/// The line the terminal app shows for a running hook (patch 0066): the advisor's names the skip
+/// The line the terminal app shows for a running hook (patch 0067): the advisor's names the skip
 /// key, in front, because a narrow window cuts the end. Every other hook's stays as it is.
 pub fn waiting_text(message: &str) -> String {
     waiting_line(message, REMOTE.load(Ordering::Relaxed))
@@ -52,7 +52,7 @@ fn waiting_line(message: &str, remote: bool) -> String {
     if remote || !resolve::is_consult(message) { message.to_string() } else { format!("Alt+S to skip: {message}") }
 }
 
-/// Alt and `key` pressed while the terminal app shows `shown` for its running hooks (patch 0066).
+/// Alt and `key` pressed while the terminal app shows `shown` for its running hooks (patch 0067).
 /// True when it was the skip key and the skip is written. Beside another hook the advisor's own
 /// line is not shown; a skip that nobody waits for is ignored by the next consult.
 pub fn skip_key(key: char, shown: &str) -> bool {

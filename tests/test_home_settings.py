@@ -1,6 +1,6 @@
 """`ragon-rs/home_settings.rs` holds every switch Ragon reads from the agent's `config.toml` (tracker #2009).
 
-Codex's start warning calls a setting ignored when it does not know it; codex-patches 0065 leaves this list
+Codex's start warning calls a setting ignored when it does not know it; codex-patches 0068 leaves this list
 out. A new switch belongs in the list, or below when it is read only from the other file.
 """
 
@@ -82,5 +82,5 @@ def test_every_switch_is_sorted_into_the_file_it_is_read_from():
 def test_the_list_is_sorted_and_the_patch_reads_it():
     listed = _listed()
     assert listed == sorted(set(listed))
-    patch = (ROOT / "codex-patches/0065-ragon-home-settings.patch").read_text(encoding="utf-8")
+    patch = (ROOT / "codex-patches/0068-ragon-home-settings.patch").read_text(encoding="utf-8")
     assert f'include!("../../{LIST.replace("ragon-rs", "ragon")}")' in patch

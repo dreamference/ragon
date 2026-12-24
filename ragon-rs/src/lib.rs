@@ -2842,7 +2842,7 @@ mod tests {
         assert!(!browser_session(false, true, true, &strings(&["app-server"])));
     }
 
-    /// Tracker #2009 (codex-patches/0065): the warning about ignored settings names a typo and a setting of the
+    /// Tracker #2009 (codex-patches/0068): the warning about ignored settings names a typo and a setting of the
     /// other file, and nothing that Ragon reads from this one.
     #[test]
     async fn a_setting_that_ragon_reads_is_not_called_ignored() -> anyhow::Result<()> {
