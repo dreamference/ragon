@@ -424,7 +424,7 @@ fn an_update_writes_no_version_file_where_none_was_and_survives_one_it_cannot_wr
 /// What is staged for `VERSION` in the install folder, or was left there.
 fn staged_versions(dir: &Path) -> Vec<String> {
     let names = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
-    names.filter(|name| name.starts_with(".VERSION")).collect()
+    names.filter(|name| name.contains("VERSION.")).collect()
 }
 
 /// A client as install.sh leaves it: its programs, `VERSION`, and the record that names them by checksum.
