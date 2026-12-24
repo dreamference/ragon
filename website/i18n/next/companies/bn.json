@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "আমরা সংশোধনের প্রতিশ্রুতি দিই না।",
   "companies.page_life_lts": "1.0, দীর্ঘমেয়াদি সাপোর্ট",
   "companies.page_life_lts_text": "শুধু সংশোধন। প্রতিটি দীর্ঘমেয়াদি লাইন 15 মাস সাপোর্ট পায়। প্রতি 12 মাসে একটি নতুন লাইন শুরু হয়, 3 মাসের ওভারল্যাপ সহ। 1.0-এর জন্য আমরা কোনো তারিখ দিই না।",
-  "companies.page_close_title": "বিনামূল্যে শুরু করুন, অথবা আমাদের সাথে কথা বলুন"
+  "companies.page_close_title": "বিনামূল্যে শুরু করুন, অথবা আমাদের সাথে কথা বলুন",
+  "companies.paper_support_terms": "সহায়তার শর্তাবলি",
+  "companies.paper_data_processing": "ডেটা প্রক্রিয়াকরণ",
+  "companies.paper_licences": "লাইসেন্স",
+  "companies.paper_lifecycle": "সংস্করণের মেয়াদ"
 }

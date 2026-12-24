@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "Исправления мы не обещаем.",
   "companies.page_life_lts": "1.0, длительная поддержка",
   "companies.page_life_lts_text": "Только исправления. Каждая ветка с длительной поддержкой поддерживается 15 месяцев. Новая ветка начинается каждые 12 месяцев, с перекрытием в 3 месяца. Дату выхода 1.0 мы не называем.",
-  "companies.page_close_title": "Начните бесплатно или свяжитесь с нами"
+  "companies.page_close_title": "Начните бесплатно или свяжитесь с нами",
+  "companies.paper_support_terms": "Условия поддержки",
+  "companies.paper_data_processing": "Обработка данных",
+  "companies.paper_licences": "Лицензии",
+  "companies.paper_lifecycle": "Сроки поддержки версий"
 }

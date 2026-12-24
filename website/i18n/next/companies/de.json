@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "Wir versprechen keine Fehlerbehebungen.",
   "companies.page_life_lts": "1.0, Langzeitunterstützung",
   "companies.page_life_lts_text": "Nur Fehlerbehebungen. Jede Langzeitlinie wird 15 Monate unterstützt. Alle 12 Monate beginnt eine neue Linie, mit 3 Monaten Überschneidung. Wir nennen kein Datum für 1.0.",
-  "companies.page_close_title": "Kostenlos starten oder mit uns sprechen"
+  "companies.page_close_title": "Kostenlos starten oder mit uns sprechen",
+  "companies.paper_support_terms": "Supportbedingungen",
+  "companies.paper_data_processing": "Datenverarbeitung",
+  "companies.paper_licences": "Lizenzen",
+  "companies.paper_lifecycle": "Lebenszyklus"
 }

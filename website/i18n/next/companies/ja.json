@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "修正は約束しません。",
   "companies.page_life_lts": "1.0、長期サポート",
   "companies.page_life_lts_text": "修正のみを提供します。各長期サポート系列のサポート期間は15か月です。12か月ごとに新しい系列が始まり、3か月の重複期間があります。1.0 の時期は示していません。",
-  "companies.page_close_title": "無料で始めるか、ご相談ください"
+  "companies.page_close_title": "無料で始めるか、ご相談ください",
+  "companies.paper_support_terms": "サポート条件",
+  "companies.paper_data_processing": "データ処理",
+  "companies.paper_licences": "ライセンス",
+  "companies.paper_lifecycle": "ライフサイクル"
 }

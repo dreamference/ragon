@@ -70,6 +70,15 @@ def test_each_page_shows_the_address_as_link_and_text(code: str) -> None:
     assert "<form" not in band and "<script" not in band
     page = (WEBSITE / code / "index.html").read_text(encoding="utf-8")
     assert f'<a href="{BUILDER.WebsiteBuilder.companies_path(code)}">' in page
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    path = BUILDER.WebsiteBuilder.companies_path(code)
+    entry = f'<a class="top-btn top-plain" href="{path}">{strings["companies.page_menu"]}</a>'
+    assert entry in page[: page.index("</header>")]
+    full = (WEBSITE / code / "companies" / "index.html").read_text(encoding="utf-8")
+    for paper in ("support-terms", "data-processing", "licences", "lifecycle"):
+        name = strings["companies.paper_" + paper.replace("-", "_")]
+        link = f'<a href="https://dreamference.ai/legal/{paper}/" hreflang="en">{name}</a>'
+        assert link in band and link in full
     assert f"{BUILDER.COMPANIES_PRICE_USD} USD" in band or str(BUILDER.COMPANIES_PRICE_USD) in band
 
 

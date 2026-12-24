@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "Nous ne promettons pas de correctifs.",
   "companies.page_life_lts": "1.0, support à long terme",
   "companies.page_life_lts_text": "Correctifs uniquement. Chaque branche à support prolongé est suivie pendant 15 mois. Une nouvelle branche commence tous les 12 mois, avec 3 mois de recouvrement. Nous ne donnons aucune date pour la 1.0.",
-  "companies.page_close_title": "Commencez gratuitement, ou parlez-nous"
+  "companies.page_close_title": "Commencez gratuitement, ou parlez-nous",
+  "companies.paper_support_terms": "Conditions du support",
+  "companies.paper_data_processing": "Traitement des données",
+  "companies.paper_licences": "Licences logicielles",
+  "companies.paper_lifecycle": "Cycle de vie"
 }

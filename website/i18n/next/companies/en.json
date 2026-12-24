@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "We do not promise fixes.",
   "companies.page_life_lts": "1.0, long-term support",
   "companies.page_life_lts_text": "Fixes only. Each long-term line is supported for 15 months. A new line starts every 12 months, with 3 months of overlap. We give no date for 1.0.",
-  "companies.page_close_title": "Start free, or talk to us"
+  "companies.page_close_title": "Start free, or talk to us",
+  "companies.paper_support_terms": "Support terms",
+  "companies.paper_data_processing": "Data processing",
+  "companies.paper_licences": "Licences",
+  "companies.paper_lifecycle": "Lifecycle"
 }

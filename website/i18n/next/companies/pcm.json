@@ -118,5 +118,9 @@
   "companies.page_life_older_text": "We no promise any fix.",
   "companies.page_life_lts": "1.0, support for long time",
   "companies.page_life_lts_text": "Na only fixes. Each long-term line get support for 15 months. One new line dey start every 12 months, with 3 months overlap. We no give any date for 1.0.",
-  "companies.page_close_title": "Start am free, or talk to us"
+  "companies.page_close_title": "Start am free, or talk to us",
+  "companies.paper_support_terms": "Support rules",
+  "companies.paper_data_processing": "How we dey handle data",
+  "companies.paper_licences": "Licence papers",
+  "companies.paper_lifecycle": "How long each version go last"
 }
