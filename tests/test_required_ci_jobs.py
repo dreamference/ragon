@@ -501,6 +501,27 @@ class TestRequiredCIJobs(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, int(status != "success"))
 
+    def test_release_build_plans_the_packaged_stop_and_revert_jobs(self) -> None:
+        """Tracker #1321: the job inventory lists both jobs under the names the workflow gives them."""
+        hosted = workflow("release-build.yml")["jobs"]
+        mac = f"build / {hosted['desktop-stop-revert-mac']['name']}"
+        windows = f"build / {hosted['desktop-stop-revert-windows']['name']}"
+        for preview, clients, build_windows in product((True, False), repeat=3):
+            inputs = release_defaults()
+            inputs.update(
+                {
+                    "build_mac_preview": preview,
+                    "build_clients": clients,
+                    "build_windows": build_windows,
+                }
+            )
+            planned = required_ci.release_build_jobs(
+                inputs, mac_engine_staged="", windows_runner_configured=False
+            )
+            with self.subTest(preview=preview, clients=clients, windows=build_windows):
+                self.assertEqual(mac in planned, preview and clients)
+                self.assertEqual(windows in planned, build_windows)
+
     def test_release_build_refuses_a_green_test_job_when_tests_were_disabled(self) -> None:
         inputs = release_defaults()
         inputs["run_tests"] = False
