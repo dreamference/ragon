@@ -110,6 +110,22 @@ mod bound_record {
         std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
     }
 
+    /// `config` with every hook command that Windows gets in base64 written out.
+    fn readable(config: &str) -> String {
+        use base64::Engine as _;
+
+        let mut parts = config.split("FromBase64String('");
+        let mut text = parts.next().unwrap().to_string();
+        for part in parts {
+            let (encoded, rest) = part.split_once('\'').unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+            let words: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            text.push_str(&String::from_utf16(&words).unwrap());
+            text.push_str(rest);
+        }
+        text
+    }
+
     #[test]
     fn a_session_registers_its_hooks_only_for_the_setup_of_this_box() {
         let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -125,7 +141,7 @@ mod bound_record {
         let start = || {
             export_setup_env_for(Some("exec"));
             register(codex.path(), false);
-            std::fs::read_to_string(&config).unwrap()
+            readable(&std::fs::read_to_string(&config).unwrap())
         };
 
         let none = start();
