@@ -45,7 +45,7 @@ NODE: Final[str] = "node"
 PIN: Final[str] = "pin"  # takes the place of `node` once that confirmed
 STEPS: Final[str] = "open"  # those that are not done yet
 REMOVAL: Final[str] = "removal"  # one removal of a node, of all it ever had
-# How long the other nodes may take for the new list; those that miss it get it from the daily run.
+# How long the other nodes may take for the new list; the daily run repeats it to those that miss it.
 SEND_S: Final[float] = 30.0
 # How long a pairing may take. Until then an open removal waits for it.
 PAIRING_S: Final[float] = 600.0
@@ -289,11 +289,17 @@ class RemovedNodes:
             ValueError: As before.
         """
         from dreamference.node.node_pool_check import NodePoolCheck
+        from dreamference.node.old_way_nodes import OldWayNodes
 
         missed: list[str] = []
         due = [each for each in removals if LIST in each[STEPS]]
         if due:
-            others = [each for each in NodePairing.paired() if NodePairing.is_member(each["node"])]
+            # One that works the old way has no certificate and no list (FRONTDOOR R57).
+            others = [
+                each
+                for each in NodePairing.paired()
+                if NodePairing.is_member(each["node"]) and not OldWayNodes.waits(each)
+            ]
             sent = NodePoolCheck.each(
                 {each["node"]: partial(NodeCertificate.ensure, each) for each in others}, SEND_S
             )
