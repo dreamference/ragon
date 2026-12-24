@@ -1664,13 +1664,13 @@ def test_an_older_setup_whose_peer_is_not_one_paired_node_keeps_the_pairing(
         "run",
         lambda *a, **k: asked.append(a) or subprocess.CompletedProcess([], 0, "", ""),
     )
-    assert not NodePairing.remove(names[0])
+    assert not NodePairing.remove("a" * 32)
     out = capsys.readouterr().out
     assert "ragon-admin advisor remove" in out and out.count("\n") == 1
     assert windows_scm.running and NodePairing.record_path("a" * 32).exists()
     assert asked == []  # so the other node keeps the pairing too
     assert run(env, "remove") == 0  # what the sentence says
-    assert NodePairing.remove(names[0]) and len(asked) == 1
+    assert NodePairing.remove("a" * 32) and len(asked) == 1
 
 
 def test_an_incoming_unpair_of_an_older_setup_tells_how_to_finish(

@@ -957,6 +957,48 @@ def test_a_reinstalled_machine_pairs_again_after_the_command_the_refusal_names(
     assert NodePairing.pin_host_keys(NODE_ID, [new])
 
 
+TWIN_ID = "0a1b2c3d-0000-4000-8000-00000000abce"
+
+
+@pytest.mark.parametrize("options", [[], ["--local-only"], ["--yes"], ["--yes", "--wipe"]])
+@pytest.mark.parametrize("wanted", ["spark-2", "SPARK-2", "0a1b2c3d", "10.0.0.2"])
+def test_a_name_that_fits_two_nodes_removes_neither_and_names_both(
+    paired, store, monkeypatch, capsys, options, wanted
+):
+    """#1964: the first of the two was removed."""
+    from dreamference.accounts import accounts_enterprise_admin, accounts_store  # noqa: F401
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    monkeypatch.setattr(accounts_store, "AccountsStore", lambda: store)
+    twin = {**NodePairing.stored(NODE_ID), "node": TWIN_ID}
+    if wanted == "10.0.0.2":  # what one is called is where the other one is
+        twin |= {"name": wanted, "address": "10.0.0.3"}
+    NodePairing._save(twin)
+    paths = [NodePairing.record_path(node) for node in (NODE_ID, TWIN_ID)]
+    before = [path.read_bytes() for path in paths]
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(["node", "remove", wanted, *options])
+    said = capsys.readouterr().out
+    assert exited.value.code == 1 and "nothing was removed" in said
+    assert all(f"`ragon-admin node remove {node}`" in said for node in (NODE_ID, TWIN_ID))
+    assert not NodePairing.remove(wanted)
+    said = capsys.readouterr().out
+    assert said.count("\n") == 1 and NODE_ID in said and TWIN_ID in said
+    assert paired == [] and _key_live(store)
+    assert [path.read_bytes() for path in paths] == before
+
+
+def test_an_id_removes_its_node_whatever_the_others_are_called(paired, store):
+    """#1964: a whole id is one node's, also when it is the name of another node."""
+    NodePairing._save({**NodePairing.stored(NODE_ID), "node": TWIN_ID, "name": NODE_ID})
+    assert NodeRemove.remove(NODE_ID, store, local_only=True)["removed"]
+    assert NodePairing.stored(NODE_ID) is None and NodePairing.stored(TWIN_ID) is not None
+    NodePairing._save({"node": "b" * 32, "name": "house"})
+    NodePairing._save({"node": "house-2", "name": "b" * 32})
+    assert NodeRemove.remove("b" * 32, store, local_only=True)["removed"]
+    assert NodePairing.stored("b" * 32) is None and NodePairing.stored("house-2") is not None
+
+
 def _host_keys(count: int) -> list[str]:
     head = b"\0\0\0\x0bssh-ed25519\0\0\0 "
     keys = (base64.b64encode(head + bytes([n]) * 32).decode() for n in range(1, count + 1))
