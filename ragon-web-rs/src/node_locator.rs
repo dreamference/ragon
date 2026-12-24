@@ -2464,6 +2464,9 @@ mod tests {
         for other in [
             answer(r#"{"node_id": "a", "primary_id": "a"}"#),
             answer(r#"{"follows": null}"#),
+            // It says that it follows nobody: whose accounts it names does not count.
+            answer(r#"{"node_id": "b", "primary_id": "11111111-aaaa", "follows": null}"#),
+            answer(r#"{"node_id": "b", "primary_id": "11111111-aaaa", "follows": ""}"#),
             answer(r#"{"node_id": "b", "follows": "a/b"}"#),
             "HTTP/1.1 404 Not Found\r\n\r\n{\"follows\": \"a\"}".to_string(),
         ] {
