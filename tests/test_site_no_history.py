@@ -227,8 +227,13 @@ class _VisibleCopyParser(HTMLParser):
             self.chunks.append(data)
 
 
+# The owner ruled one version on the site: paid support starts with a named release (#2261).
+SUPPORT_FROM_KEY: Final[str] = "companies.available"
+SUPPORT_FROM_RE: Final[re.Pattern[str]] = re.compile(r'<p class="companies-when">[^<]*</p>')
+
+
 def _extract_page_copy_without_release_badge(page_html: str) -> str:
-    stripped = RELEASE_BADGE_RE.sub("", page_html, count=1)
+    stripped = SUPPORT_FROM_RE.sub("", RELEASE_BADGE_RE.sub("", page_html, count=1))
     parser = _VisibleCopyParser()
     parser.feed(stripped)
     return "\n".join(parser.chunks)
@@ -263,6 +268,8 @@ def test_no_novelty_or_history_remarks_in_any_i18n_file() -> None:
         data = json.loads(path.read_text(encoding="utf-8"))
         rel = path.relative_to(ROOT).as_posix()
         for key, value in data.items():
+            if key == SUPPORT_FROM_KEY:
+                continue
             plain = html.unescape(re.sub(r"<[^>]+>", " ", value))
             for hit in _find_violations(plain):
                 problems.append(f"{rel}:{key} -> {hit}")
