@@ -760,12 +760,8 @@ pub(crate) fn node_files() -> Result<NodeFiles, String> {
 fn serve_certificate(operation: &str) -> i32 {
     match node_files() {
         Ok(files) => {
-            let code = files.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr());
-            if code == 0 && operation == cluster_certificate::INSTALL_OPERATION {
-                // The primary passes these lines on to the person who pairs.
-                open_web_servers(&files).iter().for_each(|line| eprintln!("{line}"));
-            }
-            code
+            let serve = |files: &NodeFiles| files.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr());
+            serve_and_name(operation, &files, serve, still_open, &mut std::io::stderr())
         }
         Err(reason) => {
             eprintln!("{reason}");
@@ -774,13 +770,27 @@ fn serve_certificate(operation: &str) -> i32 {
     }
 }
 
-/// A line for each web server of this machine that did not close although the node is paired
-/// ([`ragon_web_server::old_servers`]); none for a node that is not.
-pub(crate) fn open_web_servers(files: &NodeFiles) -> Vec<String> {
-    match (files.certified(), ragon_airgapped::codex_home()) {
-        (Ok(true), Some(home)) => ragon_web_server::old_servers::open_here(&ragon_web_server::auth::state_dir(&home)),
-        _ => Vec::new(),
+/// `serve`, and after an installed certificate the web servers that did not close: the primary passes
+/// these lines on to the person who pairs.
+fn serve_and_name(operation: &str, files: &NodeFiles, serve: impl FnOnce(&NodeFiles) -> i32, open: fn() -> Vec<String>, err: &mut dyn std::io::Write) -> i32 {
+    let code = serve(files);
+    if code == 0 && operation == cluster_certificate::INSTALL_OPERATION {
+        for line in open_web_servers(files, open) {
+            let _ = writeln!(err, "{line}");
+        }
     }
+    code
+}
+
+/// What `open` says of this machine's web servers when the node is paired; nothing when it is not.
+pub(crate) fn open_web_servers(files: &NodeFiles, open: fn() -> Vec<String>) -> Vec<String> {
+    if files.certified() == Ok(true) { open() } else { Vec::new() }
+}
+
+/// A line for each web server of this machine that did not close ([`ragon_web_server::old_servers`]).
+pub(crate) fn still_open() -> Vec<String> {
+    let home = ragon_airgapped::codex_home().unwrap_or_default();
+    ragon_web_server::old_servers::open_here(&ragon_web_server::auth::state_dir(&home))
 }
 
 /// `model-receive <key> <bytes>`: the copy on standard input, into the service's models folder
@@ -1024,6 +1034,25 @@ mod tests {
     use super::*;
 
     const KEY: &str = "ssh-ed25519 AAAAfirst a";
+
+    /// #1486: a web server that was started before an update does not read that the node is paired.
+    #[test]
+    fn a_pairing_names_the_web_servers_that_stay_open() {
+        let home = tempfile::tempdir().unwrap();
+        let files = NodeFiles::Own(home.path().into(), None);
+        let said = |operation: &str, code: i32| {
+            let mut err = Vec::new();
+            assert_eq!(serve_and_name(operation, &files, |_| code, || vec!["an open server".into()], &mut err), code);
+            String::from_utf8(err).unwrap()
+        };
+        assert_eq!(said("certificate-install", 0), "", "the primary took the certificate back: nothing has to close");
+        let folder = cluster_certificate::directory(home.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        [cluster_certificate::NODE_FILE, cluster_certificate::TRUST_FILE].iter().for_each(|name| std::fs::write(folder.join(name), "held").unwrap());
+        assert_eq!(said("certificate-install", 0), "an open server\n");
+        assert_eq!(said("certificate-install", 1), "", "nothing was installed");
+        assert_eq!(said("certificate-read", 0), "");
+    }
 
     #[test]
     fn pair_asks_a_linux_node_through_ragon_admin_and_a_windows_node_through_ragon() {
