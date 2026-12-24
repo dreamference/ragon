@@ -198,25 +198,28 @@ class ScoopManifestTests(unittest.TestCase):
 
         real_base64 = shutil.which("base64")
         assert real_base64 is not None
-        bsd_bin = self.work / "bsd-bin"
-        bsd_bin.mkdir()
-        bsd_base64 = bsd_bin / "base64"
-        bsd_base64.write_text(
-            "#!/bin/sh\n"
-            'if [ "${1:-}" = "-w0" ]; then\n'
-            '  echo "base64: invalid option -- w" >&2\n'
-            "  exit 64\n"
-            "fi\n"
-            f'exec "{real_base64}" "$@"\n',
-            encoding="utf-8",
-        )
-        bsd_base64.chmod(0o755)
-        bsd_path = f"{bsd_bin}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
-        with (
-            patch.dict(os.environ, {"PATH": bsd_path}),
-            self.assertRaisesRegex(unittest.SkipTest, "GNU base64 -w0"),
-        ):
-            self.test_publishes_signed_hashes_and_executable_names()
+        # Older BSD tools refuse -w0; newer ones take it on stdin but refuse a file name.
+        for name, refused in (("flag", '[ "${1:-}" = "-w0" ]'), ("file", '[ "$#" -gt 1 ]')):
+            with self.subTest(refuses=name):
+                bsd_bin = self.work / f"bsd-{name}"
+                bsd_bin.mkdir()
+                bsd_base64 = bsd_bin / "base64"
+                bsd_base64.write_text(
+                    "#!/bin/sh\n"
+                    f"if {refused}; then\n"
+                    '  echo "base64: invalid argument" >&2\n'
+                    "  exit 64\n"
+                    "fi\n"
+                    f'exec "{real_base64}" "$@"\n',
+                    encoding="utf-8",
+                )
+                bsd_base64.chmod(0o755)
+                bsd_path = f"{bsd_bin}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+                with (
+                    patch.dict(os.environ, {"PATH": bsd_path}),
+                    self.assertRaisesRegex(unittest.SkipTest, "GNU base64 -w0"),
+                ):
+                    self.test_publishes_signed_hashes_and_executable_names()
 
 
 if __name__ == "__main__":
