@@ -1210,6 +1210,23 @@ if [ "$1 $2" = "node request" ]; then
     exit "${FAKE_REQUEST_EXIT:-0}"
 fi
 """
+# As above, with the key where the installed daemon keeps it, in a folder closed to the person here.
+DAEMON_KEEPS = JOIN_LAUNCHER.replace(
+    b"""[ "${FAKE_REQUEST_EXIT:-0}" = 0 ] && echo key > "$HOME/.config/dreamference/primary-jwt.pub.pem"
+""",
+    b"""if [ "${FAKE_FOLLOWS:-0}" = 1 ]; then
+        kept="$RAGON_MAC_STATE/node/.config/dreamference"
+        mkdir -p "$kept" && echo key > "$kept/primary-jwt.pub.pem" && chmod 0 "$kept"
+    fi
+""",
+)
+# Root sees into that folder, and it is closed again afterwards.
+ROOT_SEES = MAC_SUDO.replace(
+    'exec "$@"',
+    """kept="$RAGON_MAC_STATE/node/.config/dreamference"
+[ -d "$kept" ] || exec "$@"
+chmod 700 "$kept"; "$@"; code=$?; chmod 0 "$kept"; exit $code""",
+)
 REQUEST = "node request --join --switched-on"
 BY_HAND = "run `ragon node request --switched-on` here"
 
@@ -1379,6 +1396,65 @@ def test_a_stopped_add_to_my_cluster_goes_on_on_a_mac(
     assert WORDS["question"] not in again.stdout
     assert pairing_calls(tmp_path) == [REQUEST]
     assert saved(tmp_path, "joins-cluster") is None
+
+
+@pytest.mark.parametrize(
+    ("code", "stopped"),
+    [("0", False), ("1", False), ("1", True)],
+    ids=["complete", "certificate to come", "paired since"],
+)
+def test_a_mac_whose_daemon_keeps_the_primarys_key_ends_the_join(
+    tmp_path, release_server, remote_login, monkeypatch, code, stopped
+):
+    """Tracker #1568: the key is in the daemon's folder, which the person here cannot look into."""
+    assert b"FAKE_FOLLOWS" in DAEMON_KEEPS and "chmod 700" in ROOT_SEES
+    monkeypatch.setitem(base.FAKE_TOOLS, "sudo", ROOT_SEES)
+    remote_login[0].write_text("on\n")
+    release = mac_release(launcher=DAEMON_KEEPS)
+    kept = tmp_path / "mac/state-root/node/.config/dreamference"
+
+    def run(**extra):
+        kind = "" if saved(tmp_path, "joins-cluster") is not None else "2\n"
+        return installed(
+            tmp_path,
+            release_server,
+            "--no-model",
+            release=release,
+            kind=kind,
+            terminal_input="",
+            **extra,
+        )
+
+    try:
+        if stopped:
+            # Not approved in this run, and by the command it names afterwards.
+            waits = run(FAKE_REQUEST_EXIT="1")
+            assert BY_HAND in waits.stdout and saved(tmp_path, "joins-cluster") is not None
+            kept.mkdir(parents=True)
+            (kept / "primary-jwt.pub.pem").write_text("key\n")
+            kept.chmod(0)
+        result = run(FAKE_REQUEST_EXIT=code, FAKE_FOLLOWS="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert pairing_calls(tmp_path) == [REQUEST]
+        assert saved(tmp_path, "joins-cluster") is None and "Going on with" not in result.stdout
+        assert saved(tmp_path, "install-kind") == "join\n" and BY_HAND not in result.stdout
+        renew = "ragon-admin node certificates --renew" in result.stdout
+        assert renew == (code == "1" and not stopped)
+        # The last line agrees with the steps above it.
+        assert ("works for its primary once the certificate" in result.stdout) == renew
+        assert ("This machine works for its primary now" in result.stdout) != renew
+        assert "works alone until it is added" not in result.stdout
+        assert ("This Mac was added to the cluster." in result.stdout) == stopped
+        # The access to the folder is as the daemon left it.
+        assert kept.stat().st_mode & 0o777 == 0
+        # Nothing is left to go on with.
+        again = run()
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert "Going on with" not in again.stdout and WORDS["question"] not in again.stdout
+        assert pairing_calls(tmp_path) == [REQUEST]
+    finally:
+        if kept.exists():
+            kept.chmod(0o700)
 
 
 def test_the_way_out_of_a_join_that_a_mac_names_works(tmp_path, release_server, remote_login):

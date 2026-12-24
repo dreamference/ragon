@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "लॉग आउटपुट",
   "admin.jobs.jobsText.noLogYet": "अद्याप कोणतेही लॉग आउटपुट नोंदवलेले नाही.",
+  "admin.jobs.jobsText.noLogKept": "या कामाचा लॉग ठेवला जात नाही.",
   "admin.jobs.jobsText.loadingDetails": "कामाचा तपशील लोड होत आहे…",
   "admin.jobs.jobsText.cancellingNotice": "रद्द होत आहे… नोडने काम युनिट थांबवण्याची प्रतीक्षा करत आहे.",
   "admin.jobs.jobsText.cancelFailed": "काम रद्द करता आले नाही.",

@@ -413,6 +413,38 @@ function Test-InstallKind {
             Check "hears that the admin approved" ($Said -join "|").EndsWith("|This PC was added to the cluster.") $true
             Check "and its answer is done with" (Test-Path -LiteralPath $Joining) $false
         }
+        # tracker #1568: the installer's own look, not a stand-in, wherever the key is kept.
+        $Hook = $Tree.Find({ param($Node) $Node -is [Management.Automation.Language.HashtableAst] -and
+            @($Node.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq "Paired" }).Count -eq 1 }, $true)
+        $Body = @($Hook.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq "Paired" })[0].Item2.Extent.Text
+        $Real = $Control.Clone(); $Real.Paired = [scriptblock]::Create($Body.Trim().Substring(1).TrimEnd("}"))
+        $NodePaths = @{ NodeState = (Join-Path $Folder "ProgramData\Ragon\node") }
+        $Profile1 = Join-Path $Folder "RagonJob"
+        $Account = $null
+        function Get-LocalUser { $Account }
+        function Get-ItemProperty { @{ ProfileImagePath = $Profile1 } }
+        $User = @{ SID = @{ Value = "S-1-5-21-1" } }
+        foreach ($Case in @(@("the service", $NodePaths.NodeState, $null), @("the service, beside the account", $NodePaths.NodeState, $User), @("the job account", $Profile1, $User))) {
+            $Account = $Case[2]
+            $Key = Join-Path $Case[1] ".config\dreamference\primary-jwt.pub.pem"
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Key) | Out-Null
+            [IO.File]::WriteAllText($Joining, "join"); & $Reply @(); $State.Code = 1
+            Check "no key with $($Case[0]): not paired" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Real $Joining) "join"
+            Check "and the join goes on without $($Case[0])" ("$(Test-Path -LiteralPath $Joining) $(($Said -join '|') -match 'was added')") "True False"
+            [IO.File]::WriteAllText($Key, "key"); & $Reply @()
+            Check "a key with $($Case[0]) ends the join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Real $Joining) "join"
+            Check "$($Case[0]): it says so, and what is missing" ("$(Test-Path -LiteralPath $Joining) $($Said -contains 'This PC was added to the cluster.') $(($Said -join '|') -match 'certificates --renew')") "False True True"
+            [IO.File]::WriteAllText($Joining, "join"); & $Reply @()
+            Check "$($Case[0]): the next run goes on with nothing" ($null -eq (Get-NodeInstallKind $Real $Joining $true)) $true
+            Check "$($Case[0]): and keeps no answer" ("$(Test-Path -LiteralPath $Joining) $($Said.Count)") "False 0"
+            # Closed to whoever installs, as the service writes it: there all the same.
+            if ($env:SystemRoot) {
+                & "$env:SystemRoot\System32\icacls.exe" $Key /inheritance:r /grant:r "*S-1-5-18:(F)" | Out-Null
+                Check "$($Case[0]): a closed key counts" (& $Real.Paired) $true
+            }
+            Remove-Item -Force -LiteralPath $Key
+        }
+
         [IO.File]::WriteAllText($Joining, "join"); $State.Code = 4; $State.Paired = $false
         Check "a first machine after all" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "first"
         Check "is not a join at the next run" (Test-Path -LiteralPath $Joining) $false
@@ -466,6 +498,7 @@ try {
     $Loose = New-Object Collections.ArrayList
     $Running = New-Object Collections.ArrayList
     $Users = New-Object Collections.ArrayList
+    $JobServices = @{}
     [void]$Users.Add("CodexSandboxOffline"); [void]$Users.Add("CodexSandboxOnline")
     $Hooks = @{
         UserExists = { param($Name) $Users -contains $Name }.GetNewClosure()
@@ -475,6 +508,8 @@ try {
         RemovePath = { param($Dir) [void]$Calls.Add("removepath $Dir") }.GetNewClosure()
         RestartSshd = { [void]$Calls.Add("restartsshd") }.GetNewClosure()
         RevokeCounters = { param($Service) [void]$Calls.Add("revokecounters $Service") }.GetNewClosure()
+        # What is registered as the job service: the entry in $JobServices, or none.
+        JobService = { param($Name) $JobServices[$Name] }.GetNewClosure()
         RemoveNightTask = { [void]$Calls.Add("removenighttask") }.GetNewClosure()
         # Never the machine's own firewall: a real node's rules carry the same names.
         RemoveFirewall = { param($Names) [void]$Calls.Add("removefirewall $($Names -join ',')") }.GetNewClosure()
@@ -683,6 +718,7 @@ try {
     Check "weights are kept without -RemoveData" (Test-Path (Join-Path $P.Models "weights.bin")) $true
     Check "the sshd block is gone" ([IO.File]::ReadAllText($Sshd)) $SshdOriginal
     Check "the supervisor's uninstall ran" (@(Read-Log | Where-Object { $_ -like "ragon server uninstall --name ragon-node*" }).Count) 1
+    Check "and the five firewall rules go after it too: an older ragon.exe does not know them all" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP,Ragon-Node-ragon-node-Front,Ragon-Node-ragon-node-Link") $true
     Check "the job account was removed" ($Users -contains "RagonJob") $false
     Check "the junction and its folder are gone, the program folder with it" ((Test-Path $P.LinkRoot) -or (Test-Path $P.Bin)) $false
     Check "the PATH entry was removed" ($Calls -contains "removepath $($P.LinkBin)") $true
@@ -948,10 +984,37 @@ try {
     Install-RagonNode $P6 "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
     Reset-Log
     $env:FAKE_RAGON_EXIT = "5"
+    $JobServices["ragon-node-jobs"] = @{ Line = "C:\other\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\j"; Account = "NT SERVICE\ragon-node-jobs" }
     Uninstall-RagonNode $P6 $Tools $Hooks "" $true | Out-Null
     Remove-Item Env:\FAKE_RAGON_EXIT
+    Check "the fallback uninstall leaves another program's ragon-node-jobs service alone" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-jobs" }).Count) 0
+    $PQ = New-Prefix "fallback-jobs"
+    Install-RagonNode $PQ "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
+    $env:FAKE_RAGON_EXIT = "5"
+    $JobServices["ragon-node-jobs"] = @{ Line = "`"$($PQ.Root)\current\bin\ragon.exe`" server job runner --service ragon-node-jobs --jobs-dir C:\j"; Account = "NT SERVICE\ragon-node-jobs" }
+    Uninstall-RagonNode $PQ $Tools $Hooks "" $true | Out-Null
+    Remove-Item Env:\FAKE_RAGON_EXIT
+    $JobServices.Clear()
+    Check "and stops and deletes the node's own" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-jobs" }).Count) 2
+    # The ragon.exe of a rolled back node succeeds and leaves the service it does not know.
+    $PO = New-Prefix "rolled-back-jobs"
+    Install-RagonNode $PO "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
+    Remove-Item -Force $Log -ErrorAction SilentlyContinue
+    $JobServices["ragon-node-jobs"] = @{ Line = "`"$($PO.Root)\current\bin\ragon.exe`" server job runner --service ragon-node-jobs --jobs-dir C:\j"; Account = "NT SERVICE\ragon-node-jobs" }
+    Uninstall-RagonNode $PO $Tools $Hooks "" $true | Out-Null
+    $JobServices.Clear()
+    Check "also after ragon's own uninstall" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-jobs" }).Count) 2
+    $JobTable = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "..\..\ragon-rs\supervisor\tests\job-service-cases.json") | ConvertFrom-Json
+    foreach ($Case in $JobTable.cases) {
+        $Has = @($Case.PSObject.Properties.Name)
+        $CaseService = if ($Has -contains "service") { $Case.service } else { "ragon-node" }
+        $CaseProgram = if ($Has -contains "program") { $Case.program } else { "C:\Program Files\Ragon\current\bin\ragon.exe" }
+        $CaseLine = if ($Has -contains "line") { $Case.line } else { $JobTable.cases[0].line }
+        $CaseAccount = if ($Has -contains "account") { $Case.account } else { "NT SERVICE\ragon-node-jobs" }
+        Check "whose job service it is: $($Case.case)" (Test-NodeJobService $CaseService $CaseProgram $CaseLine $CaseAccount) $Case.ours
+    }
     Check "the fallback uninstall revokes the service's Performance Monitor Users membership" ($Calls -contains "revokecounters ragon-node") $true
-    Check "and removes the three firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP") $true
+    Check "and removes the five firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP,Ragon-Node-ragon-node-Front,Ragon-Node-ragon-node-Link") $true
     Reset-Log
     Check "the service SID is the one Windows computes" (Get-NodeServiceSid "ragon-node") "S-1-5-80-3518135819-602812445-1188497144-4013863811-1379065690"
     # --- SSH consent comes last: a late failure leaves SSH as it was (#376) ---

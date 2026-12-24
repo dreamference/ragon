@@ -67,7 +67,8 @@ wait after the single guarded model-start attempt.
 
 W-B1 is the crate's `service` module: the systemd, launchd and Windows service definitions with
 their install and removal steps. With the switch off, or away from the confirmed primary, the
-install does nothing. The program exists (W-D), but no release ships it yet, so no installer calls it.
+install does nothing. The Linux releases bring the program (W-D) beside `ragon`; nothing starts it by
+itself, and no installer calls it. A Mac and Windows have no release of it yet.
 
 W-C1 is the crate's `manifest`, `repair`, `reclaim` and `shared` modules, behind the same switch.
 `Repairs` decides what may be done, for the sample and once more right before the action. A
@@ -108,6 +109,11 @@ the current incident and the alerts, without an account name.
   reads and repairs through W-C's `Machine`. Elsewhere it alerts only: every reading is `Unknown`, so
   the page says "waiting", never "healthy", and every repair is refused. A role file that cannot be read is an unknown role: no page and
   no alert. `test-alert` leaves a request in the watchdog's folder, and the running program sends it.
+- **Install, on Linux.** After `setup`, `sudo ~/.local/share/dreamference/ragon/bin/ragon-primary-watchdog
+  install` copies the program to `/usr/local/lib/ragon`, where only root can change it, and starts the
+  service. With the switch off, or away from the primary, it refuses and changes nothing. An update of
+  Ragon does not renew that copy: run `install` again. `uninstall` removes the service and the copy, and
+  with `--purge` the key, the recipients and the ledger too. `ragon uninstall` calls it first.
 - **Setup.** `ragon-primary-watchdog setup --home DIR` takes `{"sender": …, "recipients": …}` on
   standard input, each part in the form of its file below. It refuses what the sender would refuse,
   never repeats its input, and creates the folder (0700), both files (0600) and the ledger. Later,

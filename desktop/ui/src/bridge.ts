@@ -557,6 +557,8 @@ export interface QuickStatus {
   shortcut: string;
   registered: boolean;
   problem: string | null;
+  /** Which of Ragon's own reasons `problem` is; null for an error of the system's own. */
+  code: "keys" | "wayland" | "taken" | null;
 }
 export const quickStatus = () => send<QuickStatus>({ type: "quick/status" });
 

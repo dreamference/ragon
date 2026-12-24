@@ -116,7 +116,7 @@ const data = Buffer.from("sample").toString("base64");
 const relative = "fixture";
 const bounds = { x: 1, y: 2, width: 3, height: 4 };
 const site = "https://example.invalid/";
-const quick = { on: false, shortcut: DEFAULT_SHORTCUT, registered: false, problem: null };
+const quick = { on: false, shortcut: DEFAULT_SHORTCUT, registered: false, problem: null, code: null };
 const terminal = { processId: "terminal-fixture", threadId: thread, cwd: relative, title: "Test", exitCode: null };
 
 const adminTarget = { url: "https://admin.example.invalid", nodeId: "223e4567-e89b-42d3-a456-426614174111", token: "fixture" };

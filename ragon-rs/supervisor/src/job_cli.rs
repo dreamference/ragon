@@ -10,7 +10,7 @@
 //! - `exec [--sandbox none|unelevated] [--ragon P] [--permission-profile N] <id>` runs one job
 //!   (the runner starts it in the job's Job Object);
 //! - `runner [--once]` runs the queue in this process (the supervisor runs it as a thread with
-//!   `server run --jobs-dir D`);
+//!   `server run --jobs-dir D`, not on Windows); `--service NAME` runs it as that Windows service (src/job_service.rs);
 //! - `prune` removes the jobs whose keep is over.
 
 use std::io::{Read, Write};
@@ -25,7 +25,7 @@ use crate::json::{self, Value};
 
 const USAGE: &str = "usage: server job <submit|list|status|logs|fetched|cancel|exec|runner|prune> \
 [--jobs-dir D] [--offset N] [--follow] [--once] [--sandbox none|unelevated|seatbelt] [--ragon P] \
-[--permission-profile N] [--xcode-select P] [--socket P] [--job-uid UID] [<id>]";
+[--permission-profile N] [--service NAME] [--xcode-select P] [--socket P] [--job-uid UID] [<id>]";
 
 /// The Mac node's jobs folder (specs/DREAMFERENCE_MAC_NODE.md §4.5).
 pub const MAC_JOBS_DIR: &str = "/Library/Application Support/Ragon/jobs";
@@ -72,6 +72,7 @@ struct JobOptions {
     offset: u64,
     follow: bool,
     once: bool,
+    service: Option<String>,
     sandbox: Option<String>,
     ragon: Option<PathBuf>,
     profile: Option<String>,
@@ -91,6 +92,7 @@ fn parse(args: &[String]) -> Result<JobOptions, String> {
             "--offset" => opts.offset = value("--offset")?.parse().map_err(|_| "--offset needs a number".to_string())?,
             "--follow" | "-f" => opts.follow = true,
             "--once" => opts.once = true,
+            "--service" => opts.service = Some(value("--service")?),
             "--sandbox" => opts.sandbox = Some(value("--sandbox")?),
             "--ragon" => opts.ragon = Some(PathBuf::from(value("--ragon")?)),
             "--permission-profile" => opts.profile = Some(value("--permission-profile")?),
@@ -292,6 +294,24 @@ fn runner(store: Store, opts: &JobOptions) -> i32 {
                 return 0;
             }
             std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    if let Some(name) = &opts.service {
+        #[cfg(windows)]
+        {
+            let body = Box::new(move |stop: std::sync::Arc<AtomicBool>| {
+                runner.run(&stop);
+                0
+            });
+            return crate::windows_service::run_as_service(name, body).unwrap_or_else(|e| {
+                eprintln!("server job runner --service: not started by the service manager: {e}");
+                1
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            eprintln!("server job runner --service {name} is Windows only");
+            return 2;
         }
     }
     let stop = AtomicBool::new(false);

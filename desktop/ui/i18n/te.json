@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "లాగ్ అవుట్‌పుట్",
   "admin.jobs.jobsText.noLogYet": "ఇంకా ఎలాంటి లాగ్ అవుట్‌పుట్ నమోదు కాలేదు.",
+  "admin.jobs.jobsText.noLogKept": "ఈ జాబ్‌కు లాగ్ ఉంచబడదు.",
   "admin.jobs.jobsText.loadingDetails": "జాబ్ వివరాలు లోడ్ అవుతున్నాయి…",
   "admin.jobs.jobsText.cancellingNotice": "రద్దు అవుతోంది… నోడ్ జాబ్ యూనిట్‌ను ఆపే వరకు వేచి ఉంది.",
   "admin.jobs.jobsText.cancelFailed": "జాబ్‌ను రద్దు చేయలేకపోయాము.",

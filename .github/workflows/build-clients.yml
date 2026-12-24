@@ -343,6 +343,20 @@ jobs:
           RAGON_SANDBOX_TEST="$RAGON_BIN/ragon" RAGON_RELEASE_GATE=1 \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
             cargo test --release --manifest-path "$RAGON_EXPORT/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
+      # The three automations crates, and the smoke that registers a LaunchAgent under a label of its
+      # own and sees one run recorded (tracker #294). It needs an Aqua session, as the drill above.
+      # The grep fails the job when the smoke was filtered out or renamed.
+      - name: Automations crates and their launchd smoke
+        if: ${{ !cancelled() && runner.os == 'macOS' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 30
+        run: |
+          set -o pipefail
+          . "$RUNNER_TEMP/launcher-test-env"
+          export CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone"
+          for crate in automations automations-runner automations-sched; do
+            cargo test --release --manifest-path "$RAGON_EXPORT/ragon/$crate/Cargo.toml" 2>&1 | tee "$RUNNER_TEMP/$crate.log"
+          done
+          grep -q '^test macos_launchd_registration_records_one_run \.\.\. ok$' "$RUNNER_TEMP/automations-sched.log"
       - name: Remove the Developer ID
         if: ${{ always() && steps.apple.outputs.sign == 'true' }}
         run: scripts/macos/remove_identity.sh

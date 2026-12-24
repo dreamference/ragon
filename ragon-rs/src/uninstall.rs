@@ -485,6 +485,7 @@ mod platform {
             system_trust: crate::remote_join::system_store()
                 .as_ref()
                 .and_then(crate::remote_join::untrust_lines),
+            watchdog: watchdog_program(),
         };
         run_with_paths(ragon_node_locator::home_dir().as_deref(), options, bin, codex_home, paths)
     }
@@ -494,6 +495,37 @@ mod platform {
         state_home: Option<PathBuf>,
         venv: Option<PathBuf>,
         system_trust: Option<(String, String)>,
+        /// Root's copy of the primary's watchdog, and the program that gives root's rights.
+        watchdog: Option<(PathBuf, PathBuf)>,
+    }
+
+    fn watchdog_program() -> Option<(PathBuf, PathBuf)> {
+        #[cfg(target_os = "linux")]
+        let program = Some(PathBuf::from(ragon_primary_watchdog::service::PROGRAM));
+        #[cfg(not(target_os = "linux"))]
+        let program: Option<PathBuf> = None;
+        program
+            .filter(|program| program.is_file())
+            .map(|program| ("sudo".into(), program))
+    }
+
+    /// The watchdog removes its own service. With `--yes` nothing is asked: a sudo that wants a
+    /// password is a refused one.
+    fn remove_watchdog(sudo: &Path, program: &Path, options: &Options) -> Option<String> {
+        let purge = options.purge.then_some("--purge");
+        let done = std::process::Command::new(sudo)
+            .args(options.yes.then_some("-n"))
+            .arg(program)
+            .arg("uninstall")
+            .args(purge)
+            .status();
+        let why = match done {
+            Ok(status) if status.success() => return None,
+            Ok(_) => "it was not removed".to_string(),
+            Err(error) => error.to_string(),
+        };
+        let words = format!("sudo {} uninstall {}", program.display(), purge.unwrap_or_default());
+        Some(format!("the primary's watchdog: {why}; remove it with: {}", words.trim_end()))
     }
 
     fn env_path(name: &str) -> Option<PathBuf> {
@@ -618,6 +650,13 @@ mod platform {
         run_with_paths(home, options, bin, codex_home, UninstallPaths::default())
     }
 
+    /// The same with a watchdog and a `sudo` of the caller's.
+    #[cfg(test)]
+    pub fn run_with_watchdog(home: &Path, options: &Options, bin: &Path, watchdog: (PathBuf, PathBuf)) -> i32 {
+        let paths = UninstallPaths { watchdog: Some(watchdog), ..UninstallPaths::default() };
+        run_with_paths(Some(home), options, bin, Some(&home.join(".ragon")), paths)
+    }
+
     fn run_with_paths(
         home: Option<&Path>,
         options: &Options,
@@ -707,11 +746,18 @@ mod platform {
         if let Some((line, _)) = &untrust {
             plan.push(line.clone());
         }
+        if let Some((_, program)) = &paths.watchdog {
+            plan.push(format!("the primary's watchdog and its service ({} uninstall, which asks for sudo)", program.display()));
+        }
         if let Some(code) = go_ahead(&plan, options.yes) {
             return code;
         }
 
         let mut left = Vec::new();
+        // First: it would start the services below again.
+        if let Some((sudo, program)) = &paths.watchdog {
+            left.extend(remove_watchdog(sudo, program, options));
+        }
         if let Some((venv, admin, link)) = &node {
             left.extend(stop_node(admin, options.yes));
             // The link only when it is ragon-admin's: a real file of the user's stays.
@@ -783,7 +829,7 @@ mod platform {
 #[cfg(not(windows))]
 pub use platform::run_at;
 #[cfg(all(test, not(windows)))]
-use platform::{DOOR_BY_HAND, stop_node};
+use platform::{DOOR_BY_HAND, run_with_watchdog, stop_node};
 
 /// The line that names the desktop app `ragon uninstall` leaves, and how to remove it by hand.
 #[cfg(not(windows))]
@@ -1373,6 +1419,28 @@ mod tests {
         std::fs::remove_file(home.join("admin.log")).unwrap();
         assert_eq!(tree(&home), [".cache/dreamference/models/weights.bin", ".ragon/config.toml"]);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The watchdog goes before the services that it would start again, through its own uninstall.
+    #[cfg(unix)]
+    #[test]
+    fn the_primarys_watchdog_is_removed_first_and_one_that_stays_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        for (name, purge, code) in [("watched", false, 0), ("watched-purge", true, 0), ("watched-stays", false, 1)] {
+            let (home, bin) = node_home(name, "no such command");
+            let sudo = home.join("sudo");
+            let log = home.join("admin.log");
+            std::fs::write(&sudo, format!("#!/bin/sh\necho \"sudo $*\" >> '{}'\nexit {code}\n", log.display())).unwrap();
+            std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let options = Options { node: true, yes: true, purge, ..Options::default() };
+            let watchdog = (sudo, PathBuf::from("/lib/watchdog"));
+            assert_eq!(run_with_watchdog(&home, &options, &bin, watchdog), code, "{name}");
+            let log = std::fs::read_to_string(log).unwrap();
+            let first = if purge { "sudo -n /lib/watchdog uninstall --purge\n" } else { "sudo -n /lib/watchdog uninstall\n" };
+            assert!(log.starts_with(&format!("{first}node door --remove")), "{log}");
+            assert!(!bin.join("ragon").exists(), "the rest goes all the same");
+            let _ = std::fs::remove_dir_all(&home);
+        }
     }
 
     #[cfg(unix)]

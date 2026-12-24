@@ -154,6 +154,9 @@ ragon-sync = { path = "sync" }
 # routes the user's commands to it. Linux only: the bridge is a system unit.
 [target.'cfg(target_os = "linux")'.dependencies]
 ragon-signal = { path = "signal" }
+# The primary's watchdog (src/uninstall.rs removes it). As a dependency it is a member of the build,
+# which makes its program `ragon-primary-watchdog` too.
+ragon-primary-watchdog = { path = "watchdog" }
 
 # Windows: whether the process that wrote an air-gap seal is still running (src/airgapped.rs), and
 # the sandbox let into a service window station over SSH (src/winsta.rs); the same windows-sys

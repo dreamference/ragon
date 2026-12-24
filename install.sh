@@ -1054,7 +1054,8 @@ INSTALL_KIND="first"   # first, or join: a node of a primary that is already the
 UNFINISHED=""          # a file that is there while the first install of a node on Linux is unfinished
 KIND_ANSWERED=0        # 1: somebody answered the question
 NEW_MACHINE=0          # 1: Ragon was not set up here before, and nobody else is setting it up
-PAIRED=0               # 1: this run made the machine a node of a primary
+PAIRED=0               # 1: the machine is a node of the primary it was to join; 2: all but its certificate
+GOING_ON=""            # what a run says that goes on with an earlier "Add to my cluster"
 NODE_CONFIG="$HOME/.config/dreamference"
 # There from the answer "Add to my cluster" until this machine is paired, or is the first one after all.
 JOINING="$NODE_CONFIG/joins-cluster"
@@ -1063,6 +1064,12 @@ JOINING="$NODE_CONFIG/joins-cluster"
 has_role() {
     grep -Eq '"(auth|primary)": *"' "$NODE_CONFIG/node-advertise.json" 2>/dev/null \
         || { [ "$MAC_NODE" = 1 ] && [ -e "$NODE_CONFIG/primary-jwt.pub.pem" ]; }
+}
+# The installed daemon keeps that key in its own state folder (ragon-rs/remote-node/src/node_account.rs),
+# closed to the person here: only root can say whether it is there. For use once root was asked for.
+mac_daemon_pinned() {
+    [ "$MAC_NODE" = 1 ] \
+        && $SUDO test -e "$MAC_STATE/node/.config/dreamference/primary-jwt.pub.pem" < /dev/null 2>/dev/null
 }
 # As NodeSettings.unpaired(): the setting stays in the file after pairing, where a role overrides it.
 waits_for_primary() {
@@ -1089,7 +1096,9 @@ ask_install_kind() {
         INSTALL_KIND="join"
         KIND_ANSWERED=1
         NEW_MACHINE=1
-        say "Going on with \"$ASK_JOIN\", as answered before ($undo: rm $JOINING)."
+        GOING_ON="Going on with \"$ASK_JOIN\", as answered before ($undo: rm $JOINING)."
+        # A Mac may have been paired since: only root can see that, so mac_settle_join says it.
+        [ "$MAC_NODE" = 1 ] || say "$GOING_ON"
         return 0
     fi
     # A Mac's node lives outside the home folder: its engine says that it was set up before.
@@ -1167,6 +1176,19 @@ https://github.com/$REPO/releases/latest/download/install.sh && bash install.sh\
     fi
 fi
 
+# "Add to my cluster" of an earlier run on a Mac: done with when the Mac was paired since.
+mac_settle_join() {
+    [ -n "$GOING_ON" ] || return 0
+    if mac_daemon_pinned; then
+        PAIRED=1
+        rm -f "$JOINING"
+        say "This Mac was added to the cluster."
+    else
+        say "$GOING_ON"
+    fi
+}
+if [ "$MAC_NODE" = 1 ]; then mac_settle_join; fi
+
 # -- system updates, asked about once ----------------------------------------------------------
 
 # Package upgrades as `apt-get full-upgrade` would install them: its simulation leaves out what apt
@@ -1237,12 +1259,13 @@ say "$SIGNATURE_NOTE"
 # is built for Linux only, as is ragon-signal, Ragon over Signal's bridge. The bridge is installed and nothing more: it is off until `ragon signal setup`,
 # which fetches signal-cli and its Java runtime, pinned (specs/DREAMFERENCE_RAGON_SIGNAL.md §3).
 # ragon-delegate, the delegation plugin's server as a binary of its own, is Linux only too and
-# linked like ragon (see the install loop below).
+# linked like ragon (see the install loop below). ragon-primary-watchdog, Linux only too, is off until
+# its own `install` runs as root.
 REQUIRED="ragon codex-code-mode-host"
 # ragon-rescue is the update rollback's program, which `ragon update --set-up-rollback` copies to its
 # fixed path.
 OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue"
-[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
+[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations ragon-primary-watchdog"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -1414,7 +1437,7 @@ for name in $INSTALLED; do
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-rescue|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
@@ -1942,6 +1965,13 @@ mac_join_cluster() {
         0) PAIRED=1; rm -f "$JOINING"; step done "added to the cluster"; return 0 ;;
         4) rm -f "$JOINING"; INSTALL_KIND="first"; return 0 ;;
     esac
+    # It follows a primary now, and a new request would be refused. Only the last step is missing.
+    if has_role || mac_daemon_pinned; then
+        PAIRED=2
+        rm -f "$JOINING"
+        step todo "this Mac follows its primary now, but the pairing is not complete: the primary sends the certificate within a day, or at once with \`ragon-admin node certificates --renew\` there"
+        return 0
+    fi
     # The request names the node id, so the command alone would refuse at every run.
     if [ "$MAC_NO_ID" = 1 ]; then
         step todo "not paired yet: a primary finds this Mac by its node id, which --no-advertise leaves out. Run this installer again without --no-advertise; it goes on with your answer."
@@ -2066,7 +2096,7 @@ if [ "$MAC_NODE" = 1 ]; then
         *)
             mac_offer_remote_login
             if [ "$INSTALL_KIND" = join ]; then
-                mac_join_cluster
+                if [ "$PAIRED" = 0 ]; then mac_join_cluster; fi
             elif [ "$KIND_ANSWERED" = 0 ]; then
                 mac_offer_pairing
             fi
@@ -2168,6 +2198,8 @@ if [ "$ROLE" = "node" ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"
     elif [ "$INSTALL_KIND" = join ] && [ "$PAIRED" = 1 ]; then
         say "🎉 Done. This machine works for its primary now; use \`ragon\` on your other computers as before."
+    elif [ "$INSTALL_KIND" = join ] && [ "$PAIRED" = 2 ]; then
+        say "🎉 Installed. This Mac works for its primary once the certificate is here: the line with 👉 says how."
     elif [ "$INSTALL_KIND" = join ] && [ "$MAC_NODE" = 1 ]; then
         say "🎉 Installed. This Mac works alone until it is added to the cluster: the line with 👉 says how."
     elif [ "$INSTALL_KIND" = join ]; then

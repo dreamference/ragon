@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "مخرجات السجل",
   "admin.jobs.jobsText.noLogYet": "لم تُسجّل أي مخرجات سجل بعد.",
+  "admin.jobs.jobsText.noLogKept": "لا يُحتفظ بسجل لهذه المهمة.",
   "admin.jobs.jobsText.loadingDetails": "جارٍ تحميل تفاصيل المهمة…",
   "admin.jobs.jobsText.cancellingNotice": "جارٍ الإلغاء… بانتظار إيقاف العقدة لوحدة المهمة.",
   "admin.jobs.jobsText.cancelFailed": "تعذر إلغاء المهمة.",

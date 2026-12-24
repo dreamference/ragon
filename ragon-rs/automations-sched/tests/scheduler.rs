@@ -886,6 +886,223 @@ fn heartbeats_never_run_two_at_once_on_same_thread_or_mid_turn_thread() {
     );
 }
 
+/// Pieces of [`macos_launchd_registration_records_one_run`]. Everything lives in a private home and
+/// under a launchd label no installation has.
+#[cfg(target_os = "macos")]
+mod launchd_smoke {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+    use std::time::{Duration, Instant};
+
+    /// What `launchctl print` exits with for a label that is not loaded.
+    const NOT_LOADED: Option<i32> = Some(113);
+    /// The stand-in's answer, which only the runner can put in a record.
+    pub const ANSWER: &str = "The smoke run is done.";
+
+    /// `ragon app-server` as the runner talks to it: one turn that completes at once.
+    const APP_SERVER: &str = r#"#!/bin/sh
+say() { printf '%s\n' "$1"; }
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')
+  test -n "$id" || continue
+  case "$line" in
+    *'"method":"configRequirements/read"'*) say "{\"id\":$id,\"result\":{\"requirements\":null}}" ;;
+    *'"method":"config/read"'*) say "{\"id\":$id,\"result\":{\"config\":{\"sandbox_mode\":\"read-only\"},\"origins\":{}}}" ;;
+    *'"method":"thread/start"'*) say "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"smoke\"},\"sandbox\":{\"type\":\"readOnly\"},\"approvalPolicy\":\"never\"}}" ;;
+    *'"method":"turn/start"'*)
+      say "{\"id\":$id,\"result\":{\"turn\":{\"id\":\"turn\",\"status\":\"inProgress\"}}}"
+      say '{"method":"item/completed","params":{"threadId":"smoke","item":{"type":"agentMessage","text":"{ANSWER}"}}}'
+      say '{"method":"turn/completed","params":{"threadId":"smoke","turn":{"id":"turn","status":"completed"}}}' ;;
+    *) say "{\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+
+    fn launchctl(args: &[&str]) -> Output {
+        Command::new("/bin/launchctl").args(args).output().unwrap()
+    }
+
+    /// One registration in this user's login session. Dropping it, also in a panic, unloads that
+    /// label and no other.
+    pub struct Job {
+        target: String,
+    }
+
+    impl Job {
+        /// Loads `plist` (kept in the private home, never in `~/Library/LaunchAgents`, so nothing
+        /// is left after a logout even when the test process is killed).
+        pub fn load(label: &str, plist: &Path) -> Job {
+            // SAFETY: getuid has no preconditions and cannot fail.
+            let domain = format!("gui/{}", unsafe { libc::getuid() });
+            let session = launchctl(&["print", &domain]);
+            assert!(session.status.success(), "the test user must be signed in on this Mac's screen: {session:?}");
+            let target = format!("{domain}/{label}");
+            assert_eq!(launchctl(&["print", &target]).status.code(), NOT_LOADED, "{target} is already loaded");
+            eprintln!("registering {target}; by hand: launchctl bootout {target}");
+            let job = Job { target };
+            let loaded = launchctl(&["bootstrap", &domain, plist.to_str().unwrap()]);
+            assert!(loaded.status.success(), "{loaded:?}");
+            job
+        }
+
+        fn unload(&self) -> bool {
+            let _ = launchctl(&["bootout", &self.target]);
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while launchctl(&["print", &self.target]).status.code() != NOT_LOADED {
+                if Instant::now() > deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            true
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            let gone = self.unload();
+            if !gone {
+                eprintln!("{} is still loaded; run: launchctl bootout {}", self.target, self.target);
+            }
+            assert!(gone || std::thread::panicking(), "the registration was not removed");
+        }
+    }
+
+    /// The real runner, built from the sibling crate against the real store. Its own folder, so an
+    /// export's `.cargo/config.toml` there applies.
+    fn build_runner() -> PathBuf {
+        let profile_dir = Path::new(env!("CARGO_BIN_EXE_ragon-automations-serve")).parent().unwrap();
+        let mut build = Command::new(env!("CARGO"));
+        build
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../automations-runner"))
+            .args(["build", "--bin", "ragon-automation-run-one", "--target-dir"])
+            .arg(profile_dir.parent().unwrap())
+            .env("AGREED_INTERFACE", "ragon-rs-automations@1")
+            .env("AGREED_INTERFACE_IMPL", "real");
+        if profile_dir.ends_with("release") {
+            build.arg("--release");
+        }
+        assert!(build.status().unwrap().success(), "the runner did not build");
+        profile_dir.join("ragon-automation-run-one")
+    }
+
+    /// Puts the scheduler, the runner and the stand-in `ragon` side by side, as an installation has
+    /// them, and returns the scheduler.
+    pub fn install(bin: &Path) -> PathBuf {
+        std::fs::create_dir(bin).unwrap();
+        let serve = bin.join("ragon-automations-serve");
+        std::fs::copy(env!("CARGO_BIN_EXE_ragon-automations-serve"), &serve).unwrap();
+        std::fs::copy(build_runner(), bin.join("ragon-automation-run-one")).unwrap();
+        let ragon = bin.join("ragon");
+        std::fs::write(&ragon, APP_SERVER.replace("{ANSWER}", ANSWER)).unwrap();
+        std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
+        serve
+    }
+
+    /// A model server that answers every request, so the run does not wait for a real one.
+    pub fn model() -> String {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        address
+    }
+}
+
+/// The agent `ragon automations enable` writes, registered with the real launchd: the scheduler it
+/// starts fires an every-minute automation and the real runner records the run (tracker #294).
+/// Only the label differs, and `ragon app-server` and the model are stand-ins.
+///
+/// It turns red when the registration breaks (drop the `CODEX_HOME` pair from `PLIST_TEMPLATE` in
+/// src/service.rs) and when the runner does (drop `.arg(&record.run_id)` in `HostMachine::start`,
+/// src/host.rs).
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_launchd_registration_records_one_run() {
+    use ragon_automations_sched::serve::now_ms;
+    use ragon_automations_sched::service::{LAUNCHD_LABEL, ServiceSpec, launchd_agent_plist};
+    use std::time::{Duration, Instant};
+
+    // Declared before the job, so the folder outlives the registration.
+    let home = TempDir::new().unwrap();
+    let path = |name: &str| home.path().join(name).to_str().unwrap().to_owned();
+    let serve = launchd_smoke::install(&home.path().join("bin"));
+    // Not `<home>/.ragon`, the default: the store is found only through the registration.
+    let store = AutomationStore::new(path("store"));
+    for folder in ["project", "logs", "store"] {
+        std::fs::create_dir(path(folder)).unwrap();
+    }
+
+    let label = format!("ai.dreamference.test.automations-smoke-{}", std::process::id());
+    let plist = launchd_agent_plist(&ServiceSpec {
+        // `env` gives the scheduler the stand-in model and keeps the session's own overrides out.
+        program: "/usr/bin/env".into(),
+        args: [
+            "-u", "RAGON_BIN", "-u", "RAGON_AUTOMATIONS_NODE", "-u", "RAGON_APP_SERVER_SOCKET",
+            &format!("DREAMFERENCE_VLLM_HOST={}", launchd_smoke::model()),
+            serve.to_str().unwrap(),
+        ]
+        .map(String::from)
+        .to_vec(),
+        codex_home: path("store"),
+        home: home.path().to_str().unwrap().to_owned(),
+        account: None,
+        log_dir: path("logs"),
+    });
+    let product = format!("<string>{LAUNCHD_LABEL}</string>");
+    assert_eq!(plist.matches(&product).count(), 1, "{plist}");
+    let plist = plist.replace(&product, &format!("<string>{label}</string>"));
+    std::fs::write(path("smoke.plist"), plist).unwrap();
+
+    let created_ms = now_ms();
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("smoke".to_string()),
+            kind: AutomationKind::Cron,
+            name: "smoke".to_string(),
+            prompt: "Say that the smoke run is done.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=MINUTELY;INTERVAL=1".to_string(),
+            cwds: vec![path("project")],
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: BTreeMap::new(),
+        },
+        created_ms,
+    )
+    .unwrap();
+    store.create(&file, None).unwrap();
+
+    let job = launchd_smoke::Job::load(&label, &home.path().join("smoke.plist"));
+    // The first due time is at most a minute away; the rest is for a slow machine.
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let runs = loop {
+        // A record that is being replaced reads as an error; the next look has it.
+        let runs = store.list_runs(Some("smoke"), None).unwrap_or_default();
+        if runs.iter().any(|run| run.ended_at_ms.is_some()) || Instant::now() > deadline {
+            break runs;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    drop(job);
+
+    let log = std::fs::read_to_string(path("logs/ragon-automations.err.log")).unwrap_or_default();
+    assert_eq!(runs.len(), 1, "{runs:?}\nscheduler log:\n{log}");
+    assert_eq!(runs[0].state, RunState::Done, "{runs:?}\nscheduler log:\n{log}");
+    assert_eq!(runs[0].final_message.as_deref(), Some(launchd_smoke::ANSWER), "{runs:?}");
+    assert!(runs[0].scheduled_at_ms > created_ms, "the schedule started it: {runs:?}");
+}
+
 #[test]
 fn a_run_over_the_machines_cap_waits_under_one_id_and_starts_when_a_place_is_free() {
     let mut rig = rig(HOURLY);

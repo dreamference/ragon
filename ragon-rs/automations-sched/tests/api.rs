@@ -24,7 +24,12 @@ struct Rig {
 
 fn rig() -> Rig {
     let dir = TempDir::new().unwrap();
-    let store = AutomationStore::new(dir.path());
+    let home = dir.path().to_path_buf();
+    rig_with_home(dir, &home)
+}
+
+fn rig_with_home(dir: TempDir, home: &std::path::Path) -> Rig {
+    let store = AutomationStore::new(home);
     let control = Arc::new(Control::default());
     let woken = Arc::new(AtomicUsize::new(0));
     let airgapped = Arc::new(AtomicBool::new(false));
@@ -498,7 +503,10 @@ fn apply_diff_and_discard_with_snapshot() {
 
 /// A repository with one commit, an automation over it, and a run record that the test edits.
 fn managed_rig(run: &str) -> (Rig, TempDir, std::path::PathBuf, std::path::PathBuf) {
-    let rig = rig();
+    managed(rig(), run)
+}
+
+fn managed(rig: Rig, run: &str) -> (Rig, TempDir, std::path::PathBuf, std::path::PathBuf) {
     let work = TempDir::new().unwrap();
     let repo = work.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -509,7 +517,7 @@ fn managed_rig(run: &str) -> (Rig, TempDir, std::path::PathBuf, std::path::PathB
     let mut auto = standalone("fix-answer");
     auto["cwds"] = json!([repo.to_string_lossy()]);
     assert_eq!(call(&rig, "POST", "/api/automations", &[], auto).status, 201);
-    let wt = rig._dir.path().join("session-worktrees").join(run);
+    let wt = rig.store.codex_home().join("session-worktrees").join(run);
     std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
     (rig, work, repo, wt)
 }
@@ -831,6 +839,50 @@ fn discard_without_a_worktree_deletes_the_branch_in_the_project_that_has_it() {
     assert!(git_cmd(&second, &["branch", "--list", branch]).is_empty(), "the branch is gone");
     assert_eq!(out.body["snapshot_ref"], "refs/ragon/snapshots/run-6");
     assert_eq!(git_cmd(&second, &["rev-parse", "refs/ragon/snapshots/run-6"]), tip);
+}
+
+/// Bug #1551: macOS reaches its temporary folder, and some homes, through a symlink.
+#[test]
+fn a_run_whose_worktree_is_gone_is_still_ours_when_the_home_is_a_symlink() {
+    let dir = TempDir::new().unwrap();
+    let (real, home) = (dir.path().join("real"), dir.path().join("home"));
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &home).unwrap();
+    let (rig, work, repo, wt) = managed(rig_with_home(dir, &home), "run-8");
+    let branch = "automation/fix-answer/run-8";
+    let mut rec = finished("run-8", "fix-answer", NOW, true);
+    rec.branch = Some(branch.into());
+    let resolved = std::fs::canonicalize(&real).unwrap().join("session-worktrees/run-8");
+    for ours in [wt.clone(), resolved] {
+        git_cmd(&repo, &["branch", branch]);
+        rec.worktree = Some(ours.to_string_lossy().into_owned());
+        rig.store.save_run(&rec).unwrap();
+        for (what, status) in run_calls(&rig, "run-8") {
+            assert_eq!(status, 200, "{what} of {}", ours.display());
+        }
+        assert!(git_cmd(&repo, &["branch", "--list", branch]).is_empty(), "the branch is gone");
+    }
+
+    // Another folder that is gone stays refused, also when a symlink inside the home leads there.
+    let outside = work.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, home.join("away")).unwrap();
+    git_cmd(&repo, &["branch", branch]);
+    let refused = |foreign: std::path::PathBuf| {
+        let mut rec = rec.clone();
+        rec.worktree = Some(foreign.to_string_lossy().into_owned());
+        rig.store.save_run(&rec).unwrap();
+        for (what, status) in run_calls(&rig, "run-8") {
+            assert_eq!(status, 409, "{what} of {}", foreign.display());
+        }
+        assert!(!git_cmd(&repo, &["branch", "--list", branch]).is_empty(), "the branch is kept");
+    };
+    for foreign in [outside.join("run-8"), home.join("away/run-8"), home.join("session-worktrees/run-9"), home.join("session-worktrees/gone/../run-8")] {
+        refused(foreign);
+    }
+    std::fs::remove_dir(home.join("session-worktrees")).unwrap();
+    std::os::unix::fs::symlink(&outside, home.join("session-worktrees")).unwrap();
+    refused(wt);
 }
 
 #[test]

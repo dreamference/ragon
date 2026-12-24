@@ -4,8 +4,8 @@
 #   scripts/package_ragon.sh <target> <bin dir> <out dir>
 #
 # Writes <name>-<target>.gz for ragon, codex-code-mode-host, ragon-search, ragon-fetch,
-# ragon-code and ragon-rescue, and for ragon-docs, ragon-signal, ragon-delegate, ragon-node-monitor, ragon-automation-run-one and
-# ragon-automations where they were built (Linux only), and ragon-<target>.sha256sums
+# ragon-code and ragon-rescue, and for ragon-docs, ragon-signal, ragon-delegate, ragon-node-monitor, ragon-automation-run-one,
+# ragon-automations and ragon-primary-watchdog where they were built (Linux only), and ragon-<target>.sha256sums
 # covering them: the names and the checksum file that
 # install.sh and `ragon update` (ragon-rs/src/update.rs) look for. Portable between Linux and
 # macOS (sha256sum or shasum).
@@ -24,9 +24,9 @@ for name in "${names[@]}"; do
     gzip -9 -c "$bin/$name" > "$out/$name-$target.gz"
     files+=("$name-$target.gz")
 done
-# The local file index, the Signal bridge, the delegation plugin's server, and the automations
-# runner and CLI are built on Linux only; elsewhere the release simply does not carry them.
-for name in ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations; do
+# The local file index, the Signal bridge, the delegation plugin's server, the automations
+# runner and CLI and the primary's watchdog are built on Linux only; elsewhere the release simply does not carry them.
+for name in ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations ragon-primary-watchdog; do
     if [ -x "$bin/$name" ]; then
         gzip -9 -c "$bin/$name" > "$out/$name-$target.gz"
         files+=("$name-$target.gz")

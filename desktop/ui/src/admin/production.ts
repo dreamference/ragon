@@ -1451,7 +1451,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       const held = jobs.get(id);
       if (!parsed) return held ?? null;
       // The log is read after the state, so its lines count also when the state is outdated.
-      const job = held && outdated(parsed, asked) ? { ...held, log: parsed.log } : parsed;
+      const read = held && outdated(parsed, asked) ? { ...held, log: parsed.log } : parsed;
+      const job: Job = log && !isJobActive(read.state) ? { ...read, wholeLog: true } : read;
       know(job, asked);
       notifyJobs();
       return job;

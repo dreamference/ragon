@@ -1708,6 +1708,7 @@
   "admin.jobs.jobsText.progressText.2": "{percent}%",
   "admin.jobs.jobsText.logHeading": "Wetin log talk",
   "admin.jobs.jobsText.noLogYet": "Log never write anything yet.",
+  "admin.jobs.jobsText.noLogKept": "Dem no dey keep log for dis work.",
   "admin.jobs.jobsText.loadingDetails": "Dey load work details…",
   "admin.jobs.jobsText.cancellingNotice": "Dey cancel… dey wait make node stop the job unit.",
   "admin.jobs.jobsText.cancelFailed": "System no fit cancel the work.",
