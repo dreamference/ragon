@@ -544,61 +544,220 @@ fn launchd_domain() -> String {
     "gui/0".to_string()
 }
 
-/// Where a server `ragon web start` detached on Windows writes its output.
-#[cfg(windows)]
+/// Where the server `ragon web start` starts on Windows writes its output.
+#[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
 fn windows_log(state: &Path) -> PathBuf {
     state.join("web.log")
 }
 
-/// Stops the server `server.json` names, on Windows: no user unit there, so the process itself.
+/// The words after `ragon.exe` that serve what `ragon web start [--lan] [--port N]` asked for.
+#[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
+fn windows_serve_args(lan: bool, port: u16, log: &Path) -> Vec<String> {
+    let mut args = vec!["web".to_string(), "serve".to_string()];
+    args.extend(lan.then(|| "--lan".to_string()));
+    if port != DEFAULT_PORT {
+        args.extend(["--port".to_string(), port.to_string()]);
+    }
+    args.extend(["--log".to_string(), log.display().to_string()]);
+    args
+}
+
+/// The task that starts the server at `user`'s sign-in, as that user and never with an administrator's
+/// rights, and once more within five minutes after it ended. `conhost --headless`: no window.
+#[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
+fn windows_task(ragon: &Path, serve: &[String], user: &str) -> String {
+    use ragon_automations_sched::service::windows_quote;
+    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let words: Vec<String> = std::iter::once(windows_quote(&ragon.display().to_string())).chain(serve.iter().map(|word| windows_quote(word))).collect();
+    let (user, arguments) = (escape(user), escape(&words.join(" ")));
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>
+<!-- Written by `ragon web start`; `ragon web stop` removes it. -->
+<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">
+  <Triggers>
+    <LogonTrigger>
+      <Repetition>
+        <Interval>PT5M</Interval>
+      </Repetition>
+      <UserId>{user}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id=\"Author\">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context=\"Author\">
+    <Exec>
+      <Command>conhost.exe</Command>
+      <Arguments>--headless {arguments}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"
+    )
+    .replace('\n', "\r\n")
+}
+
+/// Runs a program of System32 without a window; its output, or what it said went wrong.
 #[cfg(windows)]
-fn stop_windows(state: &Path) -> Result<(), String> {
-    let pid = std::fs::read_to_string(server_file(state))
+fn windows_tool(name: &str, args: &[&str]) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let output = std::process::Command::new(root.join("System32").join(name))
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|err| format!("could not run {name}: {err}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+    }
+    Err(format!("{name} {} failed: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&output.stderr).trim()))
+}
+
+/// This user (`computer\name`; over SSH `USERDOMAIN` names no computer) and the name of the user's task.
+#[cfg(windows)]
+fn windows_user_task() -> Result<(String, String), String> {
+    let user = windows_tool("whoami.exe", &[])?;
+    let task = format!("Ragon web ({})", user.replace('\\', " "));
+    Ok((user, task))
+}
+
+/// Removes the task of [`windows_task`]; false when there is none.
+#[cfg(windows)]
+fn remove_windows_task() -> Result<bool, String> {
+    let (_, task) = windows_user_task()?;
+    if windows_tool("schtasks.exe", &["/Query", "/TN", &task]).is_err() {
+        return Ok(false);
+    }
+    windows_tool("schtasks.exe", &["/Delete", "/F", "/TN", &task]).map(|_| true)
+}
+
+/// Ends the server `server.json` names, on Windows, with what it started; false when none runs.
+#[cfg(windows)]
+fn end_windows_server(state: &Path) -> Result<bool, String> {
+    let Some(pid) = std::fs::read_to_string(server_file(state))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|value| value.get("pid")?.as_u64())
-        .ok_or_else(|| "The Ragon web server is not running.".to_string())?;
-    let status = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|err| format!("could not run taskkill: {err}"))?;
+    else {
+        return Ok(false);
+    };
+    // A server that died left its file, and its pid may be another program's by now.
+    let filter = format!("PID eq {pid}");
+    let listed = windows_tool("tasklist.exe", &["/NH", "/FO", "CSV", "/FI", &filter, "/FI", "IMAGENAME eq ragon.exe"])?;
+    let running = listed.contains(&format!("\"{pid}\""));
+    let ended = if running { windows_tool("taskkill.exe", &["/PID", &pid.to_string(), "/T", "/F"]) } else { Ok(String::new()) };
     // A killed server cannot remove its own file.
     remove_server_file_if_ours(state, u32::try_from(pid).unwrap_or(0));
-    if status.success() { Ok(()) } else { Err(format!("taskkill /PID {pid} failed ({status})")) }
+    ended.map(|_| running)
 }
 
-/// Starts `ragon web serve` detached from this console, on Windows, after stopping one running.
+/// The task first: it would start the server again.
+#[cfg(windows)]
+fn stop_windows(state: &Path) -> Result<(), String> {
+    let task = remove_windows_task();
+    let ended = end_windows_server(state)?;
+    if task? || ended { Ok(()) } else { Err("The Ragon web server is not running.".to_string()) }
+}
+
+/// Starts the server on Windows, after ending one running: through a task that also starts it at the
+/// user's next sign-in. A task runs only while the user is signed in at the screen, so over SSH the
+/// server is also started here, detached.
 #[cfg(windows)]
 fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    /// `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW`.
-    const FLAGS: u32 = 0x0000_0200 | 0x0000_0008 | 0x0800_0000;
+    /// `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`.
+    const FLAGS: u32 = 0x0000_0200 | 0x0800_0000;
     let state = environment.state_dir();
     let _ = stop_windows(&state);
     auth::private_dir(&state).map_err(|err| format!("Could not create {}: {err}", state.display()))?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(windows_log(&state))
-        .map_err(|err| format!("Could not open {}: {err}", windows_log(&state).display()))?;
-    let mut command = std::process::Command::new(&environment.ragon);
-    command.args(["web", "serve"]);
-    if lan {
-        command.arg("--lan");
+    let serve = windows_serve_args(lan, port, &windows_log(&state));
+    // A task has none of this console's environment: it would serve the user's own `.ragon`.
+    let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
+    let user = if own { windows_user_task() } else { Err("CODEX_HOME names another folder than your own .ragon.".to_string()) };
+    let registered = user.and_then(|(user, task)| {
+        let file = state.join("web-task.xml");
+        let text = ragon_automations_sched::service::utf16le_with_bom(&windows_task(&environment.ragon, &serve, &user));
+        std::fs::write(&file, text).map_err(|err| format!("could not write {}: {err}", file.display()))?;
+        windows_tool("schtasks.exe", &["/Create", "/F", "/TN", &task, "/XML", &file.display().to_string()])?;
+        windows_tool("schtasks.exe", &["/Run", "/TN", &task])
+    });
+    match registered {
+        Ok(_) if answers_within(&state, port, Duration::from_secs(10)) => return Ok(()),
+        Ok(_) => {}
+        Err(why) => eprintln!("The server will not start by itself at your next sign-in: {why}"),
     }
-    if port != DEFAULT_PORT {
-        command.args(["--port", &port.to_string()]);
-    }
-    command
+    std::process::Command::new(&environment.ragon)
+        .args(&serve)
         .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone().map_err(|err| err.to_string())?)
-        .stderr(log)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(FLAGS)
         .spawn()
         .map(|_| ())
         .map_err(|err| format!("could not start {} web serve: {err}", environment.ragon.display()))
+}
+
+/// Whether this user's server is up on `port` before `wait` is over.
+#[cfg(windows)]
+fn answers_within(state: &Path, port: u16, wait: Duration) -> bool {
+    let until = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < until {
+        if running_port(state) == port && probe(state, port).is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
+/// Sends what the server prints to `path`: a task gives it no file.
+#[cfg(windows)]
+fn write_output_to(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let (out, err) = (log.try_clone()?, log);
+    for (which, file) in [(STD_OUTPUT_HANDLE, out), (STD_ERROR_HANDLE, err)] {
+        // SAFETY: the handle is an open file's that is never closed from here on.
+        if unsafe { SetStdHandle(which, file.into_raw_handle() as _) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// For `ragon uninstall`: ends the server and takes away what `ragon web start` left to start it at the
+/// next sign-in. False when there was nothing.
+pub fn remove_service(home: &Path, codex_home: &Path) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let _ = home;
+        let task = remove_windows_task();
+        let ended = end_windows_server(&auth::state_dir(codex_home))?;
+        Ok(task? || ended)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = codex_home;
+        let agent = launchd_plist_path(home);
+        if !cfg!(target_os = "macos") || !agent.is_file() {
+            return Ok(false);
+        }
+        // Not loaded while the user is not signed in at the screen.
+        let _ = launchctl(&["bootout", &format!("{}/{LAUNCHD_LABEL}", launchd_domain())]);
+        std::fs::remove_file(&agent).map(|()| true).map_err(|err| format!("{}: {err}", agent.display()))
+    }
 }
 
 /// Stops the web server: the user unit on Linux, the launchd agent on macOS, the process on Windows.
@@ -633,7 +792,6 @@ fn stop(state: &Path) -> i32 {
     }
 }
 
-/// Starts the server detached on Windows, which has no user unit.
 #[cfg(windows)]
 fn install_and_restart(environment: &Environment, lan: bool, port: u16) -> Result<(), String> {
     start_windows(environment, lan, port)
@@ -698,6 +856,7 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn unexpected_argument(args: &[String]) -> Option<String> {
     let (command, rest) = args.split_first()?;
     let (switches, valued): (&[&str], &[&str]) = match command.as_str() {
+        "serve" if cfg!(windows) => (&["--lan"], &["--port", "--accounts-port", "--log"]),
         "serve" => (&["--lan"], &["--port", "--accounts-port"]),
         "start" => (&["--lan"], &["--port"]),
         "open" => (&["--no-browser", "--print-url"], &[]),
@@ -1110,6 +1269,13 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // Listening for a stop from the start: a request that comes while the server starts ends it
     // cleanly too, never by the console's default handler.
     let stop = StopSignals::listen();
+    #[cfg(windows)]
+    if let Some(log) = flag_value(args, "--log")
+        && let Err(err) = write_output_to(Path::new(log))
+    {
+        eprintln!("Could not open {log}: {err}");
+        return 1;
+    }
     let lan = args.iter().any(|arg| arg == "--lan");
     if lan && !advertised_web(&environment.home) {
         eprintln!("{}", lan_refusal(cfg!(windows)));
@@ -1357,11 +1523,11 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
 
 /// Whether this server runs its user's scheduled automations. On Linux every one does. On a Mac only the
 /// one the user started: the page a node's supervisor starts (`supervised`) runs as the node's own account,
-/// which has neither the user's automations nor the right to open their projects.
+/// which has neither the user's automations nor the right to open their projects. Windows is the same.
 fn schedules_here(system: &str, supervised: bool) -> bool {
     match system {
         "linux" => true,
-        "macos" => !supervised,
+        "macos" | "windows" => !supervised,
         _ => false,
     }
 }
@@ -2142,10 +2308,27 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_task_starts_the_server_at_sign_in_without_administrator_rights() {
+        let serve = windows_serve_args(true, 3101, Path::new(r"C:\Users\A & B\.ragon\web\web.log"));
+        let task = windows_task(Path::new(r"C:\Users\A & B\bin\ragon.exe"), &serve, r"PC\A & B");
+        assert!(task.contains(r"<UserId>PC\A &amp; B</UserId>"), "{task}");
+        assert!(task.contains("<LogonTrigger>") && task.contains("<Interval>PT5M</Interval>"));
+        assert!(task.contains("<RunLevel>LeastPrivilege</RunLevel>") && task.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(task.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(
+            task.contains(
+                r#"<Arguments>--headless "C:\Users\A &amp; B\bin\ragon.exe" web serve --lan --port 3101 --log "C:\Users\A &amp; B\.ragon\web\web.log"</Arguments>"#
+            ),
+            "{task}"
+        );
+        assert_eq!(windows_serve_args(false, DEFAULT_PORT, Path::new("l")), ["web", "serve", "--log", "l"]);
+    }
+
+    #[test]
     fn a_node_s_own_page_runs_no_automations_off_linux() {
         assert!(schedules_here("linux", false) && schedules_here("linux", true));
         assert!(schedules_here("macos", false) && !schedules_here("macos", true));
-        assert!(!schedules_here("windows", false) && !schedules_here("windows", true));
+        assert!(schedules_here("windows", false) && !schedules_here("windows", true));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
