@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -857,8 +858,13 @@ class LivePlatform:
 
         proxies, unread = self._port_proxies(system)
         claimed = {at: container for container, at in proxies.values()}
+        scanned = {proxies[pid][0] for pid in pids.values() if pid in proxies}
+        ports = {at[1] for container, at in proxies.values() if container in scanned}
+        ports |= {self.port(name) for name in pids}
+        if "forge" in pids:
+            ports.add(self.port("forge-ssh"))
         published, unowned = [], set()
-        for c in _tcp_listeners(system, process or psutil.Process):
+        for c in _tcp_listeners(system, process or psutil.Process, ports, unread):
             at = (c.laddr.ip, c.laddr.port)
             container = proxies[c.pid][0] if c.pid in proxies else claimed.get(at)
             if container is not None:
@@ -866,11 +872,6 @@ class LivePlatform:
             elif c.pid is None or c.pid in unread:
                 unowned.add(at)
         named = ", ".join(f"{address} port {port}" for address, port in sorted(unowned)) or "none"
-        scanned = {proxies[pid][0] for pid in pids.values() if pid in proxies}
-        ports = {at[1] for container, at in proxies.values() if container in scanned}
-        ports |= {self.port(name) for name in pids}
-        if "forge" in pids:
-            ports.add(self.port("forge-ssh"))
         if any(unread or at[1] in ports for at in non_loopback(sorted(unowned))):
             raise ValueError(
                 "a socket open beyond loopback may be a sidecar's; "
@@ -920,8 +921,13 @@ def _parse_macos_netstat_listen(raw: str) -> tuple[str, int] | None:
     return (host, port)
 
 
-def _macos_netstat_listeners(netstat=None) -> list[tuple[str, int]]:
-    """Every listening TCP socket on macOS without root, from `netstat -an -l -p tcp`."""
+def _macos_netstat_listeners(netstat=None) -> list[tuple[str, int]] | None:
+    """Every listening TCP socket on macOS without root, from `netstat -an -l -p tcp`.
+
+    None when netstat prints nothing at all: the table was withheld, which says nothing about what
+    listens. macOS 27.0 does that to an ad-hoc signed program (a stand-alone Python) and to every
+    program it starts.
+    """
     if netstat is None:
         binary = shutil.which("netstat") or (
             "/usr/sbin/netstat" if Path("/usr/sbin/netstat").is_file() else None
@@ -943,14 +949,61 @@ def _macos_netstat_listeners(netstat=None) -> list[tuple[str, int]]:
         output = done.stdout
     else:
         output = netstat()
+    if not output.strip():
+        return None
     if not any(line.split()[:1] == ["Proto"] for line in output.splitlines()):
         raise ValueError("unreadable netstat output: missing Proto header")
     found = [_parse_macos_netstat_listen(line) for line in output.splitlines()]
     return [at for at in found if at is not None]
 
 
-def _tcp_listeners(system, process) -> list[Any]:
-    """Every listening TCP connection on the machine, falling back on macOS without root."""
+def _port_held(address: str, port: int) -> bool:
+    """Whether a socket, of any user, holds this machine's own `address` and `port`.
+
+    Asked by binding it, which sends nothing and needs no table. Only a bind that succeeds says
+    that nothing listens there: a refused one, whatever the reason, counts as held.
+    """
+    info = socket.getaddrinfo(address, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+    family, kind, proto, _, at = info[0]
+    with socket.socket(family, kind, proto) as trial:
+        try:
+            trial.bind(at)
+        except OSError:
+            return True
+    return False
+
+
+def _probe_listeners(system, ports: set[int], owned: set) -> list[tuple[str, int]]:
+    """What may listen on `ports` beyond loopback and is not `owned`, asked address by address."""
+    import psutil
+
+    interfaces = getattr(system, "net_if_addrs", psutil.net_if_addrs)()
+    addresses = {
+        found.address
+        for name, all_found in interfaces.items()
+        if not name.startswith("lo")
+        for found in all_found
+        if found.family in (socket.AF_INET, socket.AF_INET6)
+    }
+    if not addresses:
+        raise ValueError("netstat printed nothing and no network address is left to probe")
+    held = []
+    for address in sorted(addresses):
+        wildcards = ("::",) if ":" in address else ("0.0.0.0", "::")
+        for port in sorted(ports):
+            if any(_socket_key(ip, port) in owned for ip in (address, *wildcards)):
+                continue
+            if _port_held(address, port):
+                held.append((address.split("%", 1)[0], port))
+    return held
+
+
+def _tcp_listeners(system, process, ports: set[int], unread: set[int]) -> list[Any]:
+    """Every listening TCP connection on the machine, falling back on macOS without root.
+
+    Without root and with netstat silent, the sockets of other users are only those found by
+    probing `ports`; a port proxy that cannot be read makes any port matter, so that refuses.
+    """
     import psutil
 
     try:
@@ -975,6 +1028,16 @@ def _tcp_listeners(system, process) -> list[Any]:
                     SimpleNamespace(status="LISTEN", laddr=conn.laddr, pid=candidate_pid)
                 )
                 owned.add(_socket_key(conn.laddr.ip, conn.laddr.port))
+    if machine is None:
+        if unread:
+            raise ValueError("netstat printed nothing and a port proxy cannot be read")
+        warnings.warn(
+            "netstat printed nothing (macOS withholds the socket table from a program it does not "
+            f"trust, and from its children): only ports {sorted(ports)} were probed for another "
+            "user's sockets",
+            stacklevel=4,
+        )
+        machine = _probe_listeners(system, ports, owned)
     for ip, port in machine:
         if _socket_key(ip, port) not in owned:
             laddr = SimpleNamespace(ip=ip, port=port)
