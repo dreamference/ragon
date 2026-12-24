@@ -115,7 +115,8 @@ fn node() -> Node {
     for dir in ["node/logs", "images", "speech"] {
         std::fs::create_dir(mac.state.join(dir)).unwrap();
     }
-    for dir in [mac.prefix.clone(), mac.prefix.join("bin")] {
+    // A Mac's modes, whatever this machine's umask.
+    for dir in ["usr", "usr/local", "usr/local/lib", "usr/local/lib/ragon", "usr/local/lib/ragon/bin"].map(|dir| root.join(dir)) {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     write(&mac.logs().join("images.log"), "");
