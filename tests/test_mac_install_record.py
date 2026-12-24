@@ -330,44 +330,60 @@ def test_the_installer_names_the_files_the_daemon_writes():
     assert '"install-record"' in record
 
 
-@pytest.mark.parametrize("purge", [False, True], ids=["keeps-the-model", "purge"])
-def test_an_uninstall_goes_by_the_record_install_sh_wrote(home, release_server, purge):
-    """install.sh's own record drives the release's ragon: the node goes and a person's files stay."""
+def node_with_a_client(home, release_server):
+    """A node that install.sh made on the stand-in Mac, and a user with the release's ragon."""
     binary = os.environ.get("RAGON_TEST_BINARY")
     if not binary:
         pytest.skip("set RAGON_TEST_BINARY to the Linux release candidate")
     result = install(home, release_server, **serve_model(home))
     assert result.returncode == 0, result.stdout + result.stderr
-    mac, prefix, state = folders(home)
-    mine = [state / "images/holiday.jpg", prefix / "engine-0.9.10/lib/mine.dylib"]
-    for path in mine:
-        path.write_text("a person's")
+    mac, _, _ = folders(home)
     user = home.parent / "user"
     client = user / ".local/share/dreamference/ragon"
     (client / "bin").mkdir(parents=True)
     shutil.copy(binary, client / "bin/ragon")
     (client / "VERSION").write_text("9.9.9\n")
-    (user / ".local/bin").mkdir()
+    (user / ".local/bin").mkdir(exist_ok=True)
     (user / ".local/bin/ragon").symlink_to(client / "bin/ragon")
-    (user / ".config/dreamference").mkdir(parents=True)
+    (user / ".config/dreamference").mkdir(parents=True, exist_ok=True)
     (user / ".config/dreamference/config.toml").write_text(SWITCH)
     tools = home.parent / "fakebin"
-    tools.mkdir()
+    tools.mkdir(exist_ok=True)
     for name, text in UNINSTALL_TOOLS.items():
         (tools / name).write_text(f"#!/bin/sh\nMAC='{mac}'\n{text}")
         (tools / name).chmod(0o755)
+    return user
 
-    done = uninstall(
-        user,
-        *(["--purge"] if purge else []),
-        as_root=True,
-        RAGON_MAC_PREFIX=str(prefix),
-        RAGON_MAC_STATE=str(state),
-        RAGON_MAC_LIBRARY=str(mac / "Library"),
+
+def uninstall_node(home, user, *options, **env):
+    mac, prefix, state = folders(home)
+    places = {
+        "RAGON_MAC_PREFIX": prefix,
+        "RAGON_MAC_STATE": state,
+        "RAGON_MAC_LIBRARY": mac / "Library",
+    }
+    return uninstall(
+        user, *options, as_root=True, **{key: str(path) for key, path in places.items()} | env
     )
 
+
+def files_left(mac):
+    return {path for path in mac.rglob("*") if not path.is_dir() and path.name != "root.log"}
+
+
+@pytest.mark.parametrize("purge", [False, True], ids=["keeps-the-model", "purge"])
+def test_an_uninstall_goes_by_the_record_install_sh_wrote(home, release_server, purge):
+    """install.sh's own record drives the release's ragon: the node goes and a person's files stay."""
+    user = node_with_a_client(home, release_server)
+    mac, prefix, state = folders(home)
+    mine = [state / "images/holiday.jpg", prefix / "engine-0.9.10/lib/mine.dylib"]
+    for path in mine:
+        path.write_text("a person's")
+
+    done = uninstall_node(home, user, *(["--purge"] if purge else []))
+
     assert done.returncode == 0, done.stdout + done.stderr
-    left = {path for path in mac.rglob("*") if not path.is_dir() and path.name != "root.log"}
+    left = files_left(mac)
     model = {path for path in left if path.is_relative_to(state / "node")}
     assert left - model == {*mine, *([] if purge else [prefix / "install-record"])}
     assert {path.name for path in model} == (
@@ -377,4 +393,24 @@ def test_an_uninstall_goes_by_the_record_install_sh_wrote(home, release_server, 
         assert str(path) in done.stdout
     assert not Path(f"{mac}{ROLE_RECORD}").exists() and not Path(f"{mac}{GROUP_RECORD}").exists()
     assert not (state / "searxng").exists() and not (mac / "Library/Logs/Ragon").exists()
-    assert not client.exists()
+    assert not (user / ".local/share/dreamference/ragon").exists()
+
+
+def test_a_node_installed_again_beside_its_kept_model_goes_whole(home, release_server):
+    """The record that stays with the model serves the next install: it still tells the node's folders."""
+    user = node_with_a_client(home, release_server)
+    mac, prefix, state = folders(home)
+    first = uninstall_node(home, user)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert (state / "node/model/config.json").is_file()
+
+    node_with_a_client(home, release_server)
+    noted = entries(prefix / "install-record")
+    assert {value for kind, value, _ in noted if kind == "root"} == {"prefix", "state", "library"}
+    assert "older" not in {kind for kind, _, _ in noted}
+    other = uninstall_node(home, user, "--purge", RAGON_MAC_STATE=str(mac / "Library/Other"))
+    assert other.returncode == 1 and "RAGON_MAC_STATE" in other.stderr + other.stdout
+    done = uninstall_node(home, user, "--purge")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert files_left(mac) == set()
+    assert not prefix.exists() and not state.exists()
