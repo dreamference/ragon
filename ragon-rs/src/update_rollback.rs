@@ -618,7 +618,12 @@ mod tests {
                 replace: |machine| Machine {
                     trusted: |_| Ok(()),
                     can_close: |_| Ok(()),
-                    entries: Vec::new(),
+                    // A Mac without a service. An empty list would mean there that the folder is unknown.
+                    entries: if cfg!(target_os = "macos") {
+                        vec![machine.folders.state.with_file_name("daemons")]
+                    } else {
+                        Vec::new()
+                    },
                     ..machine
                 },
                 ..test_install(&path)
