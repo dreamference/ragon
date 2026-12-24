@@ -3,7 +3,7 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use super::launcher_test_home::run;
+use super::launcher_test_home::{inside, run};
 
 /// A case that says a word and ends, and leaves a program of 30 seconds with its outputs open.
 fn leaves_a_program_behind() -> Command {
@@ -51,4 +51,19 @@ fn a_case_that_does_not_end_is_stopped_at_its_limit_and_says_what_it_wrote() {
     let (status, said) = run(&mut command, Duration::from_secs(3), folder.path());
     assert!(status.is_none() && started.elapsed() < Duration::from_secs(15));
     assert!(said.contains("127.0.0.1"), "{said}");
+}
+
+/// Tracker #1808: a Mac's temporary folder is a link, and a case that named the folder behind it for
+/// its home started itself again and again.
+#[cfg(unix)]
+#[test]
+fn a_home_named_by_the_folder_behind_a_link_is_the_cases_own() {
+    let folder = tempfile::tempdir().unwrap();
+    let real = folder.path().canonicalize().unwrap().join("real");
+    let link = folder.path().join("link");
+    std::fs::create_dir_all(real.join("home")).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(inside(&link.join("home"), &link));
+    assert!(inside(&real.join("home"), &link));
+    assert!(!inside(folder.path(), &link));
 }
