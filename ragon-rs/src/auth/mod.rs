@@ -983,6 +983,8 @@ pub struct ProvenOverlay {
     /// What the session holds to reach and check the node: the overlay name, the addresses it was
     /// proven at and the pinned CA.
     pub binding: crate::proxy::OverlayBinding,
+    /// The port it proved itself at: the model port, or its door's.
+    pub port: u16,
     /// On a node of a cluster, the id of the primary it follows.
     pub follows: Option<String>,
 }
@@ -994,7 +996,10 @@ pub struct ProvenOverlay {
 /// roots off), redirects are off, and the node's info is read at `https://<overlay>:<port>`: the
 /// certificate must chain to the pin and name the overlay name, and the id it reports must be
 /// `node_id`. Nothing from the answer is trusted before that, and nothing is cached: every start
-/// proves again.
+/// proves again. Where nobody answers at `port`, the same proof is asked for at the machine's door:
+/// a primary may have closed its model port to the network (tracker #2186), and for this name its
+/// door shows the model port's certificate. A machine that answers at `port` and fails the proof is
+/// refused there, and its door is not asked.
 pub async fn prove_overlay(resolver: Resolver<'_>, overlay: &str, port: u16, codex_home: &Path, node_id: &str) -> Result<ProvenOverlay, OverlayProof> {
     use crate::remote_attach::Refusal;
     let pin = held_pin(codex_home, node_id).map_err(|refusal| match refusal {
@@ -1018,18 +1023,28 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
     if addresses.is_empty() {
         return Err(OverlayProof::Unresolved);
     }
-    let binding = crate::proxy::OverlayBinding { node_id: node_id.to_string(), name: overlay.to_string(), addresses, ca_pem: pin.pem.clone().into_bytes(), ca_path: pin.ca_path.clone() };
+    let mut binding = crate::proxy::OverlayBinding { node_id: node_id.to_string(), name: overlay.to_string(), addresses, ca_pem: pin.pem.clone().into_bytes(), ca_path: pin.ca_path.clone() };
     if reqwest::Certificate::from_pem(&binding.ca_pem).is_err() {
         return Err(failed(format!("cannot be checked: the CA pinned for node {node_id} cannot be read")));
     }
-    let build = |lenient_name: bool| binding.apply(reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).danger_accept_invalid_hostnames(lenient_name)).build();
-    let (Ok(strict), Ok(by_label)) = (build(false), build(true)) else {
-        return Err(failed("cannot be checked: no HTTP client".to_string()));
+    let client = |binding: &crate::proxy::OverlayBinding, lenient_name: bool| {
+        let builder = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).danger_accept_invalid_hostnames(lenient_name);
+        binding.apply(builder).build().map_err(|_| failed("cannot be checked: no HTTP client".to_string()))
     };
-    let url = format!("https://{overlay}:{port}/ragon/v1/info");
-    match probe(&strict, &url).await {
+    let info_at = |port: u16| format!("https://{overlay}:{port}/ragon/v1/info");
+    let mut port = port;
+    let mut answer = probe(&client(&binding, false)?, &info_at(port)).await;
+    if matches!(answer, Probe::Silent) && port != ragon_node_locator::DOOR_PORT {
+        let addresses = resolver(overlay, ragon_node_locator::DOOR_PORT);
+        if !addresses.is_empty() {
+            port = ragon_node_locator::DOOR_PORT;
+            binding.addresses = addresses;
+            answer = probe(&client(&binding, false)?, &info_at(port)).await;
+        }
+    }
+    match answer {
         Probe::Body(text) => match parse_info(&text) {
-            Some(info) if info.node_id == node_id => Ok(ProvenOverlay { node_name: info.node_name, binding, follows: info.follows }),
+            Some(info) if info.node_id == node_id => Ok(ProvenOverlay { node_name: info.node_name, binding, port, follows: info.follows }),
             Some(info) => Err(failed(format!("answers as node {}, not {node_id}", info.node_id))),
             None => Err(failed("answers, but not with a node's info".to_string())),
         },
@@ -1041,7 +1056,7 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
         Probe::Silent => Err(OverlayProof::NoAnswer("did not answer".to_string())),
         Probe::Certificate => {
             // Held the node's key but not the overlay name in its certificate: not updated yet (T17).
-            let named = matches!(probe(&by_label, &url).await, Probe::Body(text) if parse_info(&text).is_some_and(|info| info.node_id == node_id));
+            let named = matches!(probe(&client(&binding, true)?, &info_at(port)).await, Probe::Body(text) if parse_info(&text).is_some_and(|info| info.node_id == node_id));
             Err(if named { OverlayProof::Outdated } else { failed(format!("does not present a certificate of the CA pinned for node {node_id}")) })
         }
     }

@@ -1753,7 +1753,8 @@ pub(crate) fn overlay_target(home: &Path, host: &str, node: Option<&Node>) -> an
 }
 
 /// A session to a node by its overlay name (REMOTE_ACCESS §16.4.1): proves the node under its pin
-/// first and returns `https://<overlay name>:<port>`, with the name bound to the addresses the proof
+/// first and returns `https://<overlay name>:<port>`, the port being the model port or, where nobody
+/// answers there, the door's ([`crate::auth::prove_overlay`]), with the name bound to the addresses the proof
 /// used and the pin as the only root for every launcher client and, through patch 0047, Codex's. A
 /// node that does not prove itself is a refusal: there is no plain HTTP, no `<node>.local` and no pin
 /// taken over the overlay. Run at every start; nothing proven is kept for the next one.
@@ -1825,7 +1826,7 @@ async fn overlay_proven(
     match proof {
         Ok(proven) => {
             crate::proxy::bind_overlay(Some(proven.binding));
-            Ok((format!("https://{}:{}", node.remote, node.model_port), proven.follows))
+            Ok((format!("https://{}:{}", node.remote, proven.port), proven.follows))
         }
         Err(proof) => {
             let text = overlay_refusal(node, &proof);

@@ -19,6 +19,7 @@ import contextlib
 import os
 import ssl
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final, TypedDict
 
@@ -140,7 +141,10 @@ class ClusterTls:
 
     @classmethod
     def door_server_context(
-        cls, folder: Path | None = None, gate: Path | None = None
+        cls,
+        folder: Path | None = None,
+        gate: Path | None = None,
+        vpn_name: Callable[[], str | None] = lambda: None,
     ) -> ssl.SSLContext:
         """Makes the context of the primary's door: HTTPS for every client, asking for no certificate.
 
@@ -150,10 +154,14 @@ class ClusterTls:
         A client that asks for the name `localhost`, which no certificate of the cluster has, is
         shown the model port's own certificate: from before the door it may know that authority
         alone, and with the model port closed (tracker #2047) it can prove this machine only here.
+        So is one that asks for this machine's own name on the VPN: there a client holds the
+        machine against that authority alone (tracker #2186).
 
         Args:
             folder: The certificates' folder; `directory()` unless named.
             gate: The folder of the model port's certificate; without one it is never shown.
+            vpn_name: Says this machine's name on the VPN, asked when a client names a machine
+                there; None while it has none.
         """
         path = (folder or cls.directory()) / PRIMARY_FILE
         held: dict[Path, tuple[Generation, ssl.SSLContext]] = {}
@@ -176,7 +184,7 @@ class ClusterTls:
         def select(
             connection: ssl.SSLObject | ssl.SSLSocket, name: str | None, _context: ssl.SSLContext
         ) -> int | None:
-            if gate and name == GATE_PROOF_NAME:
+            if gate and name and name in (GATE_PROOF_NAME, vpn_name()):
                 with contextlib.suppress(ClusterTlsError, OSError):
                     connection.context = live(gate / GATE_CERTIFICATE, gate / GATE_KEY)
                     return None
