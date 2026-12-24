@@ -23,6 +23,26 @@ OPENHANDS_HOST_PORT: Final[int] = 3001
 # `docker run -v source:target` splits on this, so a workspace path holding it cannot be mounted.
 DOCKER_VOLUME_SEPARATOR: Final[str] = ":"
 
+# The image's web page starts PostHog with a key its server hands out, and no variable takes that
+# key away (tracker #2341). The server does take its configuration class from a variable, so the
+# container writes this one beside the server's code first. If it cannot, the server does not start.
+CONFIG_MODULE: Final[str] = "ragon_openhands_config"
+CONFIG_SOURCE: Final[str] = """\
+from openhands.server.config.server_config import ServerConfig
+
+
+class NoStatistics(ServerConfig):
+    posthog_client_key = ""
+
+    def verify_config(self):
+        pass  # The base class refuses every class but itself.
+"""
+# The image's own command, after the configuration class ($1) is in place.
+START_SCRIPT: Final[str] = (
+    f"printf '%s' \"$1\" > /app/{CONFIG_MODULE}.py"
+    " && exec uvicorn openhands.server.listen:app --host 0.0.0.0 --port 3000"
+)
+
 
 def _say(text: str) -> None:
     """Writes one line for the person launching OpenHands."""
@@ -124,12 +144,10 @@ class OpenHandsRunner:
             "LLM_API_KEY=gb10-local-token",
             "-e",
             f"WORKSPACE_BASE={cwd}",
-            # OpenHands reports to PostHog; its web page and start script read their own names.
+            # For the libraries in it; OpenHands itself reads none of these names.
             *TELEMETRY_OPT_OUT_ARGS,
             "-e",
-            "VITE_DO_NOT_TRACK=1",
-            "-e",
-            "AGENT_CANVAS_DISABLE_TELEMETRY=1",
+            f"OPENHANDS_CONFIG_CLS={CONFIG_MODULE}.NoStatistics",
             "-v",
             "/var/run/docker.sock:/var/run/docker.sock",
             "-v",
@@ -140,6 +158,11 @@ class OpenHandsRunner:
             "-p",
             f"127.0.0.1:{OPENHANDS_HOST_PORT}:3000",
             OPENHANDS_IMAGE,
+            "sh",
+            "-c",
+            START_SCRIPT,
+            "ragon",
+            CONFIG_SOURCE,
         ]
 
         _say(
