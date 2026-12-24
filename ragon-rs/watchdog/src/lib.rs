@@ -146,6 +146,21 @@ fn tick_locked(
     Ok(outcome)
 }
 
+/// The last steps of `uninstall`, after its service: the watchdog's own folder when it is asked for, and the
+/// program. All of it is tried, and the first failure is reported.
+pub(crate) fn take_back(
+    service: std::io::Result<()>,
+    folder: Option<&std::path::Path>,
+    program: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let program = program();
+    let folder = folder.map_or(Ok(()), |folder| match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    });
+    service.and(program).and(folder)
+}
+
 #[cfg(test)]
 mod alert_tests;
 #[cfg(test)]

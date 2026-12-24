@@ -162,10 +162,9 @@ pub fn install(settings: Settings, role: Role) -> io::Result<()> {
 /// Something could not be removed.
 pub fn uninstall(folder: Option<&Path>) -> io::Result<()> {
     require_root()?;
-    let service = remove_service();
-    let program = remove_program(Path::new(PROGRAM));
-    let folder = folder.map_or(Ok(()), |folder| gone(fs::remove_dir_all(folder)));
-    service.and(program).and(folder)
+    crate::take_back(remove_service(), folder, || {
+        remove_program(Path::new(PROGRAM))
+    })
 }
 
 fn require_root() -> io::Result<()> {
