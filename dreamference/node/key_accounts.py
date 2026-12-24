@@ -39,6 +39,11 @@ STEPS: Final[str] = "open"  # in a removal entry: the steps that are not done ye
 NODE: Final[str] = "node"  # the step that ends with the key of the entry's own account
 PIN: Final[str] = "pin"  # the step that forgets the node's host key
 
+# In a record that says false: this release paired the node (`OldWayNodes`).
+OLD_WAY: Final[str] = "old_way"
+# In the record of an older release's pairing once its node has answered through the key (#1871).
+CHECKED: Final[str] = "checked_after_upgrade"
+
 TOKEN: Final[str] = "wipe_token"  # each time the node takes the key it gives a new one
 
 SENT: Final[str] = "sent"
@@ -73,6 +78,16 @@ class KeyAccounts:
         if ended or any(entry.get(key) is True for key in (UNPAIR_CONFIRMED, WIPE_CONFIRMED)):
             return TAKEN_BACK
         return SENT if entry.get(UNCONFIRMED) is True else CONFIRMED
+
+    @staticmethod
+    def unchecked(entry: Entry) -> bool:
+        """Tells whether an older release saved the pairing and its node has not been checked since.
+
+        That release saved a pairing before the node had answered through the key, and nothing once
+        it had. Its record has no `membership` and no `old_way` false; this release writes those.
+        """
+        new = MEMBERSHIP in entry or entry.get(OLD_WAY) is False
+        return not new and entry.get(CHECKED) is not True
 
     @classmethod
     def state(cls, entry: Entry, user: str) -> str | None:
