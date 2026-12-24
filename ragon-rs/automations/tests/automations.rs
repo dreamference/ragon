@@ -1093,3 +1093,275 @@ fn night_sidecar_validation_anchor_and_local_date_helpers() {
         "2026-12-06"
     );
 }
+
+#[test]
+fn heartbeat_target_thread_envelope_floor_and_no_findings_vectors() {
+    // Matches upstream `history/src/heartbeat_tests.rs` exact byte preservation.
+    let instructions = "\n  Monitor only.\n\n";
+    let envelope = format_heartbeat_envelope("monitor", "2026-09-23T00:00:00Z", instructions)
+        .expect("upstream vector envelope");
+    assert_eq!(
+        envelope,
+        format!(
+            "<heartbeat>\n  <automation_id>monitor</automation_id>\n  <current_time_iso>2026-09-23T00:00:00Z</current_time_iso>\n  <instructions>\n{instructions}\n  </instructions>\n</heartbeat>\n"
+        )
+    );
+
+    // Invalid target_thread_id shapes (path traversal, remote URI, whitespace/control, >128 chars) are refused.
+    for bad_tid in [
+        "",
+        "   ",
+        " thr-1",
+        "thr-1\n",
+        "../other-thread",
+        "a/b",
+        "a\\b",
+        ".",
+        "..",
+        "remote://node-b/thr-1",
+        &"t".repeat(129),
+    ] {
+        let res = AutomationFile::new(
+            AutomationCreate {
+                id: Some("hb-bad".to_owned()),
+                kind: AutomationKind::Heartbeat,
+                name: "Bad target".to_owned(),
+                prompt: "Check thread.".to_owned(),
+                status: AutomationStatus::Active,
+                rrule: "FREQ=MINUTELY;INTERVAL=5".to_owned(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: Some(bad_tid.to_owned()),
+                destination: Some("thread".to_owned()),
+                extra: BTreeMap::new(),
+            },
+            1_764_000_000_000,
+        );
+        assert!(res.is_err(), "expected invalid target_thread_id {bad_tid:?}");
+    }
+
+    // 1-minute upstream RRULE is accepted in the file and raised to the 5-minute floor on Ragon (Q5, §4.9).
+    let anchor = Utc
+        .with_ymd_and_hms(2026, 12, 6, 10, 0, 0)
+        .single()
+        .expect("anchor")
+        .timestamp_millis();
+    let due = next_occurrences(
+        "RRULE:FREQ=MINUTELY;INTERVAL=1",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        Some(DEFAULT_HEARTBEAT_FLOOR_MINUTES),
+    )
+    .expect("5-min floor occurrences");
+    assert_eq!(
+        due,
+        vec![anchor + 5 * 60_000, anchor + 10 * 60_000, anchor + 15 * 60_000]
+    );
+
+    // NO_FINDINGS sentinel rules (§4.4 step 8).
+    assert!(!has_findings(false, ""));
+    assert!(!has_findings(false, "NO_FINDINGS"));
+    assert!(!has_findings(false, "Checked queue; all clear.\nNO_FINDINGS\n"));
+    assert!(has_findings(true, "NO_FINDINGS"));
+    assert!(has_findings(false, "NO_FINDINGS_EXTRA"));
+    assert!(has_findings(false, "NO_FINDINGS\nActually found an error."));
+}
+
+/// Vectors on which the runner still differs from the preview. It refuses a `DTSTART` line, and it
+/// keeps the seconds of the creation time, which the preview drops.
+const RUNNER_DIFFERS: [&str; 5] = [
+    "rfc5545_daily_count_10",
+    "rfc5545_weekly_interval_2_mo_we_fr_until",
+    "hourly_interval_2_expand_byminute_non_aligned_anchor",
+    "daily_count_3_created_after_slot_with_seconds",
+    "explicit_dtstart_with_tzid",
+];
+
+/// The vectors that the preview of the Scheduled form is tested against (`desktop/ui/src/rrule.ts`):
+/// a rule must run when its preview said it would.
+#[test]
+fn the_shared_rrule_vectors_match_the_runner() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vectors/automations/rrule_vectors.json"
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).expect("vector file")).expect("json");
+    let millis = |value: &serde_json::Value| {
+        chrono::DateTime::parse_from_rfc3339(value.as_str().expect("time"))
+            .expect("RFC 3339")
+            .timestamp_millis()
+    };
+    let run = |vector: &serde_json::Value, limit: usize| {
+        next_occurrences(
+            vector["rrule"].as_str().expect("rrule"),
+            vector["timezone"].as_str().expect("timezone"),
+            millis(&vector["created_at"]),
+            millis(&vector["after"]),
+            limit,
+            vector["floor_minutes"].as_u64().map(|floor| floor as u32),
+        )
+    };
+    let vectors = doc["vectors"].as_array().expect("vectors");
+    assert!(vectors.len() >= 30);
+    let (mut differs, mut wrong) = (Vec::new(), Vec::new());
+    for vector in vectors {
+        let expected: Vec<i64> = vector["expected_utc"]
+            .as_array()
+            .expect("expected_utc")
+            .iter()
+            .map(millis)
+            .collect();
+        let limit = vector["limit"].as_u64().expect("limit") as usize;
+        let name = vector["name"].as_str().expect("name");
+        match run(vector, limit) {
+            Ok(got) if got == expected => {}
+            _ if RUNNER_DIFFERS.contains(&name) => differs.push(name),
+            other => wrong.push(format!("{name}: {other:?}, not {expected:?}")),
+        }
+    }
+    for vector in doc["invalid"].as_array().expect("invalid") {
+        if let Ok(got) = run(vector, 5) {
+            wrong.push(format!("{}: accepted, {got:?}", vector["name"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(
+        differs, RUNNER_DIFFERS,
+        "a listed vector now matches: take it off the list"
+    );
+}
+
+/// One turn of a chat has one answerer: the heartbeat's run or a person's client, whoever claims it
+/// first (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §5).
+#[test]
+fn a_turn_is_claimed_by_the_run_or_by_a_person_never_by_both() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    fs::create_dir_all(store.automation_dir("beat")).unwrap();
+    let fresh = |id: &str| {
+        let run = RunRecord::starting(id, "beat", 1, 1, None);
+        store.save_run(&run).unwrap();
+        run
+    };
+
+    // The person first: the run is refused, and no older copy of its record undoes that.
+    let mut run = fresh("run-1");
+    assert!(store.claim_turn_for_person("beat", "run-1", "t1").unwrap());
+    assert!(store.claim_turn_for_person("beat", "run-1", "t1").unwrap(), "a second tab");
+    run.state = RunState::Running;
+    store.save_run(&run).unwrap();
+    assert!(!store.claim_turn(&mut run, "t1").unwrap());
+    assert_eq!(run.turn_id, None);
+    let saved = store.load_run("beat", "run-1").unwrap();
+    assert_eq!((saved.turn_id, saved.state), (None, RunState::Running));
+    assert!(saved.person_turns.keys().eq(["t1"]));
+    // Another turn is still the run's to claim.
+    assert!(store.claim_turn(&mut run, "t2").unwrap());
+
+    // The run first: the person is refused, also after an older copy was saved.
+    let (mut run, older) = (fresh("run-2"), fresh("run-2"));
+    assert!(store.claim_turn(&mut run, "t1").unwrap());
+    store.save_run(&older).unwrap();
+    assert!(!store.claim_turn_for_person("beat", "run-2", "t1").unwrap());
+    assert!(store.claim_turn_for_person("beat", "run-2", "t9").unwrap());
+    assert_eq!(store.load_run("beat", "run-2").unwrap().turn_id.as_deref(), Some("t1"));
+
+    // Both at the same moment.
+    for n in 0..50 {
+        let id = format!("race-{n}");
+        let mut run = fresh(&id);
+        let start = std::sync::Barrier::new(2);
+        let (person, heartbeat) = std::thread::scope(|scope| {
+            let person = scope.spawn(|| {
+                start.wait();
+                store.claim_turn_for_person("beat", &id, "t1").unwrap()
+            });
+            start.wait();
+            let heartbeat = store.claim_turn(&mut run, "t1").unwrap();
+            (person.join().unwrap(), heartbeat)
+        });
+        assert!(person != heartbeat, "{id}: person {person}, heartbeat {heartbeat}");
+    }
+}
+
+/// A claim whose request reached nobody is taken back in the step that wrote it; any other stays.
+#[test]
+fn a_persons_claim_is_taken_back_only_when_its_own_delivery_failed() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    fs::create_dir_all(store.automation_dir("beat")).unwrap();
+    let fresh = |id: &str| {
+        let run = RunRecord::starting(id, "beat", 1, 1, None);
+        store.save_run(&run).unwrap();
+        run
+    };
+    let give = |runs: &[(&str, &str)], token: &str, got: bool| {
+        store.give_turn_to_person(runs, "t1", token, || got).unwrap()
+    };
+
+    // Nobody got it: every run may claim the turn, and an older copy does not bring the claim back.
+    let (_, _) = (fresh("run-1"), fresh("run-2"));
+    let both = [("beat", "run-1"), ("beat", "run-2")];
+    let mut copy = None;
+    let given = store.give_turn_to_person(&both, "t1", "a", || {
+        copy = Some(store.load_run("beat", "run-1").unwrap());
+        false
+    });
+    assert!(!given.unwrap());
+    let mut copy = copy.unwrap();
+    assert!(copy.person_turns.contains_key("t1"), "claimed before the delivery");
+    store.save_run(&copy).unwrap();
+    assert!(store.claim_turn(&mut copy, "t1").unwrap());
+    assert!(store.claim_turn(&mut store.load_run("beat", "run-2").unwrap(), "t1").unwrap());
+
+    // Another client got it before: its claim outlives the delivery that failed.
+    let mut run = fresh("run-3");
+    assert!(give(&[("beat", "run-3")], "a", true));
+    assert!(!give(&[("beat", "run-3")], "b", false));
+    assert!(!store.claim_turn(&mut run, "t1").unwrap());
+
+    // Another client took the claim during the delivery, past a lock that kept nobody out.
+    let mut run = fresh("run-4");
+    let path = store.run_record_path("beat", "run-4");
+    let given = store.give_turn_to_person(&[("beat", "run-4")], "t1", "a", || {
+        let mut taken = store.load_run("beat", "run-4").unwrap();
+        taken.person_turns.insert("t1".to_owned(), "b".to_owned());
+        fs::write(&path, serde_json::to_vec(&taken).unwrap()).unwrap();
+        false
+    });
+    assert!(!given.unwrap());
+    assert!(!store.claim_turn(&mut run, "t1").unwrap());
+
+    // One of the runs has the turn: nothing is delivered and nothing stays claimed.
+    let (_, mut owner) = (fresh("run-5"), fresh("run-6"));
+    assert!(store.claim_turn(&mut owner, "t1").unwrap());
+    let runs = [("beat", "run-5"), ("beat", "run-6")];
+    assert!(!store.give_turn_to_person(&runs, "t1", "a", || panic!("delivered")).unwrap());
+    assert!(store.load_run("beat", "run-5").unwrap().person_turns.is_empty());
+}
+
+/// The run that comes while the delivery fails waits for the outcome instead of being refused.
+#[cfg(unix)]
+#[test]
+fn a_run_never_sees_a_persons_claim_that_is_taken_back() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    fs::create_dir_all(store.automation_dir("beat")).unwrap();
+    let mut run = RunRecord::starting("run-1", "beat", 1, 1, None);
+    store.save_run(&run).unwrap();
+    let (store, run) = (&store, &mut run);
+    std::thread::scope(|scope| {
+        let mut runner = None;
+        let given = store.give_turn_to_person(&[("beat", "run-1")], "t1", "a", || {
+            runner = Some(scope.spawn(move || store.claim_turn(run, "t1").unwrap()));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            false
+        });
+        assert!(!given.unwrap());
+        assert!(runner.unwrap().join().unwrap());
+    });
+}

@@ -1,0 +1,11 @@
+# Exceptions from the coverage check of a change (scripts/coverage_gate.py), reviewed like code.
+# Each needs a written reason, a tracker issue and the release lead's approval, and ends on a day:
+# an expired entry fails the check until it is removed.
+#
+# [[exception]]
+# component = "py:accounts"          # an id of components.toml
+# rule = "coverage"                  # or "mutation"
+# reason = "the Windows-only branch runs in the weekly Windows run"
+# approved = "release-lead"
+# issue = 1234
+# expires = 2027-02-01

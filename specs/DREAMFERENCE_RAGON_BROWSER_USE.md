@@ -164,6 +164,7 @@ They are absent in unattended runs: `ragon exec`, Night Shift, SWE-bench, the eg
 | requirements `persistent_approval`, `allow_global_persistent_approval` | `false` forbids writing "Always" answers to `sites.toml` |
 | requirements `allow_webmcp`, `disable_auto_review`, `auto_review` | accepted and ignored: no site tools and no automatic reviewer in 0.9.11 |
 | `[features] browser_use` | on or off, as upstream |
+| `[features] browser_attach_windows` | Windows only, a preview: `true` in the user's config lets Ragon attach to the user's own Edge or Chrome. Off by default. The managed requirements go first: `false` there keeps it off, `true` there does not turn it on for a user who has not. It has no effect while `browser_use` is off, and each attach still asks. No command uses it yet |
 
 A requirements value always wins over the user's config, as for every other requirements key.
 
@@ -380,7 +381,11 @@ The server adds its own, which are **to be verified by the audit** (§9.3, sessi
 - DNS prefetch and secure DNS by the browser itself;
 - sign-in and sync, and translation.
 
-QUIC is off, and WebRTC is limited to proxied routes (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`). There is no telemetry of any kind.
+QUIC is off, and WebRTC is limited to proxied routes (`--webrtc-ip-handling-policy=disable_non_proxied_udp` and the preference `webrtc.ip_handling_policy`; the `--force-` spelling, which only content_shell and Electron read, does nothing in Chromium by itself). `--disable-crashpad-for-testing` is not used: with it Chromium 1243 and 1259 crash every page process at its start, so no page loads. There is no telemetry of any kind.
+
+**As built (BU23).** The switches and preferences the server adds, and the separate profile they use, come with `features.browser_airgap_layers` (off by default), on Linux and on macOS. On macOS an administrator can force another profile directory (the policy `UserDataDir`), which Chromium takes over the locked one: the server looks for that policy before it starts the browser and checks afterwards which profile the browser opened. In both cases it refuses the clean browser and names the policy.
+
+With the switches listed above, idle browsers still asked for hosts of their own: Google Chrome 150 for `accounts.google.com` (the list of signed-in accounts), `android.clients.google.com` (registration for push messages) and `safebrowsingohttpgateway.googleapis.com` (the key for looking up visited addresses), Chrome 159 for the first and for that key at `www.gstatic.com`, and Chromium 153 for the first two and `update.googleapis.com` (a component installed on demand). The key is not fetched with `SafeBrowsingHashPrefixRealTimeLookups` disabled. No switch or preference was found that turns the others off, so `--gaia-url`, `--gcm-checkin-url` and `--component-updater=url-source=` point them at port 1 of this computer, which Chromium refuses to connect to (`ERR_UNSAFE_PORT`). Measured on Linux with these three versions, headless and with windows, idle for 150 s: no request leaves. A Google page the agent opens is still requested at its own address.
 
 ### 9.2 `/airgapped on`
 
@@ -391,6 +396,15 @@ QUIC is off, and WebRTC is limited to proxied routes (`--force-webrtc-ip-handlin
   2. host-resolver rules map every name except `localhost` to "not found", so nothing is resolved;
   3. the proxy is set to a refusing local address with loopback bypassed, so a request that escaped interception still cannot connect.
 - Turning airgapped on while the clean browser runs restarts it with these settings.
+
+**As built (BU23-b).** With `features.browser_airgap_layers` off (the default), on macOS, or with a config that cannot be read, airgapped on leaves **no browser** (this part of the switch is Linux only; §9.1's part works on macOS too): every tool is refused and the clean browser is killed within 200 ms. With the switch on, on Linux:
+- layers 2 and 3 hold the browser. They are start-up switches, so a browser is contained from its launch to its end; the kill switch ends one that is not, even while it starts, and lets only a contained one start. A contained browser that cannot start is an error, never a normal browser.
+- **layer 1 is not built.** Pausing every request of every page and worker needs an answer from the server for each, and the server reads the browser's events only during a tool call: pages would stand still between calls. The address given to `browser_open` is still checked before anything is asked of the browser, in every conversation of the server, since they share one browser.
+- link-local addresses (`169.254.0.0/16`, `fe80::/10`) are held by layer 2 alone: Chromium never sends them to a proxy.
+- of the loopback range only `127.0.0.1`, `::1` and `localhost` load.
+- a call during which the browser was moved into or out of the air gap is answered with that, not with what the page said. A session that used the user's own browser stays in the clean one afterwards.
+- WebRTC still asks the system for a route to a public address (a UDP `connect`, which sends nothing); the audit counts it as a route lookup.
+- the user's Firefox (the extension route) stays refused.
 
 ### 9.3 The egress audit sees the browser
 

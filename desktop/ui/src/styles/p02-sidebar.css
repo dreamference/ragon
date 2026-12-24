@@ -1,12 +1,14 @@
 /* The sidebar. */
-.work { display: grid; grid-template-columns: var(--sidebar) 1fr; height: 100%; height: 100dvh; }
+/* A window under 900px gives the chats beside the page less room. */
+@media (max-width: 900px) { :root { --sidebar: 283px; } }
+.work { display: grid; grid-template-columns: var(--sidebar) 1fr; height: 100%; height: calc(100dvh - var(--title-row, 0px)); }
 /* The window's height, never more: opening the terminal's bottom panel made the page 924 px tall in an
    860 px window and pushed the sidebar's Settings out of sight. The row is the window's; what is
    inside scrolls. */
 .work { grid-template-rows: minmax(0, 1fr); overflow: hidden; }
 .work > * { min-height: 0; }
-.sidebar { display: flex; flex-direction: row; border-right: 1px solid var(--line); overflow: hidden; padding: 0; background: var(--panel); transition: transform var(--motion-slow) var(--ease); }
-.sidebar-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; padding: 10px 8px 12px; }
+.sidebar { display: flex; flex-direction: row; overflow: hidden; padding: 0; background: var(--chrome); }
+.sidebar-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; padding: 10px 8px 12px; border-right: 1px solid var(--line); background: light-dark(#fcfcfc, var(--panel)); }
 html[data-host="electron"] .sidebar-body { padding-top: 8px; }
 .views { display: flex; gap: 2px; padding: 3px; margin: 0 2px 10px; border-radius: var(--radius-sm); background: var(--hover); }
 .views button { flex: 1; border: none; background: none; padding: 4px 10px; border-radius: 6px; color: var(--muted); font-size: 13px; }
@@ -14,34 +16,52 @@ html[data-host="electron"] .sidebar-body { padding-top: 8px; }
 .views a.view-link { flex: 1; padding: 4px 10px; border-radius: 6px; color: var(--muted); font-size: 13px; text-align: center; text-decoration: none; }
 .views a.view-link:hover { color: var(--text); }
 .views button.selected { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
-.nav-row { display: flex; align-items: center; gap: 10px; width: 100%; border: none; background: none; text-align: left; padding: 7px 10px; border-radius: var(--radius-sm); font-weight: 500; }
+.nav-row { display: flex; align-items: center; gap: 10px; width: 100%; border: none; background: none; text-align: left; min-height: 30px; padding: 0 8px; border-radius: 12.5px; font-weight: 400; transition: none; }
+.nav-row:not(.selected):hover:not(:disabled) { background: none; }
+.nav-line { position: relative; flex: none; }
+.icon.quick-ask { position: absolute; top: 5px; right: 8px; width: 20px; height: 20px; padding: 0; justify-content: center; border-radius: 50%; color: var(--muted); }
 .nav-row .icon-svg { color: var(--muted); }
 .search, .new-thread { display: flex; align-items: center; gap: 8px; margin: 2px 0; padding: 0 10px; border-radius: var(--radius-sm); color: var(--faint); transition: background-color var(--motion-fast) var(--ease); }
 .search:hover, .new-thread:hover, .search:focus-within, .new-thread:focus-within { background: var(--hover); }
 .search input, .new-thread input { flex: 1; min-width: 0; border: none; background: none; padding: 6px 0; box-shadow: none; font-size: 13px; }
 .search input:focus-visible, .new-thread input:focus-visible { box-shadow: none; }
 .new-thread input { font-family: var(--font-code); font-size: 12px; }
-.section-label, .project h2 { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 500; color: var(--muted); margin: 14px 10px 4px; letter-spacing: 0; }
+.section-label, .project h2 { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 14px; font-weight: 500; line-height: 21px; color: var(--muted); margin: 14px 8px 2px; letter-spacing: 0; }
+/* A project's or a folder's own row reads as a chat's, with its icon in front. */
+.project h2:has(> .icon-svg) { min-height: 30px; margin: 0 8px; font-weight: 400; color: var(--text); }
 .project h2 { cursor: pointer; }
 .project h2:hover { color: var(--text); }
 .devices-link { display: block; margin: auto 10px 0; padding-top: 16px; font-size: 12px; color: var(--muted); }
 
-.thread-row { position: relative; display: flex; align-items: center; gap: 2px; border-radius: var(--radius-sm); transition: background-color var(--motion-fast) var(--ease); }
-.thread-row:hover { background: var(--hover); }
-.thread-row.selected { background: var(--selected); }
-.thread { display: flex; flex-direction: column; align-items: flex-start; flex: 1; min-width: 0; text-align: left; border: none; background: none; padding: 6px 10px; border-radius: var(--radius-sm); font-weight: 400; font-size: 13.5px; }
+.thread-row { position: relative; display: flex; align-items: center; gap: 2px; border-radius: 12.5px; }
+.thread-row.selected { background: light-dark(color-mix(in srgb, var(--text) 5.5%, transparent), var(--selected)); }
+.thread { display: flex; flex-direction: column; align-items: flex-start; flex: 1; min-width: 0; text-align: left; border: none; background: none; padding: 5px 5px 5px 8px; border-radius: 12.5px; font-weight: 400; font-size: 14px; line-height: 20px; transition: none; }
 .thread:hover:not(:disabled) { background: none; }
-.project .thread { padding-left: 32px; }
-.thread-label, .snippet { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.thread-label, .snippet { display: block; width: 100%; overflow: hidden; white-space: nowrap; }
+/* A name longer than its row fades out at the end. */
+.thread-label { mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent); }
+[dir="rtl"] .thread-label { mask-image: linear-gradient(to left, #000 calc(100% - 20px), transparent); }
+.snippet { text-overflow: ellipsis; }
 .snippet { color: var(--muted); font-size: 12px; }
 .snippet.thread-summary { white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.age { flex: none; color: var(--faint); font-size: 12px; padding-right: 10px; font-variant-numeric: tabular-nums; }
-.row-actions { display: none; flex: none; padding-right: 4px; }
+.row-actions { display: none; flex: none; gap: 6px; padding-right: 8px; }
+.row-actions .icon { width: 20px; height: 20px; padding: 0; justify-content: center; border-radius: 50%; color: var(--faint); }
 .thread-row:hover .row-actions, .thread-row:focus-within .row-actions { display: flex; }
-.thread-row:hover .age, .thread-row:focus-within .age { display: none; }
-.rename { width: 100%; margin: 2px 0; }
 .running { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; margin: 0 6px; animation: pulse 1.6s var(--ease) infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
-.empty.small { font-size: 12px; margin: 6px 10px; }
+@keyframes shimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+.skeleton-rows { display: flex; flex-direction: column; gap: 13px; padding: 9px 8px; }
+.skeleton-rows > span { height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--hover) 35%, var(--selected) 50%, var(--hover) 65%) 0 0 / 200% 100%; animation: shimmer 1.8s linear infinite; }
+.row-preview { position: fixed; z-index: 40; box-sizing: border-box; width: 320px; padding: 10px 12px; border-radius: 15px; background: var(--raised); box-shadow: var(--shadow-menu); font-size: 13px; pointer-events: none; }
+.row-preview-title { display: flex; align-items: baseline; gap: 12px; }
+.row-preview-title strong { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.row-preview-title span { flex: none; color: var(--faint); font-size: 12px; }
+.row-preview-place { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted); }
+.row-preview p { margin: 6px 0 0; color: var(--muted); font-size: 12px; white-space: pre-line; }
+.empty.small { color: var(--faint); font-size: 14px; margin: 0; padding: 8px; }
+.sidebar .no-projects { margin: 6px 10px; color: var(--faint); font-size: 14px; }
+.page-side-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 14px; padding-inline-end: 4px; }
+.page-side-head .section-label { margin-top: 0; margin-bottom: 0; }
+.page-side-head select { max-width: 55%; font-size: 12px; }
 .backdrop { display: none; }
 

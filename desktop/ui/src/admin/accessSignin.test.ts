@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import LOCKED_HTML from "../../../../ragon-rs/web/static/locked.html?raw";
 import LOGIN_FAILED_HTML from "../../../../ragon-rs/web/static/login-failed.html?raw";
 import LOGIN_HTML from "../../../../ragon-rs/web/static/login.html?raw";
+import DEVICE_SESSION_JS from "../../../../ragon-rs/web/static/device-session.js?raw";
 import LOGIN_JS from "../../../../ragon-rs/web/static/login.js?raw";
 
 interface FakeNode {
@@ -99,6 +100,7 @@ function bootLoginPage(opts: {
   appSession?: boolean;
   authorizeApp?: string;
   authorizeHost?: string;
+  accountToken?: string;
   savedSession?: { access_token: string; refresh_token: string };
   responder?: (method: string, url: string, body: unknown) => { status: number; body: unknown };
 }) {
@@ -108,6 +110,7 @@ function bootLoginPage(opts: {
     authorizeHost: opts.authorizeHost,
   });
   const storage = new Map<string, string>();
+  if (opts.accountToken) storage.set("ragon.account.token", opts.accountToken);
   if (opts.savedSession) {
     storage.set("ragon.session", JSON.stringify({ ...opts.savedSession, at: 1 }));
   }
@@ -134,8 +137,13 @@ function bootLoginPage(opts: {
     });
   };
 
-  const run = new Function("document", "location", "localStorage", "fetch", "history", LOGIN_JS);
-  run(document, location, localStorage, fetchFn, { replaceState: () => {} });
+  // The browser's lock with one tab open: every request gets its turn at once.
+  const oneTab = { request: (_name: string, turn: () => unknown) => Promise.resolve(turn()) };
+  const run = new Function("document", "location", "localStorage", "fetch", "history", "window", "setTimeout",
+    DEVICE_SESSION_JS + "\n" + LOGIN_JS);
+  // Only the home-code poll uses a timer in the sign-in script.
+  const pollSoon = (fn: () => void) => setTimeout(fn, 0);
+  run(document, location, localStorage, fetchFn, { replaceState: () => {} }, { navigator: { locks: oneTab } }, pollSoon);
 
   return { byId, headingNode, document, calls, storage, location };
 }
@@ -333,6 +341,76 @@ describe("access sign-in, device approval, consent & expired-link pages (S02, F1
     }
     expect(env.byId.get("message")?.textContent).toBe("Refused by the node.");
     expect(env.byId.get("signin")?.hidden).toBe(false);
+  });
+
+
+  it.each([
+    ["company redirect", "?company=1", "/auth/enterprise/session", null, true],
+    ["home code", "?reauth=1", "/auth/enterprise/home/session", "do-company", true],
+    ["first name", "?company=new", "/auth/enterprise/first", "do-first", false],
+  ])("replaces a refused browser account after verified %s sign-in", async (flow, search, endpoint, button, device) => {
+    const grant = { access_token: "at-company", refresh_token: "rt-company", expires_in: 3600 };
+    const env = bootLoginPage({
+      pathname: "/signin",
+      search,
+      appSession: true,
+      accountToken: "at-refused",
+      savedSession: { access_token: "at-refused", refresh_token: "rt-refused" },
+      responder: (_method, url, body) => {
+        if (url === "/auth/enterprise/mode") return { status: 200, body: { enabled: true, home: flow === "home code" } };
+        if (url === "/auth/enterprise/home/start") return { status: 200, body: { user_code: "ABCD" } };
+        if (url === "/auth/enterprise/first" && !(body as { username?: string }).username) {
+          return { status: 200, body: { suggested: "ann", return_to: "/signin?company=1" } };
+        }
+        if (url === endpoint) return { status: 200, body: grant };
+        if (url === "/api/admin/v1/access/session") {
+          if (_method === "DELETE") return { status: 200, body: {} };
+          expect(env.storage.get("ragon.account.token")).toBe("at-refused");
+          return { status: 200, body: {} };
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      },
+    });
+    await flushMicrotasks();
+    if (button) env.byId.get(button)?.click();
+    await flushMicrotasks();
+
+    expect(env.calls).toContainEqual({ method: "POST", url: "/api/admin/v1/access/session",
+      body: { refresh_token: grant.refresh_token }, auth: "Bearer " + grant.access_token });
+    expect(env.byId.get("done")?.hidden).toBe(false);
+    expect(env.storage.get("ragon.account.token")).toBe(grant.access_token);
+    expect(env.storage.get("ragon.account.refresh")).toBe(grant.refresh_token);
+    expect(JSON.parse(env.storage.get("ragon.session")!)).toMatchObject({ access_token: grant.access_token, refresh_token: grant.refresh_token, device });
+    // A browser that holds a web account asks for the cookie that opens the web page with the grant
+    // (#1289); the choice of a first name does not.
+    const asked = env.calls.filter((call) => call.url === endpoint).map((call) => call.body as { remember_device?: boolean } | null | undefined);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((body) => (body?.remember_device ?? false) === device)).toBe(true);
+
+    env.byId.get("do-logout")?.click();
+    expect(env.storage.get("ragon.account.token"), "kept until the node has answered").toBe(grant.access_token);
+    await flushMicrotasks();
+    expect(env.storage.get("ragon.account.token")).toBeUndefined();
+    expect(env.storage.get("ragon.account.refresh")).toBeUndefined();
+    expect(env.storage.get("ragon.session")).toBeUndefined();
+  });
+
+  it("preserves the browser account when the company grant fails attachment", async () => {
+    const env = bootLoginPage({
+      pathname: "/signin",
+      search: "?company=1",
+      appSession: true,
+      accountToken: "at-refused",
+      savedSession: { access_token: "at-refused", refresh_token: "rt-refused" },
+      responder: (_method, url) => url === "/api/admin/v1/access/session"
+        ? { status: 403, body: { error: "wrong_account", error_description: "Wrong account." } }
+        : { status: 200, body: { access_token: "at-other", refresh_token: "rt-other", expires_in: 3600 } },
+    });
+    await flushMicrotasks();
+
+    expect(env.byId.get("signin")?.hidden).toBe(false);
+    expect(env.storage.get("ragon.account.token")).toBe("at-refused");
+    expect(JSON.parse(env.storage.get("ragon.session")!).refresh_token).toBe("rt-refused");
   });
 
   it("keeps the two presses of a device approval through the form", async () => {

@@ -1,0 +1,32 @@
+package ai.dreamference.ragon.ide
+
+import org.testng.annotations.Test
+import kotlin.test.assertEquals
+
+/** The approval card, the context chip and the composer in a German IDE: run in a JVM of that language. */
+class PanelLanguageTest {
+    @Test(groups = ["germanMessages"])
+    fun theApprovalCardIsGerman() {
+        val file = PendingApproval(ApprovalKind.FILE_CHANGE, 1, "t", "u", "i", reason = "R", files = listOf("a.txt"), grantRoot = "/g")
+        assertEquals(
+            listOf("Ragon möchte a.txt ändern", "Grund: R", "Schreibzugriff gewähren auf: /g"), ApprovalText.cardLines(file),
+        )
+        val command = PendingApproval(ApprovalKind.COMMAND, 1, "t", "u", "i", reason = null, command = "ls {cwd}", cwd = "/w")
+        assertEquals(listOf("Ragon möchte ls {cwd} ausführen", "Arbeitsordner: /w"), ApprovalText.cardLines(command))
+        val network = command.copy(networkHost = "h:443", networkProtocol = "https", cwd = null)
+        assertEquals(
+            listOf("Ragon bittet um Netzwerkzugriff auf h:443 (https)", "Befehl: ls {cwd}"), ApprovalText.cardLines(network),
+        )
+        val card = ApprovalCard(file) {}
+        assertEquals(listOf("Annehmen", "Ablehnen"), listOf(card.accept.text, card.decline.text))
+        assertEquals("Scrolle, um den Rest zu lesen", card.more.text)
+    }
+
+    @Test(groups = ["germanMessages"])
+    fun theContextChipIsGerman() {
+        val lines = Range(Position(0, 0), Position(2, 1))
+        val file = FileDescriptor("a.kt", "a.kt")
+        assertEquals("a.kt · Ausgewählte Zeilen: 3 · Offene Tabs: 1", ContextChip.describe(IdeContext(ActiveFile(file, lines, "x"), listOf(file))))
+        assertEquals("Kein Editor-Kontext", ContextChip.describe(null))
+    }
+}

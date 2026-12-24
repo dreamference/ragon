@@ -6,7 +6,7 @@ export const areas = localized({
   accounts: "Accounts", usage: "Usage", remote: "Remote access", messengers: "Messengers", updates: "Updates",
   host: "Host", night: "Night Shift", forge: "Forge", monitor: "Monitor", services: "Services",
   adapters: "Adapters", mail: "Mail and index", storage: "Storage", backups: "Backups",
-  sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", developer: "Developer",
+  sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", traces: "Traces", developer: "Developer",
 });
 // Catalogue identifiers also appear in the documented API. Keep the labels shared by both hosts.
 export const catalogueText = localized({
@@ -35,7 +35,6 @@ export const catalogueText = localized({
     "node.id": "Show node ID",
     "node.enable": "Enable node membership",
     "node.disable": "Disable node membership",
-    "node.join-code": "Create a node join code",
     "node.add": "Add a node",
     "node.remove": "Remove node",
     "node.set": "Set node options",
@@ -60,6 +59,7 @@ export const catalogueText = localized({
     "node.balancer.sessions": "List balanced sessions",
     "node.drain": "Drain a node",
     "node.undrain": "Resume accepting work",
+    "node.upgrade": "Pair a node of an older release",
     "node.service-key.rotate": "Rotate the node service key",
     "node.promote": "Promote a node",
     "placement.show": "Show fleet placement",
@@ -149,11 +149,13 @@ export const catalogueText = localized({
     "host": "Host",
     "id": "ID",
     "identity": "Identity",
+    "installed": "Installed version",
     "item": "Item",
     "job": "Job",
     "join": "Allow joining",
     "kind": "Type",
     "language": "Language",
+    "localOnly": "Clean up on the primary only",
     "maxChars": "Maximum characters",
     "memory": "Memory",
     "mesh": "Mesh",
@@ -176,6 +178,7 @@ export const catalogueText = localized({
     "osUpdate": "Update the operating system",
     "peer": "Peer",
     "plug": "Power plug",
+    "previous": "Previous version",
     "primaryId": "New primary",
     "purge": "Purge stored data",
     "query": "Search query",
@@ -229,6 +232,7 @@ export const en = localized({
   connecting: "Connecting to Admin…", connectFailed: "Admin could not connect to the primary.",
   primary: "Primary", member: "Member", online: "Online", offline: "Offline", unknown: "Unknown",
   preview: "Preview with sample nodes. Actions only change sample data.",
+  publicPage: (name: string, command: string) => msg("This node's page is on the internet at {name}. Anyone who knows or guesses the address and a password can reach the sign-in page, the chat and work threads, the admin pages and Full Access. To close it, run {command} on the primary.", { name, command }),
   unavailable: "This node offers no actions in this area.", away: "This node is offline.",
   fleetOverview: "Fleet overview", fleetAudit: "Fleet audit log",
   connectionHeading: "Primary unreachable", connectionFailed: "Admin could not connect to the primary.",
@@ -272,6 +276,16 @@ export const en = localized({
   startServer: "Start server", restartServer: "Restart server",
   startEffect: (node: string) => msg("Start the model server on {node} with its configured options.", { node }),
   restartEffect: (node: string) => msg("Restart the model server on {node} with its configured options. Running sessions will end.", { node }),
+  typeOnNode: (node: string) => msg("The web server cannot do this. Type the command in a terminal on {node}.", { node }),
+  startRecovery: "Retry the failed start",
+  startFailureCause: { memory: "The last start failed: the host is short of memory.", port: "The last start failed: the port is busy.", gpu: "The last start failed: the GPU is taken." },
+  startSmallerContext: (tokens: number) => msg("Start with a smaller context ({tokens} tokens)", { tokens }),
+  startSmallerContextEffect: (node: string, tokens: number) => msg("Start the model server on {node} with its context cut to {tokens} tokens, leaving its other options as configured.", { node, tokens }),
+  startWithoutDrafter: "Start without the drafter",
+  startWithoutDrafterEffect: (node: string) => msg("Start the model server on {node} without the speculative drafter, leaving its other options as configured. Generation is slower.", { node }),
+  startOtherPort: (port: number) => msg("Start on port {port}", { port: String(port) }),
+  startOtherPortEffect: (node: string, port: number) => msg("Start the model server on {node} on port {port} instead of the busy one. Clients of the old port must be pointed at the new one.", { node, port: String(port) }),
+  startRetryNoGate: "The model gate will be off.",
   serverControlsUnavailable: "Server lifecycle jobs are unavailable on this node.",
   serverUnsafe: "The host safety check refused to load the model.",
   port: "Server port", name: "Account", choose: "Choose a value", sampleAccount: "sample-account",
@@ -354,6 +368,7 @@ export const en = localized({
   idleUnlockAction: "Unlock Admin",
   idleUnlocking: "Unlocking…",
   idleUnlockFailed: "The password was not accepted.",
+  companyAccount: "Admin does not open in the app for company accounts yet.",
 });
 
 export const unavailableArea = localized({
@@ -385,6 +400,7 @@ export const unavailableArea = localized({
   energy: ["Energy telemetry is unavailable for this node.", "Select a node that reports power and temperature."],
   labs: ["Labs controls are unavailable on this node.", "Select a node that exposes experimental features."],
   audit: ["Audit search is unavailable on this node.", "Select the primary to query the fleet audit log."],
+  traces: ["Telemetry is off on the primary, so no traces are shown.", "Turn on telemetry in the primary's configuration, then open Admin again."],
   developer: ["Developer requires an enabled source checkout.", "On a source-capable node, enable Developer in Settings."],
 } as const satisfies Record<Area, readonly [string, string]> & Record<string, string | readonly [string, string]>);
 

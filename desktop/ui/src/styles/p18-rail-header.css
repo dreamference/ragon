@@ -1,37 +1,61 @@
-.avatar-menu .menu-key { margin-left: 24px; color: var(--faint); font-size: 12px; }
+.avatar-menu .menu-key { margin-left: auto; padding-left: 24px; color: var(--faint); font-size: 13px; }
 /* The look of the first screen (owner answer 15): neutral controls as the Codex app has them, ours drawn.
    The send button is the text colour with the canvas inside; the checklist's ticks are neutral; the accent
    stays for links, focus and selection. */
-.composer .send.round.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
-.composer .send.round.primary:hover:not(:disabled) { background: var(--text); filter: none; opacity: 0.82; }
+.composer .send.round.primary { background: light-dark(var(--text), #fff); border-color: light-dark(var(--text), #fff); color: var(--canvas); }
+.composer .send.round.primary:hover:not(:disabled) { background: light-dark(var(--text), #fff); filter: none; opacity: 0.82; }
 .composer .send.round.primary:disabled { opacity: 0.35; }
+/* So are a dialog's main button and the browser's own clear mark of a search field (owner answer 12-21/1). */
+button.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
+button.primary:hover:not(:disabled) { background: var(--text); filter: none; opacity: 0.82; }
+input[type="search"]::-webkit-search-cancel-button { appearance: none; width: 14px; height: 14px; margin-inline-start: 6px; background: var(--muted); cursor: pointer; clip-path: polygon(20% 12%, 50% 42%, 80% 12%, 88% 20%, 58% 50%, 88% 80%, 80% 88%, 50% 58%, 20% 88%, 12% 80%, 42% 50%, 12% 20%); }
 .welcome-choice.selected { border-color: var(--text); background: var(--hover); }
 .welcome-buttons button.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
 .welcome-buttons button.primary:disabled { opacity: 0.35; }
 
 /* Stage 2 navigation (APP_UI_MATCH R11-R14, R26): the icon rail, the sidebar header, the palette, the foot. */
-.rail { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 48px; flex: none; padding: 10px 0 10px; border-right: 1px solid var(--line); background: var(--panel); }
-.rail-button { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: none; border-radius: var(--radius-sm); background: none; color: var(--muted); }
+.rail { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 52px; flex: none; padding: 8px 0 10px; background: var(--chrome); }
+.rail-button { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: none; border-radius: 12.5px; background: none; color: var(--faint); }
 .rail-button:hover { background: var(--hover); color: var(--text); }
-.rail-button.active { background: var(--selected); color: var(--text); }
+.rail-button.active { background: light-dark(rgb(26 28 31 / 6.5%), var(--selected)); color: var(--text); }
+.rail-button.active .icon-house { fill: currentColor; }
+.rail-button.active .icon-house path:last-child { stroke: var(--canvas); }
+.menu-label { display: flex; align-items: center; min-height: 26px; padding: 0 8px; color: var(--faint); font-size: 13px; }
+.rail-button .tip { top: 50%; right: auto; left: calc(100% + 8px); transform: translateY(-50%); }
+[dir="rtl"] .rail-button .tip { left: auto; right: calc(100% + 8px); }
+.rail-line { flex: none; width: 24px; height: 1px; background: var(--line); }
 .rail-badge { position: absolute; top: 1px; right: 0; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--accent); color: var(--on-accent, #fff); font-size: 10px; line-height: 14px; text-align: center; }
 .rail-spacer { flex: 1; }
 .rail .menu-anchor { display: inline-flex; }
-.rail .menu { top: auto; right: auto; left: calc(100% + 6px); bottom: 0; z-index: 25; }
-.menu-row { display: flex; align-items: center; gap: 2px; border-radius: var(--radius-sm); }
+.rail .rail-menu { width: 220px; }
+.rail .menu { top: auto; inset-inline: calc(100% + 6px) auto; bottom: 0; z-index: 25; }
+.menu-row { display: flex; align-items: center; gap: 2px; border-radius: 15px; }
 .menu-row:hover { background: var(--hover); }
-.menu-row > button:first-child { flex: 1; display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; padding: 6px 10px; }
+.menu-row > button:first-child { flex: 1; font-size: 13px; display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; white-space: nowrap; }
 .menu-row .pin-space { opacity: 0.55; }
 .menu-row .pin-space[aria-pressed="true"] { opacity: 1; color: var(--accent-text); }
-.menu .menu-key { margin-left: auto; padding-left: 16px; color: var(--faint); font-size: 12px; }
+.menu .menu-key { margin-left: auto; padding-left: 16px; color: var(--faint); font-size: 13px; }
 .menu > button, .menu .menu-anchor > button { display: flex; align-items: center; gap: 8px; width: 100%; }
+.menu .menu-anchor > button { border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; border-radius: 15px; font-size: 13px; font-weight: 400; transition: none; }
+.menu .menu-anchor > button:hover:not(:disabled) { background: var(--hover); }
 .menu .menu-anchor { display: block; }
-.menu .check { display: inline-flex; width: 14px; }
-.menu.submenu { top: 0; left: calc(100% + 4px); right: auto; }
+.menu .check { display: inline-flex; flex: none; width: 16px; }
+.menu.submenu { top: 0; inset-inline: calc(100% + 4px) auto; }
+.rail .avatar-menu { bottom: calc(100% + 8px); inset-inline: 41px auto; }
+.rail .avatar-menu .submenu { top: auto; bottom: 0; inset-inline: calc(100% + 4px) auto; }
 .avatar-menu { min-width: 230px; }
-.sidebar-header { display: flex; align-items: center; gap: 2px; margin: 0 2px 8px; }
+.sidebar-header { display: flex; align-items: center; gap: 2px; margin: 2px 2px 8px; }
 .sidebar-header .spacer { flex: 1; }
-.mode-switch .menu { left: 0; right: auto; }
-.mode-button { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; padding: 5px 8px; border-radius: var(--radius-sm); font-weight: 600; font-size: 14px; }
+.mode-switch .menu { top: calc(100% + 8px); inset-inline: 0 auto; }
+.mode-button { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; min-width: 84px; height: 32px; padding: 0 6px; border-radius: 12.5px; font-weight: 600; font-size: 18px; line-height: 14px; color: color-mix(in srgb, var(--text) 85%, transparent); }
 .mode-button:hover { background: var(--hover); }
 .tip-button { position: relative; color: var(--muted); }
+.section-head > .icon { width: 24px; height: 24px; margin-top: 12px; padding: 0; justify-content: center; border-radius: 50%; }
+.section-head > .icon:not(:last-child) { margin-right: 4px; }
+.activity-heading .menu-anchor > .icon:not([aria-expanded="true"]) { opacity: 0; }
+.activity-heading:is(:hover, :focus-within) .menu-anchor > .icon { opacity: 1; }
+/* The bell says the sidebar is the activity view: blue on a light tile of the same blue. */
+.sidebar-header .bell-button { width: 28px; height: 28px; padding: 0; justify-content: center; }
+.sidebar-header .bell-button[aria-pressed="true"] { color: var(--focus-ring); background: rgb(58 131 247 / 12%); }
+.activity-heading .menu-anchor > .icon { width: 24px; height: 24px; padding: 0; justify-content: center; border-radius: 50%; }
+.activity-side .activity-list > .empty, .dialog.activity .activity-list > .empty { margin: 6px 8px; font-size: 14px; }

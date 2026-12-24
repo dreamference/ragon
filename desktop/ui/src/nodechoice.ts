@@ -10,6 +10,35 @@ export function needsNodeChoice(lines: string[]): boolean {
   return lines.some((line) => line.includes("Several Ragon nodes are on this network") || /The remembered node, .*, is not on this network/.test(line));
 }
 
+/**
+ * What `ragon app-server` says while the primary is away (ragon-rs/src/node.rs `Down::waiting`), or
+ * null when it does not wait for that, or no longer: its next progress line replaces it.
+ */
+export function primaryWait(lines: string[]): string | null {
+  const last = lines.filter((line) => line.startsWith("⏳ ")).at(-1);
+  return last?.startsWith("⏳ Waiting for the primary (") ? last.slice(2) : null;
+}
+
+/**
+ * The machine whose model server the launcher waits for (`progress_line` in ragon-rs/src/lib.rs), and
+ * whether that is this one; null before it says so. A client has no `ragon-admin` to start it with.
+ */
+export function modelWait(lines: string[]): { node: string; here: boolean } | null {
+  const last = lines.filter((line) => line.startsWith("⏳ ")).at(-1);
+  const url = last?.match(/^⏳ Waiting for the model server at (https?:\/\/\S+): \d+s/)?.[1];
+  if (!url || !URL.canParse(url)) return null;
+  const node = new URL(url).hostname;
+  return { node, here: node === "localhost" || node === "[::1]" || node.startsWith("127.") };
+}
+
+/**
+ * Whether a connection failed as macOS refuses an app the local network (#1690): "No route to host" by
+ * its number there. A node that is off gives the same error, so this says what may be, not what is.
+ */
+export function mayLackLocalNetwork(lines: string[]): boolean {
+  return lines.some((line) => line.includes("(os error 65)"));
+}
+
 /** The nodes the user can pick from: those the list offers a choice for. */
 export function pickable(nodes: NodeEntry[]): NodeEntry[] {
   return nodes.filter((node) => node.choice);

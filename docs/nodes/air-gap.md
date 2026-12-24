@@ -18,6 +18,8 @@ A configuration file in a repository can only tighten your setting, never loosen
 
 `/airgapped on` covers what the agent runs. It does not unplug the node: downloads you start yourself, updates and [remote access](remote.md) still use the network.
 
+At `on`, `ragon exec-server --remote URL` registers this machine only with a registry on your own network. Any other registry is refused before a request leaves.
+
 ## Check what reaches the network
 
 ```bash
@@ -26,5 +28,7 @@ ragon audit egress              # Windows
 ```
 
 The audit lists every network destination and process, with a verdict. A Mac node has no audit yet.
+
+On a primary with paired nodes, model requests still go to those nodes at `on`; they stay inside your cluster. The audit names each node and fails when the primary's gate connects to any other machine. Run it on the primary; the nodes have no audit of their own.
 
 See also [Privacy & security](../reference/privacy.md).

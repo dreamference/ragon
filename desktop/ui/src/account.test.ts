@@ -12,7 +12,7 @@ import {
   accountView, checkForm, dismissible, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
-import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
+import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, pressTrust, ReplacedDialog, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
 import gateSource from "./AccountGate.tsx?raw";
 import accountSource from "./account.ts?raw";
 import tableText from "../../../ragon-rs/tests/fixtures/account-text.json?raw";
@@ -54,16 +54,55 @@ describe("which face the window shows", () => {
   });
 });
 
+describe("the primary was replaced", () => {
+  const replaced = { name: "main-box", certificate: "0f".repeat(32) };
+  const away = (lang = "en") => state({ reachable: false, accounts: false, error: "main-box was replaced.", replaced }, lang);
+
+  it("asks before anything else, a kept sign-in included, and can be put away", () => {
+    for (const over of [{}, { signedIn: true, user: "ann" }]) expect(accountView({ ...away(), ...over })).toEqual({ kind: "replaced", ...replaced });
+    expect(isGate(accountView(away())) && dismissible(accountView(away()))).toBe(true);
+    // An older launcher names no such field, and a connected node answers null.
+    expect(accountView(state({ replaced: null }))).toEqual({ kind: "signIn" });
+  });
+
+  it("is one labelled question with two answers, in the user's language", () => {
+    for (const lang of LANGS) {
+      const html = renderToStaticMarkup(createElement(ReplacedDialog, {
+        state: away(lang), view: { kind: "replaced", ...replaced }, trust: vi.fn(), onTrusted: () => {}, onDismiss: () => {}, initialError: "no",
+      }));
+      expect(html).toContain('role="alertdialog" aria-modal="true" aria-labelledby="account-title" aria-describedby="account-body"');
+      expect(html).toContain(say(TABLES[lang], "ReplacedTitle", "main-box"));
+      expect(html).toContain(`>${TABLES[lang].TrustAction}</button>`);
+      expect(html).toContain(`class="primary">${TABLES[lang].NotNowAction}</button>`);
+      expect(html).toContain('role="alert">no</p>');
+      expect(html.match(/<button/g)).toHaveLength(2);
+    }
+  });
+
+  it("sends the certificate the question named, and keeps the question with the reason of a refusal", async () => {
+    const trust = vi.fn(async () => ({ ok: true, message: null as string | null }));
+    expect(await pressTrust(trust, replaced.certificate)).toBeNull();
+    expect(trust.mock.calls).toEqual([[replaced.certificate]]);
+    trust.mockResolvedValueOnce({ ok: false, message: "another certificate now" });
+    expect(await pressTrust(trust, replaced.certificate)).toBe("another certificate now");
+    trust.mockRejectedValueOnce(new Error("gone"));
+    expect(await pressTrust(trust, replaced.certificate)).toBe("gone");
+  });
+});
+
 describe("the words", () => {
   const USED = new Set(
     [accountSource, gateSource].flatMap((source) =>
-      [...source.matchAll(/say\([^,]+, (?:create \? |first \? )?"(\w+)"(?: : "(\w+)")?/g)].flatMap((m) => [m[1], m[2]]).filter(Boolean),
+      [...source.matchAll(/\b(?:say|field)\([^,]+, ([^,)]+)/g)].flatMap(([, key]) =>
+        [...key.matchAll(/"(\w+)"/g)].map(([, literal]) => literal),
+      ),
     ),
   );
 
   it("every word the window says is in every language the launcher ships", () => {
     expect(Object.keys(TABLES).sort()).toEqual([...LANGS].sort());
     expect(USED.size).toBeGreaterThanOrEqual(15);
+    expect(USED).toContain("FieldNewPassword");
     for (const key of [...USED, ...Object.keys(ENGLISH)]) {
       for (const lang of LANGS) expect(TABLES[lang][key], `${lang} ${key}`).toBeTruthy();
     }
@@ -150,6 +189,76 @@ describe("pressing the dialog's button", () => {
     const done = await pressSend(TABLES.en, fresh("create"), { username: " ann ", password: "s3cret-pw", confirm: "s3cret-pw" }, false, submit);
     expect(submit.mock.calls).toEqual([["create", "ann", "s3cret-pw"]]);
     expect(done).toEqual({ status: { mode: "create", error: null, field: null, askEmpty: false, busy: false }, clear: true, done: true });
+  });
+
+  it("opens the new-password step when the node requires replacement", async () => {
+    const required: SignInAnswer = { ok: false, code: -32005, message: "Choose a new password to sign in." };
+    const submit = vi.fn<Submit>().mockResolvedValue(required);
+    const replace = vi.fn<NonNullable<Parameters<typeof pressSend>[5]>>().mockResolvedValue(ok);
+    const initial = await pressSend(
+      TABLES.en, fresh("signIn"), { username: "ann", password: "fixture-temporary", confirm: "" }, false, submit, replace,
+    );
+    expect(initial).toMatchObject({
+      status: { changePassword: true, error: null, field: "password" }, clear: true, done: false,
+    });
+    expect(replace).not.toHaveBeenCalled();
+    const form = gate(state(), initial.status);
+    expect(form).toContain("New password");
+    expect(form).toContain('id="account-confirm"');
+    expect(form).not.toContain("fixture-temporary");
+    const next = await pressSend(
+      TABLES.en, initial.status, { username: "ann", password: "fixture-new", confirm: "fixture-new" },
+      false, submit, replace, "fixture-temporary",
+    );
+    expect(replace).toHaveBeenCalledExactlyOnceWith("ann", "fixture-temporary", "fixture-new");
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(next).toMatchObject({ clear: true, done: true });
+  });
+
+  it("shows a refusal when the host does not support replacement", async () => {
+    const message = "Choose a new password to sign in.";
+    const refused = await pressSend(
+      TABLES.de, fresh("signIn"), { username: "ann", password: "fixture-temporary", confirm: "" }, false,
+      async () => ({ ok: false, code: -32005, message }),
+    );
+    expect(refused.status.changePassword).toBeUndefined();
+    expect(refused).toMatchObject({ status: { error: TABLES.de.PasswordChangeRequired }, clear: true, done: false });
+    expect(refused.status.error).not.toBe(message);
+  });
+
+  it.each([
+    { code: -32004, message: "The replacement is too short.", error: "The replacement is too short." },
+    { code: -32003, message: "Network down.", error: `${TABLES.en.AccountsUnreachable} Network down.` },
+  ])("keeps the replacement form open after refusal $code", async ({ code, message, error }) => {
+    const submit = vi.fn<Submit>();
+    const replace = vi.fn<NonNullable<Parameters<typeof pressSend>[5]>>()
+      .mockResolvedValueOnce({ ok: false, code, message })
+      .mockResolvedValueOnce(ok);
+    const previous: FormStatus = { ...fresh("signIn"), changePassword: true };
+    const refused = await pressSend(
+      TABLES.en, previous, { username: "ann", password: "", confirm: "" }, true, submit, replace, "fixture-temporary",
+    );
+    expect(refused).toMatchObject({
+      status: { changePassword: true, error, field: "password", askEmpty: false, busy: false }, clear: true, done: false,
+    });
+    const retry = await pressSend(
+      TABLES.en, refused.status, { username: "ann", password: "fixture-new", confirm: "fixture-new" },
+      false, submit, replace, "fixture-temporary",
+    );
+    expect(replace.mock.calls).toEqual([["ann", "fixture-temporary", ""], ["ann", "fixture-temporary", "fixture-new"]]);
+    expect(submit).not.toHaveBeenCalled();
+    expect(retry).toMatchObject({ clear: true, done: true });
+    expect(retry.status.changePassword).toBeUndefined();
+  });
+
+  it("returns to sign-in if the one-time password is refused", async () => {
+    const refused = await pressSend(
+      TABLES.en, { ...fresh("signIn"), changePassword: true },
+      { username: "ann", password: "fixture-new", confirm: "fixture-new" }, false, vi.fn<Submit>(),
+      async () => ({ ok: false, code: -32001, message: "Invalid credentials." }), "fixture-expired",
+    );
+    expect(refused.status.changePassword).toBeUndefined();
+    expect(refused).toMatchObject({ status: { error: TABLES.en.WrongCredentials }, clear: true, done: false });
   });
 
   it("empties the passwords after a refusal and points at the field", async () => {

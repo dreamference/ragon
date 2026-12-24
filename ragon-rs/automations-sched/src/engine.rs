@@ -15,12 +15,17 @@ use ragon_automations::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::place::Place;
+
 /// A queued standalone run waits this long for a free slot, then is skipped with "node busy" (§4.5).
 pub const SLOT_WAIT_MS: i64 = 30 * 60_000;
 /// A run is retried this often while the model server is down (§4.5).
 pub const MODEL_RETRY_MS: i64 = 5 * 60_000;
 /// ... for this long, then skipped with "model down".
 pub const MODEL_WINDOW_MS: i64 = 30 * 60_000;
+/// A run that waits for its place among the machine's agent runs asks again after this long; the
+/// queue passes over a run that nobody has asked for in two minutes.
+pub const PLACE_RETRY_MS: i64 = 15_000;
 /// A due time this far behind the clock is a catch-up, not an on-time firing.
 pub const ON_TIME_GRACE_MS: i64 = 2 * 60_000;
 /// The longest the loop sleeps (edits are noticed by the next tick when nothing wakes it).
@@ -32,6 +37,8 @@ pub const REASON_BENCHMARK: &str = "benchmark running";
 pub const REASON_BUSY: &str = "node busy";
 pub const REASON_MODEL_DOWN: &str = "model down";
 pub const REASON_STILL_RUNNING: &str = "the previous run is still running";
+pub const REASON_THREAD_MID_TURN: &str = "the target thread is mid-turn";
+pub const REASON_NO_LIVE_APP_SERVER: &str = "no live app-server";
 pub const REASON_MISSED_WHILE_OFF: &str = "the machine or the scheduler was off at the due time";
 pub const REASON_INTERRUPTED: &str = "interrupted";
 pub const REASON_ALREADY_QUEUED_PREFIX: &str = "already queued on ";
@@ -45,6 +52,14 @@ pub trait Machine {
     fn running(&self, night: bool) -> usize;
     /// Whether this automation has a run in flight (a heartbeat never runs twice at once).
     fn automation_running(&self, automation_id: &str) -> bool;
+    /// Whether any heartbeat targeting `thread_id` has a run in flight (never two at once on one thread, §4.5).
+    fn thread_running(&self, _thread_id: &str) -> bool {
+        false
+    }
+    /// Whether `thread_id` is currently mid-turn in the local app-server (§4.5).
+    fn thread_mid_turn(&self, _thread_id: &str) -> bool {
+        false
+    }
     /// Why a benchmark or a GPU window holds the machine, or `None`.
     fn benchmark(&self) -> Option<String>;
     /// Whether the model server answers its health check.
@@ -60,6 +75,13 @@ pub trait Machine {
     fn run_alive(&self, _record: &RunRecord) -> bool {
         false
     }
+    /// Asks for a place among the machine's agent runs (cloud tasks, Night Shift and automations share
+    /// one cap). A machine without that queue has room.
+    fn place(&mut self, _run_id: &str) -> Place {
+        Place::Start
+    }
+    /// Gives up the turn of a run that waited for its place and will not start.
+    fn leave(&mut self, _run_id: &str) {}
     /// Starts the run whose record is already written in state `starting`.
     ///
     /// # Errors
@@ -90,6 +112,69 @@ impl Settings {
             heartbeat_floor_minutes: ragon_automations::DEFAULT_HEARTBEAT_FLOOR_MINUTES,
         }
     }
+
+    /// Loads `[automations]` overrides (`max_parallel`, `heartbeat_floor_minutes`) from
+    /// `<codex_home>/config.toml`, enforcing §4.9's bounds (`max_parallel` in `1..=2`,
+    /// `heartbeat_floor_minutes >= 5`).
+    pub fn load(
+        codex_home: &std::path::Path,
+        machine: impl Into<String>,
+        timezone: impl Into<String>,
+    ) -> Self {
+        let mut settings = Self::new(machine, timezone);
+        if let Ok(raw) = std::fs::read_to_string(codex_home.join("config.toml")) {
+            let mut in_automations = false;
+            for line in raw.lines() {
+                let code = strip_toml_comment(line).trim();
+                if code.is_empty() {
+                    continue;
+                }
+                if let Some(section) = code.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    in_automations = section.trim() == "automations";
+                    continue;
+                }
+                if !in_automations {
+                    continue;
+                }
+                let Some((key, val)) = code.split_once('=') else { continue };
+                match key.trim() {
+                    "max_parallel" => {
+                        if let Ok(n) = val.trim().parse::<usize>() {
+                            settings.max_parallel = n.clamp(1, 2);
+                        }
+                    }
+                    "heartbeat_floor_minutes" => {
+                        if let Ok(n) = val.trim().parse::<u32>() {
+                            settings.heartbeat_floor_minutes =
+                                n.max(ragon_automations::DEFAULT_HEARTBEAT_FLOOR_MINUTES);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        settings
+    }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '#' if !in_single && !in_double => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
 }
 
 /// A "run now" asked through the API, taken up by the next tick.
@@ -141,6 +226,12 @@ struct Pending {
     run_id: Option<String>,
     #[serde(default)]
     manual: bool,
+    /// Whether the run stands in the machine's queue of agent runs, under `run_id`.
+    #[serde(default)]
+    in_line: bool,
+    /// Why the queue could not be asked, for the record of a run that waited too long.
+    #[serde(default)]
+    unanswered: Option<String>,
 }
 
 enum Decision {
@@ -259,6 +350,7 @@ impl Scheduler {
         let state = self.store.load_scheduler_state().unwrap_or_default();
         let prev_tick = self.last_tick_ms.or(state.last_tick_ms).unwrap_or(now_ms);
         let loaded = self.store.list()?;
+        let chat_heartbeats = ragon_automations::chat_heartbeats_enabled(self.store.codex_home());
         let by_id: HashMap<&str, &LoadedAutomation> = loaded.iter().map(|automation| (automation.id.as_str(), automation)).collect();
 
         for manual in control.take_requested() {
@@ -277,6 +369,8 @@ impl Scheduler {
                 wait: Wait::Slot,
                 run_id: Some(manual.run_id),
                 manual: true,
+                in_line: false,
+                unanswered: None,
             });
         }
 
@@ -291,7 +385,9 @@ impl Scheduler {
                 self.deferred.remove(&automation.id);
                 continue;
             }
-            if file.status != AutomationStatus::Active {
+            if file.status != AutomationStatus::Active
+                || (file.kind == AutomationKind::Heartbeat && !chat_heartbeats)
+            {
                 // Nothing is scheduled while paused, and resuming does not catch up.
                 self.armed.remove(&automation.id);
                 self.deferred.remove(&automation.id);
@@ -299,7 +395,11 @@ impl Scheduler {
                 continue;
             }
             let after = self.armed.get(&automation.id).copied().unwrap_or_else(|| prev_tick.max(file.created_at));
-            let floor = (file.kind == AutomationKind::Heartbeat).then_some(self.settings.heartbeat_floor_minutes);
+            let floor = (file.kind == AutomationKind::Heartbeat).then(|| {
+                self.settings
+                    .heartbeat_floor_minutes
+                    .max(ragon_automations::DEFAULT_HEARTBEAT_FLOOR_MINUTES)
+            });
             let anchor_ms = match resolve_anchor_ms(&automation.sidecar, &self.settings.timezone, file.created_at) {
                 Ok(ms) => ms,
                 Err(err) => {
@@ -332,7 +432,7 @@ impl Scheduler {
                 .is_none_or(|a| !(a.sidecar.is_night() && a.sidecar.role == Some(NightRole::Template)))
         });
         self.queue.extend(fresh);
-        self.admit_queue(machine, &by_id, now_ms, &mut report)?;
+        self.admit_queue(machine, &by_id, now_ms, chat_heartbeats, &mut report)?;
         self.save_queue();
 
         let tick = prev_tick.max(now_ms);
@@ -372,9 +472,19 @@ impl Scheduler {
         if file.kind == AutomationKind::Heartbeat {
             // A heartbeat is never caught up: a late one is recorded and the next fires normally.
             if late {
+                for &time in &due {
+                    self.seen.insert((automation.id.clone(), time));
+                }
                 let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", due.len());
                 self.record_skip(automation, latest, now_ms, &reason, None, report)?;
             } else {
+                if let Some(&last_missed) = older.last() {
+                    for &time in older {
+                        self.seen.insert((automation.id.clone(), time));
+                    }
+                    let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", older.len());
+                    self.record_skip(automation, last_missed, now_ms, &reason, None, report)?;
+                }
                 self.seen.insert((automation.id.clone(), latest));
                 fresh.push(new_pending(&automation.id, latest, now_ms));
             }
@@ -504,8 +614,22 @@ impl Scheduler {
         if let Some(reason) = machine.launch_blocker(file, &automation.sidecar) {
             return Decision::Skip(reason);
         }
-        if heartbeat && machine.automation_running(&automation.id) {
+        if heartbeat
+            && (machine.automation_running(&automation.id)
+                || file
+                    .target_thread_id
+                    .as_deref()
+                    .is_some_and(|tid| machine.thread_running(tid)))
+        {
             return Decision::Skip(REASON_STILL_RUNNING.to_string());
+        }
+        if heartbeat
+            && file
+                .target_thread_id
+                .as_deref()
+                .is_some_and(|tid| machine.thread_mid_turn(tid))
+        {
+            return Decision::Skip(REASON_THREAD_MID_TURN.to_string());
         }
         if !pending.manual && machine.benchmark().is_some() {
             return Decision::Skip(REASON_BENCHMARK.to_string());
@@ -528,17 +652,41 @@ impl Scheduler {
         let night = automation.sidecar.is_night();
         let cap = if night { 1 } else { self.settings.max_parallel.clamp(1, 2) };
         if machine.running(night) >= cap {
-            if heartbeat || now_ms - pending.first_ms >= SLOT_WAIT_MS {
-                return Decision::Skip(REASON_BUSY.to_string());
-            }
-            return Decision::Wait(Wait::Slot);
+            return self.no_room(file, pending, now_ms, None);
         }
         Decision::Start
     }
 
+    /// A run without room keeps waiting; a heartbeat, and a run that waited too long, is skipped.
+    fn no_room(&self, file: &AutomationFile, pending: &Pending, now_ms: i64, unanswered: Option<&str>) -> Decision {
+        if file.kind == AutomationKind::Heartbeat || now_ms - pending.first_ms >= SLOT_WAIT_MS {
+            return Decision::Skip(unanswered.unwrap_or(REASON_BUSY).to_string());
+        }
+        Decision::Wait(Wait::Slot)
+    }
+
+    /// Asks for the place of a run that is otherwise free to start. Night Shift has its own lanes.
+    fn ask_for_place(&self, machine: &mut dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &mut Pending, now_ms: i64) -> Decision {
+        if automation.sidecar.is_night() {
+            return Decision::Start;
+        }
+        if !pending.in_line || now_ms >= pending.next_check_ms {
+            let run_id = pending.run_id.get_or_insert_with(|| make_run_id(now_ms)).clone();
+            pending.in_line = true;
+            pending.next_check_ms = now_ms + PLACE_RETRY_MS;
+            pending.unanswered = match machine.place(&run_id) {
+                Place::Start => return Decision::Start,
+                Place::Wait => None,
+                Place::Unknown(reason) => Some(reason),
+            };
+        }
+        self.no_room(file, pending, now_ms, pending.unanswered.as_deref())
+    }
+
     /// Runs the queue in FIFO order: each entry starts, keeps waiting or is skipped.
-    fn admit_queue(&mut self, machine: &mut dyn Machine, by_id: &HashMap<&str, &LoadedAutomation>, now_ms: i64, report: &mut TickReport) -> Result<()> {
+    fn admit_queue(&mut self, machine: &mut dyn Machine, by_id: &HashMap<&str, &LoadedAutomation>, now_ms: i64, chat_heartbeats: bool, report: &mut TickReport) -> Result<()> {
         let queue = std::mem::take(&mut self.queue);
+        let mut in_line: BTreeSet<String> = queue.iter().filter(|pending| pending.in_line).filter_map(|pending| pending.run_id.clone()).collect();
         let mut keep: Vec<Pending> = Vec::new();
         for mut pending in queue {
             let Some(automation) = by_id.get(pending.automation_id.as_str()).copied() else { continue };
@@ -549,8 +697,26 @@ impl Scheduler {
             if !pending.manual && file.status != AutomationStatus::Active {
                 continue;
             }
-            match self.decide(machine, automation, file, &pending, now_ms) {
-                Decision::Start => self.start(machine, automation, file, &pending, now_ms, report)?,
+            if file.kind == AutomationKind::Heartbeat && !chat_heartbeats {
+                if pending.manual {
+                    self.record_skip(automation, pending.scheduled_ms, now_ms,
+                        "chat heartbeats are disabled", pending.run_id, report)?;
+                }
+                continue;
+            }
+            let mut decision = self.decide(machine, automation, file, &pending, now_ms);
+            if matches!(decision, Decision::Start) {
+                decision = self.ask_for_place(machine, automation, file, &mut pending, now_ms);
+                in_line.extend(pending.run_id.clone().filter(|_| pending.in_line));
+            }
+            match decision {
+                Decision::Start => {
+                    if self.start(machine, automation, file, &pending, now_ms, report)?
+                        && let Some(run_id) = &pending.run_id
+                    {
+                        in_line.remove(run_id);
+                    }
+                }
                 Decision::Wait(wait) => {
                     if wait == Wait::Model && (pending.wait != Wait::Model || now_ms >= pending.next_check_ms) {
                         pending.next_check_ms = now_ms + MODEL_RETRY_MS;
@@ -564,16 +730,25 @@ impl Scheduler {
                 }
             }
         }
+        // Skipped, paused, deleted, or never started: its turn goes to the next run.
+        for run_id in in_line {
+            if !keep.iter().any(|pending| pending.in_line && pending.run_id.as_deref() == Some(run_id.as_str())) {
+                machine.leave(&run_id);
+            }
+        }
         self.queue = keep;
         Ok(())
     }
 
-    fn start(&mut self, machine: &mut dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64, report: &mut TickReport) -> Result<()> {
+    /// Whether the run started; a failed start is on its record.
+    fn start(&mut self, machine: &mut dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64, report: &mut TickReport) -> Result<bool> {
         let run_id = pending.run_id.clone().unwrap_or_else(|| make_run_id(now_ms));
         let mut record = RunRecord::starting(run_id.clone(), automation.id.clone(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()));
         self.store.save_run(&record)?;
         self.seen.insert((automation.id.clone(), pending.scheduled_ms));
-        if let Err(reason) = machine.start(file, &automation.sidecar, &record) {
+        let started = machine.start(file, &automation.sidecar, &record);
+        let runs = started.is_ok();
+        if let Err(reason) = started {
             record.state = RunState::Failed;
             record.findings = true;
             record.archived = false;
@@ -582,10 +757,10 @@ impl Scheduler {
             self.store.save_run(&record)?;
         }
         report.started.push(run_id);
-        Ok(())
+        Ok(runs)
     }
 }
 
 fn new_pending(id: &str, scheduled_ms: i64, now_ms: i64) -> Pending {
-    Pending { automation_id: id.to_string(), scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false }
+    Pending { automation_id: id.to_string(), scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false, in_line: false, unanswered: None }
 }

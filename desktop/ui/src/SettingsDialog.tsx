@@ -5,23 +5,28 @@
 // Personalization (memory, then custom instructions), Mini & Pets, Keyboard shortcuts (§2.19), Your documents,
 // Profile, Suggested prompts, Browser, Git, Worktrees, Agents, Archived chats, Notifications, Connections (the nodes), Hooks and Import.
 
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
-import { DesktopLanguageSetting, desktopLabel, useDesktopText } from "./i18n/desktop";
+import { commandText, noteText } from "./i18n/commandText";
+import { DesktopLanguageSetting, desktopLabel, desktopLine, useDesktopText } from "./i18n/desktop";
+import type { DesktopMessage } from "./i18n/desktopMessages";
 import type { AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
-import { Icon } from "./icons";
+import { Icon, RagonMark, type IconName } from "./icons";
 import { chordOf, conflicts, keyLabel, KEYMAP, shortcutLabel, type KeyAction } from "./keymap";
 import { boardOn } from "./board";
 import { cleanAppearance, READABLE_FONT, type Appearance, type AppearanceColours, type Prefs } from "./prefs";
 import { useShownTheme, type ThemeChoice } from "./theme";
+import { PetPreview } from "./PetView";
 import type { Project } from "./protocol/v2/Project";
 import type { Thread } from "./protocol/v2/Thread";
 import { ExtensionsView } from "./ExtensionsView";
+import { RemoteSessions } from "./RemoteSessions";
 import { SettingCard, SettingRow, SwitchRow } from "./SettingRow";
 import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
-import { ACROSS_REPOS_KEY, type WorktreeSettings } from "./worktrees";
+import { nodeState, outsideText } from "./outsideText";
+import { ACROSS_REPOS_KEY, cleanupPool, type WorktreeSettings } from "./worktrees";
 
 export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "appearance" | "configuration" | "approvals" | "personalization" | "archived" | "git" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice" | "notifications" | "connections" | "hooks" | "import";
 
@@ -47,13 +52,19 @@ export interface SettingsProps {
   reviewSettings?: boolean;
   page: SettingsPage;
   setPage: (page: SettingsPage) => void;
+  connection?: bridge.LinkTarget["connection"];
+  setConnection?: (target: bridge.LinkTarget["connection"]) => void;
   prefs: Prefs;
   onChange: (values: Partial<Prefs>) => void;
   onClose: () => void;
   worktrees: WorktreeSettings;
+  /** The folders of the projects in the sidebar, whose worktrees the Worktrees page lists. */
+  projectFolders?: string[];
   onWorktree: (key: "git-worktree-root" | "worktree-keep-count" | "worktree-auto-cleanup-enabled" | typeof ACROSS_REPOS_KEY, value: string | number | boolean | null) => void;
   /** Archived threads (`thread/list` with `archived`), and bringing one back (`thread/unarchive`). */
   listArchived: () => Promise<Thread[]>;
+  /** Who is signed in, for the Profile page; null when nobody is. */
+  profile?: { name: string; line: string } | null;
   /** Projects removed from the sidebar (projects.ts), and bringing one back. */
   removedProjects?: Project[];
   restoreProject?: (project: Project) => void;
@@ -67,45 +78,60 @@ export interface SettingsProps {
   resetMemories: () => Promise<void>;
 }
 
+/** Each page's icon in the navigation. */
+const PAGE_ICONS: Record<SettingsPage, IconName> = {
+  general: "settings", appearance: "sun", voice: "mic", configuration: "code", personalization: "pencil", pets: "smile", shortcuts: "keyboard",
+  notifications: "bell", documents: "file", profile: "user", suggestions: "lightbulb", connections: "monitor", node: "monitor", import: "arrowDown", browser: "globe",
+  approvals: "shield", git: "gitPullRequest", worktrees: "gitFork", hooks: "plug", agents: "users", archived: "archive",
+};
+
 // The groups and their order (R17, spec §4.5): Codex's groups for the pages both have, ours at the end.
 const GROUPS = ["Personal", "Integrations", "Coding", "Archived", "Ragon"] as const;
 type Group = (typeof GROUPS)[number];
 
-const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: boolean; reviewSettings?: boolean; words?: string }[] = [
-  { id: "general", label: "General", group: "Personal", words: "notifications approval deny terminal enter behaviour follow-up queue steer sleep prevent file open command output text size paste attachment quick entry tray shell editor" },
-  { id: "appearance", label: "Appearance", group: "Personal", words: "theme accent font colour mode" },
-  { id: "voice", label: "Voice", group: "Personal", desktopOnly: true, words: "microphone dictation language" },
-  { id: "configuration", label: "Configuration", group: "Personal", desktopOnly: true, words: "approval policy sandbox settings config.toml web search open" },
-  { id: "personalization", label: "Personalization", group: "Personal", words: "memory custom instructions" },
-  { id: "pets", label: "Mini & Pets", group: "Personal", desktopOnly: true, words: "pet" },
-  { id: "shortcuts", label: "Keyboard shortcuts", group: "Personal", words: "keys keymap" },
-  { id: "notifications", label: "Notifications", group: "Personal", words: "notices turn finished permission questions messenger telegram signal discord phone bridge" },
-  { id: "documents", label: "Your documents", group: "Personal" },
-  { id: "profile", label: "Profile", group: "Personal", desktopOnly: true, words: "statistics" },
-  { id: "suggestions", label: "Suggested prompts", group: "Personal" },
-  { id: "connections", label: "Connections", group: "Integrations", desktopOnly: true, words: "node nodes pairing pair device remote access phone web air-gapped" },
-  { id: "import", label: "Import", group: "Integrations", desktopOnly: true, words: "bring over another agent setup instructions skills sessions" },
-  { id: "browser", label: "Browser", group: "Integrations", desktopOnly: true },
-  { id: "approvals", label: "Command review", group: "Coding", desktopOnly: true, reviewSettings: true, words: "approval policy reviewer permissions" },
-  { id: "git", label: "Git", group: "Coding", desktopOnly: true, words: "branch prefix commit pull request draft force push review delivery instructions" },
-  { id: "worktrees", label: "Worktrees", group: "Coding", desktopOnly: true, words: "worktree root auto-delete limit old" },
-  { id: "hooks", label: "Hooks", group: "Coding", words: "trust review run before after turn" },
-  { id: "agents", label: "Agents", group: "Coding" },
-  { id: "archived", label: "Archived chats", group: "Archived" },
+const PAGES: { id: SettingsPage; label: DesktopMessage; group: Group; desktopOnly?: boolean; reviewSettings?: boolean; words?: string }[] = [
+  { id: "general", label: "groupGeneral", group: "Personal", words: "notifications approval deny terminal enter behaviour follow-up queue steer sleep prevent file open command output text size paste attachment quick entry tray shell editor" },
+  { id: "appearance", label: "appearance", group: "Personal", words: "theme accent font colour mode" },
+  { id: "voice", label: "pageVoice", group: "Personal", desktopOnly: true, words: "microphone dictation language" },
+  { id: "configuration", label: "pageConfiguration", group: "Personal", desktopOnly: true, words: "approval policy sandbox settings config.toml web search open" },
+  { id: "personalization", label: "pagePersonalization", group: "Personal", words: "memory custom instructions" },
+  { id: "pets", label: "pagePets", group: "Personal", desktopOnly: true, words: "pet" },
+  { id: "shortcuts", label: "keyboardShortcuts", group: "Personal", words: "keys keymap" },
+  { id: "notifications", label: "pageNotifications", group: "Personal", words: "notices turn finished permission questions messenger telegram signal discord phone bridge" },
+  { id: "documents", label: "pageDocuments", group: "Personal" },
+  { id: "profile", label: "pageProfile", group: "Personal", desktopOnly: true, words: "statistics" },
+  { id: "suggestions", label: "pageSuggestions", group: "Personal" },
+  { id: "connections", label: "pageConnections", group: "Integrations", desktopOnly: true, words: "node nodes pairing pair device remote access phone web air-gapped" },
+  { id: "import", label: "pageImport", group: "Integrations", desktopOnly: true, words: "bring over another agent setup instructions skills sessions" },
+  { id: "browser", label: "pageBrowser", group: "Integrations", desktopOnly: true },
+  { id: "approvals", label: "pageCommandReview", group: "Coding", desktopOnly: true, reviewSettings: true, words: "approval policy reviewer permissions" },
+  { id: "git", label: "pageGit", group: "Coding", desktopOnly: true, words: "branch prefix commit pull request draft force push review delivery instructions" },
+  { id: "worktrees", label: "pageWorktrees", group: "Coding", desktopOnly: true, words: "worktree root auto-delete limit old" },
+  { id: "hooks", label: "pageHooks", group: "Coding", words: "trust review run before after turn" },
+  { id: "agents", label: "pageAgents", group: "Coding" },
+  { id: "archived", label: "pageArchived", group: "Archived" },
 ];
 
+/** The shortcuts page's name; the English message is the Help menu's, with a capital S. */
+const shortcutsTitle = (locale: AdminLocale | null): string => (locale && locale !== "en" ? desktopLabel("keyboardShortcuts", locale) : "Keyboard shortcuts");
+
+/** The groups' names, as the navigation shows them. */
+const GROUP_NAMES = { Personal: "groupPersonal", Integrations: "groupIntegrations", Coding: "groupCoding", Archived: "groupArchived", Ragon: null } as const satisfies Record<Group, DesktopMessage | null>;
+
 /** The pages a search leaves (R17): the label or a word of the page contains the query; groups with none are dropped. */
-export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null, reviewSettings = false): { group: Group; pages: typeof PAGES }[] {
+export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null, reviewSettings = false): { group: Group; pages: { id: SettingsPage; label: string }[] }[] {
   const q = query.trim().toLowerCase();
-  const pages = PAGES.map(page => page.id === "appearance" && locale
-    ? { ...page, label: desktopLabel("appearance", locale) } : page).filter((page) => (!page.desktopOnly || desktop) && (!page.reviewSettings || reviewSettings) && (!q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q)));
+  const pages = PAGES
+    .filter((page) => (!page.desktopOnly || desktop) && (!page.reviewSettings || reviewSettings))
+    .map((page) => ({ ...page, label: page.id === "shortcuts" ? shortcutsTitle(locale) : desktopLabel(page.label, locale) }))
+    .filter((page) => !q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q));
   return GROUPS.map((group) => ({ group, pages: pages.filter((page) => page.group === group) })).filter((entry) => entry.pages.length);
 }
 
 /** Settings as a page in the main window (R17): its navigation takes the sidebar's place, the page the main area. */
 export function SettingsDialog(props: SettingsProps) {
   const [query, setQuery] = useState("");
-  const { text, shared } = useDesktopText();
+  const { text: t, shared } = useDesktopText();
   const groups = settingsNavigation(query, bridge.git.available(), props.language?.locale, props.reviewSettings);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) props.onClose(); };
@@ -115,24 +141,24 @@ export function SettingsDialog(props: SettingsProps) {
   return (
     <section className="settings-view" aria-label={shared("admin.shell.areas.settings")}>
       <aside className="sidebar settings-sidebar">
-        <button className="nav-row settings-home" onClick={props.onClose} title={text("backToApp")}><Icon name="x" size={14} />{text("backToApp")}</button>
+        <button className="nav-row settings-home" onClick={props.onClose} title={t("backToApp")}><Icon name="x" size={14} />{t("backToApp")}</button>
         <h2>{shared("admin.shell.areas.settings")}</h2>
-        <input type="search" className="settings-search" value={query} placeholder={shared("admin.settings.settingsEn.search")} aria-label={shared("admin.settings.settingsEn.search")} onChange={(event) => setQuery(event.target.value)} />
-        <nav className="settings-nav" aria-label="Settings pages">
+        <label className="settings-search"><Icon name="search" size={16} /><input type="search" value={query} placeholder={shared("admin.settings.settingsEn.search")} aria-label={shared("admin.settings.settingsEn.search")} onChange={(event) => setQuery(event.target.value)} /></label>
+        <nav className="settings-nav" aria-label={t("settingsPages")}>
           {groups.map(({ group, pages }) => (
             <div key={group} className="settings-group">
-              <h3 className="settings-group-name">{group}</h3>
+              <h3 className="settings-group-name">{GROUP_NAMES[group] ? t(GROUP_NAMES[group]) : group}</h3>
               {pages.map((page) => (
-                <button key={page.id} className={props.page === page.id ? "selected" : ""} aria-current={props.page === page.id ? "page" : undefined} onClick={() => props.setPage(page.id)}>{page.label}</button>
+                <button key={page.id} className={props.page === page.id ? "selected" : ""} aria-current={props.page === page.id ? "page" : undefined} onClick={() => props.setPage(page.id)}><Icon name={PAGE_ICONS[page.id]} size={16} />{page.label}</button>
               ))}
             </div>
           ))}
         </nav>
       </aside>
-      <main className="settings-page">
+      <main className={`settings-page${props.page === "profile" ? " profile-page" : ""}`}>
         {props.page === "general" ? <General {...props} /> : null}
         {props.page === "documents" ? <Documents notice={props.notice} /> : null}
-        {props.page === "profile" ? <Profile /> : null}
+        {props.page === "profile" ? <Profile who={props.profile ?? null} /> : null}
         {props.page === "shortcuts" ? <Shortcuts {...props} /> : null}
         {props.page === "appearance" ? <AppearancePage {...props} /> : null}
         {props.page === "approvals" && props.reviewSettings ? <CommandReview {...props} /> : null}
@@ -155,32 +181,33 @@ export function SettingsDialog(props: SettingsProps) {
 }
 
 function General({ prefs, onChange }: SettingsProps) {
+  const { text: t, line } = useDesktopText();
   return (
     <>
-      <h3>General</h3>
+      <h3>{t("groupGeneral")}</h3>
       <ProjectBlock prefs={prefs} onChange={onChange} />
       <CommandOutput prefs={prefs} onChange={onChange} />
-      <SettingCard title="Composer">
-        <SettingRow title="Enter behaviour" note={`Enter sends; or Enter starts a new line and ${keyLabel("Ctrl+Enter", "composer")} sends; or Enter sends a one-line prompt and ${keyLabel("Ctrl+Enter", "composer")} sends a longer one.`}>
-          <select value={prefs.enterBehaviour} aria-label="Enter behaviour" onChange={(event) => onChange({ enterBehaviour: event.target.value as Prefs["enterBehaviour"] })}>
-            <option value="enter">Enter sends</option>
-            <option value="ctrlEnter">{keyLabel("Ctrl+Enter", "composer")} sends</option>
-            <option value="multiline">Enter sends one line, {keyLabel("Ctrl+Enter", "composer")} several</option>
+      <SettingCard title={t("composerCard")}>
+        <SettingRow title={t("enterBehaviour")} note={line("enterBehaviourNote", { key: keyLabel("Ctrl+Enter", "composer") })}>
+          <select value={prefs.enterBehaviour} aria-label={t("enterBehaviour")} onChange={(event) => onChange({ enterBehaviour: event.target.value as Prefs["enterBehaviour"] })}>
+            <option value="enter">{t("enterSends")}</option>
+            <option value="ctrlEnter">{line("keySends", { key: keyLabel("Ctrl+Enter", "composer") })}</option>
+            <option value="multiline">{line("enterSendsOneLine", { key: keyLabel("Ctrl+Enter", "composer") })}</option>
           </select>
         </SettingRow>
-        <SettingRow title="Follow-up behaviour" note="A message sent while the agent is working: steer takes it into the running turn now, queue starts the next turn with it.">
-          <select value={prefs.followUp} aria-label="Follow-up behaviour" onChange={(event) => onChange({ followUp: event.target.value as Prefs["followUp"] })}>
-            <option value="steer">Steer</option>
-            <option value="queue">Queue</option>
+        <SettingRow title={t("followUpBehaviour")} note={t("followUpBehaviourNote")}>
+          <select value={prefs.followUp} aria-label={t("followUpBehaviour")} onChange={(event) => onChange({ followUp: event.target.value as Prefs["followUp"] })}>
+            <option value="steer">{t("steer")}</option>
+            <option value="queue">{t("queue")}</option>
           </select>
         </SettingRow>
-        <SwitchRow title="Prevent sleep while running" note="Keeps the machine from sleeping while a turn runs." checked={prefs.preventSleep} onChange={(value) => onChange({ preventSleep: value })} />
-        <SwitchRow title="Open documents beside the chat" note="A document, PDF or image the agent creates opens in a tab beside the chat." checked={prefs.openArtifacts} onChange={(value) => onChange({ openArtifacts: value })} />
-        <SwitchRow title="Long pastes become attachments" note="2,000 characters or 40 lines: a file in Ask, a block after your words in Work." checked={prefs.pasteAsFile} onChange={(value) => onChange({ pasteAsFile: value })} />
-        <SwitchRow title="Offer Deny on command approvals" note="Refuse one command and let the turn go on, where only Allow once and Stop the turn were offered." checked={prefs.shellApprovalDeny} onChange={(value) => onChange({ shellApprovalDeny: value })} />
-        <SettingRow title="Text size" note={`${shortcutLabel("fontBigger")} bigger, ${shortcutLabel("fontSmaller")} smaller, ${shortcutLabel("fontReset")} back to 100%.`}>
+        <SwitchRow title={t("preventSleep")} note={t("preventSleepNote")} checked={prefs.preventSleep} onChange={(value) => onChange({ preventSleep: value })} />
+        <SwitchRow title={t("openBeside")} note={t("openBesideNote")} checked={prefs.openArtifacts} onChange={(value) => onChange({ openArtifacts: value })} />
+        <SwitchRow title={t("longPastes")} note={t("longPastesNote")} checked={prefs.pasteAsFile} onChange={(value) => onChange({ pasteAsFile: value })} />
+        <SwitchRow title={t("offerDeny")} note={t("offerDenyNote")} checked={prefs.shellApprovalDeny} onChange={(value) => onChange({ shellApprovalDeny: value })} />
+        <SettingRow title={t("textSize")} note={line("textSizeNote", { bigger: shortcutLabel("fontBigger"), smaller: shortcutLabel("fontSmaller"), reset: shortcutLabel("fontReset") })}>
           <span className="setting-value">{Math.round(prefs.fontScale * 100)}%</span>
-          <input type="range" min={0.75} max={2} step={0.05} value={prefs.fontScale} aria-label="Text size" onChange={(event) => onChange({ fontScale: Number(event.target.value) })} />
+          <input type="range" min={0.75} max={2} step={0.05} value={prefs.fontScale} aria-label={t("textSize")} onChange={(event) => onChange({ fontScale: Number(event.target.value) })} />
         </SettingRow>
       </SettingCard>
       {bridge.git.available() ? <QuickEntry prefs={prefs} onChange={onChange} /> : null}
@@ -188,12 +215,15 @@ function General({ prefs, onChange }: SettingsProps) {
   );
 }
 
+const QUICK_PROBLEMS = { keys: "quickKeys", wayland: "quickWayland", taken: "quickTaken" } as const;
+
 /**
  * Settings › General › Quick Entry (DESKTOP_PARITY_CLAUDE §4.2), the desktop app's only: a question from
  * anywhere through a system-wide shortcut, and the app kept in the tray when its window closes. Both off
  * by default. The main process says whether the shortcut was taken, and why not.
  */
 function QuickEntry({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
+  const { text: t, line } = useDesktopText();
   const [status, setStatus] = useState<bridge.QuickStatus | null>(null);
   const [capturing, setCapturing] = useState(false);
   useEffect(() => {
@@ -206,11 +236,11 @@ function QuickEntry({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange
     };
   }, [prefs.quickEntry, prefs.quickEntryShortcut]);
   return (
-    <SettingCard title="Quick Entry" className="quick-entry">
-      <SwitchRow title={`Ask a quick question from any app with ${keyLabel(prefs.quickEntryShortcut)}`} note="A small box opens above your windows; Enter asks it in Ask."
+    <SettingCard title={t("quickEntry")} className="quick-entry">
+      <SwitchRow title={line("quickEntryAsk", { key: keyLabel(prefs.quickEntryShortcut) })} note={t("quickEntryAskNote")}
         checked={prefs.quickEntry} onChange={(value) => onChange({ quickEntry: value })} />
-      <SettingRow title="Quick Entry shortcut" note="Press the keys to change it.">
-        <input readOnly value={capturing ? "Press the keys…" : prefs.quickEntryShortcut} aria-label="Quick Entry's shortcut"
+      <SettingRow title={t("quickEntryShortcut")} note={t("quickEntryShortcutNote")}>
+        <input readOnly value={capturing ? t("pressKeys") : prefs.quickEntryShortcut} aria-label={t("quickEntryShortcutField")}
           onFocus={() => setCapturing(true)} onBlur={() => setCapturing(false)}
           onKeyDown={(event: ReactKeyboardEvent<HTMLInputElement>) => {
             if (event.key === "Tab") return;
@@ -222,9 +252,9 @@ function QuickEntry({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange
             event.currentTarget.blur();
           }} />
       </SettingRow>
-      {prefs.quickEntry && status?.problem ? <p className="dialog-note warning" role="status">{status.problem}</p> : null}
-      {prefs.quickEntry && status?.registered ? <p className="dialog-note" role="status">{status.shortcut} opens the box from any app while Ragon runs. The tray's New question… opens it too.</p> : null}
-      <SwitchRow title="Keep Ragon in the tray when its window closes" note="Quick Entry and running turns go on; Quit ends it." checked={prefs.keepInTray} onChange={(value) => onChange({ keepInTray: value })} />
+      {prefs.quickEntry && status?.problem ? <p className="dialog-note warning" role="status">{status.code ? line(QUICK_PROBLEMS[status.code], { shortcut: status.shortcut }) : status.problem}</p> : null}
+      {prefs.quickEntry && status?.registered ? <p className="dialog-note" role="status">{line("quickEntryReady", { key: status.shortcut })}</p> : null}
+      <SwitchRow title={t("keepInTray")} note={t("keepInTrayNote")} checked={prefs.keepInTray} onChange={(value) => onChange({ keepInTray: value })} />
     </SettingCard>
   );
 }
@@ -237,29 +267,31 @@ export function humanBytes(n: number): string {
 }
 
 /** How long ago a Unix time was, roughly. */
-export function ago(seconds: number | null, now: number = Date.now() / 1000): string {
-  if (seconds === null) return "never";
+export function ago(seconds: number | null, now: number = Date.now() / 1000, locale: AdminLocale | null = null): string {
+  if (seconds === null) return desktopLabel("timeNever", locale);
   const minutes = Math.max(0, Math.round((now - seconds) / 60));
-  if (minutes < 1) return "just now";
-  if (minutes < 120) return `${minutes} min ago`;
+  if (minutes < 1) return desktopLabel("timeNow", locale);
+  if (minutes < 120) return desktopLine("minutesAgo", locale, { n: minutes });
   const hours = Math.round(minutes / 60);
-  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
+  return hours < 48 ? desktopLine("hoursAgo", locale, { n: hours }) : desktopLine("daysAgo", locale, { n: Math.round(hours / 24) });
 }
 
 /** One collection's line of state: documents, chunks, what failed or waits for OCR, the last run, disk. */
-export function collectionSummary(c: bridge.DocsCollection): string {
+export function collectionSummary(c: bridge.DocsCollection, locale: AdminLocale | null = null): string {
   const n = c.counts;
-  const parts = [`${n.indexed} documents`, `${n.chunks} passages${n.embedded < n.chunks ? ` (${n.chunks - n.embedded} not yet searchable by meaning)` : ""}`];
-  if (n.pending) parts.push(`${n.pending} waiting`);
-  if (n.failed) parts.push(`${n.failed} could not be read`);
-  if (n.needs_ocr_pages) parts.push(`${n.needs_ocr_pages} scanned pages without text`);
-  parts.push(`last indexed ${ago(c.last_run)}${c.last_status && c.last_status !== "ok" ? ` (${c.last_status})` : ""}`);
+  const line = (key: DesktopMessage, values: Record<string, string | number>) => desktopLine(key, locale, values);
+  const parts = [line("documentCount", { n: n.indexed }), n.embedded < n.chunks ? line("passageCountWaiting", { n: n.chunks, waiting: n.chunks - n.embedded }) : line("passageCount", { n: n.chunks })];
+  if (n.pending) parts.push(line("waitingCount", { n: n.pending }));
+  if (n.failed) parts.push(line("unreadableCount", { n: n.failed }));
+  if (n.needs_ocr_pages) parts.push(line("scannedPages", { n: n.needs_ocr_pages }));
+  parts.push(`${line("lastIndexed", { when: ago(c.last_run, undefined, locale) })}${c.last_status && c.last_status !== "ok" ? ` (${c.last_status})` : ""}`);
   parts.push(humanBytes(c.disk_bytes));
   return parts.join(" · ");
 }
 
 /** Settings › Your documents (LOCAL_INDEX §8.3): the folders the agent can search, their state, and changing them. */
 function Documents({ notice }: { notice: (error: unknown) => void }) {
+  const { locale, text: t, line } = useDesktopText();
   const [status, setStatus] = useState<bridge.DocsStatus | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [folder, setFolder] = useState("");
@@ -281,37 +313,37 @@ function Documents({ notice }: { notice: (error: unknown) => void }) {
   };
   return (
     <>
-      <h3>Your documents</h3>
-      <p className="dialog-note">Folders the agent can search, in every chat, with citations that open the file. They are indexed on this machine and nothing leaves it; hidden files, ~/.ssh, ~/.config and files named like secrets are never read.</p>
+      <h3>{t("pageDocuments")}</h3>
+      <p className="dialog-note">{t("documentsNote")}</p>
       {failed ? <p className="dialog-note">{failed}</p> : null}
-      {status?.runtime_missing ? <p className="dialog-note">Indexing waits: {status.runtime_missing}.</p> : null}
+      {status?.runtime_missing ? <p className="dialog-note">{line("indexingWaits", { reason: status.runtime_missing })}</p> : null}
       {status === null && !failed ? <p className="empty small">…</p> : null}
-      {status && status.collections.length === 0 ? <p className="empty small">No folders yet.</p> : null}
+      {status && status.collections.length === 0 ? <p className="empty small">{t("noFolders")}</p> : null}
       <ul className="settings-list documents">
         {status?.collections.map((c) => (
           <li key={c.name}>
-            <div><strong>{c.name}</strong> <code>{c.root}</code>{c.enabled ? null : " (off)"}</div>
-            <div className="small">{collectionSummary(c)}</div>
+            <div><strong>{c.name}</strong> <code>{c.root}</code>{c.enabled ? null : ` ${t("folderOff")}`}</div>
+            <div className="small">{collectionSummary(c, locale)}</div>
             <div className="buttons">
-              <button disabled={busy} onClick={() => act(bridge.docs.reindex(c.name))}>Rebuild</button>
-              <button className="danger-button" disabled={busy} onClick={() => window.confirm(`Stop searching ${c.root}? Its index (the documents' text) is deleted; the files are not touched.${c.default ? " It is a default folder: it will not be added back." : ""}`) && act(bridge.docs.remove(c.name))}>Remove</button>
+              <button disabled={busy} onClick={() => act(bridge.docs.reindex(c.name))}>{t("rebuild")}</button>
+              <button className="danger-button" disabled={busy} onClick={() => window.confirm(line(c.default ? "removeDefaultFolderAsk" : "removeFolderAsk", { folder: c.root })) && act(bridge.docs.remove(c.name))}>{t("remove")}</button>
             </div>
           </li>
         ))}
       </ul>
-      <fieldset>
-        <legend>Add a folder</legend>
-        <label className="field">Full path
-          <input value={folder} placeholder="/home/you/Documents/contracts" aria-label="Folder to add" onChange={(event) => setFolder(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") add(folder); }} />
-        </label>
-        <div className="buttons">
-          {bridge.host() === "electron" ? <button disabled={busy} onClick={() => bridge.chooseFolder().then((chosen) => { if (chosen) add(chosen); }).catch(notice)}>Choose…</button> : null}
-          <button disabled={busy || !folder.trim()} onClick={() => add(folder)}>Add</button>
-        </div>
-      </fieldset>
+      <SettingCard legend={t("addAFolder")}>
+        <SettingRow title={t("fullPath")} stacked>
+          <input value={folder} placeholder="/home/you/Documents/contracts" aria-label={t("folderToAdd")} onChange={(event) => setFolder(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") add(folder); }} />
+          {bridge.host() === "electron" ? <button disabled={busy} onClick={() => bridge.chooseFolder().then((chosen) => { if (chosen) add(chosen); }).catch(notice)}>{t("choose")}</button> : null}
+          <button disabled={busy || !folder.trim()} onClick={() => add(folder)}>{t("add")}</button>
+        </SettingRow>
+      </SettingCard>
     </>
   );
 }
+
+/** Where a shortcut works when not everywhere, as its row names it. */
+const KEY_PLACE = { terminal: "keyPlaceTerminal", composer: "keyPlaceComposer", approval: "keyPlaceApproval", file: "keyPlaceFile", preview: "keyPlacePreview" } as const satisfies Record<Exclude<KeyAction["context"], "global">, DesktopMessage>;
 
 /** Keyboard shortcuts: the table of §2.19, each binding changeable, a change refused when it clashes in its context. */
 /** The keys of `action` after one chip changes: `index` null adds one, a chord replaces the chip at `index`, null removes it (R34). */
@@ -322,16 +354,17 @@ export function changedKeys(keys: string[], index: number | null, chord: string 
 }
 
 function Shortcuts({ prefs, onChange }: SettingsProps) {
+  const { locale, text } = useDesktopText();
   const [query, setQuery] = useState("");
   const [byKeys, setByKeys] = useState(false);
   const [recordingSearch, setRecordingSearch] = useState(false);
   const [recording, setRecording] = useState<{ id: string; index: number | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const actions = useMemo(() => KEYMAP.map((action) => ({ ...action, keys: (prefs.keyOverrides[action.id] as string[] | undefined) ?? action.keys })), [prefs.keyOverrides]);
+  const actions = useMemo(() => KEYMAP.map((action) => ({ ...action, keys: (prefs.keyOverrides[action.id] as string[] | undefined) ?? action.keys, words: commandText(action, locale) })), [prefs.keyOverrides, locale]);
   const shown = actions.filter((action) => {
     const q = query.trim().toLowerCase();
     if (!q) return true;
-    return byKeys ? action.keys.some((key) => key.toLowerCase() === q) : `${action.label} ${action.group}`.toLowerCase().includes(q);
+    return byKeys ? action.keys.some((key) => key.toLowerCase() === q) : `${action.words.label} ${action.words.group}`.toLowerCase().includes(q);
   });
 
   const store = (action: KeyAction, keys: string[]) => {
@@ -339,7 +372,10 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
     const trial = KEYMAP.map((entry) => ({ ...entry, keys: (next[entry.id] as string[] | undefined) ?? entry.keys }));
     const clash = conflicts(trial);
     if (clash.length) {
-      setProblem(`${keys[keys.length - 1]} is taken: ${clash[0]}`);
+      const chord = keys[keys.length - 1];
+      // English names the clash as the keymap's rule does, by the ids; another language names the other action.
+      const other = locale && locale !== "en" ? trial.find((entry) => entry.id !== action.id && entry.context === action.context && entry.keys.some((key) => key.toLowerCase() === chord?.toLowerCase())) : undefined;
+      setProblem(text("keyTaken").replace("{key}", () => chord).replace("{action}", () => (other ? commandText(other, locale).label : clash[0])));
       return false;
     }
     setProblem(null);
@@ -362,15 +398,16 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
     onChange({ keyOverrides: next });
   };
 
-  let group = "";
   return (
     <>
-      <h3>Keyboard shortcuts</h3>
+      <h3>{shortcutsTitle(locale)}</h3>
       <div className="shortcut-search">
-        <input type="search" value={query} placeholder="Search shortcuts" aria-label="Search shortcuts"
-          onChange={(event) => { setQuery(event.target.value); setByKeys(false); }} />
+        <div className="settings-search shortcut-find">
+          <Icon name="search" size={16} />
+          <input type="search" value={query} placeholder={text("searchShortcuts")} aria-label={text("searchShortcuts")}
+            onChange={(event) => { setQuery(event.target.value); setByKeys(false); }} />
         {recordingSearch
-          ? <button className="recording" autoFocus aria-label="Record keys" aria-pressed="true" onBlur={() => setRecordingSearch(false)} onKeyDown={(event) => {
+          ? <button className="recording" autoFocus aria-label={text("recordKeys")} aria-pressed="true" onBlur={() => setRecordingSearch(false)} onKeyDown={(event) => {
             event.preventDefault();
             event.stopPropagation();
             if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.shiftKey) return setRecordingSearch(false);
@@ -379,122 +416,231 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
             setQuery(chord);
             setByKeys(true);
             setRecordingSearch(false);
-          }}>Press the keys…</button>
-          : <button aria-label="Record keys" aria-pressed="false" onClick={() => setRecordingSearch(true)}>Record keys</button>}
-        {Object.keys(prefs.keyOverrides).length ? <button className="link-button" onClick={() => onChange({ keyOverrides: {} })}>Reset all</button> : null}
+          }}>{text("pressKeys")}</button>
+          : <button className="icon" aria-label={text("recordKeys")} title={text("searchByKeys")} aria-pressed="false" onClick={() => setRecordingSearch(true)}><Icon name="keyboard" size={16} /></button>}
+        </div>
+        {Object.keys(prefs.keyOverrides).length ? <button className="link-button" onClick={() => onChange({ keyOverrides: {} })}>{text("resetAllKeys")}</button> : null}
       </div>
       {problem ? <div className="notice">{problem}</div> : null}
-      <table className="shortcut-table">
-        <tbody>
-          {shown.map((action) => {
-            const header = action.group !== group ? (group = action.group) : null;
-            return [
-              header ? <tr key={`g-${header}`} className="shortcut-group"><th colSpan={3}>{header}</th></tr> : null,
-              <tr key={action.id} className={action.status === "planned" ? "planned" : ""}>
-                <td>{action.label}{action.status === "planned" ? <span className="planned-note"> (not yet in this build)</span> : null}{action.context !== "global" ? <span className="planned-note"> — {action.context}</span> : null}</td>
-                <td className="shortcut-keys">
-                  {action.keys.map((key, index) => (
-                    recording?.id === action.id && recording.index === index
-                      ? <button key={key} className="recording" autoFocus onKeyDown={(event) => record(action, index, event)} onBlur={() => setRecording(null)}>Press the new keys…</button>
-                      : (
-                        <span key={key} className="key-chip">
-                          <kbd>{keyLabel(key, action.context)}</kbd>
-                          <button className="icon" aria-label="Edit" title={`Edit ${keyLabel(key, action.context)}`} onClick={() => { setProblem(null); setRecording({ id: action.id, index }); }}><Icon name="pencil" size={12} /></button>
-                          <button className="icon" aria-label="Delete" title={`Delete ${keyLabel(key, action.context)}`} onClick={() => store(action, changedKeys(action.keys, index, null))}><Icon name="x" size={12} /></button>
-                        </span>
-                      )
-                  ))}
-                  {recording?.id === action.id && recording.index === null
-                    ? <button className="recording" autoFocus onKeyDown={(event) => record(action, null, event)} onBlur={() => setRecording(null)}>Press the new keys…</button>
-                    : <button className="link-button" onClick={() => { setProblem(null); setRecording({ id: action.id, index: null }); }}>{action.keys.length ? "Add a key" : "Set a key"}</button>}
-                </td>
-                <td className="shortcut-actions">
-                  {prefs.keyOverrides[action.id] ? <button className="link-button" onClick={() => reset(action.id)}>Reset</button> : null}
-                </td>
-              </tr>,
-            ];
-          })}
-        </tbody>
-      </table>
+      {shown.length ? null : <p className="empty small">{text("noShortcutMatches")}</p>}
+      {[...new Set(shown.map((action) => action.words.group))].map((group) => (
+        <fieldset key={group} className="setting-card" aria-label={group}>
+          <h4 className="setting-card-title">{group}</h4>
+          <div className="setting-rows table-card">
+            <table className="shortcut-table">
+              <tbody>
+                {shown.filter((action) => action.words.group === group).map((action) => {
+                  const start = (index: number | null) => { setProblem(null); setRecording({ id: action.id, index }); };
+                  const recorder = (index: number | null) => (
+                    <button key="recorder" className="recording" autoFocus onKeyDown={(event) => record(action, index, event)} onBlur={() => setRecording(null)}>{text("pressNewKeys")}</button>
+                  );
+                  const adding = recording?.id === action.id && recording.index === null;
+                  // The row's own buttons stand on its first line, before the bin of that line's key.
+                  const own = (
+                    <>
+                      {prefs.keyOverrides[action.id] ? <button className="icon" aria-label={text("resetKeys")} title={text("resetKeysHint")} onClick={() => reset(action.id)}><Icon name="undo" size={16} /></button> : null}
+                      <button className="icon" aria-label={text(action.keys.length ? "addKey" : "setKey")} title={text(action.keys.length ? "addKey" : "setKey")} onClick={() => start(null)}><Icon name="plus" size={16} /></button>
+                    </>
+                  );
+                  return (
+                    <tr key={action.id} className={action.status === "planned" ? "planned" : ""}>
+                      <td>
+                        <span className="setting-title">{action.words.label}{action.status === "planned" ? <span className="planned-note"> (not yet in this build)</span> : null}{action.context !== "global" ? <span className="planned-note"> — {text(KEY_PLACE[action.context])}</span> : null}</span>
+                        <span className="setting-note">{noteText(action, locale)}</span>
+                      </td>
+                      <td className="shortcut-keys">
+                        {action.keys.map((key, index) => (
+                          <div key={key} className="key-line">
+                            {recording?.id === action.id && recording.index === index ? recorder(index) : (
+                              <>
+                                <span className="key-chip"><kbd>{keyLabel(key, action.context)}</kbd></span>
+                                <button className="icon" aria-label={text("editKey")} title={text("editThisKey").replace("{key}", () => keyLabel(key, action.context))} onClick={() => start(index)}><Icon name="pencil" size={16} /></button>
+                              </>
+                            )}
+                            <span className="key-tools">
+                              {index === 0 ? own : null}
+                              <button className="icon" aria-label={text("deleteKey")} title={text("deleteThisKey").replace("{key}", () => keyLabel(key, action.context))} onClick={() => store(action, changedKeys(action.keys, index, null))}><Icon name="trash" size={16} /></button>
+                            </span>
+                          </div>
+                        ))}
+                        {adding ? <div className="key-line">{recorder(null)}</div>
+                          : action.keys.length ? null : <div className="key-line"><span className="key-chip planned-note">{text("noKey")}</span><span className="key-tools">{own}</span></div>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </fieldset>
+      ))}
     </>
+  );
+}
+
+/** A path as text with a Change button, which opens the field: Enter or leaving it saves, Escape does not. */
+function PathControl({ value, unset, placeholder, label, change, onSave }: { value: string | null; unset: string; placeholder: string; label: string; change: string; onSave: (path: string | null) => void }) {
+  const { text: t } = useDesktopText();
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = () => {
+    if (draft !== null && draft.trim() !== (value ?? "")) onSave(draft.trim() || null);
+    setDraft(null);
+  };
+  if (draft === null) return <><code className="setting-path">{value || unset}</code><button aria-label={change} onClick={() => setDraft(value ?? "")}>{t("change")}</button></>;
+  return (
+    <input autoFocus value={draft} placeholder={placeholder} aria-label={label} onChange={(event) => setDraft(event.target.value)} onBlur={save}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") save();
+        if (event.key === "Escape") { event.preventDefault(); setDraft(null); }
+      }} />
   );
 }
 
 function Worktrees(props: SettingsProps) {
-  const [root, setRoot] = useState(props.worktrees.root ?? "");
+  const { text: t } = useDesktopText();
   return (
     <>
-      <h3>Worktrees</h3>
-      <SettingCard title="General">
-        <SettingRow title="Worktree root" note="Where new worktrees go; kept in config.toml, shared with ragon's /worktree.">
-          <input value={root} placeholder="~/.ragon/worktrees" aria-label="Worktree root" onChange={(event) => setRoot(event.target.value)}
-            onBlur={() => root.trim() !== (props.worktrees.root ?? "") && props.onWorktree("git-worktree-root", root.trim() || null)} />
+      <h3>{t("pageWorktrees")}</h3>
+      <SettingCard title={t("groupGeneral")}>
+        <SettingRow title={t("worktreeRoot")} note={t("worktreeRootNote")}>
+          <PathControl value={props.worktrees.root} unset="~/.ragon/worktrees" placeholder="~/.ragon/worktrees" label={t("worktreeRoot")} change={t("changeWorktreeRoot")} onSave={(path) => props.onWorktree("git-worktree-root", path)} />
         </SettingRow>
-        <SwitchRow title="Automatically delete old worktrees" note="Never a pinned, running or permanent one; a snapshot is kept."
+        <SwitchRow title={t("autoDelete")} note={t("autoDeleteNote")}
           checked={props.worktrees.autoCleanup} onChange={(value) => props.onWorktree("worktree-auto-cleanup-enabled", value)} />
-        <SettingRow title="Auto-delete limit" note="The most recent worktrees kept.">
-          <input type="number" min={1} max={200} value={props.worktrees.keep} aria-label="Auto-delete limit" onChange={(event) => Number(event.target.value) > 0 && props.onWorktree("worktree-keep-count", Math.floor(Number(event.target.value)))} />
+        <SettingRow title={t("autoDeleteLimit")} note={t("autoDeleteLimitNote")}>
+          <input type="number" min={1} max={200} value={props.worktrees.keep} aria-label={t("autoDeleteLimit")} onChange={(event) => Number(event.target.value) > 0 && props.onWorktree("worktree-keep-count", Math.floor(Number(event.target.value)))} />
         </SettingRow>
-        <SwitchRow title="Count across all repositories" note="Keep the most recent worktrees over every repository, not per repository."
+        <SwitchRow title={t("acrossRepos")} note={t("acrossReposNote")}
           checked={props.worktrees.acrossRepos} onChange={(value) => props.onWorktree(ACROSS_REPOS_KEY, value)} />
       </SettingCard>
+      {bridge.git.available() ? <WorktreeList folders={props.projectFolders ?? NO_FOLDERS} root={props.worktrees.root} /> : null}
     </>
   );
 }
 
-function Profile() {
+const NO_FOLDERS: string[] = [];
+
+/** The worktrees Ragon made for the projects in the sidebar, the newest first; names only, no paths. */
+function WorktreeList({ folders, root }: { folders: string[]; root: string | null }) {
+  const { text: t, line } = useDesktopText();
+  const [list, setList] = useState<bridge.ManagedWorktree[] | null>(null);
+  // The folders by what they are, not by the array that holds them, which is new at every render.
+  const key = folders.join("\n");
+  const load = useCallback(() => {
+    // A folder that is gone or is no repository has none.
+    void Promise.all(key.split("\n").filter(Boolean).map((folder) => bridge.worktrees.list(folder, root).catch(() => [])))
+      .then((lists) => setList(cleanupPool(lists).sort((a, b) => (b.modified ?? 0) - (a.modified ?? 0))));
+  }, [key, root]);
+  useEffect(load, [load]);
+  if (!list) return null;
+  return (
+    <SettingCard title={t("yourWorktrees")} action={<button className="icon" aria-label={t("refresh")} title={t("refresh")} onClick={load}><Icon name="refresh" size={16} /></button>}>
+      {list.length ? list.map((entry) => <SettingRow key={entry.root} title={entry.branch ?? line("worktreeAt", { commit: entry.headSha.slice(0, 8) })} note={line("worktreeFrom", { project: entry.sourceRoot.split(/[\\/]/).filter(Boolean).pop() ?? t("aProject") })} />)
+        : <p className="empty small">{t("noWorktrees")}</p>}
+    </SettingCard>
+  );
+}
+
+function Profile({ who }: { who: { name: string; line: string } | null }) {
+  const { text: t, line } = useDesktopText();
   const [data, setData] = useState<bridge.Insights | null | "loading">("loading");
   useEffect(() => {
     bridge.insights().then(setData).catch(() => setData(null));
   }, []);
-  if (data === "loading") return <p className="empty small">Reading the session files…</p>;
-  if (!data) return <p className="empty small">No session files were found.</p>;
+  // The person first, whatever the session files hold.
+  const head = (
+    <header className="profile-head">
+      <span className="profile-avatar" aria-hidden="true">{(who?.name ?? "R").slice(0, 1).toUpperCase()}</span>
+      <h3>{who?.name ?? t("pageProfile")}</h3>
+      {who ? <p className="profile-handle">{who.line}</p> : null}
+    </header>
+  );
+  if (data === "loading") return <>{head}<p className="empty small">{t("readingSessions")}</p></>;
+  if (!data?.sessions) {
+    return <>{head}<div className="profile-empty"><RagonMark size={72} /><p>{t("noSessions")}</p><p>{t("noSessionsNote")}</p></div></>;
+  }
+  const days = (n: number) => (n === 1 ? t("oneDay") : line("dayCount", { n: n.toLocaleString() }));
   const rows: [string, string][] = [
-    ["Sessions", `${data.sessions.toLocaleString()} on ${data.days.toLocaleString()} days`],
-    ["Tokens, all time", data.lifetimeTokens.toLocaleString()],
-    ["The busiest day", data.peakDay ? `${data.peakDay.day}: ${data.peakDay.tokens.toLocaleString()} tokens` : "none yet"],
-    ["Streak", `${data.currentStreak} day${data.currentStreak === 1 ? "" : "s"} now, ${data.longestStreak} at the longest`],
-    ["The longest session", data.longestSession ? `${data.longestSession.minutes} minutes` : "none yet"],
+    [data.sessions.toLocaleString(), line("statSessions", { days: days(data.days) })],
+    [data.lifetimeTokens.toLocaleString(), t("statTokens")],
+    data.peakDay ? [data.peakDay.day, line("statBusiestTokens", { n: data.peakDay.tokens.toLocaleString() })] : ["–", t("statBusiest")],
+    [data.currentStreak ? days(data.currentStreak) : "–", line("statStreak", { days: days(data.longestStreak) })],
+    [data.longestSession ? line("minuteCount", { n: data.longestSession.minutes.toLocaleString() }) : "–", t("statLongest")],
   ];
   return (
     <>
-      <h3>Profile</h3>
-      <p className="dialog-note">Read from this machine's session files (~/.ragon/sessions); nothing is sent anywhere.</p>
-      <dl className="info-rows">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      {head}
+      <dl className="stat-strip">{rows.map(([value, label]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      <p className="dialog-note">{t("profileNote")}</p>
     </>
   );
 }
 
 /** The notification settings, a block of General (R29). The desktop decides whether notifications show at all; the button shows one now. */
 function NotificationsBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
+  const { text: t } = useDesktopText();
   return (
-    <SettingCard title="Notifications">
-      <SettingRow title="Turn completion notifications" note="When a chat's turn ends: never, only while the window is not in front, or always.">
-        <select value={prefs.notifyTurns} aria-label="Turn completion notifications" onChange={(event) => onChange({ notifyTurns: event.target.value as Prefs["notifyTurns"] })}>
-          <option value="never">Never</option>
-          <option value="unfocused">Only when unfocused</option>
-          <option value="always">Always</option>
+    <SettingCard title={t("onThisComputer")}>
+      <SettingRow title={t("turnNotifications")} note={t("turnNotificationsNote")}>
+        <select value={prefs.notifyTurns} aria-label={t("turnNotifications")} onChange={(event) => onChange({ notifyTurns: event.target.value as Prefs["notifyTurns"] })}>
+          <option value="never">{t("never")}</option>
+          <option value="unfocused">{t("whenUnfocused")}</option>
+          <option value="always">{t("always")}</option>
         </select>
       </SettingRow>
-      <SwitchRow title="Permission notifications" note="When it waits for an approval and the window is not in front."
+      <SwitchRow title={t("permissionNotifications")} note={t("permissionNotificationsNote")}
         checked={prefs.notifyApprovals} onChange={(value) => onChange({ notifyApprovals: value })} />
-      <SwitchRow title="Question notifications" note="When it asks a question and the window is not in front."
+      <SwitchRow title={t("questionNotifications")} note={t("questionNotificationsNote")}
         checked={prefs.notifyQuestions ?? prefs.notifyApprovals} onChange={(value) => onChange({ notifyQuestions: value })} />
-      <SettingRow title="Send a test notification" note="Titled with the chat's name; silent, Ragon has no sounds of its own. A click shows its chat.">
-        <button onClick={() => void bridge.testNotification()}>Send a test notification</button>
+      <SettingRow title={t("testNotification")} note={t("testNotificationNote")}>
+        <button onClick={() => void bridge.testNotification()}>{t("testNotification")}</button>
       </SettingRow>
     </SettingCard>
   );
 }
 
-const THEME_LABELS: Record<ThemeChoice, string> = { system: "System", light: "Light", dark: "Dark" };
+const THEME_LABELS = { system: "themeSystem", light: "themeLight", dark: "themeDark" } as const satisfies Record<ThemeChoice, DesktopMessage>;
+
+/** One colour of the theme: a round swatch and its value in a pill; the whole pill opens the picker. */
+function ColourRow({ title, name, note, value, onChange }: { title: string; name: string; note: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <SettingRow title={title} note={note}>
+      <label className="colour-pill"><input type="color" value={value} aria-label={name} onChange={(event) => onChange(event.target.value)} />{value}</label>
+    </SettingRow>
+  );
+}
+
+/** One font of the theme: the system's own, one that comes with Ragon, or another by its name. */
+function FontRow({ title, value, fonts, onChange }: { title: string; value: string | undefined; fonts: [string, string][]; onChange: (value: string | undefined) => void }) {
+  const { text: t, line } = useDesktopText();
+  const [naming, setNaming] = useState(false);
+  const other = naming || Boolean(value && !fonts.some(([font]) => font === value));
+  return (
+    <SettingRow title={title}>
+      {other ? <input key={value ?? ""} autoFocus={naming} defaultValue={value ?? ""} placeholder={t("fontName")} aria-label={line("fontByName", { font: title })}
+        onBlur={(event) => { setNaming(false); onChange(event.target.value.trim() || undefined); }} /> : null}
+      <select value={other ? "other" : value ?? ""} aria-label={title} onChange={(event) => {
+        if (event.target.value === "other") return setNaming(true);
+        setNaming(false);
+        onChange(event.target.value || undefined);
+      }}>
+        <option value="">{t("themeSystem")}</option>
+        {fonts.map(([font, name]) => <option key={font} value={font}>{name}</option>)}
+        <option value="other">{t("otherFont")}</option>
+      </select>
+    </SettingRow>
+  );
+}
 
 /**
  * Appearance: the theme (System follows the system's, live), then the accent, canvas and text
  * colours of the theme shown and the fonts of both; a theme is a small JSON file.
  */
 function AppearancePage({ prefs, onChange, notice, language }: SettingsProps) {
-  const { text } = useDesktopText();
+  const { text: t, line } = useDesktopText();
+  const themeFile = useRef<HTMLInputElement>(null);
+  // Open at first when what it hides is in use; then the reader's to open and close.
+  const [moreOpen] = useState(prefs.appearance.fontUi === READABLE_FONT);
   const shown = useShownTheme();
   const set = (values: Appearance) => onChange({ appearance: cleanAppearance({ ...prefs.appearance, ...values }) });
   // The colours belong to the theme shown: the light set at the top level, the dark one under `dark`.
@@ -520,72 +666,64 @@ function AppearancePage({ prefs, onChange, notice, language }: SettingsProps) {
   };
   return (
     <>
-      <h3>{text("appearance")}</h3>
+      <h3>{t("appearance")}</h3>
       {language ? <DesktopLanguageSetting choice={language.choice} /> : null}
-      <fieldset>
-        <legend>Mode</legend>
-        <span className="segmented theme-choice" role="radiogroup" aria-label="Mode">
-          {(Object.keys(THEME_LABELS) as ThemeChoice[]).map((choice) => (
-            <button key={choice} role="radio" aria-checked={prefs.theme === choice} aria-label={THEME_LABELS[choice]} title={THEME_LABELS[choice]} className={`mode-thumbnail ${choice}${prefs.theme === choice ? " selected" : ""}`} onClick={() => onChange({ theme: choice })}>
-              <Icon name={choice === "system" ? "monitor" : choice === "light" ? "sun" : "moon"} size={16} />
-              <span className="thumbnail-name">{THEME_LABELS[choice]}</span>
-            </button>
-          ))}
-        </span>
-        <p className="dialog-note">{prefs.theme === "system" ? `System follows this computer's theme; it is ${shown} now.` : `${THEME_LABELS[prefs.theme]} whatever this computer's theme is.`}</p>
-      </fieldset>
-      <fieldset>
-        <legend>Theme</legend>
-        <div className="buttons">
-          <label className="file-button">Import<input type="file" accept="application/json,.json" hidden aria-label="Import a theme file" onChange={(event) => {
-            // Cleared, so the same file picked again after an edit is read again.
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            void importTheme(file);
-          }} /></label>
-          <button onClick={exportTheme}>Copy to a file</button>
-          <button onClick={() => onChange({ appearance: {} })}>Back to Ragon's own</button>
-        </div>
-        <p className="dialog-note">The colours below belong to the {shown} theme; the {shown === "dark" ? "light" : "dark"} theme keeps colours of its own{shown === "dark" ? "; the accent is the light theme's unless set here" : ""}.</p>
-      </fieldset>
-      <fieldset>
-        <legend>Accent</legend>
-        <label className="colour"><input type="color" value={colour("accent", "--accent")} aria-label="Accent colour" onChange={(event) => setColour({ accent: event.target.value })} /> {colour("accent", "--accent")}</label>
-      </fieldset>
-      <fieldset>
-        <legend>Background</legend>
-        <label className="colour"><input type="color" value={colour("canvas", "--canvas")} aria-label="Background colour" onChange={(event) => setColour({ canvas: event.target.value })} /> {colour("canvas", "--canvas")}</label>
-      </fieldset>
-      <fieldset>
-        <legend>Foreground</legend>
-        <label className="colour"><input type="color" value={colour("text", "--text")} aria-label="Foreground colour" onChange={(event) => setColour({ text: event.target.value })} /> {colour("text", "--text")}</label>
-      </fieldset>
-      <fieldset>
-        <legend>Font</legend>
-        <label className="field">Interface font <input key={prefs.appearance.fontUi ?? ""} defaultValue={prefs.appearance.fontUi ?? ""} placeholder="Inter, sans-serif" aria-label="Interface font" onBlur={(event) => set({ fontUi: event.target.value.trim() || undefined })} /></label>
-        <label className="field">Code font <input key={prefs.appearance.fontCode ?? ""} defaultValue={prefs.appearance.fontCode ?? ""} placeholder='"JetBrains Mono", monospace' aria-label="Code font" onBlur={(event) => set({ fontCode: event.target.value.trim() || undefined })} /></label>
-      </fieldset>
-      <fieldset>
-        <legend>Advanced</legend>
-        <label><input type="checkbox" checked={prefs.appearance.fontUi === READABLE_FONT} onChange={(event) => set({ fontUi: event.target.checked ? READABLE_FONT : undefined })} /> A font made for reading: Atkinson Hyperlegible, its letters hard to mistake for each other</label>
-      </fieldset>
+      <SettingCard legend={t("themeMode")}>
+        <SettingRow title={t("lightOrDark")} note={prefs.theme === "system" ? t(shown === "dark" ? "followsSystemDark" : "followsSystemLight") : line("themeFixed", { theme: t(THEME_LABELS[prefs.theme]) })}>
+          <span className="segmented theme-choice" role="radiogroup" aria-label={t("themeMode")}>
+            {(Object.keys(THEME_LABELS) as ThemeChoice[]).map((choice) => (
+              <button key={choice} role="radio" aria-checked={prefs.theme === choice} aria-label={t(THEME_LABELS[choice])} title={t(THEME_LABELS[choice])} className={`mode-thumbnail ${choice}${prefs.theme === choice ? " selected" : ""}`} onClick={() => onChange({ theme: choice })}>
+                <span className={`theme-tile ${choice}`} aria-hidden="true" />
+                <span className="thumbnail-name">{t(THEME_LABELS[choice])}</span>
+              </button>
+            ))}
+          </span>
+        </SettingRow>
+      </SettingCard>
+      <SettingCard legend={t("themeCard")}>
+        <SettingRow title={t("themeFile")} note={t(shown === "dark" ? "themeFileNoteDark" : "themeFileNoteLight")}>
+          <span className="theme-tools">
+            <button className="icon" aria-label={t("pageImport")} title={t("importTheme")} onClick={() => themeFile.current?.click()}><Icon name="arrowDown" size={16} /></button>
+            <input ref={themeFile} type="file" accept="application/json,.json" hidden aria-label={t("importTheme")} onChange={(event) => {
+              // Cleared, so the same file picked again after an edit is read again.
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              void importTheme(file);
+            }} />
+            <button className="icon" aria-label={t("copyToFile")} title={t("copyToFile")} onClick={exportTheme}><Icon name="copy" size={16} /></button>
+            <button className="icon" aria-label={t("backToRagonsOwn")} title={t("backToRagonsOwn")} onClick={() => onChange({ appearance: {} })}><Icon name="undo" size={16} /></button>
+          </span>
+        </SettingRow>
+        <ColourRow title={t("accent")} name={t("accentColour")} note={t("accentNote")} value={colour("accent", "--accent")} onChange={(accent) => setColour({ accent })} />
+        <ColourRow title={t("background")} name={t("backgroundColour")} note={t("backgroundNote")} value={colour("canvas", "--canvas")} onChange={(canvas) => setColour({ canvas })} />
+        <ColourRow title={t("foreground")} name={t("foregroundColour")} note={t("foregroundNote")} value={colour("text", "--text")} onChange={(text) => setColour({ text })} />
+        <FontRow title={t("interfaceFont")} value={prefs.appearance.fontUi} fonts={[["Inter, sans-serif", "Inter"], [READABLE_FONT, "Atkinson Hyperlegible"]]} onChange={(fontUi) => set({ fontUi })} />
+        <FontRow title={t("codeFont")} value={prefs.appearance.fontCode} fonts={[['"JetBrains Mono", monospace', "JetBrains Mono"]]} onChange={(fontCode) => set({ fontCode })} />
+      </SettingCard>
+      <details className="setting-more" open={moreOpen}>
+        <summary>{t("advanced")}<Icon name="chevronRight" size={14} /></summary>
+        <SettingCard>
+          <SwitchRow title={t("readableFont")} note={t("readableFontNote")}
+            checked={prefs.appearance.fontUi === READABLE_FONT} onChange={(value) => set({ fontUi: value ? READABLE_FONT : undefined })} />
+        </SettingCard>
+      </details>
     </>
   );
 }
 
-export const APPROVAL_POLICIES: { value: string; label: string }[] = [
-  { value: "on-request", label: "On request" },
-  { value: "never", label: "Never ask" },
+export const APPROVAL_POLICIES: { value: string; label: DesktopMessage }[] = [
+  { value: "on-request", label: "onRequest" },
+  { value: "never", label: "neverAsk" },
 ];
-export const SANDBOX_MODES: { value: string; label: string }[] = [
-  { value: "read-only", label: "Read only" },
-  { value: "workspace-write", label: "Workspace write" },
-  { value: "danger-full-access", label: "Full access" },
+export const SANDBOX_MODES: { value: string; label: DesktopMessage }[] = [
+  { value: "read-only", label: "readOnly" },
+  { value: "workspace-write", label: "workspaceWrite" },
+  { value: "danger-full-access", label: "fullAccess" },
 ];
-export const WEB_SEARCH_MODES: { value: string; label: string }[] = [
-  { value: "disabled", label: "Disabled" },
-  { value: "cached", label: "Cached" },
-  { value: "live", label: "Live" },
+export const WEB_SEARCH_MODES: { value: string; label: DesktopMessage }[] = [
+  { value: "disabled", label: "searchDisabled" },
+  { value: "cached", label: "searchCached" },
+  { value: "live", label: "searchLive" },
 ];
 
 /** The value config.toml holds for `key`, when it is one of the choices; else the default. */
@@ -596,50 +734,53 @@ export function configChoice(config: Record<string, unknown>, key: string, choic
 
 /** Settings › Configuration (R32): the agent's defaults in config.toml, shared with ragon; only keys our engine reads. */
 function Configuration({ readConfig, writeConfig, notice }: SettingsProps) {
+  const { text: t } = useDesktopText();
   const [config, setConfig] = useState<Record<string, unknown> | null>(null);
   const load = useCallback(() => readConfig().then(setConfig).catch((error) => { setConfig(null); notice(error); }), [readConfig, notice]);
   useEffect(() => { void load(); }, [load]);
   const write = (key: string, value: string) => writeConfig(key, value).then(load).catch(notice);
-  const select = (label: string, note: string, key: string, choices: { value: string; label: string }[], fallback: string) => (
+  const select = (label: string, note: string, key: string, choices: { value: string; label: DesktopMessage }[], fallback: string) => (
     <SettingRow title={label} note={note}>
       <select aria-label={label} value={config ? configChoice(config, key, choices, fallback) : fallback} disabled={!config} onChange={(event) => void write(key, event.target.value)}>
-        {choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+        {choices.map((choice) => <option key={choice.value} value={choice.value}>{t(choice.label)}</option>)}
       </select>
     </SettingRow>
   );
   return (
     <>
-      <h3>Configuration</h3>
+      <h3>{t("pageConfiguration")}</h3>
+      <div className="page-subtitle">
+        <p>{t("configurationNote")}</p>
+        <button className="quiet-link" onClick={() => bridge.openConfig().catch(notice)}>{t("openConfig")}<Icon name="externalLink" size={14} /></button>
+      </div>
       <SettingCard>
-        <SettingRow title="Open config.toml" note="Kept in config.toml, shared with ragon; a new chat starts from these.">
-          <button onClick={() => bridge.openConfig().catch(notice)}>Open config.toml</button>
-        </SettingRow>
-        {select("Approval policy", "When the agent asks before it acts.", "approval_policy", APPROVAL_POLICIES, "on-request")}
-        {select("Sandbox settings", "What a command may touch. With airgapped on, Full access is refused.", "sandbox_mode", SANDBOX_MODES, "workspace-write")}
-        {select("Web search", "With airgapped on, web search stays off whatever is chosen here.", "web_search", WEB_SEARCH_MODES, "cached")}
+        {select(t("approvalPolicy"), t("approvalPolicyNote"), "approval_policy", APPROVAL_POLICIES, "on-request")}
+        {select(t("sandboxSettings"), t("sandboxSettingsNote"), "sandbox_mode", SANDBOX_MODES, "workspace-write")}
+        {select(t("webSearch"), t("webSearchNote"), "web_search", WEB_SEARCH_MODES, "cached")}
       </SettingCard>
     </>
   );
 }
 
 function CommandReview({ prefs, onChange }: SettingsProps) {
+  const { text: t } = useDesktopText();
   return (
     <>
-      <h3>Command review</h3>
-      <p>These choices apply when you start a new Work task.</p>
+      <h3>{t("pageCommandReview")}</h3>
+      <p>{t("commandReviewNote")}</p>
       <SettingCard>
-        <SettingRow title="Reviewer" note="Who receives approval requests.">
-          <select aria-label="Reviewer" value={prefs.commandReviewer} onChange={(event) => onChange({ commandReviewer: event.target.value as Prefs["commandReviewer"] })}>
-            <option value="default">Use agent default</option>
-            <option value="user">Ask me</option>
+        <SettingRow title={t("reviewer")} note={t("reviewerNote")}>
+          <select aria-label={t("reviewer")} value={prefs.commandReviewer} onChange={(event) => onChange({ commandReviewer: event.target.value as Prefs["commandReviewer"] })}>
+            <option value="default">{t("agentDefault")}</option>
+            <option value="user">{t("askMe")}</option>
           </select>
         </SettingRow>
-        <SettingRow title="When to ask" note="When to request approval under the task’s permissions.">
-          <select aria-label="When to ask" value={prefs.commandApprovalPolicy} onChange={(event) => onChange({ commandApprovalPolicy: event.target.value as Prefs["commandApprovalPolicy"] })}>
-            <option value="default">Use agent default</option>
-            <option value="on-request">On request</option>
-            <option value="untrusted">For untrusted commands</option>
-            <option value="never">Never ask</option>
+        <SettingRow title={t("whenToAsk")} note={t("whenToAskNote")}>
+          <select aria-label={t("whenToAsk")} value={prefs.commandApprovalPolicy} onChange={(event) => onChange({ commandApprovalPolicy: event.target.value as Prefs["commandApprovalPolicy"] })}>
+            <option value="default">{t("agentDefault")}</option>
+            <option value="on-request">{t("onRequest")}</option>
+            <option value="untrusted">{t("untrustedCommands")}</option>
+            <option value="never">{t("neverAsk")}</option>
           </select>
         </SettingRow>
       </SettingCard>
@@ -648,40 +789,37 @@ function CommandReview({ prefs, onChange }: SettingsProps) {
 }
 
 function Personalization(props: SettingsProps) {
+  const { text: t } = useDesktopText();
   const { notice } = props;
-  const [file, setFile] = useState<{ path: string; text: string } | null>(null);
   const [text, setText] = useState("");
   const [saved, setSaved] = useState(false);
-  // Save waits for the file: before it is read (or when reading failed) the box is empty, and saving it would erase the file.
+  const [editing, setEditing] = useState(false);
+  // Edit waits for the file: before it is read (or when reading failed) the box would be empty, and saving it would erase the file.
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     bridge.readPersonal().then((answer) => {
-      setFile(answer);
       setText(answer?.text ?? "");
       setLoaded(true);
     }).catch(notice);
   }, [notice]);
   return (
     <>
-      <h3>Personalization</h3>
+      <h3>{t("pagePersonalization")}</h3>
       <MemoryBlock {...props} />
-      <SettingCard title="Custom instructions">
-        <SettingRow title="Personal instructions" note={`Instructions every chat on this machine reads, before a project's own AGENTS.md${file ? ` (${file.path})` : ""}.`} stacked>
-          <textarea className="personal" rows={14} value={text} aria-label="Personal instructions" onChange={(event) => { setText(event.target.value); setSaved(false); }}
-            placeholder="For example: answer in British English; prefer small commits." />
-          <div className="buttons dialog-buttons">
-            <button className="primary" disabled={!loaded} onClick={() => bridge.writePersonal(text).then(() => setSaved(true)).catch(notice)}>Save</button>
-            {saved ? <span className="dialog-note">Saved. New chats read it.</span> : null}
-          </div>
+      <SettingCard title={t("customInstructions")}>
+        <SettingRow title={t("personalInstructions")} note={saved ? t("personalSaved") : t("personalNote")}>
+          <button aria-label={t("editPersonal")} disabled={!loaded} onClick={() => setEditing(true)}>{text ? t("editKey") : t("write")}</button>
         </SettingRow>
       </SettingCard>
+      {editing ? <TextDialog title={t("personalInstructions")} note={t("personalDialogNote")} value={text} placeholder={t("personalExample")}
+        onSave={(next) => void bridge.writePersonal(next).then(() => { setText(next); setSaved(true); setEditing(false); }).catch(notice)} onClose={() => setEditing(false)} /> : null}
     </>
   );
 }
 
 /** How a node is called on the page: its name, else the start of its id (never its address). */
-function nodeLabel(node: { name: string; id: string }): string {
-  return node.name || (node.id ? `node ${node.id.slice(0, 8)}` : "a node with no name");
+function nodeLabel(node: { name: string; id: string }, locale: AdminLocale | null): string {
+  return node.name || (node.id ? desktopLine("nodeById", locale, { id: node.id.slice(0, 8) }) : desktopLabel("namelessNode", locale));
 }
 
 /**
@@ -689,8 +827,56 @@ function nodeLabel(node: { name: string; id: string }): string {
  * and Use for another (`ragon node use <name>`). Names only: nothing here takes or shows an address.
  * The list is browsed when the page opens and on Refresh, never at start-up.
  */
+/** What is set up in a terminal, folded away: the page itself stays in plain words. */
+function SetUp({ commands }: { commands: string[] }) {
+  const { text: t } = useDesktopText();
+  return (
+    <details className="setting-more in-card">
+      <summary>{t("howToSetUp")}<Icon name="chevronRight" size={14} /></summary>
+      <p className="setting-note">{t("inATerminal")}</p>
+      <ul>{commands.map((command) => <li key={command}><code>{command}</code></li>)}</ul>
+    </details>
+  );
+}
+
+/** A longer text of a setting, written in a dialog of its own; what is typed is asked about before it is dropped. */
+function TextDialog({ title, note, value, placeholder, onSave, onClose }: { title: string; note: string; value: string; placeholder: string; onSave: (text: string) => void; onClose: () => void }) {
+  const { text: t } = useDesktopText();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [text, setText] = useState(value);
+  useEffect(() => { dialog.current?.showModal?.(); }, []);
+  const leave = () => { if (text === value || window.confirm(t("closeWithoutSaving"))) onClose(); };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !dialog.current?.open) return;
+      // Focus can be on the document body after a click on the dialog note.
+      event.stopPropagation();
+      if (event.isComposing) return;
+      // Chromium can make consecutive native cancel events non-cancelable.
+      event.preventDefault();
+      leave();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [leave]);
+  return (
+    <dialog ref={dialog} className="dialog ssh-add-dialog text-dialog" aria-label={title}
+      onCancel={(event) => { event.preventDefault(); leave(); }}
+      onClose={onClose}>
+      <h2>{title}</h2>
+      <p className="dialog-note">{note}</p>
+      <textarea rows={12} aria-label={title} value={text} placeholder={placeholder} onChange={(event) => setText(event.target.value)} />
+      <div className="buttons dialog-buttons">
+        <button type="button" onClick={leave}>{t("cancel")}</button>
+        <button type="button" onClick={() => onSave(text)}>{t("save")}</button>
+      </div>
+    </dialog>
+  );
+}
+
 /** A read-only status of the messenger bridges or the paired devices, from the launcher's own commands. */
 function StatusBlock({ kind, title, note, commands, notice }: { kind: "messengers" | "devices"; title: string; note: string; commands: string[]; notice: (error: unknown) => void }) {
+  const { locale, text: t, line } = useDesktopText();
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => {
@@ -699,31 +885,40 @@ function StatusBlock({ kind, title, note, commands, notice }: { kind: "messenger
   }, [kind, notice]);
   useEffect(load, [load]);
   return (
-    <fieldset className="settings-block" aria-label={title}>
-      <legend>{title}</legend>
-      <p className="dialog-note">{note}</p>
-      {bridge.git.available() ? <pre className="status-text" aria-label={`${title} status`}>{text ?? (busy ? "…" : "No status.")}</pre> : null}
-      <p className="dialog-note">To change it, run in a terminal on this machine: {commands.map((command, index) => <span key={command}>{index ? ", " : ""}<code>{command}</code></span>)}.</p>
-      {bridge.git.available() ? <div className="buttons dialog-buttons"><button disabled={busy} onClick={load}>{busy ? "Looking…" : "Refresh"}</button></div> : null}
-    </fieldset>
+    <SettingCard title={title} className="settings-block">
+      <SettingRow title={t("status")} note={note}>
+        {bridge.git.available() && !busy ? <button onClick={load}>{t("refresh")}</button> : null}
+      </SettingRow>
+      {bridge.git.available() && (text !== null || !busy) ? <pre className="status-text" aria-label={line("statusOf", { name: title })}>{text === null ? t("noStatus") : outsideText(text, locale)}</pre> : null}
+      <SetUp commands={commands} />
+    </SettingCard>
   );
 }
 
 /** Settings › Notifications (owner answer 12): this window's notices, and the messenger bridges that reach a phone. */
 function NotificationsPage(props: SettingsProps) {
+  const { text: t } = useDesktopText();
   return (
     <>
-      <h3>Notifications</h3>
+      <h3>{t("pageNotifications")}</h3>
       <NotificationsBlock prefs={props.prefs} onChange={props.onChange} />
-      <StatusBlock kind="messengers" title="Messenger bridges" notice={props.notice}
-        note="Signal, Telegram and Discord reach the agent from a phone; each sends the turn's answer, and what waits for a yes or no, back to the chat it came from. They pair with one account each, and strangers are ignored."
+      <StatusBlock kind="messengers" title={t("messengerBridges")} notice={props.notice}
+        note={t("messengerBridgesNote")}
         commands={["ragon signal setup", "ragon chat pair telegram", "ragon chat discord setup", "ragon chat status"]} />
     </>
   );
 }
 
+const CONNECTION_PANES = [
+  ["computer", "paneComputer"],
+  ["devices", "paneDevices"],
+  ["ssh", null],
+] as const;
+
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice, prefs, onChange }: SettingsProps) {
+function ConnectionsPage({ notice, prefs, onChange, onClose, connection, setConnection }: SettingsProps) {
+  const { text: t } = useDesktopText();
+  const pane = connection?.pane;
   const [awakeAvailable, setAwakeAvailable] = useState(false);
   useEffect(() => {
     let open = true;
@@ -736,32 +931,134 @@ function ConnectionsPage({ notice, prefs, onChange }: SettingsProps) {
   }, []);
   return (
     <>
-      <h3>Connections</h3>
-      {awakeAvailable ? <SwitchRow title="Keep computer awake"
-        note="Keeps this computer available for remote connections while Ragon is running and plugged in."
+      <h3>{t("pageConnections")}</h3>
+      {pane ? (
+        <nav className="settings-nav" aria-label={t("connectionPanes")}>
+          {CONNECTION_PANES.map(([id, label]) => (
+            <button key={id} type="button" aria-current={pane === id ? "page" : undefined} onClick={() => setConnection?.({ pane: id })}>{label ? t(label) : "SSH"}</button>
+          ))}
+        </nav>
+      ) : null}
+      {(!pane || pane === "computer") && awakeAvailable ? <SwitchRow title={t("keepAwake")}
+        note={t("keepAwakeNote")}
         checked={prefs.keepRemoteAwake} onChange={(value) => onChange({ keepRemoteAwake: value })} /> : null}
-      <NodePage notice={notice} />
-      <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
-        note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."
-        commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
+      {!pane || pane === "computer" ? <NodePage notice={notice} /> : null}
+      {!pane || pane === "ssh" ? <SshConnectionsPane notice={notice} /> : null}
+      {connection?.addAlias !== undefined ? (
+        <AddSshDialog alias={connection.addAlias} onClose={() => setConnection?.({ pane: "ssh" })} />
+      ) : null}
+      {!pane || pane === "devices" ? <RemoteSessions notice={notice} onClose={onClose} /> : null}
+      {!pane || pane === "devices" ? (
+        <StatusBlock kind="devices" title={t("pairingAndRemote")} notice={notice}
+          note={t("pairingAndRemoteNote")}
+          commands={["ragon login", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
+      ) : null}
     </>
+  );
+}
+
+function SshConnectionsPane({ notice }: { notice: (error: unknown) => void }) {
+  const { text: t, line } = useDesktopText();
+  const [connections, setConnections] = useState<bridge.SshConnection[] | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    bridge.sshConnections.list().then((rows) => {
+      if (current) setConnections(rows);
+    }).catch((error) => {
+      if (current) notice(error);
+    });
+    return () => { current = false; };
+  }, [notice]);
+
+  const update = async (alias: string, choice: "enabled" | "removed" | "listed") => {
+    setBusy(true);
+    try {
+      await bridge.sshConnections.update(alias, choice);
+      // A host shown again needs what OpenSSH says about it, so the list is read afresh.
+      if (choice === "listed") return setConnections(await bridge.sshConnections.list());
+      setConnections((rows) => rows?.map((row) => row.alias !== alias ? row
+        : choice === "removed" ? { ...row, enabled: false, removed: true } : { ...row, enabled: true }) ?? null);
+    } catch (error) {
+      notice(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!connections) return null;
+  const listed = connections.filter((row) => !row.removed);
+  const removed = connections.filter((row) => row.removed);
+  return (
+    <SettingCard legend="SSH">
+      {listed.length === 0 ? <p className="empty small">{t("noSshAliases")}</p> : (
+        <table className="shortcut-table" aria-label={t("sshConnections")}>
+          <thead><tr><th>{t("sshAlias")}</th><th>{t("sshSettings")}</th><th>{t("actions")}</th></tr></thead>
+          <tbody>{listed.map(({ alias, enabled, endpoint }) => (
+            <tr key={alias}>
+              <th scope="row">{alias}</th>
+              <td>{endpoint
+                ? <>{endpoint.user}@{endpoint.hostname} · {line("sshPort", { port: endpoint.port })}{endpoint.proxyJump && ` · ${line("sshJumpHost", { host: endpoint.proxyJump })}`}</>
+                : t("sshUnresolved")}</td>
+              <td>
+                <button type="button" disabled={busy || enabled || !endpoint} onClick={() => void update(alias, "enabled")}>{enabled ? t("enabled") : t("enable")}</button>
+                <button type="button" disabled={busy} onClick={() => void update(alias, "removed")} title={t("removeFromRagon")}>{t("remove")}</button>
+              </td>
+            </tr>
+          ))}</tbody>
+        </table>
+      )}
+      {removed.length ? (
+        <ul className="ssh-removed" aria-label={t("removedHosts")}>{removed.map(({ alias }) => (
+          <li key={alias}>
+            <span>{alias}</span>
+            <button type="button" disabled={busy} aria-label={line("showHostAgain", { name: alias })} title={t("showAgainHint")} onClick={() => void update(alias, "listed")}>{t("showAgain")}</button>
+          </li>
+        ))}</ul>
+      ) : null}
+    </SettingCard>
+  );
+}
+
+function AddSshDialog({ alias, onClose }: { alias: string; onClose: () => void }) {
+  const { text: t } = useDesktopText();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="dialog ssh-add-dialog"
+      aria-label={t("addSshConnection")}
+      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+    >
+      <h2>{t("addSshConnection")}</h2>
+      <label className="field">{t("sshAliasField")}<input readOnly value={alias} /></label>
+      <p className="dialog-note">{t("addSshNote")}</p>
+      <button type="button" onClick={onClose}>{t("close")}</button>
+    </dialog>
   );
 }
 
 /** Hooks and Import, which moved here from Customize (owner answer 8): the same panes. */
 function CustomizePane(props: SettingsProps) {
+  const { text: t } = useDesktopText();
   const { page, notice } = props;
   const host = props.customize;
-  if (!host) return <p className="empty small">Hooks and Import need the agent's server.</p>;
+  if (!host) return <p className="empty small">{t("customizeNeedsServer")}</p>;
   return (
     <>
-      <h3>{page === "hooks" ? "Hooks" : "Import"}</h3>
+      <h3>{page === "hooks" ? t("pageHooks") : t("pageImport")}</h3>
       <ExtensionsView embedded client={host.client} listen={host.listen} cwd={host.cwd} tab={page === "hooks" ? "hooks" : "import"} setTab={() => {}} onClose={() => {}} notice={notice} airgapped={host.airgapped} />
     </>
   );
 }
 
 function NodePage({ notice }: { notice: (error: unknown) => void }) {
+  const { locale, text: t, line } = useDesktopText();
   const [list, setList] = useState<bridge.NodeList | null>(null);
   const [busy, setBusy] = useState(false);
   const [chosen, setChosen] = useState<{ label: string; waiting: boolean } | null>(null);
@@ -775,7 +1072,7 @@ function NodePage({ notice }: { notice: (error: unknown) => void }) {
     setBusy(true);
     bridge.nodes.use(node.choice)
       .then((said) => {
-        setChosen({ label: nodeLabel(node), waiting: /does not answer/.test(said) });
+        setChosen({ label: nodeLabel(node, locale), waiting: /does not answer/.test(said) });
         load();
       })
       .catch((error) => {
@@ -786,53 +1083,54 @@ function NodePage({ notice }: { notice: (error: unknown) => void }) {
   const client = list?.thisMachine === "client";
   return (
     <>
-      <h4>Nodes</h4>
-      <p className="dialog-note">The Ragon nodes on this network: the machine whose model server this one&apos;s agent uses. A node is chosen by its name; the one chosen is remembered, and found again by name when it moves.</p>
-      {list?.thisMachine === "node" ? <p className="dialog-note node-note">This machine is a node: its agent uses its own model server, so none is chosen here.</p> : null}
-      {list?.thisMachine === "configured" ? <p className="dialog-note node-note">This machine is set to use one model server (DREAMFERENCE_VLLM_HOST or vllm_host), so no node is chosen here.</p> : null}
-      {list === null ? <p className="empty small">{busy ? "Looking for nodes…" : "No list."}</p> : list.nodes.length === 0 && !list.rememberedAway ? (
-        <p className="empty small">No Ragon node answered on this network.</p>
+      <h4>{t("nodesHeading")}</h4>
+      <p className="dialog-note">{t("nodesNote")}</p>
+      {list?.thisMachine === "node" ? <p className="dialog-note node-note">{t("thisIsANode")}</p> : null}
+      {list?.thisMachine === "configured" ? <p className="dialog-note node-note">{t("nodeIsConfigured")}</p> : null}
+      {list === null ? <p className="empty small">{busy ? t("lookingForNodes") : t("noNodeList")}</p> : list.nodes.length === 0 && !list.rememberedAway ? (
+        <p className="empty small">{t("noNodeAnswered")}</p>
       ) : (
-        <table className="shortcut-table nodes" aria-label="Nodes">
+        <table className="shortcut-table nodes" aria-label={t("nodesHeading")}>
           <tbody>
             {list.nodes.map((node) => (
               <tr key={node.id || node.name} className={node.inUse ? "node in-use" : "node"}>
-                <td>{nodeLabel(node)}{node.inUse ? <span className="node-current"> · in use</span> : null}</td>
+                <td>{nodeLabel(node, locale)}{node.inUse ? <span className="node-current"> · {t("inUse")}</span> : null}</td>
                 <td className="planned-note">
-                  {node.model ? `${node.model}${node.contextTokens ? ` (${node.contextTokens.toLocaleString()} tokens)` : ""}` : node.state || "not answering"}
-                  {node.coding ? "" : " · not a coding model"}
+                  {node.model ? `${node.model}${node.contextTokens ? ` (${line("tokenCount", { n: node.contextTokens.toLocaleString() })})` : ""}` : nodeState(node.state, locale) || t("notAnswering")}
+                  {node.coding ? "" : ` · ${t("notCodingModel")}`}
                   {node.version ? ` · Ragon ${node.version}` : ""}
                 </td>
                 <td className="shortcut-actions">
-                  {client && !node.inUse && node.choice ? <button className="link-button" disabled={busy} onClick={() => use(node)}>Use</button> : null}
+                  {client && !node.inUse && node.choice ? <button className="link-button" disabled={busy} onClick={() => use(node)}>{t("useNode")}</button> : null}
                 </td>
               </tr>
             ))}
             {list.rememberedAway ? (
               <tr className="node in-use away">
-                <td>{nodeLabel(list.rememberedAway)}<span className="node-current"> · in use</span></td>
-                <td className="planned-note">remembered; did not answer this time</td>
+                <td>{nodeLabel(list.rememberedAway, locale)}<span className="node-current"> · {t("inUse")}</span></td>
+                <td className="planned-note">{t("nodeRemembered")}</td>
                 <td />
               </tr>
             ) : null}
           </tbody>
         </table>
       )}
-      {list?.hint ? <p className="dialog-note">{list.hint}</p> : null}
+      {list?.hint ? <p className="dialog-note">{outsideText(list.hint, locale)}</p> : null}
       {chosen ? (
         <p className="dialog-note">
-          {`Using ${chosen.label}.`}{chosen.waiting ? " Its model server does not answer right now; Ragon waits for it." : ""} The agent&apos;s server keeps the node it started with until Ragon starts again.{" "}
-          <button className="link-button" onClick={() => void bridge.relaunchApp().catch(notice)}>Restart Ragon</button>
+          {line("usingNode", { node: chosen.label })}{chosen.waiting ? ` ${t("usingNodeWaiting")}` : ""} {t("usingNodeRestart")}{" "}
+          <button className="link-button" onClick={() => void bridge.relaunchApp().catch(notice)}>{t("restartRagon")}</button>
         </p>
       ) : null}
       <div className="buttons dialog-buttons">
-        <button disabled={busy} onClick={load}>{busy ? "Looking…" : "Refresh"}</button>
+        <button disabled={busy} onClick={load}>{busy ? t("looking") : t("refresh")}</button>
       </div>
     </>
   );
 }
 
 function Archived({ listArchived, unarchive, notice, removedProjects, restoreProject }: SettingsProps) {
+  const { locale, text: t } = useDesktopText();
   const [threads, setThreads] = useState<Thread[] | null>(null);
   useEffect(() => {
     listArchived().then(setThreads).catch((error) => { setThreads([]); notice(error); });
@@ -841,64 +1139,65 @@ function Archived({ listArchived, unarchive, notice, removedProjects, restorePro
     <>
       {removedProjects && removedProjects.length > 0 ? (
         <>
-          <h3>Removed projects</h3>
-          <table className="shortcut-table archived">
+          <h3>{t("removedProjects")}</h3>
+          <div className="setting-rows table-card"><table className="shortcut-table archived">
             <tbody>
               {removedProjects.map((project) => (
                 <tr key={project.id}>
                   <td>{project.name}</td>
-                  <td className="planned-note">{project.roots.map((root) => root.path.split(/[\\/]/).filter(Boolean).pop()).join(", ") || "no folder"}</td>
-                  <td className="shortcut-actions"><button className="link-button" onClick={() => restoreProject?.(project)}>Restore</button></td>
+                  <td className="planned-note">{project.roots.map((root) => root.path.split(/[\\/]/).filter(Boolean).pop()).join(", ") || t("noFolder")}</td>
+                  <td className="shortcut-actions"><button className="link-button" onClick={() => restoreProject?.(project)}>{t("restore")}</button></td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         </>
       ) : null}
-      <h3>Archived chats</h3>
-      {threads === null ? <p className="empty small">…</p> : threads.length === 0 ? <p className="empty small">No archived chats.</p> : (
-        <table className="shortcut-table archived">
+      <h3>{t("pageArchived")}</h3>
+      {threads === null ? <p className="empty small">…</p> : threads.length === 0 ? <div className="setting-rows table-card"><p className="empty small">{t("noArchived")}</p></div> : (
+        <div className="setting-rows table-card"><table className="shortcut-table archived">
           <tbody>
             {threads.map((thread) => (
               <tr key={thread.id}>
-                <td>{thread.name || thread.preview || "(new chat)"}</td>
-                <td className="planned-note">{thread.cwd.split(/[\\/]/).filter(Boolean).pop()} · {new Date(thread.updatedAt * 1000).toLocaleDateString()}</td>
-                <td className="shortcut-actions"><button className="link-button" onClick={() => unarchive(thread.id).then(() => setThreads((list) => list?.filter((entry) => entry.id !== thread.id) ?? null)).catch(notice)}>Unarchive</button></td>
+                <td>{thread.name || thread.preview || t("unnamedChat")}</td>
+                <td className="planned-note">{thread.cwd.split(/[\\/]/).filter(Boolean).pop()} · {new Date(thread.updatedAt * 1000).toLocaleDateString(locale ?? undefined)}</td>
+                <td className="shortcut-actions"><button className="link-button" onClick={() => unarchive(thread.id).then(() => setThreads((list) => list?.filter((entry) => entry.id !== thread.id) ?? null)).catch(notice)}>{t("unarchive")}</button></td>
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
     </>
   );
 }
 
 function Git({ prefs, onChange }: SettingsProps) {
+  const { text: t } = useDesktopText();
   return (
     <>
-      <h3>Git</h3>
+      <h3>{t("pageGit")}</h3>
       <SettingCard>
-        <SettingRow title="Branch prefix" note="Create branch here starts the name with it.">
-          <input defaultValue={prefs.branchPrefix} aria-label="Branch prefix" onBlur={(event) => onChange({ branchPrefix: event.target.value.trim() })} />
+        <SettingRow title={t("branchPrefix")} note={t("branchPrefixNote")}>
+          <input defaultValue={prefs.branchPrefix} aria-label={t("branchPrefix")} onBlur={(event) => onChange({ branchPrefix: event.target.value.trim() })} />
         </SettingRow>
-        <SwitchRow title="Always force push" note="Pushes use --force-with-lease, which refuses to overwrite work you have not seen."
+        <SwitchRow title={t("forcePush")} note={t("forcePushNote")}
           checked={prefs.forcePush} onChange={(value) => onChange({ forcePush: value })} />
-        <SwitchRow title="Create draft pull requests" note="Create pull request starts with the draft box ticked."
+        <SwitchRow title={t("draftPulls")} note={t("draftPullsNote")}
           checked={prefs.draftPullRequests} onChange={(value) => onChange({ draftPullRequests: value })} />
-        <SettingRow title="Review delivery" note="Where /review puts its findings.">
-          <select value={prefs.reviewDelivery} aria-label="Review delivery" onChange={(event) => onChange({ reviewDelivery: event.target.value as Prefs["reviewDelivery"] })}>
-            <option value="inline">Inline, in the chat</option>
-            <option value="detached">Detached, in a review chat of their own</option>
+        <SettingRow title={t("reviewDelivery")} note={t("reviewDeliveryNote")}>
+          <select value={prefs.reviewDelivery} aria-label={t("reviewDelivery")} onChange={(event) => onChange({ reviewDelivery: event.target.value as Prefs["reviewDelivery"] })}>
+            <option value="inline">{t("reviewInline")}</option>
+            <option value="detached">{t("reviewDetached")}</option>
           </select>
         </SettingRow>
-        <SwitchRow title="A pull-request tab" note="Through your GitHub CLI (gh) and its sign-in. Off by default; refused while airgapped is on."
+        <SwitchRow title={t("pullTab")} note={t("pullTabNote")}
           checked={prefs.pullRequests} onChange={(value) => onChange({ pullRequests: value })} />
-        <SettingRow title="Commit instructions" note="Empty: Ragon's own (a summary line in the imperative, then why)." stacked>
-          <textarea rows={4} defaultValue={prefs.commitPrompt ?? ""} aria-label="Commit instructions" placeholder="Empty: Ragon's own"
+        <SettingRow title={t("commitInstructions")} note={t("commitInstructionsNote")} stacked>
+          <textarea rows={4} defaultValue={prefs.commitPrompt ?? ""} aria-label={t("commitInstructions")} placeholder={t("emptyRagonsOwn")}
             onBlur={(event) => onChange({ commitPrompt: event.target.value.trim() || null })} />
         </SettingRow>
-        <SettingRow title="Pull request instructions" note="Empty: Ragon's own (what changes and why, then how it was tested)." stacked>
-          <textarea rows={4} defaultValue={prefs.pullRequestPrompt ?? ""} aria-label="Pull request instructions" placeholder="Empty: Ragon's own"
+        <SettingRow title={t("pullInstructions")} note={t("pullInstructionsNote")} stacked>
+          <textarea rows={4} defaultValue={prefs.pullRequestPrompt ?? ""} aria-label={t("pullInstructions")} placeholder={t("emptyRagonsOwn")}
             onBlur={(event) => onChange({ pullRequestPrompt: event.target.value.trim() || null })} />
         </SettingRow>
       </SettingCard>
@@ -908,28 +1207,29 @@ function Git({ prefs, onChange }: SettingsProps) {
 
 /** Where files open and where terminals open (R29), moved here from the page "Project and terminal". */
 function ProjectBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
+  const { text: t, line } = useDesktopText();
   const [editors, setEditors] = useState<bridge.Editor[]>([]);
   useEffect(() => {
     bridge.listEditors().then(setEditors).catch(() => setEditors([]));
   }, []);
   return (
-    <SettingCard title="Files and terminals">
-      <SettingRow title="Default file open destination" note="From the review pane and the header's Open.">
-        <select value={prefs.editor ?? ""} aria-label="Default file open destination" onChange={(event) => onChange({ editor: event.target.value || null })}>
-          <option value="">The system's choice</option>
+    <SettingCard title={t("filesAndTerminals")}>
+      <SettingRow title={t("fileOpen")} note={t("fileOpenNote")}>
+        <select value={prefs.editor ?? ""} aria-label={t("fileOpen")} onChange={(event) => onChange({ editor: event.target.value || null })}>
+          <option value="">{t("systemChoice")}</option>
           {editors.map((editor) => <option key={editor.id} value={editor.id}>{editor.name}</option>)}
         </select>
       </SettingRow>
-      <SettingRow title="Default terminal location" note={`Opens with ${shortcutLabel("terminal")} or New tab › Terminal, in the chat's folder, under the composer's permissions.`}>
-        <select value={prefs.terminalPlace} aria-label="Default terminal location" onChange={(event) => onChange({ terminalPlace: event.target.value as Prefs["terminalPlace"] })}>
-          <option value="panel">Bottom panel</option>
-          <option value="tabs">Side panel</option>
+      <SettingRow title={t("terminalLocation")} note={line("terminalLocationNote", { key: shortcutLabel("terminal") })}>
+        <select value={prefs.terminalPlace} aria-label={t("terminalLocation")} onChange={(event) => onChange({ terminalPlace: event.target.value as Prefs["terminalPlace"] })}>
+          <option value="panel">{t("bottomPanel")}</option>
+          <option value="tabs">{t("sidePanel")}</option>
         </select>
       </SettingRow>
-      <SettingRow title="Terminal shell" note="Empty for your login shell ($SHELL).">
-        <input defaultValue={prefs.terminalShell ?? ""} placeholder="/bin/bash" aria-label="Terminal shell" onBlur={(event) => onChange({ terminalShell: event.target.value.trim() || null })} />
+      <SettingRow title={t("terminalShell")} note={t("terminalShellNote")}>
+        <PathControl value={prefs.terminalShell} unset="$SHELL" placeholder="/bin/bash" label={t("terminalShell")} change={t("changeTerminalShell")} onSave={(path) => onChange({ terminalShell: path })} />
       </SettingRow>
-      <SwitchRow title="Let the agent read terminal tabs" note="The latest lines of the chat's terminals and the preview's console, passwords and tokens masked; nothing leaves this machine."
+      <SwitchRow title={t("agentReadsTerminals")} note={t("agentReadsTerminalsNote")}
         checked={prefs.agentReadsWindow} onChange={(value) => onChange({ agentReadsWindow: value })} />
     </SettingCard>
   );
@@ -937,13 +1237,14 @@ function ProjectBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChan
 
 /** How the thread shows a command's output (once the project page's, now General's). */
 function CommandOutput({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
+  const { text: t } = useDesktopText();
   return (
     <SettingCard>
-      <SettingRow title="Command output" note="How a command the agent runs shows in the chat.">
-        <select value={prefs.commandOutput} aria-label="Command output" onChange={(event) => onChange({ commandOutput: event.target.value as Prefs["commandOutput"] })}>
-          <option value="running">Show the output while it runs</option>
-          <option value="collapsed">Fold every command</option>
-          <option value="hidden">Hide commands</option>
+      <SettingRow title={t("commandOutput")} note={t("commandOutputNote")}>
+        <select value={prefs.commandOutput} aria-label={t("commandOutput")} onChange={(event) => onChange({ commandOutput: event.target.value as Prefs["commandOutput"] })}>
+          <option value="running">{t("outputWhileRunning")}</option>
+          <option value="collapsed">{t("outputFolded")}</option>
+          <option value="hidden">{t("outputHidden")}</option>
         </select>
       </SettingRow>
     </SettingCard>
@@ -963,6 +1264,7 @@ export function memorySwitches(config: Record<string, unknown>): { enabled: bool
 }
 
 function MemoryBlock({ readConfig, writeConfig, notice, memoryStatus, resetMemories, prefs, onChange }: SettingsProps) {
+  const { text: t, line } = useDesktopText();
   const [switches, setSwitches] = useState<ReturnType<typeof memorySwitches> | null>(null);
   const [status, setStatus] = useState<{ v2ConsolidatedThreads: number; v2Ready: boolean } | null>(null);
   useEffect(() => {
@@ -977,69 +1279,79 @@ function MemoryBlock({ readConfig, writeConfig, notice, memoryStatus, resetMemor
   if (!switches) return <p className="empty small">…</p>;
   return (
     <>
-      <h4>Memory</h4>
-      <p className="dialog-note">Memories are notes the agent keeps between chats, under ~/.ragon/memories/. Making them runs on the model this machine serves; nothing leaves it. Kept in config.toml, shared with ragon.</p>
-      <fieldset>
-        <label><input type="checkbox" checked={switches.enabled} aria-label="Memories" onChange={(event) => void write("features.memories", event.target.checked)} /> Memories on</label>
-        <label><input type="checkbox" checked={switches.use} disabled={!switches.enabled} onChange={(event) => void write("memories.use_memories", event.target.checked)} /> New chats use what is remembered</label>
-        <label><input type="checkbox" checked={switches.generate} disabled={!switches.enabled} onChange={(event) => void write("memories.generate_memories", event.target.checked)} /> TChats add to the memories</label>
-        <label><input type="checkbox" checked={switches.external} disabled={!switches.enabled} onChange={(event) => void write("memories.disable_on_external_context", !event.target.checked)} /> Including chats that used the web or an MCP server</label>
-      </fieldset>
+      <h4 className="setting-card-title">{t("memoryCard")}</h4>
+      <SettingCard>
+        <SwitchRow title={t("memories")} note={t("memoriesNote")}
+          checked={switches.enabled} onChange={(value) => void write("features.memories", value)} />
+        <SwitchRow title={t("useMemories")} note={t("useMemoriesNote")}
+          checked={switches.use} disabled={!switches.enabled} onChange={(value) => void write("memories.use_memories", value)} />
+        <SwitchRow title={t("addToMemories")} note={t("addToMemoriesNote")}
+          checked={switches.generate} disabled={!switches.enabled} onChange={(value) => void write("memories.generate_memories", value)} />
+        <SwitchRow title={t("includeOutside")} note={t("includeOutsideNote")}
+          checked={switches.external} disabled={!switches.enabled} onChange={(value) => void write("memories.disable_on_external_context", !value)} />
+      </SettingCard>
       {bridge.recall.available() ? (
-        <fieldset className="recall">
-          <legend>Earlier questions</legend>
-          <label><input type="checkbox" checked={prefs.recallQuestions} onChange={(event) => onChange({ recallQuestions: event.target.checked })} /> Let the agent search your earlier Ask questions</label>
-          <p className="dialog-note">Off by default. When on, Ragon keeps a copy of each Ask question and its answers as a Markdown file under ~/.ragon/ask-history/ and gives the agent a skill, earlier-questions, to search and read them on this machine, read only. Incognito questions are never kept, archived ones are removed, and turning this off deletes the copies.</p>
-        </fieldset>
+        <SettingCard legend={t("earlierQuestions")} className="recall">
+          <SwitchRow title={t("searchEarlier")} note={t("searchEarlierNote")}
+            checked={prefs.recallQuestions} onChange={(value) => onChange({ recallQuestions: value })} />
+        </SettingCard>
       ) : null}
       {bridge.memoryFiles.available() ? <MemoryFiles notice={notice} /> : null}
-      <p className="dialog-note">{status ? `${status.v2ConsolidatedThreads} chat${status.v2ConsolidatedThreads === 1 ? "" : "s"} remembered${status.v2Ready ? "" : "; the memories are still being made"}.` : ""} /memories in a chat turns them off or on for that chat.</p>
-      <div className="buttons dialog-buttons">
-        <button className="danger-button" onClick={() => window.confirm("Delete everything the agent remembers? This cannot be undone.") && resetMemories().then(() => memoryStatus().then(setStatus)).catch(notice)}>Delete the memories</button>
-      </div>
+      <SettingCard>
+        <SettingRow title={t("deleteMemories")} note={status ? status.v2ConsolidatedThreads === 1 ? t(status.v2Ready ? "oneRemembered" : "oneRememberedPending") : line(status.v2Ready ? "manyRemembered" : "manyRememberedPending", { n: status.v2ConsolidatedThreads }) : undefined}>
+          <button className="danger-button" aria-label={t("deleteMemories")} onClick={() => window.confirm(t("deleteMemoriesAsk")) && resetMemories().then(() => memoryStatus().then(setStatus)).catch(notice)}><Icon name="trash" size={14} />{t("deleteKey")}</button>
+        </SettingRow>
+      </SettingCard>
     </>
   );
 }
 
+/** What the app says about the files it knows (electron/src/memoryfiles.ts), in this window's language. */
+const MEMORY_ABOUT: Record<string, DesktopMessage> = {
+  "What every new chat starts with": "memorySummaryAbout",
+  "The index the agent searches when a task needs it": "memoryIndexAbout",
+};
+
 /** What the agent remembers, one file at a time (DESKTOP §16 B17): shown, edited, saved. */
 function MemoryFiles({ notice }: { notice: (error: unknown) => void }) {
+  const { text: t } = useDesktopText();
   const [files, setFiles] = useState<bridge.MemoryFile[] | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const load = useCallback(() => bridge.memoryFiles.list().then((list) => { setFiles(list); setDrafts({}); }).catch((error) => { setFiles([]); notice(error); }), [notice]);
   useEffect(() => { void load(); }, [load]);
   if (files === null) return null;
   return (
-    <fieldset className="memory-files">
-      <legend>What the agent remembers</legend>
-      {files.length === 0 ? <p className="dialog-note">Nothing yet: the memories are made from finished chats, a while after they end.</p> : files.map((file) => {
+    <SettingCard legend={t("whatIsRemembered")} className="memory-files">
+      {files.length === 0 ? <SettingRow title={t("nothingRemembered")} note={t("nothingRememberedNote")} /> : files.map((file) => {
         const text = drafts[file.name] ?? file.text;
         const changed = drafts[file.name] !== undefined && drafts[file.name] !== file.text;
         return (
-          <div key={file.name} className="memory-file">
+          <div key={file.name} className="setting-row stacked memory-file">
             <label className="field">
-              <span><code>{file.name}</code>: {file.about}</span>
+              <span><code>{file.name}</code>: {MEMORY_ABOUT[file.about] ? t(MEMORY_ABOUT[file.about]) : file.about}</span>
               <textarea rows={8} aria-label={file.name} value={text} readOnly={file.cut} spellCheck={false} onChange={(event) => { const value = event.target.value; setDrafts((now) => ({ ...now, [file.name]: value })); }} />
             </label>
-            {file.cut ? <p className="dialog-note">Too long to edit here; open it from ~/.ragon/memories/.</p> : (
+            {file.cut ? <p className="dialog-note">{t("memoryTooLong")}</p> : (
               <div className="buttons">
-                <button className="primary" disabled={!changed} onClick={() => void bridge.memoryFiles.save(file.name, text).then(() => bridge.memoryFiles.list()).then((list) => {
+                <button disabled={!changed} onClick={() => void bridge.memoryFiles.save(file.name, text).then(() => bridge.memoryFiles.list()).then((list) => {
                   // Only the saved file's draft goes: what is being written in the others stays.
                   setFiles(list);
                   setDrafts(({ [file.name]: _saved, ...rest }) => rest);
-                }).catch(notice)}>Save</button>
-                <button disabled={!changed} onClick={() => setDrafts(({ [file.name]: _gone, ...rest }) => rest)}>Undo</button>
+                }).catch(notice)}>{t("save")}</button>
+                <button disabled={!changed} onClick={() => setDrafts(({ [file.name]: _gone, ...rest }) => rest)}>{t("undo")}</button>
               </div>
             )}
           </div>
         );
       })}
-      <p className="dialog-note">Edit a line to correct it, or delete it so the agent forgets it. The memory pipeline reads your edits the next time it brings the memories up to date.</p>
-    </fieldset>
+      {files.length ? <SettingRow title={t("correctOrForget")} note={t("correctOrForgetNote")} /> : null}
+    </SettingCard>
   );
 }
 
 /** Settings › Browser (DESKTOP_PARITY §2.9, §2.15): the preview tab's sites, developer mode, its data. */
 function Browser({ prefs, onChange, notice }: SettingsProps) {
+  const { text: t, line } = useDesktopText();
   const [site, setSite] = useState("");
   const sites = Object.entries(prefs.previewSites).sort(([a], [b]) => a.localeCompare(b));
   const set = (host: string, choice: "allow" | "block" | null) => {
@@ -1050,45 +1362,38 @@ function Browser({ prefs, onChange, notice }: SettingsProps) {
   };
   return (
     <>
-      <h3>Browser</h3>
-      <p className="dialog-note">The preview tab ({shortcutLabel("previewOpen")}) opens pages on this machine, on the local network and files without asking. A site on the internet asks first; what you chose is kept here. With airgapped on, only this machine is reachable, whatever is allowed. A download always asks where to save it.</p>
-      <fieldset>
-        <legend>Sites on the internet</legend>
-        {sites.length === 0 ? <p className="empty small">None yet: every site asks.</p> : null}
-        <table className="sites">
-          <tbody>
-            {sites.map(([host, choice]) => (
-              <tr key={host}>
-                <td>{host}</td>
-                <td>
-                  <select aria-label={`${host}: allow or block`} value={choice} onChange={(event) => set(host, event.target.value as "allow" | "block")}>
-                    <option value="allow">Allow</option>
-                    <option value="block">Block</option>
-                  </select>
-                </td>
-                <td><button className="link-button" onClick={() => set(host, null)}>Ask again</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <form className="add-site" onSubmit={(event) => {
+      <h3>{t("pageBrowser")}</h3>
+      <p className="dialog-note">{line("browserNote", { key: shortcutLabel("previewOpen") })}</p>
+      <SettingCard legend={t("internetSites")} className="sites">
+        {sites.length === 0 ? <SettingRow title={t("noSites")} note={t("noSitesNote")} /> : null}
+        {sites.map(([host, choice]) => (
+          <SettingRow key={host} title={host}>
+            <select aria-label={line("allowOrBlock", { site: host })} value={choice} onChange={(event) => set(host, event.target.value as "allow" | "block")}>
+              <option value="allow">{t("allow")}</option>
+              <option value="block">{t("block")}</option>
+            </select>
+            <button className="link-button" onClick={() => set(host, null)}>{t("askAgain")}</button>
+          </SettingRow>
+        ))}
+        <form className="setting-row add-site" onSubmit={(event) => {
           event.preventDefault();
           const host = site.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").split(/[/:?#]/)[0];
           if (host) set(host, "block");
           setSite("");
         }}>
-          <input value={site} placeholder="example.com" aria-label="A site to block" onChange={(event) => setSite(event.target.value)} />
-          <button type="submit">Block</button>
+          <input value={site} placeholder="example.com" aria-label={t("siteToBlock")} onChange={(event) => setSite(event.target.value)} />
+          <button type="submit">{t("block")}</button>
         </form>
-      </fieldset>
-      <fieldset>
-        <legend>Developer mode</legend>
-        <label><input type="checkbox" checked={prefs.previewDevTools} onChange={(event) => onChange({ previewDevTools: event.target.checked })} /> Developer tools for the preview tab (preview tabs opened from now on)</label>
-      </fieldset>
-      <fieldset>
-        <legend>Data</legend>
-        <button onClick={() => bridge.preview.clear().then(() => notice("The preview's cookies, storage and cache are cleared.")).catch(notice)}>Clear the preview's cookies, storage and cache</button>
-      </fieldset>
+      </SettingCard>
+      <SettingCard legend={t("developerMode")}>
+        <SwitchRow title={t("previewDevTools")} note={t("previewDevToolsNote")}
+          checked={prefs.previewDevTools} onChange={(value) => onChange({ previewDevTools: value })} />
+      </SettingCard>
+      <SettingCard legend={t("dataCard")}>
+        <SettingRow title={t("browsingData")} note={t("browsingDataNote")}>
+          <button onClick={() => bridge.preview.clear().then(() => notice(t("browsingDataCleared"))).catch(notice)}>{t("clearBrowsingData")}</button>
+        </SettingRow>
+      </SettingCard>
     </>
   );
 }
@@ -1100,41 +1405,53 @@ export function wordsFromText(text: string): string[] {
 }
 
 function Voice({ prefs, onChange }: SettingsProps) {
-  // Kept as typed until the field is left, so a half-typed line is not tidied away under the caret.
-  const [text, setText] = useState(prefs.dictationWords.join("\n"));
+  const { text: t, line } = useDesktopText();
+  const [editing, setEditing] = useState(false);
+  const words = prefs.dictationWords.length;
   return (
     <>
-      <h3>Voice</h3>
-      <SettingCard>
-        <SettingRow title="Dictation" note={`Turns speech into text on this machine (ragon-admin voice start); nothing is sent anywhere, so it works with airgapped on. ${shortcutLabel("voice")} starts and stops it; the text goes into the composer for you to read first.`} />
-        <SettingRow title="Words to spell as written" note="Names, paths, symbols, one per line; given to the speech-to-text service with each recording, the first few hundred characters." stacked>
-          <textarea rows={8} aria-label="Words to spell as written" value={text} placeholder={"Ragon\nfetcher/client.py\nConnectionError"}
-            onChange={(event) => setText(event.target.value)}
-            onBlur={() => onChange({ dictationWords: wordsFromText(text) })} />
+      <h3>{t("pageVoice")}</h3>
+      <SettingCard title={t("dictationCard")}>
+        <SettingRow title={t("speakInstead")} note={t("speakInsteadNote")}>
+          <kbd aria-label={t("dictationShortcut")}>{shortcutLabel("voice") || t("noKey")}</kbd>
+        </SettingRow>
+        <SetUp commands={["ragon-admin voice start"]} />
+      </SettingCard>
+      <SettingCard title={t("dictionary")}>
+        <SettingRow title={t("wordsToSpell")} note={words === 1 ? t("oneWordGiven") : words ? line("wordsGiven", { n: words.toLocaleString() }) : t("noWordsGiven")}>
+          <button aria-label={t("manageWords")} onClick={() => setEditing(true)}>{t("manage")}</button>
         </SettingRow>
       </SettingCard>
+      {editing ? <TextDialog title={t("wordsToSpell")} note={t("wordsDialogNote")} value={prefs.dictationWords.join("\n")} placeholder={"Ragon\nfetcher/client.py\nConnectionError"}
+        onSave={(text) => { onChange({ dictationWords: wordsFromText(text) }); setEditing(false); }} onClose={() => setEditing(false)} /> : null}
     </>
   );
 }
 
 function Pets({ prefs, onChange, notice }: SettingsProps) {
+  const { text: t } = useDesktopText();
   return (
     <>
-      <h3>Mini &amp; Pets</h3>
-      <p className="dialog-note">A small companion above your other windows that shows what the agent is doing: resting, working, waiting for you, done. Click it for a quick question or to open Ragon; drag it anywhere. Super+Alt+P shows or hides it.</p>
+      <h3>{t("pagePets")}</h3>
+      <p className="dialog-note">{t("petsNote")}</p>
+      <PetPreview label={t("petPreview")} size={prefs.petSize} image={prefs.petImage} />
       <SettingCard>
-        <SwitchRow title="Show the pet" note="Super+Alt+P shows or hides it." checked={prefs.petShown} onChange={(value) => onChange({ petShown: value })} />
-        <SettingRow title="Size" note="How large the companion is.">
-          <select value={prefs.petSize} aria-label="Pet size" onChange={(event) => onChange({ petSize: event.target.value as Prefs["petSize"] })}>
-            {(["small", "medium", "large"] as const).map((size) => <option key={size} value={size}>{size === "small" ? "Mini" : size === "medium" ? "Medium" : "Large"}</option>)}
+        <SwitchRow title={t("showPet")} checked={prefs.petShown} onChange={(value) => onChange({ petShown: value })} />
+        <SettingRow title={t("petSizeRow")} note={t("petSizeNote")}>
+          <select value={prefs.petSize} aria-label={t("petSize")} onChange={(event) => onChange({ petSize: event.target.value as Prefs["petSize"] })}>
+            {(["small", "medium", "large"] as const).map((size) => <option key={size} value={size}>{t(size === "small" ? "sizeMini" : size === "medium" ? "sizeMedium" : "sizeLarge")}</option>)}
           </select>
         </SettingRow>
       </SettingCard>
-      <fieldset>
-        <legend>Look</legend>
-        <label><input type="radio" name="pet-look" checked={!prefs.petImage} onChange={() => onChange({ petImage: null })} /> Ragon's ragon</label>
-        <label><input type="radio" name="pet-look" checked={Boolean(prefs.petImage)} onChange={() => bridge.chooseImage().then((file) => file && onChange({ petImage: file })).catch(notice)} /> A picture of your own{prefs.petImage ? `: ${prefs.petImage.split(/[\\/]/).pop()}` : " (PNG, GIF, WebP, SVG or JPEG, 2 MB at most)"}</label>
-        {prefs.petImage ? <button className="link-button" onClick={() => bridge.chooseImage().then((file) => file && onChange({ petImage: file })).catch(notice)}>Choose another picture</button> : null}
+      <fieldset className="setting-card">
+        <legend className="setting-card-title">{t("petLook")}</legend>
+        <div className="pet-looks">
+        <label className="pet-look"><input type="radio" name="pet-look" checked={!prefs.petImage} onChange={() => onChange({ petImage: null })} />
+          <span className="pet-picture"><RagonMark size={72} /></span><span className="pet-name">{t("ragonsRagon")}</span><span className="setting-note">{t("ragonsRagonNote")}</span></label>
+        <label className="pet-look"><input type="radio" name="pet-look" checked={Boolean(prefs.petImage)} onChange={() => bridge.chooseImage().then((file) => file && onChange({ petImage: file })).catch(notice)} />
+          <span className="pet-picture"><Icon name={prefs.petImage ? "smile" : "plus"} size={40} strokeWidth={1.25} /></span><span className="pet-name">{t("ownPicture")}</span><span className="setting-note">{prefs.petImage ? prefs.petImage.split(/[\\/]/).pop() : t("ownPictureNote")}</span></label>
+        </div>
+        {prefs.petImage ? <button className="link-button" onClick={() => bridge.chooseImage().then((file) => file && onChange({ petImage: file })).catch(notice)}>{t("chooseOtherPicture")}</button> : null}
       </fieldset>
     </>
   );
@@ -1142,25 +1459,25 @@ function Pets({ prefs, onChange, notice }: SettingsProps) {
 
 /** Settings › Suggested prompts (DESKTOP_PARITY §2.15, Phase 3 item 7). */
 function Suggestions({ prefs, onChange }: SettingsProps) {
+  const { text: t } = useDesktopText();
   return (
     <>
-      <h3>Suggested prompts</h3>
-      <p className="dialog-note">When a turn ends, the served model predicts the message you are most likely to send next. It shows in grey in the empty composer; Tab or → puts it there to edit or send, and typing anything else ignores it. It is never sent by itself. Each prediction is one short extra turn on this machine's model, in a read-only chat that is not kept, and only when nothing else is running.</p>
-      <fieldset>
-        <legend>Next message</legend>
-        <label><input type="checkbox" checked={prefs.suggestPrompts} onChange={(event) => onChange({ suggestPrompts: event.target.checked })} /> Predict my next message when a turn ends</label>
-      </fieldset>
-      <fieldset>
-        <legend>Summaries of finished chats</legend>
-        <label><input type="checkbox" checked={prefs.summarizeThreads} onChange={(event) => onChange({ summarizeThreads: event.target.checked })} /> Summarize a chat left alone for a day</label>
-        <p className="dialog-note">Two lines from this machine's model, shown under the chat's title when you point at it and in Search chats, and found by a search. Made one at a time, only when nothing else is running, in a read-only chat that is not kept; a chat that changes is summarized again a day later.</p>
-      </fieldset>
+      <h3>{t("pageSuggestions")}</h3>
+      <p className="dialog-note">{t("suggestionsNote")}</p>
+      <SettingCard legend={t("nextMessage")}>
+        <SwitchRow title={t("predictNext")} checked={prefs.suggestPrompts} onChange={(value) => onChange({ suggestPrompts: value })} />
+      </SettingCard>
+      <SettingCard legend={t("finishedSummaries")}>
+        <SwitchRow title={t("summarizeChats")} note={t("summarizeChatsNote")}
+          checked={prefs.summarizeThreads} onChange={(value) => onChange({ summarizeThreads: value })} />
+      </SettingCard>
     </>
   );
 }
 
 /** Settings › Agents (DESKTOP_PARITY §2.13, Phase 3 item 10): the message board subagents post to each other on. */
 function Agents({ readConfig, writeConfig, notice }: SettingsProps) {
+  const { text: t } = useDesktopText();
   const [on, setOn] = useState<boolean | null>(null);
   const load = () => readConfig().then((config) => setOn(boardOn(config))).catch((error) => { setOn(null); notice(error); });
   useEffect(() => {
@@ -1178,12 +1495,12 @@ function Agents({ readConfig, writeConfig, notice }: SettingsProps) {
   };
   return (
     <>
-      <h3>Agents</h3>
-      <p className="dialog-note">Subagents can keep discussions with each other on a message board: channels and conversations of posts, stored on this machine (agent_message_board_1.sqlite beside the sessions). It uses the second version of the multi-agent tools, and the board is still marked as under development in Codex. Kept in config.toml, shared with ragon; new chats use it.</p>
-      <fieldset>
-        <label><input type="checkbox" checked={on === true} disabled={on === null} onChange={(event) => void set(event.target.checked)} /> A message board for subagents (multi_agent_v2 and agent_message_board)</label>
-      </fieldset>
-      <p className="dialog-note">With it on, Message board in the sidebar shows what they posted, read only.</p>
+      <h3>{t("pageAgents")}</h3>
+      <p className="dialog-note">{t("agentsNote")}</p>
+      <SettingCard>
+        <SwitchRow title={t("subagentBoard")} note={t("subagentBoardNote")}
+          checked={on === true} disabled={on === null} onChange={(value) => void set(value)} />
+      </SettingCard>
     </>
   );
 }

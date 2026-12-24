@@ -42,7 +42,7 @@ async function openMcp(enabled: boolean, airgapped = false) {
     const view = page.getByRole("region", { name: "Skills and tools" });
     await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
     await view.getByRole("button", { name: "MCP servers", exact: true }).click();
-    const row = view.getByRole("row").filter({ has: view.getByText("fixture", { exact: true }) });
+    const row = view.getByRole("row").filter({ has: page.getByText("fixture", { exact: true }) });
     await expect(row).toBeVisible({ timeout: 40_000 });
     return { page, home, row, mcp, close };
   } catch (error) {
@@ -52,8 +52,21 @@ async function openMcp(enabled: boolean, airgapped = false) {
 }
 
 test("MCP sign-in is hidden by default", async () => {
-  const { row, mcp, close } = await openMcp(false);
+  const { page, home, row, mcp, close } = await openMcp(true);
   try {
+    const signIn = row.getByRole("button", { name: "Sign in to fixture" });
+    await expect(signIn).toBeVisible();
+
+    // Keep the view mounted with sign-in visible. On returning to the MCP tab,
+    // the availability reply for the default config must remove the action.
+    const tabs = page.getByRole("navigation", { name: "Plugin kinds" });
+    await tabs.getByRole("button", { name: "Apps", exact: true }).click();
+    const config = path.join(home, ".ragon", "config.toml");
+    const enabled = fs.readFileSync(config, "utf8");
+    const defaults = enabled.replace(/^desktop_mcp_signin = true\r?\n/m, "");
+    expect(defaults).not.toBe(enabled);
+    fs.writeFileSync(config, defaults);
+    await tabs.getByRole("button", { name: "MCP servers", exact: true }).click();
     await expect(row.getByRole("button", { name: "Turn off", exact: true })).toBeVisible();
     await expect(row.getByRole("button", { name: /^Sign (in|out)/ })).toHaveCount(0);
     expect(mcp.browserVisits()).toBe(0);

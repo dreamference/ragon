@@ -90,7 +90,7 @@ def node(monkeypatch):
         (["node", "id"], 0),
         (["node", "list"], 0),
         (["node", "add", "n1"], 0),
-        (["node", "remove", "n1"], 0),
+        (["node", "remove", "n1", "--yes"], 0),
         (["node", "set", "n1", "--model", "m"], 0),
         (["node", "start", "n1"], 0),
         (["node", "stop", "n1"], 0),
@@ -119,7 +119,7 @@ def pairing_switch_config(monkeypatch, tmp_path):
     return config
 
 
-@pytest.mark.parametrize("command", ["push", "request"])
+@pytest.mark.parametrize("command", ["push", "request", "approve"])
 def test_node_pairing_v2_discovery(pairing_switch_config, command, capsys):
     for setting, visible in [(None, False), ("true", True), ("false", False)]:
         if setting is not None:
@@ -169,6 +169,75 @@ def test_node_push_help_describes_bootstrap_options(pairing_switch_config, capsy
     assert _go(pairing_switch_config.parent, "node", "push", "--help") == 0
     help_text = capsys.readouterr().out
     assert all(flag in help_text for flag in ("--user", "--ssh-port", "--identity"))
+
+
+LEGACY_PAIRING = [
+    (("node", "add", "peer", "--ssh-port", "2222"), "node request"),
+    (("node", "provision", "peer", "--dry-run"), "node push"),
+    (("remote", "code"), "node request"),
+    (("remote", "code", "--bundle-file", "line.txt", "--join", "--name", "box"), "node request"),
+]
+
+
+@pytest.fixture
+def legacy_pairing(pairing_switch_config, monkeypatch):
+    """Runs a command with the switch at a setting; the work behind the three commands is recorded."""
+    from dreamference.node import node_provisioner
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.remote.remote_access import RemoteAccess
+
+    work = MagicMock()
+    work.add.return_value = True
+    work.provision.return_value.run.return_value = 3
+    work.code.return_value = 4
+    work.bundle_file.return_value = 5
+    work.setup.return_value = 6
+    monkeypatch.setattr(NodePairing, "add", work.add)
+    # The name, not `__new__`: a class whose `__new__` was once set refuses its arguments ever after.
+    monkeypatch.setattr(node_provisioner, "NodeProvisioner", work.provision)
+    for name in ("code", "bundle_file", "setup"):
+        monkeypatch.setattr(RemoteAccess, name, getattr(work, name))
+
+    def run(setting, *argv):
+        work.reset_mock()
+        text = "" if setting is None else f"[features]\nnode_pairing_v2 = {setting}\n"
+        pairing_switch_config.write_text(text)
+        return _go(pairing_switch_config.parent, *argv), list(work.mock_calls)
+
+    return run
+
+
+@pytest.mark.parametrize(("argv", "replacement"), LEGACY_PAIRING)
+def test_a_legacy_pairing_command_still_works_and_names_its_replacement(
+    legacy_pairing, capsys, argv, replacement
+):
+    code, calls = legacy_pairing(None, *argv)
+    before = capsys.readouterr()
+    assert calls and "0.9.13" not in before.out + before.err
+    assert legacy_pairing("false", *argv) == (code, calls)
+    assert capsys.readouterr() == before
+    # On: the same work, exit code and output, and one more line on stderr.
+    assert legacy_pairing("true", *argv) == (code, calls)
+    after = capsys.readouterr()
+    assert after.out == before.out
+    notice = after.err.removeprefix(before.err)
+    assert notice.count("\n") == 1 and "0.9.13" in notice
+    assert f"ragon-admin {replacement}" in notice
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("remote", "setup", "node.example.org"),
+        ("remote", "code", "--bundle-file", "phone.json", "--ttl", "2h"),
+    ],
+)
+def test_the_overlay_network_itself_is_not_deprecated(legacy_pairing, capsys, argv):
+    off = legacy_pairing("false", *argv)
+    before = capsys.readouterr()
+    assert off[1]
+    assert legacy_pairing("true", *argv) == off
+    assert capsys.readouterr() == before
 
 
 @pytest.mark.parametrize(
@@ -221,7 +290,7 @@ def test_node_enable_and_disable_failures_exit_one(node, tmp_path):
     assert _go(tmp_path, "node", "enable") == 1
     assert _go(tmp_path, "node", "disable") == 1
     assert _go(tmp_path, "node", "add", "n") == 1
-    assert _go(tmp_path, "node", "remove", "n") == 1
+    assert _go(tmp_path, "node", "remove", "n", "--yes") == 1
     node["ForgeService"].setup.assert_not_called()
 
 
@@ -236,7 +305,7 @@ def test_node_provision_prepare_askpass_and_power(monkeypatch, tmp_path):
     prov = _patch(monkeypatch, "dreamference.node.node_provisioner", "NodeProvisioner")
     prov["NodeProvisioner"].return_value.run.return_value = 0
     prep = _patch(monkeypatch, "dreamference.node.node_prepare", "NodePrepare")
-    prep["NodePrepare"].run.return_value = True
+    prep["NodePrepare"].exit_status.return_value = 0
     ask = _patch(monkeypatch, "dreamference.node.fleet_askpass", "FleetAskpass")
     _patch(monkeypatch, "dreamference.node.node_power_settings", "NodePowerSettings")
     assert _go(tmp_path, "node", "provision", "h1") == 0

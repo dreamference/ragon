@@ -17,6 +17,12 @@ pub fn group_wide(action: &str, inputs: &Value) -> bool {
     action == "node.primary" && inputs.get("primaryId").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
 }
 
+/// Whether this is a reboot or shutdown the admin forced (RQ-30.2): it ends every job with the machine,
+/// so a change lock another holder has does not stop it.
+pub fn forced_power(action: &str, inputs: &Value) -> bool {
+    matches!(action, "node.reboot" | "node.shutdown") && inputs.get("force").and_then(Value::as_bool) == Some(true)
+}
+
 /// How long a legacy `/api/admin/run` nonce is kept.
 pub const NONCE_KEEP: u64 = 10 * 60;
 /// How long an official Admin REST v1 `Idempotency-Key` receipt and intent claim are retained (24 hours).

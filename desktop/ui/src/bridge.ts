@@ -3,19 +3,61 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
-import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
+import type { RemoteSessionEvent } from "../../shared/remote-sessions";
+import type { SshConnection } from "../../shared/ssh-connection";
+import type { AccountState, AdminSignInAnswer, AdminState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
+import type {
+  CloudCreateInput,
+  CloudEnvironment,
+  CloudEnvironmentsAnswer,
+  CloudTaskRef,
+  CloudTaskRow,
+  CloudTasksAnswer,
+  CloudTaskSnapshot,
+  CloudTaskStatus,
+} from "../../shared/cloud-tasks";
+import {
+  mutationPathForOwner,
+  type AutomationApplyResult,
+  type AutomationDiscardResult,
+  type AutomationListResponse,
+  type AutomationRun,
+  type AutomationRunDiff,
+  type AutomationRunsResponse,
+  type AutomationView,
+} from "./automations";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
+import type { RemoteControlClientsListResponse } from "./protocol/v2/RemoteControlClientsListResponse";
+import type { RemoteControlPairingStartResponse } from "./protocol/v2/RemoteControlPairingStartResponse";
+import type { RemoteControlPairingStatusResponse } from "./protocol/v2/RemoteControlPairingStatusResponse";
+import type { RemoteControlStatusReadResponse } from "./protocol/v2/RemoteControlStatusReadResponse";
 import type { Transport } from "./rpc";
 import type { TerminalSession } from "./terminal";
 import type { WindowsState } from "./windows";
 
+export type {
+  CloudCreateInput,
+  CloudEnvironment,
+  CloudEnvironmentsAnswer,
+  CloudTaskRef,
+  CloudTaskRow,
+  CloudTasksAnswer,
+  CloudTaskSnapshot,
+  CloudTaskStatus,
+};
+
 export interface Started {
   served_model: string | null;
+  approve_for_me?: boolean;
   /** The node's Slower mode label (older Mac), when the launcher left one. */
   slower_mode?: string | null;
+  /** A newer release reported by the selected node, when the desktop notice is enabled. */
+  update_version?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in (`$CODEX_HOME/ask`), when the host knows it. */
   ask_root?: string | null;
+  /** The host traces turns on this machine (`[features] telemetry`): it is told how long the page held one. */
+  telemetry?: boolean;
 }
 
 /**
@@ -45,6 +87,8 @@ export const WINDOW_COMMANDS = [
 export type WindowCommand = (typeof WINDOW_COMMANDS)[number];
 
 export interface LinkTarget extends WorkTarget {
+  /** `ragon://automations/<run>`: the automation run to show; null for the form of a new one (`scheduled_view`). */
+  automationRun?: string | null;
   prompt?: string | null;
   page?: "new" | "settings" | "skills" | "night" | "plugins" | "pets" | "ask" | "quick";
   plugin?: string;
@@ -52,6 +96,7 @@ export interface LinkTarget extends WorkTarget {
   send?: boolean;
   /** `ragon://settings/<page>` (DESKTOP §16 B19). */
   settingsPage?: string;
+  connection?: { pane: "computer" | "devices" | "ssh"; addAlias?: string };
   /** `ragon://new?originUrl=…`: the remote whose project the new thread starts in. */
   origin?: string;
 }
@@ -200,11 +245,39 @@ function send<T>(message: object): Promise<T> {
   return bridge.sendMessageFromView(message) as Promise<T>;
 }
 
+export const remoteSessions = {
+  status: () => send<RemoteControlStatusReadResponse | null>({ type: "remote-sessions", action: "status" }),
+  access: (enabled: boolean) => send<RemoteControlStatusReadResponse>({ type: "remote-sessions", action: enabled ? "enable" : "disable" }),
+  pair: () => send<RemoteControlPairingStartResponse>({ type: "remote-sessions", action: "pair" }),
+  pairStatus: (code: string) => send<RemoteControlPairingStatusResponse>({ type: "remote-sessions", action: "pair-status", code }),
+  clients: (environmentId: string, cursor: string | null) => send<RemoteControlClientsListResponse>({ type: "remote-sessions", action: "clients", environmentId, cursor }),
+  revoke: (environmentId: string, clientId: string) => send<Record<string, never>>({ type: "remote-sessions", action: "revoke", environmentId, clientId }),
+  controllerStatus: () => send<boolean>({ type: "remote-sessions", action: "controller-status" }),
+  claim: (code: string) => send<null>({ type: "remote-sessions", action: "claim", code }),
+  devices: () => send<{ id: string; name: string }[]>({ type: "remote-sessions", action: "devices" }),
+  open: <T>(device: string) => send<T>({ type: "remote-sessions", action: "open", device }),
+  resume: <T>(thread: string) => send<T>({ type: "remote-sessions", action: "resume", thread }),
+  send: (thread: string, turn: string | null, text: string) => send<unknown>({ type: "remote-sessions", action: "send", thread, turn, text }),
+  close: () => send<void>({ type: "remote-sessions", action: "close" }),
+};
+
+export function listenRemoteSession(listener: (event: RemoteSessionEvent) => void): () => void {
+  const receive = (event: MessageEvent) => {
+    if (event.origin === "ragon-desktop" && event.data?.channel === "remote-sessions://event") listener(event.data.payload);
+  };
+  window.addEventListener("message", receive);
+  return () => window.removeEventListener("message", receive);
+}
+
 export const adminMessage = (message: { type: string }) =>
   send<{ status: number; body: unknown; retryAfter?: number }>(message);
 
+/** Whether the host said it traces turns; until then, and while it does not, no message says how long it was held. */
+let tracing = false;
+
 export const bridgeTransport: Transport = {
-  send: (message: object) => send<void>({ type: "work/send", message }),
+  send: (message: object, waitedMs?: number) =>
+    send<void>({ type: "work/send", message, ...(tracing && (message as { method?: unknown }).method === "turn/start" ? { waited_ms: waitedMs } : {}) }),
 };
 
 export const sshProject = {
@@ -223,11 +296,15 @@ export const sshProject = {
   },
 };
 
-export const startServer = () => send<Started>({ type: "work/start" });
+export const startServer = async (): Promise<Started> => {
+  const started = await send<Started>({ type: "work/start" });
+  tracing = started?.telemetry === true;
+  return started;
+};
 export const stopServer = () => send<void>({ type: "work/stop" });
-export const workTarget = () => send<WorkTarget>({ type: "work/target" });
-export const advisorStatus = () => send<AdvisorStatus>({ type: "work/advisor-status" });
-export const advise = (question: string, cwd: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd });
+export const workTarget = () => send<LinkTarget | null>({ type: "work/target" });
+export const advisorStatus = (cwd: string | null, thread: string | null) => send<AdvisorStatus>({ type: "work/advisor-status", cwd, thread });
+export const advise = (question: string, cwd: string | null, thread: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd, thread });
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });
 /** `ragon airgapped default <level>`: the level new threads start at; resolves with what it printed. */
 /** The node monitor's chip: its state and the items that are not ok (MONITORING §5.1). */
@@ -237,6 +314,11 @@ export const monitorStatus = () => send<MonitorChip>({ type: "monitor/status" })
 export const airgappedDefault = (level: "off" | "on") => send<string>({ type: "work/airgapped-default", level });
 export const contextMenu = (x: number, y: number, editable: boolean, selection: string) =>
   send<void>({ type: "context-menu", x, y, editable, selection });
+/** The application menu's names in the title row (TitleRow.tsx); the main process opens that menu there. */
+export type AppMenuName = "File" | "Edit" | "View" | "Help";
+/** The language of the application menu, which the main process draws; null is English with `desktop_languages` off. */
+export const appLanguage = (locale: string | null) => send<void>({ type: "app/language", locale });
+export const appMenu = (name: AppMenuName, x: number, y: number) => send<void>({ type: "app/menu", name, x, y });
 /** One file in `git status`: index and work-tree letters ("." none, "?" untracked). */
 export interface GitFile {
   path: string;
@@ -475,6 +557,8 @@ export interface QuickStatus {
   shortcut: string;
   registered: boolean;
   problem: string | null;
+  /** Which of Ragon's own reasons `problem` is; null for an error of the system's own. */
+  code: "keys" | "wayland" | "taken" | null;
 }
 export const quickStatus = () => send<QuickStatus>({ type: "quick/status" });
 
@@ -503,6 +587,29 @@ export async function popOut(thread: string): Promise<void> {
 }
 /** Keeps this window above the others; resolves with whether it now is. */
 export const alwaysOnTop = (on: boolean) => send<boolean>({ type: "window/always-on-top", on });
+
+/** One snapshot of a task folder's Undo store (desktop/electron/src/desk-undo.ts, DESK_WORK §7.3). */
+export interface DeskUndoRecord {
+  id: number;
+  created_at: number;
+  task_id: string;
+  kind: "before_change" | "before_undo";
+  task_start?: boolean;
+  /** Set on the state an "Undo this change" saved: the snapshot it went back to. */
+  stepped_to?: number;
+}
+
+/**
+ * "Undo this change" and "Undo the whole task" (DESK_WORK §6.2, §6.3): the app's window runs `ragon desk undo`
+ * itself, as it runs git; there is no server route, so the web page and the editor have no Undo buttons.
+ */
+export const deskUndo = {
+  available: () => host() === "electron",
+  list: (dir: string) => send<DeskUndoRecord[]>({ type: "desk/undo-list", dir }),
+  change: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "change" }),
+  task: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "task" }),
+  back: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "back" }),
+};
 
 /**
  * Several windows (the app only; DESKTOP_ELECTRON §13): a new one, what this one shows (the main
@@ -573,6 +680,8 @@ export interface NodeEntry {
   state: string;
   version: string;
   coding: boolean;
+  /** Whether it can take a node in: a primary with accounts. */
+  takesNodes?: boolean;
 }
 
 export interface NodeList {
@@ -582,13 +691,34 @@ export interface NodeList {
   hint: string | null;
 }
 
+export type InstallKind = "first" | "join";
+/** Whether the first start of a Mac or Windows node asks the installer's question (nodes.ts). */
+export interface InstallQuestion { ask: boolean; self: string | null; command: string | null; readId?: string }
+
 /** Settings › Node: `ragon node list --json` and `ragon node use <name>`, in the main process. */
 export const nodes = {
   list: () => send<NodeList>({ type: "node/list" }),
   use: (choice: string) => send<string>({ type: "node/use", choice }),
+  installQuestion: () => send<InstallQuestion>({ type: "node/install-question" }),
+  saveInstallKind: (kind: InstallKind) => send<null>({ type: "node/install-kind", kind }),
 };
 
 export const remoteAwakeAvailable = () => send<boolean>({ type: "connections/awake-available" });
+
+export type { SshConnection };
+export const sshConnections = {
+  list: () => send<SshConnection[] | null>({ type: "ssh/list" }),
+  update: (alias: string, choice: "enabled" | "removed" | "listed") => send<void>({ type: "ssh/update", alias, choice }),
+};
+
+/** Node-backed cloud execution environments and tasks (desktop/electron/src/cloud-tasks.ts). */
+export const cloud = {
+  environments: () => send<CloudEnvironmentsAnswer>({ type: "cloud/environments" }),
+  /** A page of earlier tasks, newest first; `cursor` is the one the page before answered with. */
+  tasks: (cursor: string | null = null) => send<CloudTasksAnswer>({ type: "cloud/tasks", cursor }),
+  create: (input: CloudCreateInput) => send<CloudTaskSnapshot>({ type: "cloud/create", ...input }),
+  task: (task: CloudTaskRef) => send<CloudTaskSnapshot>({ type: "cloud/task", ...task }),
+};
 
 /** Settings › Notifications and Connections: the messenger bridges' or the paired devices' own status lines. */
 export const statusText = (kind: "messengers" | "devices") => send<string>({ type: "status/text", kind });
@@ -655,8 +785,19 @@ export class ProjectFolderError extends Error {
   }
 }
 
+/** Posts a file to `ragon web`; a connection that ends in the middle of it is told in words, not as the browser's own error. */
+async function postFile(url: string, file: Blob): Promise<Response> {
+  try {
+    return await fetch(url, { method: "POST", body: file, credentials: "same-origin" });
+  } catch {
+    throw new Error("The upload broke off: the connection to the page was lost.");
+  }
+}
+
 async function projectAnswer<T>(response: Response): Promise<T> {
-  const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+  // An upload that is cut for its slowness is answered with a sentence, not JSON.
+  const plain = response.status === 408 ? (await response.text()).trim() : "";
+  const body = (plain ? { message: plain } : await response.json().catch(() => ({}))) as { error?: string; message?: string };
   if (!response.ok) throw new ProjectFolderError(body.message || `The node answered ${response.status}.`, body.error || "http");
   return body as T;
 }
@@ -701,7 +842,7 @@ export const projectFolders = {
   /** Writes one file into the project's folder at `path` (relative, `/`-separated); answers the path written. */
   write: async (folder: string, path: string, file: Blob): Promise<string> => {
     if (projectFolders.inDesktop()) return desktopProjectCall<string>({ type: "project/file-write", folder, path, data: base64Of(await file.arrayBuffer()) });
-    const response = await fetch(`/api/projects/file?${new URLSearchParams({ folder, path })}`, { method: "POST", body: file, credentials: "same-origin" });
+    const response = await postFile(`/api/projects/file?${new URLSearchParams({ folder, path })}`, file);
     return (await projectAnswer<{ path: string }>(response)).path;
   },
 };
@@ -768,7 +909,32 @@ async function automationsCall<T>(method: "GET" | "POST" | "PATCH" | "DELETE", p
 /** Scheduled automations (`automation_update`, specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §5). */
 export const automations = {
   request: <T = unknown>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => automationsCall<T>(method, path, body),
+  list: () => automationsCall<AutomationListResponse>("GET", "/api/automations"),
+  /** Why nothing on this computer would run an automation; null where something does, or where it cannot be told. */
+  notRunHere: () => automations.list().then((listed) => listed.not_run_here ?? null, () => null),
+  /** `at.machine` answers here; an automation `at.owner` holds is changed over that machine's own route. */
+  create: (body: Record<string, unknown>, at: AutomationPlace) =>
+    automationsCall<{ automation: AutomationView }>("POST", mutationPathForOwner(at.machine, at.owner), body),
+  patch: (id: string, body: Record<string, unknown>, at: AutomationPlace) =>
+    automationsCall<{ automation: AutomationView }>("PATCH", mutationPathForOwner(at.machine, at.owner, `/${encodeURIComponent(id)}`), body),
+  remove: (id: string, at: AutomationPlace) =>
+    automationsCall<{ deleted: string }>("DELETE", mutationPathForOwner(at.machine, at.owner, `/${encodeURIComponent(id)}`)),
+  runNow: (id: string, at: AutomationPlace) =>
+    automationsCall<{ accepted: boolean; run_id: string }>("POST", mutationPathForOwner(at.machine, at.owner, `/${encodeURIComponent(id)}/run`), {}),
+  /** The runs and their actions (`[features] scheduled_view`): `ragon web`'s scheduler alone answers them. */
+  runs: (kept?: "inbox") => automationsCall<AutomationRunsResponse>("GET", `/api/automations/runs${kept ? "?archived=false" : ""}`),
+  diff: (run: string) => automationsCall<AutomationRunDiff>("GET", `/api/automations/runs/${encodeURIComponent(run)}/diff`),
+  mark: (run: string, what: "read" | "archive" | "pin", value: boolean) =>
+    automationsCall<{ run: AutomationRun }>("POST", `/api/automations/runs/${encodeURIComponent(run)}/${what}`, { value }),
+  apply: (run: string, cwd: string | null) =>
+    automationsCall<AutomationApplyResult>("POST", `/api/automations/runs/${encodeURIComponent(run)}/apply`, cwd ? { cwd } : {}),
+  discard: (run: string) => automationsCall<AutomationDiscardResult>("POST", `/api/automations/runs/${encodeURIComponent(run)}/discard`, {}),
 };
+
+export interface AutomationPlace {
+  machine: string | null;
+  owner: string | null;
+}
 /** Settings › Pets: a picture for the pet; null when the dialog was cancelled. */
 export const chooseImage = () => send<string | null>({ type: "dialog/open-image" });
 
@@ -828,7 +994,14 @@ export const account = {
   available: () => host() !== "web",
   state: () => send<AccountState>({ type: "account/state" }),
   signIn: (mode: FormMode, username: string, password: string) => send<SignInAnswer>({ type: "account/signIn", mode, username, password }),
+  replacePassword: (username: string, password: string, newPassword: string) =>
+    send<SignInAnswer>({ type: "account/replacePassword", username, password, newPassword }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
+  /** Trusts the primary that replaced the remembered one; the host then stops the server, which holds the old certificate. */
+  trustPrimary: (certificate: string) => send<{ ok: boolean; message: string | null }>({ type: "account/trustPrimary", certificate }),
+  /** What Admin lacks to open (its grant is kept in memory only), and the account's password for it. */
+  adminState: () => send<AdminState>({ type: "account/adminState" }),
+  adminSignIn: (password: string, binding: string) => send<AdminSignInAnswer>({ type: "account/adminSignIn", password, binding }),
   /** The company-account sign-in: the code to compare, with the page already opened in the system browser. */
   companyStart: () => send<CompanyStartAnswer>({ type: "account/companyStart" }),
   companyCancel: () => send<{ ok: boolean }>({ type: "account/companyCancel" }),
@@ -921,7 +1094,7 @@ export async function upload(thread: string, file: Blob & { name?: string }, kin
   }
   if (host() === "ide") throw new Error("Uploads are not in the editor.");
   const query = new URLSearchParams({ thread, name: fileName, kind });
-  const response = await fetch(`/api/upload?${query.toString()}`, { method: "POST", body: file, credentials: "same-origin" });
+  const response = await postFile(`/api/upload?${query.toString()}`, file);
   if (!response.ok) throw new Error((await response.text()).trim() || `the upload failed (${response.status})`);
   return (await response.json()) as Uploaded;
 }
@@ -944,8 +1117,9 @@ export async function transcribe(recording: Blob): Promise<string> {
   return answer.text;
 }
 
-/** Whether this page can record: a secure context (the app, or `ragon web` on this machine) with a microphone API. */
+/** Whether this page can record: a secure context (the app, or `ragon web` on this machine) with a microphone API. Never in the editor (`transcribe`). */
 export function canRecord(): boolean {
+  if (host() === "ide") return false;
   return typeof window !== "undefined" && window.isSecureContext === true
     && typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function"
     && typeof MediaRecorder !== "undefined";
@@ -954,6 +1128,7 @@ export function canRecord(): boolean {
 export interface BridgeEvents {
   message: (message: unknown) => void;
   stderr: (line: string) => void;
+  desktopUpdate?: (version: string) => void;
   protocolError: (line: string) => void;
   exit: (code: number | null) => void;
   /** The app asked for Ask or Work (its menu, a second instance, a link). */
@@ -984,6 +1159,9 @@ export async function listenBridge(events: BridgeEvents): Promise<() => void> {
         return events.message(data.payload);
       case "work://stderr":
         return events.stderr(String(data.payload));
+      case "desktop/update":
+        if (typeof data.payload === "string") events.desktopUpdate?.(data.payload);
+        return;
       case "work://protocol-error":
         return events.protocolError(String(data.payload));
       case "work://exit":
@@ -1049,8 +1227,8 @@ export const preview = {
   /** The recent console of a thread's previews (or of every preview), for the agent's console tool. */
   console: (thread: string | null) => send<{ url: string; lines: string[] }[]>({ type: "preview/console", thread }),
   available: () => host() === "electron",
-  open: (id: string, url: string, thread: string | null) => send<null>({ type: "preview/open", id, url, thread }),
-  navigate: (id: string, url: string, thread: string | null) => send<null>({ type: "preview/navigate", id, url, thread }),
+  open: (id: string, url: string, thread: string | null, cwd: string | null) => send<null>({ type: "preview/open", id, url, thread, cwd }),
+  navigate: (id: string, url: string, thread: string | null, cwd: string | null) => send<null>({ type: "preview/navigate", id, url, thread, cwd }),
   go: (id: string, step: "back" | "forward") => send<null>({ type: "preview/go", id, step }),
   reload: (id: string, fresh = false) => send<null>({ type: "preview/reload", id, fresh }),
   place: (id: string, bounds: { x: number; y: number; width: number; height: number }, visible: boolean) => send<null>({ type: "preview/place", id, bounds, visible }),

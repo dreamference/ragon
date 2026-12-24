@@ -48,6 +48,37 @@ fn ad1_f1_a_browsed_node_is_never_the_advisor() {
 }
 
 #[test]
+fn a_name_two_paired_nodes_share_selects_neither_in_either_order() {
+    let paired = [peer("shared", false), peer("Shared", true)];
+    for order in [[&paired[0], &paired[1]], [&paired[1], &paired[0]]] {
+        let order = order.map(Clone::clone);
+        let (r, _) = run(Some("shared"), Some("shared"), &order, &[]);
+        let r = r.unwrap();
+        assert_eq!((r.peer.name.as_str(), r.source), ("Shared", Source::Paired));
+    }
+}
+
+#[test]
+fn a_name_two_advisors_share_selects_none_in_either_order() {
+    let paired = |first: &str, second: &str| {
+        [first, second].map(|url| Peer { name: "shared".into(), url: url.into(), advisor: true })
+    };
+    let mut other = peer("other", true);
+    other.name = "other".into();
+    for order in [paired("a", "b"), paired("b", "a")] {
+        assert_eq!(select_paired(&order, Some("shared"), None), None);
+        assert_eq!(select_paired(&order, None, Some("shared")), None);
+        // Nor a third node the user did not name.
+        let mut three = vec![other.clone()];
+        three.extend(order);
+        assert_eq!(select_paired(&three, Some(" Shared "), Some("other")), None);
+    }
+    // Nor when none of the nodes of that name is an advisor.
+    let coders = [peer("shared", false), peer("shared", false), peer("other", true)];
+    assert_eq!(select_paired(&coders, Some("shared"), None), None);
+}
+
+#[test]
 fn a_name_that_is_nowhere_falls_through_to_the_next_source() {
     let (r, browses) = run(Some("ghost"), Some("ghost2"), &[peer("adv", true)], &[]);
     assert_eq!(r.unwrap().peer.name, "adv");
@@ -113,8 +144,15 @@ fn ad1_f7_the_registered_binary_is_one_quoted_word() {
     let r = run(Some("adv"), None, &[peer("adv", true)], &[]).0;
     let hooks = hook_registration(r.as_ref(), Level::Auto, "/opt/my tools/ragon; touch /tmp/x", 210);
     let command = hooks[0]["command"].as_str().unwrap();
-    assert!(command.starts_with("'/opt/my tools/ragon; touch /tmp/x' advise --hook "), "{command}");
-    assert_eq!(shell_word("a'b"), "'a'\\''b'");
+    // Codex hands the line to `$SHELL -lc` on Unix and to `cmd.exe /C` on Windows, where only double
+    // quotes group a word and a single quote is an ordinary character.
+    let (word, apostrophe) = if cfg!(windows) {
+        (r#""/opt/my tools/ragon; touch /tmp/x""#, r#""a'b""#)
+    } else {
+        ("'/opt/my tools/ragon; touch /tmp/x'", r"'a'\''b'")
+    };
+    assert!(command.starts_with(&format!("{word} advise --hook ")), "{command}");
+    assert_eq!(shell_word("a'b"), apostrophe);
     assert_eq!(shell_word("/usr/bin/ragon"), "/usr/bin/ragon");
 }
 
@@ -193,10 +231,25 @@ fn a_session_name_cannot_leave_the_folder_and_the_log_keeps_one_clipped_line() {
     assert_eq!((calls[1]["event"].as_str(), calls[1]["retry_passed"].as_bool()), (Some("retry"), Some(true)));
     // A session name is cut at 80 characters.
     let long = "a".repeat(120);
-    store.save(&long, &Default::default());
+    store.update(&long, "", |saved| *saved = Default::default());
     assert!(dir.join(format!("{}.state.json", "a".repeat(80))).exists());
-    assert!(store.load(&long).is_some());
+    assert!(store.load(&long).is_ok());
     assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z");
     assert_eq!(iso(4_107_542_399), "2100-02-28T23:59:59Z");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_status_without_a_search_names_the_remembered_node_and_says_so() {
+    let known = status_unsearched(Some("box"), Level::Auto, true);
+    assert!(known.starts_with("advisor node: box (remembered from the last session)\nlevel: auto (moot: "), "{known}");
+    assert!(known.contains("a session does not consult it; sessions ask only the advisor"), "{known}");
+    let none = status_unsearched(None, Level::Verdict, true);
+    assert!(none.starts_with("advisor node: none\nlevel: verdict "), "{none}");
+    let off = status_unsearched(Some("box"), Level::Auto, false);
+    assert!(off.starts_with("advisor node: box (remembered from the last session)\n"), "{off}");
+    assert!(off.contains("a session does not consult it; set it up with ragon-admin advisor setup"), "{off}");
+    for text in [known, none, off] {
+        assert!(text.ends_with("\nairgapped is on: the local network was not searched for nodes"), "{text}");
+    }
 }

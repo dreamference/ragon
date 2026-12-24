@@ -54,6 +54,10 @@ describe("NightArchive", () => {
     );
     const notice = vi.fn<(error: unknown) => void>();
     act(() => root.render(<NightArchive notice={notice} />));
+    await flush(0);
+    expect(archiveSpy).not.toHaveBeenCalled();
+    expect(host.querySelector("input")).toBeNull();
+    act(() => buttonByText("Archive").click());
     expect(host.querySelector("section.night-archive h3")?.textContent).toBe("Archive");
     expect(host.querySelector(".empty")).toBeNull();
     expect(host.querySelector("table.shortcut-table")).toBeNull();
@@ -88,6 +92,7 @@ describe("NightArchive", () => {
     const detailsSpy = vi.spyOn(bridge.night, "details").mockResolvedValue({ result: "Done.", diff: null, transcript: null, session: "thr-9" });
     const onOpenThread = vi.fn<(threadId: string) => void>();
     act(() => root.render(<NightArchive notice={vi.fn()} onOpenThread={onOpenThread} />));
+    act(() => buttonByText("Archive").click());
     await flush(0);
 
     const rows = Array.from(host.querySelectorAll("tr.night-run.archived"));
@@ -109,6 +114,7 @@ describe("NightArchive", () => {
     const reportSpy = vi.spyOn(bridge.night, "report").mockImplementationOnce(() => new Promise<string>((r) => { resolveReport = r; }));
     const notice = vi.fn<(error: unknown) => void>();
     act(() => root.render(<NightArchive notice={notice} />));
+    act(() => buttonByText("Archive").click());
     await flush(0);
 
     expect(host.querySelector("tr.night-archived-report .planned-note")?.textContent).toBe("2 runs … All green");

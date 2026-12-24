@@ -1,7 +1,8 @@
 //! The shipped search service router over offline fixture engines, for the conformance cases.
 //! Prints `listening http://127.0.0.1:<port>` and serves until killed; no engine touches the network.
+use clap::Parser;
 use ragon_search_service::{
-    Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait, core::router,
+    Category, Engine, EngineCtx, EngineError, Query, RawResult, async_trait, cli,
 };
 
 struct Fixture {
@@ -40,14 +41,27 @@ impl Engine for Fixture {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let engines: Vec<Box<dyn Engine>> = vec![
-        Box::new(Fixture { id: "fixture-general", categories: &[Category::General] }),
-        Box::new(Fixture { id: "fixture-news", categories: &[Category::News] }),
-        Box::new(Fixture { id: "fixture-social", categories: &[Category::SocialMedia] }),
-        Box::new(Fixture { id: "fixture-images", categories: &[Category::Images] }),
+        Box::new(Fixture {
+            id: "fixture-general",
+            categories: &[Category::General],
+        }),
+        Box::new(Fixture {
+            id: "fixture-news",
+            categories: &[Category::News],
+        }),
+        Box::new(Fixture {
+            id: "fixture-social",
+            categories: &[Category::SocialMedia],
+        }),
+        Box::new(Fixture {
+            id: "fixture-images",
+            categories: &[Category::Images],
+        }),
     ];
-    let app = router(engines, EngineCtx::new(Default::default())?)?;
-    let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-    println!("listening http://{}", socket.local_addr()?);
-    axum::serve(socket, app).await?;
-    Ok(())
+    cli::serve(
+        cli::Args::parse(),
+        engines,
+        EngineCtx::new(Default::default())?,
+    )
+    .await
 }

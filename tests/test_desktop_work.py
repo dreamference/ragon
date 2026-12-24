@@ -52,7 +52,9 @@ def test_ask_is_a_view_of_the_app_windows_not_a_window_on_ragon_web():
         assert not (SRC / retired).exists(), retired
     # desktop/shared holds the modules the editor extension's host loads too (the policy filter).
     for source in [*SRC.glob("*.ts"), *(Path(ELECTRON_DIR).parent / "shared").glob("*.ts")]:
-        if source.name == "credentials.test.ts":  # names what must be absent from the bundles
+        # One names what must be absent from the bundles; the other, a run with the real programs,
+        # starts another machine's `ragon web` for the app to find.
+        if source.name in ("credentials.test.ts", "nodes.discovery.real.test.ts"):
             continue
         text = source.read_text(encoding="utf-8")
         assert '"web", "serve"' not in text and "--print-url" not in text, source.name
@@ -97,14 +99,31 @@ def test_the_app_window_alone_has_ipc_and_only_for_itself():
 
 def test_the_preview_tab_gets_nothing_of_the_app():
     # The preview tab (DESKTOP_PARITY §2.9, Phase 3 item 4) shows pages that are not the app's: its
-    # view has no preload, the renderer's sandbox, no Node, a session of its own that grants no
-    # permission, and every request goes through the rules of preview-rules.ts before it connects.
+    # view has the renderer's sandbox, no Node, a session of its own that grants no permission, a
+    # preload that gives the page nothing (it takes WebRTC away at `/airgapped on`), and every
+    # request goes through the rules of preview-rules.ts before it connects.
     preview = (SRC / "preview.ts").read_text(encoding="utf-8")
     assert re.search(
         r"sandbox: true,\s*contextIsolation: true,\s*nodeIntegration: false,\s*webSecurity: true",
         preview,
     )
-    assert "preload" not in preview.split("new WebContentsView(")[1].split("});")[0]
+    view = preview.split("new WebContentsView(")[1].split("});")[0]
+    assert re.findall(r"preload: (.*),$", view, re.M) == [
+        'path.join(__dirname, "preview-preload.cjs")'
+    ]
+    preload = (SRC / "preview-preload.ts").read_text(encoding="utf-8")
+    assert "exposeInMainWorld" not in preload and "require(" not in preload
+    assert re.findall(r'from "([^"]+)"', preload) == ["electron", "./preview-guard"]
+    # Its one message asks for the level; the guard it takes names from brings no Electron along.
+    assert re.findall(r"ipcRenderer\.(\w+)\((\w+)", preload) == [
+        ("sendSync", "PREVIEW_AIRGAP_CHANNEL")
+    ]
+    guard = (SRC / "preview-guard.ts").read_text(encoding="utf-8")
+    assert re.findall(r"^import .*$", guard, re.M) == [
+        'import type { WebContents } from "electron";'
+    ]
+    forge = (SRC.parent / "forge.config.js").read_text(encoding="utf-8")
+    assert 'entry: "src/preview-preload.ts"' in forge
     assert (
         "setPermissionRequestHandler((_contents, _permission, callback) => callback(false))"
         in preview
@@ -150,7 +169,8 @@ def test_the_bridge_sends_only_methods_the_pinned_codex_has():
 
 def test_the_agent_is_spawned_as_the_codex_app_spawns_its_own():
     server = (SRC / "server.ts").read_text(encoding="utf-8")
-    assert '["-c", "features.code_mode_host=true", "app-server"]' in server
+    assert 'const flags = ["-c", "features.code_mode_host=true"];' in server
+    assert 'args: [...flags, "app-server"]' in server
     assert 'LOG_FORMAT: "json"' in server and 'RUST_LOG: process.env.RUST_LOG ?? "warn"' in server
     bridge = (SRC / "bridge.ts").read_text(encoding="utf-8")
     assert "app.asar.unpacked" in bridge and "RAGON_BIN" in bridge

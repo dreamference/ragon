@@ -7,6 +7,7 @@ import type { ErrorNotification } from "./protocol/v2/ErrorNotification";
 import type { ServerNotification } from "./protocol/ServerNotification";
 import type { ServerRequest } from "./protocol/ServerRequest";
 import type { PermissionProfileSummary } from "./protocol/v2/PermissionProfileSummary";
+import type { ItemGuardianApprovalReviewCompletedNotification } from "./protocol/v2/ItemGuardianApprovalReviewCompletedNotification";
 import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { ThreadGoal } from "./protocol/v2/ThreadGoal";
 import type { Thread } from "./protocol/v2/Thread";
@@ -17,6 +18,7 @@ import type { TurnError } from "./protocol/v2/TurnError";
 import type { TurnPlanStep } from "./protocol/v2/TurnPlanStep";
 import type { TurnStatus } from "./protocol/v2/TurnStatus";
 
+import type { AdvisorProgress } from "./rpc";
 import { isAdvisorHook } from "./advisor";
 import { isAskThread } from "./ask";
 import { turnErrorText } from "./composer";
@@ -37,7 +39,29 @@ export interface TurnView {
   checklist?: Checklist | null;
   /** Each MCP tool call's progress messages, by item id (`item/mcpToolCall/progress`, DESKTOP §16 B11). */
   progress?: Record<string, string[]>;
+  advisor?: AdvisorEntry[];
+  advisorInterrupted?: boolean;
+  /** The advisor's hook runs that ended and did not start again: a preview that arrives late is not shown. */
+  advisorEnded?: string[];
+  approvalReviews?: Record<string, Pick<ItemGuardianApprovalReviewCompletedNotification, "action" | "review">>;
+  /** The turn's place in the primary's queue while all seats are taken (`queueLine`); any other news of the turn ends it. */
+  waiting?: string | null;
+  /** Why Ragon stopped the turn when its model node fell silent, and how to go on (`NODE_SILENT`). */
+  stopped?: string | null;
 }
+
+/** One consult's answer, or its preview. Every Stop consult of a turn has the same hook run id. */
+export interface AdvisorEntry {
+  id: string;
+  startedAt?: bigint;
+  text: string;
+  complete: boolean;
+}
+
+/** How the launcher's line begins when it stops a turn (`STOPPED` in ragon-rs/src/node_silence.rs). */
+export const NODE_SILENT = "The turn was stopped: ";
+
+const ADVISOR_FINDING = "Advisor finding about your task. Check it against the code; you may reject it.\n";
 
 /** The agent's to-do list for a turn: its steps with their status, and why it changed, if it said. */
 export interface Checklist {
@@ -120,10 +144,14 @@ export type Action =
   | { type: "protocolError"; line: string }
   | { type: "threads"; list: Thread[] }
   | { type: "opened"; thread: Thread }
+  /** The answer to a read of a thread selected when it was asked for: its content only, since the window may show another by now. */
+  | { type: "loaded"; thread: Thread }
   /** A thread read again after it came back from systemError (`stale`): laid over what is known, the selection unchanged. */
   | { type: "reread"; thread: Thread }
   | { type: "select"; threadId: string | null }
   | { type: "notification"; notification: ServerNotification }
+  | { type: "advisorProgress"; progress: AdvisorProgress }
+  | { type: "advisorInterrupted"; threadId: string; turnId: string; interrupted: boolean }
   | { type: "serverRequest"; request: ServerRequest }
   | { type: "answered"; id: RequestId }
   | { type: "archived"; threadId: string }
@@ -175,7 +203,17 @@ export function mergedTurns(snapshot: TurnView[], known: TurnView[]): TurnView[]
       const longer = streamed?.type === "agentMessage" && item.type === "agentMessage" && streamed.text.length > item.text.length;
       return longer ? streamed : item;
     });
-    return { ...turn, items: [...items, ...before.items.filter((item) => !listed.has(item.id))], diff: turn.diff ?? before.diff, checklist: turn.checklist ?? before.checklist ?? null };
+    return {
+      ...turn,
+      items: [...items, ...before.items.filter((item) => !listed.has(item.id))],
+      diff: turn.diff ?? before.diff,
+      checklist: turn.checklist ?? before.checklist ?? null,
+      advisor: before.advisor?.filter((entry) => entry.complete || turn.status === "inProgress"),
+      advisorInterrupted: before.advisorInterrupted,
+      advisorEnded: before.advisorEnded,
+      stopped: before.stopped,
+      approvalReviews: turn.approvalReviews ?? before.approvalReviews,
+    };
   });
   const inSnapshot = new Set(snapshot.map((turn) => turn.id));
   return [...merged, ...known.filter((turn) => turn.status === "inProgress" && !inSnapshot.has(turn.id))];
@@ -195,7 +233,7 @@ function withTurn(view: ThreadView, turnId: string, change: (turn: TurnView) => 
   if (index < 0) {
     turns.push(change({ id: turnId, status: "inProgress", items: [], error: null, diff: null }));
   } else {
-    turns[index] = change(turns[index]);
+    turns[index] = change(turns[index].waiting ? { ...turns[index], waiting: null } : turns[index]);
   }
   return { ...view, turns };
 }
@@ -276,12 +314,20 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
           error: turn.error,
           at: turn.completedAt ?? Math.floor(Date.now() / 1000),
           durationMs: turn.durationMs ?? existing.durationMs ?? null,
+          advisor: existing.advisor?.filter((entry) => entry.complete),
           // ragon's completion lists only some of the turn's items (the answer); every item streamed
           // during the turn stays, each one the completion names is updated in place, new ones last.
           items: turn.items.reduce((items, item) => upsertItem({ ...existing, items }, item).items, existing.items),
         })),
         activeTurnId: view.activeTurnId === turn.id ? null : view.activeTurnId,
       }));
+    }
+    case "item/autoApprovalReview/completed": {
+      const { threadId, turnId, reviewId, review, action } = notification.params;
+      return withThread(state, threadId, (view) => withTurn(view, turnId, (turn) => ({
+        ...turn,
+        approvalReviews: { ...turn.approvalReviews, [reviewId]: { review, action } },
+      })));
     }
     case "item/started":
     case "item/completed": {
@@ -365,11 +411,34 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     }
     case "error":
       return onError(state, notification.params);
+    case "warning": {
+      // It names no turn: it is sent as the running one is ended, and may arrive after that end.
+      const { threadId, message } = notification.params;
+      const view = threadId ? state.threads[threadId] : undefined;
+      const turnId = view?.activeTurnId ?? view?.turns.at(-1)?.id;
+      if (!threadId || !turnId || !message.startsWith(NODE_SILENT)) return state;
+      return withThread(state, threadId, (known) => withTurn(known, turnId, (turn) => ({ ...turn, stopped: message })));
+    }
     case "hook/started": {
-      const { threadId, run } = notification.params;
-      return isAdvisorHook(run.statusMessage) ? { ...state, advisorRuns: { ...state.advisorRuns, [run.id]: threadId } } : state;
+      const { threadId, turnId, run } = notification.params;
+      if (!isAdvisorHook(run.statusMessage)) return state;
+      const started = withThread(state, threadId, (view) => view.activeTurnId !== null && view.activeTurnId === turnId
+        ? withTurn(view, turnId, (turn) => ({ ...turn, advisorEnded: turn.advisorEnded?.filter((id) => id !== run.id) })) : view);
+      return { ...started, advisorRuns: { ...started.advisorRuns, [run.id]: threadId } };
     }
     case "hook/completed": {
+      const { threadId, turnId, run } = notification.params;
+      const answer = run.entries.find((entry) => (entry.kind === "context" || entry.kind === "feedback") && entry.text.startsWith(ADVISOR_FINDING));
+      if (turnId && (answer || isAdvisorHook(run.statusMessage))) {
+        state = withThread(state, threadId, (view) => view.activeTurnId === turnId ? withTurn(view, turnId, (turn) => {
+          // Only this run's own preview goes; an answer an earlier run of the hook gave stays.
+          const advisor = turn.advisor?.filter((entry) => entry.id !== run.id || entry.complete) ?? [];
+          const text = answer?.text.slice(ADVISOR_FINDING.length).trim();
+          const repeated = advisor.some((entry) => entry.id === run.id && entry.startedAt === run.startedAt && entry.text === text);
+          if (text && !turn.advisorInterrupted && !repeated) advisor.push({ id: run.id, startedAt: run.startedAt, text, complete: true });
+          return { ...turn, advisor, advisorEnded: [...(turn.advisorEnded ?? []).filter((id) => id !== run.id), run.id] };
+        }) : view);
+      }
       // A hook's warning or error is said to the user (a snapshot hook that could not keep the
       // folder's Undo is the case that matters: a change then has no way back). Stop, feedback and
       // context entries are for the model, not the window.
@@ -422,6 +491,15 @@ export function withLastActivity(resumed: Thread, known: Thread | null): Thread 
 }
 
 /**
+ * The place in the queue that an `error` with `willRetry` tells, or null when it tells something
+ * else. Ragon marks it "serverOverloaded", which Codex's own retries never are
+ * (ragon-rs/tools/src/queue.rs), so it is known without reading the text.
+ */
+function queueLine({ error, willRetry, turnId }: ErrorNotification): string | null {
+  return willRetry && turnId !== "" && error.codexErrorInfo === "serverOverloaded" ? error.message : null;
+}
+
+/**
  * An `error` notification. A retry is a status, not a failure: no turn keeps it, and a thread that
  * stands on systemError keeps it as its line (Codex's own stream retries on a running thread show
  * nothing). A failure goes to its turn; one that names no turn (turnId "")
@@ -435,7 +513,12 @@ function onError(state: WorkState, params: ErrorNotification): WorkState {
   // A 404 for a model the server does not serve is one plain sentence here too (composer.ts).
   const said = turnErrorText(error.message);
   const line = { message: said, retrying: willRetry };
-  if (willRetry) return view.thread.status.type === "systemError" ? withThread(state, threadId, (known) => ({ ...known, pause: line })) : state;
+  if (willRetry && view.thread.status.type === "systemError") return withThread(state, threadId, (known) => ({ ...known, pause: line }));
+  if (willRetry) {
+    const waiting = queueLine(params);
+    const shown = view.turns.find((turn) => turn.id === turnId)?.waiting ?? null;
+    return waiting === shown ? state : withThread(state, threadId, (known) => withTurn(known, turnId, (turn) => ({ ...turn, waiting })));
+  }
   if (turnId !== "") {
     // On a thread that stands on systemError nothing more will come for the turn (no turn/completed
     // follows a failed reopen): it is settled as failed and the thread no longer runs it.
@@ -491,6 +574,8 @@ export function reduce(state: WorkState, action: Action): WorkState {
       return {
         ...state,
         server: action.status,
+        // A new server speaks for itself: what the last one waited for is over.
+        stderr: action.status === "starting" ? [] : state.stderr,
         requests: action.status === "exited" ? [] : state.requests,
         // Start again worked: the notices of the exit are no longer true (they stayed until a restart).
         notices: action.status === "ready" && state.notices.some((message) => message.startsWith(SERVER_EXITED))
@@ -518,12 +603,29 @@ export function reduce(state: WorkState, action: Action): WorkState {
       // whole window (the e2e stand-in once answered thread/resume so, and the composer vanished).
       if (!action.thread?.id) return state;
       return { ...laidOver(state, action.thread), selected: action.thread.id };
+    case "loaded":
+      return action.thread?.id ? laidOver(state, action.thread) : state;
     case "reread":
       return action.thread?.id && state.threads[action.thread.id] ? laidOver(state, action.thread) : state;
     case "select":
       return { ...state, selected: action.threadId };
     case "notification":
       return onNotification(state, action.notification);
+    case "advisorProgress": {
+      const { threadId, turnId, runId, text } = action.progress;
+      if (!text.trim()) return state;
+      return withThread(state, threadId, (view) => view.activeTurnId === turnId ? withTurn(view, turnId, (turn) => {
+        if (turn.advisorInterrupted || turn.advisorEnded?.includes(runId)) return turn;
+        const advisor = turn.advisor?.filter((entry) => entry.id !== runId || entry.complete) ?? [];
+        return { ...turn, advisor: [...advisor, { id: runId, text, complete: false }] };
+      }) : view);
+    }
+    case "advisorInterrupted":
+      return withThread(state, action.threadId, (view) => view.activeTurnId === action.turnId ? withTurn(view, action.turnId, (turn) => ({
+        ...turn,
+        advisor: action.interrupted ? turn.advisor?.filter((entry) => entry.complete) : turn.advisor,
+        advisorInterrupted: action.interrupted,
+      })) : view);
     case "serverRequest":
       return {
         ...state,
@@ -575,6 +677,9 @@ export function projects(state: WorkState, askRoot: string | null = null, folder
     .sort((a, b) => first(a.threads) - first(b.threads) || a.cwd.localeCompare(b.cwd));
 }
 
+/** Why a permission cannot be chosen, by the sentence `permissionChoices` gives. */
+export const NOT_ALLOWED_HERE = "not allowed by this machine's requirements";
+
 export interface PermissionChoice {
   id: string;
   label: string;
@@ -591,28 +696,25 @@ export const FULL_ACCESS_AT_ON =
 
 /** The picker's rows, in Codex's order and under Codex's names (APP_UI_MATCH R5): the profile each one runs under, or null. */
 const PERMISSION_ROWS: { id: string | null; label: string; detail: string; warning?: boolean }[] = [
-  { id: ":workspace", label: "Ask for approval", detail: "Edits inside the project folder run; anything else asks you first." },
-  { id: null, label: "Approve for me", detail: "A second reviewer on this machine answers the requests that can be." },
+  { id: ":workspace", label: "Ask for approval", detail: "Edits in the project folder run; anything else asks." },
+  { id: null, label: "Approve for me", detail: "A reviewer on this machine answers what it can." },
   { id: ":danger-full-access", label: "Full access", detail: "Commands run with no sandbox and no questions.", warning: true },
-  { id: ":read-only", label: "Read only", detail: "The agent reads files and answers; it changes nothing." },
+  { id: ":read-only", label: "Read only", detail: "Reads files and answers; changes nothing." },
 ];
 
 /**
  * The permission picker's rows (§8.2): Codex's three names in its order, then our own Read only as a
  * fourth choice (owner answer 6: it is kept, never dropped). At `/airgapped on` Full access is shown disabled with the
- * reason. That is a courtesy: the refusal that binds is the server's. "Approve for me" waits for the
- * automatic reviewer and is shown disabled until the server offers a profile for it.
+ * reason. "Approve for me" is a row only where the desktop host has a local reviewer.
  */
-export function permissionChoices(profiles: PermissionProfileSummary[], airgappedOn: boolean): PermissionChoice[] {
-  return PERMISSION_ROWS.map((row) => {
-    const profile = row.id === null ? undefined : profiles.find((entry) => entry.id === row.id);
-    const reason = row.id === null
-      ? "not available in this build yet"
-      : profile && !profile.allowed
-        ? "not allowed by this machine's requirements"
-        : airgappedOn && row.id === ":danger-full-access"
-          ? FULL_ACCESS_AT_ON
-          : null;
+export function permissionChoices(profiles: PermissionProfileSummary[], airgappedOn: boolean, approveForMe = false): PermissionChoice[] {
+  return PERMISSION_ROWS.filter((row) => row.id !== null || approveForMe).map((row) => {
+    const profile = profiles.find((entry) => entry.id === (row.id ?? ":workspace"));
+    const reason = profile && !profile.allowed
+      ? NOT_ALLOWED_HERE
+      : airgappedOn && row.id === ":danger-full-access"
+        ? FULL_ACCESS_AT_ON
+        : null;
     return { id: row.id ?? ":approve-for-me", label: row.label, detail: row.detail, disabled: reason !== null, reason, ...(row.warning ? { warning: true } : {}) };
   });
 }

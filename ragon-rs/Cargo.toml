@@ -14,9 +14,9 @@ name = "ragon_launcher"
 path = "src/lib.rs"
 
 [features]
-# Test builds only (the update and rollback drill, Windows answers Q38): `ragon update` also trusts
-# the stand-in release keys in the file RAGON_STANDIN_RELEASE_KEYS names. No release workflow enables
-# it; tests/test_standin_release.py checks that.
+# Test builds only (the update and rollback drill, Windows answers Q38, and
+# tests/update_standin_release.rs): `ragon update` also trusts the stand-in release keys in the file
+# RAGON_STANDIN_RELEASE_KEYS names. No workflow enables it; tests/test_standin_release.py checks that.
 standin-release = []
 
 [dependencies]
@@ -31,12 +31,19 @@ codex-analytics = { workspace = true }
 codex-config = { workspace = true }
 codex-core = { workspace = true }
 codex-exec-server = { workspace = true }
+codex-features = { workspace = true }
 codex-extension-api = { workspace = true }
 # The name-to-address binding and pin-only roots of a session over the overlay (patch 0047).
 codex-http-client = { workspace = true }
+# The hook runner starts the launcher's own Windows hooks without a shell (patch 0060).
+codex-hooks = { workspace = true }
 codex-models-manager = { workspace = true }
+# The desktop approval reviewer answers with Codex's own decision types (src/approval_review.rs).
+codex-protocol = { workspace = true }
 # Codex's compaction prompt, which summary_cap.rs bounds in length.
 codex-prompts = { workspace = true }
+# The daemon's control socket, on every platform (src/daemon_update.rs).
+codex-uds = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
 codex-utils-cli = { workspace = true }
 codex-utils-home-dir = { workspace = true }
@@ -44,6 +51,7 @@ ed25519-dalek = { workspace = true }
 flate2 = { workspace = true }
 # The loop guard wraps Codex's response stream (src/loop_guard.rs).
 futures = { workspace = true, features = ["std"] }
+hmac = { workspace = true }
 # Pure-Rust mDNS browsing, one code path on Linux, macOS and Windows; no async runtime, no logging.
 mdns-sd = { version = "0.21.4", default-features = false }
 codex-login = { workspace = true }
@@ -80,6 +88,9 @@ httparse = "1"
 # Code Mode's `exec` as a function on a server that drops custom tools: the launcher sets the
 # choice, Codex's core translates (patch 0020; src/exec_tool.rs).
 ragon-tools = { path = "tools" }
+# The place in the primary's queue while a request waits: the launcher names the primary, Codex's
+# core shows it (patch 0059).
+ragon-queue = { path = "queue" }
 # Skills from other agents: the on-disk half, testable without the Codex workspace (src/skills.rs).
 ragon-skills = { path = "skills" }
 # `ragon monitor`: the session monitor, plain code over the agents' transcripts (src/monitor.rs).
@@ -89,9 +100,12 @@ ragon-delegate = { path = "delegate" }
 rand = { workspace = true }
 # The sign-in screen Codex's onboarding shows (src/auth/screen.rs, patch 0038).
 ratatui = { workspace = true }
+# Protected LAN pairing uses an ephemeral TLS certificate (src/remote_enrol.rs).
+rcgen = { workspace = true }
 # The guards' rules on commands and last messages (src/guard.rs).
 regex-lite = { workspace = true }
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls-native-roots"] }
+rustls = { workspace = true }
 semver = { workspace = true }
 # The Metal recipes file (src/metal_recipe.rs).
 serde = { workspace = true, features = ["derive"] }
@@ -102,9 +116,10 @@ serde_yaml = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "signal", "sync", "time"] }
 # `ragon relay-forward` and `--watch`: TLS to the primary under its pin (src/relay_forward.rs).
 tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 
@@ -118,6 +133,9 @@ ragon-supervisor = { path = "supervisor" }
 # The node's signed sidecar archive (bar W13): staged with the engine zip by `ragon update` on a
 # node, its models kept for a rollback, every sidecar's health checked before the swap is kept.
 ragon-node-package = { path = "node-package" }
+# The record of update rollback: what `ragon update` and `ragon update --rollback` read
+# (src/update_rollback.rs).
+ragon-update-rollback = { path = "update-rollback" }
 # `ragon chat`: the messenger bridge, a client of `ragon web` (src/chat.rs).
 ragon-chat = { path = "chat" }
 
@@ -140,6 +158,11 @@ ragon-sync = { path = "sync" }
 [target.'cfg(target_os = "linux")'.dependencies]
 ragon-signal = { path = "signal" }
 
+# The primary's watchdog (src/uninstall.rs removes it). As a dependency it is a member of the build,
+# which makes its program `ragon-primary-watchdog` too.
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+ragon-primary-watchdog = { path = "watchdog" }
+
 # Windows: whether the process that wrote an air-gap seal is still running (src/airgapped.rs), and
 # the sandbox let into a service window station over SSH (src/winsta.rs); the same windows-sys
 # release the Codex workspace already builds.
@@ -155,6 +178,8 @@ windows-sys = { version = "0.52", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # The user's own Root store takes a node's certificate (src/auth/pin.rs root_store).
+    "Win32_Security_Cryptography",
     # MoveFileExW: Night Shift puts a new task file in place without replacing (src/night.rs place_new).
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
@@ -184,15 +209,22 @@ futures = { workspace = true, features = ["executor"] }
 # Codex's own parser of agent role files, to check the ones compat_agents.rs writes.
 codex-agent-roles = { workspace = true }
 # A custom profile's sandbox, decided exactly as Codex decides it (src/airgapped.rs's tests, patch 0019).
-codex-protocol = { workspace = true }
 codex-sandboxing = { workspace = true }
 tar = { workspace = true }
+# tests/codex_log_store.rs: Codex's log store as the terminal app and the app-server open it.
+codex-state = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 # tests/overlay_session.rs: a fake node, a squatter and a relay on loopback, under test CAs.
-rcgen = { workspace = true }
-rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 zip = { workspace = true }
+
+# `ragon update` end to end on a Linux client against a signed two-version loopback release.
+[[test]]
+name = "update_standin_release"
+harness = false
+required-features = ["standin-release"]
 
 [[test]]
 name = "browser_lifecycle"
@@ -201,4 +233,9 @@ harness = false
 # The real CommandHost against a compiled fake `ragon` (this test executable), on every platform.
 [[test]]
 name = "node_update_command_host"
+harness = false
+
+# A Mac node's swap and rollback with a daemon that really runs (this test executable again).
+[[test]]
+name = "mac_node_update_daemon"
 harness = false

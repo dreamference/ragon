@@ -21,7 +21,7 @@ export function SubagentsPanel(props: { agents: Thread[]; working: (id: string) 
       </header>
       {props.agents.map((agent) => (
         <div key={agent.id} className="subagent">
-          {props.working(agent.id) ? <span className="running" aria-label="working" /> : <Icon name="check" size={12} />}
+          <span className="subagent-state">{props.working(agent.id) ? <span className="running" aria-label="working" /> : <Icon name="check" size={12} />}</span>
           <AgentMark id={agent.id} />
           <span className="subagent-name">{agent.agentNickname || agent.name || agent.preview || "subagent"}</span>
           {agent.agentRole ? <span className="planned-note">{agent.agentRole}</span> : null}

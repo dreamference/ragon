@@ -19,10 +19,13 @@
 //!   refused; so is a `ragon` built from a checkout (`ragon-admin codex build`, no release version),
 //!   whose files the checkout's build owns (it installs into the same folder).
 //!
-//! **A node, `ragon uninstall --node`** (Linux): the node's own services first, each through
-//! `ragon-admin` and best effort (`night disable`, `node disable`, `server stop`, `server remove`),
+//! **A node, `ragon uninstall --node`** (Linux, opt in with `[features] node_uninstall = true`
+//! in the user's Dreamference config): the node's own services first, each through
+//! `ragon-admin` and best effort (`node door --remove`, `night disable`, `node disable`, `server stop`,
+//! `server remove`),
 //! then `ragon-admin`'s venv (`RAGON_VENV` or `~/.local/share/dreamference/venv`), its link in
-//! `~/.local/bin`, and the node id (`~/.config/dreamference/node-id`), then the client as above.
+//! `~/.local/bin`, node identity and advertisement state, docs and code runtimes, and the installer
+//! and admin logs and log salt. The release's plugin mirror is removed along with the binaries.
 //! The model weights and caches (`~/.cache/dreamference`), the Docker images and the host settings
 //! `sudo ragon-admin node prepare` made stay: they are not Ragon's alone. On Windows the node is
 //! `install.ps1 -Role node -Uninstall`'s (a service, accounts and ACLs: an elevated shell); the
@@ -38,7 +41,52 @@ use std::path::PathBuf;
 use sha2::Digest;
 use sha2::Sha256;
 
-const USAGE: &str = "Usage: ragon uninstall [--node] [--purge] [--yes]";
+/// Runs uninstall before launcher startup creates a home or temporary helper links.
+pub(crate) fn exit_if_requested(command: &clap::Command, argv: &[std::ffi::OsString]) {
+    if !argv.iter().skip(1).any(|arg| arg == "uninstall") {
+        return;
+    }
+    // Helper invocations own their arguments, even if a filename is "uninstall".
+    let program = argv.first().and_then(|arg| Path::new(arg).file_name()).and_then(|arg| arg.to_str());
+    let first = argv.get(1).and_then(|arg| arg.to_str());
+    if matches!(program, Some("apply_patch" | "applypatch" | "codex-linux-sandbox" | "codex-execve-wrapper"))
+        || first.is_some_and(|arg| arg.starts_with("--codex-run-as-")
+            || matches!(arg, "--__codex-windows-mxc" | "--run-as-windows-sandbox"))
+    {
+        return;
+    }
+    let args = crate::refine::without_flags(argv.to_vec());
+    let compat = crate::compat::flag_value(&args);
+    let args = crate::compat::without_flag(args);
+    let (args, _) = crate::adapter::without_flag(args);
+    let words: Vec<_> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let mut command = command.clone();
+    command.build();
+    if crate::compat_print::is_print(&words, |word| {
+        command.find_subcommand(word).is_some() || crate::LAUNCHER_SUBCOMMANDS.contains(&word)
+    }) && compat.as_deref().map_or_else(crate::compat::mode_now, |value| {
+        crate::compat::Mode::parse(value).unwrap_or(crate::compat::Mode::Off)
+    }) == crate::compat::Mode::Claude
+    {
+        return;
+    }
+    if let Some(index) = crate::first_positional(&command, &words)
+        && words[index] == "uninstall"
+    {
+        std::process::exit(run_cli(&words[index + 1..]));
+    }
+}
+
+const USAGE: &str = "Usage: ragon uninstall [--purge] [--yes]";
+const NODE_USAGE: &str = "Usage: ragon uninstall [--node] [--purge] [--yes]";
+
+fn node_uninstall_enabled() -> bool {
+    crate::compat::user_config_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|table| table.get("features")?.get("node_uninstall")?.as_bool())
+        .unwrap_or(false)
+}
 
 /// Every mDNS firewall rule of an install is named with this prefix (install.ps1).
 pub const RULE_PREFIX: &str = "Ragon-mDNS-";
@@ -79,6 +127,10 @@ pub fn rule_name(program: &str) -> String {
 fn release_names() -> Vec<&'static str> {
     let mut names = vec!["ragon", crate::update::CODE_MODE_HOST];
     names.extend(crate::update::optional_commands());
+    if cfg!(target_os = "linux") {
+        // install.sh includes the standalone delegation server; the updater has no asset for it.
+        names.push("ragon-delegate");
+    }
     names.extend(crate::update::WINDOWS_SANDBOX_HELPERS);
     // Listed in §16.2; no release carries it yet, and one that does must not leave it behind.
     names.push("codex-windows-sandbox-service");
@@ -180,6 +232,13 @@ pub fn firewall_command(dirs: &[PathBuf]) -> String {
         "$Mine = @({}); Get-NetFirewallRule | Where-Object {{ $_.Name -like '{RULE_PREFIX}*' }} | Where-Object {{ $Program = [string]($_ | Get-NetFirewallApplicationFilter).Program; @($Mine | Where-Object {{ $Program.StartsWith($_, 'OrdinalIgnoreCase') }}).Count -gt 0 }} | Remove-NetFirewallRule -ErrorAction Stop",
         mine.join(", ")
     )
+}
+
+/// The PowerShell with which the primary's watchdog removes its own service and this program of it, which
+/// only administrators can change. One line, to paste.
+pub fn watchdog_command(program: &Path, purge: bool) -> String {
+    let purge = if purge { " --purge" } else { "" };
+    format!("& {} uninstall{purge}; if ($LASTEXITCODE) {{ throw 'it was not removed' }}", quoted(&program.to_string_lossy()))
 }
 
 /// What `powershell.exe -EncodedCommand` takes: the script in UTF-16LE, in base64. No quoting of
@@ -326,10 +385,14 @@ its firewall rules and accounts): install.ps1 -Role node -Uninstall (add -Remove
 /// Runs `ragon uninstall …` and returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
     let Some(options) = parse(args) else {
-        println!("{USAGE}");
+        println!("{}", if node_uninstall_enabled() { NODE_USAGE } else { USAGE });
         println!("Removes this Ragon install; --purge also removes ~/.ragon (sessions, settings); --yes asks nothing.");
         return 2;
     };
+    if options.node && !node_uninstall_enabled() {
+        eprintln!("❌ ragon uninstall: --node is disabled. To enable it, set node_uninstall = true under [features] in ~/.config/dreamference/config.toml.");
+        return 2;
+    }
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("❌ ragon uninstall: could not find the running ragon");
         return 1;
@@ -352,9 +415,20 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("❌ Not uninstalled: a Mac node has no uninstaller yet (its _ragon user, /usr/local/lib/ragon and LaunchDaemons stay); `ragon uninstall` without --node would leave them too.");
         return 1;
     }
+    let undo = match crate::update_rollback::undo_before_uninstall() {
+        Ok(undo) => undo,
+        Err(reason) => {
+            eprintln!("❌ Not uninstalled: {reason}.");
+            return 1;
+        }
+    };
+    let bin = undo.as_ref().map_or(bin, |undo| undo.client.clone());
     if let Some(reason) = refusal(crate::update::RAGON_VERSION, &bin, is_node && !options.node, !cfg!(windows)) {
         eprintln!("❌ Not uninstalled: {reason}.");
         return 1;
+    }
+    if let Some(undo) = undo {
+        return undo.then_uninstall(args, options.yes, ragon_update_rollback::is_administrator());
     }
     let codex_home = ragon_node_locator::codex_home();
     platform::run(&options, &exe, &bin, codex_home.as_deref())
@@ -419,23 +493,187 @@ mod platform {
     /// install.sh's client: links, binaries, `VERSION`, the folders when empty; `~/.ragon` with
     /// `--purge`.
     pub fn run(options: &Options, _exe: &Path, bin: &Path, codex_home: Option<&Path>) -> i32 {
-        run_at(ragon_node_locator::home_dir().as_deref(), options, bin, codex_home)
+        let paths = UninstallPaths {
+            state_home: env_path("XDG_STATE_HOME"),
+            venv: env_path("RAGON_VENV"),
+            system_trust: crate::remote_join::system_store()
+                .as_ref()
+                .and_then(crate::remote_join::untrust_lines),
+            watchdog: watchdog_program(),
+        };
+        run_with_paths(ragon_node_locator::home_dir().as_deref(), options, bin, codex_home, paths)
+    }
+
+    #[derive(Default)]
+    struct UninstallPaths {
+        state_home: Option<PathBuf>,
+        venv: Option<PathBuf>,
+        system_trust: Option<(String, String)>,
+        /// Root's copy of the primary's watchdog, and the program that gives root's rights.
+        watchdog: Option<(PathBuf, PathBuf)>,
+    }
+
+    fn watchdog_program() -> Option<(PathBuf, PathBuf)> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let program = PathBuf::from(ragon_primary_watchdog::service::PROGRAM);
+        program.is_file().then(|| ("sudo".into(), program))
+    }
+
+    /// The watchdog removes its own service. With `--yes` nothing is asked: a sudo that wants a
+    /// password is a refused one.
+    fn remove_watchdog(sudo: &Path, program: &Path, options: &Options) -> Option<String> {
+        let purge = options.purge.then_some("--purge");
+        let done = std::process::Command::new(sudo)
+            .args(options.yes.then_some("-n"))
+            .arg(program)
+            .arg("uninstall")
+            .args(purge)
+            .status();
+        let why = match done {
+            Ok(status) if status.success() => return None,
+            Ok(_) => "it was not removed".to_string(),
+            Err(error) => error.to_string(),
+        };
+        let words = format!("sudo {} uninstall {}", program.display(), purge.unwrap_or_default());
+        Some(format!("the primary's watchdog: {why}; remove it with: {}", words.trim_end()))
+    }
+
+    fn env_path(name: &str) -> Option<PathBuf> {
+        std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from)
     }
 
     /// The services of a node, as `ragon-admin` stops them: each a best effort, since the node may be
     /// half installed; what fails is listed at the end.
     const NODE_SERVICES: [&[&str]; 4] = [&["night", "disable"], &["node", "disable"], &["server", "stop"], &["server", "remove"]];
+    /// The cluster's door is root's: sudo asks at this terminal, and what it says is shown. With
+    /// `--yes` nothing is asked: a sudo that wants a password is a refused one.
+    const CLOSE_DOOR: [&str; 3] = ["node", "door", "--remove"];
+    const DOOR_SOCKET: &str = "/etc/systemd/system/ragon-door.socket";
+    /// The same by hand, for when `ragon-admin` is gone (`ClusterDoorSetup.removal`; a test compares them).
+    pub const DOOR_BY_HAND: &str = "sudo systemctl disable --now ragon-door.socket ragon-door.service && sudo rm -f /etc/systemd/system/ragon-door.socket /etc/systemd/system/ragon-door.service && sudo systemctl daemon-reload";
 
-    /// `ragon-admin`'s venv: where install.sh puts it (`RAGON_VENV` moves it).
-    fn venv_dir(home: &Path) -> PathBuf {
-        match std::env::var_os("RAGON_VENV").filter(|dir| !dir.is_empty()) {
-            Some(dir) => PathBuf::from(dir),
-            None => home.join(".local/share/dreamference/venv"),
+    /// Stops the node's services while `ragon-admin` is still there; returns what is left.
+    pub fn stop_node(admin: &Path, yes: bool) -> Vec<String> {
+        let mut left = Vec::new();
+        let door = |why: String| format!("the cluster's door, which holds port 443: {why}; remove it with: {DOOR_BY_HAND}");
+        if !admin.is_file() {
+            left.push(format!("the node's services: {} is missing, so `ragon-admin` could not stop them", admin.display()));
+            if Path::new(DOOR_SOCKET).exists() {
+                left.push(door("still installed".to_string()));
+            }
+            return left;
+        }
+        match std::process::Command::new(admin).args(CLOSE_DOOR).args(yes.then_some("--yes")).status() {
+            Ok(status) if status.success() => {}
+            Ok(_) => left.push(door("it was not removed".to_string())),
+            Err(error) => left.push(door(error.to_string())),
+        }
+        for args in NODE_SERVICES {
+            let ran = std::process::Command::new(admin).args(args).stdin(std::process::Stdio::null()).output();
+            match ran {
+                Ok(out) if out.status.success() => {}
+                Ok(out) => left.push(format!("ragon-admin {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())),
+                Err(error) => left.push(format!("ragon-admin {}: {error}", args.join(" "))),
+            }
+        }
+        left
+    }
+
+    /// Logs named by install.sh's `install-$(date +%Y%m%d-%H%M%S).log`.
+    fn is_install_log(name: &str) -> bool {
+        name.strip_prefix("install-")
+            .and_then(|name| name.strip_suffix(".log"))
+            .and_then(|stamp| stamp.split_once('-'))
+            .is_some_and(|(date, time)| {
+                date.len() == 8 && time.len() == 6
+                    && date.bytes().chain(time.bytes()).all(|byte| byte.is_ascii_digit())
+            })
+    }
+
+    fn remove_node_file(path: &Path, left: &mut Vec<String>) {
+        if let Err(error) = std::fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            left.push(format!("{}: {error}", path.display()));
         }
     }
 
-    /// [`run`] with the user's home given: the client's files, and a node's when `options.node`.
+    /// Exact names from the admin file sink, including interrupted gzip rotation.
+    fn is_admin_log(name: &str) -> bool {
+        if matches!(name, "admin.log" | "admin.lock") {
+            return true;
+        }
+        name.strip_prefix("admin.")
+            .and_then(|name| name.split_once('.'))
+            .is_some_and(|(number, suffix)| {
+                !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+                    && matches!(suffix, "log" | "log.gz" | "log.gz.tmp")
+            })
+    }
+
+    fn matching_logs(dir: &Path, matches: fn(&str) -> bool) -> std::io::Result<Vec<PathBuf>> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut logs = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name().to_str().is_some_and(matches)
+                && entry.file_type()?.is_file()
+            {
+                logs.push(entry.path());
+            }
+        }
+        logs.sort();
+        Ok(logs)
+    }
+
+    fn remove_node_tree(path: &Path, left: &mut Vec<String>) {
+        if let Err(error) = std::fs::remove_dir_all(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            left.push(format!("{}: {error}", path.display()));
+        }
+    }
+
+    fn clean_node_logs(state: &Path, left: &mut Vec<String>) {
+        let log_dir = state.join("logs");
+        // Do not traverse a redirected logs directory.
+        if std::fs::symlink_metadata(&log_dir).is_ok_and(|meta| meta.is_dir()) {
+            match matching_logs(&log_dir, is_admin_log) {
+                Ok(logs) => {
+                    for path in logs {
+                        remove_node_file(&path, left);
+                    }
+                }
+                Err(error) => left.push(format!("{}: {error}", log_dir.display())),
+            }
+            let _ = std::fs::remove_dir(&log_dir);
+        }
+        remove_node_file(&state.join("log-salt"), left);
+    }
+
+    /// Uninstall from an explicit home without consulting host path overrides or its CA store.
     pub fn run_at(home: Option<&Path>, options: &Options, bin: &Path, codex_home: Option<&Path>) -> i32 {
+        run_with_paths(home, options, bin, codex_home, UninstallPaths::default())
+    }
+
+    /// The same with a watchdog and a `sudo` of the caller's.
+    #[cfg(test)]
+    pub fn run_with_watchdog(home: &Path, options: &Options, bin: &Path, watchdog: (PathBuf, PathBuf)) -> i32 {
+        let paths = UninstallPaths { watchdog: Some(watchdog), ..UninstallPaths::default() };
+        run_with_paths(Some(home), options, bin, Some(&home.join(".ragon")), paths)
+    }
+
+    fn run_with_paths(
+        home: Option<&Path>,
+        options: &Options,
+        bin: &Path,
+        codex_home: Option<&Path>,
+        paths: UninstallPaths,
+    ) -> i32 {
         let files = release_files("");
         let present = release_files_in(bin, &files);
         let install_dir = bin.parent().map(Path::to_path_buf);
@@ -445,20 +683,55 @@ mod platform {
         let record = app_record(bin);
 
         let mut plan: Vec<String> = links.iter().map(|link| format!("the link {}", link.display())).collect();
-        // The node's own: the venv with `ragon-admin`, its link, the node id.
-        let node = home.filter(|_| options.node).map(|home| {
-            let venv = venv_dir(home);
+        let node_home = home.filter(|_| options.node);
+        let node = node_home.map(|home| {
+            let venv = paths.venv.unwrap_or_else(|| home.join(".local/share/dreamference/venv"));
             let admin = venv.join("bin").join("ragon-admin");
             let link = home.join(".local/bin/ragon-admin");
-            (venv, admin, link, home.join(".config/dreamference/node-id"))
+            (venv, admin, link)
         });
-        if let Some((venv, admin, link, id)) = &node {
-            plan.push("the node's services (ragon-admin night disable, node disable, server stop, server remove)".to_string());
+        let log_dir = node_home.map(|home| {
+            paths.state_home.unwrap_or_else(|| home.join(".local/state")).join("dreamference")
+        });
+        let logs = log_dir.as_deref().map(|dir| matching_logs(dir, is_install_log)).transpose();
+        let mut node_trees = Vec::new();
+        let mut node_files = Vec::new();
+        if let Some(home) = node_home {
+            let config = home.join(".config/dreamference");
+            node_files.push(bin.join(crate::update::DESTINATION_LOCK_FILE));
+            // `node disable` writes this file even when the node was never advertised.
+            node_files.extend(["node-id", "node-advertise.json", "joins-cluster"].map(|name| config.join(name)));
+            if let Some(dir) = &install_dir {
+                // Owned by ragon-admin code setup and docs setup. Keep other lib and models entries.
+                node_trees.push(dir.join("indexers"));
+                for (parent, name) in [
+                    ("lib", "ragon-docs"),
+                    ("models", "snowflake-arctic-embed-m-v2.0-int8"),
+                    ("models", "rapidocr-3.9.2"),
+                ] {
+                    let parent = dir.join(parent);
+                    if std::fs::symlink_metadata(&parent).is_ok_and(|meta| meta.is_dir()) {
+                        node_trees.push(parent.join(name));
+                    }
+                }
+                let mirror = crate::update::PLUGIN_MIRROR_ASSET;
+                node_files.extend([dir.join(mirror), dir.join(format!(".{mirror}.new"))]);
+            }
+        }
+        if let Ok(Some(logs)) = &logs {
+            node_files.extend(logs.iter().cloned());
+        }
+        if let Some((venv, admin, link)) = &node {
+            plan.push("the node's services (ragon-admin node door --remove, which asks for sudo; night disable, node disable, server stop, server remove)".to_string());
             if std::fs::read_link(link).is_ok() || link.is_file() {
                 plan.push(format!("the link {}", link.display()));
             }
             plan.push(format!("{} (ragon-admin's venv; {})", venv.display(), if admin.is_file() { "installed" } else { "no ragon-admin in it" }));
-            plan.push(id.display().to_string());
+            plan.extend(node_files.iter().filter(|path| path.exists()).map(|path| path.display().to_string()));
+            plan.extend(node_trees.iter().filter(|path| path.exists()).map(|path| path.display().to_string()));
+            if let Some(dir) = &log_dir {
+                plan.push(format!("the installer and admin logs and log salt in {}", dir.display()));
+            }
             println!("Kept: the model weights and caches (~/.cache/dreamference), Docker images and the host settings `ragon-admin node prepare` made.");
         }
         plan.push(format!("{} ({} file(s): {})", bin.display(), present.len(), present.join(", ")));
@@ -479,43 +752,51 @@ mod platform {
         // The primaries' CAs the installer put in the system store (A11; Linux only, macOS keeps
         // them elsewhere): named in the plan, since the store changes and sudo asks. The hand-made
         // commands are literal: `ragon` itself is removed below.
-        let untrust = crate::remote_join::system_store().as_ref().and_then(crate::remote_join::untrust_lines);
+        let untrust = paths.system_trust;
         if let Some((line, _)) = &untrust {
             plan.push(line.clone());
+        }
+        // It is root's, and so is the file that says whose node it watches: without `--node` this may
+        // be another account's client.
+        let watchdog = paths.watchdog.filter(|(_, program)| {
+            if !options.node {
+                println!("{}", kept_watchdog_line(program));
+            }
+            options.node
+        });
+        if let Some((_, program)) = &watchdog {
+            plan.push(format!("the primary's watchdog and its service ({} uninstall, which asks for sudo)", program.display()));
         }
         if let Some(code) = go_ahead(&plan, options.yes) {
             return code;
         }
 
         let mut left = Vec::new();
-        if let Some((venv, admin, link, id)) = &node {
-            if admin.is_file() {
-                for args in NODE_SERVICES {
-                    let ran = std::process::Command::new(admin).args(args).stdin(std::process::Stdio::null()).output();
-                    match ran {
-                        Ok(out) if out.status.success() => {}
-                        Ok(out) => left.push(format!("ragon-admin {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())),
-                        Err(error) => left.push(format!("ragon-admin {}: {error}", args.join(" "))),
-                    }
-                }
-            } else {
-                left.push(format!("the node's services: {} is missing, so `ragon-admin` could not stop them", admin.display()));
-            }
+        // First: it would start the services below again.
+        if let Some((sudo, program)) = &watchdog {
+            left.extend(remove_watchdog(sudo, program, options));
+        }
+        if let Some((venv, admin, link)) = &node {
+            left.extend(stop_node(admin, options.yes));
             // The link only when it is ragon-admin's: a real file of the user's stays.
             if std::fs::read_link(link).is_ok_and(|target| target.starts_with(venv))
                 && let Err(error) = std::fs::remove_file(link)
             {
                 left.push(format!("{}: {error}", link.display()));
             }
-            if venv.exists()
-                && let Err(error) = std::fs::remove_dir_all(venv)
-            {
-                left.push(format!("{}: {error}", venv.display()));
+            remove_node_tree(venv, &mut left);
+            for path in &node_trees {
+                remove_node_tree(path, &mut left);
             }
-            if id.exists()
-                && let Err(error) = std::fs::remove_file(id)
-            {
-                left.push(format!("{}: {error}", id.display()));
+            if let Some(dir) = &log_dir {
+                // Admin commands can create or rotate logs during teardown.
+                clean_node_logs(dir, &mut left);
+            }
+            for path in &node_files {
+                remove_node_file(path, &mut left);
+            }
+            if let (Err(error), Some(dir)) = (logs, &log_dir) {
+                left.push(format!("{}: {error}", dir.display()));
             }
         }
         if let Some((_, by_hand)) = &untrust
@@ -531,7 +812,26 @@ mod platform {
         // Each folder only once it is empty: anything else in it is not the release's.
         let _ = std::fs::remove_dir(bin);
         if let Some(dir) = &install_dir {
+            if options.node {
+                let _ = std::fs::remove_dir(dir.join("lib"));
+                let _ = std::fs::remove_dir(dir.join("models"));
+            }
             let _ = std::fs::remove_dir(dir);
+        }
+        if let Some(home) = node_home {
+            if let Some(dir) = log_dir {
+                let _ = std::fs::remove_dir(dir);
+            }
+            // Only installer-created paths, and only when empty. In particular, keep a custom
+            // XDG_STATE_HOME itself and leave cache content and unrelated user files alone.
+            for relative in [
+                ".config/dreamference", ".config",
+                ".cache/dreamference/vllm", ".cache/dreamference", ".cache",
+                ".local/share/dreamference", ".local/share", ".local/state",
+                ".local/bin", ".local",
+            ] {
+                let _ = std::fs::remove_dir(home.join(relative));
+            }
         }
         if options.purge
             && let Some(home) = codex_home
@@ -546,6 +846,8 @@ mod platform {
 
 #[cfg(not(windows))]
 pub use platform::run_at;
+#[cfg(all(test, not(windows)))]
+use platform::{DOOR_BY_HAND, run_with_watchdog, stop_node};
 
 /// The line that names the desktop app `ragon uninstall` leaves, and how to remove it by hand.
 #[cfg(not(windows))]
@@ -554,6 +856,15 @@ fn kept_app_line(app: &Path) -> String {
         "Kept: the desktop app, {} (it has its own way out: move it to the Trash, or run: rm -rf \"{}\").",
         app.display(),
         app.display()
+    )
+}
+
+/// The line that names the primary's watchdog, which a client's uninstall leaves to the node.
+#[cfg(not(windows))]
+fn kept_watchdog_line(program: &Path) -> String {
+    format!(
+        "Kept: the primary's watchdog, which belongs to this machine's node (if that node is gone, run: sudo {} uninstall).",
+        program.display()
     )
 }
 
@@ -612,6 +923,10 @@ mod platform {
             format!("its entry in your Path ({})", bin.display()),
             format!("the mDNS firewall rules of {} (an Administrator step)", rule_dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(" and ")),
         ];
+        let watchdog = ragon_primary_watchdog::installed_program().ok().filter(|program| program.is_file());
+        if let Some(program) = &watchdog {
+            plan.push(format!("the primary's watchdog and its service ({} uninstall, an Administrator step)", program.display()));
+        }
         if let Some(file) = &stale_record {
             plan.push(format!("{} (the record of a desktop app that is gone)", file.display()));
         }
@@ -629,7 +944,14 @@ mod platform {
         }
 
         let mut left = Vec::new();
-        // The firewall first: it is the step that may need someone at the screen.
+        // The steps that may need someone at the screen come first.
+        if let Some(program) = &watchdog {
+            let command = watchdog_command(program, options.purge);
+            match run_elevated(&command) {
+                Ok(()) => println!("✅ The primary's watchdog removed."),
+                Err(why) => left.push(format!("the primary's watchdog: {why}; an administrator removes it with, in PowerShell: {command}")),
+            }
+        }
         let command = firewall_command(&rule_dirs);
         match run_elevated(&command) {
             Ok(()) => println!("✅ Firewall: this install's mDNS rules removed."),
@@ -822,6 +1144,13 @@ mod tests {
 
     use super::*;
 
+    #[cfg(not(windows))]
+    #[test]
+    fn the_kept_watchdog_is_named_with_how_to_remove_it() {
+        let line = kept_watchdog_line(Path::new("/lib/watchdog"));
+        assert!(line.starts_with("Kept: ") && line.contains("sudo /lib/watchdog uninstall)"), "{line}");
+    }
+
     #[test]
     fn a_typographic_quote_in_a_path_cannot_end_the_string() {
         for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
@@ -909,6 +1238,8 @@ mod tests {
             "ragon-search.exe",
             "ragon-fetch.exe",
             "ragon-code.exe",
+            "ragon-rescue.exe",
+            "ragon-primary-watchdog.exe",
             "codex-windows-sandbox-setup.exe",
             "codex-command-runner.exe",
             "ragon.exe.old",
@@ -921,7 +1252,7 @@ mod tests {
             assert!(!is_release_file(name, &files), "{name}");
         }
         let files = release_files("");
-        for name in ["ragon", "ragon-docs", "ragon-signal", ".ragon.new", ".ragon-search.update"] {
+        for name in ["ragon", "ragon-docs", "ragon-signal", "ragon-rescue", ".ragon.new", ".ragon-search.update"] {
             assert!(is_release_file(name, &files), "{name}");
         }
         assert!(!is_release_file("VERSION", &files));
@@ -935,6 +1266,15 @@ mod tests {
         assert!(command.contains("$Program.StartsWith($_, 'OrdinalIgnoreCase')"));
         assert!(command.ends_with("Remove-NetFirewallRule -ErrorAction Stop"));
         assert!(!command.contains('\n'), "one line, to paste");
+    }
+
+    #[test]
+    fn the_watchdog_command_quotes_the_program_and_fails_when_it_does() {
+        let program = Path::new(r"C:\Program Files\O'Brien\ragon-primary-watchdog.exe");
+        let line = r"& 'C:\Program Files\O''Brien\ragon-primary-watchdog.exe' uninstall";
+        let fails = "; if ($LASTEXITCODE) { throw 'it was not removed' }";
+        assert_eq!(watchdog_command(program, false), format!("{line}{fails}"));
+        assert_eq!(watchdog_command(program, true), format!("{line} --purge{fails}"));
     }
 
     #[test]
@@ -1091,6 +1431,22 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(bin.join("ragon"), "client").unwrap();
+        std::fs::write(bin.join(crate::update::DESTINATION_LOCK_FILE), "").unwrap();
+        let log_dir = home.join(".local/state/dreamference");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(log_dir.join("install-20261222-000000.log"), "").unwrap();
+        std::fs::create_dir_all(log_dir.join("logs")).unwrap();
+        std::fs::write(log_dir.join("log-salt"), "").unwrap();
+        std::fs::write(log_dir.join("logs/admin.log"), "").unwrap();
+        let install = bin.parent().unwrap();
+        for relative in [
+            "lib/ragon-docs", "models/snowflake-arctic-embed-m-v2.0-int8",
+            "models/rapidocr-3.9.2", "indexers",
+        ] {
+            let path = install.join(relative);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("runtime"), "").unwrap();
+        }
         std::fs::write(bin.parent().unwrap().join("VERSION"), "0.9.10\n").unwrap();
         symlink(bin.join("ragon"), home.join(".local/bin/ragon")).unwrap();
         let script = format!(
@@ -1101,6 +1457,7 @@ mod tests {
         std::fs::set_permissions(venv_bin.join("ragon-admin"), std::fs::Permissions::from_mode(0o755)).unwrap();
         symlink(venv_bin.join("ragon-admin"), home.join(".local/bin/ragon-admin")).unwrap();
         std::fs::write(home.join(".config/dreamference/node-id"), "node-1\n").unwrap();
+        std::fs::write(home.join(".config/dreamference/joins-cluster"), "").unwrap();
         std::fs::write(home.join(".cache/dreamference/models/weights.bin"), "w").unwrap();
         std::fs::write(home.join(".ragon/config.toml"), "c").unwrap();
         (home, bin)
@@ -1109,25 +1466,59 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn uninstall_node_takes_down_the_node_and_leaves_the_weights_and_settings() {
-        if std::env::var_os("RAGON_VENV").is_some() {
-            return;
-        }
         let (home, bin) = node_home("clean", "no such command");
         let options = Options { node: true, yes: true, ..Options::default() };
         assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
         let log = std::fs::read_to_string(home.join("admin.log")).unwrap();
-        assert_eq!(log, "night disable\nnode disable\nserver stop\nserver remove\n");
+        assert_eq!(log, "node door --remove --yes\nnight disable\nnode disable\nserver stop\nserver remove\n");
         std::fs::remove_file(home.join("admin.log")).unwrap();
         assert_eq!(tree(&home), [".cache/dreamference/models/weights.bin", ".ragon/config.toml"]);
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// The watchdog goes before the services that it would start again, through its own uninstall.
+    #[cfg(unix)]
+    #[test]
+    fn the_primarys_watchdog_is_removed_first_and_one_that_stays_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        for (name, purge, code) in [("watched", false, 0), ("watched-purge", true, 0), ("watched-stays", false, 1)] {
+            let (home, bin) = node_home(name, "no such command");
+            let sudo = home.join("sudo");
+            let log = home.join("admin.log");
+            std::fs::write(&sudo, format!("#!/bin/sh\necho \"sudo $*\" >> '{}'\nexit {code}\n", log.display())).unwrap();
+            std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let options = Options { node: true, yes: true, purge, ..Options::default() };
+            let watchdog = (sudo, PathBuf::from("/lib/watchdog"));
+            assert_eq!(run_with_watchdog(&home, &options, &bin, watchdog), code, "{name}");
+            let log = std::fs::read_to_string(log).unwrap();
+            let first = if purge { "sudo -n /lib/watchdog uninstall --purge\n" } else { "sudo -n /lib/watchdog uninstall\n" };
+            assert!(log.starts_with(&format!("{first}node door --remove")), "{log}");
+            assert!(!bin.join("ragon").exists(), "the rest goes all the same");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    /// Without `--node` it may be another account's: only root can read whose node it watches (#1698).
+    #[cfg(unix)]
+    #[test]
+    fn a_client_of_another_account_leaves_the_primarys_watchdog_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        for purge in [false, true] {
+            let (home, bin) = client_home(&format!("watchdog-{purge}"));
+            let (sudo, log) = (home.join("sudo"), home.join("sudo.log"));
+            std::fs::write(&sudo, format!("#!/bin/sh\necho \"sudo $*\" >> '{}'\n", log.display())).unwrap();
+            std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let options = Options { yes: true, purge, ..Options::default() };
+            assert_eq!(run_with_watchdog(&home, &options, &bin, (sudo, PathBuf::from("/lib/watchdog"))), 0);
+            assert_eq!(std::fs::read_to_string(&log).ok(), None, "sudo was asked, purge: {purge}");
+            assert!(!bin.join("ragon").exists(), "the client goes all the same");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn uninstall_node_finishes_when_a_service_will_not_stop_and_says_which() {
-        if std::env::var_os("RAGON_VENV").is_some() {
-            return;
-        }
         let (home, bin) = node_home("fails", "server remove");
         let options = Options { node: true, yes: true, ..Options::default() };
         assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 1, "a service that would not go is not a clean exit");
@@ -1136,12 +1527,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// sudo refused: what is left names a command that needs nothing the uninstall removes.
+    #[cfg(unix)]
+    #[test]
+    fn a_door_that_stays_is_named_with_a_command_that_works_without_ragon() {
+        let (home, _) = node_home("door", "node door --remove");
+        let left = stop_node(&home.join(".local/share/dreamference/venv/bin/ragon-admin"), false);
+        let log = std::fs::read_to_string(home.join("admin.log")).unwrap();
+        assert!(log.ends_with("server stop\nserver remove\n"), "the other services stop all the same: {log}");
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].contains("port 443") && left[0].ends_with(DOOR_BY_HAND), "{left:?}");
+        assert!(!DOOR_BY_HAND.contains("ragon-admin") && !DOOR_BY_HAND.contains("python"));
+    }
+
+    /// `--yes` asks nothing, so the door's removal is told not to wait for sudo's password.
+    #[cfg(unix)]
+    #[test]
+    fn the_doors_removal_waits_for_a_password_only_without_yes() {
+        let (home, _) = node_home("ask", "");
+        let admin = home.join(".local/share/dreamference/venv/bin/ragon-admin");
+        for (yes, asked) in [(false, "node door --remove\n"), (true, "node door --remove --yes\n")] {
+            assert!(stop_node(&admin, yes).is_empty());
+            let log = std::fs::read_to_string(home.join("admin.log")).unwrap();
+            assert!(log.starts_with(asked), "yes: {yes}: {log}");
+            std::fs::remove_file(home.join("admin.log")).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[cfg(unix)]
     #[test]
     fn without_node_the_client_goes_and_the_node_stays() {
-        if std::env::var_os("RAGON_VENV").is_some() {
-            return;
-        }
         let (home, bin) = node_home("client-only", "");
         let options = Options { yes: true, ..Options::default() };
         assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
@@ -1149,7 +1566,73 @@ mod tests {
         assert!(left.contains(&".config/dreamference/node-id".to_string()), "{left:?}");
         assert!(left.contains(&".local/share/dreamference/venv/bin/ragon-admin".to_string()), "{left:?}");
         assert!(!left.iter().any(|f| f.ends_with("ragon/bin/ragon")), "{left:?}");
+        assert!(bin.join(crate::update::DESTINATION_LOCK_FILE).is_file());
+        assert!(home.join(".local/state/dreamference/install-20261222-000000.log").is_file());
+        assert!(bin.parent().unwrap().join("lib/ragon-docs/runtime").is_file());
+        assert!(home.join(".local/state/dreamference/logs/admin.log").is_file());
         assert!(!home.join("admin.log").exists(), "no service was touched");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A client as install.sh leaves it (tracker #700): the binary, `VERSION`, its link and
+    /// `~/.ragon` with a session in it.
+    #[cfg(unix)]
+    fn client_home(name: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::symlink;
+        let home = std::env::temp_dir().join(format!("ragon-uninstall-client-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let bin = home.join(".local/share/dreamference/ragon/bin");
+        for dir in [&bin, &home.join(".local/bin"), &home.join(".ragon/sessions")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(bin.join("ragon"), "client").unwrap();
+        std::fs::write(bin.parent().unwrap().join("VERSION"), "0.9.12\n").unwrap();
+        symlink(bin.join("ragon"), home.join(".local/bin/ragon")).unwrap();
+        std::fs::write(home.join(".ragon/config.toml"), "c").unwrap();
+        std::fs::write(home.join(".ragon/sessions/one.jsonl"), "{}").unwrap();
+        (home, bin)
+    }
+
+    /// Uninstall also takes a primary's CA out of the real system store, with sudo: a test must
+    /// not reach that on a machine that has one.
+    #[cfg(unix)]
+    fn this_machine_trusts_a_primary() -> bool {
+        crate::remote_join::system_store().as_ref().and_then(crate::remote_join::untrust_lines).is_some()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn purge_removes_the_ragon_home_and_without_it_the_home_stays() {
+        if this_machine_trusts_a_primary() {
+            return;
+        }
+        for purge in [false, true] {
+            let (home, bin) = client_home(&format!("purge-{purge}"));
+            let options = Options { purge, yes: true, ..Options::default() };
+            assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
+            assert!(!bin.join("ragon").exists(), "the client goes either way");
+            assert!(std::fs::symlink_metadata(home.join(".local/bin/ragon")).is_err(), "so does its link");
+            let kept: &[&str] = if purge { &[] } else { &[".ragon/config.toml", ".ragon/sessions/one.jsonl"] };
+            assert_eq!(tree(&home), kept, "purge: {purge}");
+            assert_eq!(home.join(".ragon").exists(), !purge);
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_nobody_to_ask_and_no_yes_nothing_is_removed() {
+        use std::io::IsTerminal;
+        // Run by hand in a terminal this would prompt; CI and the build queue give it none.
+        if std::io::stdin().is_terminal() || this_machine_trusts_a_primary() {
+            return;
+        }
+        let (home, bin) = client_home("unasked");
+        let before = tree(&home);
+        let options = Options { purge: true, ..Options::default() };
+        assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 1);
+        assert_eq!(tree(&home), before);
+        assert!(std::fs::symlink_metadata(home.join(".local/bin/ragon")).is_ok(), "the link stays");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

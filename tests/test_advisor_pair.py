@@ -1,5 +1,7 @@
 """The advisor pair finds and trusts its peer through the node pairing; the link is encrypted ssh."""
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -69,6 +71,33 @@ def test_paired_box_is_trusted_by_name_and_id_with_its_existing_key(home: Path) 
     assert peer.node == NODE
     assert peer.identity == NodePairing.key_path()
     assert pair().trust(NODE).node == NODE
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="ssh-keygen hashes the names")
+def test_a_host_key_pinned_under_a_hashed_name_is_trusted_and_only_for_its_node(home: Path) -> None:
+    """`HashKnownHosts yes`, the default on Debian and Ubuntu, stores a hash of the name."""
+    pair_node(home, NODE, "box-one", pin=False)
+    pair_node(home, OTHER, "box-two", pin=False)
+    key = home / "host-key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+    known = home / "nodes" / "known_hosts"
+    known.write_text(f"{NodePairing.host_alias(NODE)} {key.with_suffix('.pub').read_text()}")
+    # Windows' `ssh-keygen -H` never ends when its output is a pipe.
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    subprocess.run(["ssh-keygen", "-q", "-H", "-f", known], check=True, **quiet)
+    assert known.read_text().startswith("|1|") and NODE not in known.read_text()
+
+    assert pair().trust("box-one").node == NODE
+    assert pair().link_argv("box-one")[-1] == "advisor-pair"
+    with pytest.raises(PairRefusedError, match="no pinned host key"):
+        pair().trust("box-two")
+
+
+def test_a_pinned_name_without_a_key_does_not_trust(home: Path) -> None:
+    pair_node(home, NODE, "box-one", pin=False)
+    (home / "nodes" / "known_hosts").write_text(f"{NodePairing.host_alias(NODE)}\n\n")
+    with pytest.raises(PairRefusedError, match="host key"):
+        pair().trust("box-one")
 
 
 def test_link_command_is_strict_ssh_with_the_pairing_key_and_pinned_hosts(home: Path) -> None:

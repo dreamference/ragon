@@ -1,0 +1,37 @@
+name: Landing required CI
+
+on:
+  pull_request:
+    branches: ["next/0.9.12"]
+  merge_group:
+    branches: ["next/0.9.12"]
+    types: [checks_requested]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  required-jobs:
+    name: Landing required jobs
+    runs-on: ubuntu-latest
+    # The engine jobs may take 60 minutes each, after a wait for a runner. The step below gives them 70.
+    timeout-minutes: 72
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # A merge group may hold many commits, and its base has to be there to see what the group changes.
+          fetch-depth: 0
+          sparse-checkout: /scripts/required_ci_jobs.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Require every landing job on this head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The Actions API finds PR runs by the source SHA and queue runs by the group SHA. Which merge a run
+          # tested is in its title, so the check also gets the merge that this event tests.
+          PROOF_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: |
+          python3 scripts/required_ci_jobs.py landing --repo "$GITHUB_REPOSITORY" --head "$PROOF_HEAD" --event "$GITHUB_EVENT_NAME" --base "$BASE_SHA" --merge "$GITHUB_SHA" ${PULL_REQUEST:+--pull-request "$PULL_REQUEST"} --wait-seconds 4200

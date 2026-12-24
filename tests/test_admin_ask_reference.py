@@ -4,6 +4,7 @@ import importlib.util
 import json
 import pathlib
 import re
+import sys
 from types import ModuleType
 from typing import Any, Final
 
@@ -49,7 +50,8 @@ def catalogue() -> dict[str, Any]:
     return json.loads(POLICY.read_text(encoding="utf-8"))["adminActions"]
 
 
-def test_the_committed_reference_is_the_generated_one(generator):
+def test_the_committed_reference_is_the_generated_one(generator, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")  # the reference describes a Linux node
     assert generator.generate() == REFERENCE.read_text(encoding="utf-8"), (
         "ragon-rs/web/admin-reference.json is out of date: run "
         "`.venv/bin/python scripts/gen_admin_ask_reference.py`"
@@ -70,7 +72,8 @@ def test_the_published_reference_ids_are_the_reference_s_own(generator):
     assert repeated <= set(ids["actions"]), repeated - set(ids["actions"])
 
 
-def test_every_cli_command_path_is_in_the_reference(generator, reference):
+def test_every_cli_command_path_is_in_the_reference(generator, reference, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")  # the reference describes a Linux node
     paths = [entry["path"] for entry in generator.command_paths()]
     assert paths, "the parser walk found no command"
     assert [entry["path"] for entry in reference["cli"]] == paths

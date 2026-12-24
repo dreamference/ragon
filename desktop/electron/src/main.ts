@@ -13,6 +13,7 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import * as knowledge from "./knowledge";
 import * as projectFolders from "./projectfolders";
@@ -23,7 +24,8 @@ import { CHANNEL_CHUNK_ACK, CHANNEL_FOR_VIEW, CHANNEL_FROM_VIEW, FAILED, Reassem
 import { advise, advisorStatus } from "./advisor";
 import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
-import { auditPreview, type WorkTarget } from "./args";
+import { auditPreview, linkTarget, type WorkTarget } from "./args";
+import { AutomationReports } from "./automation-reports";
 import {
   AUDIT_INSTALL_OBSERVERS_SCRIPT,
   AUDIT_READ_SNAPSHOT_SCRIPT,
@@ -34,7 +36,7 @@ import {
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
-import { codexHome, findAdminTool, findRagon } from "./bridge";
+import { codexHome, findAdminTool, findRagon, remoteSessionsEnabled } from "./bridge";
 import { desktopFileEdit, FileEdits } from "./file-edit";
 import { officePreview } from "./office";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
@@ -44,10 +46,12 @@ import * as handoff from "./handoff";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
 import { runRagon } from "./account";
-import { automationsRequest, closeLocalWebSession, localWebSession } from "./automations";
+import { automationsRequest, closeLocalWebSession, localWebSession, scheduledViewEnabled } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
+import { isControllerAction, RemoteSessions } from "./remote-sessions";
+import { followRemoteSwitch } from "./remote-switch";
 import { AppServer } from "./server";
 import { programOnPath } from "./platform";
 import { SshProject, sshProjectsEnabled, sshProjectTarget } from "./ssh-project";
@@ -61,25 +65,29 @@ import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
-import { Nodes, statusText } from "./nodes";
-import { RemoteAwake, remoteSessionsEnabled, watchExternalPower } from "./remote-awake";
+import { Nodes, installQuestion, saveInstallKind, statusText } from "./nodes";
+import { RemoteAwake, watchExternalPower } from "./remote-awake";
+import { SshConnections } from "./ssh-connections";
+import { isWorkingFolder, listSnapshots, requireDeskWork, snapshotsForTask, undo as deskUndo } from "./desk-undo";
+import { createCloudTask, listCloudEnvironments, listCloudTasks, readCloudTask } from "./cloud-tasks";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
 import { TerminalMirror } from "./terminal-mirror";
 import { WindowSession, cascade, follow } from "./window-state";
 import * as worktree from "./worktree";
-import { installMenu, installTray, type MenuCommand, keepAwake, notify, showContextMenu, updateTray } from "./shell";
+import { installMenu, installTray, type MenuCommand, keepAwake, notify, setMenuLanguage, showAppMenu, showContextMenu, updateTray } from "./shell";
 import { Notices } from "./notices";
 import { SyncHost } from "./sync-host";
 import { transcribe } from "./voice";
 import { Previews } from "./preview";
 import { disableRecall, enableRecall, pruneRecall, recallIndex, recallOn, writeRecall } from "./recall";
 import { PetStatus, fitPet, openPet, petImage, type PetSize, type PetState } from "./pet";
-import { DEFAULT_SHORTCUT, RecentQuestions, accelerator, openQuick, placeQuick, quickPrompt, quickSize, shortcutsWork, type QuickStatus } from "./quick";
+import { DEFAULT_SHORTCUT, RecentQuestions, accelerator, openQuick, placeQuick, quickProblem, quickPrompt, quickSize, shortcutsWork, type QuickStatus } from "./quick";
 import type { SiteChoice } from "./preview-rules";
 import { openWork } from "./work";
 import { themeChoice, windowColours, type Theme } from "./theme";
+import { releaseVersion } from "./version";
 
 export interface MainOptions {
   /** What `ragon app` asked for: Work with a folder or thread, or `null` for Ask. */
@@ -138,8 +146,9 @@ export async function main(options: MainOptions): Promise<void> {
   const show = options.audit === null && !process.env.RAGON_HIDDEN;
 
   const prefs = new Prefs(app.getPath("userData"));
-  const remoteAwake = new RemoteAwake(options.audit === null && remoteSessionsEnabled(codexHome()), watchExternalPower);
+  const remoteAwake = new RemoteAwake(() => options.audit === null && remoteSessionsEnabled(codexHome()), watchExternalPower);
   remoteAwake.setPreference(prefs.read().keepRemoteAwake === true);
+  const sshConnections = new SshConnections(app.getPath("home"), prefs);
   // The theme (theme.ts): the preference is nativeTheme's source before any window opens, so the
   // first paint, the native menus and the page's media query all have it.
   nativeTheme.themeSource = themeChoice(prefs.read().theme);
@@ -200,6 +209,7 @@ export async function main(options: MainOptions): Promise<void> {
     if (message.channel === "work://exit") {
       mcpSignin.reset();
       syncHost?.stop();
+      remoteSessions.closeAll();
       hub.reset();
       terminals.clear();
       sendTerminals();
@@ -218,7 +228,7 @@ export async function main(options: MainOptions): Promise<void> {
         keepAwake(busy && prefs.read().preventSleep !== false);
       },
     },
-    { bundledOnly: options.audit !== null && app.isPackaged },
+    { bundledOnly: options.audit !== null && app.isPackaged, appVersion: releaseVersion(app.getVersion(), resourcesPath()) },
   );
   // The app as a sync host (sync-host.ts, specs/DREAMFERENCE_RAGON_SYNC.md §18): while this device is
   // paired and its agent has found the hub, another device follows the turns of this app-server and
@@ -289,6 +299,7 @@ export async function main(options: MainOptions): Promise<void> {
     });
     win.on("closed", () => {
       closeSshProject(id);
+      remoteSessions.close(id);
       appWindows.delete(id);
       hub.close(key);
       sendWindows();
@@ -317,7 +328,7 @@ export async function main(options: MainOptions): Promise<void> {
       }
       return existing;
     }
-    return openWindow({ kind: "full", view, target: link ? { cwd: link.cwd, thread: link.thread } : undefined });
+    return openWindow({ kind: "full", view, target: link });
   };
   /** Shows a thread: the window whose composer it is, brought forward, or the most recent full window. */
   const showThread = (thread: string | null) => {
@@ -489,7 +500,7 @@ export async function main(options: MainOptions): Promise<void> {
   // Quick Entry (quick.ts, DESKTOP_PARITY_CLAUDE §4.2): the box, made the first time it is asked for
   // and hidden, not closed, after; the system-wide shortcut while Settings › General has it on.
   let quick: BrowserWindow | null = null;
-  let quickStatus: QuickStatus = { on: false, shortcut: DEFAULT_SHORTCUT, registered: false, problem: null };
+  let quickStatus: QuickStatus = { on: false, shortcut: DEFAULT_SHORTCUT, registered: false, problem: null, code: null };
   const hideQuick = () => {
     if (quick && !quick.isDestroyed() && quick.isVisible()) quick.hide();
   };
@@ -515,20 +526,20 @@ export async function main(options: MainOptions): Promise<void> {
     const stored = prefs.read();
     globalShortcut.unregisterAll();
     const shortcut = typeof stored.quickEntryShortcut === "string" && stored.quickEntryShortcut ? stored.quickEntryShortcut : DEFAULT_SHORTCUT;
-    quickStatus = { on: stored.quickEntry === true, shortcut, registered: false, problem: null };
+    quickStatus = { on: stored.quickEntry === true, shortcut, registered: false, problem: null, code: null };
     if (!quickStatus.on) return;
     const keys = accelerator(shortcut);
     if (!keys) {
-      quickStatus.problem = `${shortcut} cannot be a system-wide shortcut: use Ctrl, Alt or Super with a letter, a digit, a function key or Space.`;
+      Object.assign(quickStatus, quickProblem("keys", shortcut));
     } else if (!shortcutsWork()) {
-      quickStatus.problem = "On a Wayland session an app cannot take a system-wide shortcut: bind `xdg-open ragon://quick` to a key in your desktop's keyboard settings instead.";
+      Object.assign(quickStatus, quickProblem("wayland", shortcut));
     } else {
       try {
         quickStatus.registered = globalShortcut.register(keys, toggleQuick);
       } catch (error) {
         quickStatus.problem = error instanceof Error ? error.message : String(error);
       }
-      if (!quickStatus.registered && !quickStatus.problem) quickStatus.problem = `${shortcut} is taken by another app or by the desktop: choose another.`;
+      if (!quickStatus.registered && !quickStatus.problem) Object.assign(quickStatus, quickProblem("taken", shortcut));
     }
   };
   /** What the box may ask for; nothing else of the app's channel answers it. */
@@ -578,6 +589,17 @@ export async function main(options: MainOptions): Promise<void> {
   installTray(path.join(__dirname, "..", "..", "icons"), { ...actions, quickQuestion: toggleQuick });
   syncNight();
   setInterval(syncNight, 120_000).unref();
+  if (options.audit === null) {
+    const reports = new AutomationReports({
+      enabled: () => scheduledViewEnabled(codexHome()),
+      read: async (route) => {
+        const home = codexHome();
+        return home ? automationsRequest(home, app.getPath("home"), "GET", route, undefined, renewSignIn) : {};
+      },
+      show: (report) => notify(windows(), { title: report.title, body: report.body, always: true }, () => showView("work", linkTarget(`ragon://automations/${report.run_id}`))),
+    });
+    setInterval(() => void reports.look(), 30_000).unref();
+  }
 
   // The one channel from the page.
   const fromView = new Reassembler();
@@ -613,6 +635,18 @@ export async function main(options: MainOptions): Promise<void> {
     const ragon = findRagon(resourcesPath());
     if (!ragon || countsAsOn(await airgappedLevel(ragon, thread, cwd))) throw new Error(MCP_SIGNIN_BLOCKED);
   }, (url) => shell.openExternal(url));
+  const remoteSessions = new RemoteSessions(
+    codexHome,
+    () => offline(null, "remote sessions"),
+    (id, payload) => {
+      const window = windowFor(id);
+      if (window) send(window, { channel: "remote-sessions://event", payload });
+    },
+    options.audit === null,
+  );
+  followRemoteSwitch({
+    enabled: () => remoteSessionsEnabled(codexHome()), awake: remoteAwake, sessions: remoteSessions, sshProjects, closeSshProject, server,
+  });
   /** Preview tabs (preview.ts): their rules read Settings › Browser and the thread's air-gap level. */
   const previews = new Previews(
     (target, event) => send(target, { channel: "preview://event", payload: event }),
@@ -621,15 +655,219 @@ export async function main(options: MainOptions): Promise<void> {
       const sites = (typeof stored.previewSites === "object" && stored.previewSites !== null && !Array.isArray(stored.previewSites) ? stored.previewSites : {}) as Record<string, SiteChoice>;
       return { sites, devTools: stored.previewDevTools === true };
     },
-    async (thread) => {
+    async (thread, cwd) => {
       const ragon = findRagon(resourcesPath());
-      return ragon ? countsAsOn(await airgapped(ragon, thread)) : false;
+      return ragon ? countsAsOn(await airgappedLevel(ragon, thread, cwd)) : false;
     },
   );
-  let editors: Editor[] | null = null;
   /** Settings › Node: the last list the window was given, whose choices alone it may send back. */
   const nodes = new Nodes();
   const tasks = new Tasks((event) => deliver({ channel: "task://event", payload: event }));
+  const adminSession = new AdminSession(codexHome, app.getPath("home"));
+  const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
+  const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin, stopServer: () => server.stop() };
+  const handle = createMessageHandler({
+    accountIpc, adminForwarder, adminSession, appWindows, hub, offline, openWindow, newWindow,
+    paintTheme, petStatus, prefs, previews, nodes, server, session, showThread, syncHost, tasks, terminals,
+    send, sendPet, sendTerminals, sendWindows, syncNight, syncPet, syncQuick, syncRecall,
+    quickStatus: () => quickStatus, saveWindowState: options.audit === null, renewSignIn,
+    startupAudit: options.audit !== null, sshProjects, closeSshProject, sshConnections, mcpSignin, remoteAwake, remoteSessions,
+  });
+
+  // The system's theme changed, or the preference did (themeSource): every window repaints its own
+  // background and the overlay's symbols, and each page, the pet's included, is told (theme.ts).
+  // Electron on Linux does not always pass a system change on to the page's media query, so the
+  // message, not the query, is what the page follows.
+  nativeTheme.on("updated", paintTheme);
+
+  // A second instance (the single-instance lock hands it over), or a `ragon://` link: show what it
+  // asked for in the most recent window, or in a new one when none is open; never a second app.
+  app.on("second-instance", (_event, argv, _cwd, data) => {
+    const extra = (data as { argv?: string[] } | undefined)?.argv ?? argv.slice(1);
+    const asked = require("./args").workTarget(extra) as WorkTarget | null;
+    // `ragon://quick`: the box, as the shortcut opens it (a Wayland desktop's own key binding).
+    if (asked?.page === "quick") return toggleQuick();
+    if (asked) showView("work", asked);
+    else showView("ask");
+  });
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    const asked = require("./args").linkTarget(url) as WorkTarget;
+    if (asked.page === "quick") return toggleQuick();
+    showView("work", asked);
+  });
+  app.on("window-all-closed", () => {
+    tasks.stopAll();
+    server.stop();
+    app.quit();
+  });
+  app.on("before-quit", (event) => {
+    remoteAwake.setPreference(false);
+    syncHost?.stop();
+    remoteSessions.closeAll();
+    closeLocalWebSession();
+    server.stop();
+    // The timer exits directly after evaluating the verdict. An ordinary quit skips that check.
+    if (options.audit !== null) {
+      event.preventDefault();
+      console.error("ragon-app: audit: quit before the startup verdict");
+      tasks.stopAll();
+      app.exit(1);
+    }
+  });
+  // Incognito questions open when the app quits, or left by one that crashed, are deleted
+  // (DESKTOP_PARITY_CLAUDE §4.3); never in the audit's session, which touches no question.
+  const sweep = () => {
+    try {
+      server.incognito("sweep");
+    } catch {
+      // No home folder: no Ask folders either.
+    }
+  };
+  if (options.audit === null) {
+    sweep();
+    app.on("will-quit", sweep);
+  }
+  // Node's own teardown, after the last window and before the process ends, waits for every file-system
+  // request still pending, and a read a macOS folder-access prompt holds never ends: the main process
+  // stayed alive, windowless, after SIGTERM (a Mac test), past the fallback below. With such a
+  // read pending, the app ends here, at the last moment JavaScript runs, without that teardown.
+  const hardExit = () => process.kill(process.pid, "SIGKILL");
+  app.on("will-quit", () => {
+    if (userFs.pendingCalls() > 0) hardExit();
+  });
+  // A SIGTERM (logging out, `kill`, a service manager) or a Ctrl+C in the terminal that started the
+  // app quits it as the menu's Quit does, the agent's server and the tasks with it; a quit that has
+  // not finished within five seconds (on a Mac one stopped the server and left the window open)
+  // ends the app regardless.
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.on(signal, () => {
+      tasks.stopAll();
+      server.stop();
+      setTimeout(() => (userFs.pendingCalls() > 0 ? hardExit() : app.exit(0)), 5_000);
+      app.quit();
+    });
+  }
+
+  // The e2e's stand-in for a folder-access prompt nobody answers: a read of a FIFO no one writes,
+  // which holds a libuv worker for good (app.e2e.ts, "quits while a read hangs").
+  if (process.env.RAGON_TEST_PENDING_READ) void userFs.readText(process.env.RAGON_TEST_PENDING_READ).catch(() => {});
+
+  // The windows open when the app last quit, where they were (window-state.ts), then the one
+  // `ragon app` asked for: no argument opens Ask, a folder, a thread or `--work` open Work, in the most
+  // recent window. The audit's session opens one hidden window and no other.
+  const restored = options.audit === null ? session.restored() : [];
+  for (const [index, saved] of restored.entries()) {
+    const last = index === restored.length - 1;
+    openWindow({ kind: "full", view: last ? (options.work ? "work" : "ask") : saved.view, bounds: saved.bounds, maximized: saved.maximized, target: last ? options.work ?? undefined : undefined });
+  }
+  if (restored.length === 0) showView(options.work ? "work" : "ask", options.work ?? undefined);
+  // The pet, when Settings › Pets has it on (never in the egress audit's session).
+  if (options.audit === null) syncPet();
+  // Earlier questions (recall.ts): the skill and the copies' folder as Settings › Memories says.
+  if (options.audit === null) syncRecall();
+  // Quick Entry's shortcut, when Settings › General has it on (never in the audit's session).
+  if (options.audit === null) syncQuick();
+  if (options.audit !== null) {
+    let serverStarted = true;
+    try {
+      server.start();
+    } catch (error) {
+      serverStarted = false;
+      console.error(`ragon-app: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // The preview tab under audit: the audit's page in a preview, laid over the (hidden) window as a tab would be.
+    const page = auditPreview();
+    const host = recent(["full"]);
+    if (page && host) {
+      void previews.open(host, "audit", page, null).then(() => previews.place("audit", { x: 0, y: 0, width: 800, height: 600 }, true))
+        .catch((error) => console.error(`ragon-app: the audit's preview: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    setTimeout(() => {
+      void (async () => {
+        const target = recent(["full"]) ?? windows()[0] ?? null;
+        let snapshot: unknown = null;
+        if (target && !target.webContents.isDestroyed()) {
+          try {
+            snapshot = await Promise.race([
+              target.webContents.executeJavaScript(AUDIT_READ_SNAPSHOT_SCRIPT),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000)),
+            ]);
+          } catch {
+            snapshot = null;
+          }
+        }
+        const inspected = mergeAuditSnapshot(auditPageProblems, snapshot);
+        // Quits 0 only when the window still has .composer mounted, recorded no uncaught page errors,
+        // and shook hands with the bundled server (audit.ts).
+        const verdict = auditVerdict({
+          serverStarted,
+          composerMounted: inspected.composerMounted,
+          handshakeDone: server.ready,
+          pageProblems: inspected.pageProblems,
+          serverExit: server.running ? null : server.lastExit,
+        });
+        for (const problem of verdict.problems) console.error(`ragon-app: audit: ${problem}`);
+        server.stop();
+        if (verdict.code === 0) console.log("ragon-app: startup audit passed");
+        app.exit(verdict.code);
+      })();
+    }, options.audit * 1000);
+  }
+}
+
+interface MessageHandlerContext {
+  accountIpc: AccountIpc;
+  adminForwarder: AdminForwarder;
+  adminSession: Pick<AdminSession, "clear">;
+  appWindows: Map<number, AppWindow>;
+  hub: WindowHub;
+  offline: (thread: string | null, what: string, cwd?: string | null) => Promise<void>;
+  openWindow: (opening: Opening) => BrowserWindow;
+  newWindow: (from: BrowserWindow, view?: View) => void;
+  paintTheme: () => void;
+  petStatus: PetStatus;
+  prefs: Prefs;
+  previews: Previews;
+  nodes: Nodes;
+  server: AppServer;
+  session: WindowSession;
+  showThread: (thread: string | null) => void;
+  syncHost: Pick<SyncHost, "start"> | null;
+  tasks: Tasks;
+  terminals: TerminalMirror;
+  send: (target: BrowserWindow, message: ForView) => void;
+  sendPet: () => void;
+  sendTerminals: () => void;
+  sendWindows: () => void;
+  syncNight: () => void;
+  syncPet: () => void;
+  syncQuick: () => void;
+  syncRecall: () => void;
+  quickStatus: () => QuickStatus;
+  saveWindowState: boolean;
+  renewSignIn: () => Promise<void>;
+  /** The startup audit's session, which opens no SSH project. */
+  startupAudit: boolean;
+  /** Each window's SSH project, by the window's web contents id. */
+  sshProjects: Map<number, SshProject>;
+  closeSshProject: (id: number) => void;
+  sshConnections: SshConnections;
+  mcpSignin: McpSignin;
+  remoteAwake: Pick<RemoteAwake, "available" | "setPreference">;
+  /** This app's own connections to other paired computers (remote-sessions.ts). */
+  remoteSessions: Pick<RemoteSessions, "closeAll" | "handle">;
+}
+
+/** The full-window IPC router. Electron's listener supplies the verified sender window. */
+export function createMessageHandler({
+  accountIpc, adminForwarder, adminSession, appWindows, hub, offline, openWindow, newWindow,
+  paintTheme, petStatus, prefs, previews, nodes, server, session, showThread, syncHost, tasks, terminals,
+  send, sendPet, sendTerminals, sendWindows, syncNight, syncPet, syncQuick, syncRecall,
+  quickStatus, saveWindowState, renewSignIn,
+  startupAudit, sshProjects, closeSshProject, sshConnections, mcpSignin, remoteAwake, remoteSessions,
+}: MessageHandlerContext) {
+  let editors: Editor[] | null = null;
   /** The worktree root the page read from the agent's config, or `$CODEX_HOME/worktrees`. */
   const worktreeRoot = (root: string | null) => {
     if (root) return worktree.checkWorktreeRoot(root);
@@ -668,27 +906,27 @@ export async function main(options: MainOptions): Promise<void> {
     ];
   };
 
-  const adminSession = new AdminSession(codexHome, app.getPath("home"));
-  const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
-  const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin };
   let handoffInProgress = false;
-  async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
+  return async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
     // Every account/ message goes to the router in ipc-account.ts, which names the ones it answers.
-    if (typeof message.type === "string" && message.type.startsWith("account/")) return accountMessage(message as AccountMessage, accountIpc);
+    if (typeof message.type === "string" && message.type.startsWith("account/")) {
+      if (message.type === "account/signOut" || message.type === "account/signIn") remoteSessions.closeAll();
+      return accountMessage(message as AccountMessage, accountIpc);
+    }
     switch (message.type) {
       case "ssh-project/enabled":
-        return options.audit === null && sshProjectsEnabled(codexHome());
+        return !startupAudit && sshProjectsEnabled(codexHome());
       case "ssh-project/open": {
         const home = codexHome();
-        if (options.audit !== null || !sshProjectsEnabled(home)) throw new Error("SSH projects are disabled.");
+        if (startupAudit || !sshProjectsEnabled(home)) throw new Error("SSH projects are disabled.");
         const { host, cwd } = sshProjectTarget(message.host, message.cwd);
         const ssh = programOnPath("ssh");
         if (!ssh) throw new Error("Install OpenSSH to open an SSH project.");
         const ragon = findRagon(resourcesPath());
         if (!ragon || countsAsOn(await airgapped(ragon, null))) throw new Error("SSH projects require airgapped to be off.");
-        if (!alive(own)) throw new Error("The project window was closed.");
+        if (own.isDestroyed()) throw new Error("The project window was closed.");
         const id = own.webContents.id;
         if (sshProjects.has(id)) throw new Error("Disconnect the current SSH project first.");
         const project = new SshProject(home, (payload) => send(own, { channel: "ssh-project://message", payload }), (payload) => {
@@ -721,14 +959,16 @@ export async function main(options: MainOptions): Promise<void> {
       case "work/start": {
         const started = server.start();
         syncHost?.start();
-        return started;
+        return started.started ? started : { ...started, approve_for_me: await server.approvalReviewStatus() };
       }
+      case "remote-sessions":
+        return isControllerAction(message) ? remoteSessions.handle(own.webContents.id, message) : server.remoteSessions(message);
       case "work/send": {
         // Routed per window, refused when the thread's composer is in another window (windows.ts),
         // then vetted against the policy like every message (server.ts).
         const routed = hub.outgoing(String(own.webContents.id), message.message);
         if (routed.reply) send(own, { channel: "work://message", payload: routed.reply });
-        if (routed.send !== null) await server.send(routed.send);
+        if (routed.send !== null) await server.send(routed.send, message.waited_ms);
         // The page answered a request for the user (an approval): the pet stops waiting on it.
         const sent = message.message as { id?: unknown; method?: unknown; result?: unknown; error?: unknown };
         if (sent && sent.id !== undefined && sent.method === undefined && petStatus.answered(sent.id)) sendPet();
@@ -749,7 +989,7 @@ export async function main(options: MainOptions): Promise<void> {
         const view: View = message.view === "work" ? "work" : "ask";
         if (entry && entry.kind === "full" && entry.view !== view) {
           entry.view = view;
-          if (options.audit === null) session.update(String(own.webContents.id), { view });
+          if (saveWindowState) session.update(String(own.webContents.id), { view });
         }
         hub.show(String(own.webContents.id), typeof message.thread === "string" ? message.thread : null);
         sendWindows();
@@ -783,6 +1023,37 @@ export async function main(options: MainOptions): Promise<void> {
         if (!ragon) throw new Error("ragon is not installed");
         return nodes.list(ragon);
       }
+      case "node/install-question":
+        return installQuestion({
+          platform: process.platform, home: app.getPath("home"), user: os.userInfo().username, env: process.env,
+        });
+      case "node/install-kind":
+        saveInstallKind(app.getPath("home"), message.kind);
+        return null;
+      case "ssh/list":
+        return remoteSessionsEnabled(codexHome()) ? sshConnections.list() : null;
+      case "ssh/update":
+        if (!remoteSessionsEnabled(codexHome())) throw new Error("Remote sessions are switched off.");
+        return sshConnections.update(message.alias, message.choice);
+      case "cloud/environments":
+        return listCloudEnvironments(codexHome(), app.getPath("home"));
+      case "cloud/tasks":
+        return listCloudTasks(codexHome(), app.getPath("home"), message.cursor);
+      case "cloud/create":
+        return createCloudTask(codexHome(), app.getPath("home"), {
+          environmentId: message.environmentId,
+          environmentLabel: message.environmentLabel,
+          branch: message.branch,
+          prompt: message.prompt,
+        });
+      case "cloud/task":
+        return readCloudTask(codexHome(), app.getPath("home"), {
+          id: message.id,
+          environmentId: message.environmentId,
+          environmentLabel: message.environmentLabel,
+          branch: message.branch,
+          prompt: message.prompt,
+        });
       case "status/text": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
@@ -815,7 +1086,7 @@ export async function main(options: MainOptions): Promise<void> {
         return addTask(ragon, message.repo, message.task, message.test, message.on ?? null, message.bestOf ?? null);
       }
       case "night/status":
-        return nightStatus(app.getPath("home"), process.platform, codexHome() ?? undefined);
+        return nightStatus(app.getPath("home"), process.platform, codexHome() ?? undefined, findAdmin());
       case "night/drop": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
@@ -908,7 +1179,7 @@ export async function main(options: MainOptions): Promise<void> {
         return home ? pruneRecall(home, message.keep) : 0;
       }
       case "monitor/status":
-        return monitorChip(fetch, async (fresh) => {
+        return monitorChip(async (fresh) => {
           const home = codexHome();
           return home ? localWebSession(home, fresh, renewSignIn) : null;
         });
@@ -927,12 +1198,12 @@ export async function main(options: MainOptions): Promise<void> {
       }
       case "work/advisor-status": {
         const ragon = findRagon(resourcesPath());
-        return ragon ? advisorStatus(ragon) : { state: "unknown", node: null, level: null };
+        return ragon ? advisorStatus(ragon, { cwd: message.cwd, thread: message.thread }) : { state: "unknown", node: null, level: null };
       }
       case "work/advise": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) return { ok: false, reason: "ragon is not installed" };
-        return advise(ragon, message.question, message.cwd);
+        return advise(ragon, message.question, { cwd: message.cwd, thread: message.thread });
       }
       case "work/airgapped-default": {
         const ragon = findRagon(resourcesPath());
@@ -941,6 +1212,12 @@ export async function main(options: MainOptions): Promise<void> {
         await previews.recheck().catch(() => {});
         return lines;
       }
+      case "app/language":
+        setMenuLanguage(message.locale);
+        return null;
+      case "app/menu":
+        showAppMenu(own, message);
+        return null;
       case "context-menu":
         showContextMenu(own, message);
         return null;
@@ -1094,6 +1371,25 @@ export async function main(options: MainOptions): Promise<void> {
         git.launch(command, args, dir);
         return null;
       }
+      case "desk/undo-list":
+      case "desk/undo": {
+        // "Undo this change" / "Undo the whole task" (DESK_WORK §6.3): `ragon desk undo` in the folder, vetted in desk-undo.ts.
+        const ragon = findRagon(resourcesPath());
+        if (!ragon) throw new Error("ragon is not installed");
+        const home = codexHome();
+        await requireDeskWork(home);
+        const env = home ? { ...process.env, CODEX_HOME: home } : process.env;
+        const window = String(own.webContents.id);
+        const thread = hub.shown(window);
+        const folder = thread ? server.threadFolder(thread) : undefined;
+        if (!thread || hub.owner(thread) !== window || !folder || !await isWorkingFolder([folder], message.dir)) {
+          throw new Error("Undo works only in the task folder of this window's composer");
+        }
+        const userHome = app.getPath("home");
+        if (message.type === "desk/undo-list") return snapshotsForTask(await listSnapshots(ragon, folder, userHome, env), thread);
+        if (message.target !== "task" && message.target !== "change" && message.target !== "back") throw new Error("unknown undo request");
+        return deskUndo(ragon, folder, thread, message.target, userHome, env);
+      }
       case "docs/open": {
         // A citation of the user's documents: the id goes to `ragon docs locate`, the file it names to the system.
         const ragon = findRagon(resourcesPath());
@@ -1200,10 +1496,10 @@ export async function main(options: MainOptions): Promise<void> {
         return null;
       }
       case "preview/open":
-        await previews.open(own, String(message.id), String(message.url), message.thread ?? null);
+        await previews.open(own, String(message.id), String(message.url), message.thread ?? null, message.cwd ?? null);
         return null;
       case "preview/navigate":
-        await previews.navigate(String(message.id), String(message.url), message.thread ?? null);
+        await previews.navigate(String(message.id), String(message.url), message.thread ?? null, message.cwd ?? null);
         return null;
       case "preview/go":
         previews.go(String(message.id), message.step === "forward" ? "forward" : "back");
@@ -1258,7 +1554,7 @@ export async function main(options: MainOptions): Promise<void> {
         return written;
       }
       case "quick/status":
-        return quickStatus;
+        return quickStatus();
       case "window/minimize":
         own.minimize();
         return null;
@@ -1300,7 +1596,6 @@ export async function main(options: MainOptions): Promise<void> {
       case "dialog/open-image": {
         const chosen = await dialog.showOpenDialog(own, { title: "A picture for the pet", properties: ["openFile"], filters: [{ name: "Pictures", extensions: ["png", "gif", "webp", "svg", "jpg", "jpeg"] }] });
         const picked = chosen.canceled ? null : chosen.filePaths[0] ?? null;
-        if (picked) pickedFolders.set(own, picked);
         return picked;
       }
       case "project/knowledge-list":
@@ -1361,147 +1656,7 @@ export async function main(options: MainOptions): Promise<void> {
       default:
         throw new Error(`the app's windows do not send ${(message as { type: string }).type}`);
     }
-  }
-
-  // The system's theme changed, or the preference did (themeSource): every window repaints its own
-  // background and the overlay's symbols, and each page, the pet's included, is told (theme.ts).
-  // Electron on Linux does not always pass a system change on to the page's media query, so the
-  // message, not the query, is what the page follows.
-  nativeTheme.on("updated", paintTheme);
-
-  // A second instance (the single-instance lock hands it over), or a `ragon://` link: show what it
-  // asked for in the most recent window, or in a new one when none is open; never a second app.
-  app.on("second-instance", (_event, argv, _cwd, data) => {
-    const extra = (data as { argv?: string[] } | undefined)?.argv ?? argv.slice(1);
-    const asked = require("./args").workTarget(extra) as WorkTarget | null;
-    // `ragon://quick`: the box, as the shortcut opens it (a Wayland desktop's own key binding).
-    if (asked?.page === "quick") return toggleQuick();
-    if (asked) showView("work", asked);
-    else showView("ask");
-  });
-  app.on("open-url", (event, url) => {
-    event.preventDefault();
-    const asked = require("./args").linkTarget(url) as WorkTarget;
-    if (asked.page === "quick") return toggleQuick();
-    showView("work", asked);
-  });
-  app.on("window-all-closed", () => {
-    tasks.stopAll();
-    server.stop();
-    app.quit();
-  });
-  app.on("before-quit", (event) => {
-    remoteAwake.setPreference(false);
-    syncHost?.stop();
-    closeLocalWebSession();
-    server.stop();
-    // The timer exits directly after evaluating the verdict. An ordinary quit skips that check.
-    if (options.audit !== null) {
-      event.preventDefault();
-      console.error("ragon-app: audit: quit before the startup verdict");
-      tasks.stopAll();
-      app.exit(1);
-    }
-  });
-  // Incognito questions open when the app quits, or left by one that crashed, are deleted
-  // (DESKTOP_PARITY_CLAUDE §4.3); never in the audit's session, which touches no question.
-  const sweep = () => {
-    try {
-      server.incognito("sweep");
-    } catch {
-      // No home folder: no Ask folders either.
-    }
   };
-  if (options.audit === null) {
-    sweep();
-    app.on("will-quit", sweep);
-  }
-  // Node's own teardown, after the last window and before the process ends, waits for every file-system
-  // request still pending, and a read a macOS folder-access prompt holds never ends: the main process
-  // stayed alive, windowless, after SIGTERM (a Mac test), past the fallback below. With such a
-  // read pending, the app ends here, at the last moment JavaScript runs, without that teardown.
-  const hardExit = () => process.kill(process.pid, "SIGKILL");
-  app.on("will-quit", () => {
-    if (userFs.pendingCalls() > 0) hardExit();
-  });
-  // A SIGTERM (logging out, `kill`, a service manager) or a Ctrl+C in the terminal that started the
-  // app quits it as the menu's Quit does, the agent's server and the tasks with it; a quit that has
-  // not finished within five seconds (on a Mac one stopped the server and left the window open)
-  // ends the app regardless.
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    process.on(signal, () => {
-      tasks.stopAll();
-      server.stop();
-      setTimeout(() => (userFs.pendingCalls() > 0 ? hardExit() : app.exit(0)), 5_000);
-      app.quit();
-    });
-  }
-
-  // The e2e's stand-in for a folder-access prompt nobody answers: a read of a FIFO no one writes,
-  // which holds a libuv worker for good (app.e2e.ts, "quits while a read hangs").
-  if (process.env.RAGON_TEST_PENDING_READ) void userFs.readText(process.env.RAGON_TEST_PENDING_READ).catch(() => {});
-
-  // The windows open when the app last quit, where they were (window-state.ts), then the one
-  // `ragon app` asked for: no argument opens Ask, a folder, a thread or `--work` open Work, in the most
-  // recent window. The audit's session opens one hidden window and no other.
-  const restored = options.audit === null ? session.restored() : [];
-  for (const [index, saved] of restored.entries()) {
-    const last = index === restored.length - 1;
-    openWindow({ kind: "full", view: last ? (options.work ? "work" : "ask") : saved.view, bounds: saved.bounds, maximized: saved.maximized, target: last ? options.work ?? undefined : undefined });
-  }
-  if (restored.length === 0) showView(options.work ? "work" : "ask", options.work ?? undefined);
-  // The pet, when Settings › Pets has it on (never in the egress audit's session).
-  if (options.audit === null) syncPet();
-  // Earlier questions (recall.ts): the skill and the copies' folder as Settings › Memories says.
-  if (options.audit === null) syncRecall();
-  // Quick Entry's shortcut, when Settings › General has it on (never in the audit's session).
-  if (options.audit === null) syncQuick();
-  if (options.audit !== null) {
-    let serverStarted = true;
-    try {
-      server.start();
-    } catch (error) {
-      serverStarted = false;
-      console.error(`ragon-app: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    // The preview tab under audit: the audit's page in a preview, laid over the (hidden) window as a tab would be.
-    const page = auditPreview();
-    const host = recent(["full"]);
-    if (page && host) {
-      void previews.open(host, "audit", page, null).then(() => previews.place("audit", { x: 0, y: 0, width: 800, height: 600 }, true))
-        .catch((error) => console.error(`ragon-app: the audit's preview: ${error instanceof Error ? error.message : String(error)}`));
-    }
-    setTimeout(() => {
-      void (async () => {
-        const target = recent(["full"]) ?? windows()[0] ?? null;
-        let snapshot: unknown = null;
-        if (target && !target.webContents.isDestroyed()) {
-          try {
-            snapshot = await Promise.race([
-              target.webContents.executeJavaScript(AUDIT_READ_SNAPSHOT_SCRIPT),
-              new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000)),
-            ]);
-          } catch {
-            snapshot = null;
-          }
-        }
-        const inspected = mergeAuditSnapshot(auditPageProblems, snapshot);
-        // Quits 0 only when the window still has .composer mounted, recorded no uncaught page errors,
-        // and shook hands with the bundled server (audit.ts).
-        const verdict = auditVerdict({
-          serverStarted,
-          composerMounted: inspected.composerMounted,
-          handshakeDone: server.ready,
-          pageProblems: inspected.pageProblems,
-          serverExit: server.running ? null : server.lastExit,
-        });
-        for (const problem of verdict.problems) console.error(`ragon-app: audit: ${problem}`);
-        server.stop();
-        if (verdict.code === 0) console.log("ragon-app: startup audit passed");
-        app.exit(verdict.code);
-      })();
-    }, options.audit * 1000);
-  }
 }
 
 /**

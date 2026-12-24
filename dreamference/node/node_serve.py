@@ -7,6 +7,7 @@ operation is carried out by this node's own `ragon-admin`, with its own host-saf
 Nothing sent from outside can skip them.
 """
 
+import contextlib
 import getpass
 import hashlib
 import hmac
@@ -18,20 +19,31 @@ import shlex
 import socket
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
+from dreamference.config.file_lock import FileLock
+from dreamference.node.key_line import KeyLine
+from dreamference.node.key_stays_error import KeyStaysError
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
     INFO_OPERATION,
-    KEY_COMMENT,
     MIN_KEY_FIELDS,
+    NODE_ID,
+    PAIRING_PREFIX,
     PAIRING_PROBE_PREFIX,
     WINDOWS_EXECUTABLE_SUFFIX,
     WIPE_TOKEN_PREFIX,
     NodePairing,
 )
-from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+from dreamference.node.node_settings import NodeSettings
+from dreamference.node.old_way_nodes import FOLLOWS
+from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
+
+if TYPE_CHECKING:
+    from dreamference.advisor.own_stage import OwnStage
 
 WINDOWS: Final[str] = "win32"
 WINDOWS_OS: Final[str] = "nt"
@@ -48,8 +60,9 @@ MODEL_KEY: Final[re.Pattern] = re.compile(r"[a-z0-9][a-z0-9._-]{1,80}")
 
 REFUSAL: Final[str] = (
     "ragon-admin node serve-job: this key may only ask for Ragon node operations "
-    "(info, status, monitor-status, start, stop, set-model <key>, model-receive <key>, "
-    "adapter-receive, unpair, wipe <token>, jobs, night tasks and the forge's)."
+    "(info, status, monitor-status, start, stop, set-model <key>, first-model <key>, model-receive <key>, "
+    "adapter-receive, certificate-read, certificate-install, "
+    "cluster-leave, unpair, wipe <token>, jobs, night tasks and the forge's)."
 )
 
 # A size or an offset in a request: ASCII digits that int() takes (str.isdigit also passes "²").
@@ -69,11 +82,22 @@ MAX_CERT_BYTES: Final[int] = 8192
 MONITOR_STATUS_OPERATION: Final[str] = "monitor-status"
 MONITOR_STATUS_MAX_ARGUMENTS: Final[int] = 1
 SET_MODEL_OPERATION: Final[str] = "set-model"
+FIRST_MODEL_OPERATION: Final[str] = "first-model"
 UNPAIR_OPERATION: Final[str] = "unpair"
 WIPE_OPERATION: Final[str] = "wipe"
+# The primary removed this node (node_leave.py): the cluster's secrets go, the owner's data stays.
+LEAVE_OPERATION: Final[str] = "cluster-leave"
 MODEL_SYNC_VERSION: Final[str] = "model-sync-version"
 MODEL_SYNC_RECEIVE: Final[str] = "model-sync-v2"
 MODEL_RECEIVE_OPERATION: Final[str] = "model-receive"
+# The cluster certificate (node_certificate_receiver.py): the request, and the signed answer.
+CERTIFICATE_OPERATIONS: Final[tuple[str, ...]] = ("certificate-read", "certificate-install")
+MODEL_OPERATIONS: Final[tuple[str, ...]] = (
+    FIRST_MODEL_OPERATION,
+    MODEL_SYNC_VERSION,
+    MODEL_SYNC_RECEIVE,
+    MODEL_RECEIVE_OPERATION,
+)
 MODEL_RECEIVE_ARGUMENTS: Final[int] = 2  # <key> <size>
 JOB_SUBMIT: Final[str] = "job-submit"
 JOB_LIST: Final[str] = "job-list"
@@ -102,6 +126,9 @@ def _say(message: str, stream=None, flush: bool = False) -> None:
 
 class NodeServe:
     """The node's side of a pairing."""
+
+    # Set in the thread that holds `keys_lock`, so that it can take it again.
+    _keys_held: Final = threading.local()
 
     @classmethod
     def authorized_keys(cls) -> Path:
@@ -201,8 +228,41 @@ class NodeServe:
         return hashlib.sha256(body.encode()).hexdigest()[:16]
 
     @classmethod
+    @contextlib.contextmanager
+    def keys_lock(cls) -> Iterator[None]:
+        """Held from reading `authorized_keys` or the wipe tokens to replacing the file.
+
+        One lock for both, across processes and threads. Whoever holds it may take it again.
+        The commands that the fleet runs here over SSH (`under_keys_lock` in `fleet_session.py`) and the
+        launcher of a Mac or Windows node (`node_pairing.rs`) take the same file.
+
+        The locks have one order for every path, and none takes them the other way round:
+            on a node: the pin (`NodeAdminRuntime.pin_lock`), the advisor stage's (the box, the
+                profile: `stage_ended`), then this one. It is the last: nothing inside takes another.
+            on a primary: `NodePairing.member_lock`, the known hosts, the advisor stage's, then
+                `NodePairing.node_lock`.
+        """
+        if getattr(cls._keys_held, "value", False):
+            yield
+            return
+        path = cls.authorized_keys().with_name(".ragon-keys.lock")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.open("a+b") as lock:
+            FileLock.lock(lock)
+            cls._keys_held.value = True
+            try:
+                yield
+            finally:
+                cls._keys_held.value = False
+
+    @classmethod
     def authorize(
-        cls, public_key: str, *, issue_wipe: bool = True, probe_only: bool = False
+        cls,
+        public_key: str,
+        *,
+        issue_wipe: bool = True,
+        probe_only: bool = False,
+        staged_only: bool = False,
     ) -> bool:
         """Authorises a sender's key for `serve-job` only.
 
@@ -212,6 +272,7 @@ class NodeServe:
             public_key: The sender's public key.
             issue_wipe: Whether the provisioning caller can receive a separate wipe capability.
             probe_only: Installs a node-id probe until approved membership is confirmed.
+            staged_only: Promotes such a probe, and adds nothing once it was removed.
 
         Returns:
             bool: True if the line is in place (it is not added twice).
@@ -224,72 +285,230 @@ class NodeServe:
         executable = cls.admin_executable()
         probe_tag = f"{PAIRING_PROBE_PREFIX}{tag}"
         arguments = f"node serve-job --key {probe_tag if probe_only else tag}"
+        primary = cls.primary_of(public_key)
         try:
             if sys.platform == WINDOWS:
                 line = NodePairing.authorized_line(
-                    public_key, arguments, windows_executable=executable
+                    public_key, arguments, windows_executable=executable, primary=primary
                 )
             else:
                 line = NodePairing.authorized_line(
-                    public_key, f"{shlex.quote(executable)} {arguments}"
+                    public_key, f"{shlex.quote(executable)} {arguments}", primary=primary
                 )
         except ValueError as exc:
             _say(f"❌ Could not authorise this key: {exc}.")
             return False
-        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+        from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
 
         if reason := NodeAdminRuntime.pairing_refusal(
             public_key, NodeIdentity.ensure(), persist_pin=not probe_only
         ):
             _say(f"❌ {reason}")
             return False
-        path = cls.authorized_keys()
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        if probe_only and any(
-            entry.startswith('command="')
-            and f'--key {tag}",' in entry
-            and entry.endswith(f" {' '.join(public_key.split()[:2])} {KEY_COMMENT}")
-            for entry in existing
-        ):
+        with cls.keys_lock():
+            path = cls.authorized_keys()
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            own = [KeyLine.read(entry) for entry in existing]
+            tags = {key.tag for key in own if key}
+            if staged_only and not tags & {tag, probe_tag}:
+                return False
+            if probe_only and tag in tags:
+                return True
+            kept = [
+                entry
+                for entry, key in zip(existing, own, strict=True)
+                if key is None or key.tag not in (tag, probe_tag)
+            ]
+            kept.append(line)
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            Path(staging).chmod(0o600)
+            Path(staging).replace(path)
+            _say(f"✅ Authorised for Ragon node operations only ({path}).")
+            if issue_wipe and not probe_only:
+                _say(f"{WIPE_TOKEN_PREFIX}{cls.issue_wipe_token(tag)}")
+                if f" {PIN_COMMENT}:" in public_key:
+                    _say(f"{PAIRING_PREFIX}{NodeSettings.pairing()}")
             return True
-        kept = [
-            entry
-            for entry in existing
-            if not any(
-                f'--key {candidate}",' in entry and entry.endswith(f" {KEY_COMMENT}")
-                for candidate in (tag, probe_tag)
-            )
-        ]
-        kept.append(line)
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
-        Path(staging).chmod(0o600)
-        Path(staging).replace(path)
-        _say(f"✅ Authorised for Ragon node operations only ({path}).")
-        if issue_wipe and not probe_only:
-            _say(f"{WIPE_TOKEN_PREFIX}{cls.issue_wipe_token(tag)}")
-        return True
 
     @classmethod
     def finish_pairing(cls, public_key: str) -> bool:
-        """Promotes a staged key after the primary has accepted membership."""
-        parts = public_key.split()
-        path = cls.authorized_keys()
-        if len(parts) < MIN_KEY_FIELDS or not path.is_file():
+        """Promotes a staged key after the primary has accepted membership, and saved it.
+
+        A key authorised in full before keeps its line and what was added to it, but names its
+        primary from now on. Then the former primary's key goes.
+        """
+        if len(public_key.split()) < MIN_KEY_FIELDS:
             return False
-        key = " ".join(parts[:2])
+        tag, primary, keys = cls.key_tag(public_key), cls.primary_of(public_key), cls.paired_keys()
+        if tag in keys:
+            from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+            if reason := NodeAdminRuntime.pairing_refusal(public_key, NodeIdentity.ensure()):
+                _say(f"❌ {reason}")
+                return False
+            # The pin is written, so no other primary removes the key from here on. Before, a former
+            # one's renewal may have done it since the look above.
+            if primary and not cls.name_primary(tag, primary):
+                return False
+        # `authorize` takes the lock of the pin first, so this holds no lock; it looks again.
+        elif f"{PAIRING_PROBE_PREFIX}{tag}" not in keys or not cls.authorize(
+            public_key, issue_wipe=False, staged_only=True
+        ):
+            return False
+        if primary:
+            cls._try_revoke_former(primary)
+        return True
+
+    @staticmethod
+    def primary_of(public_key: str) -> str:
+        """The id of the primary that sends this pairing key to be followed; empty for another."""
+        from dreamference.node.node_admin_runtime import PIN_COMMENT
+
+        prefix, _, rest = public_key.strip().split()[-1].partition(":")
+        primary = rest.partition(":")[0]
+        return primary if prefix == PIN_COMMENT and NODE_ID.fullmatch(primary) else ""
+
+    @classmethod
+    def paired_keys(cls) -> dict[str, str]:
+        """The tag of each key Ragon authorised here, with the primary its line names (or "")."""
+        path = cls.authorized_keys()
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        return {key.tag: key.primary for line in lines if (key := KeyLine.read(line))}
+
+    @classmethod
+    def holds(cls, public_key: str) -> bool:
+        """Whether this key is authorised here, in full or staged."""
         tag = cls.key_tag(public_key)
-        matching = [
-            entry
-            for entry in path.read_text(encoding="utf-8").splitlines()
-            if entry.startswith('command="') and entry.endswith(f" {key} {KEY_COMMENT}")
+        with cls.keys_lock():
+            return not {tag, f"{PAIRING_PROBE_PREFIX}{tag}"}.isdisjoint(cls.paired_keys())
+
+    @classmethod
+    def lets_in(cls, primary: str) -> bool:
+        """Whether a key authorised in full here is this primary's, or may be: its line names none."""
+        with cls.keys_lock():
+            return any(
+                named in ("", primary) and not tag.startswith(PAIRING_PROBE_PREFIX)
+                for tag, named in cls.paired_keys().items()
+            )
+
+    @classmethod
+    def staying_keys(cls, but: str = "") -> str:
+        """Says which keys no pairing removes, since their lines name no primary, and how to do it.
+
+        Args:
+            but: The tag of a key to leave out.
+        """
+        path = cls.authorized_keys()
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        said = [
+            f"line {number} of {path}, by `ragon-admin node authorize --revoke-push {key.tag}`"
+            for number, line in enumerate(lines, 1)
+            if (key := KeyLine.read(line)) and not key.primary and key.tag != but
+            if PAIRING_PROBE_PREFIX not in key.tag  # it opens nothing
         ]
-        if any(f'--key {tag}",' in entry for entry in matching):
-            return True
-        return any(f'--key {PAIRING_PROBE_PREFIX}{tag}",' in entry for entry in matching) and (
-            cls.authorize(public_key, issue_wipe=False)
+        return (
+            "An SSH key paired by an earlier version, or by a machine that is no primary, stays"
+            f" until you remove it here: {'; '.join(said)}."
+            if said
+            else ""
         )
+
+    @classmethod
+    def revoke_former(cls, primary: str) -> None:
+        """Removes the keys of every other primary: a node follows one, and lets no other in.
+
+        Args:
+            primary: The one that asks. It removes nothing once this node follows another.
+        """
+        for tag, named in cls.paired_keys().items():
+            if named and named != primary:
+                # Only a first look: another primary may take this node, and save its key, meanwhile.
+                with (
+                    contextlib.suppress(KeyStaysError),
+                    cls._stage_interval(tag, end=True, pairing=cls._former_held(tag, primary)),
+                ):
+                    cls._drop_wipe_token(tag)
+                    cls._drop_authorized_key(tag)
+
+    @classmethod
+    @contextlib.contextmanager
+    def _former_held(cls, tag: str, primary: str) -> Iterator[None]:
+        """Holds the keys while one of a former primary is removed, its advisor stage included.
+
+        A primary's key gets its name only after this node follows it. So whom the node follows is
+        read here, under the lock of the keys: read before, it can be out of date for a newer key.
+
+        Raises:
+            KeyStaysError: This node no longer follows `primary`, that one has no key here itself, or
+                the key is no former primary's.
+        """
+        from dreamference.advisor.link_authorization import LinkAuthorization
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        with LinkAuthorization.or_busy(cls.keys_lock()):
+            keys = cls.paired_keys()
+            has_own = any(
+                named == primary and not own.startswith(PAIRING_PROBE_PREFIX)
+                for own, named in keys.items()
+            )
+            follows = NodeAdminRuntime.followed()
+            if follows != primary or not has_own or keys.get(tag, "") in ("", primary):
+                raise KeyStaysError
+            yield
+
+    @classmethod
+    def _try_revoke_former(cls, primary: str) -> None:
+        """As `revoke_former`. A failure undoes no pairing: the daily certificate request repeats it."""
+        try:
+            cls.revoke_former(primary)
+        except (OSError, ValueError) as error:
+            _say(f"Could not remove the former primary's key: {error}", stream=sys.stderr)
+
+    @classmethod
+    def end_former(cls, tag: str) -> None:
+        """Removes the former primary's key once the followed one asks for the node's certificate.
+
+        It asks after it has saved the pairing, and again every day. Before that a pairing may
+        still fail, and take its own key back.
+
+        Args:
+            tag: The connecting key's tag.
+        """
+        try:
+            primary = cls.paired_keys().get(tag)
+        except (OSError, ValueError) as error:
+            _say(f"Could not look for a former primary's key: {error}", stream=sys.stderr)
+            return
+        if primary:
+            cls._try_revoke_former(primary)
+
+    @classmethod
+    def name_primary(cls, tag: str, primary: str) -> bool:
+        """Marks an authorised key as this primary's.
+
+        Args:
+            tag: The key's tag; one that is not authorised here changes nothing.
+            primary: The id of the primary this node follows from now on.
+
+        Returns:
+            bool: Whether the key is authorised here, looked at under the lock of the keys.
+        """
+        with cls.keys_lock():
+            before = cls.paired_keys().get(tag)
+            if before is None or before == primary:
+                return before is not None
+            path = cls.authorized_keys()
+            named = [
+                key.naming(primary) if (key := KeyLine.read(line)) and key.tag == tag else line
+                for line in path.read_text(encoding="utf-8").splitlines()
+            ]
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text("\n".join(named) + "\n", encoding="utf-8")
+            staging.chmod(0o600)
+            staging.replace(path)
+            return True
 
     @classmethod
     def wipe_tokens(cls) -> Path:
@@ -300,7 +519,9 @@ class NodeServe:
     def wipe(cls, token: str, key_tag: str) -> int:
         """Deletes this node's Ragon data for the key that holds the wipe token.
 
-        The key line and the token go only after the wipe succeeded, so a failed one can be retried.
+        The advisor stage of this node ends first, then the data goes, and the key after it. Until
+        then the installed program and the token's digest stay, so that a wipe that was refused or
+        failed part-way can be asked again. They are deleted last.
 
         Args:
             token: What the caller sent.
@@ -309,17 +530,55 @@ class NodeServe:
         Returns:
             int: 0 once wiped, else 1.
         """
-        from dreamference.node.node_remove import NodeRemove
+        from dreamference.advisor.stage_stop_error import StageStopError
 
         if not cls.consume_wipe_token(key_tag, token, spend=False):
             _say("not wiped: this key holds no valid wipe token")
             return 1
-        wiped = NodeRemove.wipe_here()
-        if wiped:
+        try:
+            with cls.stage_ended(key_tag, wipe=True):
+                return cls._wipe_here(token, key_tag)
+        except StageStopError as error:
+            _say(f"not wiped: {str(error).rstrip('.')}; retry wipe")
+            return 1
+
+    @classmethod
+    def _wipe_here(cls, token: str, key_tag: str) -> int:
+        from dreamference.advisor.link_authorization import LOCK_NAME, STATE_REL
+        from dreamference.node.node_remove import NodeRemove
+
+        # What the request needs to arrive and be accepted a second time, and the lock held here.
+        lock = Path.home() / STATE_REL / LOCK_NAME
+        keep = [cls.wipe_tokens(), Path(sys.prefix), Path(sys.base_prefix), lock]
+        elsewhere = NodeRemove.linked_elsewhere()
+        beyond = NodeRemove.links_beyond(keep)
+        note = f"; left, for links led to it: {', '.join(beyond)}" if beyond else ""
+        try:
+            wiped = NodeRemove.wipe_here(keep=keep)
+        except OSError:
+            wiped = False
+        if not wiped:
+            why = "some of the data could not be deleted"
+            if elsewhere:
+                why = f"{', '.join(elsewhere)}: not a folder of Ragon alone, delete it or the link"
+            _say(f"not wiped: {why}; retry wipe{note}")
+            return 1
+        try:
+            cls._drop_authorized_key(key_tag)
+        except OSError:
+            _say(f"not wiped: could not update authorized_keys; retry wipe{note}")
+            return 1
+        # Nothing can be asked again from here on, and what is left is no data of the user's.
+        try:
             cls.consume_wipe_token(key_tag, token)
-            cls.unauthorize(key_tag)
-        _say("wiped" if wiped else "not wiped")
-        return 0 if wiped else 1
+            deleted = NodeRemove.wipe_here()
+        except OSError:
+            deleted = False
+        if not deleted:
+            left = ", ".join(str(path) for path in NodeRemove.data_folders() if path.exists())
+            note = f"; delete by hand on it: {left}{note}"
+        _say(f"wiped{note}")
+        return 0
 
     @classmethod
     def issue_wipe_token(cls, tag: str) -> str:
@@ -335,15 +594,16 @@ class NodeServe:
             str: The token.
         """
         token = secrets.token_hex(24)
-        path = cls.wipe_tokens()
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        kept = [entry for entry in existing if not entry.startswith(f"{tag} ")]
-        kept.append(f"{tag} {hashlib.sha256(token.encode()).hexdigest()}")
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
-        Path(staging).chmod(0o600)
-        Path(staging).replace(path)
+        with cls.keys_lock():
+            path = cls.wipe_tokens()
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            kept = [entry for entry in existing if not entry.startswith(f"{tag} ")]
+            kept.append(f"{tag} {hashlib.sha256(token.encode()).hexdigest()}")
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            Path(staging).chmod(0o600)
+            Path(staging).replace(path)
         return token
 
     @classmethod
@@ -358,55 +618,158 @@ class NodeServe:
         Returns:
             bool: True if the token is the one issued for that key (it is then spent).
         """
-        path = cls.wipe_tokens()
-        if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
-            return False
-        wanted = hashlib.sha256(token.encode()).hexdigest()
-        lines = path.read_text(encoding="utf-8").splitlines()
-        match = [entry for entry in lines if entry.startswith(f"{tag} ")]
-        if not match or not hmac.compare_digest(match[0].split(" ", 1)[1], wanted):
-            return False
-        if spend:
-            path.write_text("\n".join(e for e in lines if e not in match) + "\n", encoding="utf-8")
-        return True
+        with cls.keys_lock():
+            path = cls.wipe_tokens()
+            if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
+                return False
+            wanted = hashlib.sha256(token.encode()).hexdigest()
+            lines = path.read_text(encoding="utf-8").splitlines()
+            match = [entry for entry in lines if entry.startswith(f"{tag} ")]
+            if not match or not hmac.compare_digest(match[0].split(" ", 1)[1], wanted):
+                return False
+            if spend:
+                path.write_text(
+                    "\n".join(e for e in lines if e not in match) + "\n", encoding="utf-8"
+                )
+            return True
+
+    @classmethod
+    def _stage_interval(
+        cls,
+        tag: str,
+        *,
+        end: bool,
+        wipe: bool = False,
+        pairing: contextlib.AbstractContextManager[None] | None = None,
+    ) -> contextlib.AbstractContextManager[str]:
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+
+        # A probe key pairs nothing yet, so no stage is set up with it.
+        removed = "" if tag.startswith(PAIRING_PROBE_PREFIX) else tag
+
+        def recorded(stage: "OwnStage") -> str:
+            key = stage.peer_key()
+            return cls.key_tag(key) if key else ""
+
+        root = Path.home() / STATE_REL
+        held = pairing or contextlib.nullcontext()
+        return LinkAuthorization.interval(root, removed, recorded, end=end, wipe=wipe, pairing=held)
+
+    @classmethod
+    def stage_stopped(cls, tag: str) -> contextlib.AbstractContextManager[str]:
+        """Runs its body with the advisor stage set up with a paired key stopped, its setup kept.
+
+        Raises:
+            StageStopError: It does not stop, or nothing proves whose it is; the body did not run.
+        """
+        return cls._stage_interval(tag, end=False)
+
+    @classmethod
+    def stage_ended(cls, tag: str, *, wipe: bool = False) -> contextlib.AbstractContextManager[str]:
+        """Runs its body once the advisor setup made with a paired key is gone.
+
+        The body deletes what the removal takes away. After a refusal all of it is still here, so
+        that the same request can be sent again.
+
+        Args:
+            tag: The key's tag.
+            wipe: The body deletes this node's data too, so its stage stops whichever key it was
+                set up with.
+
+        Raises:
+            StageStopError: The stage does not stop, or nothing proves whose it is; the body did not
+                run.
+        """
+        return cls._stage_interval(tag, end=True, wipe=wipe)
 
     @classmethod
     def unauthorize(cls, tag: str) -> bool:
-        """Removes one paired key's line.
+        """Removes one paired key's line, once the advisor stage set up with that key has stopped.
 
         Args:
             tag: The key's tag, as `authorize` wrote it.
 
         Returns:
             bool: True if a line was removed.
+
+        Raises:
+            OSError: The stage does not stop, nothing proves whether it belongs to this key, or the
+                file cannot be written. The key stays, so that the same request can be sent again.
         """
-        path = cls.authorized_keys()
-        if not path.is_file() or not re.fullmatch(
-            rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""
-        ):
+        if not re.fullmatch(rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""):
             return False
-        lines = path.read_text(encoding="utf-8").splitlines()
-        kept = [
-            entry
-            for entry in lines
-            if not (f"--key {tag}" in entry and entry.rstrip().endswith(KEY_COMMENT))
-        ]
-        if len(kept) == len(lines):
-            return False
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-        Path(staging).chmod(0o600)
-        Path(staging).replace(path)
-        return True
+        with cls.stage_ended(tag):
+            return cls._drop_authorized_key(tag)
+
+    @classmethod
+    def _drop_authorized_key(cls, tag: str) -> bool:
+        with cls.keys_lock():
+            path = cls.authorized_keys()
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except FileNotFoundError:
+                return False
+            kept = [
+                entry for entry in lines if (key := KeyLine.read(entry)) is None or key.tag != tag
+            ]
+            if len(kept) == len(lines):
+                return False
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+            Path(staging).chmod(0o600)
+            Path(staging).replace(path)
+            return True
+
+    @classmethod
+    def revoke_all(cls) -> int:
+        """Removes every pairing key of this node, staged ones included; the user's own lines stay.
+
+        Returns:
+            int: How many were removed.
+        """
+        try:
+            lines = cls.authorized_keys().read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return 0
+        tags = {key.tag for line in lines if (key := KeyLine.read(line))}
+        for tag in tags:
+            cls.revoke_push(tag) if PAIRING_PROBE_PREFIX not in tag else cls.unauthorize(tag)
+        return len(tags)
 
     @classmethod
     def revoke_push(cls, tag: str) -> bool:
-        """Removes the provisional push key and its wipe token, including on retry."""
+        """Carries out `node authorize --revoke-push`; says why the key stays when its stage does."""
+        from dreamference.advisor.stage_stop_error import StageStopError
+
+        try:
+            return cls.drop_push(tag)
+        except StageStopError as error:
+            _say(str(error), stream=sys.stderr)
+            return False
+
+    @classmethod
+    def drop_push(cls, tag: str) -> bool:
+        """Removes the provisional push key and its wipe token, including on retry.
+
+        The stage stops first and the key goes last: over it a removal that was cut off is asked for
+        again.
+
+        Raises:
+            OSError: As `unauthorize`; the wipe token and the key stay.
+        """
         if not re.fullmatch(r"[0-9a-f]{16}", tag):
             return False
-        cls.unauthorize(tag)
-        path = cls.wipe_tokens()
-        if path.is_file():
+        with cls.stage_ended(tag):
+            cls._drop_wipe_token(tag)
+            cls._drop_authorized_key(tag)
+        return True
+
+    @classmethod
+    def _drop_wipe_token(cls, tag: str) -> None:
+        with cls.keys_lock():
+            path = cls.wipe_tokens()
+            if not path.is_file():
+                return
             lines = path.read_text().splitlines(keepends=True)
             kept = [line for line in lines if not line.startswith(f"{tag} ")]
             if kept != lines:
@@ -414,7 +777,6 @@ class NodeServe:
                 staging.write_text("".join(kept))
                 staging.chmod(0o600)
                 staging.replace(path)
-        return True
 
     @classmethod
     def serve(cls, request: str | None, key_tag: str | None = None) -> int:
@@ -428,7 +790,7 @@ class NodeServe:
             int: The exit code sent back over SSH.
         """
         if key_tag and key_tag.startswith(PAIRING_PROBE_PREFIX):
-            if request == INFO_OPERATION and NodeSettings.features()[NODE_PAIRING_V2]:
+            if request == INFO_OPERATION and SecondaryPairingRecord.wanted(NodeIdentity.read()):
                 _say(json.dumps({"node": NodeIdentity.read()}))
                 return 0
             if request == UNPAIR_OPERATION:
@@ -441,13 +803,29 @@ class NodeServe:
             words = []
         operation = words[0] if words else ""
         arguments = words[1:]
+        if operation in CERTIFICATE_OPERATIONS:
+            cls.end_former(key_tag or "")
         code = cls.node_operation(operation, arguments, key_tag)
         if code is None:
             code = cls.routed_operation(operation, arguments)
         if code is None:
+            code = cls.advisor_operation(operation, arguments, key_tag)
+        if code is None:
             _say(REFUSAL, stream=sys.stderr)
             return 2
         return code
+
+    @classmethod
+    def removal(cls, operation: str, key_tag: str) -> int:
+        """Answers the primary that removes this node; what allows it comes on standard input.
+
+        Never in the argument list, which other users of the machine can read (spec §10.5).
+        """
+        from dreamference.node.node_leave import NodeLeave
+
+        if operation == WIPE_OPERATION:
+            return cls.wipe(sys.stdin.readline().strip(), key_tag)
+        return NodeLeave.serve(sys.stdin, key_tag)
 
     @classmethod
     def node_operation(
@@ -466,18 +844,58 @@ class NodeServe:
         if operation in ADMIN_COMMANDS and not arguments:
             return cls.run_admin(ADMIN_COMMANDS[operation])
         if operation == INFO_OPERATION and not arguments:
+            if key_tag:
+                # The primary checks its new key with this request: only now is the node paired.
+                from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+                NodeAdminRuntime.end_waiting()
             _say(json.dumps(cls.info()))
             return 0
         if operation == SET_MODEL_OPERATION and len(arguments) == 1:
             return cls.set_model(arguments[0])
-        if operation == WIPE_OPERATION and not arguments:
-            # The token comes on standard input, never in the argument list (spec §10.5).
-            return cls.wipe(sys.stdin.readline().strip(), key_tag or "")
-        if operation == UNPAIR_OPERATION and not arguments:
-            removed = cls.unauthorize(key_tag or "")
+        if operation in (WIPE_OPERATION, LEAVE_OPERATION) and not arguments:
+            return cls.removal(operation, key_tag or "")
+        if operation in (UNPAIR_OPERATION, *CERTIFICATE_OPERATIONS) and not arguments:
+            return cls._pairing_operation(operation, key_tag or "")
+        return None
+
+    @classmethod
+    def _pairing_operation(cls, operation: str, key_tag: str) -> int:
+        """Answers `unpair` and the certificate's requests; why it refuses is on standard error."""
+        if operation in CERTIFICATE_OPERATIONS:
+            from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+
+            return NodeCertificateReceiver.serve(operation, sys.stdin, key_tag)
+        from dreamference.advisor.stage_stop_error import StageStopError
+        from dreamference.advisor.stage_unproven_error import StageUnprovenError
+
+        try:
+            removed = cls.unauthorize(key_tag)
+        except StageUnprovenError as error:
+            _say(str(error), stream=sys.stderr)
+        except StageStopError as error:
+            _say(f"{str(error).rstrip('.')}. The key was kept; retry unpair.", stream=sys.stderr)
+        except (OSError, UnicodeError):
+            _say("Could not update authorized_keys; retry unpair.", stream=sys.stderr)
+        else:
             _say("unpaired" if removed else "no such key")
             return 0 if removed else 1
-        return None
+        return 1
+
+    @staticmethod
+    def advisor_operation(
+        operation: str, arguments: list[str], key_tag: str | None = None
+    ) -> int | None:
+        """Answers the Advisor pair's fixed requests, which `NodeAdvisorServe` lists.
+
+        Returns:
+            int | None: The exit code, or None when this is not one of them.
+        """
+        if not operation.startswith("advisor-"):
+            return None
+        from dreamference.node.node_advisor_serve import NodeAdvisorServe
+
+        return NodeAdvisorServe.serve(operation, arguments, key_tag)
 
     @classmethod
     def routed_operation(cls, operation: str, arguments: list[str]) -> int | None:
@@ -490,7 +908,7 @@ class NodeServe:
         Returns:
             int | None: The exit code, or None when this is not one of these operations.
         """
-        if operation in (MODEL_SYNC_VERSION, MODEL_SYNC_RECEIVE, MODEL_RECEIVE_OPERATION):
+        if operation in MODEL_OPERATIONS:
             return cls._model_operation(operation, arguments)
         if operation == RECEIVE_OPERATION:
             from dreamference.node.node_adapter_sync import NodeAdapterSync
@@ -509,6 +927,10 @@ class NodeServe:
     @classmethod
     def _model_operation(cls, operation: str, arguments: list[str]) -> int | None:
         """Route only the model protocol's fixed request shapes."""
+        if operation == FIRST_MODEL_OPERATION:
+            from dreamference.node.node_first_model import NodeFirstModel
+
+            return NodeFirstModel.serve(arguments)
         if operation in (MODEL_SYNC_VERSION, MODEL_SYNC_RECEIVE) and len(arguments) == 1:
             from dreamference.node.node_model_sync import NodeModelSync
 
@@ -808,8 +1230,8 @@ class NodeServe:
         Returns:
             dict: This node's id, name, user, version, whether lingering is on (a job or a
             model load started over SSH stops with the connection when it is off), its model
-            server's port, its free and total memory in bytes, and what holds its runner lock
-            (a night or benchmark run), if anything.
+            server's port, its free and total memory in bytes, what holds its runner lock
+            (a night or benchmark run), if anything, and the id of the primary it follows.
         """
         from dreamference import __version__
         from dreamference.night_shift.night_shift_host import NightShiftHost
@@ -834,6 +1256,7 @@ class NodeServe:
             "mem_available": available,
             "mem_total": total,
             "runner": NightShiftQueue.runner_holder(),
+            FOLLOWS: NodeSettings.pinned_primary(),
         }
 
     @classmethod

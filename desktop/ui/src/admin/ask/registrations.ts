@@ -60,7 +60,7 @@ export function literalAnchors(source: string): Registration[] {
  * than from one form per catalogue action.
  */
 export const CUSTOM_PAGES: ReadonlySet<Area> = new Set<Area>(
-  ["jobs", "accounts", "keys", "audit", "backups", "energy", "forge", "host", "sidecars", "server", "labs"]);
+  ["jobs", "accounts", "keys", "audit", "traces", "backups", "energy", "forge", "host", "sidecars", "server", "labs"]);
 
 /** The catalogue actions a custom page still shows as a form (ActionForm), by page. */
 export const CUSTOM_FORMS: Readonly<Partial<Record<Area, readonly string[]>>> = {
@@ -73,7 +73,7 @@ export const OWN_CONTROLS: ReadonlySet<string> = new Set([
   "services.restart", "night.status", "night.enable", "night.pause", "night.resume", "node.reboot", "node.shutdown",
   "storage.usage", "storage.clean",
   "settings.get", "settings.set",
-  "placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"]);
+  "placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"]);
 
 /**
  * Whether the action reaches its page as a form whose button and inputs carry computed anchors: every action of a

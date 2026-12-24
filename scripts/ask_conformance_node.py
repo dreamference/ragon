@@ -56,7 +56,9 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 import ask_conformance_evidence as evidence  # noqa: E402 (lives with the tests)
 import ask_conformance_seed as seeding  # noqa: E402
 import ask_conformance_stage_a as stage_a  # noqa: E402
+from ask_conformance_staging import write_member_record  # noqa: E402
 
+from dreamference.link_or_copy import link_or_copy  # noqa: E402
 from dreamference.node.node_admin_runtime import NodeAdminRuntime  # noqa: E402
 from dreamference.node.node_pairing import INFO_OPERATION, NodePairing  # noqa: E402
 from dreamference.node.node_serve import NodeServe  # noqa: E402
@@ -202,14 +204,6 @@ def start(home: Path, serve: str, log: Path, admin: Path | None = None) -> subpr
         )
     pid_file(home).write_text(json.dumps([server.pid, started(server.pid)]), encoding="utf-8")
     return server
-
-
-def write_private(path: Path, text: str) -> None:
-    """Write a record that holds a one-time token: owner-only from the first byte, whatever the umask."""
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as out:
-        out.write(text)
-    path.chmod(0o600)
 
 
 def ask(url: str, path: str, token: str = "", body: dict[str, str] | None = None) -> Any:  # noqa: ANN401 (any JSON)
@@ -358,7 +352,8 @@ def authorize(home: Path, member: Path, admin: Path, primary_id: str, member_id:
         NodeAdminRuntime.choose_primary(primary_id)
         installed = member / ".local" / "bin" / "ragon-admin"
         installed.parent.mkdir(parents=True)
-        installed.symlink_to(admin)  # where NodeServe.admin_executable finds a node's install
+        # Where NodeServe.admin_executable finds a node's install.
+        link_or_copy(installed, Path(admin))
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             authorised = NodeServe.authorize(decorated)
@@ -366,11 +361,13 @@ def authorize(home: Path, member: Path, admin: Path, primary_id: str, member_id:
         sys.stderr.write(NodePairing.keep_wipe_token(kept, printed.getvalue()))
         if not authorised:
             raise RuntimeError("the second node did not authorise the primary's key")
+        if not (wipe_token := kept.get("wipe_token")):
+            raise RuntimeError("the rig pairing did not issue a wipe token")
     # sshd takes HOME from the account, which both nodes share: the key line names the member's.
     keys = member / ".ssh" / "authorized_keys"
     lines = keys.read_text(encoding="utf-8").splitlines()
     keys.write_text("".join(f'environment="HOME={member}",{line}\n' for line in lines))
-    return str(kept.get("wipe_token", ""))
+    return str(wipe_token)
 
 
 def told_id(stdout: str) -> str | None:
@@ -428,7 +425,7 @@ def second_node(options: argparse.Namespace, values: dict[str, str]) -> dict[str
         "ssh_port": port,
         "wipe_token": wipe_token,
     }
-    write_private(stage_a.member_record(home), json.dumps(record))
+    write_member_record(stage_a.member_record(home), record)
     # Its own log: sshd's lines (this account's name, key fingerprints) stay out of the node's.
     start(member, f"{options.sshd} -D -e -f {shlex.quote(str(sshd))}", member_log(options.log))
     answers(home, record, member_id, options.wait)

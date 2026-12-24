@@ -7,9 +7,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
+import type http from "node:http";
+import https from "node:https";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import type { TLSSocket } from "node:tls";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 
 export type AutomationHttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
@@ -1024,15 +1027,81 @@ export function localAutomationsRequest(
   throw new HttpStatusError(404, "no such automations route");
 }
 
-function runningWebPort(codexHome: string): number {
+interface WebEndpoint {
+  port: number;
+  certificate: string | null;
+}
+
+const DESKTOP_TLS_NAME = "ragon-desktop.localhost";
+const WEB_IDENTITY_ERROR = "The app could not verify ragon web. Update or restart ragon web and try again.";
+
+function runningWebEndpoint(codexHome: string): WebEndpoint {
+  const fallback = { port: DEFAULT_WEB_PORT, certificate: null };
+  const state = path.join(codexHome, "web");
+  const uid = process.getuid?.();
+  let fd: number | undefined;
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(codexHome, "web", "server.json"), "utf8")) as JsonObject;
-    const port = Number(raw.port);
-    if (Number.isInteger(port) && port >= 1 && port <= 65535) return port;
-  } catch {
-    // Default port when server.json is absent.
+    if (uid !== undefined) {
+      const dir = fs.lstatSync(state);
+      if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022) !== 0) throw new LocalWebRefused(WEB_IDENTITY_ERROR);
+    }
+    fd = fs.openSync(path.join(state, "server.json"), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    const marker = fs.fstatSync(fd);
+    if (!marker.isFile() || (uid !== undefined && (marker.uid !== uid || (marker.mode & 0o022) !== 0))) {
+      throw new LocalWebRefused(WEB_IDENTITY_ERROR);
+    }
+    const raw = JSON.parse(fs.readFileSync(fd, "utf8")) as JsonObject;
+    if (typeof raw.port !== "number" || !Number.isInteger(raw.port) || raw.port < 1 || raw.port > 65535) {
+      throw new LocalWebRefused(WEB_IDENTITY_ERROR);
+    }
+    return {
+      port: raw.port,
+      certificate: typeof raw.desktop_certificate === "string" && raw.desktop_certificate ? raw.desktop_certificate : null,
+    };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    throw new LocalWebRefused(WEB_IDENTITY_ERROR);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
-  return DEFAULT_WEB_PORT;
+}
+
+/** Preserves the local-store fallback when web is stopped. This probe sends no application data. */
+function listenerAbsent(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port, timeout: 5_000 });
+    const finish = (absent: boolean) => {
+      socket.destroy();
+      resolve(absent);
+    };
+    socket.on("connect", () => finish(false));
+    socket.on("timeout", () => finish(false));
+    socket.on("error", (err: NodeJS.ErrnoException) => finish(err.code === "ECONNREFUSED"));
+  });
+}
+
+function webRequestOptions(port: number, certificate: string): https.RequestOptions {
+  return {
+    hostname: "127.0.0.1",
+    port,
+    servername: DESKTOP_TLS_NAME,
+    ca: certificate,
+    rejectUnauthorized: true,
+    agent: false,
+  };
+}
+
+/** Writes HTTP bytes only after this request's own TLS connection has authenticated the server. */
+function sendVerified(request: http.ClientRequest, body?: string): void {
+  request.once("socket", (socket: TLSSocket) => {
+    socket.once("secureConnect", () => {
+      if (!socket.authorized) {
+        request.destroy(new LocalWebRefused(WEB_IDENTITY_ERROR));
+        return;
+      }
+      request.end(body, "utf8");
+    });
+  });
 }
 
 function issueWebLoginCode(codexHome: string): { code: string; target: string } {
@@ -1048,16 +1117,18 @@ function issueWebLoginCode(codexHome: string): { code: string; target: string } 
 
 function loopbackRequest(
   port: number,
+  certificate: string,
   method: string,
   routePath: string,
   headers: Record<string, string>,
   body?: string,
-): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  timeout = 5_000,
+  maxBytes = Infinity,
+): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = http.request(
+    const req = https.request(
       {
-        hostname: "127.0.0.1",
-        port,
+        ...webRequestOptions(port, certificate),
         path: routePath,
         method,
         headers: {
@@ -1066,15 +1137,22 @@ function loopbackRequest(
           ...headers,
           ...(body !== undefined ? { "Content-Length": String(Buffer.byteLength(body, "utf8")) } : {}),
         },
-        timeout: 5_000,
+        timeout,
       },
       (res) => {
         const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        let bytes = 0;
+        const tooLarge = () => req.destroy(new Error("the answer is too large"));
+        res.on("error", reject);
+        if (Number(res.headers["content-length"]) > maxBytes) return void tooLarge();
+        res.on("data", (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > maxBytes) tooLarge();
+          else chunks.push(chunk);
+        });
         res.on("end", () => {
           resolve({
             status: res.statusCode ?? 0,
-            headers: res.headers,
             body: Buffer.concat(chunks).toString("utf8"),
           });
         });
@@ -1082,8 +1160,7 @@ function loopbackRequest(
     );
     req.on("timeout", () => req.destroy(new Error("timeout")));
     req.on("error", reject);
-    if (body !== undefined) req.write(body, "utf8");
-    req.end();
+    sendVerified(req, body);
   });
 }
 
@@ -1093,13 +1170,14 @@ const APP_COOKIE = "ragon_app_session";
 interface AppSession {
   codexHome: string;
   port: number;
+  certificate: string;
   cookie: string;
   /** The sign-in's request, left open: `ragon web` ends the session when it closes. */
   request: http.ClientRequest;
 }
 
 let cachedSession: AppSession | null = null;
-let signingIn: { codexHome: string; port: number; result: Promise<AppSession | null> } | null = null;
+let signingIn: (WebEndpoint & { codexHome: string; result: Promise<AppSession | null> }) | null = null;
 
 /** Ends the app's session with `ragon web`: on quitting, and before another one is asked for. */
 export function closeLocalWebSession(): void {
@@ -1138,14 +1216,12 @@ function appCookie(headers: http.IncomingHttpHeaders): string | null {
 }
 
 /** Redeems `code`. A session is answered at once, with its connection left open; anything else is read to its end. */
-function redeemCode(port: number, code: string): Promise<{ request: http.ClientRequest; cookie: string } | { status: number; body: string }> {
+function redeemCode(port: number, certificate: string, code: string): Promise<{ request: http.ClientRequest; cookie: string } | { status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const request = http.request(
+    const request = https.request(
       {
-        hostname: "127.0.0.1",
-        port,
+        ...webRequestOptions(port, certificate),
         path: `/login?code=${code}`,
-        agent: false,
         headers: { Host: `127.0.0.1:${port}`, Connection: "close", [APP_HEADER]: "1" },
         timeout: 5_000,
       },
@@ -1176,7 +1252,7 @@ function redeemCode(port: number, code: string): Promise<{ request: http.ClientR
     );
     request.on("timeout", () => request.destroy(new Error("timeout")));
     request.on("error", reject);
-    request.end();
+    sendVerified(request);
   });
 }
 
@@ -1186,8 +1262,12 @@ function redeemCode(port: number, code: string): Promise<{ request: http.ClientR
  * redirects (307) to the primary, or it runs no scheduler (503). Throws `LocalWebRefused` when it
  * is there and gives none.
  */
-async function signInLocalWeb(codexHome: string, port: number): Promise<AppSession | null> {
+async function signInLocalWeb(codexHome: string, { port, certificate }: WebEndpoint): Promise<AppSession | null> {
   if (!fs.existsSync(path.join(codexHome, "web", "token"))) return null;
+  if (!certificate) {
+    if (await listenerAbsent(port)) return null;
+    throw new LocalWebRefused(WEB_IDENTITY_ERROR);
+  }
   let issued: { code: string; target: string };
   try {
     issued = issueWebLoginCode(codexHome);
@@ -1195,16 +1275,15 @@ async function signInLocalWeb(codexHome: string, port: number): Promise<AppSessi
     throw new LocalWebRefused(`the app could not write its sign-in code for ragon web: ${err instanceof Error ? err.message : String(err)}`);
   }
   try {
-    const answer = await redeemCode(port, issued.code);
-    if ("cookie" in answer) return { codexHome, port, ...answer };
+    const answer = await redeemCode(port, certificate, issued.code);
+    if ("cookie" in answer) return { codexHome, port, certificate, ...answer };
     if (answer.status === 307 || answer.status === 503) return null;
     const reason = refusalReason(answer.status, answer.body);
     throw answer.status === 403 ? new LocalWebNeedsSignIn(reason) : new LocalWebRefused(reason);
   } catch (err) {
     if (err instanceof LocalWebRefused) throw err;
-    const message = err instanceof Error ? err.message : String(err);
-    if (message.includes("ECONNREFUSED")) return null;
-    throw new LocalWebRefused(`ragon web did not answer the app's sign-in: ${message}`);
+    if ((err as NodeJS.ErrnoException).code === "ECONNREFUSED") return null;
+    throw new LocalWebRefused(WEB_IDENTITY_ERROR);
   } finally {
     // Spent by a `ragon web` that knows it; never left behind by one that does not.
     fs.rmSync(issued.target, { force: true });
@@ -1212,38 +1291,57 @@ async function signInLocalWeb(codexHome: string, port: number): Promise<AppSessi
 }
 
 /** [`signInLocalWeb`], once more after `renew` when the app's own sign-in may only have run out. */
-async function signInRenewed(codexHome: string, port: number, renew?: RenewSignIn): Promise<AppSession | null> {
+async function signInRenewed(codexHome: string, endpoint: WebEndpoint, renew?: RenewSignIn): Promise<AppSession | null> {
   try {
-    return await signInLocalWeb(codexHome, port);
+    return await signInLocalWeb(codexHome, endpoint);
   } catch (err) {
     if (!(err instanceof LocalWebNeedsSignIn) || !renew || performance.now() - renewedAt < RENEW_AT_MOST_EVERY_MS) throw err;
     renewedAt = performance.now();
     // Whether it renewed anything, the second answer says.
     await renew().catch(() => {});
-    return signInLocalWeb(codexHome, port);
+    return signInLocalWeb(codexHome, endpoint);
   }
 }
 
+export interface WebSession {
+  request(method: string, routePath: string, body?: string, timeout?: number, maxBytes?: number): Promise<{ status: number; body: string }>;
+}
+
+function authenticatedSession({ port, certificate, cookie }: AppSession): WebSession {
+  return {
+    request: (method, routePath, body, timeout, maxBytes) => loopbackRequest(port, certificate, method, routePath, {
+      Cookie: cookie,
+      Origin: `https://127.0.0.1:${port}`,
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+    }, body, timeout, maxBytes),
+  };
+}
+
 /**
- * A signed-in session with this machine's `ragon web`: the port it serves on (`server.json`) and
- * the cookie of the app's session. Null without a `ragon web`, `LocalWebRefused` when it gives none.
+ * A signed-in session with this machine's ragon web, whose requests use the same local identity.
+ * Null without a server, LocalWebRefused when it refuses a session or cannot be verified.
  * `fresh` drops the session at hand first (after a 401).
  */
-export async function localWebSession(codexHome: string, fresh = false, renew?: RenewSignIn): Promise<{ port: number; cookie: string } | null> {
-  const port = runningWebPort(codexHome);
-  if (cachedSession && !fresh && cachedSession.codexHome === codexHome && cachedSession.port === port) {
-    return { port, cookie: cachedSession.cookie };
+export async function localWebSession(codexHome: string, fresh = false, renew?: RenewSignIn): Promise<WebSession | null> {
+  const endpoint = runningWebEndpoint(codexHome);
+  const { port, certificate } = endpoint;
+  if (cachedSession && !fresh && cachedSession.codexHome === codexHome && cachedSession.port === port && cachedSession.certificate === certificate) {
+    return authenticatedSession(cachedSession);
   }
   // One sign-in for callers that ask together: a second one's connection would be held by nobody.
-  if (!signingIn || signingIn.codexHome !== codexHome || signingIn.port !== port) {
+  if (!signingIn || signingIn.codexHome !== codexHome || signingIn.port !== port || signingIn.certificate !== certificate) {
     closeLocalWebSession();
-    const asked = { codexHome, port, result: signInRenewed(codexHome, port, renew) };
+    const asked = { codexHome, ...endpoint, result: signInRenewed(codexHome, endpoint, renew) };
     signingIn = asked;
     const done = () => {
       if (signingIn === asked) signingIn = null;
     };
     asked.result = asked.result.then(
       (session) => {
+        if (signingIn !== asked) {
+          session?.request.destroy();
+          return null;
+        }
         done();
         closeLocalWebSession();
         // Closed while it was being handed over: the next call signs in again.
@@ -1257,20 +1355,65 @@ export async function localWebSession(codexHome: string, fresh = false, renew?: 
     );
   }
   const session = await signingIn.result;
-  return session && { port, cookie: session.cookie };
+  return session && authenticatedSession(session);
 }
 
-function allowedRoute(method: unknown, routePath: unknown): { method: AutomationHttpMethod; routePath: string } {
+/** `[features] scheduled_view`: the runs, their actions and other machines' automations in Scheduled. Off by default. */
+export function scheduledViewEnabled(codexHome: string | null): boolean {
+  if (codexHome === null) return false;
+  try {
+    const { features } = parseToml(fs.readFileSync(path.join(codexHome, "config.toml"), "utf8"));
+    return isObject(features) && features.scheduled_view === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Routes only `ragon web`'s scheduler answers: the local store keeps automations, not their runs. */
+const WEB_ROUTES: Array<[AutomationHttpMethod, RegExp]> = [
+  ["GET", /^\/api\/automations\/runs(\?archived=false)?$/],
+  ["GET", /^\/api\/automations\/reports\?after=\d{1,16}&desktop=1$/],
+  ["GET", /^\/api\/automations\/runs\/[A-Za-z0-9_-]{1,128}\/diff$/],
+  ["POST", /^\/api\/automations\/runs\/[A-Za-z0-9_-]{1,128}\/(read|archive|pin|apply|discard)$/],
+  ["POST", /^\/api\/automations\/(?!(?:runs|reports|owners)\/)[A-Za-z0-9_-]{1,128}\/run$/],
+  ["POST", /^\/api\/automations\/owners\/(?:[A-Za-z0-9._~-]|%(?!2E|2F|5C)[0-9A-F]{2}){1,384}\/entries(?:\/[A-Za-z0-9_-]{1,128}\/run)?$/],
+  ["PATCH", /^\/api\/automations\/owners\/(?:[A-Za-z0-9._~-]|%(?!2E|2F|5C)[0-9A-F]{2}){1,384}\/entries\/[A-Za-z0-9_-]{1,128}$/],
+  ["DELETE", /^\/api\/automations\/owners\/(?:[A-Za-z0-9._~-]|%(?!2E|2F|5C)[0-9A-F]{2}){1,384}\/entries\/[A-Za-z0-9_-]{1,128}$/],
+];
+
+/** Apply, Discard and the diff run Git over a whole checkout. */
+const GIT_TIMEOUT_MS = 120_000;
+
+export const WEB_NEEDED = "Automation runs need ragon web on this machine: start it with `ragon web`.";
+
+/** What this computer's own store says where nothing runs a schedule (`not_run_here`); null on Linux. */
+function notRunHere(platform: NodeJS.Platform): string | null {
+  return platform === "linux" ? null : "Scheduled automations run on Linux only. Nothing on this computer runs them.";
+}
+
+/** Refuses to save an automation, or to resume one, that nothing here would ever run. */
+function refuseUnrunnable(codexHome: string, method: AutomationHttpMethod, routePath: string, body: unknown, why: string): void {
+  if (method === "POST") throw new HttpStatusError(409, `The automation was not saved. ${why}`);
+  if (method !== "PATCH" || !isObject(body) || body.status !== "ACTIVE") return;
+  const file = loadOne(codexHome, routePath.slice(routePath.lastIndexOf("/") + 1))?.file;
+  if (file && file.status !== "ACTIVE") throw new HttpStatusError(409, `The automation was not resumed. ${why}`);
+}
+
+function allowedRoute(method: unknown, routePath: unknown, webRoutes: boolean): { method: AutomationHttpMethod; routePath: string; webOnly: boolean } {
   if (method !== "GET" && method !== "POST" && method !== "PATCH" && method !== "DELETE") {
     throw new Error("unsupported automations method");
   }
   if (typeof routePath !== "string") throw new Error("automations path must be a string");
   if (routePath === "/api/automations" && (method === "GET" || method === "POST")) {
-    return { method, routePath };
+    return { method, routePath, webOnly: false };
   }
   const match = /^\/api\/automations\/([A-Za-z0-9_-]{1,128})$/.exec(routePath);
   if (match && match[1] !== "runs" && match[1] !== "reports" && (method === "PATCH" || method === "DELETE")) {
-    return { method, routePath };
+    return { method, routePath, webOnly: false };
+  }
+  // A machine named `.` or `..` would leave the route once the path is resolved.
+  if (webRoutes && !/\/owners\/\.{1,2}\//.test(routePath) && WEB_ROUTES.some(([verb, shape]) => verb === method && shape.test(routePath))) {
+    return { method, routePath, webOnly: true };
   }
   throw new Error(`disallowed automations route: ${method} ${routePath}`);
 }
@@ -1281,7 +1424,10 @@ function allowedRoute(method: unknown, routePath: unknown): { method: Automation
  * `ragon web` is not running or has no scheduler handler installed (503). `renew` renews the app's own
  * sign-in when `ragon web` wants one (main.ts). A `ragon web` that runs
  * and refuses the app is an error the window shows: an automation written past it could be one its
- * scheduler never runs.
+ * scheduler never runs. Runs and their actions (`WEB_ROUTES`, with `scheduled_view` on) have no local
+ * fallback: Apply and Discard change checkouts, and only the scheduler's own code does that.
+ * Off Linux nothing runs what the local store holds: it takes no new automation there and resumes
+ * none, and its other answers say so in `not_run_here`.
  */
 export async function automationsRequest(
   codexHome: string,
@@ -1290,31 +1436,21 @@ export async function automationsRequest(
   rawPath: unknown,
   body?: unknown,
   renew?: RenewSignIn,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<unknown> {
-  const { method, routePath } = allowedRoute(rawMethod, rawPath);
+  const { method, routePath, webOnly } = allowedRoute(rawMethod, rawPath, scheduledViewEnabled(codexHome));
   const session = await localWebSession(codexHome, false, renew);
 
   if (session) {
     const serialized = body !== undefined ? JSON.stringify(body) : undefined;
-    const callOnce = ({ port, cookie }: { port: number; cookie: string }) =>
-      loopbackRequest(
-        port,
-        method,
-        routePath,
-        {
-          Cookie: cookie,
-          Origin: `http://127.0.0.1:${port}`,
-          ...(serialized !== undefined ? { "Content-Type": "application/json" } : {}),
-        },
-        serialized,
-      );
+    const timeout = /\/(apply|discard|diff)$/.test(routePath) ? GIT_TIMEOUT_MS : undefined;
     try {
-      let res = await callOnce(session);
+      let res = await session.request(method, routePath, serialized, timeout);
       if (res.status === 401) {
         const fresh = await localWebSession(codexHome, true, renew);
-        if (fresh) res = await callOnce(fresh);
+        if (fresh) res = await fresh.request(method, routePath, serialized, timeout);
       }
-      if (res.status !== 503 && res.status !== 0) {
+      if ((webOnly || res.status !== 503) && res.status !== 0) {
         const ok = res.status >= 200 && res.status < 300;
         let parsed: JsonObject = {};
         try {
@@ -1331,12 +1467,15 @@ export async function automationsRequest(
       // reset may have been applied, and the local store would create the automation a second time.
       const unsent = err instanceof Error && err.message.includes("ECONNREFUSED");
       const dropped = err instanceof Error && (err.message === "timeout" || err.message.includes("ECONNRESET"));
-      if (!unsent && !(dropped && method !== "POST")) throw err;
+      if (webOnly ? !unsent : !unsent && !(dropped && method !== "POST")) throw err;
     }
   }
 
-  if (method === "GET") {
-    return localAutomationsRequest(codexHome, homeDir, method, routePath, body);
-  }
-  return withStoreLockAsync(codexHome, () => localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true));
+  const why = notRunHere(platform);
+  if (webOnly) throw new Error(why ?? WEB_NEEDED);
+  if (why) refuseUnrunnable(codexHome, method, routePath, body, why);
+  const answer = method === "GET"
+    ? localAutomationsRequest(codexHome, homeDir, method, routePath, body)
+    : await withStoreLockAsync(codexHome, () => localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true));
+  return why ? { ...(answer as JsonObject), not_run_here: why } : answer;
 }

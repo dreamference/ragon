@@ -1,8 +1,8 @@
 /* The review pane (DESKTOP_PARITY §2.5): a column beside the thread, Ctrl+Shift+G. */
 .work.review-open { grid-template-columns: var(--sidebar) minmax(360px, 1fr) minmax(420px, 48%); }
-.bar-action.active { color: var(--accent-text); background: var(--accent-soft); }
+.bar-action.active { color: var(--text); background: var(--selected); }
 .work.tabs-full { grid-template-columns: var(--sidebar) 0 1fr; }
-.work.tabs-full.sidebar-hidden { grid-template-columns: 0 0 1fr; }
+.work.tabs-full.sidebar-hidden { grid-template-columns: var(--rail) 0 1fr; }
 .work.tabs-full .thread-pane { visibility: hidden; overflow: hidden; }
 .tab-strip { display: inline-flex; gap: 2px; }
 .tab { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border-radius: var(--radius-sm); font-size: 13px; color: var(--muted); }
@@ -12,12 +12,18 @@
 .review-bar { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 10px 6px 14px; user-select: none; }
 html[data-host="electron"] .review-bar { padding-right: max(10px, calc(var(--window-controls) + 12px)); -webkit-app-region: drag; }
 html[data-host="electron"] .review-bar button, html[data-host="electron"] .review-bar select { -webkit-app-region: no-drag; }
-.review-bar select, .commit-choice { font-size: 12.5px; padding: 3px 6px; border-radius: var(--radius-sm); }
+.review-bar select, .commit-choice { font-size: 12px; padding-block: 3px; padding-inline-start: 6px; border-radius: var(--radius-sm); }
 .commit-choice { margin: 0 14px 6px; }
 .review-scopes { display: flex; gap: 2px; padding: 0 12px 8px; flex-wrap: wrap; }
 .review-scopes button { border: none; background: none; padding: 4px 10px; border-radius: var(--radius-pill); color: var(--muted); font-size: 13px; }
 .review-scopes button.selected { background: var(--selected); color: var(--text); font-weight: 500; }
-.review-status { display: flex; gap: 10px; flex-wrap: wrap; padding: 0 16px 8px; color: var(--muted); font-size: 12.5px; }
+.review-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100%; padding: 24px; box-sizing: border-box; text-align: center; }
+.review-empty-icon { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 12.5px; background: var(--hover); color: var(--muted); }
+.review-empty h3 { margin: 12px 0 4px; font-size: 18px; font-weight: 400; line-height: 26px; }
+.review-empty p { margin: 0; max-width: 360px; color: var(--muted); }
+.review-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+.review-empty-actions button { min-height: 32px; border-radius: var(--radius-pill); }
+.review-status { display: flex; gap: 10px; flex-wrap: wrap; padding: 0 16px 8px; color: var(--muted); font-size: 12px; }
 .review-status .against { color: var(--faint); }
 .review-status span { display: inline-flex; align-items: center; gap: 4px; }
 /* With the pane open the title bar's window buttons sit over the pane, not over the thread's bar. */
@@ -29,16 +35,16 @@ html[data-host="electron"] .work.review-open .thread-pane .bar { padding-right: 
 .review-file { border: 1px solid var(--line); border-radius: var(--radius-md); margin-bottom: 10px; overflow: hidden; background: var(--raised); }
 .review-file > header { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: var(--panel); font-size: 13px; cursor: default; position: sticky; top: 0; z-index: 1; }
 .review-file.viewed > header { opacity: 0.7; }
-.file-name { border: none; background: none; padding: 0; font-family: var(--font-code); font-size: 12.5px; color: var(--text); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.file-name { border: none; background: none; padding: 0; font-family: var(--font-code); font-size: 12px; color: var(--text); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .file-name:hover { text-decoration: underline; }
-.file-status { font-size: 11px; padding: 1px 6px; border-radius: var(--radius-pill); background: var(--hover); color: var(--muted); }
+.file-status { font-size: 12px; padding: 1px 6px; border-radius: var(--radius-pill); background: var(--hover); color: var(--muted); }
 .file-status.added { background: var(--add); color: var(--add-text); }
 .file-status.deleted { background: var(--del); color: var(--del-text); }
 .viewed-mark { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
 .review-hunk + .review-hunk { border-top: 1px solid var(--line); }
 .hunk-header { display: flex; align-items: center; gap: 6px; padding: 3px 8px; background: var(--code-bg); color: var(--faint); font-size: 12px; }
-.hunk-header code { font-size: 11.5px; }
-.diff-table { width: 100%; border-collapse: collapse; font-family: var(--font-code); font-size: 12.5px; line-height: 1.5; table-layout: fixed; }
+.hunk-header code { font-size: 12px; }
+.diff-table { width: 100%; border-collapse: collapse; font-family: var(--font-code); font-size: 12px; line-height: 1.5; table-layout: fixed; }
 .diff-table .ln { width: 44px; padding: 0 6px; text-align: right; color: var(--faint); user-select: none; vertical-align: top; }
 .diff-table.split .ln { width: 40px; }
 .diff-table .code { position: relative; white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 8px 0 18px; }
@@ -59,6 +65,6 @@ html[data-host="electron"] .work.review-open .thread-pane .bar { padding-right: 
 .commit-box { border-top: 1px solid var(--line); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 6px; background: var(--panel); }
 .commit-box textarea { width: 100%; resize: vertical; font-size: 13px; }
 .commit-actions { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-.commit-actions label, .editor-choice { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12.5px; }
-.editor-choice select { font-size: 12.5px; }
+.commit-actions label, .editor-choice { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
+.editor-choice select { font-size: 12px; }
 

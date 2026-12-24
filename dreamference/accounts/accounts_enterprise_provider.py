@@ -13,6 +13,8 @@ import math
 import time
 import urllib.parse
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
+from contextvars import ContextVar
 from typing import Any, Final
 
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -47,6 +49,9 @@ CLAIM_AZP: Final[str] = "azp"
 CLAIM_NBF: Final[str] = "nbf"
 SPACE: Final[str] = " "
 SCHEME: Final[str] = "https"
+PROVIDER_IO_SCOPE: Final[ContextVar[Callable[[], AbstractContextManager[None]] | None]] = (
+    ContextVar("provider_io_scope", default=None)
+)
 
 
 class EnterpriseProvider:
@@ -92,14 +97,16 @@ class EnterpriseProvider:
         body: bytes | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """One request whose answer must be a JSON object."""
-        status, raw = self.transport(
-            method,
-            url,
-            {"Accept": "application/json", **(headers or {})},
-            body,
-            ca_pem,
-            deadline if deadline is not None else time.monotonic() + BUDGET_S,
-        )
+        scope = PROVIDER_IO_SCOPE.get()
+        with scope() if scope else nullcontext():
+            status, raw = self.transport(
+                method,
+                url,
+                {"Accept": "application/json", **(headers or {})},
+                body,
+                ca_pem,
+                deadline if deadline is not None else time.monotonic() + BUDGET_S,
+            )
         try:
             answer = json.loads(raw)
         except (ValueError, UnicodeDecodeError) as error:

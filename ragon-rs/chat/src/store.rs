@@ -9,6 +9,7 @@
 //! - `discord-state.json`: the Gateway session to resume, and the identifies of the last day;
 //! - `discord/pairing/`: pending Discord pairing codes, apart from Telegram's;
 //! - `wechat.json`, `wechat-state.json`: WeChat's iLink binding with the consent, and its poll state;
+//! - `wecom.json`, `wecom-state.json`: WeCom's bot id and secret with the consent, the paired members, and the connection's status;
 //! - `threads.json`: which thread each chat is on, and its recent threads;
 //! - `pairing/`: pending Telegram pairing codes, under their SHA-256 (the web crate's functions).
 //!
@@ -300,6 +301,95 @@ impl WechatState {
     }
 }
 
+/// Serialize opt-out, recipient removal and completion of an in-flight pairing.
+pub(crate) fn messenger_lock(dir: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(dir)?
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(dir.join("wechat.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// `wecom.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §7), 0600: the intelligent bot's
+/// BotID and Secret, the consent, and the members who may use it.
+/// `"enabled": true` is what the egress audit's declared exception keys on; `ragon chat wecom off`
+/// deletes the file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WecomConfig {
+    pub bot_id: String,
+    pub secret: String,
+    /// When the user typed `yes` to the consent (seconds since the epoch).
+    pub consented: u64,
+    /// Members paired for direct chat. Group authority is granted separately.
+    pub users: Vec<String>,
+    /// Exact name members must mention in a group. Empty disables group messages.
+    pub bot_name: String,
+}
+
+impl WecomConfig {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wecom.json")
+    }
+
+    /// The configuration, when WeCom is set up. Fails closed: no consent time, no BotID or no secret
+    /// is "not set up".
+    pub fn load(dir: &Path) -> Option<WecomConfig> {
+        let value = crate::relay::read_settings(&Self::path(dir), 1024 * 1024, true).ok()?;
+        let value: Value = serde_json::from_str(&value).ok()?;
+        let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let list = |key: &str| value.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        let config = WecomConfig {
+            bot_id: text("bot_id")?,
+            secret: text("secret")?,
+            consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
+            users: list("users"),
+            bot_name: text("bot_name").unwrap_or_default(),
+        };
+        (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let text = json!({
+            "enabled": true,
+            "bot_id": self.bot_id,
+            "secret": self.secret,
+            "consented": self.consented,
+            "users": self.users,
+            "bot_name": self.bot_name,
+        });
+        crate::kakao::write_private(&Self::path(dir), &serde_json::to_vec_pretty(&text)?)
+    }
+}
+
+/// `wecom-state.json`: how the one connection stands, for `ragon chat status`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WecomState {
+    /// Another connection with the same bot took this one over (the first is not fought back).
+    pub kicked: bool,
+    /// WeCom refused the BotID or the Secret.
+    pub refused: bool,
+}
+
+impl WecomState {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wecom-state.json")
+    }
+
+    pub fn load(dir: &Path) -> WecomState {
+        let value = read_json(&Self::path(dir));
+        WecomState { kicked: value.get("kicked") == Some(&Value::Bool(true)), refused: value.get("refused") == Some(&Value::Bool(true)) }
+    }
+
+    pub fn save(&self, dir: &Path) {
+        let text = json!({ "kicked": self.kicked, "refused": self.refused });
+        let _ = write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default());
+    }
+}
+
 /// `matrix.json`, as `ragon-admin matrix` writes it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MatrixConfig {
@@ -539,6 +629,8 @@ pub fn withdraw_discord_pairing_codes(dir: &Path) {
 pub struct ThreadRef {
     pub id: String,
     pub name: String,
+    /// The folder a group's task thread works in (MESSENGER_GROUPS GR-6); None for every other thread.
+    pub folder: Option<String>,
 }
 
 /// One chat's threads.
@@ -584,6 +676,7 @@ impl Threads {
                                         Some(ThreadRef {
                                             id: entry.get("id")?.as_str()?.to_string(),
                                             name: entry.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+                                            folder: entry.get("folder").and_then(Value::as_str).map(str::to_string),
                                         })
                                     })
                                     .collect()
@@ -634,7 +727,17 @@ impl Threads {
             .chats
             .iter()
             .map(|(key, chat)| {
-                let recent: Vec<Value> = chat.recent.iter().map(|t| json!({ "id": t.id, "name": t.name })).collect();
+                let recent: Vec<Value> = chat
+                    .recent
+                    .iter()
+                    .map(|t| {
+                        let mut entry = json!({ "id": t.id, "name": t.name });
+                        if let Some(folder) = &t.folder {
+                            entry["folder"] = json!(folder);
+                        }
+                        entry
+                    })
+                    .collect();
                 let mut entry = json!({ "current": chat.current, "recent": recent, "last": chat.last_ms });
                 if let Some(topic) = chat.last_topic {
                     entry["last_topic"] = json!(topic);
@@ -826,7 +929,7 @@ mod tests {
         let dir = scratch("threads");
         let mut threads = Threads::load(&dir);
         for n in 0..12 {
-            threads.started("telegram:7", ThreadRef { id: format!("t{n}"), name: format!("q{n}") }, 10);
+            threads.started("telegram:7", ThreadRef { id: format!("t{n}"), name: format!("q{n}"), folder: None }, 10);
         }
         threads.save(&dir).unwrap();
         let threads = Threads::load(&dir);
@@ -845,7 +948,7 @@ mod tests {
         set_last_topic(&dir, 111, Some(5));
         assert_eq!(last_topic(&dir, 111), Some(5));
         let mut threads = Threads::load(&dir);
-        threads.started("telegram:111/9", ThreadRef { id: "t1".into(), name: "q1".into() }, 10);
+        threads.started("telegram:111/9", ThreadRef { id: "t1".into(), name: "q1".into(), folder: None }, 10);
         threads.save(&dir).unwrap();
         assert_eq!(last_topic(&dir, 111), Some(9));
         set_last_topic(&dir, 111, None);
@@ -862,7 +965,7 @@ mod tests {
                     for topic in 0..25 {
                         set_last_topic(&dir, writer, Some(topic));
                         let mut hub = Threads::default();
-                        hub.started(&format!("matrix:{writer}"), ThreadRef { id: format!("t{writer}"), name: "q".into() }, 10);
+                        hub.started(&format!("matrix:{writer}"), ThreadRef { id: format!("t{writer}"), name: "q".into(), folder: None }, 10);
                         hub.save_keeping_topics(&dir, None).unwrap();
                     }
                 })

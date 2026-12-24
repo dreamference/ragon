@@ -12,7 +12,9 @@
 //    `ragon automations` accepts (`valid: true`, `validation_error: null`), preserving comments,
 //    unknown `extra` keys, `sidecar`, multi-line prompt and schedule across an in-place
 //    PATCH (`patchTomlPreservingFormat`).
-// Skipped on non-Linux or where any required binary is absent, unless RAGON_REQUIRE_REAL=1.
+// Skipped where any required binary is absent, unless RAGON_REQUIRE_REAL=1. On macOS and Windows
+// `ragon web` runs no scheduler and the release has no `ragon-automations`: there the last test
+// expects the bridge to refuse a new automation (tracker #1296), and needs no binary.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -385,4 +387,53 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ id: BODY.id, valid: true, validation_error: null });
   }, 90_000);
+
+  /** A run as the runner records it, of the automation `bridge-check`. */
+  function record(scratch: ScratchEnv, run: string, extra: Record<string, unknown> = {}): void {
+    const dir = path.join(scratch.codexHome, "ragon-automations", "bridge-check", "runs");
+    fs.mkdirSync(dir, { recursive: true });
+    const now = Date.now();
+    fs.writeFileSync(path.join(dir, `${run}.json`), JSON.stringify({
+      run_id: run, automation_id: "bridge-check", scheduled_at_ms: now, started_at_ms: now, ended_at_ms: now, state: "done",
+      final_message: "Two old crates.", findings: true, read: false, archived: false, pinned: false, ...extra,
+    }));
+  }
+
+  it("reads and marks the runs of the real scheduler with scheduled_view on, and asks for none with it off", async () => {
+    const scratch = homes();
+    cleanup.push(scratch.home);
+    await serve(scratch, await freePort());
+    const ask = (method: string, route: string, body?: unknown) => automationsRequest(scratch.codexHome, scratch.home, method, route, body) as Promise<Record<string, any>>;
+    const before = Date.now() - 1;
+    const { automation } = await ask("POST", "/api/automations", { ...BODY, status: "PAUSED" });
+    record(scratch, "run-1");
+    record(scratch, "run-2", { findings: false, archived: true, final_message: "NO_FINDINGS" });
+
+    await expect(ask("GET", "/api/automations/runs")).rejects.toThrow(/disallowed automations route/);
+    fs.writeFileSync(path.join(scratch.codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
+    expect((await ask("GET", "/api/automations/runs")).runs.map((run: { run_id: string }) => run.run_id)).toEqual(["run-1", "run-2"]);
+    expect((await ask("GET", "/api/automations/runs?archived=false")).runs).toHaveLength(1);
+    expect((await ask("GET", `/api/automations/reports?after=${before}&desktop=1`)).reports).toMatchObject([{ run_id: "run-1", name: "Bridge check" }]);
+    expect((await ask("POST", "/api/automations/runs/run-1/read", { value: true })).run).toMatchObject({ run_id: "run-1", read: true });
+    expect((await ask("POST", "/api/automations/runs/run-1/pin", { value: true })).run).toMatchObject({ pinned: true });
+    expect((await ask("POST", "/api/automations/runs/run-1/archive", { value: true })).run).toMatchObject({ archived: true });
+    expect((await ask("GET", "/api/automations/runs?archived=false")).runs).toEqual([]);
+    await expect(ask("POST", "/api/automations/runs/run-9/read", { value: true })).rejects.toThrow(/run-9|not found/i);
+    expect(automation).toMatchObject({ id: "bridge-check", foreign: false });
+  }, 90_000);
+});
+
+describe.skipIf(process.platform === "linux")("the Automations bridge on macOS and Windows", () => {
+  it("refuses a new automation, which nothing here would run, and writes nothing", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-auto-real-"));
+    const codexHome = path.join(home, ".ragon");
+    fs.mkdirSync(codexHome);
+    try {
+      await expect(automationsRequest(codexHome, home, "POST", "/api/automations", BODY)).rejects.toThrow(/run on Linux only/);
+      expect(await automationsRequest(codexHome, home, "GET", "/api/automations")).toMatchObject({ automations: [], not_run_here: expect.any(String) });
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

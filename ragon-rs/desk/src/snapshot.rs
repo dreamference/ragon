@@ -700,7 +700,7 @@ mod tests {
         fs::create_dir_all(&codex_home).unwrap();
         let (code, out) = run_bash_hook(&desk, &home, &codex_home);
         assert_eq!(code, 0);
-        assert!(out.contains("verified private storage"), "{out}");
+        assert!(out.contains("Undo is not available on Windows yet"), "{out}");
     }
 
     #[cfg(unix)]

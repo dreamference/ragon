@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.night_shift.chooser_candidate import ChooserCandidate
+from dreamference.node.group_endpoint.door_request import CLASS_HEADER
+from dreamference.node.group_endpoint.placement_request import BACKGROUND
 
 # A patch longer than this is cut, with a note, so two patches and the issue fit the context.
 MAX_PATCH_CHARS: Final[int] = 40_000
@@ -50,6 +52,8 @@ LOCALHOST: Final[str] = "localhost"
 
 # The judge's sampling, as measured: Qwen3.8's recommended settings and room for its thinking.
 JUDGE_MAX_TOKENS: Final[int] = 16384
+# Includes the JSON envelope and any reasoning sent separately by the server.
+MAX_JUDGE_REPLY_BYTES: Final[int] = 1024 * 1024
 JUDGE_TEMPERATURE: Final[float] = 0.6
 JUDGE_TOP_P: Final[float] = 0.95
 JUDGE_TIMEOUT_S: Final[float] = 900.0
@@ -348,12 +352,16 @@ class NightShiftChooser:
 
         def request(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
             data = None if payload is None else json.dumps(payload).encode()
-            headers = {"Content-Type": "application/json"}
+            # The judge is part of the night: its requests go after those of people, as the tasks' do.
+            headers = {"Content-Type": "application/json", CLASS_HEADER: BACKGROUND}
             req = urllib.request.Request(base + path, data=data, headers=headers)
             if credential:
                 req.add_unredirected_header("Authorization", f"Bearer {credential}")
             with opener.open(req, timeout=timeout) as response:
-                return json.loads(response.read())
+                raw = response.read(MAX_JUDGE_REPLY_BYTES + 1)
+            if len(raw) > MAX_JUDGE_REPLY_BYTES:
+                raise ValueError("model reply exceeds the judge byte limit")
+            return json.loads(raw)
 
         def compare(a: ChooserCandidate, b: ChooserCandidate) -> tuple[float, float] | None:
             record: dict[str, Any] = {"a": a.id, "b": b.id}

@@ -14,6 +14,8 @@ export interface StatusLine {
   label: string;
   detail?: string;
   estimate?: string;
+  /** How full this is, drawn as a bar. */
+  percent?: number;
   /** "warn" colours the dot. */
   tone?: "ok" | "warn";
   action?: { label: string; run: () => void };
@@ -35,7 +37,7 @@ export function statusLines(input: {
   }
   if (input.airgap) lines.push({ key: "airgap", label: `Air-gapped ${input.airgap.level}`, detail: input.airgap.source, tone: "ok" });
   if (input.usage) {
-    lines.push({ key: "context", label: `Context ${input.usage.percent}%`, detail: `${input.usage.used.toLocaleString()} of ${input.usage.window.toLocaleString()} tokens`, tone: input.usage.percent >= 90 ? "warn" : "ok",
+    lines.push({ key: "context", label: `Context ${input.usage.percent}%`, detail: `${input.usage.used.toLocaleString()} of ${input.usage.window.toLocaleString()} tokens`, percent: input.usage.percent, tone: input.usage.percent >= 90 ? "warn" : "ok",
       ...(input.onCompress ? { action: { label: "Compress", run: input.onCompress } } : {}) });
   }
   const count = input.nextPrompt;
@@ -71,6 +73,7 @@ export function StatusButton(props: { lines: StatusLine[] }) {
           {props.lines.map((line) => (
             <span key={line.key} className={`menu-line status-line ${line.tone ?? ""}`} role="presentation" title={line.detail}>
               <strong>{line.label}</strong>
+              {line.percent === undefined ? null : <span className="meter" aria-hidden="true"><span style={{ width: `${Math.min(100, line.percent)}%` }} /></span>}
               {line.estimate ? <span>{line.estimate}</span> : null}
               {line.action ? <button className="link-button" role="menuitem" onClick={() => { setOpen(false); line.action?.run(); }}>{line.action.label}</button> : null}
             </span>

@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 PREFIX: Final[str] = "/backend-api/wham/remote/control/"
+DESKTOP_PREFIX: Final[str] = "/backend-api/desktop/wham/remote/control/"
 CLAIM_PATH: Final[str] = "/ragon/v1/control/pair/claim"
 KEY_PREFIX: Final[str] = "sk-ragon-"
 INSTALLATION_HEADER: Final[bytes] = b"x-codex-installation-id"
@@ -60,6 +61,10 @@ MAX_LIMIT: Final[int] = 100
 MANUAL_ALPHABET: Final[str] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 MANUAL_HALF: Final[int] = 4
 NOT_FOUND: Final[str] = "Remote app server not found"
+DEVICE_ONLY: Final[str] = (
+    "This desktop pairs with a device, not with the account. Enter the code on the device; "
+    "it is still valid."
+)
 CLIENT_FIELDS: Final[tuple[str, ...]] = (
     "display_name",
     "device_type",
@@ -138,6 +143,7 @@ class RelayHost:
     last_seen: float = 0.0
     device_kind: str | None = None
     connected: bool = False
+    paired_only: bool = False
 
 
 @dataclass
@@ -158,6 +164,7 @@ class PairedClient:
     paired_at: float
     info: dict[str, str | None]
     last_seen: float = 0.0
+    token_digest: bytes = field(default=b"", repr=False)
 
 
 class RelayError(Exception):
@@ -184,7 +191,7 @@ class RelayHosts:
         self.now = now
         self.hosts: dict[str, RelayHost] = {}
         self.tokens: dict[bytes, str] = {}
-        self.installations: dict[tuple[str, str], str] = {}
+        self.installations: dict[tuple[str, str, bool], str] = {}
         self.environments: dict[str, tuple[str, str]] = {}
         self.clients: dict[str, dict[str, PairedClient]] = {}
         self.codes: dict[bytes, PairingCode] = {}
@@ -197,7 +204,9 @@ class RelayHosts:
     @classmethod
     def serves(cls, method: str, path: str) -> bool:
         """True for a path this module answers (the gate routes it here)."""
-        return path.startswith(PREFIX) or (method == "POST" and path == CLAIM_PATH)
+        return path.startswith((PREFIX, DESKTOP_PREFIX)) or (
+            method == "POST" and path == CLAIM_PATH
+        )
 
     @classmethod
     def digest(cls, secret: str) -> bytes:
@@ -217,8 +226,24 @@ class RelayHosts:
 
     def linked_host(self, owner: str) -> RelayHost | None:
         """The account's most recently seen connected host (the first placement choice)."""
-        live = [h for h in self.hosts.values() if h.owner == owner and h.connected]
+        live = [
+            h for h in self.hosts.values() if h.owner == owner and h.connected and not h.paired_only
+        ]
         return max(live, key=lambda host: host.last_seen) if live else None
+
+    def paired_desktop(self, owner: str, credential: str) -> tuple[RelayHost, str] | None:
+        """Find the signed-in device's live paired host using its claim-time credential."""
+        client_id, sep, token = credential.partition(".")
+        if not sep or len(client_id) != 28 or len(token) != 43:
+            return None
+        digest = self.digest(token)
+        for host in self.hosts.values():
+            if host.owner == owner and host.connected and host.paired_only:
+                client = self.clients.get(host.environment_id, {}).get(client_id)
+                if client is not None and hmac.compare_digest(client.token_digest, digest):
+                    client.last_seen = self.now()
+                    return host, client_id
+        return None
 
     def owner_of(self, server_id: str) -> str | None:
         """The stable id of the account that owns a host."""
@@ -236,6 +261,10 @@ class RelayHosts:
             return
         host.connected = connected
         host.last_seen = self.now()
+        if host.paired_only and not connected:
+            for code in list(self.codes.values()):
+                if code.server_id == server_id:
+                    self.forget_code(code)
         if device_kind is not None:
             host.device_kind = device_kind[:MAX_SHORT_TEXT]
 
@@ -269,11 +298,13 @@ class RelayHosts:
         if method == "POST" and parts.path == CLAIM_PATH:
             account = await self.account(headers)
             return 200, self.claim(account, self.json(body))
-        if not parts.path.startswith(PREFIX):
+        paired_only = parts.path.startswith(DESKTOP_PREFIX)
+        prefix = DESKTOP_PREFIX if paired_only else PREFIX
+        if not parts.path.startswith(prefix):
             raise RelayError(404, "Not Found")
-        segments = [urllib.parse.unquote(s) for s in parts.path[len(PREFIX) :].split("/")]
+        segments = [urllib.parse.unquote(s) for s in parts.path[len(prefix) :].split("/")]
         if segments[0] == "server":
-            return await self.server_route(method, segments[1:], headers, body)
+            return await self.server_route(method, segments[1:], headers, body, paired_only)
         if segments[0] == "environments" and len(segments) in {3, 4} and segments[2] == "clients":
             account = await self.account(headers)
             if len(segments) == 3 and method == "GET":
@@ -286,7 +317,12 @@ class RelayHosts:
         raise RelayError(404, "Not Found")
 
     async def server_route(
-        self, method: str, rest: list[str], headers: list[tuple[bytes, bytes]], body: bytes
+        self,
+        method: str,
+        rest: list[str],
+        headers: list[tuple[bytes, bytes]],
+        body: bytes,
+        paired_only: bool,
     ) -> Answer:
         """The `server/...` routes (the WSS upgrade on `server` itself is the next row)."""
         if method != "POST":
@@ -296,10 +332,12 @@ class RelayHosts:
             installation = self.header(headers, INSTALLATION_HEADER)
             data = self.json(body)
             if rest == ["enroll"]:
-                return 200, self.enroll(account, installation, data)
-            return 200, self.refresh(account, installation, data)
+                return 200, self.enroll(account, installation, data, paired_only=paired_only)
+            return 200, self.refresh(account, installation, data, paired_only=paired_only)
         if rest in (["pair"], ["pair", "status"]):
             host = self.host_by_token(headers)
+            if host.paired_only != paired_only:
+                raise RelayError(404, NOT_FOUND)
             data = self.json(body)
             if rest == ["pair"]:
                 return 200, self.pair(host, data)
@@ -309,13 +347,18 @@ class RelayHosts:
     # -- the requests ---------------------------------------------------------------------------
 
     def enroll(
-        self, account: RelayAccount, installation: str, data: dict[str, Any]
+        self,
+        account: RelayAccount,
+        installation: str,
+        data: dict[str, Any],
+        *,
+        paired_only: bool = False,
     ) -> dict[str, Any]:
         """Records a host under the caller's account and issues its first token."""
         body_installation = self.text(data, "installation_id", MAX_TEXT)
         if not installation or installation != body_installation:
             raise RelayError(400, "installation_id does not match x-codex-installation-id")
-        key = (account.sub, installation)
+        key = (account.sub, installation, paired_only)
         old = self.installations.get(key)
         if old is None:
             owned = sum(1 for host in self.hosts.values() if host.owner == account.sub)
@@ -334,6 +377,7 @@ class RelayHosts:
             os=self.text(data, "os", MAX_SHORT_TEXT),
             arch=self.text(data, "arch", MAX_SHORT_TEXT),
             version=self.text(data, "app_server_version", MAX_SHORT_TEXT),
+            paired_only=paired_only,
             last_seen=self.now(),
         )
         self.hosts[host.server_id] = host
@@ -343,7 +387,12 @@ class RelayHosts:
         return self.issue(host)
 
     def refresh(
-        self, account: RelayAccount, installation: str, data: dict[str, Any]
+        self,
+        account: RelayAccount,
+        installation: str,
+        data: dict[str, Any],
+        *,
+        paired_only: bool = False,
     ) -> dict[str, Any]:
         """Issues a new token to a host the caller owns; 404 otherwise (Codex enrols again)."""
         host = self.hosts.get(self.text(data, "server_id", MAX_TEXT))
@@ -351,6 +400,7 @@ class RelayHosts:
         if (
             host is None
             or host.owner != account.sub
+            or host.paired_only != paired_only
             or host.installation_id != body_installation
             or installation != body_installation
         ):
@@ -360,6 +410,8 @@ class RelayHosts:
 
     def pair(self, host: RelayHost, data: dict[str, Any]) -> dict[str, Any]:
         """Issues a pairing code (and a manual one when asked) for the host."""
+        if host.paired_only and not host.connected:
+            raise RelayError(404, NOT_FOUND)
         manual = data.get("manual_code") is True
         mine = [code for code in self.codes.values() if code.server_id == host.server_id]
         unique = list({id(code): code for code in mine}.values())
@@ -392,8 +444,14 @@ class RelayHosts:
             raise RelayError(404, "Pairing code not found")
         return {"claimed": record.claimed}
 
-    def claim(self, account: RelayAccount, data: dict[str, Any]) -> dict[str, Any]:
-        """A controller of the host's own account claims a code and becomes a paired client."""
+    def claim(
+        self, account: RelayAccount, data: dict[str, Any], *, for_account: bool = False
+    ) -> dict[str, Any]:
+        """A controller of the host's own account claims a code and becomes a paired client.
+
+        `for_account` is a claim by the account itself, which keeps no device credential: a
+        paired-only desktop refuses it before anything changes, so its code still pairs a device.
+        """
         recent = [t for t in self.failures.get(account.sub, []) if t > self.now() - CLAIM_WINDOW_S]
         if len(recent) >= MAX_CLAIM_FAILURES:
             raise RelayError(429, "Too many pairing attempts")
@@ -402,6 +460,8 @@ class RelayHosts:
         if record is None or record.claimed or host is None or host.owner != account.sub:
             self.failures[account.sub] = [*recent, self.now()]
             raise RelayError(404, "Pairing code not found")
+        if for_account and host.paired_only:
+            raise RelayError(409, DEVICE_ONLY)
         paired = self.clients.setdefault(host.environment_id, {})
         if len(paired) >= MAX_CLIENTS_PER_ENVIRONMENT:
             raise RelayError(409, "Too many paired clients")
@@ -410,13 +470,18 @@ class RelayHosts:
             value = data.get(name)
             info[name] = value[:MAX_TEXT] if isinstance(value, str) else None
         client = PairedClient(self.new_id("cli_"), self.now(), info, self.now())
-        paired[client.client_id] = client
-        record.claimed = True
-        return {
+        result = {
             "client_id": client.client_id,
             "server_id": host.server_id,
             "environment_id": host.environment_id,
         }
+        if host.paired_only:
+            token = secrets.token_urlsafe(32)
+            client.token_digest = self.digest(token)
+            result["client_token"] = f"{client.client_id}.{token}"
+        paired[client.client_id] = client
+        record.claimed = True
+        return result
 
     def list_clients(
         self, account: RelayAccount, environment_id: str, query: dict[str, list[str]]
@@ -525,8 +590,9 @@ class RelayHosts:
                 for revoked in self.revoke_listeners:
                     revoked(host.environment_id, client_id)
         self.tokens.pop(host.token_digest, None)
-        if self.installations.get((host.owner, host.installation_id)) == server_id:
-            del self.installations[(host.owner, host.installation_id)]
+        installation = (host.owner, host.installation_id, host.paired_only)
+        if self.installations.get(installation) == server_id:
+            del self.installations[installation]
         for record in [c for c in self.codes.values() if c.server_id == server_id]:
             self.forget_code(record)
         for listener in self.gone_listeners:
@@ -595,7 +661,7 @@ class RelayHosts:
             raise RelayError(413, "Request body too large")
         try:
             data = json.loads(body or b"{}")
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             raise RelayError(400, "Request body is not JSON") from error
         if not isinstance(data, dict):
             raise RelayError(400, "Request body is not a JSON object")

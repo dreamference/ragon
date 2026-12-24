@@ -1,10 +1,19 @@
 {
  "comment": "Spec 3.3 counted 37 host()===electron sites; this list is every place that tests the host, including web tests and theme, phone, resume (57 at the 12-03 base). Checked by host-inventory.test.ts: messages and sites must match the code exactly.",
  "messages": {
+  "account/adminSignIn": {
+   "ide": "none"
+  },
+  "account/adminState": {
+   "ide": "none"
+  },
   "account/companyCancel": {
    "ide": "none"
   },
   "account/companyStart": {
+   "ide": "none"
+  },
+  "account/replacePassword": {
    "ide": "none"
   },
   "account/signIn": {
@@ -16,7 +25,16 @@
   "account/state": {
    "ide": "real"
   },
+  "account/trustPrimary": {
+   "ide": "real"
+  },
   "app/home": {
+   "ide": "none"
+  },
+  "app/language": {
+   "ide": "none"
+  },
+  "app/menu": {
    "ide": "none"
   },
   "app/quit": {
@@ -40,6 +58,18 @@
   "board/read": {
    "ide": "none"
   },
+  "cloud/create": {
+   "ide": "none"
+  },
+  "cloud/environments": {
+   "ide": "none"
+  },
+  "cloud/task": {
+   "ide": "none"
+  },
+  "cloud/tasks": {
+   "ide": "none"
+  },
   "config/open": {
    "ide": "none"
   },
@@ -56,6 +86,12 @@
    "ide": "none"
   },
   "dialog/save-text": {
+   "ide": "none"
+  },
+  "desk/undo": {
+   "ide": "none"
+  },
+  "desk/undo-list": {
    "ide": "none"
   },
   "docs/add": {
@@ -226,6 +262,12 @@
   "night/status": {
    "ide": "none"
   },
+  "node/install-kind": {
+   "ide": "none"
+  },
+  "node/install-question": {
+   "ide": "none"
+  },
   "node/list": {
    "ide": "none"
   },
@@ -349,6 +391,9 @@
   "recall/prune": {
    "ide": "none"
   },
+  "remote-sessions": {
+   "ide": "none"
+  },
   "recall/write": {
    "ide": "none"
   },
@@ -362,6 +407,12 @@
    "ide": "none"
   },
   "ssh-project/send": {
+   "ide": "none"
+  },
+  "ssh/list": {
+   "ide": "none"
+  },
+  "ssh/update": {
    "ide": "none"
   },
   "status/text": {
@@ -564,11 +615,11 @@
    "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch; hiding the view is the ide view row's"
   },
   {
-   "file": "boot.tsx",
-   "in": "?",
-   "text": "startTheme(browserThemeHost(host() === \"electron\" ? \"electron\" : \"web\", STORAGE_KEY));",
+   "file": "automations.ts",
+   "in": "scheduledViewOn",
+   "text": "return host !== \"ide\" && (config?.features as Record<string, unknown> | undefined)?.scheduled_view =",
    "decision": "keep",
-   "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
+   "note": "Scheduled automations are managed in the app and in ragon web, not in the editor"
   },
   {
    "file": "bridge.ts",
@@ -695,6 +746,13 @@
    "text": "if (host() === \"ide\") return;",
    "decision": "ide",
    "note": "gains the ide branch: the web branch would fetch or open a window, and the ide host answers the message instead"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "deskUndo",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: the window runs `ragon desk undo` itself (desk-undo.ts); the web page and the editor show no Undo buttons"
   },
   {
    "file": "bridge.ts",
@@ -831,6 +889,13 @@
   },
   {
    "file": "bridge.ts",
+   "in": "canRecord",
+   "text": "if (host() === \"ide\") return false;",
+   "decision": "ide",
+   "note": "no microphone or voice button in the editor: transcribe refuses there"
+  },
+  {
+   "file": "bridge.ts",
    "in": "office",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
@@ -908,8 +973,15 @@
   },
   {
    "file": "theme.ts",
+   "in": "ThemeFollower",
+   "text": "if (page.host === \"ide\") this.choice = \"system\";",
+   "decision": "ide",
+   "note": "the panel's theme is the editor's, never a stored choice"
+  },
+  {
+   "file": "theme.ts",
    "in": "resolveTheme",
-   "text": "if (page.host !== \"electron\") {",
+   "text": "if (page.host === \"web\") {",
    "decision": "keep",
    "note": "ide takes the page's own theme path (the webview CSS follows the editor's theme class)"
   },
@@ -929,10 +1001,24 @@
   },
   {
    "file": "theme.ts",
+   "in": "setChoice",
+   "text": "if (this.page.host === \"ide\") return;",
+   "decision": "ide",
+   "note": "the panel's theme is the editor's, never a stored choice"
+  },
+  {
+   "file": "theme.ts",
    "in": "resolveTheme",
    "text": "if (this.page.host === \"electron\") this.fromApp = next === \"system\" ? null : next;",
    "decision": "keep",
    "note": "ide takes the page's own theme path (the webview CSS follows the editor's theme class)"
+  },
+  {
+   "file": "theme.ts",
+   "in": "browserThemeHost",
+   "text": "if (host === \"ide\") return editorThemeHost(document);",
+   "decision": "ide",
+   "note": "the panel reads the theme from the class VS Code puts on the body"
   }
  ]
 }

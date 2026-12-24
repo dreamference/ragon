@@ -1,6 +1,6 @@
 //! Owns a clean Chromium process and serializes access to its persistent profile.
 
-use crate::devtools::DevToolsPipe;
+use crate::devtools::{CLEAN_TRANSLATION_PREF_URL, DevToolsPipe};
 use crate::guard::{CapStatus, MemoryCap};
 use rustix::fs::{
     AtFlags, Dir, Mode as FileMode, OFlags, mkdirat, open, openat, renameat, unlinkat,
@@ -24,6 +24,54 @@ use std::time::{Duration, Instant};
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
+const BACKGROUND_OFF_SWITCHES: &[&str] = &[
+    // Chromium also uses this switch to skip Safe Browsing list updates.
+    "--disable-background-networking",
+    "--disable-component-update",
+    // Chromium 153 still installs a component on demand at its start. Port 1 is an address that
+    // Chromium itself refuses to connect to; it stands for "nowhere" here and below.
+    "--component-updater=url-source=http://127.0.0.1:1/",
+    "--disable-features=AimEnabled,AutofillServerCommunication,NetworkTimeServiceQuerying,MediaRouter,Translate,OptimizationHints,DialMediaRouteProvider,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,DnsOverHttps,AsyncDns,SafeBrowsingHashPrefixRealTimeLookups",
+    "--blink-settings=dnsPrefetchingEnabled=false",
+    // Even a later managed preference refresh cannot fetch a translation script.
+    "--translate-script-url=about:blank",
+    // Chromium's metrics service disables reporting on every consent update in this mode.
+    "--metrics-recording-only",
+    "--disable-field-trial-config",
+    "--disable-variations-seed-fetch",
+    "--disable-domain-reliability",
+    "--disable-client-side-phishing-detection",
+    "--safebrowsing-disable-auto-update",
+    "--no-pings",
+    "--disable-sync",
+    // With `--disable-sync` and sign-in off Chromium still asks for the list of signed-in accounts
+    // and registers for push messages. A page of Google's keeps its own address.
+    "--gaia-url=http://127.0.0.1:1/",
+    "--gcm-checkin-url=http://127.0.0.1:1/",
+    "--disable-quic",
+    // Both spellings: the browser reads the first, content_shell and Electron the second.
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+];
+
+/// Added at `/airgapped on` (§9.2, layers 2 and 3). No name but `localhost` is looked up, and
+/// every request that is not for this computer goes to a proxy that refuses. The loopback names
+/// are listed one by one: a pattern such as `127.*` also matches `127.example.com`.
+///
+/// Chromium never sends link-local addresses (`169.254.0.0/16`, `fe80::/10`) to a proxy, so for
+/// those the resolver rule is the only layer. It covers address literals too.
+const CONTAINMENT_SWITCHES: &[&str] = &[
+    "--host-resolver-rules=MAP * ^NOTFOUND , EXCLUDE localhost , EXCLUDE *.localhost , EXCLUDE 127.0.0.1 , EXCLUDE ::1",
+    "--proxy-server=127.0.0.1:1",
+    "--proxy-bypass-list=localhost;*.localhost;127.0.0.1;[::1]",
+];
+
+/// Whether this computer can run the browser without a network under `/airgapped on`: the
+/// switch `features.browser_airgap_layers`, on Linux. A setting that cannot be read is a no.
+pub(crate) fn can_contain(codex_home: &Path) -> bool {
+    cfg!(target_os = "linux") && crate::config::browser_airgap_layers(codex_home).unwrap_or(false)
+}
+
 /// A client with a display uses a visible window. Nodes use headless Chromium.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
@@ -39,11 +87,24 @@ pub struct CleanBrowser {
     profile: Profile,
     mode: Mode,
     cap: CapStatus,
+    contained: bool,
     kill: KillSwitch,
 }
 
+/// Which clean browser may run now (§9.2). A browser is contained or not from its launch to its
+/// end: the switches that keep it off the network are read by Chromium only at its start.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Allowed {
+    /// The normal browser.
+    #[default]
+    Any,
+    /// Only one started with [`CONTAINMENT_SWITCHES`].
+    Contained,
+    None,
+}
+
 /// Ends a clean browser from another thread, without waiting for the call that holds it, and
-/// keeps a new one from starting while it is engaged.
+/// keeps one that is not [`Allowed`] from starting.
 #[derive(Clone, Default)]
 pub struct KillSwitch(Arc<Mutex<KillState>>);
 
@@ -51,20 +112,47 @@ pub struct KillSwitch(Arc<Mutex<KillState>>);
 struct KillState {
     /// The browser's process group, until its leader is reaped.
     group: Option<libc::pid_t>,
-    engaged: bool,
+    /// Whether the browser in `group` was started contained.
+    contained: bool,
+    allowed: Allowed,
+    /// Counts the changes into and out of [`Allowed::Contained`].
+    switches: u64,
 }
 
 impl KillSwitch {
     /// Kills the whole browser process group, and any that starts before [`Self::release`].
     pub fn engage(&self) {
-        let mut state = self.lock();
-        state.engaged = true;
-        state.kill();
+        self.allow(Allowed::None);
     }
 
     /// Lets the next browser start.
     pub fn release(&self) {
-        self.lock().engaged = false;
+        self.allow(Allowed::Any);
+    }
+
+    /// Sets what may run, and kills a browser that may not. Repeating it kills again.
+    pub(crate) fn allow(&self, allowed: Allowed) {
+        let mut state = self.lock();
+        if state.allowed != allowed && [state.allowed, allowed].contains(&Allowed::Contained) {
+            state.switches += 1;
+        }
+        state.allowed = allowed;
+        state.kill_unless_allowed();
+    }
+
+    pub(crate) fn allowed(&self) -> Allowed {
+        self.lock().allowed
+    }
+
+    /// Changes whenever the browser is moved into or out of containment.
+    pub(crate) fn switches(&self) -> u64 {
+        self.lock().switches
+    }
+
+    /// Whether the browser started with this switch is a contained one, not yet known to be gone.
+    pub(crate) fn holds_contained(&self) -> bool {
+        let state = self.lock();
+        state.group.is_some() && state.contained
     }
 
     /// Whether a browser started with this switch is not yet known to be gone.
@@ -72,16 +160,11 @@ impl KillSwitch {
         self.lock().group.is_some()
     }
 
-    fn engaged(&self) -> bool {
-        self.lock().engaged
-    }
-
-    fn started(&self, group: libc::pid_t) {
+    fn started(&self, group: libc::pid_t, contained: bool) {
         let mut state = self.lock();
         state.group = Some(group);
-        if state.engaged {
-            state.kill();
-        }
+        state.contained = contained;
+        state.kill_unless_allowed();
     }
 
     fn ended(&self) {
@@ -93,14 +176,33 @@ impl KillSwitch {
     }
 }
 
+impl Allowed {
+    const fn permits(self, contained: bool) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Contained => contained,
+            Self::None => false,
+        }
+    }
+}
+
 impl KillState {
-    fn kill(&self) {
-        if let Some(group) = self.group {
+    fn kill_unless_allowed(&self) {
+        if let Some(group) = self.group
+            && !self.allowed.permits(self.contained)
+        {
             // SAFETY: the group is cleared, under this lock, before its leader is reaped, so
             // the ID still names this browser's private process group.
             unsafe { libc::killpg(group, libc::SIGKILL) };
         }
     }
+}
+
+/// What a launch adds to the switches every clean browser gets.
+#[derive(Clone, Copy)]
+struct Switches {
+    suppress_background: bool,
+    contained: bool,
 }
 
 impl CleanBrowser {
@@ -134,9 +236,23 @@ impl CleanBrowser {
                 "An absolute Chromium executable path is required",
             ));
         }
+        let suppress_background = crate::config::browser_airgap_layers(codex_home)?;
+        // Read once: if it changes before the browser runs, the kill switch ends that browser.
+        let contained = kill.allowed() == Allowed::Contained;
+        if contained && !(cfg!(target_os = "linux") && suppress_background) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the browser cannot run without a network: that needs Linux and features.browser_airgap_layers on",
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        if suppress_background {
+            crate::managed_mac::require_own_profile(executable)?;
+        }
         let profile = Profile::acquire(codex_home, true)?.expect("profile creation requested");
-        let directory = profile.prepare()?;
-        Self::launch_prepared(executable, profile, &directory, mode, cap, kill)
+        let directory = profile.prepare(suppress_background)?;
+        let switches = Switches { suppress_background, contained };
+        Self::launch_prepared(executable, profile, &directory, mode, cap, kill, switches)
     }
 
     fn launch_prepared(
@@ -146,6 +262,7 @@ impl CleanBrowser {
         mode: Mode,
         cap: Option<&MemoryCap>,
         kill: &KillSwitch,
+        Switches { suppress_background, contained }: Switches,
     ) -> io::Result<Self> {
         // Chromium resolves "." to an absolute path for subsequent profile access.
         require_trusted_ancestry(directory)?;
@@ -170,6 +287,15 @@ impl CleanBrowser {
         // Linux Chromium can start a Crashpad helper in a separate session.
         #[cfg(target_os = "linux")]
         command.arg("--disable-breakpad");
+        if suppress_background {
+            // Not `--disable-crashpad-for-testing`: with it Chromium's page processes crash at their
+            // start ("FD ownership violation") and no page loads. Chromium's crash helper is given
+            // no upload address; Google Chrome's asks for consent, which `Profile::prepare` removes.
+            command.args(BACKGROUND_OFF_SWITCHES);
+        }
+        if contained {
+            command.args(CONTAINMENT_SWITCHES);
+        }
         if matches!(mode, Mode::Headless) {
             command.arg("--headless");
         }
@@ -201,30 +327,44 @@ impl CleanBrowser {
                 Ok(())
             });
         }
-        if kill.engaged() {
+        if !kill.allowed().permits(contained) {
             return Err(io::Error::other("the browser is switched off"));
         }
         let (child, pipe) = DevToolsPipe::spawn(command)?;
-        kill.started(child.id() as libc::pid_t);
+        kill.started(child.id() as libc::pid_t, contained);
         let mut browser = Self {
             child: Some(child),
             pipe: Some(pipe),
             profile,
             mode,
             cap: cap_status,
+            contained,
             kill: kill.clone(),
         };
-        browser.wait_for_devtools(Instant::now() + STARTUP_TIMEOUT).map_err(|error| {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        browser.wait_for_devtools(deadline).map_err(|error| {
             io::Error::new(error.kind(), format!(
                 "Clean Chromium failed to start its DevTools pipe ({error}). If the browser sandbox failed to start, run `ragon-admin host setup`."
             ))
         })?;
+        #[cfg(target_os = "macos")]
+        if suppress_background {
+            browser.verify_profile(directory)?;
+        }
+        if suppress_background {
+            browser.verify_translation_policy(deadline)?;
+        }
         Ok(browser)
     }
 
     /// Whether the browser runs inside a memory scope, and if not, why (`BU29`).
     pub const fn cap_status(&self) -> &CapStatus {
         &self.cap
+    }
+
+    /// Whether the browser was started without a network, for `/airgapped on`.
+    pub(crate) const fn contained(&self) -> bool {
+        self.contained
     }
 
     /// Returns whether this clean browser was started headed or headless.
@@ -254,19 +394,83 @@ impl CleanBrowser {
 
     fn wait_for_devtools(&mut self, deadline: Instant) -> io::Result<()> {
         let pipe = self.devtools();
-        let id = pipe.send("Browser.getVersion", json!({}), None, deadline)?;
-        loop {
-            let message = pipe.receive(deadline)?;
-            if message["id"].as_u64() == Some(id) {
-                if message["result"]["protocolVersion"].as_str().is_some() {
-                    return Ok(());
-                }
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "DevTools rejected the startup command",
-                ));
-            }
+        let version = startup_request(pipe, "Browser.getVersion", json!({}), None, deadline)?;
+        if version["protocolVersion"].as_str().is_none() {
+            return Err(io::Error::other("DevTools rejected the startup command"));
         }
+
+        Ok(())
+    }
+
+    /// Whether the browser runs in the prepared profile. A policy set after the check before the
+    /// start could still have moved it. Chromium names its process in the profile it opened
+    /// (`SingletonLock`, a link to `<host>-<pid>`) before it answers DevTools.
+    #[cfg(target_os = "macos")]
+    fn verify_profile(&self, directory: &File) -> io::Result<()> {
+        let pid = self.child.as_ref().expect("child remains owned until shutdown").id();
+        match rustix::fs::readlinkat(directory, "SingletonLock", Vec::new()) {
+            Ok(owner) if owner.to_bytes().ends_with(format!("-{pid}").as_bytes()) => Ok(()),
+            Ok(_) | Err(Errno::NOENT) => Err(crate::managed_mac::other_profile()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn verify_translation_policy(&mut self, deadline: Instant) -> io::Result<()> {
+        let pipe = self.devtools();
+        // A mandatory TranslateEnabled policy wins over the verified on-disk preference.
+        // Query only that effective preference, in a hidden local target, before exposing
+        // the session. Any protocol error or unrecognized response drops the browser.
+        let target = startup_request(
+            pipe,
+            "Target.createTarget",
+            json!({"url": "about:blank", "hidden": true}),
+            None,
+            deadline,
+        )?;
+        let target_id = target["targetId"]
+            .as_str()
+            .ok_or_else(translation_policy_error)?;
+        let session = startup_request(
+            pipe,
+            "Target.attachToTarget",
+            json!({"targetId": target_id, "flatten": true}),
+            None,
+            deadline,
+        )?;
+        let session_id = session["sessionId"]
+            .as_str()
+            .ok_or_else(translation_policy_error)?;
+        startup_request(pipe, "Page.enable", json!({}), Some(session_id), deadline)?;
+        let navigation = startup_request(
+            pipe,
+            "Page.navigate",
+            json!({"url": CLEAN_TRANSLATION_PREF_URL}),
+            Some(session_id),
+            deadline,
+        )?;
+        let frame = navigation["frameId"]
+            .as_str()
+            .ok_or_else(translation_policy_error)?;
+        if navigation.get("errorText").is_some() {
+            return Err(translation_policy_error());
+        }
+        let resource = pipe.read_clean_translation_pref(frame, session_id, deadline)?;
+        if resource["base64Encoded"] != false
+            || resource["content"].as_str().map(str::trim) != Some("false")
+        {
+            return Err(translation_policy_error());
+        }
+        let closed = startup_request(
+            pipe,
+            "Target.closeTarget",
+            json!({"targetId": target_id}),
+            None,
+            deadline,
+        )?;
+        if closed["success"] != true {
+            return Err(translation_policy_error());
+        }
+        Ok(())
     }
 
     fn shutdown(&mut self, timeout: Duration) -> io::Result<()> {
@@ -307,6 +511,34 @@ impl CleanBrowser {
 impl Drop for CleanBrowser {
     fn drop(&mut self) {
         let _ = self.shutdown(CLOSE_TIMEOUT);
+    }
+}
+
+fn translation_policy_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "Cannot verify that clean Chromium translation is disabled",
+    )
+}
+
+fn startup_request(
+    pipe: &mut DevToolsPipe,
+    method: &str,
+    params: Value,
+    session: Option<&str>,
+    deadline: Instant,
+) -> io::Result<Value> {
+    let id = pipe.send(method, params, session, deadline)?;
+    loop {
+        let mut reply = pipe.receive(deadline)?;
+        if reply["id"].as_u64() == Some(id) && reply["sessionId"].as_str() == session {
+            if reply["result"].is_object() {
+                return Ok(reply["result"].take());
+            }
+            return Err(io::Error::other(format!(
+                "Clean Chromium rejected {method}"
+            )));
+        }
     }
 }
 
@@ -433,7 +665,7 @@ fn group_has_live_processes(group: libc::pid_t) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Deletes only the dedicated clean profile once its browser group has stopped.
+/// Deletes the dedicated clean profiles once the clean browser group has stopped.
 pub fn clear_profile(codex_home: &Path) -> io::Result<()> {
     if let Some(profile) = Profile::acquire(codex_home, false)? {
         profile.clear()?;
@@ -450,6 +682,9 @@ const FILE_FLAGS: OFlags = OFlags::CLOEXEC
     .union(OFlags::NONBLOCK);
 const PRIVATE_DIR: FileMode = FileMode::from_bits_truncate(0o700);
 const PRIVATE_FILE: FileMode = FileMode::from_bits_truncate(0o600);
+const PROFILE: &str = "profile";
+// Keep opt-in startup preferences apart from the default profile.
+const BACKGROUND_OFF_PROFILE: &str = "profile-background-off";
 const DISABLED_PREFERENCES: &[&[&str]] = &[
     &["credentials_enable_service"],
     &["credentials_enable_autosignin"],
@@ -536,38 +771,62 @@ impl Profile {
         }
     }
 
-    fn prepare(&self) -> io::Result<File> {
+    fn prepare(&self, suppress_background: bool) -> io::Result<File> {
+        let name = if suppress_background {
+            BACKGROUND_OFF_PROFILE
+        } else {
+            PROFILE
+        };
         let profile =
-            owned_dir(&self.root, "profile", true, 0o077)?.expect("profile creation requested");
+            owned_dir(&self.root, name, true, 0o077)?.expect("profile creation requested");
         let default = owned_dir(&profile, "Default", true, 0o022)?
             .expect("Chromium Default creation requested");
-        let mut preferences = read_preferences(&default)?.unwrap_or_else(|| json!({}));
-        for keys in DISABLED_PREFERENCES {
-            let (last, parents) = keys.split_last().expect("nonempty preference path");
-            let mut section = &mut preferences;
-            for key in parents {
-                section = preference_object(section)?
-                    .entry(*key)
-                    .or_insert_with(|| json!({}));
+        let mut settings: Vec<(&[&str], Value)> = DISABLED_PREFERENCES
+            .iter()
+            .map(|&keys| (keys, Value::Bool(false)))
+            .collect();
+        if suppress_background {
+            settings.extend([
+                (&["translate", "enabled"][..], false.into()),
+                (&["signin", "allowed"][..], false.into()),
+                (&["signin", "allowed_on_next_startup"][..], false.into()),
+                // Chromium uses 5 for a new tab; pinned tabs otherwise reopen at startup.
+                (&["session", "restore_on_startup"][..], 5.into()),
+                (&["pinned_tabs"][..], json!([])),
+                (&["net", "network_prediction_options"][..], 2.into()),
+                (&["webrtc", "ip_handling_policy"][..], "disable_non_proxied_udp".into()),
+            ]);
+            match unlinkat(&profile, "Consent To Send Stats", AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => (),
+                Err(error) => return Err(error.into()),
             }
-            preference_object(section)?.insert((*last).to_owned(), Value::Bool(false));
+            apply_preferences(
+                &profile,
+                "Local State",
+                &[
+                    (&["dns_over_https", "mode"], "off".into()),
+                    // RestrictionPolicy::ALL excludes even critical studies from existing seeds.
+                    (&["variations_restrictions_by_policy"], 2.into()),
+                    (&["variations_compressed_seed"], "".into()),
+                    (&["variations_safe_compressed_seed"], "".into()),
+                    (&["was", "restarted"], false.into()),
+                    (
+                        &["user_experience_metrics", "reporting_enabled"],
+                        false.into(),
+                    ),
+                ],
+            )?;
         }
-        write_preferences(&default, &preferences)?;
-        let verified = read_preferences(&default)?.unwrap_or(Value::Null);
-        if DISABLED_PREFERENCES.iter().any(|keys| {
-            keys.iter().fold(&verified, |value, key| &value[*key]) != &Value::Bool(false)
-        }) {
-            return Err(io::Error::other(
-                "Could not verify clean Chromium preferences",
-            ));
-        }
+        apply_preferences(&default, "Preferences", &settings)?;
         Ok(profile)
     }
 
     fn clear(&self) -> io::Result<()> {
-        if let Some(profile) = owned_dir(&self.root, "profile", false, 0o077)? {
-            remove_contents(&profile)?;
-            unlinkat(&self.root, "profile", AtFlags::REMOVEDIR)?;
+        for name in [PROFILE, BACKGROUND_OFF_PROFILE] {
+            if let Some(profile) = owned_dir(&self.root, name, false, 0o077)? {
+                remove_contents(&profile)?;
+                unlinkat(&self.root, name, AtFlags::REMOVEDIR)?;
+            }
         }
         Ok(())
     }
@@ -653,13 +912,34 @@ fn preference_object(value: &mut Value) -> io::Result<&mut serde_json::Map<Strin
     })
 }
 
-fn read_preferences(dir: &File) -> io::Result<Option<Value>> {
-    let file = match openat(
-        dir,
-        "Preferences",
-        FILE_FLAGS | OFlags::RDONLY,
-        FileMode::empty(),
-    ) {
+fn apply_preferences(dir: &File, name: &str, settings: &[(&[&str], Value)]) -> io::Result<()> {
+    let mut preferences = read_preferences(dir, name)?.unwrap_or_else(|| json!({}));
+    for (keys, setting) in settings {
+        let (last, parents) = keys.split_last().expect("nonempty preference path");
+        let mut section = &mut preferences;
+        for key in parents {
+            section = preference_object(section)?
+                .entry(*key)
+                .or_insert_with(|| json!({}));
+        }
+        preference_object(section)?.insert((*last).to_owned(), setting.clone());
+    }
+
+    write_preferences(dir, name, &preferences)?;
+    let verified = read_preferences(dir, name)?.unwrap_or(Value::Null);
+    if settings
+        .iter()
+        .any(|(keys, setting)| keys.iter().fold(&verified, |value, key| &value[*key]) != setting)
+    {
+        return Err(io::Error::other(format!(
+            "Could not verify clean Chromium {name}"
+        )));
+    }
+    Ok(())
+}
+
+fn read_preferences(dir: &File, name: &str) -> io::Result<Option<Value>> {
+    let file = match openat(dir, name, FILE_FLAGS | OFlags::RDONLY, FileMode::empty()) {
         Ok(file) => File::from(file),
         Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -667,29 +947,29 @@ fn read_preferences(dir: &File) -> io::Result<Option<Value>> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Chromium Preferences must be a regular file",
+            format!("Chromium {name} must be a regular file"),
         ));
     }
     Ok(Some(serde_json::from_reader(io::BufReader::new(file))?))
 }
 
-fn write_preferences(dir: &File, preferences: &Value) -> io::Result<()> {
-    const TEMP: &str = "Preferences.ragon-tmp";
+fn write_preferences(dir: &File, name: &str, preferences: &Value) -> io::Result<()> {
+    let temporary = format!("{name}.ragon-tmp");
     // Only the profile lock owner writes this file. Remove a stale temporary file from an
-    // interrupted launch without following it or modifying the existing Preferences.
-    match unlinkat(dir, TEMP, AtFlags::empty()) {
+    // interrupted launch without following it or modifying the existing file.
+    match unlinkat(dir, temporary.as_str(), AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => (),
         Err(error) => return Err(error.into()),
     }
     let file = File::from(openat(
         dir,
-        TEMP,
+        temporary.as_str(),
         FILE_FLAGS | OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
         PRIVATE_FILE,
     )?);
     serde_json::to_writer(&file, preferences)?;
     file.sync_all()?;
-    renameat(dir, TEMP, dir, "Preferences")?;
+    renameat(dir, temporary.as_str(), dir, name)?;
     Ok(())
 }
 
@@ -751,6 +1031,26 @@ fn remove_entry(parent: &File, name: &CStr) -> io::Result<()> {
     Ok(())
 }
 
+/// A stand-in browser that writes its arguments as one line of `$0-launches`, answers every
+/// command a launch sends and ends on `Browser.close`.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) const ANSWERING_BROWSER: &str = r#"#!/bin/bash
+printf '%s\t' "$@" >> "$0-launches"; echo >> "$0-launches"
+while IFS= read -r -d '' request <&3; do
+    id=${request#*\"id\":}; id=${id%%,*}; session=
+    case "$request" in
+        *'"Browser.close"'*) exit 0 ;;
+        *'"Target.createTarget"'*) result='{"targetId":"target"}' ;;
+        *'"Target.attachToTarget"'*) result='{"sessionId":"session"}' ;;
+        *'"Page.navigate"'*) result='{"frameId":"frame"}' ;;
+        *'"Page.getResourceContent"'*) result='{"content":"false","base64Encoded":false}' ;;
+        *) result='{"protocolVersion":"1.3","success":true}' ;;
+    esac
+    if [[ "$request" = *'"sessionId":"session"'* ]]; then session='"sessionId":"session",'; fi
+    printf '{"id":%s,%s"result":%s}\0' "$id" "$session" "$result" >&4
+done
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -802,6 +1102,237 @@ for arg in "$@"; do
     esac
 done
 "#;
+
+    #[test]
+    fn background_suppression_is_opt_in_for_both_clean_modes() {
+        let scratch = Scratch::new();
+        let executable = scratch.executable(
+            r#"
+printf '%s\n' "$@" > "$0-args"
+cp Default/Preferences "$0-preferences"
+
+reply() {
+    local id=$1 method=$2 result=$3 session=${4:-} request
+    IFS= read -r -d '' request <&3
+    [[ "$request" = *"\"id\":$id,"* && "$request" = *"\"method\":\"$method\""* ]]
+    if [[ -n "$session" ]]; then
+        [[ "$request" = *"$session"* ]]
+        printf '{"id":%s,"sessionId":"%s","result":%s}\0' "$id" "$session" "$result" >&4
+    else
+        printf '{"id":%s,"result":%s}\0' "$id" "$result" >&4
+    fi
+}
+
+# As Chromium does before it answers, in the profile it opened.
+if [[ ! -f "$0-other-profile" ]]; then ln -sfn "host-$$" SingletonLock; fi
+reply 1 Browser.getVersion '{"protocolVersion":"1.3"}'
+if [[ " $* " = *" --disable-background-networking "* ]]; then
+    cp 'Local State' "$0-local-state"
+    [[ ! -e 'Consent To Send Stats' ]]
+    effective=false
+    if [[ -f "$0-managed-translation" ]]; then effective=true; fi
+    reply 2 Target.createTarget '{"targetId":"target"}'
+    reply 3 Target.attachToTarget '{"sessionId":"session"}'
+    reply 4 Page.enable '{}' session
+    reply 5 Page.navigate '{"frameId":"frame"}' session
+    reply 6 Page.getResourceContent "{\"content\":\"$effective\",\"base64Encoded\":false}" session
+    if [[ "$effective" = false ]]; then
+        reply 7 Target.closeTarget '{"success":true}'
+    fi
+fi
+IFS= read -r -d '' request <&3
+[[ "$request" = *'"method":"Browser.close"'* ]]
+"#,
+        );
+        let config = scratch.0.join("config.toml");
+        let captured_args = scratch.0.join("chromium-args");
+        let captured_preferences = || -> Value {
+            serde_json::from_slice(&fs::read(scratch.0.join("chromium-preferences")).unwrap())
+                .unwrap()
+        };
+        let default_profile = scratch.0.join("browser/profile/Default");
+        let suppressed_profile = scratch.0.join("browser/profile-background-off");
+        let launch = |mode| {
+            CleanBrowser::launch(&executable, &scratch.0, mode)
+                .unwrap()
+                .close()
+                .unwrap()
+        };
+
+        launch(Mode::Headed);
+        let default_args = fs::read_to_string(&captured_args).unwrap();
+        assert!(!default_args.contains("--disable-background-networking"));
+        assert!(!suppressed_profile.exists());
+        fs::write(
+            default_profile.join("Preferences"),
+            r#"{"translate":{"enabled":true}}"#,
+        )
+        .unwrap();
+
+        fs::write(&config, "[features]\nbrowser_airgap_layers = true\n").unwrap();
+        for (mode, reused) in [
+            (Mode::Headless, false),
+            (Mode::Headed, true),
+            (Mode::Headless, true),
+        ] {
+            launch(mode);
+            let args = fs::read_to_string(&captured_args).unwrap();
+            // Spelled out here, not read from the launcher's list, so that a dropped or
+            // changed switch fails.
+            let mut expected = vec![
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--component-updater=url-source=http://127.0.0.1:1/",
+                "--disable-features=AimEnabled,AutofillServerCommunication,NetworkTimeServiceQuerying,MediaRouter,Translate,OptimizationHints,DialMediaRouteProvider,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,DnsOverHttps,AsyncDns,SafeBrowsingHashPrefixRealTimeLookups",
+                "--blink-settings=dnsPrefetchingEnabled=false",
+                "--translate-script-url=about:blank",
+                "--metrics-recording-only",
+                "--disable-field-trial-config",
+                "--disable-variations-seed-fetch",
+                "--disable-domain-reliability",
+                "--disable-client-side-phishing-detection",
+                "--safebrowsing-disable-auto-update",
+                "--no-pings",
+                "--disable-sync",
+                "--gaia-url=http://127.0.0.1:1/",
+                "--gcm-checkin-url=http://127.0.0.1:1/",
+                "--disable-quic",
+                "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            ];
+            if mode == Mode::Headless {
+                expected.push("--headless");
+            }
+            let added: Vec<_> = args
+                .lines()
+                .filter(|arg| !default_args.lines().any(|default| default == *arg))
+                .collect();
+            assert_eq!(added, expected);
+            assert!(default_args.lines().all(|arg| args.lines().any(|a| a == arg)));
+
+            let mut preferences = json!({
+                "credentials_enable_service": false,
+                "credentials_enable_autosignin": false,
+                "profile": {"password_manager_enabled": false},
+                "autofill": {"profile_enabled": false, "credit_card_enabled": false},
+                "translate": {"enabled": false},
+                "signin": {"allowed": false, "allowed_on_next_startup": false},
+                "session": {"restore_on_startup": 5},
+                "pinned_tabs": [],
+                "net": {"network_prediction_options": 2},
+                "webrtc": {"ip_handling_policy": "disable_non_proxied_udp"},
+            });
+            let mut local_state = json!({
+                "dns_over_https": {"mode": "off"},
+                "variations_restrictions_by_policy": 2,
+                "variations_compressed_seed": "",
+                "variations_safe_compressed_seed": "",
+                "was": {"restarted": false},
+                "user_experience_metrics": {"reporting_enabled": false},
+            });
+            if reused {
+                // Settings the launcher does not own survive.
+                preferences["profile"]["name"] = "Agent".into();
+                preferences["session"]["startup_urls"] = json!(["https://example.test/"]);
+                local_state["was"]["kept"] = true.into();
+            }
+            assert_eq!(captured_preferences(), preferences);
+
+            let captured: Value =
+                serde_json::from_slice(&fs::read(scratch.0.join("chromium-local-state")).unwrap())
+                    .unwrap();
+            assert_eq!(captured, local_state);
+
+            // The next launch reuses a profile with every setting turned on, as Chromium or a
+            // person could leave it: session restore, pinned tabs, metrics and stored seeds.
+            fs::write(
+                suppressed_profile.join("Default/Preferences"),
+                json!({
+                    "credentials_enable_service": true,
+                    "credentials_enable_autosignin": true,
+                    "profile": {"password_manager_enabled": true, "name": "Agent"},
+                    "autofill": {"profile_enabled": true, "credit_card_enabled": true},
+                    "translate": {"enabled": true},
+                    "signin": {"allowed": true, "allowed_on_next_startup": true},
+                    "session": {
+                        "restore_on_startup": 1,
+                        "startup_urls": ["https://example.test/"],
+                    },
+                    "pinned_tabs": [{"url": "https://example.test/"}],
+                    "net": {"network_prediction_options": 0},
+                    "webrtc": {"ip_handling_policy": "default"},
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::write(
+                suppressed_profile.join("Local State"),
+                json!({
+                    "dns_over_https": {"mode": "secure"},
+                    "variations_restrictions_by_policy": 0,
+                    "variations_compressed_seed": "regular",
+                    "variations_safe_compressed_seed": "safe",
+                    "was": {"restarted": true, "kept": true},
+                    "user_experience_metrics": {"reporting_enabled": true},
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::write(suppressed_profile.join("Consent To Send Stats"), "").unwrap();
+        }
+
+        fs::write(scratch.0.join("chromium-managed-translation"), "").unwrap();
+        let Err(error) = CleanBrowser::launch(&executable, &scratch.0, Mode::Headed) else {
+            panic!("launch accepted effective translation policy");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        fs::remove_file(scratch.0.join("chromium-managed-translation")).unwrap();
+
+        // A browser that opened another profile leaves the earlier one's owner behind, or none.
+        #[cfg(target_os = "macos")]
+        {
+            let other_profile = scratch.0.join("chromium-other-profile");
+            fs::write(&other_profile, "").unwrap();
+            for owner in [Some("host-1"), None] {
+                let _ = fs::remove_file(suppressed_profile.join("SingletonLock"));
+                if let Some(owner) = owner {
+                    symlink(owner, suppressed_profile.join("SingletonLock")).unwrap();
+                }
+                let Err(error) = CleanBrowser::launch(&executable, &scratch.0, Mode::Headed) else {
+                    panic!("launch accepted a browser in another profile");
+                };
+                assert!(error.to_string().contains("UserDataDir"), "{error}");
+            }
+            fs::remove_file(other_profile).unwrap();
+        }
+
+        fs::write(&config, "[features]\nbrowser_airgap_layers = false\n").unwrap();
+        launch(Mode::Headed);
+        assert_eq!(fs::read_to_string(&captured_args).unwrap(), default_args);
+        assert_eq!(captured_preferences()["translate"]["enabled"], true);
+        clear_profile(&scratch.0).unwrap();
+        assert!(!default_profile.exists());
+        assert!(!suppressed_profile.exists());
+    }
+
+    /// The half of the switch that keeps a browser under the air gap is Linux only.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_air_gap_leaves_no_browser_on_a_mac_with_the_airgap_layers_on() {
+        let scratch = Scratch::new();
+        let executable = scratch.executable("");
+        fs::write(&executable, ANSWERING_BROWSER).unwrap();
+        fs::write(scratch.0.join("config.toml"), "[features]\nbrowser_airgap_layers = true\n").unwrap();
+        assert!(!can_contain(&scratch.0));
+        for allowed in [Allowed::Contained, Allowed::None] {
+            let kill = KillSwitch::default();
+            kill.allow(allowed);
+            assert!(
+                CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill).is_err()
+            );
+        }
+        assert!(!scratch.0.join("chromium-launches").exists());
+    }
 
     #[test]
     fn closes_and_reopens_a_persistent_profile() {
@@ -913,7 +1444,11 @@ IFS= read -r -d '' request <&3
         for mode in [Mode::Headed, Mode::Headless] {
             let browser = CleanBrowser::launch(&executable, &scratch.0, mode).unwrap();
             assert_eq!(browser.mode(), mode);
-            let expected = if mode == Mode::Headless { "true\n" } else { "false\n" };
+            let expected = if mode == Mode::Headless {
+                "true\n"
+            } else {
+                "false\n"
+            };
             assert_eq!(
                 fs::read_to_string(scratch.0.join("browser/profile/headless")).unwrap(),
                 expected
@@ -947,6 +1482,118 @@ IFS= read -r -d '' request <&3
         fs::remove_file(&launched).unwrap();
         assert!(CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill).is_err());
         assert!(!launched.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn answering_browser(scratch: &Scratch, layers: bool) -> PathBuf {
+        fs::write(
+            scratch.0.join("config.toml"),
+            format!("[features]\nbrowser_airgap_layers = {layers}\n"),
+        )
+        .unwrap();
+        let path = scratch.executable("");
+        fs::write(&path, ANSWERING_BROWSER).unwrap();
+        path
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_until_ended(browser: &CleanBrowser) {
+        let started = Instant::now();
+        while browser.is_running().unwrap() {
+            assert!(started.elapsed() < CLOSE_TIMEOUT, "still running");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_contained_launch_adds_the_network_off_switches_and_nothing_else() {
+        let scratch = Scratch::new();
+        let executable = answering_browser(&scratch, true);
+        let kill = KillSwitch::default();
+        let launch = || CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill);
+        let normal = launch().unwrap();
+        assert!(!normal.contained() && !kill.holds_contained());
+        normal.close().unwrap();
+        kill.allow(Allowed::Contained);
+        let contained = launch().unwrap();
+        assert!(contained.contained() && kill.holds_contained());
+        contained.close().unwrap();
+        assert!(!kill.holds_contained());
+
+        let launches = scratch.0.join("chromium-launches");
+        let recorded = fs::read_to_string(&launches).unwrap();
+        let lines: Vec<Vec<&str>> =
+            recorded.lines().map(|line| line.trim_end().split('\t').collect()).collect();
+        assert_eq!(lines.len(), 2);
+        let added: Vec<_> = lines[1].iter().filter(|arg| !lines[0].contains(arg)).collect();
+        // Spelled out here, so that a dropped or loosened rule fails.
+        assert_eq!(
+            added,
+            [
+                &"--host-resolver-rules=MAP * ^NOTFOUND , EXCLUDE localhost , EXCLUDE *.localhost , EXCLUDE 127.0.0.1 , EXCLUDE ::1",
+                &"--proxy-server=127.0.0.1:1",
+                &"--proxy-bypass-list=localhost;*.localhost;127.0.0.1;[::1]",
+            ]
+        );
+        assert!(lines[0].iter().all(|arg| lines[1].contains(arg)));
+
+        // Without the switch there is no contained browser, and never a normal one instead.
+        answering_browser(&scratch, false);
+        assert_eq!(launch().err().unwrap().kind(), io::ErrorKind::PermissionDenied);
+        fs::write(scratch.0.join("config.toml"), "[features\n").unwrap();
+        assert!(launch().is_err());
+        assert_eq!(fs::read_to_string(&launches).unwrap(), recorded);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn containment_ends_a_normal_browser_and_leaves_a_contained_one_running() {
+        let scratch = Scratch::new();
+        let executable = answering_browser(&scratch, true);
+        let kill = KillSwitch::default();
+        let launch = || CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill);
+        let normal = launch().unwrap();
+        kill.allow(Allowed::Contained);
+        assert_eq!(kill.switches(), 1);
+        wait_until_ended(&normal);
+        drop(normal);
+
+        let contained = launch().unwrap();
+        kill.allow(Allowed::Contained);
+        kill.release();
+        kill.allow(Allowed::Contained);
+        assert_eq!(kill.switches(), 3);
+        thread::sleep(Duration::from_millis(100));
+        assert!(contained.is_running().unwrap());
+        kill.engage();
+        wait_until_ended(&contained);
+        drop(contained);
+        assert!(launch().is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn containment_ends_a_normal_browser_that_is_still_starting() {
+        let scratch = Scratch::new();
+        // Never answers the startup command.
+        let executable = scratch.executable(r#"touch "$0-launched"; exec sleep 60"#);
+        let launched = scratch.0.join("chromium-launched");
+        let kill = KillSwitch::default();
+        let started = Instant::now();
+        thread::scope(|scope| {
+            let launch = scope.spawn(|| {
+                CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill).is_err()
+            });
+            while !launched.exists() {
+                assert!(started.elapsed() < STARTUP_TIMEOUT / 2, "no launch");
+                thread::sleep(Duration::from_millis(10));
+            }
+            kill.allow(Allowed::Contained);
+            assert!(launch.join().unwrap());
+        });
+        assert!(started.elapsed() < STARTUP_TIMEOUT, "{:?}", started.elapsed());
+        assert!(!kill.holds_browser());
     }
 
     fn launch_preferences(profile: &Path) -> Value {
@@ -1078,9 +1725,9 @@ printf '%s\0' '{"id":1,"result":{"protocolVersion":"1.3"}}' >&4
         let replacement = scratch.0.join("replacement");
         let replacement_home = replacement.join("home");
         let original = Profile::acquire(&home, true).unwrap().unwrap();
-        let directory = original.prepare().unwrap();
+        let directory = original.prepare(false).unwrap();
         let other = Profile::acquire(&replacement_home, true).unwrap().unwrap();
-        other.prepare().unwrap();
+        other.prepare(false).unwrap();
         let sentinel = replacement_home.join("browser/profile/keep");
         fs::write(&sentinel, "keep").unwrap();
         let outside = scratch.0.join("outside");
@@ -1110,6 +1757,7 @@ IFS= read -r -d '' request <&3
             Mode::Headless,
             None,
             &KillSwitch::default(),
+            Switches { suppress_background: false, contained: false },
         )
         .unwrap();
         assert!(moved.join("home/browser/profile/launch-marker").is_file());
@@ -1154,7 +1802,7 @@ IFS= read -r -d '' request <&3
         let scratch = Scratch::new();
         let replacement = scratch.0.join("replacement");
         let profile = Profile::acquire(&replacement, true).unwrap().unwrap();
-        profile.prepare().unwrap();
+        profile.prepare(false).unwrap();
         drop(profile);
         let sentinel = replacement.join("browser/profile/keep");
         fs::write(&sentinel, "keep").unwrap();

@@ -128,7 +128,12 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/v1/operation": { method: "GET", path: "v1/operation" },
   "admin/v1/operations": { method: "GET", path: "v1/operations" },
   "admin/v1/operationLog": { method: "GET", path: "v1/operationLog" },
+  "admin/v1/traces": { method: "GET", path: "v1/traces" },
+  "admin/v1/trace": { method: "GET", path: "v1/trace" },
   "admin/v1/cancel": { method: "POST", path: "v1/cancel" },
+  // Built by `sendOnV1` with the node in the path; the paths here are never dialled.
+  "admin/v1/pairingRequests": { method: "GET", path: "v1/pairing-requests" },
+  "admin/v1/approvePairing": { method: "POST", path: "v1/pairing-requests" },
   "admin/jobs": { method: "GET", path: "jobs" },
   "admin/job": { method: "GET", path: "job" },
   "admin/cancel": { method: "POST", path: "cancel" },
@@ -260,6 +265,14 @@ export class AdminForwarder {
     ) {
       return this.forwardBundleDownload(message as Record<string, unknown>, target);
     }
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      !Array.isArray(message) &&
+      (message as Record<string, unknown>).type === "admin/public/authority"
+    ) {
+      return this.forwardAuthority(message as Record<string, unknown>, target);
+    }
     let vetted;
     try {
       const node = typeof message === "object" && message !== null && "node" in message ? message.node : null;
@@ -283,8 +296,9 @@ export class AdminForwarder {
     // without v1 is not tried again on the old route: it has to be updated.
     const operationList = route.path === "v1/operations" && typeof fields.node === "string";
     const operationLog = route.path === "v1/operationLog" && typeof fields.node === "string" && typeof fields.job === "string";
+    const traceRead = (route.path === "v1/traces" || route.path === "v1/trace") && typeof fields.node === "string";
     const operationCancel = route.path === "v1/cancel" && typeof fields.node === "string" && typeof fields.job === "string" && typeof fields.nonce === "string";
-    const onV1 = operationRead || operationList || operationLog || operationCancel || reviewedRun ? null : sendOnV1(type, fields, async (request) => {
+    const onV1 = operationRead || operationList || operationLog || operationCancel || traceRead || reviewedRun ? null : sendOnV1(type, fields, async (request) => {
       const answer = await this.exchange(target, ca, request.method, request.url, request.headers, request.body ?? null);
       // A primary also answers 404 to a caller it does not admit: it is an old one only if it has
       // no v1 session either and still serves the old route.
@@ -317,6 +331,9 @@ export class AdminForwarder {
         method = "GET";
         base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}/log`;
         base.search = new URLSearchParams({ pageSize: "200", ...(typeof fields.after === "string" && { after: fields.after }) }).toString();
+      } else if (traceRead) {
+        base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/traces${typeof fields.trace === "string" ? `/${encodeURIComponent(fields.trace)}` : ""}`;
+        if (route.path === "v1/traces") base.search = new URLSearchParams({ days: String(fields.days) }).toString();
       } else if (operationCancel) {
         base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}:cancel`;
         headers["Idempotency-Key"] = String(fields.nonce);
@@ -419,6 +436,22 @@ export class AdminForwarder {
 
   private sameSession(target: AdminTarget | null, other = this.session): boolean {
     return target?.nodeId === other?.nodeId && target?.url === other?.url && target?.token === other?.token;
+  }
+
+  /** The primary's certificate authority, public at `/ragon/v1/ca.pem`: no token goes with it. */
+  private async forwardAuthority(raw: Record<string, unknown>, target: AdminTarget | null): Promise<AdminAnswer> {
+    if (Object.keys(raw).length !== 1) throw new AdminRefusal(ADMIN_TEXT["admin.refused"]);
+    if (!target) throw new Error(ADMIN_TEXT["admin.notConnected"]);
+    if (!/^https:\/\//i.test(target.url)) throw new Error(ADMIN_TEXT["admin.plainHttp"]);
+    const ca = await this.caOf(target.nodeId);
+    if (!ca) throw new Error(ADMIN_TEXT["admin.badPin"]);
+    const url = new URL("/ragon/v1/ca.pem", target.url);
+    const reply = await this.transport({ method: "GET", url: url.toString(), ca, headers: {}, body: null });
+    if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
+    if (reply.status !== 200 && reply.status !== 404) return { status: reply.status, body: {} };
+    // The address the server says its certificate covers, never the one this app dials.
+    const web = reply.headers?.["x-ragon-lan-web"] ?? null;
+    return { status: 200, body: { ok: true, pem: reply.status === 200 ? reply.body : null, web } };
   }
 
   private async forwardBundleDownload(

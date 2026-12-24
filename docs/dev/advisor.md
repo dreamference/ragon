@@ -21,7 +21,7 @@ service: advice after a failure, from the summary, the patch and the test output
 - Two paired nodes of the first supported kind (a network pair of Spark-class boxes). Later kinds are not
   covered here.
 - The two boxes are paired through the existing node pairing and keys. The link between them is always encrypted.
-- Disk for each box's half of the model: TODO(P-load report): size per box.
+- Disk: about 204 GB free on each box. Weight files are downloaded whole, and every weight file of the pinned release holds tensors of both halves, so each box downloads and keeps all of them. Setup prints the exact size, counts only the files that are still missing, and refuses before the download when the disk has no room for them.
 - Memory: the Advisor may use nearly all of each box's memory while it is loaded. TODO(P-load report): memory per box.
 - A link that setup measures. Wi-Fi is allowed, and setup refuses a link that is too slow. TODO(P-speed report): minimum link figures.
 - The model comes from Hugging Face (a public 4-bit checkpoint), is verified by hash, and is converted on the box.
@@ -30,27 +30,72 @@ service: advice after a failure, from the summary, the patch and the test output
 
 Setup is both a `ragon-admin` command and a page in Admin.
 
-- `ragon-admin advisor setup --half {0,1} --peer NAME [--keep-desktop]`: this box's half of the model and the other box's name. Without `--keep-desktop` the box goes text-only.
+- `ragon-admin advisor setup --half {0,1} --peer NAME [--keep-desktop]`: which half of the model this box runs, and the other box's name. Without `--keep-desktop` the box goes text-only.
 - `ragon-admin advisor status`: the pair's state (exit 3 when it is not set up).
 - `ragon-admin advisor text-only {on,off}`: switch the desktop off or back on.
 - `ragon-admin advisor remove [--purge]`: remove the Advisor; the model stays on disk unless `--purge` is given.
 
+Setup needs the Advisor's engine program, `ragon-glm53-pair`, on the PATH. Releases do not include it yet. Without it, setup says that the Advisor is not available on this box and changes nothing, and status says the same.
+
+Setup reports success only once the half it started listens on its own port. It does not wait for the other box: `status` tells whether the pair answers. If a step fails, or setup is interrupted, the boot target, the pairing files and an earlier setup are put back, and the downloaded model is kept. The engine's process waits until its number is recorded, so a setup that dies at any moment leaves nothing running that `remove` cannot stop. If `remove --purge` deletes the model while a setup is still downloading it, that setup fails and starts nothing. `remove`, unpairing and a new setup stop an answer that is being computed and return after its memory is free; an engine that does not stop is reported as an error.
+
+With the program installed, half 1 listens for the link and half 0 answers `/v1/models` and `/v1/chat/completions` on this machine only (127.0.0.1:8730). `ragon-admin advisor status` says "answering" only while the started process itself serves and both halves are whole and belong together. Half 0 decides this, for its HTTP front, for its own `status` and for half 1, which asks it over the pair's ssh:
+
+- Each half checks itself: every model file that setup verified is there with its size, no other weight file lies beside them, and the engine program is the one setup recorded. This reads no weights, so a damaged file of the right size is found only by the next setup, which checks the hashes.
+- Half 0 asks half 1 over the stage link itself (mutual TLS with the pairing's keys; an open port alone does not count). The question does not disturb an answer that is being computed.
+- Half 0 then asks the other box over ssh which half its running engine process is, and with which program, model and layer split. Another program build, another model, another split or the same half on both boxes is not healthy.
+
+An engine program that was replaced or updated after setup is not healthy either, until setup has run again on both boxes. `status` says what to do when files are missing. Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box, because its other half is the node you paired. Every removal of a pairing stops the Advisor first, on the box that is asked, and only then takes anything away: keys, the wipe token, the pin of the primary, the cluster's certificate and the pairing's id. If the Advisor does not stop, all of these and the setup's record stay, and the same command can be repeated. When you unpair a node, its Advisor's setup here is kept until that node has confirmed the removal or you chose local-only cleanup; if it does not confirm, the message says how to start the Advisor again. When a primary removes a node from its cluster, the part on this box is finished at once and the node is asked again every minute until it has cleaned up too. On Windows the service manager stops and removes the stage's service.
+
+A box can hold a stage that this account's setup did not make, so ownership is proved and never guessed from what two setups may have in common, such as the half, the peer's name, the model folder or the program. On Windows, setup makes a random id, records it and registers the service with it in the display name (`Ragon Advisor stage ID`); a repeated setup keeps the id. On Linux the proof is the process that this account's setup started.
+
+- The id is the recorded one: the removal of its pairing stops the stage.
+- Both ids are there and differ: the stage is another profile's setup. It keeps running, the removal goes on and says so. A wipe refuses, because the two setups may use the same model folder.
+- An id or the record is missing or damaged, also after a setup by an older Ragon that made no id, or the setup kept nothing of its peer: every pairing stays, and one sentence says to run `ragon-admin advisor remove` on that box first.
+
+A wipe deletes the record and the model, so it stops this profile's stage whichever paired node asks for it. While the stage does not stop, the key of the node that asked and all data stay. Then the key goes, and after it the data.
+
+A removal that is cut off is finished by no other removal, not even by the same one: nothing on the box would prove whose the rest is. What is left is inert: no stage can start from it. It holds up neither a new pairing nor the removal of one. Every removal of a pairing on that box and `ragon-admin advisor status` say that it is there and name the command that deletes it, `ragon-admin advisor remove`. A removal that was asked for from another node says it there too, with the name of the node that keeps the parts. Whom the parts were set up with is not read, so a file that cannot be read holds up nothing. A new setup and a wipe clear it too. Two states count as left over: files of the link without the record of a half, and, on Windows, a record whose stage is not registered. Where the stage only stopped, the setup is whole, as after a restart of the box, and the removal of its pairing ends it.
+
+While a Windows stage is registered, every command that compares or changes it holds one lock for the whole box, in a folder that only administrators can write (`RagonAdvisor` in the Windows folder). So these commands need an administrator then, and so does removing a pairing. A command that cannot take the lock, or waited 60 seconds for another one, changes nothing and says why. Without a registered stage no lock of the box and no administrator is needed, except for the setup.
+
+The lock is held from the check that allows a change to the last local write, and never while the other box is asked or a model is downloaded. So setup checks its right to the lock, the registration and the pairing before it asks anything, lets go of the lock while it asks and downloads, and checks them again before it registers the stage. A removal, an unpairing and a wipe stop the stage and delete what they take away here under the same lock: no other setup can register or start a stage in between.
+
+The locks are taken in one order: the lock of the primary's pin, the node's member lock, the known-hosts file, the box, the profile (`link.lock`), and last the pairing's node lock. A removal holds only the member lock while the node is asked. A removal holds all it took from the check of the pairing to its last local write, so nobody saves a new pairing with that node in between. No command waits for the box with a file of the profile open, because Windows would then refuse the wipe that holds the box. After it waited for the profile, a command looks again whether a stage was registered or a wipe deleted the lock's file, and starts over if so.
+
+The same rule holds when a primary removes a node from its cluster, and on the node that leaves. The stop comes first on both: while the stage does not stop, or nothing proves whose it is, the primary revokes nothing, and the leaving node keeps its pairing and the cluster's files; when the proof is missing, `ragon-admin advisor remove` has to run there first. The primary asks that node again every minute.
+
+A native Windows node (`ragon node serve-job`) cannot be half of a pair yet: it does not answer the requests `advisor-probe`, `advisor-key`, `advisor-status` and `advisor-record`. Setup looks at which program serves the paired keys of its own box and then asks the other box. When either is such a node, it says so in one sentence and writes nothing. A native node refuses before it looks for the other box, and a node that was renamed since the pairing keeps its recorded name when setup refuses.
+
+On Windows, `status` exits 0 only while the service runs, its id is the recorded one, the model files that setup recorded are there and the stage program is the recorded one. It reads the id before and after the service's state, so an answer never mixes two setups. When the registered stage is not proved to be this profile's, `status`, `start`, `stop`, `restart` and setup say so and leave it alone; `remove` removes it, and the setup can run again after that. `status` does not ask the other half.
+
 The peer must be a node you paired (its key and pinned host key); the link between the two boxes is ssh limited to authenticated-encryption ciphers.
 
 1. Pair the two boxes, if they are not paired.
-2. Start setup from either interface. It measures the link, downloads only this box's half of the model,
-   verifies the hash and converts it. TODO(P-load report): conversion time (once); TODO(P-load report): load time.
+2. Start setup from either interface. It measures the link, checks the free disk, downloads the model's weight files whole,
+   verifies their hashes and converts this box's half. TODO(P-load report): conversion time (once); TODO(P-load report): load time.
 3. Setup switches each box to text-only (no desktop) to free memory. Users are told before it happens, and the
    change is reversible.
-4. The pair stays loaded. While it is loaded the two boxes serve the Advisor only; a command switches them back.
+4. Half 1 stays loaded. Half 0 loads its layers for each question and frees them after the answer. While the Advisor is set up the two
+   boxes serve it only; a command switches them back.
 
 ## In a session
 
-The coding session finds the advisor node on its own, first match wins: `advisor.node` in the config, the node used last time, a paired node that advertises `advisor=1`, then one browse of the network. With no node, the default is to continue silently.
+A session asks the Advisor only when `ragon-admin advisor setup` has run on its own box. Without that setup it continues silently, also when another node advertises an Advisor.
 
-- `advisor.level` is `auto` (default: consult when the same command still fails after two fix attempts, and before the session stops), `verdict` (before it stops only) or `off`. Any other value means `auto`.
-- `ragon advise --status` shows the node found and the level; `ragon advise "<question>"` asks once about the current directory.
+The launcher registers the `PostToolUse` and `Stop` hooks when a session starts, from the recorded setup alone. A session start never searches the network. With no setup, with one that does not verify, on half 1's box (it has no address to ask) or with `advisor.level` off, it registers none and removes those of an earlier session.
+
+A hook looks at the network only when its event asks for a consult, and not at all for the Advisor of this box (its address is on 127.0.0.1, so half 0). When the setup records another box, the paired node that resolves then must have the recorded address and certificate; otherwise nothing is sent.
+
+`ragon advise --status` looks for the advisor node, first match wins: the paired node named by `advisor.node` in the Dreamference config (`RAGON_ADVISOR_NODE` wins over it), the node used last time, then a paired node that advertises `advisor=1`. An unpaired node found on the network is only suggested for pairing. A name several paired nodes share means the one of them that advertises the advisor; when that is not exactly one, no node is asked and `ragon advise --status` says why. When two of these searches overlap, the older one never replaces what the newer one found. An Advisor set up on this box comes before all of these.
+
+A session belongs to the pairing it started under. After this box is set up with another peer, sessions that are already open stop asking; new ones use the new pairing.
+
+- `advisor.level` in the Dreamference config, or `RAGON_ADVISOR_LEVEL` for one session, is `auto` (default: consult when the same command still fails after two fix attempts, and before the session stops), `verdict` (before it stops only) or `off`. Case does not matter, a blank value counts as not set, and any other value means `auto`. A repository's own `dreamference.toml` can lower the user's level, never raise it; a key it does not set comes from the user's file.
+- `ragon advise --status` shows the node found, the level and whether a session on this box asks it (at `/airgapped on` it searches no network and shows the remembered node); `ragon advise "<question>"` asks once about the current directory.
 - The `ragon advise --hook PostToolUse` and `Stop` session hooks exit 0 when a consult fails. A question too long to send is not sent, and the session shows “advisor packet exceeds the size limit” with any setting. By default they otherwise continue silently and wait up to 3 minutes for an interactive completion or 20 minutes for a background completion. Set `advisor_time_limit = true` under `[features]` in the Dreamference config to give either kind of consult 90 seconds in total, including the probe and any retry. If the pair is unavailable, refuses, or misses the deadline, the session shows “The advisor did not answer. Continuing without advice.”
+- Set `advisor_short_context = true` under `[features]` in the Dreamference config to send only the current task, the last steps and the question, in at most 4096 bytes. The question is never cut: one that does not fit is not sent, and the session says so. It is off by default, and the full packet is then unchanged.
+- Set `advisor_effort_rule = true` under `[features]` in the Dreamference config to ask short lookup questions, such as “Where is the retry limit defined?”, at low reasoning effort. Every other question, and every question while the switch is off (the default), is asked at high effort.
 - `ragon node use <node>` warns before a coding session starts on the advisor node: it slows every consult, but the session still runs.
 
 ## Limits
@@ -60,7 +105,7 @@ The coding session finds the advisor node on its own, first match wins: `advisor
 - Interactive wait: Ragon waits for a limited time, then continues alone. A skip key is shown while waiting.
   TODO(P-speed report): the wait limit as shipped (planned: a few minutes).
 - Night Shift: a capped amount of advisor time per failed task. TODO(P-load report): the cap as shipped.
-- Advice that is followed and still fails gets one more round; then Ragon stops and tells the user.
+- Advice that is followed and still fails gets one more round; then Ragon stops and tells the user. After a pass the count starts again. A run that was started before the last answer about its command never counts for a later round, whatever happened in between: a pass, an answer about another command, a resumed session or an update of Ragon.
 - When the pair is busy, the next asker waits with a shown position; interactive asks go before background ones.
 - If the link drops, the answer fails cleanly, Ragon is never blocked, and the pair reconnects by itself.
 - Speed: TODO(P-speed report): tokens per second as measured on our own pair. No figure is claimed before that

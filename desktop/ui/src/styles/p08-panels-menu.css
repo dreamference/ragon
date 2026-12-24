@@ -1,17 +1,29 @@
 /* Worktrees, hand-off, local environments and the bottom panel (DESKTOP_PARITY §2.6). */
 .new-thread-options { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; max-width: calc(var(--column) + 32px); width: 100%; margin: 0 auto; padding: 0 22px 2px; font-size: 13px; color: var(--muted); }
 .new-thread-options label { display: inline-flex; align-items: center; gap: 6px; }
-.new-thread-options select { font-size: 12.5px; padding: 2px 6px; border-radius: var(--radius-sm); max-width: 220px; }
+.new-thread-options select { font-size: 12px; padding-inline-start: 10px; max-width: 220px; }
 .segmented { display: inline-flex; padding: 2px; border-radius: var(--radius-pill); background: var(--hover); }
-.segmented button { border: none; background: none; padding: 3px 12px; border-radius: var(--radius-pill); font-size: 12.5px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+.segmented button { border: none; background: none; padding: 3px 12px; border-radius: var(--radius-pill); font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
 .segmented button.selected { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
 .worktree-header { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap; }
 .worktree-header .link-button, .panel-tabs .link-button { white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 .chip.location { gap: 4px; }
-.chip.location.worktree { background: var(--accent-soft); color: var(--text); }
+.chip.location.worktree, .chip.location.cloud { background: var(--accent-soft); color: var(--text); }
+.new-thread-options input { font-size: 12px; padding: 2px 6px; border-radius: var(--radius-sm); max-width: 180px; }
+.cloud-task-view { max-width: var(--column); width: 100%; margin: 16px auto 28px; padding: 0 20px; display: flex; flex-direction: column; gap: 14px; box-sizing: border-box; }
+.cloud-task-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.cloud-task-badges, .cloud-task-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.cloud-task-id { font-size: 12px; color: var(--muted); }
+.cloud-status-completed { background: var(--accent-soft); color: var(--text); }
+.cloud-status-failed { color: var(--danger); }
+.cloud-task-view .notice { margin: 0; width: auto; max-width: none; }
+.cloud-diff-panel { border: 1px solid var(--line); border-radius: var(--radius-md, 8px); padding: 10px 12px; background: var(--panel); display: flex; flex-direction: column; gap: 8px; }
+.cloud-diff-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.cloud-diff-stats { color: var(--muted); font-family: var(--font-code); font-size: 12px; }
+.cloud-diff-files { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
 .menu-anchor { position: relative; display: inline-flex; }
-.menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 8; display: flex; flex-direction: column; min-width: 200px; padding: 4px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-focus); }
-.menu > button { border: none; background: none; text-align: left; padding: 6px 10px; border-radius: var(--radius-sm); }
+.menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 8; display: flex; flex-direction: column; min-width: 200px; padding: 4px; background: var(--menu); backdrop-filter: blur(16px); border-radius: 20px; box-shadow: var(--shadow-menu); }
+.menu > button { border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; border-radius: 15px; font-size: 13px; font-weight: 400; transition: none; }
 .menu > button:hover:not(:disabled) { background: var(--hover); }
 .menu.inline-form { flex-direction: row; gap: 6px; min-width: 280px; }
 .menu.inline-form input { flex: 1; }
@@ -20,17 +32,17 @@
 .project.permanent .thread-label { display: inline-flex; align-items: center; gap: 4px; }
 .restore-notice { display: flex; align-items: center; gap: 8px; }
 .bottom-panel { display: flex; flex-direction: column; height: 34vh; min-height: 160px; border-top: 1px solid var(--line); background: var(--panel); }
-.panel-tabs { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; font-size: 12.5px; }
+.panel-tabs { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; font-size: 12px; }
 .panel-tab { display: inline-flex; align-items: center; gap: 2px; border-radius: var(--radius-sm); }
 .panel-tab.selected { background: var(--raised); box-shadow: 0 0 0 1px var(--line); }
-.panel-tab-label { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; padding: 3px 6px; font-size: 12.5px; white-space: nowrap; }
+.panel-tab-label { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; padding: 3px 6px; font-size: 12px; white-space: nowrap; }
 .panel-tab .running { position: static; }
 .panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas); }
 .terminal-host { flex: 1; min-height: 0; padding: 4px 0 0 8px; }
 .terminal-host .xterm { height: 100%; }
 /* xterm.css paints its viewport and scroll area black; the terminal takes the canvas instead. */
 .terminal-host .xterm-viewport, .terminal-host .xterm-scrollable-element, .terminal-host .xterm-screen { background-color: var(--canvas) !important; }
-.panel-output { flex: 1; margin: 0; padding: 8px 12px; overflow: auto; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; background: var(--canvas); }
+.panel-output { flex: 1; margin: 0; padding: 8px 12px; overflow: auto; font-size: 12px; line-height: 1.43; white-space: pre-wrap; background: var(--canvas); }
 .panel-empty { padding: 10px 14px; }
 .dialog-note { color: var(--muted); font-size: 13px; }
 .field { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; font-size: 13px; }
@@ -38,7 +50,7 @@
 .field textarea, .field input { width: 100%; }
 .action-row { display: flex; gap: 6px; margin: 6px 0; }
 .action-row input { width: 140px; }
-.action-row input.script { flex: 1; font-family: var(--font-code); font-size: 12.5px; }
+.action-row input.script { flex: 1; font-family: var(--font-code); font-size: 12px; }
 .dialog-buttons { display: flex; gap: 6px; margin-top: 14px; align-items: center; }
 /* The window's own account (AccountGate.tsx): the dialog's error and the header's chip. */
 .account-gate { width: min(420px, calc(100vw - 32px)); }
@@ -49,6 +61,5 @@
 .account-chip { display: inline-flex; gap: 6px; align-items: center; }
 .dialog label.colour { gap: 10px; }
 .dialog input[type="color"] { width: 36px; height: 26px; padding: 0; border: 1px solid var(--line-strong); border-radius: 6px; background: none; }
-.file-button { display: inline-flex; align-items: center; padding: 5px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); cursor: pointer; font-size: 13px; }
-textarea.personal { width: 100%; font-family: var(--font-code); font-size: 12.5px; }
+textarea.personal { width: 100%; font-family: var(--font-code); font-size: 12px; }
 

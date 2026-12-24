@@ -186,4 +186,37 @@ mod tests {
         assert!(SystemFootprint.bytes(me) > 0);
         assert!(SystemFootprint.pids(0, me).contains(&me));
     }
+
+    #[test]
+    fn total_sums_the_bytes_of_every_pid_listed() {
+        struct Fake;
+        impl Footprint for Fake {
+            fn pids(&self, pgid: i32, leader: i32) -> BTreeSet<i32> {
+                assert_eq!((pgid, leader), (7, 8));
+                [8, 9, 10].into_iter().collect()
+            }
+            fn bytes(&self, pid: i32) -> u64 {
+                u64::from(pid.unsigned_abs()) * 100
+            }
+        }
+        assert_eq!(Fake.total(7, 8), 2700);
+        struct Empty;
+        impl Footprint for Empty {
+            fn pids(&self, _: i32, _: i32) -> BTreeSet<i32> {
+                BTreeSet::new()
+            }
+            fn bytes(&self, _: i32) -> u64 {
+                panic!("no pid, no measurement")
+            }
+        }
+        assert_eq!(Empty.total(1, 1), 0);
+    }
+
+    #[test]
+    fn descendants_of_no_roots_is_empty_and_a_leaf_keeps_only_itself() {
+        let none: BTreeSet<i32> = BTreeSet::new();
+        assert!(descendants(&none, |_| vec![99]).is_empty());
+        let roots: BTreeSet<i32> = [5].into_iter().collect();
+        assert_eq!(descendants(&roots, |_| vec![]), roots);
+    }
 }

@@ -12,16 +12,22 @@
 // app-server`, `LOG_FORMAT=json`, `RUST_LOG=warn`, the resources folder on PATH (for a bundled
 // `rg`); never the Codex app's analytics flag.
 
-import { command } from "./platform";
+import { command, withPathFirst } from "./platform";
+import fs from "node:fs";
+import { parse } from "smol-toml";
 import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
-import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
+import { MessagePrompts, askRoot, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
-import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
+import { ApprovalPolicies } from "./approval-policies";
+import { BusyTracker, HeartbeatTurns, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
+import { Producer, TurnTraces, endpoint, telemetryDir, telemetryOn } from "./telemetry";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
+import type { RemoteHostAction } from "../../shared/remote-sessions";
+import { remoteHostRequest, remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 
 export interface ServerEvents {
   deliver(message: ForView): void;
@@ -32,6 +38,8 @@ export interface ServerEvents {
 export interface AppServerOptions {
   /** Require `ragon` to resolve inside `resourcesPath` (unless `RAGON_BIN` is set), never `PATH` or user install dirs. */
   bundledOnly?: boolean;
+  /** The release this app is, for the update notice; without it the node is never asked. */
+  appVersion?: string;
 }
 
 /**
@@ -41,19 +49,47 @@ export interface AppServerOptions {
  */
 export type ServerObserver = (message: unknown, kind: "serverRequest" | "notification" | "response") => boolean;
 
+/** The desktop owns this opt-in under [features] in the user's config.toml. */
+function updateNoticeEnabled(home: string | null): boolean {
+  if (!home) return false;
+  try {
+    const config = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8"));
+    return (config.features as Record<string, unknown> | undefined)?.desktop_update_notice === true;
+  } catch {
+    return false;
+  }
+}
+
 export class AppServer {
+  private updateVersion: string | null = null;
   private child: ChildProcess | null = null;
   private generation = 0;
+  private approvalReviewAdvertised = false;
+  private approvalReviewHandshake: Promise<void> | null = null;
+  /** What each thread's approval policy was before "Approve for me"; kept with the switch off too, for a thread left in the mode. */
+  private approvalPolicies: ApprovalPolicies | null = null;
   private readonly pending = new Set<string>();
+  private heartbeatTurns = new HeartbeatTurns();
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
   /** The folder each thread works in, as the server named it (`threadPlace`): a thread's air-gap level is read there too. */
   private readonly places = new Map<string, string>();
+  /** The working folder the server named for this thread. */
+  threadFolder(thread: string): string | undefined {
+    return this.places.get(thread);
+  }
+
   /** How the server was started: the same `ragon` and environment compose the named prompts. */
-  private launch: { ragon: string; env: NodeJS.ProcessEnv } | null = null;
+  private launch: { ragon: string; env: NodeJS.ProcessEnv; remoteSessions: boolean } | null = null;
+  /** Hosting was on when the release switch went off, so it resumes when the switch is on again. */
+  private hostResumes = false;
+  private hostFollowing: Promise<void> | null = null;
   private busy = new BusyTracker();
   private marker: string | null = null;
   private observer: ServerObserver | null = null;
+  /** The traces of the turns the windows send; null while `[features] telemetry` is off. Read when the server starts. */
+  private traces: TurnTraces | null = null;
+  private producer: Producer | null = null;
   /** Whether a window has finished the protocol's handshake (`initialized` sent) with this server. */
   private initialized = false;
   /** How the last server process ended (its status, -1 for a signal); null while none has. The audit's session reads it. */
@@ -68,40 +104,112 @@ export class AppServer {
   /** Starts `ragon app-server` if it is not running. */
   start(): Started {
     const home = codexHome();
-    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home) };
+    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home), update_version: this.updateVersion, approve_for_me: this.approvalReviewAvailable(home), ...this.telemetry() };
     const ragon = findRagon(this.resourcesPath, process.env, process.platform, { bundledOnly: this.options.bundledOnly });
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
-    const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
-    if (this.resourcesPath) env.PATH = `${this.resourcesPath}${path.delimiter}${env.PATH ?? ""}`;
+    const inherited = this.resourcesPath ? withPathFirst(process.env, this.resourcesPath) : process.env;
+    const env: NodeJS.ProcessEnv = { ...inherited, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
+    env.RAGON_DESKTOP_APPROVAL_REVIEW = approvalReviewConfig(home) ? "1" : "0";
+    const remoteSessions = remoteSessionsEnabled(home);
+    delete env.RAGON_DESKTOP_REMOTE;
+    if (remoteSessions) {
+      env.RAGON_DESKTOP_REMOTE = "1";
+    } else {
+      env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED = "1";
+    }
+    this.approvalReviewAdvertised = false;
+    this.approvalPolicies = home ? new ApprovalPolicies(home) : null;
+    let acknowledgeReview: (() => void) | undefined;
+    this.approvalReviewHandshake = env.RAGON_DESKTOP_APPROVAL_REVIEW === "1"
+      ? new Promise<void>((resolve) => { acknowledgeReview = resolve; })
+      : null;
+    const updateNoticeVersion = updateNoticeEnabled(home) ? this.options.appVersion : undefined;
+    delete env.RAGON_DESKTOP_UPDATE_NOTICE_VERSION;
+    if (updateNoticeVersion) env.RAGON_DESKTOP_UPDATE_NOTICE_VERSION = updateNoticeVersion;
+    this.updateVersion = null;
     const generation = ++this.generation;
+    const flags = ["-c", "features.code_mode_host=true"];
+    if (env.RAGON_DESKTOP_APPROVAL_REVIEW === "1") {
+      // The reviewer takes only a command that loads no shell profile, so a command that does not ask for a
+      // login shell must not get one (the app-server's default is a login shell).
+      flags.push("-c", "features.guardian_approval=false", "-c", "allow_login_shell=false");
+    }
+    this.heartbeatTurns = new HeartbeatTurns();
     const child = new ChildProcess(
-      { file: ragon, args: ["-c", "features.code_mode_host=true", "app-server"], env },
+      { file: ragon, args: [...flags, "app-server"], env },
       {
         line: (line) => {
           if (this.generation === generation) this.incoming(line);
         },
         stderr: (line) => {
-          if (this.generation === generation) {
-            this.events.deliver({ channel: "work://stderr", payload: line });
+          if (this.generation !== generation) return;
+          if (!this.approvalReviewAdvertised && acknowledgeReview && line === "ragon-desktop-approval-review-v1") {
+            this.approvalReviewAdvertised = true;
+            acknowledgeReview();
+            return;
           }
+          const update = updateNoticeVersion && /^ragon-desktop-update: ([\w.+-]+)$/.exec(line);
+          if (update) {
+            this.updateVersion = update[1];
+            this.events.deliver({ channel: "desktop/update", payload: update[1] });
+            return;
+          }
+          this.events.deliver({ channel: "work://stderr", payload: line });
         },
         exit: (code) => this.exited(code),
       },
       { launcher: (file, args) => command(file, args) },
     );
     this.child = child;
-    this.launch = { ragon, env };
+    this.launch = { ragon, env, remoteSessions };
+    this.hostResumes = false;
+    this.hostFollowing = null;
     this.pending.clear();
     this.openers.clear();
     this.places.clear();
     this.initialized = false;
     this.lastExit = null;
     this.busy = new BusyTracker();
+    this.startTraces(home);
     // The launcher writes the label only after it has asked the node (later than this call returns): drop the last start's.
     if (home) clearSlowerMode(home);
     child.start();
     this.marker = home && child.pid ? busyMarker(home, child.pid) : null;
-    return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: true, ask_root: this.askRootFor(home) };
+    return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: true, ask_root: this.askRootFor(home), ...this.telemetry() };
+  }
+
+  /** Says to the page that turns are traced, and nothing while they are not. */
+  private telemetry(): { telemetry?: true } {
+    return this.traces ? { telemetry: true } : {};
+  }
+
+  private startTraces(home: string | null): void {
+    this.producer?.close();
+    const dir = telemetryOn(home) ? telemetryDir() : null;
+    const producer = dir ? new Producer(endpoint(dir, "app")) : null;
+    this.producer = producer;
+    this.traces = producer ? new TurnTraces((span) => producer.emit(span)) : null;
+  }
+
+  private approvalReviewAvailable(home: string | null): boolean {
+    return this.approvalReviewAdvertised && this.launch?.env.RAGON_DESKTOP_APPROVAL_REVIEW === "1"
+      && approvalReviewConfig(home, true);
+  }
+
+  /** Wait briefly for the child process's capability line after initialization. */
+  async approvalReviewStatus(): Promise<boolean> {
+    if (this.approvalReviewHandshake && !this.approvalReviewAdvertised) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          this.approvalReviewHandshake,
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, 750); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return this.approvalReviewAvailable(codexHome());
   }
 
   /** Where Ask threads' folders are, as the server will name their `cwd` (canonical), so the page can tell Ask threads from Work's projects. */
@@ -155,6 +263,44 @@ export class AppServer {
     });
   }
 
+  /** A server started with the switch off cannot host until it is started again. */
+  private hosts(): boolean {
+    return this.child !== null && this.launch?.remoteSessions === true && remoteSessionsEnabled(codexHome());
+  }
+
+  async remoteSessions(action: RemoteHostAction): Promise<unknown> {
+    // Asked again by the next look; what the server says of itself is the answer until then.
+    if (this.hosts()) await this.followRemoteSwitch().catch(() => {});
+    // The person's own choice replaces what was to resume.
+    if (this.hosts() && (action.action === "enable" || action.action === "disable")) this.hostResumes = false;
+    return remoteSessionsRequest(this, this.hosts(), action);
+  }
+
+  /**
+   * Makes a running server host other computers only while the release switch is on. Ephemeral both ways:
+   * what the person chose under "Allow remote control" stays stored.
+   */
+  followRemoteSwitch(): Promise<void> {
+    const following = this.hostFollowing ??= this.applyRemoteSwitch().finally(() => {
+      if (this.hostFollowing === following) this.hostFollowing = null;
+    });
+    return following;
+  }
+
+  private async applyRemoteSwitch(): Promise<void> {
+    if (!this.ready || !this.launch?.remoteSessions) return;
+    if (this.hosts()) {
+      if (!this.hostResumes) return;
+      await remoteHostRequest(this, "enable", { ephemeral: true });
+      this.hostResumes = false;
+      return;
+    }
+    const { status } = await remoteHostRequest(this, "status/read") as { status: string };
+    if (status === "disabled") return;
+    this.hostResumes = true;
+    await remoteHostRequest(this, "disable", { ephemeral: true });
+  }
+
   private incoming(line: string): void {
     if (line.trim() === "") return;
     const [kind, value] = classify(line);
@@ -169,16 +315,21 @@ export class AppServer {
     }
     const place = kind.kind === "notProtocol" ? null : threadPlace(value);
     if (place) this.places.set(place.thread, place.cwd);
+    if (kind.kind === "response" || kind.kind === "notification") this.approvalPolicies?.incoming(value);
     switch (kind.kind) {
       case "notProtocol":
         // Fails loudly: something wrote on the protocol channel.
         this.events.deliver({ channel: "work://protocol-error", payload: line });
         return;
       case "serverRequest":
+        // A heartbeat turn's automation_update is the run's to answer, never a window's.
+        if (this.heartbeatTurns.withholds(value)) return;
         this.pending.add(kind.key);
         break;
       case "notification": {
         const params = (value as { params?: unknown }).params;
+        this.traces?.notification(kind.method, params);
+        this.heartbeatTurns.observe(kind.method, params);
         // A request the server resolved (answered in another window, or ended with its turn) takes no answer any more.
         if (kind.method === "serverRequest/resolved" && typeof params === "object" && params !== null && "requestId" in params) {
           this.pending.delete(JSON.stringify((params as { requestId: unknown }).requestId));
@@ -196,6 +347,7 @@ export class AppServer {
         break;
       }
       case "response": {
+        this.traces?.response(value);
         // A thread that works in an Ask folder: once the server names it, so is the folder.
         const key = JSON.stringify((value as { id?: unknown }).id);
         const folder = this.openers.get(key);
@@ -224,7 +376,10 @@ export class AppServer {
 
   private exited(code: number | null): void {
     this.lastExit = code ?? -1;
+    this.traces?.disconnected();
     this.child = null;
+    this.approvalReviewAdvertised = false;
+    this.approvalReviewHandshake = null;
     this.initialized = false;
     this.pending.clear();
     this.openers.clear();
@@ -246,8 +401,9 @@ export class AppServer {
   /**
    * Sends one protocol message: a request, the `initialized` notification, or an answer to a
    * server request. A named prompt's text is read before vetting, since composing runs `ragon`.
+   * `waitedMs` is how long the page held it (a thread that had to load first), for the turn's trace.
    */
-  async send(message: unknown): Promise<void> {
+  async send(message: unknown, waitedMs?: unknown): Promise<void> {
     const home = codexHome();
     const launch = this.launch;
     if (!this.child || !launch) throw new Error("the agent's server is not running");
@@ -273,21 +429,44 @@ export class AppServer {
     const opener = openerFolder(message, POLICY.threadOpeners);
     const desk = opener ? await deskShellPath(launch.ragon, opener.cwd, opener.view, launch.env) : null;
     const deskPaths = new Map<string, string>(opener && desk ? [[opener.cwd, desk]] : []);
-    const prompts = new MessagePrompts(root, prompt, on, deskPaths);
+    const prompts = new MessagePrompts(root, prompt, on, deskPaths, home ? browserSwitchableIn(home, this.child.pid) : false);
     const vetted = vetOutgoing(message, this.pending, prompts);
     const child = this.child;
     if (!child || !child.running) throw new Error("the agent's server is not running");
     const method = typeof vetted.method === "string" ? vetted.method : null;
-    const params = vetted.params as { cwd?: unknown; threadId?: unknown } | undefined;
+    const params = vetted.params as Record<string, unknown> | null | undefined;
     if (this.handoffThread && params?.threadId === this.handoffThread &&
         (method === "turn/start" || method === "turn/steer" || method?.startsWith("thread/queue/"))) {
       throw new Error("Wait for this chat handoff to finish.");
     }
+    const mode = params?.permissions === ":approve-for-me";
+    if (method === "turn/start" || (method && POLICY.threadOpeners.has(method))) {
+      if (params?.approvalsReviewer === "auto_review" || params?.approvalsReviewer === "guardian_subagent") {
+        delete params.approvalsReviewer;
+      }
+      if (mode) {
+        if (!this.approvalReviewAvailable(home)) throw new Error("Approve for me needs a local reviewer and the feature switch.");
+        if ("sandbox" in params || "sandboxPolicy" in params) {
+          throw new Error("Approve for me uses the workspace permission profile.");
+        }
+        params.permissions = ":workspace";
+        params.approvalsReviewer = "auto_review";
+      } else if (params && this.launch?.env.RAGON_DESKTOP_APPROVAL_REVIEW === "1" && (method === "turn/start" || method === "thread/fork")) {
+        params.approvalsReviewer = "user";
+      }
+    }
+    if (params) this.approvalPolicies?.outgoing(vetted.id, method, params, mode);
     const cwd = params?.cwd;
     if (method && POLICY.threadOpeners.has(method) && "id" in vetted && typeof cwd === "string" && isFolder(root, cwd)) {
       this.openers.set(JSON.stringify(vetted.id), cwd);
     }
-    if (!child.write(vetted)) throw new Error("the agent's server is not running");
+    // A trace the page named is never taken: this process gives the turn its own (OBSERVABILITY O2).
+    delete vetted.trace;
+    this.traces?.begin(vetted, waitedMs);
+    if (!child.write(vetted)) {
+      this.traces?.unsent(vetted.id);
+      throw new Error("the agent's server is not running");
+    }
     if (method === "initialized" && !("id" in vetted)) this.initialized = true;
   }
 

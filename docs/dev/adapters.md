@@ -23,7 +23,7 @@ Any failure stops before anything is signed or uploaded. `publish --dry-run --ke
 
 ## Paired nodes
 
-`node sync-model` follows a successful model copy with `NodeAdapterSync.send`: one `adapter-receive <name> <repo> <commit> <size>` per installed adapter that Dreamference signed for that model, a tar of its cache folder over the same forced command. The receiving node unpacks into a staging folder, checks the blobs and the adapter itself (its own key list), and only then merges and records it. A third-party adapter is never sent.
+`node sync-model` follows a successful model copy with `NodeAdapterSync.send`: one `adapter-receive <name> <repo> <commit> <size>` per installed adapter that Dreamference signed for that model, a tar of its cache folder over the same forced command. The receiving node unpacks into a staging folder, checks the blobs and the adapter itself (its own key list), and only then merges and records it. A third-party adapter is never sent. The automatic copy to a new node (`node check`) adds the word `keep`: an adapter of the same name on the node then stays as it is.
 
 ## Training (`adapter train`, `dreamference/hardware/adapter_train_run.py`)
 

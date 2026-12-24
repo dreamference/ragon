@@ -53,7 +53,9 @@ use serde_json::value::RawValue;
 const MCP_PREFIX: &str = "mcp__";
 
 /// What Codex appends to an MCP tool's description for Code Mode: the tool's JavaScript binding
-/// inside `exec`. Kept when the model can see `exec`, left out when it cannot.
+/// inside `exec` (`tools.mcp__<server>__<name>`). Always left out: the tool is offered to the model
+/// as a function under its own name, and a description naming it differently invites calls to a
+/// name that was not offered.
 const CODE_MODE_SUFFIX: &str = "\n\nexec tool declaration:";
 
 /// The longest server `instructions` carried to the model, in characters. An MCP server sends
@@ -85,7 +87,6 @@ pub fn flatten_with(tools: Vec<Value>, exec_as_function: bool, custom_tools_drop
         .filter(|tool| tool["type"] != "namespace")
         .filter_map(|tool| tool["name"].as_str().map(str::to_string))
         .collect();
-    let exec_visible = tools.iter().any(|tool| exec_offered(tool, exec_as_function, custom_tools_dropped));
     let mut flat = Vec::with_capacity(tools.len());
     let mut map = names().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     for (tool, orphaned) in tools.into_iter().zip(orphaned) {
@@ -113,8 +114,7 @@ pub fn flatten_with(tools: Vec<Value>, exec_as_function: bool, custom_tools_drop
             // The map outlives the request: a name another session's server already holds is taken too.
             let held = map.get(&name).is_some_and(|owner| owner.0 != namespace || owner.1 != name);
             let shown = if taken.contains(&name) || held { format!("{namespace}__{name}") } else { name.clone() };
-            if !exec_visible
-                && let Some(description) = function["description"].as_str()
+            if let Some(description) = function["description"].as_str()
                 && let Some(end) = description.find(CODE_MODE_SUFFIX)
             {
                 function["description"] = Value::String(description[..end].to_string());
@@ -134,13 +134,6 @@ pub fn flatten_with(tools: Vec<Value>, exec_as_function: bool, custom_tools_drop
         }
     }
     flat
-}
-
-/// Whether the model can call `exec` through `tool`: Codex's custom tool where the server keeps
-/// custom tools or this process offers it as a function ([`custom`]), or a function already.
-fn exec_offered(tool: &Value, exec_as_function: bool, custom_tools_dropped: bool) -> bool {
-    tool["name"] == "exec"
-        && (tool["type"] == "function" || (custom::is_translated(tool) && (exec_as_function || !custom_tools_dropped)))
 }
 
 /// The instructions an MCP namespace carries in its description, bounded to
@@ -301,22 +294,28 @@ mod tests {
     }
 
     #[test]
-    fn the_exec_declaration_stays_when_the_model_can_call_exec() {
+    fn a_description_names_a_tool_as_it_is_offered_in_every_mode() {
         let exec = json!({"type": "custom", "name": "exec", "description": "Runs JavaScript."});
-        let with_exec = |exec_as_function, custom_tools_dropped| {
-            let mut tools = vec![exec.clone()];
-            tools.extend(server(""));
-            flatten_with(tools, exec_as_function, custom_tools_dropped)
-                .into_iter()
-                .find(|tool| tool["name"] == "docs_search")
-                .map(|tool| tool["description"].as_str().unwrap_or_default().to_string())
-                .unwrap_or_default()
+        let namespace = |name: &str| {
+            json!({"type": "namespace", "name": "mcp__ragon_code", "description": "Tools in the mcp__ragon_code namespace.", "tools": [
+                {"type": "function", "name": name, "description": format!("Shows.\n\nexec tool declaration:\n```ts\ndeclare const tools: {{ mcp__ragon_code__{name}(args: {{}}): Promise<string>; }};\n```")}
+            ]})
         };
-        // The server keeps custom tools, or this process offers exec as a function: exec is there.
-        assert!(with_exec(false, false).contains("exec tool declaration:"));
-        assert!(with_exec(true, true).contains("exec tool declaration:"));
-        // The server drops custom tools and nothing translates exec: the binding is left out.
-        assert_eq!(with_exec(false, true), "Searches.");
+        for (with_exec, exec_as_function, custom_tools_dropped) in
+            [(true, false, false), (true, true, true), (true, false, true), (false, false, false)]
+        {
+            let mut tools = if with_exec { vec![exec.clone()] } else { vec![] };
+            tools.extend([namespace("code_show"), namespace("code_def")]);
+            let flat = flatten_with(tools, exec_as_function, custom_tools_dropped);
+            let offered: Vec<&str> = flat.iter().filter_map(|tool| tool["name"].as_str()).collect();
+            assert!(offered.contains(&"code_show"));
+            for tool in &flat {
+                let description = tool["description"].as_str().unwrap_or_default();
+                // No `mcp__` binding of a tool that is offered under another name.
+                assert!(!description.contains("mcp__ragon_code__"), "{description}");
+                assert!(!description.contains("exec tool declaration"), "{description}");
+            }
+        }
     }
 
     #[test]

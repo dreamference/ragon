@@ -1,7 +1,21 @@
 /* The shell (DESKTOP_PARITY §2.1, §2.19): the sidebar folded away, back and forward, the command menu, settings pages, shortcuts. */
-.work.sidebar-hidden { grid-template-columns: 0 1fr; }
-.work.sidebar-hidden.review-open { grid-template-columns: 0 minmax(360px, 1fr) minmax(420px, 48%); }
-.work.sidebar-hidden .sidebar { visibility: hidden; padding: 0; border: none; }
-.sidebar-toggle, .nav-button { color: var(--muted); }
+.work.sidebar-hidden { grid-template-columns: var(--rail) 1fr; }
+.work.sidebar-hidden.review-open { grid-template-columns: var(--rail) minmax(360px, 1fr) minmax(420px, 48%); }
+/* The rail stays when the chats beside it are away; its menus and tooltips open over the page. A window of one chat has neither. */
+.work { --rail: 52px; }
+.work.popout, html[data-host="ide"] .work { --rail: 0px; }
+@media (min-width: 761px) {
+  .work.sidebar-hidden .sidebar { position: relative; z-index: 9; overflow: visible; }
+  .work.sidebar-hidden .sidebar > .sidebar-body { display: none; }
+  /* Beside Settings only the rail is left of the sidebar, its menus and tooltips over the page; the chats keep their place in the list. */
+  .work:has(> .settings-view) > .sidebar { position: relative; z-index: 26; overflow: visible; background: none; pointer-events: none; }
+  .work:has(> .settings-view) > .sidebar > .sidebar-body { visibility: hidden; }
+  .work:has(> .settings-view) > .sidebar > .rail { pointer-events: auto; }
+}
+@media (max-width: 760px) { .work { --rail: 0px; } }
+.work.popout .sidebar { visibility: hidden; }
+.sidebar-toggle, .nav-button { width: 28px; height: 28px; padding: 0; justify-content: center; color: var(--muted); }
 .nav-button:disabled { opacity: 0.35; }
-kbd { display: inline-block; font-family: var(--font-code); font-size: 11.5px; padding: 1px 6px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 5px; background: var(--raised); color: var(--muted); margin-right: 4px; white-space: nowrap; }
+kbd { display: inline-flex; align-items: center; box-sizing: border-box; height: 20px; font-family: var(--font-ui); font-size: 12px; font-weight: 400; padding: 0 7px; border-radius: 10px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); margin-right: 4px; white-space: nowrap; }
+/* In the palette and the menus a shortcut is plain text. */
+.palette-option kbd, .menu kbd, .chat-actions kbd { height: auto; padding: 0; border-radius: 0; background: none; box-shadow: none; }

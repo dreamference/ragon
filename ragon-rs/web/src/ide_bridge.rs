@@ -10,6 +10,7 @@
 //!   `{"ragonAccount": <the vetted message>}`).
 //! - bridge to plug-in: what the app-server wrote (a line that is not a protocol message becomes
 //!   `{"__ragonDiagnostic": <line>}`), and a refusal `{"__ragonFailed": <reason>, "id": <the id>}`.
+//! - bridge startup: `{"__ragonIdeFeatures":{"jetbrains_plugin":true}}` when enabled in user config.
 //!
 //! A message the policy refuses is never written to the child. Nothing here falls back: when the
 //! child cannot be started the bridge exits non-zero and the plug-in shows it failed.
@@ -34,6 +35,7 @@ const MAX_PLACES: usize = 16384;
 /// The longest a composed prompt may be, and the time it may take.
 const MAX_PROMPT_BYTES: usize = 4 * 1024 * 1024;
 const COMPOSE_TIMEOUT: Duration = Duration::from_secs(60);
+const IDE_FEATURES_FRAME: &str = "__ragonIdeFeatures";
 
 /// What the bridge knows about the child it fronts: the server's requests not yet answered and the
 /// folder of each thread the server named (where its air-gap level is read).
@@ -148,6 +150,9 @@ pub fn route_server_line(state: &Shared, line: &str) -> Option<String> {
     let diagnostic = |text: &str| Some(json!({ "__ragonDiagnostic": text }).to_string());
     let Ok(value) = serde_json::from_str::<Value>(line) else { return diagnostic(line) };
     let Some(object) = value.as_object() else { return diagnostic(line) };
+    if object.contains_key(IDE_FEATURES_FRAME) {
+        return None;
+    }
     let method = object.get("method").and_then(Value::as_str);
     let id = object.get("id");
     if method.is_none() && !(id.is_some() && (object.contains_key("result") || object.contains_key("error"))) {
@@ -438,9 +443,34 @@ impl PromptSource for LivePrompts<'_> {
     }
 }
 
+/// The JetBrains opt-in is read only from the user's config. Missing or invalid settings stay off.
+fn jetbrains_plugin_enabled(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|config| config.get("features")?.get("jetbrains_plugin")?.as_bool())
+        .unwrap_or(false)
+}
+
+fn ide_features(enabled: bool) -> Value {
+    json!({ "jetbrains_plugin": enabled })
+}
+
+fn announce_ide_features(out: &mut impl Write, enabled: bool) -> std::io::Result<()> {
+    if enabled {
+        writeln!(out, "{}", json!({ (IDE_FEATURES_FRAME): ide_features(enabled) }))?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
 /// `ragon ide-bridge --stdio [--cwd <folder>]`: the entry the launcher calls. `ragon` is the launcher's
 /// own binary, which starts the app-server and composes prompts.
 pub fn run_cli(args: &[String], ragon: &Path, codex_home: &Path) -> i32 {
+    if args.len() == 1 && args[0] == "--features" {
+        println!("{}", ide_features(jetbrains_plugin_enabled(codex_home)));
+        return 0;
+    }
     let mut cwd: Option<PathBuf> = None;
     let mut stdio = false;
     let mut iter = args.iter();
@@ -461,8 +491,12 @@ pub fn run_cli(args: &[String], ragon: &Path, codex_home: &Path) -> i32 {
         }
     }
     if !stdio {
-        eprintln!("usage: ragon ide-bridge --stdio [--cwd <folder>]");
+        eprintln!("usage: ragon ide-bridge --stdio [--cwd <folder>] | --features");
         return 2;
+    }
+    let mut stdout = std::io::stdout();
+    if announce_ide_features(&mut stdout, jetbrains_plugin_enabled(codex_home)).is_err() {
+        return 1;
     }
     let host = Arc::new(LiveHost { ragon: ragon.to_path_buf(), project: cwd.clone(), codex_home: codex_home.to_path_buf() });
     run(
@@ -471,7 +505,7 @@ pub fn run_cli(args: &[String], ragon: &Path, codex_home: &Path) -> i32 {
         &app_server_command(ragon),
         cwd.as_deref(),
         std::io::BufReader::new(std::io::stdin()),
-        std::io::stdout(),
+        stdout,
     )
 }
 
@@ -490,6 +524,7 @@ mod tests {
         repo_threads: BTreeMap<String, String>,
         repo_full_access: HashSet<String>,
         bridge: bool,
+        browser_switchable: bool,
         workspace: WorkspaceSandbox,
         made: Arc<Mutex<u32>>,
     }
@@ -531,6 +566,9 @@ mod tests {
         }
         fn is_bridge(&self) -> bool {
             self.0.bridge
+        }
+        fn browser_switchable(&self) -> bool {
+            self.0.browser_switchable
         }
         fn work_folder(&self, cwd: &str) -> bool {
             cwd.starts_with("WORK/")
@@ -591,6 +629,10 @@ mod tests {
         let made = Arc::new(Mutex::new(0));
         for case in cases {
             let name = case["name"].as_str().unwrap();
+            // The answers-only profile is the policy's own (policy.rs runs those cases); the IDE bridge has no such session.
+            if case.get("profile").and_then(Value::as_str) == Some("answers") {
+                continue;
+            }
             let level = case.get("airgapped").and_then(Value::as_str).unwrap_or("off");
             let flag = |key: &str| case.get("workspaceSandbox").and_then(|w| w.get(key)).and_then(Value::as_bool).unwrap_or(false);
             let host = VectorHost {
@@ -600,6 +642,7 @@ mod tests {
                 repo_threads: pairs(case, "repoThreads", |v| v.as_str().unwrap().to_string()),
                 repo_full_access: strings(case, "repoFullAccess"),
                 bridge: case.get("bridge").and_then(Value::as_bool).unwrap_or(false),
+                browser_switchable: case.get("browserSwitchable").and_then(Value::as_bool).unwrap_or(false),
                 workspace: WorkspaceSandbox {
                     network_access: flag("networkAccess"),
                     writable_roots: case
@@ -856,6 +899,34 @@ mod tests {
         assert!(prompts.composed("ask").is_err());
         assert!(prompts.new_scratch_folder("ask").is_err());
         assert!(prompts.composed("some-other-prompt").is_err(), "a ragon that cannot run composes nothing");
+    }
+
+    #[test]
+    fn only_a_user_opt_in_announces_jetbrains_ix4c() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let frame = |out: &mut Vec<u8>| announce_ide_features(out, jetbrains_plugin_enabled(home.path())).unwrap();
+        let mut out = Vec::new();
+        frame(&mut out);
+        assert!(out.is_empty());
+        for text in [
+            "[features]\njetbrains_plugin = false",
+            "[features]\njetbrains_plugin = \"true\"",
+            "[features]\njetbrains_plugin = true\n[",
+            "[other]\njetbrains_plugin = true",
+        ] {
+            std::fs::write(&config, text).unwrap();
+            frame(&mut out);
+            assert!(out.is_empty(), "{text}");
+        }
+        std::fs::write(config, "[features]\njetbrains_plugin = true").unwrap();
+        frame(&mut out);
+        let announced: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(announced, json!({"__ragonIdeFeatures": {"jetbrains_plugin": true}}));
+        assert_eq!(
+            route_server_line(&Default::default(), r#"{"method":"test","__ragonIdeFeatures":{"jetbrains_plugin":true}}"#),
+            None
+        );
     }
 
     #[test]

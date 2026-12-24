@@ -14,6 +14,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from site_browser import site_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 WEBSITE = ROOT / "website"
@@ -79,10 +80,7 @@ def test_every_built_page_carries_all_items_and_every_language_has_them() -> Non
 
 def _chrome() -> Iterator[Any]:
     sq = _quality()
-    binary = sq.find_chrome(None)
-    if binary is None:
-        pytest.skip("no Chrome")
-    chrome = sq.Chrome(binary, True)
+    chrome = sq.Chrome(site_browser(), True)
     try:
         yield chrome
     finally:

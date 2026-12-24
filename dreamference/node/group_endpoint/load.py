@@ -13,6 +13,17 @@ RUN_HEARTBEAT_STALE_S: Final[float] = 180.0
 NIGHT: Final[str] = "night"
 STATES: Final[tuple[str, ...]] = ("ok", "loading", "unhealthy")
 PASSTHROUGH_LISTS: Final[tuple[str, ...]] = ("models", "adapters")
+# What the node is and runs; None where it does not know. `build` names the model's repository and
+# revision; `marks_every_s` is the longest the engine promises to let a streamed answer be silent.
+IDENTITY: Final[tuple[str, ...]] = (
+    "engine",
+    "platform",
+    "max_context",
+    "node_id",
+    "version",
+    "build",
+    "marks_every_s",
+)
 SIDECAR_NAMES: Final[tuple[str, ...]] = ("embeddings", "images", "search", "speech", "voice")
 
 
@@ -58,9 +69,10 @@ def load_snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
     """Build the ``/ragon/v1/load`` body from the facts in ``state``.
 
     Args:
-        state: engine_health (``ok``/``loading``/``unhealthy``), sessions_total,
-            sessions_busy, queue, lru_age_s, mem_available_mib, run (run.json
-            contents with ``heartbeat`` and ``kind``), gpu_lock_held,
+        state: engine_health (``ok``/``loading``/``unhealthy``), sessions_total (the cap; None
+            when the engine does not tell it),
+            sessions_busy (requests running) and queue (both None when unknown), lru_age_s,
+            mem_available_mib, run (run.json contents with ``heartbeat`` and ``kind``), gpu_lock_held,
             night_window, operator_drain, now, and the capability fields.
 
     Returns:
@@ -68,11 +80,12 @@ def load_snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
     """
     now = float(state.get("now", 0.0))
     health = state.get("engine_health", "unhealthy")
+    seats, busy, queue = (state.get(key, 0) for key in ("sessions_total", "sessions_busy", "queue"))
     snap: dict[str, Any] = {
         "state": health if health in STATES else "unhealthy",
-        "sessions_total": int(state.get("sessions_total", 0)),
-        "sessions_busy": int(state.get("sessions_busy", 0)),
-        "queue": int(state.get("queue", 0)),
+        "sessions_total": None if seats is None else int(seats),
+        "sessions_busy": None if busy is None else int(busy),
+        "queue": None if queue is None else int(queue),
         "lru_age_s": state.get("lru_age_s"),
         "mem_available_mib": state.get("mem_available_mib"),
         "hold": _hold(state, now),
@@ -80,7 +93,7 @@ def load_snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
     for key in PASSTHROUGH_LISTS:
         snap[key] = list(state.get(key) or [])
     snap["sidecars"] = advertised_sidecars(state.get("sidecars"))
-    for key in ("engine", "platform", "max_context"):
+    for key in IDENTITY:
         snap[key] = state.get(key)
     return snap
 
@@ -99,7 +112,7 @@ def load_header(snapshot: Mapping[str, Any]) -> str:
 
     parts = [
         ("state", snapshot["state"]),
-        ("sessions", f"{snapshot['sessions_busy']}/{snapshot['sessions_total']}"),
+        ("sessions", f"{cell(snapshot['sessions_busy'])}/{cell(snapshot['sessions_total'])}"),
         ("queue", snapshot["queue"]),
         ("lru", cell(snapshot.get("lru_age_s"))),
         ("mem", cell(snapshot.get("mem_available_mib"))),

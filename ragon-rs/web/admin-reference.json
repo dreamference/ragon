@@ -103,6 +103,10 @@
    "label": "Audit"
   },
   {
+   "id": "traces",
+   "label": "Traces"
+  },
+  {
    "id": "developer",
    "label": "Developer"
   }
@@ -1983,6 +1987,21 @@
    "perNode": false
   },
   {
+   "page": "models",
+   "id": "main-model.set",
+   "kind": "action",
+   "action": "main-model.set",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "main-model.set.modelName",
+   "kind": "field",
+   "action": "main-model.set",
+   "field": "modelName",
+   "perNode": false
+  },
+  {
    "page": "night",
    "id": "night.enable",
    "kind": "action",
@@ -2012,6 +2031,28 @@
   },
   {
    "page": "nodes",
+   "id": "fleet.cap.set",
+   "kind": "action",
+   "action": "fleet.cap.set",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "nodes",
+   "id": "fleet.nodes",
+   "kind": "action",
+   "action": "fleet.nodes",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
+   "id": "fleet.user-cap.set",
+   "kind": "action",
+   "action": "fleet.user-cap.set",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
    "id": "node.drain",
    "kind": "action",
    "action": "node.drain",
@@ -2030,6 +2071,14 @@
    "id": "node.remove",
    "kind": "action",
    "action": "node.remove",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
+   "id": "node.remove.localOnly",
+   "kind": "field",
+   "action": "node.remove",
+   "field": "localOnly",
    "perNode": false
   },
   {
@@ -2053,6 +2102,14 @@
    "id": "node.undrain",
    "kind": "action",
    "action": "node.undrain",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "nodes",
+   "id": "node.upgrade",
+   "kind": "action",
+   "action": "node.upgrade",
    "perNode": false,
    "perRow": true
   },
@@ -2292,6 +2349,42 @@
    "perNode": false
   },
   {
+   "page": "traces",
+   "id": "fact.traces.list",
+   "kind": "fact",
+   "perNode": false
+  },
+  {
+   "page": "traces",
+   "id": "fact.traces.scope",
+   "kind": "fact",
+   "perNode": false
+  },
+  {
+   "page": "traces",
+   "id": "traces.days",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "traces",
+   "id": "traces.refresh",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "updates",
+   "id": "updates.rollback",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "updates",
+   "id": "updates.rollback-check",
+   "kind": "control",
+   "perNode": false
+  },
+  {
    "page": "usage",
    "id": "node.user.usage",
    "kind": "action",
@@ -2469,6 +2562,20 @@
      "pageOnly": false,
      "help": "Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests",
      "helpKey": "server.start.noGate"
+    },
+    "maxContext": {
+     "kind": "int:256..4194304",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Context length in tokens for this start, below the recipe's (the retry after a memory-short start)",
+     "helpKey": "server.start.maxContext"
+    },
+    "noDraft": {
+     "kind": "bool",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Start without the speculative drafter (the retry after a memory-short start)",
+     "helpKey": "server.start.noDraft"
     },
     "draftModel": {
      "kind": "model",
@@ -2984,8 +3091,13 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "models"
+   ],
+   "controls": [
+    "models/main-model.set",
+    "models/main-model.set.modelName"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -2995,7 +3107,7 @@
    "undo": null,
    "proposable": false,
    "helpKey": "main-model.set",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "notProposable": "Ask can link to the picker; administrators change the model on the Models page"
   },
   {
    "id": "main-model.inspect",
@@ -3456,61 +3568,6 @@
    "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
   },
   {
-   "id": "node.join-code",
-   "cli": null,
-   "help": "",
-   "route": {
-    "operationId": "node.join-code",
-    "method": "POST",
-    "path": "/api/admin/v1/nodes/{nodeId}/membership:join-code",
-    "scope": null,
-    "authority": "Admin"
-   },
-   "risk": "danger",
-   "when": [],
-   "inputs": {
-    "ttl": {
-     "kind": "duration:1h",
-     "optional": false,
-     "pageOnly": false,
-     "help": "",
-     "helpKey": "node.join-code.ttl"
-    },
-    "model": {
-     "kind": "pick:model.list",
-     "optional": true,
-     "pageOnly": false,
-     "help": "",
-     "helpKey": "node.join-code.model"
-    }
-   },
-   "scope": "node",
-   "flags": {
-    "long": false,
-    "cuts": false,
-    "network": false,
-    "root": "none",
-    "noKey": true
-   },
-   "pages": [],
-   "controls": [],
-   "confirm": {
-    "kind": "typed",
-    "effect": "page",
-    "cancel": true,
-    "destructive": true,
-    "typed": {
-     "accountsOn": "stepUpPassword",
-     "accountsOff": "nodeName",
-     "object": "node"
-    }
-   },
-   "undo": null,
-   "proposable": false,
-   "helpKey": "node.join-code",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
-  },
-  {
    "id": "node.add",
    "cli": "ragon-admin node add",
    "help": "Pair with another node over SSH, once, so it can be managed from here",
@@ -3544,6 +3601,7 @@
     "carries": [],
     "controls": [
      "nodes/node.remove",
+     "nodes/node.remove.localOnly",
      "nodes/node.remove.name",
      "nodes/node.remove.wipe"
     ]
@@ -3555,7 +3613,7 @@
   {
    "id": "node.remove",
    "cli": "ragon-admin node remove",
-   "help": "Unpair a node: remove the key on both sides",
+   "help": "Remove a node: revoke its certificate and delete the cluster's secrets on it",
    "route": {
     "operationId": "node.remove",
     "method": "POST",
@@ -3579,6 +3637,13 @@
      "pageOnly": false,
      "help": "Also delete the node's Ragon data",
      "helpKey": "node.remove.wipe"
+    },
+    "localOnly": {
+     "kind": "bool",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Finish cleanup on this primary after verifying the secondary's pairing key is gone",
+     "helpKey": "node.remove.localOnly"
     }
    },
    "scope": "primary",
@@ -3593,6 +3658,7 @@
    ],
    "controls": [
     "nodes/node.remove",
+    "nodes/node.remove.localOnly",
     "nodes/node.remove.name",
     "nodes/node.remove.wipe"
    ],
@@ -4779,10 +4845,8 @@
      "nodes/node.undrain"
     ]
    },
-   "proposable": false,
-   "helpKey": "node.drain",
-   "planned": "SINGLE_ENDPOINT",
-   "notProposable": "planned: SINGLE_ENDPOINT"
+   "proposable": true,
+   "helpKey": "node.drain"
   },
   {
    "id": "node.undrain",
@@ -4834,10 +4898,53 @@
      "nodes/node.drain"
     ]
    },
-   "proposable": false,
-   "helpKey": "node.undrain",
-   "planned": "SINGLE_ENDPOINT",
-   "notProposable": "planned: SINGLE_ENDPOINT"
+   "proposable": true,
+   "helpKey": "node.undrain"
+  },
+  {
+   "id": "node.upgrade",
+   "cli": "ragon-admin node upgrade",
+   "help": "Settle what this machine is after an update, or take a node into the cluster",
+   "route": {
+    "operationId": "node.upgrade",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/membership:upgrade",
+    "scope": "operate",
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {
+    "name": {
+     "kind": "pick:node.list",
+     "optional": false,
+     "pageOnly": false,
+     "help": "(On the primary) a node paired before 0.9.12: from now on it accepts only this one",
+     "helpKey": "node.upgrade.name"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": true,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/node.upgrade"
+   ],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "node.upgrade"
   },
   {
    "id": "node.service-key.rotate",
@@ -9037,7 +9144,20 @@
     "authority": "Admin"
    },
    "risk": "risky",
-   "when": [],
+   "when": [
+    {
+     "field": "installed",
+     "present": true,
+     "risk": "danger",
+     "keyRefused": true
+    },
+    {
+     "field": "previous",
+     "present": true,
+     "risk": "danger",
+     "keyRefused": true
+    }
+   ],
    "inputs": {
     "nodes": {
      "kind": "list:pick:node.list",
@@ -9045,6 +9165,20 @@
      "pageOnly": false,
      "help": "",
      "helpKey": "update.rollback.nodes"
+    },
+    "installed": {
+     "kind": "id",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "update.rollback.installed"
+    },
+    "previous": {
+     "kind": "id",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "update.rollback.previous"
     }
    },
    "scope": "node",
@@ -9060,7 +9194,26 @@
     "kind": "click",
     "effect": "page",
     "cancel": true,
-    "destructive": false
+    "destructive": false,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    },
+    "typedWhen": [
+     {
+      "field": "installed",
+      "present": true,
+      "risk": "danger",
+      "keyRefused": true
+     },
+     {
+      "field": "previous",
+      "present": true,
+      "risk": "danger",
+      "keyRefused": true
+     }
+    ]
    },
    "undo": null,
    "proposable": false,
@@ -13298,6 +13451,138 @@
    "notProposable": "read-only: the box explains or links, there is nothing to confirm"
   },
   {
+   "id": "fleet.nodes",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "fleet.nodes",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/fleet/nodes",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "fleet",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/fleet.nodes"
+   ],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "fleet.nodes",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "fleet.cap.set",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "fleet.cap.set",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/fleet-caps:set",
+    "scope": "operate",
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {
+    "node": {
+     "kind": "pick:node.list",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "fleet.cap.set.node"
+    },
+    "cap": {
+     "kind": "int:1..1024",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "fleet.cap.set.cap"
+    }
+   },
+   "scope": "fleet",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/fleet.cap.set"
+   ],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "fleet.cap.set"
+  },
+  {
+   "id": "fleet.user-cap.set",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "fleet.user-cap.set",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/fleet-user-cap:set",
+    "scope": "operate",
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {
+    "cap": {
+     "kind": "int:1..1024",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "fleet.user-cap.set.cap"
+    }
+   },
+   "scope": "fleet",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/fleet.user-cap.set"
+   ],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "fleet.user-cap.set"
+  },
+  {
    "id": "placement.show",
    "cli": null,
    "help": "",
@@ -15622,6 +15907,16 @@
      "help": "Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests"
     },
     {
+     "name": "--max-context",
+     "dest": "max_context",
+     "help": "Context length in tokens for this start, below the recipe's (the retry after a memory-short start)"
+    },
+    {
+     "name": "--no-draft",
+     "dest": "no_draft",
+     "help": "Start without the speculative drafter (the retry after a memory-short start)"
+    },
+    {
      "name": "--quantization",
      "dest": "quantization",
      "help": "Quantization method (int8, fp8, awq)"
@@ -15760,6 +16055,23 @@
     }
    ],
    "action": "logs"
+  },
+  {
+   "path": "diag",
+   "help": "Write a support bundle on this machine: versions, host checks, settings and logs, with secrets removed. Nothing is sent",
+   "options": [
+    {
+     "name": "--out",
+     "dest": "out",
+     "help": "File to write, new (default: ~/.local/state/dreamference/diag/ragon-diag-<UTC>.tar.gz)"
+    },
+    {
+     "name": "--content-record",
+     "dest": "content_record",
+     "help": "Also add this record of `ragon content-debug`: what you asked and the answers, as text. Give it once for each record. Without it the bundle has none"
+    }
+   ],
+   "action": null
   },
   {
    "path": "codex",
@@ -15959,7 +16271,13 @@
   {
    "path": "night status",
    "help": "Show the timer, the window and the queue of every repository",
-   "options": [],
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
    "action": "night.status"
   },
   {
@@ -16668,6 +16986,12 @@
   {
    "path": "node",
    "help": "Advertise this machine on the local network so clients find it with no address typed",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node features",
+   "help": "List this node's feature switches as JSON",
    "options": [],
    "action": null
   },
@@ -17446,6 +17770,74 @@
    "action": "node.migrate"
   },
   {
+   "path": "node become-primary",
+   "help": "Turn a node whose primary is gone into a fresh primary with no accounts or nodes",
+   "options": [
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The cluster's name (default: the name this node's cluster had)"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Do not ask; needed without a terminal"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node join",
+   "help": "Make this machine a node of another cluster; its own accounts are archived",
+   "options": [
+    {
+     "name": "address",
+     "dest": "address",
+     "help": "The primary's name or address (default: choose from a list)"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Archive this machine's accounts without asking"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node archive",
+   "help": "List or export the accounts and folders this machine archived",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node archive list",
+   "help": "Show every archive on this machine",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node archive export",
+   "help": "Write an archive's users and folders into one file",
+   "options": [
+    {
+     "name": "archive_id",
+     "dest": "archive_id",
+     "help": "The archive (default: the only one)"
+    },
+    {
+     "name": "--out",
+     "dest": "out",
+     "help": "The file (default: ragon-archive-<id>.tar.gz here)"
+    },
+    {
+     "name": "--without-homes",
+     "dest": "without_homes",
+     "help": "Leave out the home folders of further accounts, which only root can read"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node emergency-code",
    "help": "Make a one-time code for this secondary's emergency page (run with sudo at the node)",
    "options": [],
@@ -17549,7 +17941,7 @@
   },
   {
    "path": "node remove",
-   "help": "Unpair a node: remove the key on both sides",
+   "help": "Remove a node: revoke its certificate and delete the cluster's secrets on it",
    "options": [
     {
      "name": "name",
@@ -17560,6 +17952,16 @@
      "name": "--wipe",
      "dest": "wipe",
      "help": "Also delete the node's Ragon data"
+    },
+    {
+     "name": "--local-only",
+     "dest": "local_only",
+     "help": "Finish cleanup on this primary after verifying the secondary's pairing key is gone"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Do not ask; needed without a terminal"
     }
    ],
    "action": "node.remove"
@@ -17931,6 +18333,90 @@
    "help": "(Run with sudo) the root steps of a node install, for the user who ran sudo, and nothing else",
    "options": [],
    "action": "node.prepare"
+  },
+  {
+   "path": "node certificates",
+   "help": "Show the cluster's certificates and how long they last",
+   "options": [
+    {
+     "name": "--renew",
+     "dest": "renew",
+     "help": "(On the primary) issue or renew what is due"
+    },
+    {
+     "name": "--replace-primary",
+     "dest": "replace_primary",
+     "help": "(On the primary) revoke its certificate and make a new one, for a copied key"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node door",
+   "help": "Show the cluster's door: its name, port 443 and the old model port",
+   "options": [
+    {
+     "name": "--install",
+     "dest": "install",
+     "help": "(On the primary) open the door; asks for sudo once, and restarts one it finds"
+    },
+    {
+     "name": "--remove",
+     "dest": "remove",
+     "help": "Close the door and free port 443; asks for sudo"
+    },
+    {
+     "name": "--close-model-port",
+     "dest": "close_model_port",
+     "help": "(On the primary) answer other machines at the door only, once every client uses it"
+    },
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "(On the primary) give the cluster this name, for example office, and open the door"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Never wait for a password"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node wait",
+   "help": "Make this machine a node that waits for a primary: it serves nothing until paired",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node upgrade",
+   "help": "Settle what this machine is after an update, or take a node into the cluster",
+   "options": [
+    {
+     "name": "name",
+     "dest": "name",
+     "help": "(On the primary) a node paired before 0.9.12: from now on it accepts only this one"
+    },
+    {
+     "name": "--notice",
+     "dest": "notice",
+     "help": "Only say what the update changed and what is left"
+    }
+   ],
+   "action": "node.upgrade"
+  },
+  {
+   "path": "node check",
+   "help": "(On the primary) find the paired nodes, test those that are due, and show their state",
+   "options": [
+    {
+     "name": "--send-model",
+     "dest": "send_model",
+     "help": "Copy this primary's model to one node and start it there instead"
+    }
+   ],
+   "action": null
   },
   {
    "path": "node job-exec",
@@ -18320,12 +18806,12 @@
   },
   {
    "path": "advisor setup",
-   "help": "Measure the link, fetch this box's half of the model, switch to text-only",
+   "help": "Measure the link, download the model (every box keeps all its weight files), switch to text-only. Needs the Advisor's engine program, which releases do not include yet: without it, setup says so and changes nothing",
    "options": [
     {
      "name": "--half",
      "dest": "half",
-     "help": "Which half of the model this box fetches (0 or 1)",
+     "help": "Which half of the model this box runs (0 or 1)",
      "choices": [
       "0",
       "1"
@@ -18828,7 +19314,7 @@
     {
      "name": "--narrow-ca",
      "dest": "narrow_ca",
-     "help": "Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again"
+     "help": "Remake a wide (pre-0.9.11) CA, or one that does not name its curve, constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again"
     },
     {
      "name": "--box-only",
@@ -19019,6 +19505,84 @@
    "action": null
   },
   {
+   "path": "web public setup",
+   "help": "Set up the relay box's half of the page over your own SSH",
+   "options": [
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The page's public name"
+    },
+    {
+     "name": "--box",
+     "dest": "box",
+     "help": "The box's DNS name (the one of `remote setup` by default)"
+    },
+    {
+     "name": "--ssh",
+     "dest": "ssh",
+     "help": "The SSH destination that logs in on the box"
+    },
+    {
+     "name": "--no-box-log",
+     "dest": "no_box_log",
+     "help": "Keep no connection log on the box"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Do not ask before starting"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public remove",
+   "help": "Take the page's route off the relay box",
+   "options": [
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Do not ask before starting"
+    },
+    {
+     "name": "--box-gone",
+     "dest": "box_gone",
+     "help": "The box no longer exists: forget its route here"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public enable",
+   "help": "Put the page on the internet (asks for a typed confirmation first)",
+   "options": [
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The page's public name (the one of the route by default)"
+    },
+    {
+     "name": "--staging",
+     "dest": "staging",
+     "help": "Try it with the authority's staging service, whose certificates browsers refuse"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public disable",
+   "help": "Turn the page off: stop its route and end every internet session",
+   "options": [
+    {
+     "name": "--forget",
+     "dest": "forget",
+     "help": "Delete the page's certificate and key too"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "web public schedule-renewal",
    "help": "Arm the renewal timer for the running public page",
    "options": [],
@@ -19056,6 +19620,63 @@
      "name": "user",
      "dest": "user",
      "help": "The account name"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public name",
+   "help": "A name under the project's domain (off by default: `[features] public_names`)",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "web public name claim",
+   "help": "Claim a name for the relay box; names are public",
+   "options": [
+    {
+     "name": "name",
+     "dest": "name",
+     "help": "3 to 32 letters, digits and hyphens"
+    },
+    {
+     "name": "--address",
+     "dest": "address",
+     "help": "The relay box's public IP address"
+    },
+    {
+     "name": "--service",
+     "dest": "service",
+     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public name update",
+   "help": "Tell the name service the relay box's new address",
+   "options": [
+    {
+     "name": "--address",
+     "dest": "address",
+     "help": "The relay box's public IP address"
+    },
+    {
+     "name": "--service",
+     "dest": "service",
+     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public name release",
+   "help": "Give the name back, or give up a claim that was never answered",
+   "options": [
+    {
+     "name": "--service",
+     "dest": "service",
+     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
     }
    ],
    "action": null
@@ -19106,6 +19727,23 @@
    "path": "cloud tick",
    "help": "Claim waiting spooled jobs and retry held reports once",
    "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "cloud image",
+   "help": "Build the image cloud tasks run in",
+   "options": [
+    {
+     "name": "--base",
+     "dest": "base",
+     "help": "Base image instead of Ubuntu 24.04"
+    },
     {
      "name": "--json",
      "dest": "json",

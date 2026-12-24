@@ -28,12 +28,17 @@ NODE_FILE: Final[str] = "node.json"
 CACHE_TTL_S: Final[float] = 60.0
 CACHE_LIMIT: Final[int] = 4096
 KEY_PREFIX: Final[str] = "sk-ragon-"
+# A cloud task's own token (`model_gate_cloud.MODEL_TOKEN_PREFIX`): no account's credential. The
+# gate knows it on the model calls only, before this check; here it is always invalid.
+TASK_TOKEN_PREFIX: Final[str] = "ragon-task-"
 BEARER_REALM: Final[str] = 'Bearer realm="ragon"'
 JWT_PARTS: Final[int] = 3
 ALGORITHM: Final[str] = "RS256"
 OPENAI_AUTH_CLAIM: Final[str] = "https://api.openai.com/auth"
 RAGON_AUTH_CLAIM: Final[str] = "https://ragon.dev/auth"
 LOOKUP_TIMEOUT_S: Final[float] = 5.0
+UPDATE_LIMIT: Final[int] = 8192
+ANSWER_LIMIT: Final[int] = 512 * 1024
 HTTP_OK: Final[int] = 200
 HTTP_UNAUTHORIZED: Final[int] = 401
 # SHA-256's DigestInfo prefix (RFC 8017 §9.2, note 1).
@@ -112,7 +117,7 @@ class ModelGateAuth:
         """Whether a request with no credential is refused (`[node] auth_enforce`, default false)."""
         try:
             data = json.loads((Path(self.state_dir) / AUTH_FILE).read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
         return isinstance(data, dict) and data.get("enforce") is True
 
@@ -208,7 +213,7 @@ class ModelGateAuth:
             header = json.loads(cls.b64url_decode(parts[0]))
             claims = json.loads(cls.b64url_decode(parts[1]))
             signature = cls.b64url_decode(parts[2])
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if not isinstance(header, dict) or header.get("alg") != ALGORITHM:
             return None
@@ -271,15 +276,13 @@ class ModelGateAuth:
             try:
                 writer.write(request)
                 await writer.drain()
-                if target == UPDATE_PATH:
-                    # The gate needs just the small status response, including its headers.
-                    limit = 8192
-                    try:
-                        await reader.readexactly(limit + 1)
-                    except asyncio.IncompleteReadError as end:
-                        return end.partial
-                    raise OSError("update switch response too large")
-                return await reader.read(-1)
+                # The update switch's answer is a small status, headers included.
+                limit = UPDATE_LIMIT if target == UPDATE_PATH else ANSWER_LIMIT
+                try:
+                    await reader.readexactly(limit + 1)
+                except asyncio.IncompleteReadError as end:
+                    return end.partial
+                raise OSError("accounts service answer too large")
             finally:
                 writer.close()
 
@@ -294,7 +297,7 @@ class ModelGateAuth:
             raise OSError("accounts service answered nothing usable") from error
         try:
             return status, json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             return status, None
 
     @classmethod
@@ -302,7 +305,7 @@ class ModelGateAuth:
         """The `kid` of a JWT's header, or None."""
         try:
             header = json.loads(cls.b64url_decode(token.split(".")[0]))
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         kid = header.get("kid") if isinstance(header, dict) else None
         return kid if isinstance(kid, str) and kid.isascii() and len(kid) <= 64 else None  # noqa: PLR2004
@@ -350,15 +353,31 @@ class ModelGateAuth:
         """
         try:
             data = json.loads((Path(self.state_dir) / NODE_FILE).read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
         return isinstance(data, dict) and data.get("secondary") is True
 
-    async def lookup(self, bearer: str) -> dict[str, Any] | None:
+    @classmethod
+    def user_of(cls, body: dict[str, Any], claims: dict[str, Any] | None) -> dict[str, Any] | None:
+        """The user a userinfo answer names, with an API key's reference as `key`, or None."""
+        subject = body.get("sub")
+        if not (isinstance(subject, str) and subject.strip() and subject.isprintable()):
+            return None
+        name = body.get("preferred_username") or body.get("email") or body.get("name")
+        user = {"name": str(name or subject), "sub": subject, "claims": claims}
+        group = body.get("placement_group")
+        if isinstance(group, str):
+            user["placement_group"] = group
+        if body.get("key_ref"):
+            user["key"] = body["key_ref"]
+        return user
+
+    async def lookup(self, bearer: str, *, placement_group: bool = False) -> dict[str, Any] | None:
         """The live answer for a credential: its user, or None when invalid; cached 60 s.
 
         On a secondary the gate keeps nothing itself: a second 60 s here on top of the
         service's would let a revoked credential live up to two minutes (§7 says one).
+        Cloud submissions bypass the cache to read current group membership.
 
         Raises:
             OSError: The accounts service is unreachable and the credential is not cached.
@@ -369,8 +388,11 @@ class ModelGateAuth:
         if not keep:
             self.cache.clear()
         hit = self.cache.get(digest)
-        if hit is not None and now - hit[0] < CACHE_TTL_S:
-            return hit[1]
+        if not placement_group and hit is not None and now - hit[0] < CACHE_TTL_S:
+            if not self.ended(hit[1]):
+                return hit[1]
+            self.remember(digest, now, None)
+            return None
         claims: dict[str, Any] | None = None
         if not bearer.startswith(KEY_PREFIX):
             jwks, issuer = await self.keys(bearer)
@@ -379,18 +401,22 @@ class ModelGateAuth:
                 if keep:
                     self.remember(digest, now, None)
                 return None
-        status, body = await self.fetch("/oauth/userinfo", bearer)
+        path = "/oauth/userinfo?include=placement_group" if placement_group else "/oauth/userinfo"
+        status, body = await self.fetch(path, bearer)
         user: dict[str, Any] | None = None
         if status == HTTP_OK and isinstance(body, dict):
-            subject = body.get("sub")
-            if isinstance(subject, str) and subject.strip() and subject.isprintable():
-                name = body.get("preferred_username") or body.get("email") or body.get("name")
-                user = {"name": str(name or subject), "sub": subject, "claims": claims}
+            user = self.user_of(body, claims)
         elif status != HTTP_UNAUTHORIZED:
             raise OSError(f"accounts service answered {status}")
-        if keep:
+        if keep and not placement_group:
             self.remember(digest, now, user)
         return user
+
+    @classmethod
+    def ended(cls, user: dict[str, Any] | None) -> bool:
+        """Whether a kept user came with a token that has expired since."""
+        claims = user["claims"] if user is not None else None
+        return claims is not None and claims["exp"] <= time.time()
 
     def remember(self, digest: str, now: float, user: dict[str, Any] | None) -> None:
         """Stores one answer, dropping the oldest when the cache is full."""
@@ -413,7 +439,7 @@ class ModelGateAuth:
 
         Returns:
             dict[str, Any]: `verdict` (`serve` or `refuse`), `user` (a name, `-` for none), and
-            `sub` for a validated credential, or `body` and `status` for a refusal.
+            `sub` for a validated credential (with `key`, an API key's reference), or `body` and `status` for a refusal.
         """
         if not self.gated(method, path):
             return {"verdict": SERVE, "user": None, "credentialed": False}
@@ -427,11 +453,17 @@ class ModelGateAuth:
         return await self.check_credential(bearer, headers)
 
     async def check_credential(
-        self, bearer: str, headers: list[tuple[bytes, bytes]]
+        self, bearer: str, headers: list[tuple[bytes, bytes]], *, placement_group: bool = False
     ) -> dict[str, Any]:
-        """Decides a request that carries a credential."""
+        """Decides a request that carries a credential; a cloud task's token never is one here."""
+        if bearer.startswith(TASK_TOKEN_PREFIX):
+            return self.refusal(401, INVALID_BODY)
         try:
-            user = await self.lookup(bearer)
+            user = (
+                await self.lookup(bearer, placement_group=True)
+                if placement_group
+                else await self.lookup(bearer)
+            )
         except OSError:
             return self.refusal(401, UNREACHABLE_BODY)
         if user is None:
@@ -439,7 +471,20 @@ class ModelGateAuth:
         claims = user["claims"]
         if claims is not None and not self.headers_match(claims, headers):
             return self.refusal(401, INVALID_BODY)
-        return {"verdict": SERVE, "user": user["name"], "sub": user["sub"], "credentialed": True}
+        account = claims.get(OPENAI_AUTH_CLAIM) if claims is not None else None
+        account_id = account.get("chatgpt_account_id") if isinstance(account, dict) else None
+        answer = {
+            "verdict": SERVE,
+            "user": user["name"],
+            "sub": user["sub"],
+            "credentialed": True,
+            "account_id": account_id if account_id == user["sub"] else None,
+        }
+        if user.get("key"):
+            answer["key"] = user["key"]
+        if placement_group:
+            answer["placement_group"] = user.get("placement_group")
+        return answer
 
     @classmethod
     def refusal(cls, status: int, body: dict[str, Any]) -> dict[str, Any]:

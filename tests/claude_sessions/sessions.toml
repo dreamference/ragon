@@ -1,0 +1,27 @@
+# The Claude client sessions of RAGON_CLAUDE_API row CA11 (CL-43, CL-44) and what has run.
+# tests/test_gate_claude_sessions.py checks this file: a recorded session names its test, and a session
+# with a real model is "not yet" until a record of the run is checked in and named here.
+
+# Against a recorded back end, in the workflow job claude-sessions (Linux).
+[recorded]
+"terminal, one prompt" = "test_one_prompt_in_the_terminal"
+"terminal, interactive" = "test_an_interactive_session_in_a_terminal"
+"terminal, started by `ragon claude`" = "test_a_session_started_by_ragon_claude"
+"terminal, settings from the user's settings file" = "test_the_settings_can_come_from_the_users_settings_file"
+"VS Code extension" = "test_a_session_in_the_vs_code_extension"
+"JetBrains plugin" = "test_a_session_the_jetbrains_plugin_opens"
+"Agent SDK, Python" = "test_an_agent_sdk_loop[python]"
+"Agent SDK, TypeScript" = "test_an_agent_sdk_loop[typescript]"
+
+# With a real model on a node, per client OS: "not yet", or the path of the record of the run.
+[model]
+"terminal, one prompt" = { linux = "not yet", macos = "not yet", windows = "not yet" }
+"terminal, interactive" = { linux = "not yet", macos = "not yet", windows = "not yet" }
+"VS Code extension" = { linux = "not yet", macos = "not yet", windows = "not yet" }
+"JetBrains plugin" = { linux = "not yet", macos = "not yet", windows = "not yet" }
+"Agent SDK, Python" = { linux = "not yet", macos = "not yet", windows = "not yet" }
+"Agent SDK, TypeScript" = { linux = "not yet", macos = "not yet", windows = "not yet" }
+
+# What no recorded session covers, and what it waits for.
+[missing]
+"web search through the node" = "not on the node yet (CA9)"

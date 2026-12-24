@@ -1,4 +1,6 @@
 import type { MoveTransport } from "./pages/nodes/move/moveFlow";
+import type { Authority } from "./pages/nodes/authority/authority";
+import type { PairingApi } from "./pages/nodes/pairing/api";
 import type { AccountState } from "../account";
 import { en, type Area } from "./english";
 import { helpEn } from "./help/helpText";
@@ -82,15 +84,24 @@ export function canAdmin(s: Session | null): s is Session {
 }
 
 // Installed by the web bridge on the node's page. Native sessions use their own transport.
+const deviceSession = () => (globalThis as typeof globalThis & {
+  ragonDeviceSession?: { check(): Promise<{ token: string | null; refused: boolean }> };
+}).ragonDeviceSession;
+
+const storedAccountToken = () => localStorage.getItem("ragon.account.token");
+const accountAccess = async () => deviceSession()?.check() ?? { token: storedAccountToken(), refused: false };
+
 export async function accountToken(): Promise<string | null> {
-  const page = globalThis as typeof globalThis & { ragonDeviceSession?: { access(): Promise<string | null> } };
-  return page.ragonDeviceSession ? page.ragonDeviceSession.access() : localStorage.getItem("ragon.account.token");
+  return (await accountAccess()).token;
 }
 
 // The web Account page uses the same signed-in profile. A missing profile cannot attest locality.
-export async function webSession(): Promise<Session | null> {
-  const token = await accountToken();
+export async function webSession(): Promise<Session | "refused" | null> {
+  const { token, refused } = await accountAccess();
+  if (refused) return "refused";
   if (!token) {
+    // A failed renewal is distinct from a browser that has no stored credential.
+    if (storedAccountToken()) return null;
     // The web server does not serve /ragon/v1/info (it is the gate's own document): never probe it.
     const setup = await fetch("/ragon/v1/setup", { cache: "no-store" });
     if (!setup.ok) return null;
@@ -103,6 +114,14 @@ export async function webSession(): Promise<Session | null> {
   const reply = await fetch("/ragon/v1/users/me", {
     headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error",
   });
+  if (storedAccountToken() !== token) return null;
+  if (reply.status === 401 || reply.status === 403) {
+    const { error } = (await reply.json().catch(() => null)) ?? {};
+    // The secondary, Windows forwarder and browser guard can all fail closed during an outage.
+    const unavailable = error?.code === "accounts_unavailable"
+      || (typeof error === "string" ? error : error?.message) === "authentication server unreachable";
+    return unavailable || storedAccountToken() !== token ? null : "refused";
+  }
   if (!reply.ok) return null;
   const profile = await reply.json();
   if (typeof profile.username !== "string" || profile.service || profile.forwarder) return null;
@@ -113,6 +132,8 @@ export async function webSession(): Promise<Session | null> {
 export type Inputs = Record<string, string | boolean | number | File | string[] | Record<string, number | boolean>>;
 export interface NodeInfo {
   publicCertificateWarning?: string;
+  /** The internet page's name while it is on (PW-54). */
+  publicPage?: string;
   id: string;
   name: string;
   state: "online" | "offline" | "unknown";
@@ -123,6 +144,8 @@ export interface Action {
   id: string; area: Area; label: string; risk: "read" | "change" | "risky" | "danger";
   inputs: Record<string, { label: string; kind: string | string[]; choiceLabel?(value: string): string }>;
   cuts?: boolean;
+  /** The inputs the connected primary's catalogue lists for this action. It refuses a request that names any other. */
+  accepts?: readonly string[];
   catalogueForm?: {
     unavailable?: string;
     validate(inputs: Inputs, picks: (list: string) => string[]): string | null;
@@ -227,6 +250,8 @@ export interface Job {
   admin?: string;
   inputs?: Inputs;
   log: string[];
+  /** The log was read after the job had ended: when `log` is empty now, none was kept. */
+  wholeLog?: true;
 }
 export interface Result { summary: string; fields?: Record<string, unknown>; ok?: boolean; once?: Record<string, string>; job?: string; greyed?: true; refused?: string }
 /** The primary's answer to a run without a valid step-up token (spec 3.5): nothing ran. */
@@ -248,6 +273,8 @@ export type ReadAction = "audit.search" | "audit.export" | "dashboard.summary" |
 export interface AdminTransport {
   nodes: NodeInfo[];
   primary: string;
+  /** The node pairing queue of the primary; absent where accounts are off. */
+  pairing?: PairingApi;
   catalogue(node: string): Action[];
   adminKeyGrants?(scope: AdminKeyScope): readonly string[];
   picks(node: string, list: string): string[];
@@ -275,7 +302,14 @@ export interface AdminTransport {
   moveJob?: MoveTransport["job"];
   jobStatus?(id: string): Promise<BundleJobStatus | null>;
   operationStatus?(node: string, id: string): Promise<AdminOperationStatus | null>;
+  /** The primary keeps telemetry (its `[features] telemetry` was on at connect): the Traces page is shown. */
+  telemetry?(): boolean;
+  /** The primary's traces of the last days, and one trace by its id, as its routes answer them. */
+  traces?(days: number): Promise<unknown>;
+  trace?(id: string): Promise<unknown>;
   downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
+  /** The primary's certificate authority, the file `/ragon/v1/ca.pem` serves. */
+  authority?(): Promise<Authority>;
   /** Ask's mode on the node, as last read (at connect, before a card sends, or from an `ask_advisor` refusal). */
   askMode?(): AskMode;
   watchAskMode?(listener: () => void): () => void;
@@ -321,7 +355,7 @@ const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
     effect: node => en.page(en.summary, node), command: () => "ragon-admin status" },
   { id: "server.start", area: "server", label: en.startServer, risk: "risky", cuts: true, inputs: {},
-    effect: en.startEffect, command: inputs => `ragon-admin server start${inputs.port ? ` --port ${Number(inputs.port)}` : ""}` },
+    effect: en.startEffect, command: inputs => `ragon-admin server start${inputs.port ? ` --port ${Number(inputs.port)}` : ""}${inputs.maxContext ? ` --max-context ${Number(inputs.maxContext)}` : ""}${inputs.noDraft === true ? " --no-draft" : ""}${inputs.engine === "ragon" || inputs.engine === "sglang" ? ` --engine ${inputs.engine}` : ""}${inputs.noGate === true ? " --no-gate" : ""}` },
   { id: "server.stop", area: "server", label: en.stop, risk: "risky", cuts: true,
     inputs: { port: { label: en.port, kind: "port?" } },
     effect: (node, inputs) => en.stopEffect(node, Number(inputs.port)),

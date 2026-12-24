@@ -17,7 +17,7 @@ class SessionErrorPathsTest {
     private val created = CopyOnWriteArrayList<AppServerSession>()
     private var controller: ProjectController? = null
     private val listener = object : SessionListener {
-        override fun message(message: Map<String, Any?>) {}
+        override fun message(message: Map<String, Any?>, generation: Int) {}
         override fun diagnostic(text: String) { diagnostics.add(text) }
         override fun exited(code: Int?) {}
     }

@@ -160,7 +160,7 @@ The node registers `_ragon-node._tcp` with the system's mDNSResponder through `D
 
 ### 4.5 The node install role, pairing and the forced command
 
-**Remote Login.** Pairing and jobs need macOS's OpenSSH server. Turning it on from a script needs Full Disk Access (`systemsetup -setremotelogin`), so the installer checks it and, if off, tells the user to switch on Remote Login in System Settings; it never asks for Full Disk Access for itself.
+**Remote Login.** Pairing and jobs need macOS's OpenSSH server. Turning it on from a script needs Full Disk Access (`systemsetup -setremotelogin`), and the installer never asks for Full Disk Access for itself. Its checks only say whether Remote Login is on. With `node_pairing_v2` on, an interactive install whose steps all succeeded then offers to switch it on, with the access settings the Mac already has; without a terminal, or with the switch off, it changes nothing. If macOS refuses the change, the installer names System Settings > General > Sharing > Remote Login as a setting left to do, and the install still ends with exit status 0. `bash install.sh --role node --undo-remote-login`, run locally on the Mac, switches off a Remote Login that the installer switched on.
 
 **The forced command** is the same as on Linux: `node add` authorises the pairing key with `command="ragon node serve-job",restrict` in the job user's `authorized_keys`, and `serve-job` refuses anything but its protocol. macOS's sshd honours `command=` and `restrict` as Linux's does [?: verify on the shipped OpenSSH version]. Key-only login for that user goes in `/etc/ssh/sshd_config.d/` (included by macOS's `sshd_config`), checked with `sshd -t` first. The job user is not an administrator.
 

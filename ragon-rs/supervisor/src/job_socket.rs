@@ -19,46 +19,13 @@ use crate::job_cli;
 use crate::job_exec;
 use crate::jobs::{self, NodePolicy, OUTPUT_LOG, Store};
 use crate::json::{self, Value};
+pub use crate::line_word::{decode, encode};
 
 /// The default socket file name inside the jobs folder.
 pub const SOCKET_NAME: &str = "supervisor.sock";
 
 /// Maximum unix domain socket path length with margin (`sun_path` is 104 bytes on macOS).
 pub const MAX_SOCKET_PATH_LEN: usize = 100;
-
-/// Percent-encodes everything outside a plain ASCII token so an error reason fits on one word.
-pub fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"._/-=:,+@".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-/// The inverse of [`encode`]; malformed escapes stay as written.
-pub fn decode(word: &str) -> String {
-    let bytes = word.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
-            && let Ok(v) = u8::from_str_radix(hex, 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 fn answer_error(reason: &str) -> Vec<u8> {
     format!("error {}\n", encode(reason)).into_bytes()
@@ -462,6 +429,38 @@ mod tests {
     }
 
     #[test]
+    fn submit_refuses_bad_payloads_without_recording_or_waking() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("rsj-submit-{}-{nanos}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let server = SocketServer::new(Store::new(dir.join("jobs")));
+        let bad_base64 = parse_unit_answer(&server.handle("submit on !!!")).unwrap_err();
+        assert_eq!(bad_base64, "the request is not URL-safe base64");
+        // Valid base64url for "not json" and for two non-UTF-8 bytes.
+        let bad_json = parse_unit_answer(&server.handle("submit off bm90IGpzb24")).unwrap_err();
+        assert!(bad_json.starts_with("the request is not JSON:"), "{bad_json}");
+        let bad_utf8 = parse_unit_answer(&server.handle("submit on __4")).unwrap_err();
+        assert_eq!(bad_utf8, "the request is not UTF-8");
+        assert!(!server.wake.wait_timeout(Duration::ZERO));
+        assert!(server.store.records().is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wake_consumes_the_notification_before_a_timeout() {
+        let wake = Wake::default();
+        wake.notify();
+        assert!(wake.wait_timeout(Duration::ZERO));
+        assert!(!wake.wait_timeout(Duration::ZERO));
+    }
+
+    #[test]
+    fn decode_preserves_truncated_escapes_and_encode_escapes_percent() {
+        assert_eq!(decode("a%4"), "a%4");
+        assert_eq!(encode("100%"), "100%25");
+    }
+
+    #[test]
     fn fetched_and_cancel_refuse_the_wrong_state() {
         let (server, dir) = temp_server("state");
         let id = "20261201-0000-001";
@@ -491,7 +490,9 @@ mod tests {
         assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id}"))).unwrap(), b"");
         fs::write(server.store.job_dir(id).unwrap().join(OUTPUT_LOG), b"hello world").unwrap();
         assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id}"))).unwrap(), b"hello world");
-        assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id} 6"))).unwrap(), b"world");
+        let offset_answer = server.handle(&format!("logs {id} 6"));
+        assert_eq!(offset_answer, b"ok 5\nworld");
+        assert_eq!(parse_logs_answer(&offset_answer).unwrap(), b"world");
         assert_eq!(parse_logs_answer(&server.handle(&format!("logs {id} 999"))).unwrap(), b"");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -522,6 +523,84 @@ mod tests {
         let lines = parse_lines_answer(&server.handle("list")).unwrap();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("20261201-0000-00a") && lines[1].contains("20261201-0000-00b"), "{lines:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A private, freshly created directory: `create_dir` is atomic and fails on an existing path, so
+    /// nothing pre-planted in /tmp is ever reused or deleted; the caller removes only what it made.
+    fn scratch(name: &str) -> PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        use std::sync::atomic::AtomicUsize;
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::SeqCst);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0);
+            let dir = PathBuf::from("/tmp").join(format!("rsj-{name}-{}-{n}-{nanos}", std::process::id()));
+            match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => return dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create {}: {e}", dir.display()),
+            }
+        }
+    }
+
+    fn text(answer: &[u8]) -> String {
+        String::from_utf8_lossy(answer).into_owned()
+    }
+
+    #[test]
+    fn handle_refuses_unknown_empty_and_unidentified_requests() {
+        let dir = scratch("handle");
+        let server = SocketServer::new(Store::new(dir.join("jobs")));
+        assert_eq!(text(&server.handle("")), "error empty%20request\n");
+        assert!(text(&server.handle("reboot now")).starts_with("error the%20job%20socket%20takes%20submit"));
+        // A verb with a malformed id falls to the "no such job" arm, never to the store.
+        for line in ["status ../../etc", "fetched nope", "cancel 1", "logs x", "logs x 3"] {
+            assert_eq!(text(&server.handle(line)), "error no%20such%20job\n", "{line}");
+        }
+        // A well-formed id with no record is also unknown.
+        for verb in ["status", "fetched", "cancel", "logs"] {
+            assert_eq!(text(&server.handle(&format!("{verb} 20261125-1130-abc"))), "error no%20such%20job\n", "{verb}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn submit_rejects_bad_base64_and_non_json_without_waking_the_runner() {
+        let dir = scratch("submit");
+        let server = SocketServer::new(Store::new(dir.join("jobs")));
+        let bad_b64 = text(&server.handle("submit on !!!"));
+        assert_eq!(bad_b64, format!("error {}\n", encode("the request is not URL-safe base64")));
+        // "not json" in base64url.
+        let not_json = text(&server.handle("submit off bm90IGpzb24"));
+        assert!(not_json.starts_with("error the%20request%20is%20not%20JSON"), "{not_json}");
+        // 0xff 0xfe is not UTF-8.
+        let not_utf8 = text(&server.handle("submit on __4"));
+        assert_eq!(not_utf8, "error the%20request%20is%20not%20UTF-8\n");
+        assert!(
+            !*server.wake.state.lock().unwrap_or_else(|e| e.into_inner()),
+            "a refused submit must not notify the runner"
+        );
+        assert!(server.store.records().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn logs_reads_from_an_offset_and_answers_empty_when_the_log_is_missing() {
+        let dir = scratch("logs");
+        let store = Store::new(dir.join("jobs"));
+        let id = "20261125-1130-abc";
+        store.write(&json::parse(&format!("{{\"id\":\"{id}\"}}")).unwrap()).unwrap();
+        let server = SocketServer::new(store);
+        assert_eq!(server.handle(&format!("logs {id}")), b"ok 0\n");
+        fs::write(server.store.job_dir(id).unwrap().join(OUTPUT_LOG), b"hello world").unwrap();
+        assert_eq!(server.handle(&format!("logs {id}")), b"ok 11\nhello world");
+        assert_eq!(server.handle(&format!("logs {id} 6")), b"ok 5\nworld");
+        assert_eq!(server.handle(&format!("logs {id} 99")), b"ok 0\n");
+        assert_eq!(text(&server.handle(&format!("logs {id} minus"))), "error offset%20must%20be%20a%20number\n");
         let _ = fs::remove_dir_all(&dir);
     }
 }

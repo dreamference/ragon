@@ -7,6 +7,15 @@ from typing import Final
 from test_aeo import DEFINITION, REPO
 
 WEBSITE_SOURCE: Final[Path] = REPO / "website" / "src"
+PRODUCT_NAMES: Final[tuple[str, ...]] = (
+    "Claude",
+    "Codex",
+    "Anthropic",
+    "OpenAI",
+    "DGX Spark",
+    "Mac",
+    "AMD Ryzen AI Max",
+)
 
 
 def test_definition_languages_match_supported_languages() -> None:
@@ -23,6 +32,4 @@ def test_definition_languages_match_supported_languages() -> None:
     assert definitions["en"] == DEFINITION
     for code, sentence in definitions.items():
         assert isinstance(sentence, str) and sentence.strip(), code
-        assert "DGX Spark" in sentence, code
-        if code != "en":
-            assert "Ragon" in sentence, code
+        assert all(name in sentence for name in PRODUCT_NAMES), code

@@ -6,11 +6,13 @@
 // a GUI build prints nothing there (Windows), from the `DevToolsActivePort` file Chromium writes in
 // the app's profile. The profile is a fresh scratch home (`homeEnv`: HOME, and on Windows
 // USERPROFILE, APPDATA and LOCALAPPDATA), so the client is no node and remembers none.
-import { chromium, type Browser, type Page } from "@playwright/test";
+import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import appConfig from "../app.json";
+import { dataFolder } from "../src/data-folder";
 import { homeEnv } from "./node-bin";
 
 /** Where each platform's installer puts the packaged app, for a user install (Linux: `ragon-app` on PATH). */
@@ -55,7 +57,7 @@ export function endpointFromActivePort(text: string): string | null {
 }
 
 /** Every `DevToolsActivePort` below `root` (the scratch profile), newest first. */
-function activePortFiles(root: string): string[] {
+export function activePortFiles(root: string): string[] {
   const found: { file: string; at: number }[] = [];
   const walk = (dir: string, depth: number) => {
     if (depth > 6) return;
@@ -115,9 +117,16 @@ export async function appWindow(browser: Browser, ms: number): Promise<Page> {
   return page;
 }
 
-/** The app's first `--version` line (`Ragon <version>`, what the About panel shows). */
+/** The first line with text in what `--version` printed (on Windows an empty line comes before it); throws when there is none. */
+export function versionLine(output: string): string {
+  const line = output.split(/\r?\n/).map((text) => text.trim()).find((text) => text !== "");
+  if (line === undefined) throw new Error(`the app printed no version: ${JSON.stringify(output)}`);
+  return line;
+}
+
+/** The app's own `--version` line (`Ragon <version>`, what the About panel shows). */
 export function appVersionLine(exe: string): string {
-  return execFileSync(exe, ["--version"], { encoding: "utf8", timeout: 30_000 }).split(/\r?\n/)[0].trim();
+  return versionLine(execFileSync(exe, ["--version"], { encoding: "utf8", timeout: 30_000 }));
 }
 
 export interface DrivenApp {
@@ -128,26 +137,47 @@ export interface DrivenApp {
 }
 
 /** Starts `exe` on a fresh scratch profile with its debug port open and connects to its window. */
-export async function launchOverCdp(exe: string, extraEnv: Record<string, string>, ms = 60_000, prepare?: (home: string) => void): Promise<DrivenApp> {
+export async function launchOverCdp(exe: string, extraEnv: Record<string, string>, ms = 60_000, prepare?: (home: string) => void, args?: (home: string) => string[]): Promise<DrivenApp> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-debug-port-"));
   try {
     prepare?.(home);
-    return await launchInHome(exe, extraEnv, home, ms);
+    // CODEX_HOME names this folder: `ragon` refuses one that is not there, and then the app has no account state to show.
+    fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
+    return await launchInHome(exe, extraEnv, home, ms, args?.(home));
   } catch (error) {
     fs.rmSync(home, { recursive: true, force: true });
     throw error;
   }
 }
 
+/** `prepare` for a profile that has seen the first-run page: it has its own specs and would cover the sidebar. */
+export function welcomed(home: string): void {
+  const data = dataFolder(process.platform, homeEnv(home), appConfig.identifier);
+  if (!data) throw new Error("could not locate the app's scratch profile");
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, "prefs.json"), JSON.stringify({ welcomed: true }));
+}
+
+/** Signed in as `user`: the sign-in face is gone and the sidebar's Account menu names them; the menu is closed again. */
+export async function expectSignedInAs(page: Page, user: string): Promise<void> {
+  await expect(page.locator(".account-gate")).toHaveCount(0, { timeout: 60_000 });
+  await page.getByRole("button", { name: "Account", exact: true }).click();
+  const menu = page.getByRole("menu", { name: "Account", exact: true });
+  await expect(menu.locator(".account-name")).toHaveText(user, { timeout: 60_000 });
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+}
+
 /** Relaunch the packaged process with its original scratch profile and sign-in state. */
 export async function restartDriven(app: DrivenApp, exe: string, extraEnv: Record<string, string>): Promise<DrivenApp> {
-  await app.browser.close().catch(() => undefined);
   await stopApp(app.child);
+  await app.browser.close().catch(() => undefined);
   for (const file of activePortFiles(app.home)) fs.rmSync(file, { force: true });
   return launchInHome(exe, extraEnv, app.home, 60_000);
 }
 
-async function launchInHome(exe: string, extraEnv: Record<string, string>, home: string, ms: number): Promise<DrivenApp> {
+/** Starts the packaged app on a profile that is already there (an earlier run's endpoint files removed by the caller). */
+export async function launchInHome(exe: string, extraEnv: Record<string, string>, home: string, ms: number, args: string[] = []): Promise<DrivenApp> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...homeEnv(home),
@@ -163,7 +193,7 @@ async function launchInHome(exe: string, extraEnv: Record<string, string>, home:
   // RAGON_E2E_APP_ARGS: extra command-line flags for a box with no display or no usable sandbox helper
   // (`--ozone-platform=headless --no-sandbox`); the release gate sets none.
   const extraArgs = (process.env.RAGON_E2E_APP_ARGS ?? "").split(/\s+/).filter(Boolean);
-  const child = spawn(exe, ["--remote-debugging-port=0", ...extraArgs], { env, stdio: ["ignore", "ignore", "pipe"] });
+  const child = spawn(exe, ["--remote-debugging-port=0", ...extraArgs, ...args], { env, stdio: ["ignore", "ignore", "pipe"] });
   try {
     const browser = await chromium.connectOverCDP(await devtoolsEndpoint(child, home, ms));
     return { child, browser, page: await appWindow(browser, ms), home };
@@ -195,8 +225,9 @@ export async function stopApp(child: ChildProcess): Promise<void> {
 /** Closes the connection and the app and removes the scratch profile. */
 export async function closeDriven(app: DrivenApp | null): Promise<void> {
   if (!app) return;
-  await app.browser.close().catch(() => undefined);
+  // The process first: closing the connection to a running app can take 30 seconds.
   await stopApp(app.child);
+  await app.browser.close().catch(() => undefined);
   fs.rmSync(app.home, { recursive: true, force: true });
 }
 

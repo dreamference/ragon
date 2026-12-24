@@ -4,9 +4,11 @@ from typing import Final
 
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
+from dreamference.remote.remote_public_web_launchd import SLEEP_NOTE, PublicWebLaunchd
 from dreamference.remote.remote_public_web_notice import PublicWebNotice
 from dreamference.remote.remote_public_web_settings import PublicWebSettings
 from dreamference.remote.remote_public_web_store import PublicWebStore
+from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 from dreamference.remote.remote_public_web_timer import PublicWebTimer
 
 EXIT_OK: Final[int] = 0
@@ -23,12 +25,14 @@ class PublicWebAdmin:
         settings: PublicWebSettings | None = None,
         notice: PublicWebNotice | None = None,
         timer: type[PublicWebTimer] = PublicWebTimer,
+        switch: PublicWebSwitch | None = None,
     ) -> None:
         """Takes the node's real folders and the real ACME transport when none are given."""
         self.certificate = certificate or PublicWebCertificate(PublicWebStore())
         self.settings = settings or PublicWebSettings()
         self.notice = notice or PublicWebNotice()
         self.timer = timer
+        self.switch = switch or PublicWebSwitch(self.settings)
 
     def _current(self) -> tuple[str, bool] | None:
         """The recorded name and authority; None (and a sentence) when off or the file is unusable."""
@@ -40,9 +44,18 @@ class PublicWebAdmin:
 
     def status(self) -> int:
         """Prints the lines of the page's certificate, "expired" first, then the setting and the timer."""
+        if self.switch.close_if_airgapped():
+            return EXIT_OK
         current = self._current()
         if current is None:
-            print("The public page is off. `ragon-admin web public enable --name N` turns it on.")
+            if self.switch.tunnel.enabled():
+                print(
+                    "The route's tunnel is still installed and may run: "
+                    "`ragon-admin web public disable` stops and removes it."
+                )
+            if self.switch.closed_marker.is_file():
+                print("`/airgapped on` closed the public page.")
+            print("The public page is off. `ragon-admin web public enable` turns it on.")
             return EXIT_OK
         name, staging = current
         report = self.certificate.report(name, staging=staging)
@@ -50,6 +63,9 @@ class PublicWebAdmin:
         print("\n".join(lines))
         print(f"public page: on, name {name}, authority {'staging' if staging else 'production'}")
         print(f"renewal timer: {self.timer.state()}")
+        print(f"route tunnel: {self.switch.tunnel.state()}")
+        if PublicWebLaunchd.here():
+            print(f"note: {SLEEP_NOTE}")
         return EXIT_OK
 
     def deny(self, user: str, store: PublicWebStore | None = None) -> int:
@@ -80,12 +96,14 @@ class PublicWebAdmin:
 
     def schedule(self) -> int:
         """Arm scheduled renewal only while a public start is authorized."""
-        if self._current() is None:
+        if self.switch.close_if_airgapped() or self._current() is None:
             return EXIT_FAILED
         return EXIT_OK if self.timer.install() else EXIT_FAILED
 
     def renew(self) -> int:
-        """The timer's run: renew when due, then the notice when one is due."""
+        """The timer's run: close at `/airgapped on`, else renew when due and send a due notice."""
+        if self.switch.close_if_airgapped():
+            return EXIT_OK
         current = self._current()
         if current is None:
             return EXIT_OK

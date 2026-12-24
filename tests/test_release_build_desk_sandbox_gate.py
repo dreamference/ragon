@@ -26,8 +26,15 @@ def test_sandbox_shell_fails_instead_of_skipping_under_the_gate() -> None:
     assert "RAGON_RELEASE_GATE=1 but no python3" in source
 
 
-def test_the_step_installs_bubblewrap_and_allows_user_namespaces() -> None:
-    step = _step()
+def test_the_release_installs_bubblewrap_before_the_crate_and_desk_tests() -> None:
+    text = WORKFLOW.read_text()
+    start = text.index("- name: Enable bubblewrap for sandbox tests")
+    step = text[start : text.index("\n      #", start)]
+    assert (
+        start
+        < text.index("- name: Test every ragon-rs crate")
+        < text.index("- name: Desk sandbox PATH against the built ragon")
+    )
     assert "apt-get install -y --no-install-recommends bubblewrap" in step
     assert "apparmor_restrict_unprivileged_userns=0" in step
 
@@ -35,13 +42,24 @@ def test_the_step_installs_bubblewrap_and_allows_user_namespaces() -> None:
 ROOT = WORKFLOW.parent.parent.parent
 
 
-def test_no_client_build_step_runs_the_sandbox_shell_test_yet() -> None:
-    """Known gap (row 155): no native macOS or Windows step.
+def test_the_macos_client_build_runs_sandbox_shell_against_the_built_ragon_with_the_gate() -> None:
+    text = (WORKFLOW.parent / "build-clients.yml").read_text()
+    start = text.index("- name: Desk sandbox against the built ragon")
+    step = text[start : text.index("- name: Remove the Developer ID", start)]
+    assert "runner.os == 'macOS'" in step and 'test -x "$RAGON_BIN/ragon"' in step
+    assert 'RAGON_SANDBOX_TEST="$RAGON_BIN/ragon" RAGON_RELEASE_GATE=1' in step
+    assert "--test sandbox_shell" in step and "|| true" not in step
+    # The environment file the step sources is written by the step before it.
+    assert text.index('launcher-test-env"') < start
 
-    The macOS login shell puts /usr/bin before the desk bin, so a step there would fail every client build.
-    """
-    for name in ("build-clients.yml", "windows.yml"):
-        assert "sandbox_shell" not in (WORKFLOW.parent / name).read_text()
+
+def test_the_windows_job_runs_sandbox_shell_against_the_built_ragon_with_the_gate() -> None:
+    text = (WORKFLOW.parent / "windows.yml").read_text()
+    start = text.index("- name: Desk sandbox against the built ragon")
+    step = text[start : text.index("# install.ps1, the air gap", start)]
+    assert "continue-on-error" not in step and "throw" in step
+    assert "$env:RAGON_SANDBOX_TEST = $ragon" in step and '$env:RAGON_RELEASE_GATE = "1"' in step
+    assert "--test sandbox_shell" in step and "exit $LASTEXITCODE" in step
 
 
 def test_sandbox_shell_is_compiled_on_macos_and_windows_and_asserts_the_desk_python_first() -> None:
@@ -51,7 +69,7 @@ def test_sandbox_shell_is_compiled_on_macos_and_windows_and_asserts_the_desk_pyt
         "fn a_sandboxed_windows_shell_finds_the_desk_python_first_in_a_desk_folder_only" in source
     )
     assert "where python3" in source
-    assert "assert_eq!(in_desk, [wanted.clone(), wanted.clone()]" in source
+    assert "assert_eq!(in_desk, [wanted.clone(), desk_reports.clone()]" in source
     assert 'cfg!(target_os = "macos")' in source and '&["bash", "-lc"]' in source
 
 

@@ -33,6 +33,13 @@ CONTROLS: Final = (
         ("ModuleNotFoundError: No module named 'google_workspace_reader'",),
     ),
     (
+        "staged upload import",
+        "dreamference/chat/google_service.py",
+        'STAGED_UPLOAD: Final[str] = "google_drive_upload.py"',
+        'STAGED_UPLOAD: Final[str] = "missing_drive_upload.py"',
+        ("ModuleNotFoundError: No module named 'google_drive_upload'",),
+    ),
+    (
         "status result",
         "dreamference/chat/gmail_search_service.py",
         '"connected": connected,',

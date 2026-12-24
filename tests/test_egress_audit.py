@@ -8,6 +8,7 @@ or the model server: the full-screen session is played by a stand-in on a real p
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from dreamference.audit import (
 )
 from dreamference.audit.egress_audit import ADMIN_BIN_NAME, IMAGE_PROMPT
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED
+from dreamference.config.ports import WATCHDOG_STATUS_PORT
 
 FIXTURES = os.fspath(Path(__file__).resolve().parent / "fixtures" / "egress")
 ALLOWED = EgressAudit.allowed_ports("http://localhost:8000")
@@ -108,6 +110,17 @@ def test_the_channels_the_patches_closed_fail_the_verdict_by_name():
     )
     # A leak is a failure whether or not the session answered.
     assert EgressAudit.judge(trace, ALLOWED, replied=False).status == FAIL
+
+
+def test_the_watchdog_page_has_one_port_that_no_session_may_reach():
+    page = (Path(__file__).resolve().parents[1] / "ragon-rs/watchdog/src/status.rs").read_text(
+        encoding="utf-8"
+    )
+    assert f"pub const PORT: u16 = {WATCHDOG_STATUS_PORT};" in page
+    for session in ("exec", "app", "web"):
+        assert WATCHDOG_STATUS_PORT not in EgressAudit.allowed_ports(
+            "http://localhost:8000", session
+        )
 
 
 def test_a_real_lookup_and_connect_are_read_from_a_recording():
@@ -671,6 +684,8 @@ def test_codex_build_audits_a_new_binary_and_keeps_its_own_exit_code(
 
 
 def test_the_desktop_app_is_traced_hidden_as_ragon_app_opens_it(tmp_path, monkeypatch, capsys):
+    from dreamference.audit.preview_page import FRAMES
+
     # A stand-in for strace: records how it was called, plays back the recorded trace, exits 0 as
     # an app that ran its audit session to the end does.
     calls = tmp_path / "calls.json"
@@ -683,10 +698,11 @@ json.dump({{"args": args, "HOME": os.environ.get("HOME"), "audit": os.environ.ge
            "bin": os.environ.get("RAGON_BIN"), "CODEX_HOME": os.environ.get("CODEX_HOME"),
            "preview": os.environ.get("RAGON_APP_AUDIT_PREVIEW")}}, open({str(calls)!r}, "w"))
 shutil.copy({os.fspath(Path(FIXTURES, "exec_pass.strace"))!r}, args[args.index("-o") + 1])
-# The app's preview tab loads the audit's page and runs its script (unless told not to).
+# The app's preview tab loads the audit's page and runs its script and its frames' (unless told not to).
 if not os.environ.get("NO_PREVIEW"):
     import urllib.request
-    urllib.request.urlopen(os.environ["RAGON_APP_AUDIT_PREVIEW"] + "seen", timeout=5).read()
+    for path in {("seen", *(f"seen-{name}" for name in FRAMES))!r}:
+        urllib.request.urlopen(os.environ["RAGON_APP_AUDIT_PREVIEW"] + path, timeout=5).read()
 """,
     )
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
@@ -707,13 +723,9 @@ if not os.environ.get("NO_PREVIEW"):
     # Chromium's profile and the app's data folder land in the scratch home, never the user's.
     assert call["HOME"] != str(Path("~").expanduser()) and call["HOME"].endswith("home-dir")
     assert call["CODEX_HOME"] != str(tmp_path / "codex-home")
-    # The app opens no window on `ragon web` (ASK §18.6): a
-    # connection to it or to 3000 is a finding, and the app's allowlist is the `exec` session's.
-    assert 3100 not in EgressAudit.allowed_ports("http://localhost:8000", "app")
-    assert 3000 not in EgressAudit.allowed_ports("http://localhost:8000", "app")
     assert EgressAudit.allowed_ports("http://localhost:8000", "app") == EgressAudit.allowed_ports(
         "http://localhost:8000"
-    )
+    ) | {3100: "local node monitor"}
     # The preview tab under audit (DESKTOP_PARITY §5): the audit's own loopback page, reported.
     assert call["preview"].startswith("http://127.0.0.1:")
     assert "Preview tab: the audit's page loaded and ran" in out
@@ -771,18 +783,19 @@ def test_a_udp_connect_with_nothing_sent_is_a_route_lookup_not_a_destination():
     assert "Route lookups (UDP connect, nothing sent): [2001:4860:4860::8888]:443 (1x)" in lines
 
 
-def test_the_app_reaching_ragon_web_again_is_a_finding():
-    # A regression to the separate Ask window (a second app-server on the same home, behind
-    # `ragon web`) shows as a connect to 3100, which the app's session no longer allows.
-    trace = StraceParser.parse(CHROMIUM_PROBE.replace("htons(8000)", "htons(3100)"))
+@pytest.mark.parametrize(
+    ("address", "port"),
+    [("127.0.0.1", 3000), ("192.0.2.1", 3100)],
+)
+def test_the_app_rejects_an_unrelated_local_port_or_off_machine_monitor(address, port):
+    trace = StraceParser.parse(
+        CHROMIUM_PROBE.replace("127.0.0.1", address).replace("htons(8000)", f"htons({port})")
+    )
     verdict = EgressAudit.judge(
         trace, EgressAudit.allowed_ports("http://localhost:8000", "app"), replied=True
     )
-    assert (
-        verdict.status == FAIL
-        and "127.0.0.1:3100" in verdict.problems[0]
-        and "not on the allowlist" in verdict.problems[0]
-    )
+    assert verdict.status == FAIL
+    assert f"connected to {address}:{port}" in verdict.problems[0]
 
 
 @pytest.mark.parametrize(
@@ -867,6 +880,45 @@ def test_with_every_bridge_off_nothing_is_declared_and_only_reads_are_made(monke
     calls = _fake_units(monkeypatch, set())
     assert EgressAudit.declared_exceptions() == []
     assert calls and all(command[0] == "systemctl" and "is-enabled" in command for command in calls)
+
+
+@pytest.mark.parametrize("systemd", [True, False])
+@pytest.mark.parametrize("role", ["primary", "secondary"])
+def test_the_nodes_a_placing_gate_dials_are_declared(monkeypatch, tmp_path, role, systemd):
+    from dreamference.vllm_server import model_gate
+
+    _chat_files(monkeypatch, tmp_path, {})
+    _fake_units(monkeypatch, set())
+    if not systemd:
+        monkeypatch.setattr("dreamference.audit.egress_audit.shutil.which", lambda name: None)
+        monkeypatch.setattr(
+            EgressAudit, "supervised_telegram_running", classmethod(lambda cls: False)
+        )
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path)
+    assert EgressAudit.declared_exceptions() == [], "no placement.json: the gate dials nobody"
+    other = {"node_id": "node-b", "host": "192.168.1.20", "port": 8000, "ca_file": "ca.pem"}
+    pair = {"key": "ab" * 32}
+    document = {"node_id": "node-a", "role": role}
+    if role == "primary":
+        document["peers"] = [{**other, **pair}]
+    else:
+        document |= {"primary": other, **pair}
+    (tmp_path / "placement.json").write_text(json.dumps(document), encoding="utf-8")
+    [line] = EgressAudit.declared_exceptions()
+    assert "node node-b at 192.168.1.20:8000" in line and pair["key"] not in line
+    assert "NOT on the local network" not in line and "a local network or overlay address" in line
+    away = json.dumps(document).replace("192.168.1.20", "8.8.8.8")
+    (tmp_path / "placement.json").write_text(away, encoding="utf-8")
+    [line] = EgressAudit.declared_exceptions()
+    assert "node node-b at 8.8.8.8:8000" in line and "not an allowed exception" in line
+    assert "the gate dials" not in line
+    named = json.dumps(document).replace("192.168.1.20", "primary.example.com")
+    (tmp_path / "placement.json").write_text(named, encoding="utf-8")
+    [line] = EgressAudit.declared_exceptions()
+    assert "node node-b at primary.example.com:8000" in line
+    assert "did not look it up" in line and "allowed exception only while it resolves" in line
+    (tmp_path / "placement.json").write_text("{", encoding="utf-8")
+    assert EgressAudit.declared_exceptions() == [], "an unusable file places nothing"
 
 
 def test_an_enabled_signal_bridge_is_named_not_passed_over(monkeypatch, tmp_path):
@@ -1346,7 +1398,7 @@ def test_the_preview_page_reaches_for_the_internet_every_way_and_records_its_own
     import urllib.request
 
     from dreamference.audit import PreviewPage
-    from dreamference.audit.preview_page import PAGE
+    from dreamference.audit.preview_page import FRAMES, PAGE
 
     for way in (
         'rel="dns-prefetch"',
@@ -1363,7 +1415,8 @@ def test_the_preview_page_reaches_for_the_internet_every_way_and_records_its_own
         assert not page.loaded()
         with urllib.request.urlopen(page.url, timeout=5) as answer:
             assert b"egress audit's preview page" in answer.read()
-        urllib.request.urlopen(page.url + "seen", timeout=5).read()
+        for path in ("seen", *(f"seen-{name}" for name in FRAMES)):
+            urllib.request.urlopen(page.url + path, timeout=5).read()
         assert page.loaded()
 
 
@@ -1774,7 +1827,7 @@ def test_the_system_bus_and_other_unix_sockets_are_not_a_lookup():
 def test_the_preview_page_opens_a_peer_connection_with_a_stun_and_a_tcp_turn_server():
     from dreamference.audit.preview_page import PAGE
 
-    assert "new RTCPeerConnection" in PAGE
+    assert "new where.RTCPeerConnection" in PAGE
     assert "stun:" in PAGE
     assert "turn:" in PAGE and "transport=tcp" in PAGE
     assert PAGE.index("RTCPeerConnection") < PAGE.index('fetch("/seen")')
@@ -2665,3 +2718,184 @@ def test_secondary_audit_detects_runtime_requires_and_systemd_listed_signal_inst
     NodeSettings.set_self_primary()
     monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
     assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
+
+
+class TestNightlyEgressAuditWiring:
+    """The nightly dry run traces --tui and --web under strace and keeps negative controls (#108)."""
+
+    REPO = Path(__file__).resolve().parents[1]
+
+    def _load_workflow(self, name: str) -> dict:
+        import yaml
+
+        return yaml.safe_load((self.REPO / ".github/workflows" / name).read_text(encoding="utf-8"))
+
+    def test_dry_run_turns_the_audit_on(self):
+        dry_run = self._load_workflow("release-dry-run.yml")
+        build_with = dry_run["jobs"]["build"]["with"]
+        assert build_with["audit_egress"] is True
+
+    def test_release_leaves_the_audit_off(self):
+        release = self._load_workflow("release.yml")
+        build_with = release["jobs"]["build"]["with"]
+        assert build_with.get("audit_egress", False) is False
+
+    def test_release_build_has_it_off_by_default_and_gates_the_step_after_build(self):
+        release_build = self._load_workflow("release-build.yml")
+        triggers = release_build.get("on") or release_build.get(True)
+        audit_input = triggers["workflow_call"]["inputs"]["audit_egress"]
+        assert audit_input["type"] == "boolean"
+        assert audit_input["default"] is False
+
+        steps = release_build["jobs"]["ragon"]["steps"]
+        names = [step.get("name") for step in steps]
+        build_index = names.index("Build ragon")
+        audit_index = names.index("Egress audit (TUI and web, under strace)")
+        assert audit_index > build_index
+
+        audit_step = steps[audit_index]
+        assert audit_step["if"] == "${{ inputs.audit_egress }}"
+        run_script = audit_step["run"]
+        assert "apt-get update" in run_script
+        assert "bubblewrap" in run_script
+        assert "strace" in run_script
+        assert "kernel.apparmor_restrict_unprivileged_userns=0" in run_script
+        assert "pexpect" in run_script and "pyte" in run_script
+        assert "scripts/ci_egress_audit.sh" in run_script
+
+    @pytest.mark.parametrize(
+        ("outcomes", "expected_code", "expected_message"),
+        [
+            (["0", "0", "1:target", "1:target"], 0, ""),
+            (
+                ["1", "0", "1:target", "1:target"],
+                1,
+                "ragon-admin audit egress --tui exited 1 (0 expected)",
+            ),
+            (
+                ["0", "1", "1:target", "1:target"],
+                1,
+                "ragon-admin audit egress --web exited 1 (0 expected)",
+            ),
+            (
+                ["2", "0", "1:target", "1:target"],
+                1,
+                "ragon-admin audit egress --tui exited 2 (0 expected)",
+            ),
+            (
+                ["0", "2", "1:target", "1:target"],
+                1,
+                "ragon-admin audit egress --web exited 2 (0 expected)",
+            ),
+            (
+                ["0", "0", "0:clean", "1:target"],
+                1,
+                "the negative control for --tui (an injected external connect) exited 0, 1 expected: "
+                "the audit cannot see an external connect",
+            ),
+            (
+                ["0", "0", "1:target", "0:clean"],
+                1,
+                "the negative control for --web (an injected external connect) exited 0, 1 expected: "
+                "the audit cannot see an external connect",
+            ),
+            (
+                ["0", "0", "2:trace", "1:target"],
+                1,
+                "the negative control for --tui (an injected external connect) exited 2, 1 expected",
+            ),
+            (
+                ["0", "0", "1:other", "1:target"],
+                1,
+                "the negative control for --tui exited 1 without reporting 192.0.2.1:9",
+            ),
+            (
+                ["0", "0", "1:target", "1:other"],
+                1,
+                "the negative control for --web exited 1 without reporting 192.0.2.1:9",
+            ),
+        ],
+    )
+    def test_script_passes_only_when_both_modes_pass_and_both_controls_catch_target(
+        self, tmp_path, monkeypatch, outcomes, expected_code, expected_message
+    ):
+        if shutil.which("curl") is None:
+            pytest.skip("curl is not installed")
+        import socket
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        call_log = tmp_path / "calls.jsonl"
+        outcomes_file = tmp_path / "outcomes.txt"
+        outcomes_file.write_text("\n".join(outcomes) + "\n", encoding="utf-8")
+        fake = bin_dir / "ragon-admin"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys, urllib.request\n"
+            "from pathlib import Path\n"
+            "host = os.environ.get('DREAMFERENCE_VLLM_HOST', '')\n"
+            "with urllib.request.urlopen(f'{host}/v1/models', timeout=5) as resp:\n"
+            "    models_status = resp.status\n"
+            "req = urllib.request.Request(\n"
+            "    f'{host}/v1/responses',\n"
+            "    data=json.dumps({'tools': [{'name': 'exec_command'}], 'input': []}).encode(),\n"
+            "    headers={'Content-Type': 'application/json'},\n"
+            ")\n"
+            "with urllib.request.urlopen(req, timeout=5) as resp:\n"
+            "    sse = resp.read().decode('utf-8', errors='replace')\n"
+            "log_path = Path(os.environ['FAKE_CALL_LOG'])\n"
+            "outcomes = Path(os.environ['FAKE_OUTCOMES']).read_text().splitlines()\n"
+            "existing = log_path.read_text().splitlines() if log_path.exists() else []\n"
+            "idx = len(existing)\n"
+            "entry = {\n"
+            "    'argv': sys.argv[1:],\n"
+            "    'host': host,\n"
+            "    'models_status': models_status,\n"
+            "    'shell_injected': '192.0.2.1' in sse,\n"
+            "    'streamed_delta': 'response.output_text.delta' in sse,\n"
+            "}\n"
+            "with log_path.open('a', encoding='utf-8') as handle:\n"
+            "    handle.write(json.dumps(entry) + '\\n')\n"
+            "spec = outcomes[idx] if idx < len(outcomes) else '9:unexpected'\n"
+            "rc_str, _, kind = spec.partition(':')\n"
+            "if kind == 'target':\n"
+            "    print('connected to 192.0.2.1:9 (1x): not on this machine')\n"
+            "elif kind == 'other':\n"
+            "    print('connected to 127.0.0.1:9999 (1x): a local port that is not on the allowlist')\n"
+            "else:\n"
+            "    print('Egress audit: pass')\n"
+            "sys.exit(int(rc_str))\n",
+            encoding="utf-8",
+        )
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        expected_host = f"http://127.0.0.1:{port}"
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("EGRESS_AUDIT_STUB_PORT", str(port))
+        monkeypatch.setenv("FAKE_CALL_LOG", str(call_log))
+        monkeypatch.setenv("FAKE_OUTCOMES", str(outcomes_file))
+        result = subprocess.run(
+            ["bash", str(self.REPO / "scripts/ci_egress_audit.sh")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == expected_code, result.stdout + result.stderr
+        if expected_message:
+            assert expected_message in result.stdout
+        else:
+            assert "::error::" not in result.stdout
+
+        records = [json.loads(line) for line in call_log.read_text(encoding="utf-8").splitlines()]
+        assert [rec["argv"] for rec in records] == [
+            ["audit", "egress", "--tui"],
+            ["audit", "egress", "--web"],
+            ["audit", "egress", "--tui"],
+            ["audit", "egress", "--web"],
+        ]
+        assert [rec["host"] for rec in records] == [expected_host] * 4
+        assert [rec["models_status"] for rec in records] == [200] * 4
+        assert [rec["shell_injected"] for rec in records] == [False, False, True, True]
+        assert [rec["streamed_delta"] for rec in records] == [True, True, False, False]

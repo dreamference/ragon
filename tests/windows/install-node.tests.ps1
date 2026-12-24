@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -148,6 +148,64 @@ function Test-SshConsent {
         Check "an existing matching configuration does not restart SSH" ($Events -contains "restart") $false
         [IO.File]::WriteAllText($Config, $Original)
 
+        # An administrator's later edit inside the block is theirs: undo keeps it and says so.
+        foreach ($Edit in @(
+                @{ Name = "a line added inside the block"; From = $NodeSshdEnd; To = "    AllowUsers admin`r`n$NodeSshdEnd" },
+                @{ Name = "a value changed inside the block"; From = "PermitTTY no"; To = "PermitTTY yes" },
+                @{ Name = "a block whose end marker is gone"; From = $NodeSshdEnd; To = "# mine now" },
+                @{ Name = "a block whose begin marker is gone"; From = $NodeSshdBegin; To = "# mine now" },
+                @{ Name = "a block with text behind its begin marker"; From = $NodeSshdBegin; To = "$NodeSshdBegin mine now" },
+                @{ Name = "a block with text behind its end marker"; From = $NodeSshdEnd; To = "$NodeSshdEnd mine now" },
+                @{ Name = "a block turned into the installer's other text"; From = "    DisableForwarding yes`r`n"; To = "" })) {
+            [IO.File]::WriteAllText($Config, $Original)
+            $State.Status = "Stopped"
+            $State.Startup = "Manual"
+            $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+            Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $true
+            $Edited = [IO.File]::ReadAllText($Config).Replace($Edit.From, $Edit.To)
+            [IO.File]::WriteAllText($Config, $Edited)
+            $Events.Clear()
+            Remove-NodeSshConsent $Record $Control
+            Check "undo keeps $($Edit.Name)" ([IO.File]::ReadAllText($Config)) $Edited
+            Check "undo reports $($Edit.Name)" (@($Events | Where-Object { $_ -like "tell *$Config*changed after*" }).Count) 1
+            Check "undo still restores the service and the account with $($Edit.Name)" "$($State.Status) $($State.Startup) $($State.Account) $(Test-Path $Record)" "Stopped Manual False False"
+        }
+
+        # Edits around the block, and an editor's other line ends, do not make the block theirs.
+        [IO.File]::WriteAllText($Config, $Original)
+        $State.Status = "Running"
+        $State.Startup = "Automatic"
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
+        [IO.File]::WriteAllText($Config, "# before`n" + [IO.File]::ReadAllText($Config).Replace("`r`n", "`n") + "# after`n")
+        $Events.Clear()
+        Remove-NodeSshConsent $Record $Control
+        Check "undo removes the unchanged block and keeps the edits around it" ([IO.File]::ReadAllText($Config)) "# before`n$Original# after`n"
+        Check "and reports no conflict" ($Events -join ",") "console,read,restart"
+
+        # The receipt names the one block that was installed. Cut short before that, it names both
+        # texts, and undo leaves the block rather than guess.
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
+        $Receipt = Get-Content -LiteralPath $Record -Raw | ConvertFrom-Json
+        Check "the receipt names the installed block alone" "$(@($Receipt.Blocks).Count) $([IO.File]::ReadAllText($Config).Contains(@($Receipt.Blocks)[0]))" "1 True"
+        $Receipt.Blocks = @((Get-NodeSshdBlockText $NodeJobAccount $true), (Get-NodeSshdBlockText $NodeJobAccount $false))
+        [IO.File]::WriteAllText($Record, ($Receipt | ConvertTo-Json -Compress))
+        $Live = [IO.File]::ReadAllText($Config)
+        $Events.Clear()
+        Remove-NodeSshConsent $Record $Control
+        Check "undo with an unclear receipt keeps the block" ([IO.File]::ReadAllText($Config)) $Live
+        Check "and says what to remove" (@($Events | Where-Object { $_ -like "tell *$Config*cut short*$NodeSshdBegin*$NodeSshdEnd*" }).Count) 1
+        Check "and restarts nothing" "$($Events -contains 'restart') $(Test-Path $Record)" "False False"
+
+        # A file without a line end at its end is the same bytes again.
+        [IO.File]::WriteAllText($Config, "Port 22")
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
+        Remove-NodeSshConsent $Record $Control
+        Check "undo adds no line end to the file" ([IO.File]::ReadAllText($Config)) "Port 22"
+        [IO.File]::WriteAllText($Config, $Original)
+
         $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
         $State.Status = "Stopped"
         Throws "changed service state invalidates recorded consent" { Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false } "changed while waiting"
@@ -164,7 +222,260 @@ function Test-SshConsent {
     } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
 }
 
+# The pairing offer after the install: only behind the switch, with consent for SSH and at a console.
+function Test-PairingRequest {
+    $Record = [IO.Path]::GetTempFileName()
+    try {
+        $Events = New-Object Collections.Generic.List[string]
+        $State = @{ CanAsk = $true; Answer = "yes"; Fail = $false }
+        $Control = @{
+            CanAsk = { $State.CanAsk }.GetNewClosure()
+            Tell = { param($Line) $Events.Add("tell $Line") }.GetNewClosure()
+            Ask = { param($Line) $Events.Add("ask"); $State.Answer }.GetNewClosure()
+            RunAs = {
+                param($Name, $Password, $Program, $Words)
+                if ($State.Fail) { throw "recorded logon failure" }
+                $Events.Add("run $Name $Password $Program $Words")
+            }.GetNewClosure()
+        }
+        $ByHand = "tell To ask a primary to pair with this PC: runas /user:RagonJob `"cmd /k ragon node request --switched-on`""
+        $Run = "run RagonJob fixture-word C:\r\ragon.exe node request --switched-on"
+
+        Invoke-NodePairingRequest $false $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "switched off: no pairing offer" ($Events -join "|") ""
+        Invoke-NodePairingRequest $true "$Record.absent" "C:\r\ragon.exe" "fixture-word" $Control
+        Check "without consent for SSH: no pairing offer" ($Events -join "|") ""
+        $State.CanAsk = $false
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "no console: no pairing offer" ($Events -join "|") ""
+        $State.CanAsk = $true
+
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "yes makes the request as the job account" ($Events -join "|") "ask|$Run"
+        $Events.Clear()
+        foreach ($Answer in @("", "y", "no")) {
+            $State.Answer = $Answer
+            Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+            Check "answer '$Answer' makes no request and names the command" ($Events -join "|") "ask|$ByHand"
+            $Events.Clear()
+        }
+        $State.Answer = "yes"
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "" $Control
+        Check "a kept account: the command alone" ($Events -join "|") $ByHand
+        $Events.Clear()
+        $State.Fail = $true
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "a failed login does not fail the install" ($Events -join "|") "ask|tell The pairing request did not start: recorded logon failure|$ByHand"
+    } finally { Remove-Item -LiteralPath $Record }
+}
+
+# The installer's question (FRONTDOOR R2, OP25), through a recording adapter: nothing is read from the
+# network or the console.
+function Test-InstallKind {
+    $Said = New-Object Collections.Generic.List[string]
+    $Answers = New-Object Collections.Generic.Queue[string]
+    $State = @{ CanAsk = $true; Look = 0; Code = 1; Fail = $false; Paired = $false; Typed = "typed-word" }
+    $Control = @{
+        CanAsk = { $State.CanAsk }.GetNewClosure()
+        Tell = { param($Text) $Said.Add($Text) }.GetNewClosure()
+        Ask = { param($Text) $Said.Add("ask $Text"); if ($Answers.Count -eq 0) { throw "no more answers" }; $Answers.Dequeue() }.GetNewClosure()
+        Look = {
+            param($Program, $Words)
+            if ($null -eq $State.Look) { throw "recorded start failure" }
+            $Said.Add("look $Program $Words"); $State.Look
+        }.GetNewClosure()
+        RunAs = {
+            param($Name, $Password, $Program, $Words)
+            if ($State.Fail) { throw "recorded logon failure" }
+            $Said.Add("run $Name $Password $Program $Words"); $State.Code
+        }.GetNewClosure()
+        AskSecret = { param($Text) $Said.Add("secret $Text"); $State.Typed }.GetNewClosure()
+        Paired = { $State.Paired }.GetNewClosure()
+    }
+    $Reply = { param([string[]]$Lines) $Said.Clear(); $Answers.Clear(); foreach ($Line in $Lines) { $Answers.Enqueue($Line) } }.GetNewClosure()
+    $Contract = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "..\..\contracts\install-question.json")) | ConvertFrom-Json
+    $Words = Get-NodeKindWords
+    foreach ($Key in $Words.Keys) { Check "the words of every installer: $Key" $Words[$Key] $Contract.$Key }
+
+    $Folder = Join-Path ([IO.Path]::GetTempPath()) ("ragon-join-" + [Guid]::NewGuid().ToString("N"))
+    $Joining = Join-Path $Folder "joins-cluster"
+    $Record = Join-Path $Folder "node-ssh-consent"
+    & $Reply @("")
+    Check "Enter is a first machine" (Get-NodeInstallKind $Control $Joining $false) "first"
+    Check "the question comes first" $Said[0] $Contract.question
+    Check "a first Windows machine is told it works alone" $Said[1] "  1. $($Contract.first): $($Contract.alone_note)"
+    & $Reply @()
+    Check "a closed console is no answer" ($null -eq (Get-NodeInstallKind $Control $Joining $false)) $true
+    & $Reply @("2")
+    Check "a node that was set up before is not asked" ($null -eq (Get-NodeInstallKind $Control $Joining $true)) $true
+    $State.CanAsk = $false
+    Check "nobody to ask: no question" ($null -eq (Get-NodeInstallKind $Control $Joining $false)) $true
+    Check "and nothing is said" $Said.Count 0
+    Check "and nothing is kept" (Test-Path -LiteralPath $Joining) $false
+    $State.CanAsk = $true
+    try {
+        & $Reply @("what", "2")
+        Check "another answer is asked again" (Get-NodeInstallKind $Control $Joining $false) "join"
+        Check "the answer is kept at once" (Test-Path -LiteralPath $Joining) $true
+        & $Reply @("1")
+        Check "a stopped install goes on with it" (Get-NodeInstallKind $Control $Joining $true) "join"
+        Check "without a question" ($Said -join "|") "Going on with `"$($Contract.join)`", as answered before (to leave it a machine that works alone: Remove-Item '$Joining')."
+
+        $State.Paired = $true
+        & $Reply @()
+        Check "paired by hand since: nothing to go on with" ($null -eq (Get-NodeInstallKind $Control $Joining $true)) $true
+        Check "and the answer is done with after that pairing" ("$(Test-Path -LiteralPath $Joining) $($Said.Count)") "False 0"
+        [IO.File]::WriteAllText($Joining, "join"); $State.Paired = $false
+
+        $Run = "run RagonJob fixture-word C:\r\ragon.exe node request --join --switched-on"
+        $ByHand = "runas /user:RagonJob `"cmd /k ragon node request --switched-on`""
+        $Look = "look C:\r\ragon.exe node request --join --switched-on"
+        & $Reply @()
+        Check "without SSH it stays a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
+        Check "looks for a primary first" $Said[0] $Look
+        Check "names the way back, and makes no request" ($Said.Count -eq 2 -and $Said[1] -match "run this install again at this PC and allow the SSH change") $true
+        Check "and goes on later" (Test-Path -LiteralPath $Joining) $true
+        # No primary on the network: a first machine after all, with or without SSH, and whether or not
+        # this run knows the job account's password (tracker #1408, #1412).
+        foreach ($Ssh in @($false, $true)) {
+            if ($Ssh) { [IO.File]::WriteAllText($Record, "{}") }
+            foreach ($Secret in @("fixture-word", "")) {
+                $Case = "(SSH $Ssh, password known $([bool]$Secret))"
+                [IO.File]::WriteAllText($Joining, "join")
+                & $Reply @(); $State.Look = 4
+                Check "no primary: a first machine instead $Case" (Invoke-NodeJoin $Record "C:\r\ragon.exe" $Secret $Control $Joining) "first"
+                Check "only the look was made $Case" ($Said -join "|") $Look
+                Check "is not a join at the next run $Case" (Test-Path -LiteralPath $Joining) $false
+            }
+        }
+        [IO.File]::WriteAllText($Joining, "join")
+        & $Reply @(); $State.Look = 1
+        Check "no primary, but a join all the same" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
+        Check "is not offered the first machine twice" $Said[1] "run RagonJob fixture-word C:\r\ragon.exe node request --switched-on"
+        Check "and keeps the answer" (Test-Path -LiteralPath $Joining) $true
+        & $Reply @(); $State.Look = $null
+        Check "a look that does not start does not end the install" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
+        Check "and the request offers it instead" ($Said -join "|").Contains("recorded start failure|$Run") $true
+        $State.Look = 0
+
+        & $Reply @(); $State.Code = 1
+        Check "not approved: still a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
+        Check "asks as the job account" $Said[1] $Run
+        Check "names the command that asks again" ($Said[2].EndsWith($ByHand)) $true
+        Check "never says it was added" (($Said -join "|") -match "was added") $false
+        Check "the answer stays" (Test-Path -LiteralPath $Joining) $true
+        # Stopped with Ctrl-C, or left with Enter at the list, which a request without --join calls 0.
+        foreach ($Code in @(130, 0)) {
+            & $Reply @(); $State.Code = $Code
+            Check "a request that ended with $Code is no pairing" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
+            Check "the answer stays after $Code" ((Test-Path -LiteralPath $Joining) -and -not (($Said -join "|") -match "was added")) $true
+        }
+        $State.Code = 1
+
+        & $Reply @(); $State.Fail = $true
+        Check "a failed login does not end the install" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
+        Check "and says why" $Said[1] "The pairing request did not start: recorded logon failure"
+        $State.Fail = $false
+
+        & $Reply @()
+        Check "a kept account asks for its password" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "" $Control $Joining) "join"
+        Check "at this console" $Said[2] "secret Password of RagonJob"
+        Check "and makes the same request with it" $Said[3] $Run.Replace("fixture-word", "typed-word")
+        & $Reply @(); $State.Typed = ""
+        Check "no password: no request" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "" $Control $Joining) "join"
+        Check "and the command that asks later" ($Said.Count -eq 5 -and $Said[3].EndsWith($ByHand)) $true
+        Check "a skipped password keeps the answer" (Test-Path -LiteralPath $Joining) $true
+        & $Reply @(); $State.Typed = "typed-word"; $State.Code = 4
+        Check "a resumed request can end as a first machine" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "" $Control $Joining) "first"
+        Check "which ends the join" (Test-Path -LiteralPath $Joining) $false
+        [IO.File]::WriteAllText($Joining, "join"); $State.Code = 1
+        $State.CanAsk = $false; & $Reply @()
+        Check "nobody to ask: the command alone" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
+        Check "and no request" $Said.Count 2
+        $State.CanAsk = $true
+
+        & $Reply @(); $State.Code = 0; $State.Paired = $true
+        Check "paired is a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
+        Check "and it says so" $Said[2] "This PC was added to the cluster."
+        Check "and the answer is done with" (Test-Path -LiteralPath $Joining) $false
+        # tracker #1456: a resumed join. The request is a program of its own that waits for the admin, and
+        # is paired some seconds after its window opened: the real wait, only without another account.
+        if ($env:SystemRoot) {
+            $Pin = Join-Path $Folder "pin"; $Request = Join-Path $Folder "request.cmd"
+            [IO.File]::WriteAllText($Request, "@echo off`r`nping -n 4 127.0.0.1 >nul`r`necho key>`"$Pin`"`r`nexit /b 0`r`n")
+            $Slow = $Control.Clone()
+            $Slow.RunAs = { param($Name, $Password, $Program, $Words) Invoke-NodeWindow $Program "$Words & exit 0" $null }
+            $Slow.RunAsAsked = { param($Name, $Line) Start-Process -FilePath $Request -WindowStyle Hidden; 0 }.GetNewClosure()
+            $Slow.Paired = { Test-Path -LiteralPath $Pin }.GetNewClosure()
+            [IO.File]::WriteAllText($Joining, "join")
+            & $Reply @()
+            Check "a resumed join waits for its request" (Invoke-NodeJoin $Record $Request "" $Slow $Joining) "join"
+            Check "hears that the admin approved" ($Said -join "|").EndsWith("|This PC was added to the cluster.") $true
+            Check "and its answer is done with" (Test-Path -LiteralPath $Joining) $false
+        }
+        # tracker #1568: the installer's own look, not a stand-in, wherever the key is kept.
+        $Hook = $Tree.Find({ param($Node) $Node -is [Management.Automation.Language.HashtableAst] -and
+            @($Node.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq "Paired" }).Count -eq 1 }, $true)
+        $Body = @($Hook.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq "Paired" })[0].Item2.Extent.Text
+        $Real = $Control.Clone(); $Real.Paired = [scriptblock]::Create($Body.Trim().Substring(1).TrimEnd("}"))
+        $NodePaths = @{ NodeState = (Join-Path $Folder "ProgramData\Ragon\node") }
+        $Profile1 = Join-Path $Folder "RagonJob"
+        $Account = $null
+        function Get-LocalUser { $Account }
+        function Get-ItemProperty { @{ ProfileImagePath = $Profile1 } }
+        $User = @{ SID = @{ Value = "S-1-5-21-1" } }
+        foreach ($Case in @(@("the service", $NodePaths.NodeState, $null), @("the service, beside the account", $NodePaths.NodeState, $User), @("the job account", $Profile1, $User))) {
+            $Account = $Case[2]
+            $Key = Join-Path $Case[1] ".config\dreamference\primary-jwt.pub.pem"
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Key) | Out-Null
+            [IO.File]::WriteAllText($Joining, "join"); & $Reply @(); $State.Code = 1
+            Check "no key with $($Case[0]): not paired" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Real $Joining) "join"
+            Check "and the join goes on without $($Case[0])" ("$(Test-Path -LiteralPath $Joining) $(($Said -join '|') -match 'was added')") "True False"
+            [IO.File]::WriteAllText($Key, "key"); & $Reply @()
+            Check "a key with $($Case[0]) ends the join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Real $Joining) "join"
+            Check "$($Case[0]): it says so, and what is missing" ("$(Test-Path -LiteralPath $Joining) $($Said -contains 'This PC was added to the cluster.') $(($Said -join '|') -match 'certificates --renew')") "False True True"
+            [IO.File]::WriteAllText($Joining, "join"); & $Reply @()
+            Check "$($Case[0]): the next run goes on with nothing" ($null -eq (Get-NodeInstallKind $Real $Joining $true)) $true
+            Check "$($Case[0]): and keeps no answer" ("$(Test-Path -LiteralPath $Joining) $($Said.Count)") "False 0"
+            # Closed to whoever installs, as the service writes it: there all the same.
+            if ($env:SystemRoot) {
+                & "$env:SystemRoot\System32\icacls.exe" $Key /inheritance:r /grant:r "*S-1-5-18:(F)" | Out-Null
+                Check "$($Case[0]): a closed key counts" (& $Real.Paired) $true
+            }
+            Remove-Item -Force -LiteralPath $Key
+        }
+
+        [IO.File]::WriteAllText($Joining, "join"); $State.Code = 4; $State.Paired = $false
+        Check "a first machine after all" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "first"
+        Check "is not a join at the next run" (Test-Path -LiteralPath $Joining) $false
+    } finally { Remove-Item -Recurse -Force -LiteralPath $Folder -ErrorAction SilentlyContinue }
+
+    # The window ends with the program's own code, after the key that lets the person read it.
+    if ($env:SystemRoot) {
+        $Info = New-Object Diagnostics.ProcessStartInfo "$env:SystemRoot\System32\cmd.exe", (Get-NodeWindowWords "$env:SystemRoot\System32\cmd.exe" "/c exit 4")
+        $Info.UseShellExecute = $false; $Info.RedirectStandardInput = $true; $Info.RedirectStandardOutput = $true
+        $Window = [Diagnostics.Process]::Start($Info)
+        $Window.StandardInput.WriteLine(""); $Window.StandardInput.Close()
+        $Window.StandardOutput.ReadToEnd() | Out-Null; $Window.WaitForExit()
+        Check "the window's exit code is the request's" $Window.ExitCode 4
+        Check "the look's exit code is the program's" (Invoke-NodeLook "$env:SystemRoot\System32\cmd.exe" "/c exit 4") 4
+    }
+
+    $File = Join-Path ([IO.Path]::GetTempPath()) ("ragon-kind-" + [Guid]::NewGuid().ToString("N") + "\sub\install-kind")
+    try {
+        Save-NodeInstallKind $File "join"
+        Check "the answer is one plain word" ([IO.File]::ReadAllText($File)) "join`n"
+    } finally { Remove-Item -Recurse -Force -LiteralPath (Split-Path -Parent (Split-Path -Parent $File)) -ErrorAction SilentlyContinue }
+}
+Test-InstallKind
+if ($KindOnly) {
+    if ($Failures) { throw "$Failures of $Count install question checks failed" }
+    Write-Host "All $Count install question checks passed."
+    return
+}
+
 Test-SshConsent
+Test-PairingRequest
 if ($SshConsentOnly) {
     if ($Failures) { throw "$Failures of $Count SSH consent checks failed" }
     Write-Host "All $Count SSH consent checks passed."
@@ -187,6 +498,7 @@ try {
     $Loose = New-Object Collections.ArrayList
     $Running = New-Object Collections.ArrayList
     $Users = New-Object Collections.ArrayList
+    $JobServices = @{}
     [void]$Users.Add("CodexSandboxOffline"); [void]$Users.Add("CodexSandboxOnline")
     $Hooks = @{
         UserExists = { param($Name) $Users -contains $Name }.GetNewClosure()
@@ -196,6 +508,8 @@ try {
         RemovePath = { param($Dir) [void]$Calls.Add("removepath $Dir") }.GetNewClosure()
         RestartSshd = { [void]$Calls.Add("restartsshd") }.GetNewClosure()
         RevokeCounters = { param($Service) [void]$Calls.Add("revokecounters $Service") }.GetNewClosure()
+        # What is registered as the job service: the entry in $JobServices, or none.
+        JobService = { param($Name) $JobServices[$Name] }.GetNewClosure()
         RemoveNightTask = { [void]$Calls.Add("removenighttask") }.GetNewClosure()
         # Never the machine's own firewall: a real node's rules carry the same names.
         RemoveFirewall = { param($Names) [void]$Calls.Add("removefirewall $($Names -join ',')") }.GetNewClosure()
@@ -390,6 +704,24 @@ try {
     Remove-Item Env:\FAKE_STDERR
     Reset-Log
 
+    # --- update rollback is taken back before anything is removed ---
+    $PU = New-Prefix "rollback"
+    Install-RagonNode $PU "v0.9.12" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+    $PU.Rescue = New-Fake "rescue" "FAKE_RESCUE_EXIT"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PU.UpdateRecord) | Out-Null
+    Set-Content -Path $PU.UpdateRecord -Value "{}"
+    $env:FAKE_RESCUE_EXIT = "1"
+    Reset-Log
+    Throws "an undo that fails stops the uninstall" { Uninstall-RagonNode $PU $Tools $Hooks "" $true } "could not be taken back.*Nothing was removed"
+    Check "with the node whole and its service started again" ((Test-Path $PU.Bin), (@(Read-Log)[-1] -like "sc start ragon-node*"), @(Read-Log | Where-Object { $_ -like "ragon server uninstall*" }).Count) "True True 0"
+    $env:FAKE_RESCUE_EXIT = "0"
+    Reset-Log
+    Uninstall-RagonNode $PU $Tools $Hooks "" $true | Out-Null
+    Check "the service stops, then the undo runs" ((@(Read-Log)[0] -like "sc stop ragon-node*"), (@(Read-Log)[1] -like "rescue --undo --yes*")) "True True"
+    Check "and then the node is removed" (Test-Path $PU.Root) $false
+    Remove-Item Env:\FAKE_RESCUE_EXIT
+    Reset-Log
+
     # --- uninstall leaves nothing ---
     Set-Content -Path (Join-Path $P.Models "weights.bin") -Value "w"
     Reset-Log
@@ -404,6 +736,7 @@ try {
     Check "weights are kept without -RemoveData" (Test-Path (Join-Path $P.Models "weights.bin")) $true
     Check "the sshd block is gone" ([IO.File]::ReadAllText($Sshd)) $SshdOriginal
     Check "the supervisor's uninstall ran" (@(Read-Log | Where-Object { $_ -like "ragon server uninstall --name ragon-node*" }).Count) 1
+    Check "and the five firewall rules go after it too: an older ragon.exe does not know them all" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP,Ragon-Node-ragon-node-Front,Ragon-Node-ragon-node-Link") $true
     Check "the job account was removed" ($Users -contains "RagonJob") $false
     Check "the junction and its folder are gone, the program folder with it" ((Test-Path $P.LinkRoot) -or (Test-Path $P.Bin)) $false
     Check "the PATH entry was removed" ($Calls -contains "removepath $($P.LinkBin)") $true
@@ -547,12 +880,16 @@ try {
     $LateSshdFail = Join-Path $Temp "sshd-late-fail.cmd"
     Set-Content -Path $LateSshdFail -Encoding ASCII -Value @("@echo off", "echo sshd %* >> `"%RAGON_FAKE_LOG%`"", "exit /b 255")
     $ToolsLateFail = $Tools.Clone(); $ToolsLateFail.Sshd = $LateSshdFail
-    Throws "a late failure over kept data fails after node-id and web advert were written" { Install-RagonNode $PF "v0.9.10" $Binaries $Zip $ToolsLateFail $Hooks @() @() $Sshd 8000 1 (Expect $Zip) } "sshd -t rejected it"
-    Check "the state folder it did not make, and the weights in it, are kept" (Test-Path (Join-Path $PF.Models "planted.bin")) $true
-    Check "no newly written node-id remains in the kept state folder" (Test-Path $PF.NodeId) $false
-    Check "no newly created web home remains in the kept state folder" (Test-Path (Join-Path $PF.State "web")) $false
-    Check "the program folder is gone" (Test-Path $PF.Root) $false
-    Uninstall-RagonNode $PF $Tools $Hooks "" $true | Out-Null
+    # A prefix of its own: one that a node was installed in before keeps that node's id and web home.
+    $PL = New-Prefix "late-fail"
+    New-Item -ItemType Directory -Force -Path $PL.Models | Out-Null
+    Set-Content -Path (Join-Path $PL.Models "planted.bin") -Value "x"
+    Throws "a late failure over kept data fails after node-id and web advert were written" { Install-RagonNode $PL "v0.9.10" $Binaries $Zip $ToolsLateFail $Hooks @() @() $Sshd 8000 1 (Expect $Zip) } "sshd -t rejected it"
+    Check "the state folder it did not make, and the weights in it, are kept" (Test-Path (Join-Path $PL.Models "planted.bin")) $true
+    Check "no newly written node-id remains in the kept state folder" (Test-Path $PL.NodeId) $false
+    Check "no newly created web home remains in the kept state folder" (Test-Path (Join-Path $PL.State "web")) $false
+    Check "the program folder is gone" (Test-Path $PL.Root) $false
+    Uninstall-RagonNode $PL $Tools $Hooks "" $true | Out-Null
     Reset-Log
 
     # --- the hashes are checked again where users cannot write ---
@@ -665,19 +1002,84 @@ try {
     Install-RagonNode $P6 "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
     Reset-Log
     $env:FAKE_RAGON_EXIT = "5"
+    $JobServices["ragon-node-jobs"] = @{ Line = "C:\other\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\j"; Account = "NT SERVICE\ragon-node-jobs" }
     Uninstall-RagonNode $P6 $Tools $Hooks "" $true | Out-Null
     Remove-Item Env:\FAKE_RAGON_EXIT
+    Check "the fallback uninstall leaves another program's ragon-node-jobs service alone" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-jobs" }).Count) 0
+    $PQ = New-Prefix "fallback-jobs"
+    Install-RagonNode $PQ "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
+    $env:FAKE_RAGON_EXIT = "5"
+    $JobServices["ragon-node-jobs"] = @{ Line = "`"$($PQ.Root)\current\bin\ragon.exe`" server job runner --service ragon-node-jobs --jobs-dir C:\j"; Account = "NT SERVICE\ragon-node-jobs" }
+    Uninstall-RagonNode $PQ $Tools $Hooks "" $true | Out-Null
+    Remove-Item Env:\FAKE_RAGON_EXIT
+    $JobServices.Clear()
+    Check "and stops and deletes the node's own" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-jobs" }).Count) 2
+    # The ragon.exe of a rolled back node succeeds and leaves the service it does not know.
+    $PO = New-Prefix "rolled-back-jobs"
+    Install-RagonNode $PO "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
+    Remove-Item -Force $Log -ErrorAction SilentlyContinue
+    $JobServices["ragon-node-jobs"] = @{ Line = "`"$($PO.Root)\current\bin\ragon.exe`" server job runner --service ragon-node-jobs --jobs-dir C:\j"; Account = "NT SERVICE\ragon-node-jobs" }
+    Uninstall-RagonNode $PO $Tools $Hooks "" $true | Out-Null
+    $JobServices.Clear()
+    Check "also after ragon's own uninstall" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-jobs" }).Count) 2
+    $JobTable = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "..\..\ragon-rs\supervisor\tests\job-service-cases.json") | ConvertFrom-Json
+    foreach ($Case in $JobTable.cases) {
+        $Has = @($Case.PSObject.Properties.Name)
+        $CaseService = if ($Has -contains "service") { $Case.service } else { "ragon-node" }
+        $CaseProgram = if ($Has -contains "program") { $Case.program } else { "C:\Program Files\Ragon\current\bin\ragon.exe" }
+        $CaseLine = if ($Has -contains "line") { $Case.line } else { $JobTable.cases[0].line }
+        $CaseAccount = if ($Has -contains "account") { $Case.account } else { "NT SERVICE\ragon-node-jobs" }
+        Check "whose job service it is: $($Case.case)" (Test-NodeJobService $CaseService $CaseProgram $CaseLine $CaseAccount) $Case.ours
+    }
     Check "the fallback uninstall revokes the service's Performance Monitor Users membership" ($Calls -contains "revokecounters ragon-node") $true
-    Check "and removes the three firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP") $true
+    Check "and removes the five firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP,Ragon-Node-ragon-node-Front,Ragon-Node-ragon-node-Link") $true
     Reset-Log
     Check "the service SID is the one Windows computes" (Get-NodeServiceSid "ragon-node") "S-1-5-80-3518135819-602812445-1188497144-4013863811-1379065690"
+    # --- SSH consent comes last: a late failure leaves SSH as it was (#376) ---
+    $Ssh = @{ Status = "Stopped"; Startup = "Manual" }
+    $SshEvents = New-Object Collections.Generic.List[string]
+    $ConsentHooks = $Hooks.Clone()
+    $ConsentHooks.NewUser = { param($Name, $Disabled) [void]$Users.Add($Name) }.GetNewClosure()
+    $ConsentHooks.SshControl = @{
+        CanAsk = { $true }
+        RequireConsole = { }
+        Read = { @{ Status = $Ssh.Status; Startup = $Ssh.Startup } }.GetNewClosure()
+        Ask = { param($Line) "yes" }
+        Tell = { param($Line) }
+        Start = { $SshEvents.Add("start"); $Ssh.Status = "Running" }.GetNewClosure()
+        Stop = { $SshEvents.Add("stop"); $Ssh.Status = "Stopped" }.GetNewClosure()
+        Restart = { $SshEvents.Add("restart") }.GetNewClosure()
+        Startup = { param($Mode) $SshEvents.Add("startup $Mode"); $Ssh.Startup = $Mode }.GetNewClosure()
+        AccountSid = { param($Name) "S-1-5-21-1-2-3-1001" }
+        EnableAccount = { param($Name) $SshEvents.Add("enable $Name") }.GetNewClosure()
+        DisableAccount = { param($Name) $SshEvents.Add("disable $Name") }.GetNewClosure()
+    }
+    [void]$Users.Remove("RagonJob")
+    $ConsentConfig = Join-Path $Temp "consent_sshd_config"
+    [IO.File]::WriteAllText($ConsentConfig, $SshdOriginal)
+    $P6 = New-Prefix "latefail"
+    $LateExpect = Expect $Zip
+    $LateExpect.PluginMirror = Join-Path $Temp "no-such-mirror.tar.zst"
+    Throws "a plugin mirror that cannot be copied fails the install" { Install-RagonNode $P6 "v0.9.12" $Binaries $Zip $Tools $ConsentHooks @() @() $ConsentConfig 8000 1 $LateExpect @() @{} $true } "no-such-mirror"
+    Check "and SSH was never touched" ($SshEvents -join ",") ""
+    Check "nor its service, configuration or a receipt" "$($Ssh.Status) $($Ssh.Startup) $([IO.File]::ReadAllText($ConsentConfig) -eq $SshdOriginal) $(Test-Path -LiteralPath $P6.SshConsent)" "Stopped Manual True False"
+    Check "and the node is gone" (Test-Path $P6.Root) $false
+    $Mirror = Join-Path $Temp "mirror.src"
+    [IO.File]::WriteAllText($Mirror, "mirror bytes")
+    $LateExpect.PluginMirror = $Mirror
+    Install-RagonNode $P6 "v0.9.12" $Binaries $Zip $Tools $ConsentHooks @() @() $ConsentConfig 8000 1 $LateExpect @() @{} $true | Out-Null
+    Check "the plugin mirror is in the node's folder" ([IO.File]::ReadAllText((Join-Path $P6.Root "plugins-mirror.tar.zst"))) "mirror bytes"
+    Check "and consent was applied after it" ($SshEvents -join ",") "startup Automatic,start,enable RagonJob"
+    Uninstall-RagonNode $P6 $Tools $ConsentHooks $ConsentConfig $true | Out-Null
+    Check "uninstall restores SSH" "$($Ssh.Status) $($Ssh.Startup) $([IO.File]::ReadAllText($ConsentConfig) -eq $SshdOriginal)" "Stopped Manual True"
+
     $env:FAKE_ICACLS_EXIT = "5"
     $P5 = New-Prefix "failacl"
     Throws "a failing icacls is reported" { Install-RagonNode $P5 "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "icacls"
     Check "and leaves nothing behind either" (Test-Path $P5.Root) $false
     Remove-Item Env:\FAKE_ICACLS_EXIT
 
-    # --- TG99-1 release-artifact proof harness checks (real HTTP health, WSL2 import, induced-failure inventory) ---
+    # --- TG99-1 release-artifact proof harness checks (real HTTP health, induced-failure inventory) ---
     . (Join-Path $PSScriptRoot "node-proof.ps1")
     $ProofFailures = Invoke-NodeProofChecks (Resolve-Path $Script).Path (Join-Path $PSScriptRoot "..\fixtures\fit-win\amd395-64") "0.9.12"
     Check "release-artifact proof harness fixture and negative-record checks pass" $ProofFailures 0

@@ -256,11 +256,23 @@ teams = ["release"]
 package = "ragon-node-package"
 paths = ["ragon-rs/node-package/src/"]
 
+[rust."rust:ragon-primary-watchdog"]
+class = "P"
+teams = ["nodes"]
+package = "ragon-primary-watchdog"
+paths = ["ragon-rs/watchdog/src/"]
+
 [rust."rust:ragon-profile"]
 class = "P"
 teams = ["agent"]
 package = "ragon-profile"
 paths = ["ragon-rs/profile/src/"]
+
+[rust."rust:ragon-queue"]
+class = "P"
+teams = ["agent"]
+package = "ragon-queue"
+paths = ["ragon-rs/queue/src/"]
 
 [rust."rust:ragon-remote-node"]
 class = "S"
@@ -316,6 +328,12 @@ class = "P"
 teams = ["agent"]
 package = "ragon-tools"
 paths = ["ragon-rs/tools/src/"]
+
+[rust."rust:ragon-update-rollback"]
+class = "S"
+teams = ["release"]
+package = "ragon-update-rollback"
+paths = ["ragon-rs/update-rollback/src/"]
 
 [rust."rust:ragon-web-server"]
 class = "S"

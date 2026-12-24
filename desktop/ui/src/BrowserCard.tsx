@@ -131,7 +131,7 @@ export function BrowserApprovalCard(props: BrowserApprovalCardProps) {
   return (
     <div className={`approval browser-approval tone-${view.tone}`} data-default-decision={view.defaultDecision}>
       <div className="browser-approval-head">
-        <Icon name="globe" size={15} />
+        <Icon name="globe" size={16} />
         <strong>{view.heading}</strong>
         <span className={`browser-category tone-${view.tone}`}>{view.category}</span>
         {view.origin ? <code className="browser-origin">{view.origin}</code> : null}

@@ -4,7 +4,8 @@
 //! The adapter is the bot account `@ragon:<server name>`. It opens an unencrypted direct room
 //! with each allowed user (everything is on this machine, so end-to-end encryption would protect
 //! only against the machine that reads every message to answer it: §5.4), accepts invites from
-//! allowed users only, leaves encrypted rooms and rooms with a third member, long-polls `/sync`,
+//! allowed users only, leaves encrypted rooms and, unless the owner turned groups on (`[chat]
+//! matrix_groups`: then a tag in an allowed room is read), rooms with a third member, long-polls `/sync`,
 //! shows "typing" while a turn runs, and answers approvals from ✅/❌ reactions or a `yes`/`no`
 //! reply (the hub reads the replies).
 
@@ -336,6 +337,21 @@ fn reaction_choice(key: &str, options: usize) -> Option<usize> {
     }
 }
 
+async fn private_pairing_room(api: &MatrixApi, dir: &Path, bot: &str, room: &str, expected: Option<&str>) -> bool {
+    let bindings = crate::bindings::Bindings::load(dir);
+    let chat = chat_key(room);
+    let mut recipients = bindings.for_kind("matrix").filter(|(_, binding)| binding.chat == chat);
+    let Some((identity, _)) = recipients.next() else { return false };
+    if recipients.next().is_some() || expected.is_some_and(|expected| identity != expected) {
+        return false;
+    }
+    let room_path = format!("/_matrix/client/v3/rooms/{}", encode(room));
+    let Ok(value) = api.request(reqwest::Method::GET, &format!("{room_path}/joined_members"), None, Duration::from_secs(10)).await else { return false };
+    value["joined"].as_object().is_some_and(|members| {
+        members.len() == 2 && members.contains_key(bot) && members.contains_key(identity)
+    })
+}
+
 pub struct Syncer {
     pub api: MatrixApi,
     pub dir: PathBuf,
@@ -343,6 +359,37 @@ pub struct Syncer {
     posted: Posted,
     /// Whether the node has accounts: then a sender also needs a binding (`ragon pair matrix`).
     accounts: bool,
+    /// `[features] messenger_groups` and `[chat] matrix_groups`, both true: the bot stays in rooms
+    /// with more than one person and answers in those the owner allowed (default: it leaves them).
+    groups: bool,
+}
+
+/// A room message's own words without the bot's name, when it addresses the bot (MESSENGER_GROUPS
+/// GR-3): its `m.mentions` names the bot (a reply to the bot names it too), or, from a client that
+/// sends none, its text has the bot's whole id.
+fn tagged_text(content: &Value, bot: &str) -> Option<String> {
+    let body = without_reply_fallback(content.get("body").and_then(Value::as_str).unwrap_or_default());
+    let mentioned = match content.get("m.mentions") {
+        Some(mentions) => mentions.get("user_ids").and_then(Value::as_array).is_some_and(|users| users.iter().any(|user| user.as_str() == Some(bot))),
+        None => body.split_whitespace().any(|word| word.trim_end_matches([':', ',']) == bot),
+    };
+    if !mentioned {
+        return None;
+    }
+    // Clients write the mention as a link to the bot and put the link's words in the plain text.
+    let link = format!("https://matrix.to/#/{bot}");
+    let html = content.get("formatted_body").and_then(Value::as_str).unwrap_or_default();
+    let shown = [link.clone(), format!("https://matrix.to/#/{}", encode(bot))]
+        .iter()
+        .find_map(|link| html.split_once(&format!("<a href=\"{link}\">"))?.1.split_once("</a>").map(|(name, _)| name.to_string()));
+    let mut text = body;
+    for name in shown.iter().flat_map(|name| [format!("[{name}]({link})"), name.clone()]).chain([format!("[{bot}]({link})"), bot.to_string()]) {
+        if let Some((before, after)) = text.split_once(&name).filter(|_| !name.is_empty()) {
+            text = format!("{} {}", before.trim_end(), after.strip_prefix([':', ',']).unwrap_or(after).trim_start());
+            break;
+        }
+    }
+    Some(text.trim().to_string())
 }
 
 impl Syncer {
@@ -351,6 +398,67 @@ impl Syncer {
     pub fn with_accounts(mut self, accounts: bool) -> Syncer {
         self.accounts = accounts;
         self
+    }
+
+    /// Sets whether the bot stays in rooms with more than one person (default: no).
+    #[must_use]
+    pub fn with_groups(mut self, groups: bool) -> Syncer {
+        self.groups = groups;
+        self
+    }
+
+    /// Whether `room` is somebody's direct chat with the bot: its thread, approvals and notices are
+    /// that person's, so it never becomes a group.
+    fn is_direct(&self, room: &str) -> bool {
+        MatrixState::load(&self.dir).rooms.values().any(|direct| direct == room) || crate::bindings::Bindings::load(&self.dir).for_chat(&chat_key(room)).is_some()
+    }
+
+    /// Whether `room` is a group: one the owner allowed, or one with a third member. The homeserver
+    /// says how many are in a room only when that changes, so it is asked. None: it did not answer.
+    async fn is_group(&self, room: &str, data: &Value) -> Option<bool> {
+        if !self.is_direct(room) && crate::groups::Groups::load(&self.dir).is_allowed(&chat_key(room)) {
+            return Some(true);
+        }
+        if let Some(count) = data.pointer("/summary/m.joined_member_count").and_then(Value::as_u64) {
+            return Some(count > 2);
+        }
+        let path = format!("/_matrix/client/v3/rooms/{}/joined_members", encode(room));
+        let members = self.api.request(reqwest::Method::GET, &path, None, MatrixApi::short()).await.ok()?;
+        Some(members.get("joined")?.as_object()?.len() > 2)
+    }
+
+    /// A group's new events for the hub, which decides whether the room is allowed and what role a
+    /// sender has. Only a tag, `/stop` to the bot and a reaction on an approval are read: no other
+    /// message, no edit and no file.
+    async fn group_events(&self, config: &MatrixConfig, room: &str, timeline: &[Value]) {
+        for event in timeline {
+            let Some(sender) = event.get("sender").and_then(Value::as_str).filter(|sender| *sender != config.user_id) else { continue };
+            let (chat, sender) = (chat_key(room), sender.to_string());
+            let content = &event["content"];
+            match event.get("type").and_then(Value::as_str) {
+                Some("m.room.message") => {
+                    if content["msgtype"] != "m.text" || content.pointer("/m.relates_to/rel_type").and_then(Value::as_str) == Some("m.replace") {
+                        continue;
+                    }
+                    let Some(text) = tagged_text(content, &config.user_id).filter(|text| !text.is_empty()) else { continue };
+                    let _ = self.hub.send(if text == "/stop" { Inbound::GroupStop { chat, sender } } else { Inbound::Group { chat, sender, tagged: true, text } });
+                }
+                Some("m.reaction") => {
+                    if let Some((approval, choice)) = self.reacted(content).await {
+                        let _ = self.hub.send(Inbound::GroupAnswer { chat, sender, approval, choice });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The approval a reaction answers, and the choice.
+    async fn reacted(&self, content: &Value) -> Option<(String, usize)> {
+        let target = content.pointer("/m.relates_to/event_id").and_then(Value::as_str)?;
+        let key = content.pointer("/m.relates_to/key").and_then(Value::as_str)?;
+        let (approval, options) = self.posted.lock().await.get(target).cloned()?;
+        Some((approval, reaction_choice(key, options)?))
     }
 
     async fn ensure_rooms(&self, config: &MatrixConfig, state: &mut MatrixState) {
@@ -443,18 +551,34 @@ impl Syncer {
                 self.refuse_encrypted(room).await;
                 continue;
             }
-            if data.pointer("/summary/m.joined_member_count").and_then(Value::as_u64).is_some_and(|count| count > 2) {
-                let _ = self
-                    .api
-                    .send(room, json!({ "msgtype": "m.notice", "body": "Ragon talks one to one only, so it is leaving this room." }))
-                    .await;
+            let crowded = data.pointer("/summary/m.joined_member_count").and_then(Value::as_u64).is_some_and(|count| count > 2);
+            let timeline = data.pointer("/timeline/events").and_then(Value::as_array);
+            let news = !first && timeline.is_some_and(|events| !events.is_empty());
+            let group = if self.groups && (crowded || news) { self.is_group(room, data).await } else { Some(crowded) };
+            let Some(group) = group else {
+                eprintln!("ragon chat: Matrix: the homeserver did not say who is in {room}; its new messages are not read");
+                continue;
+            };
+            if group && self.groups && !self.is_direct(room) {
+                if !first {
+                    self.group_events(config, room, timeline.map_or(&[], Vec::as_slice)).await;
+                }
+                continue;
+            }
+            if group {
+                let why = if self.groups {
+                    "This room is somebody's direct chat with Ragon, so Ragon leaves it now that others are here. Start a new direct chat with it, and invite it to another room for the group."
+                } else {
+                    "Ragon talks one to one only, so it is leaving this room."
+                };
+                let _ = self.api.send(room, json!({ "msgtype": "m.notice", "body": why })).await;
                 self.api.leave(room).await;
                 continue;
             }
             if first {
                 continue;
             }
-            let Some(timeline) = data.pointer("/timeline/events").and_then(Value::as_array) else { continue };
+            let Some(timeline) = timeline else { continue };
             for event in timeline {
                 let sender = event.get("sender").and_then(Value::as_str).unwrap_or_default();
                 if sender == config.user_id || !config.allowed.iter().any(|user| user == sender) {
@@ -520,13 +644,12 @@ impl Syncer {
                         }
                     }
                     Some("m.reaction") => {
-                        let target = event.pointer("/content/m.relates_to/event_id").and_then(Value::as_str).unwrap_or_default();
-                        let key = event.pointer("/content/m.relates_to/key").and_then(Value::as_str).unwrap_or_default();
-                        let found = self.posted.lock().await.get(target).cloned();
-                        if let Some((approval, options)) = found
-                            && let Some(choice) = reaction_choice(key, options)
+                        if let Some((approval, choice)) = self.reacted(&event["content"]).await
+                            && (!crate::hub::is_node_pair_nonce(&approval)
+                                || (event.pointer("/content/m.relates_to/key").and_then(Value::as_str).is_some_and(|key| key.trim_end_matches('\u{fe0f}') == "✅")
+                                    && private_pairing_room(&self.api, &self.dir, &config.user_id, room, Some(sender)).await))
                         {
-                            let _ = self.hub.send(Inbound::Answer { chat: chat_key(room), approval, choice });
+                            let _ = self.hub.send(Inbound::answer_from(chat_key(room), sender.to_string(), approval, choice));
                         }
                     }
                     _ => {}
@@ -555,6 +678,7 @@ struct Typing {
 pub struct Renderer {
     pub api: MatrixApi,
     pub user_id: String,
+    dir: PathBuf,
     posted: Posted,
     typing: Mutex<Typing>,
 }
@@ -570,6 +694,7 @@ impl Renderer {
         json!({ "msgtype": msgtype, "body": markdown, "format": "org.matrix.custom.html", "formatted_body": render::to_html(markdown) })
     }
 
+
     pub async fn render(&self, out: Outbound) {
         let Some(room) = room_of(out.chat()).map(str::to_string) else { return };
         match out {
@@ -580,6 +705,7 @@ impl Renderer {
                     self.api.typing(&room, &self.user_id, true).await;
                 }
             }
+            Outbound::WecomCallback { .. } => {},
             Outbound::TurnEnded { .. } => {
                 self.typing.lock().await.last.remove(&room);
                 self.api.typing(&room, &self.user_id, false).await;
@@ -593,6 +719,14 @@ impl Renderer {
             }
             Outbound::Notice { text, .. } => {
                 let _ = self.api.send(&room, json!({ "msgtype": "m.notice", "body": text })).await;
+            }
+            Outbound::NodePairApproval { identity, id, text, .. } => {
+                if private_pairing_room(&self.api, &self.dir, &self.user_id, &room, Some(&identity)).await {
+                    let body = format!("{text}\n\nReact ✅ to approve.");
+                    if let Ok(event) = self.api.send(&room, Self::formatted(&body, "m.text")).await {
+                        self.posted.lock().await.insert(event, (id, 1));
+                    }
+                }
             }
             Outbound::Approval { id, text, options, .. } => {
                 let mut body = text;
@@ -608,7 +742,9 @@ impl Renderer {
             }
             Outbound::ApprovalClosed { id, outcome, .. } => {
                 self.posted.lock().await.retain(|_, (approval, _)| *approval != id);
-                let _ = self.api.send(&room, json!({ "msgtype": "m.notice", "body": outcome })).await;
+                if !crate::hub::is_node_pair_nonce(&id) || private_pairing_room(&self.api, &self.dir, &self.user_id, &room, None).await {
+                    let _ = self.api.send(&room, json!({ "msgtype": "m.notice", "body": outcome })).await;
+                }
             }
             // Matrix rooms here are not split into threads (MOONSHOT §6): nothing to rename.
             Outbound::ThreadNamed { .. } | Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => {}
@@ -633,10 +769,11 @@ pub async fn start(
     hub: mpsc::UnboundedSender<Inbound>,
     outbound: mpsc::UnboundedReceiver<Outbound>,
     accounts: bool,
+    groups: bool,
 ) -> Result<(), MatrixError> {
     let ca = (!config.ca_file.is_empty()).then(|| Path::new(&config.ca_file));
     let api = MatrixApi::trusted(&config.homeserver, &config.access_token, ca)?;
-    start_client(api, config, dir, hub, outbound, accounts).await.map(|_| ())
+    start_client(api, config, dir, hub, outbound, accounts, groups).await.map(|_| ())
 }
 
 pub(crate) async fn start_client(
@@ -646,22 +783,23 @@ pub(crate) async fn start_client(
     hub: mpsc::UnboundedSender<Inbound>,
     outbound: mpsc::UnboundedReceiver<Outbound>,
     accounts: bool,
+    groups: bool,
 ) -> Result<tokio::task::JoinHandle<()>, MatrixError> {
     let identity = api.request(reqwest::Method::GET, "/_matrix/client/v3/account/whoami", None, Duration::from_secs(30)).await?;
     if identity["user_id"].as_str() != Some(config.user_id.as_str()) {
         return Err(MatrixError { errcode: "M_FORBIDDEN".into(), error: "Matrix bot identity differs from its configuration".into() });
     }
     let posted: Posted = Arc::default();
-    let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), posted: posted.clone(), typing: Mutex::default() };
+    let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default() };
     tokio::spawn(renderer.run(outbound));
-    Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts }.run()))
+    Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts, groups }.run()))
 }
 
 /// For tests: a syncer and a renderer sharing their approval map.
 pub fn pair_for_tests(api: MatrixApi, dir: PathBuf, user_id: &str, hub: mpsc::UnboundedSender<Inbound>) -> (Syncer, Renderer) {
     let posted: Posted = Arc::default();
-    let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), posted: posted.clone(), typing: Mutex::default() };
-    (Syncer { api, dir, hub, posted, accounts: true }, renderer)
+    let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default() };
+    (Syncer { api, dir, hub, posted, accounts: true, groups: false }, renderer)
 }
 
 #[cfg(test)]

@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { AdminPage } from "../../AdminShell";
 import { PowerBody } from "./PowerPage";
-import { mockPower, powerRefusal, requestPower, restartService } from "./powerFlow";
+import { POWER_ACTIONS, SERVER_RUNS_POWER, mockPower, powerRefusal, requestPower, restartService } from "./powerFlow";
 
 const running = [{ id: "j1", node: "n1", label: "x", state: "running" as const, log: [] }];
 const cancelled = [{ id: "j0", node: "n1", label: "x", state: "cancelled" as const, log: [] }];
@@ -102,5 +105,31 @@ describe("work that blocks an unforced power cut", () => {
   it.each(["succeeded", "failed", "cancelled", "interrupted"])("a %s operation does not", async state => {
     const transport = await connect(state);
     expect(await transport.runningJobs!("n1")).toEqual([]);
+  });
+});
+
+describe("a server that runs no power action (tracker #751)", () => {
+  const node = { id: "n1", name: "attic", state: "online" as const };
+  const session = { signedIn: true, role: "admin", accounts: true, local: false, reachable: true, user: "sample", apiKey: false };
+
+  it("follows the web server's own list of root actions", () => {
+    const rust = readFileSync(resolve(__dirname, "../../../../../../ragon-rs/web/src/admin/runtime.rs"), "utf8");
+    const list = rust.slice(rust.indexOf("fn allows_runtime_root"), rust.indexOf("fn member_has_developer_source"));
+    expect(list).toContain('"host.root-helper.install"');
+    for (const action of POWER_ACTIONS) expect(list.includes(`"${action}"`)).toBe(SERVER_RUNS_POWER);
+  });
+
+  it("offers neither action, so the page has no button that cannot work, and says what to type on the node", async () => {
+    const { connectAdmin } = await import("../../production");
+    const transport = await connectAdmin(async message => message.type === "admin/nodes"
+      ? { status: 200, body: { primary: "n1", nodes: [node] } }
+      : { status: 200, body: { actions: { "services.restart": { risk: "risky" }, "node.reboot": { risk: "danger" }, "node.shutdown": { risk: "danger" } } } }, true);
+    expect(transport.catalogue("n1").map(action => action.id)).toEqual(["services.restart"]);
+    const html = render(h(AdminPage, { area: "services", session, node: transport.nodes[0], transport, openJob() {} }));
+    expect(html).toContain('data-admin-control="power.restart"');
+    expect(html).not.toMatch(/power\.(reboot|shutdown|force)"/);
+    expect(html).toContain("<output>sudo shutdown -r now</output>");
+    expect(html).toContain("<output>sudo shutdown -h now</output>");
+    expect(html).toContain("in a terminal on attic");
   });
 });

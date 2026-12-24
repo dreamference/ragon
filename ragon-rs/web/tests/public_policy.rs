@@ -72,7 +72,7 @@ impl PublicAuth for PublicSession {
     /// A socket held to nothing but the public message size: the sign-in's own holds are
     /// tests/public_signin_ws.rs's.
     fn socket(&self, _request: &axum::extract::Request) -> Option<public::PublicSocket> {
-        Some(public::PublicSocket { message_max: 1 << 20, check: Arc::new(|| Box::pin(async { true })), ended: Box::pin(std::future::pending()), session_gone: Arc::new(|| false) })
+        Some(public::PublicSocket { message_max: 1 << 20, check: Arc::new(|| Box::pin(async { true })), ended: Box::pin(std::future::pending()), session_gone: Arc::new(|| false), turns: Arc::new(FreeTurns) })
     }
 }
 
@@ -751,4 +751,212 @@ async fn a_work_thread_takes_full_access_and_never_ask_alike_through_both_listen
     }
     assert_eq!(answers[0], answers[1], "the same answers, frames and refusal on both listeners");
     assert!(received.try_recv().is_err(), "the refused request reached the app-server");
+}
+
+/// PW10: on the internet page a signed-in tab lists sessions, attaches to one, answers an approval and
+/// interrupts a turn, over the public listener and its own session; this machine's cookie does none of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_session_lists_attaches_approves_and_interrupts() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let env = env("pw10", &[NAME]).await;
+    let owner = owner_cookie(&env).await;
+    let socket = env.server.config.socket.clone();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    // A stand-in app-server: it asks for an approval when a session is attached, and answers every request.
+    let listener = ragon_web_server::app_server::TestListener::bind(&socket).unwrap();
+    let (frames, mut received) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        while let Ok(stream) = listener.accept().await {
+            let frames = frames.clone();
+            tokio::spawn(async move {
+                let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(Message::Text(text))) = websocket.next().await {
+                    let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                    let mut replies = Vec::new();
+                    if frame.get("method").is_some() {
+                        replies.push(json!({ "id": frame["id"], "result": { "answered": frame["method"] } }));
+                    }
+                    if frame["method"] == "thread/resume" {
+                        replies.push(json!({ "id": "ap-1", "method": "item/commandExecution/requestApproval", "params": { "threadId": "t1", "command": "make" } }));
+                    }
+                    let _ = frames.send(frame);
+                    for reply in replies {
+                        websocket.send(Message::Text(reply.to_string().into())).await.unwrap();
+                    }
+                }
+            });
+        }
+    });
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let app = public_app(&env);
+    tokio::spawn(async move { axum::serve(tcp, app.into_make_service_with_connect_info::<SocketAddr>()).await });
+    assert!(tab(port, Side::Public, &owner).await.is_err());
+
+    let (mut sink, mut stream) = tab(port, Side::Public, PUBLIC_COOKIE).await.unwrap();
+    // Sends one of the page's messages, and reads until `done` accepts an app-server message.
+    async fn relayed(stream: &mut WsStream, done: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await.unwrap().unwrap().unwrap();
+            if let Message::Text(text) = frame {
+                let value: Value = serde_json::from_str(text.as_str()).unwrap();
+                if let Some(payload) = value.pointer("/event/payload").filter(|payload| done(payload)) {
+                    return payload.clone();
+                }
+            }
+        }
+    }
+    let frame = |call: u64, message: Value| Message::Text(json!({ "call": call, "message": message }).to_string().into());
+    assert!(call(&mut sink, &mut stream, 1, json!({ "type": "work/start" })).await.get("error").is_none());
+    let steps = [
+        (11, "thread/list", json!({ "limit": 30 })),
+        (12, "thread/resume", json!({ "threadId": "t1" })),
+        (13, "turn/interrupt", json!({ "threadId": "t1", "turnId": "u1" })),
+    ];
+    for (id, method, params) in steps {
+        let request = json!({ "id": id, "method": method, "params": params });
+        sink.send(frame(id, json!({ "type": "work/send", "message": request }))).await.unwrap();
+        let answer = relayed(&mut stream, |payload| payload["id"] == json!(id)).await;
+        assert_eq!(answer["result"]["answered"], method);
+        let got = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv()).await.unwrap().unwrap();
+        assert_eq!((&got["method"], &got["params"]), (&json!(method), &params));
+        if method == "thread/resume" {
+            let asked = relayed(&mut stream, |payload| payload["id"] == "ap-1").await;
+            assert_eq!(asked["method"], "item/commandExecution/requestApproval");
+            let decision = json!({ "id": "ap-1", "result": { "decision": "accept" } });
+            assert!(call(&mut sink, &mut stream, 20, json!({ "type": "work/send", "message": decision })).await.get("error").is_none());
+            let got = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv()).await.unwrap().unwrap();
+            assert_eq!((&got["id"], &got["result"]["decision"]), (&json!("ap-1"), &json!("accept")));
+        }
+    }
+    assert!(received.try_recv().is_err(), "a frame nobody sent reached the app-server");
+}
+
+const SHORT: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// The public application behind the public listener's own limits, a request body limit of `SHORT`,
+/// with an Ask thread `thr-1` to attach to: the port and the thread's folder.
+async fn limited(env: &Env) -> (u16, PathBuf) {
+    use ragon_web_server::public_serve::{ServeLimits, serve};
+    let root = env.server.ask_root();
+    let folder = ragon_web_server::ask::new_folder(&root).unwrap();
+    ragon_web_server::ask::link_thread(&root, "thr-1", &folder).unwrap();
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let app = public_app(env);
+    tokio::spawn(serve(tcp, app, ServeLimits { body: SHORT, ..ServeLimits::default() }, std::future::pending()));
+    (port, folder)
+}
+
+/// Opens an upload of `length` bytes and sends its head.
+async fn upload(port: u16, uri: &str, length: usize) -> tokio::net::TcpStream {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let head = format!(
+        "POST {uri} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: {PUBLIC_COOKIE}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream
+}
+
+async fn whole_answer(stream: &mut tokio::net::TcpStream) -> String {
+    let mut got = Vec::new();
+    let _ = tokio::time::timeout(SHORT * 50, stream.read_to_end(&mut got)).await.expect("the page held the connection open");
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+/// Waits until `folder` holds `count` files.
+async fn holds(folder: &std::path::Path, count: usize) {
+    let files = || std::fs::read_dir(folder).unwrap().count();
+    for _ in 0..200 {
+        if files() == count {
+            return;
+        }
+        tokio::time::sleep(SHORT / 8).await;
+    }
+    panic!("{} files in the thread's folder, not {count}", files());
+}
+
+/// #1498: the limit is on the time without progress, not on the whole of a signed-in person's upload.
+#[tokio::test]
+async fn a_slow_upload_of_a_signed_in_person_that_keeps_arriving_finishes() {
+    let env = env("slow-upload", &[NAME]).await;
+    let (port, folder) = limited(&env).await;
+    let mut stream = upload(port, "/api/upload?thread=thr-1&name=slow.bin&kind=file", 20).await;
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        tokio::time::sleep(SHORT / 8).await;
+        stream.write_all(b"x").await.expect("the page cut an upload that kept arriving");
+    }
+    assert!(started.elapsed() > SHORT * 2);
+    let answer = whole_answer(&mut stream).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert_eq!(std::fs::read(folder.join("slow.bin")).unwrap(), [b'x'; 20]);
+}
+
+/// #1498: an upload that is cut, by the limit or by the visitor, leaves no file; the limit says why.
+#[tokio::test]
+async fn a_cut_upload_leaves_no_file_and_the_answer_says_why() {
+    let env = env("cut-upload", &[NAME]).await;
+    let (port, folder) = limited(&env).await;
+    let before = std::fs::read_dir(&folder).unwrap().count();
+    let mut stream = upload(port, "/api/upload?thread=thr-1&name=cut.bin&kind=file", 100).await;
+    stream.write_all(b"some").await.unwrap();
+    holds(&folder, before + 1).await;
+    let answer = whole_answer(&mut stream).await;
+    assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+    assert!(answer.contains("The upload broke off: nothing arrived for"), "{answer}");
+    holds(&folder, before).await;
+
+    let mut stream = upload(port, "/api/upload?thread=thr-1&name=left.bin&kind=file", 100).await;
+    stream.write_all(b"some").await.unwrap();
+    holds(&folder, before + 1).await;
+    drop(stream);
+    holds(&folder, before).await;
+}
+
+/// #1498: a project's file is written the same way and is cut the same way.
+#[tokio::test]
+async fn a_cut_project_file_leaves_no_file() {
+    let env = env("cut-project", &[NAME]).await;
+    std::fs::create_dir_all(&env.server.config.state_dir).unwrap();
+    std::fs::write(env.server.config.state_dir.join("served-account.json"), r#"{"user_id":"u1","username":"operator"}"#).unwrap();
+    let (port, _) = limited(&env).await;
+    let body = r#"{"name":"site"}"#;
+    let mut made = upload(port, "/api/projects/folder", body.len()).await;
+    made.write_all(body.as_bytes()).await.unwrap();
+    let made = whole_answer(&mut made).await;
+    let made: Value = serde_json::from_str(made.split_once("\r\n\r\n").unwrap().1.trim()).unwrap_or_else(|_| panic!("{made}"));
+    let folder = made["path"].as_str().unwrap();
+    let before = std::fs::read_dir(folder).unwrap().count();
+    let uri = format!("/api/projects/file?folder={}&path=main.rs", folder.replace('/', "%2F"));
+    let mut stream = upload(port, &uri, 100).await;
+    stream.write_all(b"some").await.unwrap();
+    holds(std::path::Path::new(folder), before + 1).await;
+    let answer = whole_answer(&mut stream).await;
+    assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+    holds(std::path::Path::new(folder), before).await;
+}
+
+/// Places for turns that nothing counts.
+struct FreeTurns;
+
+impl ragon_web_server::public::TurnSlots for FreeTurns {
+    fn take(&self, _: &str, _: bool) -> Option<u64> {
+        Some(0)
+    }
+    fn give_back(&self, _: u64) {}
+    fn named(&self, _: u64, _: &str, _: &str) {}
+    fn queued(&self, _: u64) {}
+    fn started(&self, _: &str, _: &str) {}
+    fn ended(&self, _: &str, _: &str) {}
+    fn closed(&self, _: &str) {}
+    fn unanswered(&self, _: u64) {}
+    fn askable(&self) -> Vec<ragon_web_server::public::Place> {
+        Vec::new()
+    }
+    fn idle(&self, _: &ragon_web_server::public::Place) {}
+    fn found(&self, _: &ragon_web_server::public::Place, _: &str) -> bool {
+        false
+    }
 }

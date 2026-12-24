@@ -3,10 +3,11 @@
 import react from "@vitejs/plugin-react";
 import path from "node:path";
 import { defineConfig } from "vite";
+import { workspaceStyles } from "../ui/workspace-styles";
 
 export default defineConfig({
   root: path.join(__dirname, "..", "ui"),
-  plugins: [react()],
+  plugins: [react(), workspaceStyles()],
   base: "./",
   build: {
     target: "es2022",

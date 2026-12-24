@@ -21,6 +21,7 @@ SITES = list(dict.fromkeys(Path(sysconfig.get_path(key)) for key in ("purelib", 
 sys.path.extend(map(str, SITES))
 EXTRA = ROOT / "extra"
 
+import toml_reader  # noqa: E402
 from desk_limits import (  # noqa: E402
     CONVERSION_SECONDS,
     GIB,
@@ -173,20 +174,53 @@ def docs_command() -> Path | None:
     )
 
 
+def extended_office_discovery() -> bool:
+    """Read the opt-in from the configuration beside the Desk runtime."""
+    try:
+        with (ROOT.parent / "config.toml").open("rb") as stream:
+            features = toml_reader.load(stream).get("features")
+    except (OSError, ValueError):
+        return False
+    return isinstance(features, dict) and features.get("desk_office") is True
+
+
+def local_office_root(base: str) -> bool:
+    """Check that an opt-in Windows search root is a local absolute path."""
+    return Path(base).is_absolute() and not base.startswith(("//", r"\\"))
+
+
+def windows_office_candidates() -> list[Path]:
+    """Find the Windows layouts in precedence order."""
+    extended = extended_office_discovery()
+    candidates = [ROOT / "office/program/soffice.exe"] if extended else []
+    for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        if (
+            (base := os.environ.get(folder))
+            and Path(base).is_absolute()
+            and (not extended or local_office_root(base))
+        ):
+            candidates.append(Path(base) / "LibreOffice/program/soffice.exe")
+    if extended:
+        if (local := os.environ.get("LOCALAPPDATA")) and local_office_root(local):
+            candidates.append(Path(local) / "Programs/LibreOffice/program/soffice.exe")
+        candidates.append(Path(r"C:\Program Files\LibreOffice\program\soffice.exe"))
+    return candidates
+
+
 def office_command() -> Path | None:
     """Resolve the installed office suite for the current host."""
     candidates = [ROOT / "office" / ("soffice.exe" if WINDOWS else "soffice")]
     if sys.platform == "linux":
         candidates.append(ROOT / "office" / "LibreOffice.AppImage")
     elif sys.platform == "darwin":
+        if extended_office_discovery():
+            candidates.append(ROOT / "office/LibreOffice.app/Contents/MacOS/soffice")
         candidates.extend(
             directory / "LibreOffice.app" / "Contents" / "MacOS" / "soffice"
             for directory in (Path.home() / "Applications", Path("/Applications"))
         )
     elif WINDOWS:
-        for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-            if base := os.environ.get(folder):
-                candidates.append(Path(base) / "LibreOffice" / "program" / "soffice.exe")
+        candidates.extend(windows_office_candidates())
     return next(
         (path for path in candidates if path.is_file() and os.access(path, os.X_OK)), None
     ) or native_command("soffice", "libreoffice")

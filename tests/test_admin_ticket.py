@@ -37,6 +37,7 @@ def test_the_ticket_verbs_are_the_new_verbs_without_emergency_check():
         "power",
         "overlay-client",
         "primary-key",
+        "update-rollback",
     }
     assert set(TICKET_VERBS) <= set(VERBS) and "emergency-check" in VERBS
 

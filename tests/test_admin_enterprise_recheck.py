@@ -7,6 +7,7 @@ change does, and a person who is not an admin or a secondary refuses before anyt
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from dreamference.accounts.accounts_limiter import ACCOUNT_FAILURES, AccountsLim
 from dreamference.accounts.accounts_store import NO_PASSWORD_HASH, AccountsStore
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.admin.enterprise import AdminEnterprise
+from dreamference.config.config_path_resolver import ConfigPathResolver
 
 READS = ("node.sso.recheck.status", "node.sso.password-policy", "node.signing-key.status")
 CHANGES = (
@@ -167,6 +169,37 @@ def test_the_listing_reports_the_lock_the_service_set_and_an_unlock_clears_it(en
     assert next(user for user in users if user["username"] == "ana")["locked"] is True
     assert env.run("node.user.unlock", {"name": "ana"}, step_up=True)["ok"] is True
     assert locked_for(env, "ana") == 0
+
+
+@pytest.mark.parametrize("hourly", [False, True], ids=["address", "hourly"])
+@pytest.mark.parametrize("enabled", [False, True], ids=["off", "on"])
+def test_admin_lists_and_unlocks_the_configured_password_throttle(env, hourly, enabled):
+    config = ConfigPathResolver.user_path(env.home)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f"[accounts]\nshared_throttle = {str(enabled).lower()}\n")
+    store = env.open_store()
+    now = time.time()
+    with store.db:
+        if hourly:
+            store.db.executemany(
+                "INSERT INTO browser_password_failures VALUES (?, ?)", [("ana", now)] * 51
+            )
+        else:
+            store.db.execute(
+                "INSERT INTO browser_password_attempts VALUES (?, ?, ?, ?)",
+                ("ana", SOURCE, 0, now + 900),
+            )
+    assert store.password_sign_in("ana", "member-pass", SOURCE, shared=True)[1] > 0
+    users = env.run("node.user.list", {"sessions": False})["fields"]["users"]
+    ana = next(user for user in users if user["username"] == "ana")
+    assert ana["locked"] is enabled
+    assert (ana["lockedFor"] > 0) is enabled
+    assert env.run("node.user.unlock", {"name": "ana"}, step_up=True)["ok"] is True
+    assert locked_for(env, "ana") == 0
+    user, wait = store.password_sign_in("ana", "member-pass", SOURCE, shared=True)
+    assert (user is not None and wait == 0) is enabled
+    if not enabled:
+        assert wait > 0
 
 
 def test_a_good_password_clears_the_noted_lock(env):

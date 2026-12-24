@@ -20,15 +20,16 @@ export const MAX_OUTPUT = 16 * 1024 * 1024;
 export const REMOVED_CONFIG_ENV = ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT"];
 
 /** git's environment: never a prompt for credentials (a click must not hang), never a pager or an editor. */
-export function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function gitEnv(base: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   // No GIT_CONFIG_NOSYSTEM: the system config is trusted like the global one, since only an
   // administrator can write it (a per-user Git for Windows install keeps it in the user's own install
   // folder, the user's, not the checkout's); it carries Git for Windows' core.autocrlf=true and its
   // git-lfs filter, and a program it names loses to SAFE_CONFIG. No variable may move it or add config.
   const env: NodeJS.ProcessEnv = { ...base, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", PAGER: "cat", GIT_EDITOR: "true", LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0" };
-  delete env.GIT_EXTERNAL_DIFF;
-  for (const name of Object.keys(env)) {
-    if (REMOVED_CONFIG_ENV.includes(name) || name.startsWith("GIT_CONFIG_KEY_") || name.startsWith("GIT_CONFIG_VALUE_")) delete env[name];
+  for (const spelled of Object.keys(env)) {
+    // Windows has one variable for every spelling of a name, but this plain copy keeps the spelling it was set with.
+    const name = platform === "win32" ? spelled.toUpperCase() : spelled;
+    if (name === "GIT_EXTERNAL_DIFF" || REMOVED_CONFIG_ENV.includes(name) || name.startsWith("GIT_CONFIG_KEY_") || name.startsWith("GIT_CONFIG_VALUE_")) delete env[spelled];
   }
   // Empty, not deleted: core.gitProxy is first-value-wins, so only the variable outranks the checkout's own value.
   env.GIT_PROXY_COMMAND = "";

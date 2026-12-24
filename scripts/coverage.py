@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import posixpath
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -529,7 +530,7 @@ def recorded_path(raw: str) -> PurePosixPath:
     return path
 
 
-def llvm_files(data: dict) -> dict[PurePosixPath, dict]:
+def llvm_files(data: dict, source: PurePosixPath) -> dict[PurePosixPath, dict]:
     """Validate the coverage export and index its files by recording path."""
     exports = data["data"]
     if data["type"] != LLVM_EXPORT or not isinstance(exports, list) or len(exports) != 1:
@@ -540,7 +541,13 @@ def llvm_files(data: dict) -> dict[PurePosixPath, dict]:
     by_path = {}
     for record in records:
         raw = record["filename"]
-        filename = recorded_path(raw)
+        # `#[path = "../test_home.rs"]` is recorded as `<crate>/src/../test_home.rs`: shared test
+        # code outside the measured `src/`. A path that comes back into `src/` is still refused.
+        resolved = PurePosixPath(posixpath.normpath(raw.replace("\\", "/")))
+        if os.pardir not in resolved.parts and not resolved.is_relative_to(source):
+            filename = resolved
+        else:
+            filename = recorded_path(raw)
         if not filename.name or raw.endswith(("/", "\\", "/.", "\\.")):
             raise ValueError(f"expected a Rust report file path: {raw}")
         if filename in by_path:
@@ -556,7 +563,7 @@ def llvm_files(data: dict) -> dict[PurePosixPath, dict]:
 def rust_file_counts(data: dict, source: PurePosixPath, metric: str) -> list[dict]:
     """Extract source summaries for this crate, excluding other crates and tests."""
     files = []
-    for filename, record in llvm_files(data).items():
+    for filename, record in llvm_files(data, source).items():
         if filename.suffix != RUST_SUFFIX or not filename.is_relative_to(source):
             continue
         path = filename.relative_to(source)
@@ -814,9 +821,15 @@ def write_table(rows: list[dict], args: argparse.Namespace) -> None:
     """Print one tab-separated line per component."""
     metric_label = "Branches"
     if args.rust_json is not None and args.rust_metric == REGIONS:
-        metric_label = (
-            "Rust regions" if args.python_json is None else "Python branches / Rust regions"
-        )
+        # Only Rust has regions: the Python and TypeScript rows of the same column show branches.
+        languages = [
+            name
+            for name, given in (("Python", args.python_json), ("TypeScript", args.ts_json))
+            if given
+        ]
+        metric_label = "Rust regions"
+        if languages:
+            metric_label = f"{' and '.join(languages)} branches / {metric_label}"
     sys.stdout.write(
         f"Component\tReported files\tLines (covered/total)\t{metric_label} (covered/total)"
         "\tCan-it-fail (killed/sample)\n"

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, Fragment, useContext, useEffect, useState, type ReactNode } from "react";
 import { desktopMessages, type DesktopMessage } from "./desktopMessages";
 import {
   adminLanguageNames, adminLocale, adminLocaleAttributes, adminLocales, createAdminI18n, isAdminLocale,
@@ -17,11 +17,23 @@ export function desktopLabel(key: DesktopMessage, locale: AdminLocale | null): s
   return desktopMessages[locale ?? "en"][key];
 }
 
+/** A text with its `{name}` places filled in. */
+export function desktopLine(key: DesktopMessage, locale: AdminLocale | null, values: Record<string, string | number>): string {
+  return desktopLabel(key, locale).replace(/\{([A-Za-z]+)\}/g, (place, name: string) => String(values[name] ?? place));
+}
+
+/** A text whose `{name}` places hold elements (a bold word, a command in code letters). */
+export function withParts(text: string, parts: Record<string, ReactNode>): ReactNode {
+  return text.split(/\{([A-Za-z]+)\}/).map((piece, index) => <Fragment key={index}>{index % 2 ? parts[piece] : piece}</Fragment>);
+}
+
 export function useDesktopText() {
   const locale = useContext(DesktopLanguage);
   const admin = createAdminI18n(locale ?? "en");
   return {
+    locale,
     text: (key: DesktopMessage) => desktopLabel(key, locale),
+    line: (key: DesktopMessage, values: Record<string, string | number>) => desktopLine(key, locale, values),
     shared: (key: AdminMessage) => admin.t(key),
   };
 }

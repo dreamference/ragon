@@ -3,15 +3,18 @@
 import http.client
 import ipaddress
 import json
+import os
 import re
 import secrets
 import ssl
+import subprocess
 import sys
 import time
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Mapping
+from contextlib import closing, suppress
 from http import HTTPStatus
-from typing import Final
+from pathlib import Path
+from typing import ClassVar, Final
 
 from dreamference.accounts.accounts_secondary import (
     CA_PATH,
@@ -21,23 +24,34 @@ from dreamference.accounts.accounts_secondary import (
     AccountsSecondary,
 )
 from dreamference.config.ports import DEFAULT_MODEL_PORT
+from dreamference.node.cluster_name import ClusterName
 from dreamference.node.join_transport import (
     ALPHABET,
     CODE_GROUPS,
     GROUP_LEN,
+    PAIRING_COMPLETE_PATH,
+    PAIRING_PREPARE_PATH,
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
 )
+from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_advertiser import NodeAdvertiser
+from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID, NodePairing
+from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_service_file import CLUSTER_RECORD
 from dreamference.node.node_settings import (
     NODE_PAIRING_V2,
     ROLE_PRIMARY,
     ROLE_SECONDARY,
+    UNPAIRED,
     NodeSettings,
 )
+from dreamference.node.pairing_completion import TERMINAL_REFUSALS, PairingCompletion
 from dreamference.node.pairing_requests import PENDING_TTL_S
+from dreamference.node.primary_link import PrimaryLink, Wire
+from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 DNS_NAME: Final = re.compile(
@@ -52,34 +66,69 @@ MAX_PORT: Final = 65535
 PENDING: Final = "pending"
 APPROVED: Final = "approved"
 REQUEST_MISSING: Final = "request_missing"
-Wire = Callable[[str, str, dict[str, str]], tuple[int, dict[str, object]]]
+CANCELLED: Final = "Pairing request cancelled."
+UNREADABLE: Final = (
+    "Could not read the pairing request. Any pending request will expire on the primary."
+)
+# The primary finds this node, logs in to it over SSH and signs its certificate before it answers.
+COMPLETE_TIMEOUT_S: Final = 60.0
+HOST_KEY_TYPE: Final = "ssh-ed25519"
+HOST_KEY_PATH: Final = Path("/etc/ssh/ssh_host_ed25519_key.pub")
+KEYSCAN: Final = ("ssh-keyscan", "-T", "5", "-t", "ed25519", "127.0.0.1")
+HOST_KEY_FIELDS: Final = 2
+NO_SSH_SERVER: Final = (
+    "The primary finishes a pairing over SSH, and this machine has no SSH server with an Ed25519 "
+    "host key. Install one (`sudo apt install openssh-server`), then try again.\n"
+)
+REFUSED: Final = "The primary refused the pairing request."
+# The other client says the same (pairing_request.rs, KEY_GONE; a test compares them).
+KEY_GONE: Final = (
+    "The primary has used this approval, but its SSH key is no longer on this machine. "
+    "That request is closed here. To pair again, run `{command}`."
+)
+# What `node request --installer` answers when this is to be the first machine after all (FRONTDOOR R2).
+FIRST_MACHINE: Final = 4
+# The words of contracts/install-question.json, which every installer shows (a test compares them).
+FOUND: Final = "Primaries on this network:"
+NONE_FOUND: Final = (
+    "No primary was found on this network. "
+    "A first machine is listed once its first account is made."
+)
+OFFER_FIRST: Final = "Make this the first machine instead? [Y/n] "
+Choice = tuple[str, int, str | None]
+Opened = tuple[PrimaryLink, Choice, dict[str, str], str]
 
 
 class SecondaryPairing:
-    """Selects a primary and waits for the admin's decision in the terminal."""
+    """Selects a primary, waits for the admin's decision and finishes the pairing."""
+
+    command: ClassVar[str] = "ragon-admin node request"  # what a stopped user runs again
+    refused: ClassVar[str] = REFUSED
 
     @classmethod
-    def run(cls, installer: bool = False) -> int:
-        """Runs the request prompt, returning zero on approval or an installer skip."""
+    def _again(cls) -> str:
+        return f"run `{cls.command}` again to finish it."
+
+    @classmethod
+    def run(cls, installer: bool = False, address: str | None = None) -> int:
+        """Runs the request prompt, returning zero only once this node is a member.
+
+        Args:
+            installer: The installer runs it, after the answer "Add to my cluster". With no primary
+                found it offers to make this the first machine, and returns `FIRST_MACHINE` for yes.
+            address: The primary's host name or address; asked for when None.
+        """
         node_id = NodeIdentity.read()
-        if problem := cls._unavailable(node_id):
-            if not installer:
-                sys.stdout.write(problem + "\n")
-            return int(not installer)
+        record = SecondaryPairingRecord.read(node_id)
+        if problem := cls._unavailable(node_id, record):
+            sys.stdout.write(problem + "\n")
+            return 1
         assert node_id is not None
 
+        if record is not None and (finished := cls._resume(record)) is not None:
+            return finished
         try:
-            if installer and input(
-                "Request pairing with an existing primary? [y/N] "
-            ).strip().lower() not in ("y", "yes"):
-                return 0
-            choice = cls._choose(NodeAdvertiser.pairing_primaries())
-            if choice is None:
-                return 0
-            call = cls._connect(*choice)
-            public_key = NodePairing.ensure_key()
-            if not public_key:
-                raise OSError("no public key")
+            opened = cls._open(node_id, installer, address)
         except (EOFError, KeyboardInterrupt):
             sys.stdout.write("\nPairing cancelled.\n")
             return 130
@@ -88,23 +137,82 @@ class SecondaryPairing:
                 "Could not verify the primary or prepare the secondary's pairing key.\n"
             )
             return 1
-        return cls._request(call, node_id, public_key)
+        return opened if isinstance(opened, int) else cls._request(*opened)
 
-    @staticmethod
-    def _unavailable(node_id: str | None) -> str:
+    @classmethod
+    def _open(cls, node_id: str, installer: bool, address: str | None) -> int | Opened:
+        """Asks for the primary and checks both ends; an exit code when there is nothing to send."""
+        primaries = [] if address else NodeAdvertiser.pairing_primaries()
+        if installer and not address and not primaries:
+            sys.stdout.write(NONE_FOUND + "\n")
+            if input(OFFER_FIRST).strip().lower() in ("", "y", "yes"):
+                # Keep the answer distinguishable from a join stopped before `node wait`.
+                NodeSettings.write_value(UNPAIRED, False)
+                return FIRST_MACHINE
+        host_key = cls._host_key()
+        if host_key is None:
+            sys.stdout.write(NO_SSH_SERVER)
+            return 1
+        choice: Choice | None = (
+            (address, DEFAULT_MODEL_PORT, None) if address else cls._choose(primaries)
+        )
+        if choice is None:
+            return int(installer)
+        link = cls._connect(*choice)
+        public_key = NodePairing.ensure_key()
+        if not public_key:
+            raise OSError("no public key")
+        return link, choice, {"node_id": node_id, "public_key": public_key}, host_key
+
+    @classmethod
+    def _unavailable(cls, node_id: str | None, record: SecondaryPairingRecord | None) -> str:
         if not NodeSettings.features()[NODE_PAIRING_V2]:
             return "Node pairing requests are switched off."
-        if not node_id or NodeSettings.role() in (ROLE_PRIMARY, ROLE_SECONDARY):
+        # Stopped after the last step but one: this node follows the primary of its open request.
+        finishing = record is not None and NodeSettings.pinned_primary() == record.primary_id
+        if not node_id or (NodeSettings.role() in (ROLE_PRIMARY, ROLE_SECONDARY) and not finishing):
             return "Pairing requires an installed node without a primary or its own accounts."
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             return "Open a terminal to request pairing."
         return ""
 
+    @staticmethod
+    def _host_key() -> str | None:
+        """The Ed25519 key this machine's SSH server shows, or the one it is configured with."""
+        try:
+            scan = subprocess.run(KEYSCAN, capture_output=True, text=True, check=False).stdout
+        except OSError:
+            scan = ""
+        shown = [line.partition(" ")[2] for line in scan.splitlines()]
+        with suppress(OSError, ValueError):
+            shown.append(HOST_KEY_PATH.read_text(encoding="utf-8"))
+        for line in shown:
+            parts = line.split()
+            if len(parts) >= HOST_KEY_FIELDS and parts[0] == HOST_KEY_TYPE:
+                return " ".join(parts[:HOST_KEY_FIELDS])
+        return None
+
+    @staticmethod
+    def _account() -> str:
+        """The account whose authorized keys the pairing writes, whatever the environment says."""
+        import pwd  # Not on Windows, which reads this module in the tests only.
+
+        return pwd.getpwuid(os.getuid()).pw_name
+
+    @staticmethod
+    def _overlay_name(node_id: str) -> str:
+        """The name under which a primary on another network reaches this node, if it has one."""
+        from dreamference.remote.remote_settings import RemoteSettings
+
+        return RemoteSettings.held_overlay_name(node_id, RemoteSettings.read()) or ""
+
     @classmethod
-    def _choose(cls, primaries: list[dict[str, str]]) -> tuple[str, int, str | None] | None:
+    def _choose(cls, primaries: list[dict[str, str]]) -> Choice | None:
+        if primaries:
+            sys.stdout.write(FOUND + "\n")
         for index, advert in enumerate(primaries, 1):
             # Service names are network data. Do not allow terminal control characters.
-            label = "".join(char for char in advert["name"] if char.isprintable())
+            label = "".join(char for char in NodeBrowser.title(advert) if char.isprintable())
             address = "".join(char for char in advert["address"] if char.isprintable())
             sys.stdout.write(f"  {index}. {label} ({address})\n")
         while True:
@@ -152,8 +260,9 @@ class SecondaryPairing:
         fields: dict[str, str] | None = None,
     ) -> tuple[int, bytes]:
         # A direct connection follows no redirects and ignores proxy environment variables.
+        timeout = COMPLETE_TIMEOUT_S if path == PAIRING_COMPLETE_PATH else FETCH_TIMEOUT_S
         with closing(
-            http.client.HTTPSConnection(address, port, timeout=FETCH_TIMEOUT_S, context=context)
+            http.client.HTTPSConnection(address, port, timeout=timeout, context=context)
         ) as connection:
             body = json.dumps(fields).encode() if fields is not None else None
             connection.request(
@@ -173,7 +282,9 @@ class SecondaryPairing:
         return decoded
 
     @classmethod
-    def _connect(cls, address: str, port: int, expected_id: str | None) -> Wire:
+    def _connect(
+        cls, address: str, port: int, expected_id: str | None, expected_ca: str | None = None
+    ) -> PrimaryLink:
         if not cls._valid_address(address) or not 1 <= port <= MAX_PORT:
             raise ValueError("invalid primary address")
         pinned = AccountsSecondary.ca_path(expected_id) if expected_id else None
@@ -195,6 +306,8 @@ class SecondaryPairing:
         context.check_hostname = False  # The CA belongs to one node, including at a typed IP.
         context.load_verify_locations(cadata=der)
         fingerprint = ModelGateTls.fingerprint(ssl.DER_cert_to_PEM_cert(der).encode("ascii"))
+        if expected_ca is not None and fingerprint != expected_ca:
+            raise OSError("primary CA changed since the request")
         status, raw = cls._send(address, port, context, "GET", INFO_PATH)
         info = cls._object(raw)
         node = info.get("node_id")
@@ -212,24 +325,26 @@ class SecondaryPairing:
             raise OSError("primary CA changed")
 
         def call(method: str, path: str, fields: dict[str, str]) -> tuple[int, dict[str, object]]:
-            result, data = cls._send(address, port, context, method, path, fields)
+            result, data = cls._send(address, port, context, method, path, fields or None)
             return result, cls._object(data)
 
-        return call
+        return PrimaryLink(node, fingerprint, call)
 
     @classmethod
-    def _request(cls, call: Wire, node_id: str, public_key: str) -> int:
-        receipt = {"receipt": secrets.token_hex(32)}
-        deadline = time.monotonic() + PENDING_TTL_S
-        display = ""
+    def _request(
+        cls,
+        link: PrimaryLink,
+        choice: Choice,
+        identity: dict[str, str],
+        host_key: str,
+    ) -> int:
+        receipt = secrets.token_hex(32)
         try:
-            status, answer = call(
-                "POST",
-                PAIRING_REQUESTS_PATH,
-                {**receipt, "node_id": node_id, "public_key": public_key},
+            status, answer = link.call(
+                "POST", PAIRING_REQUESTS_PATH, {"receipt": receipt, **identity}
             )
             if status != HTTPStatus.CREATED:
-                sys.stdout.write("The primary refused the pairing request.\n")
+                sys.stdout.write(cls.refused + "\n")
                 return 1
             code = answer.get("code")
             request_id = answer.get("id")
@@ -240,48 +355,249 @@ class SecondaryPairing:
                 or not CODE.fullmatch(code)
             ):
                 raise ValueError("invalid pending pairing response")
-            display = f"Comparison code: {code} (Ctrl-C to cancel)"
-            sys.stdout.write("Waiting for admin approval.\n" + display)
-            sys.stdout.flush()
-            result = cls._wait(call, receipt, deadline, request_id, code)
-        except KeyboardInterrupt:
-            result = cls._cancel(call, receipt)
-        except (OSError, ValueError, http.client.HTTPException):
-            result = (
-                "Could not read the pairing request. Any pending request will expire on the primary.",
-                1,
+            record = SecondaryPairingRecord(
+                address=choice[0],
+                port=choice[1],
+                primary_id=link.node,
+                ca_fingerprint=link.ca_fingerprint,
+                request_id=request_id,
+                receipt=receipt,
+                host_key=host_key,
+                ssh_user=cls._account(),
+                overlay_name=cls._overlay_name(identity["node_id"]),
+                **identity,
             )
-        finally:
-            if display:
-                sys.stdout.write("\r" + " " * len(display) + "\r")
-        message, exit_code = result
-        sys.stdout.write(message + "\n")
-        return exit_code
+            # Before the wait: a closed terminal does not lose an approval that comes later.
+            record.save()
+        except KeyboardInterrupt:
+            return cls._say(cls._cancel(link.call, {"receipt": receipt}))
+        except (OSError, ValueError, http.client.HTTPException):
+            return cls._say((UNREADABLE, 1))
+        return cls._decide(link.call, record, code)
 
     @staticmethod
-    def _wait(
-        call: Wire, receipt: dict[str, str], deadline: float, request_id: str, code: str
-    ) -> tuple[str, int]:
+    def _say(result: tuple[str, int]) -> int:
+        sys.stdout.write(result[0] + "\n")
+        return result[1]
+
+    @classmethod
+    def _decide(cls, call: Wire, record: SecondaryPairingRecord, code: str) -> int:
+        """Shows the code until the admin decides, then finishes an approved pairing."""
+        receipt = {"receipt": record.receipt}
+        display = f"Comparison code: {code} (Ctrl-C to cancel)"
+        sys.stdout.write("Waiting for admin approval.\n" + display)
+        sys.stdout.flush()
+        try:
+            message, exit_code, closed = cls._wait(call, record, code)
+        except KeyboardInterrupt:
+            message, exit_code = cls._cancel(call, receipt)
+            closed = message == CANCELLED
+        except (OSError, ValueError, http.client.HTTPException):
+            message, exit_code, closed = UNREADABLE, 1, False
+        finally:
+            sys.stdout.write("\r" + " " * len(display) + "\r")
+        cls._say((message, exit_code))
+        if exit_code == 0:
+            return cls._finish(call, record)
+        if closed:
+            SecondaryPairingRecord.clear()
+        return exit_code
+
+    @classmethod
+    def _resume(cls, record: SecondaryPairingRecord) -> int | None:
+        """Goes on with this node's open request; None when it is over and a new one may start."""
+        sys.stdout.write(f"Continuing the pairing request sent to {record.address}.\n")
+        try:
+            call = cls._connect(
+                record.address, record.port, record.primary_id, record.ca_fingerprint
+            ).call
+            status, answer = call("POST", PAIRING_STATUS_PATH, {"receipt": record.receipt})
+        except KeyboardInterrupt:
+            return cls._say(("\nStopped. The request stays open: " + cls._again(), 130))
+        except (OSError, ValueError, http.client.HTTPException):
+            message = (
+                "The primary did not answer as before. When it is back, "
+                + cls._again()
+                + " To start "
+                f"over instead, delete {SecondaryPairingRecord.path()}."
+            )
+            return cls._say((message, 1))
+        if cls._missing(status, answer):
+            return cls._over(call, record)
+        return cls._go_on(call, record, status, answer)
+
+    @classmethod
+    def _over(cls, call: Wire, record: SecondaryPairingRecord) -> int | None:
+        """The primary keeps the request no longer: this node joined earlier, or it expired."""
+        if NodeSettings.pinned_primary() == record.primary_id:
+            try:
+                left = NodeAdminRuntime.unfollow_without_key(
+                    record.primary_id, lambda: not NodeServe.lets_in(record.primary_id)
+                )
+            except (OSError, ValueError) as error:
+                return cls._say((cls._not_finished(error), 1))
+            if not left:
+                SecondaryPairingRecord.clear()
+                return cls._say((cls._joined(record), 0))
+        # Refused now, which also takes back a key that an earlier attempt staged here.
+        cls._finish(call, record, quiet=True)
+        SecondaryPairingRecord.clear()
+        sys.stdout.write("That request expired.\n")
+        return None
+
+    @classmethod
+    def _go_on(
+        cls, call: Wire, record: SecondaryPairingRecord, status: int, answer: dict[str, object]
+    ) -> int:
+        code = answer.get("code")
+        if status == HTTPStatus.OK and answer.get("id") == record.request_id:
+            if answer.get("status") == APPROVED:
+                return cls._finish(call, record)
+            if isinstance(code, str) and CODE.fullmatch(code):
+                return cls._decide(call, record, code)
+        if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+            return cls._say(
+                (f"The primary is not ready (status {status}). Please " + cls._again(), 1)
+            )
+        SecondaryPairingRecord.clear()
+        return cls._say((cls.refused, 1))
+
+    @staticmethod
+    def _joined(record: SecondaryPairingRecord) -> str:
+        return f"This machine is now a member. Its primary is {record.address}."
+
+    @classmethod
+    def _finish(cls, call: Wire, record: SecondaryPairingRecord, *, quiet: bool = False) -> int:
+        """Makes this node a member of the primary that approved it, or says what is missing."""
+        answered: list[tuple[str, int]] = []
+
+        def post(path: str, fields: Mapping[str, str]) -> tuple[int, Mapping[str, object]]:
+            status, answer = call("POST", path, dict(fields))
+            answered.append((path, status))
+            return status, answer
+
+        completion = PairingCompletion(record.primary_id, post)
+        try:
+            joined = completion.complete(
+                request_id=record.request_id,
+                receipt=record.receipt,
+                public_key=record.public_key,
+                host_key=record.host_key,
+                ssh_user=record.ssh_user,
+                overlay_name=record.overlay_name or None,
+            )
+            if joined:
+                result = cls._joined(record), 0
+            elif completion.key_gone:
+                result = KEY_GONE.format(command=cls.command), 1
+            else:
+                result = cls._unfinished(answered, record), 1
+            if joined:
+                with suppress(OSError):  # The membership stands without the name.
+                    cls._remember_cluster(call, record.primary_id)
+        except KeyboardInterrupt:
+            result = ("\nStopped. The approval stands: " + cls._again(), 130)
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            result = cls._not_finished(error), 1
+        if (
+            result[1] == 0
+            or completion.key_gone
+            or (answered and answered[-1][1] in TERMINAL_REFUSALS)
+        ):
+            SecondaryPairingRecord.clear()
+        return result[1] if quiet else cls._say(result)
+
+    @classmethod
+    def _not_finished(cls, error: Exception) -> str:
+        reason = "".join(char for char in str(error) if char.isprintable())
+        return (
+            f"The pairing is not finished ({reason or type(error).__name__}). Please "
+            + cls._again()
+        )
+
+    @classmethod
+    def _unfinished(cls, answered: list[tuple[str, int]], record: SecondaryPairingRecord) -> str:
+        """Names what failed and how to go on, from the last answer of the primary."""
+        if not answered:  # PairingCompletion asked nothing: the obstacle is on this machine
+            return (
+                "This machine cannot join that primary: it already has another one, or its own "
+                "key cannot be read. Check `ragon-admin node status`; then " + cls._again()
+            )
+        path, status = answered[-1]
+        if status in TERMINAL_REFUSALS:
+            return (
+                "The primary no longer accepts this approval; it is valid for ten minutes. Run "
+                f"`{cls.command}` again to send a new request."
+            )
+        if status == HTTPStatus.CONFLICT and path == PAIRING_PREPARE_PATH:
+            return (
+                "The primary still lists this machine from an earlier pairing. On the primary, run "
+                f"`ragon-admin node remove {record.node_id} --local-only`; then, here, "
+                + cls._again()
+            )
+        if status == HTTPStatus.CONFLICT:
+            return (
+                "The primary could not log in to this machine over SSH. Check that the SSH server "
+                "runs here on port 22 and that the primary's network reaches it; then "
+                + cls._again()
+            )
+        if status == HTTPStatus.OK:
+            return (
+                "The primary accepted this machine, but its key or its settings could not be stored "
+                "here. Check that ~/.ssh and ~/.config/dreamference can be written; then "
+                + cls._again()
+            )
+        return f"The primary could not finish the pairing (status {status}). Please " + cls._again()
+
+    @staticmethod
+    def _remember_cluster(call: Wire, primary_id: str) -> None:
+        """Keeps the name of the cluster just joined.
+
+        The primary tells it over the verified connection. One of an earlier release does not; its
+        name is then the one it advertises on this network.
+        """
+        with suppress(OSError, ValueError, http.client.HTTPException):
+            status, info = call("GET", INFO_PATH, {})
+            if status == HTTPStatus.OK and info.get("node_id") == primary_id:
+                ClusterName.remember(info.get(CLUSTER_RECORD))
+                if ClusterName.remembered():
+                    return
+        for advert in NodeAdvertiser.pairing_primaries():
+            if advert["node"] == primary_id:
+                ClusterName.remember(advert.get(CLUSTER_RECORD))
+                return
+        ClusterName.remember(None)
+
+    @staticmethod
+    def _missing(status: int, answer: dict[str, object]) -> bool:
+        error = answer.get("error")
+        return (
+            status == HTTPStatus.NOT_FOUND
+            and isinstance(error, dict)
+            and error.get("code") == REQUEST_MISSING
+        )
+
+    @classmethod
+    def _wait(cls, call: Wire, record: SecondaryPairingRecord, code: str) -> tuple[str, int, bool]:
+        """Polls until the admin decides: the message, the exit code, whether the request is over."""
+        deadline = time.monotonic() + PENDING_TTL_S
         while (remaining := deadline - time.monotonic()) > 0:
             time.sleep(min(POLL_S, remaining))
             try:
-                status, answer = call("POST", PAIRING_STATUS_PATH, receipt)
+                status, answer = call("POST", PAIRING_STATUS_PATH, {"receipt": record.receipt})
             except (OSError, http.client.HTTPException):
                 continue
-            error = answer.get("error")
-            if (
-                status == HTTPStatus.NOT_FOUND
-                and isinstance(error, dict)
-                and error.get("code") == REQUEST_MISSING
-            ):
+            if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+                continue
+            if cls._missing(status, answer):
                 break
-            if status != HTTPStatus.OK or answer.get("id") != request_id:
-                return "The primary refused the pairing request.", 1
+            if status != HTTPStatus.OK or answer.get("id") != record.request_id:
+                return cls.refused, 1, True
             if answer.get("status") == APPROVED:
-                return "Pairing request approved.", 0
+                return "Pairing request approved.", 0, False
             if answer.get("status") != PENDING or answer.get("code") != code:
-                return "The primary returned an invalid pairing status.", 1
-        return "Pairing request expired.", 1
+                return "The primary returned an invalid pairing status.", 1, True
+        return "Pairing request expired.", 1, True
 
     @staticmethod
     def _cancel(call: Wire, receipt: dict[str, str]) -> tuple[str, int]:
@@ -290,5 +606,5 @@ class SecondaryPairing:
         except (OSError, ValueError, http.client.HTTPException, KeyboardInterrupt):
             return "Stopped waiting. The primary did not confirm cancellation.", 130
         if status == HTTPStatus.OK:
-            return "Pairing request cancelled.", 130
+            return CANCELLED, 130
         return "Stopped waiting. The primary did not confirm cancellation.", 130

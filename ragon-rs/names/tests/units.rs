@@ -24,7 +24,7 @@ fn name_errors_are_told_apart_and_the_squashed_form_is_reserved() {
     assert_eq!(check_name("g-i-t-h-u-b"), Err(NameError::Reserved));
     assert_eq!(check_name("git-hub"), Err(NameError::Reserved));
     assert_eq!(check_name("ragon-admin"), Err(NameError::Reserved));
-    assert_eq!(check_name("ragon-x"), Ok(()));
+    assert_eq!(check_name("ragon-x"), Err(NameError::Reserved));
     assert_eq!(check_name("a-b"), Ok(()));
     assert_eq!(check_name(&"a".repeat(32)), Ok(()));
     // Every reserved word is itself a refused name when it has a legal length.
@@ -83,13 +83,14 @@ fn counters_count_inside_the_window_and_bound_one_subject() {
     let mut c = Counters::default();
     let accepted = (0..9000).filter(|_| c.add(Kind::KeyRequest, "k", 50, 10)).count();
     assert_eq!(accepted, 8192);
-    // A full table drops expired subjects before it refuses a new one.
+    // A full table drops expired subjects before it refuses a new one (one of the two slots is kept for
+    // request logs).
     let mut c = Counters::default();
-    assert!(c.add(Kind::AddrRequest, "old", 0, 1));
-    assert!(!c.add(Kind::AddrRequest, "new", 10, 1), "still inside the day");
-    assert!(c.add(Kind::AddrRequest, "new", DAY + 1, 1));
+    assert!(c.add(Kind::KeyRequest, "old", 0, 2));
+    assert!(!c.add(Kind::KeyRequest, "new", 10, 2), "still inside the day");
+    assert!(c.add(Kind::KeyRequest, "new", DAY + 1, 2));
     assert_eq!(c.subjects(), 1);
-    assert!(c.add(Kind::AddrRequest, "new", DAY + 2, 1), "an existing subject is never refused for the table size");
+    assert!(c.add(Kind::KeyRequest, "new", DAY + 2, 2), "an existing subject is never refused for the table size");
 }
 
 #[test]

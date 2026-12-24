@@ -5,6 +5,7 @@ import { en } from "./english";
 import { askAnchor, type AskAnchor } from "./ask/anchors";
 import { fieldKey } from "./help/helpText";
 import { Help } from "./help/Help";
+import { nodeCommand } from "./nodeCommands";
 import { AdminAnswerError, AskAdvisorError, AskModeUnknownError, InsecureOriginError, inputRisk, needsStepUp, typedNodeName, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
 // The last control focused at all and the last one outside a dialog: a dialog that appears after a wait
@@ -429,12 +430,37 @@ export function Field({ id: given, kind, label, value, picks, update, error, hel
     onChange={event => update(range ? numberInput(event.target) : event.target.value === "" ? undefined : event.target.value)} />);
 }
 
-export function ActionForm({ action, node, session, transport, openJob, unanchored }: {
+/** What to type on the node, in place of the form of an action the web server refuses (nodeCommands.ts). */
+export function NodeCommand({ action, label = action.label, node, command, unanchored }: {
+  action: Pick<Action, "id" | "area" | "label">; label?: string; node: NodeInfo; command: string; unanchored?: boolean;
+}) {
+  return <section className="admin-action" data-admin-command={action.id} {...(unanchored ? {} : askAnchor(action.area, action.id))}>
+    <OnceValueRow label={translate(label)} value={command} />
+    <p>{en.typeOnNode(node.name)}</p>
+  </section>;
+}
+
+interface ActionFormProps {
   action: Action; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
   /** A second form of an action already anchored on the page (Restart beside Start): no Ask anchors, so the
    * action's destination stays one control. */
   unanchored?: boolean;
-}) {
+  /** Validated inputs supplied by a page for an action with no editable fields. */
+  fixedInputs?: Inputs;
+}
+
+export function ActionForm(props: ActionFormProps) {
+  const command = nodeCommand(props.action);
+  if (command === undefined) return <RunnableForm {...props} />;
+  const { action, node, unanchored, fixedInputs } = props;
+  // Fixed inputs are part of what the person types, and their effect is said here: no dialog follows.
+  return <>
+    <NodeCommand {...{ action, node, unanchored }} command={fixedInputs ? action.command(fixedInputs) : command} />
+    {fixedInputs && <p>{action.effect(node.name, fixedInputs)}</p>}
+  </>;
+}
+
+function RunnableForm({ action, node, session, transport, openJob, unanchored, fixedInputs }: ActionFormProps) {
   const anchorOf = (id: string) => unanchored ? {} : askAnchor(action.area, id);
   const [inputs, setInputs] = useState<Inputs>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -508,12 +534,13 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
       }
       setSummary("");
       setNotDone(false);
-      const values = { ...inputs };
+      const values = { ...inputs, ...fixedInputs };
       for (const [key, field] of Object.entries(action.inputs)) {
         if (field.kind === "bool" && values[key] === undefined) values[key] = false;
       }
       const request = { action: action.id, node: node.id, inputs: values };
-      if (inputRisk(action, inputs) === "risky" || inputRisk(action, inputs) === "danger") setPending(request);
+      const risk = inputRisk(action, values);
+      if (risk === "risky" || risk === "danger") setPending(request);
       else void run(request);
     }}>
       {Object.entries(action.inputs).map(([key, field]) => <Field key={key} id={`${base}-${key}`} {...field} value={inputs[key]}
@@ -539,13 +566,14 @@ export function ActionForm({ action, node, session, transport, openJob, unanchor
             return next;
           });
         }} />)}
-      <button {...anchorOf(action.id)} className={inputRisk(action, inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{translate(action.label)}</button>
+      <button {...anchorOf(action.id)} className={inputRisk(action, fixedInputs ?? inputs) === "danger" ? "danger-button" : undefined} disabled={busy || greyed}>{translate(action.label)}</button>
     </form>
-    <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
+    <details><summary>{en.command}</summary><code>{action.command(fixedInputs ?? Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : Array.isArray(value) ? value : typeof value === "object" ? "<file>" : value])
     ))}</code></details>
     {summary && <p role={notDone ? "alert" : "status"}>{summary}{notDone && summary !== en.fieldCheck && <> {en.notDone}</>}</p>}
     {pending && <Confirmation action={action} inputs={pending.inputs} node={node} accounts={session.accounts} stepUp={required}
+      details={fixedInputs && <p><code>{action.command(pending.inputs)}</code></p>}
       refused={refused} close={() => { setPending(undefined); setRequired(false); setRefused(undefined); }}
       confirm={(proof, typed) => void run(typed !== undefined && typedNodeName(action.id, pending.inputs) ? { ...pending, nodeName: typed } : pending,
         required || inputRisk(action, pending.inputs) === "danger" ? proof : undefined)} />}

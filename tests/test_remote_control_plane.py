@@ -1,21 +1,33 @@
 """The control plane's seams and refusals (specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §2).
 
-Nothing here reaches Docker, systemd or a socket: `subprocess.run`, the HTTPS connection and
-`socket.create_connection` are replaced, and the node's folder is the test's own HOME.
+The node's folder is the test's own HOME. The management client and CLI also run against
+a disposable loopback TLS fixture. No test reaches Docker or systemd.
 """
 
+import contextlib
 import http.client
 import json
+import secrets
+import shutil
+import socket
 import ssl
 import stat
 import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+import dreamference.remote.remote_control_plane as control_plane_module
+from dreamference.config import container_restart
 from dreamference.remote import RemoteControlPlane, RemoteSettings
+from dreamference.remote.remote_box import RemoteBox
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+from dreamference.remote.remote_tunnel import RemoteTunnel
 
 BOX = "remote.example.org"
+NODE_ID = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
 
 
 def _done(argv, out="", code=0, err=""):
@@ -222,7 +234,13 @@ def test_a_restart_that_docker_refuses_is_false(monkeypatch):
     assert RemoteControlPlane.restart() is False
 
 
-def test_the_geolocation_fetch_runs_on_the_default_bridge_without_a_setup_token(monkeypatch):
+@pytest.mark.parametrize("recorded", [False, True])
+def test_the_geolocation_fetch_runs_on_the_default_bridge_without_a_setup_token(
+    monkeypatch, tmp_path, recorded
+):
+    if recorded:  # update rollback is set up (#1566)
+        (tmp_path / "record.json").touch()
+    monkeypatch.setattr(container_restart, "STATE", tmp_path)
     calls = _commands(monkeypatch)
     ready = iter([False, True, True])
     monkeypatch.setattr(
@@ -234,6 +252,7 @@ def test_the_geolocation_fetch_runs_on_the_default_bridge_without_a_setup_token(
     assert run[run.index("--network") + 1] == "bridge"
     assert "--ip" not in run and "-p" not in run and "NB_SETUP_PAT_ENABLED=true" not in run
     assert run[run.index("--restart") + 1] == "no"
+    assert not any("ragon.restart" in word for word in run), "nobody starts this one again"
     assert calls[-1][:3] == ["docker", "rm", "-f"], "the container is removed once the files are in"
 
 
@@ -432,3 +451,388 @@ def test_a_rewrite_without_the_secret_or_the_store_key_writes_nothing():
     RemoteSettings.write_private("relay-secret", "s")
     assert RemoteControlPlane.rewrite_config(BOX) is False
     assert not RemoteSettings.path("server", "config.yaml").exists()
+
+
+class _StandInPeer:
+    """Disposable loopback TCP listener representing a joined peer's live session."""
+
+    def __init__(self, name: str, domain: str = "netbird.selfhosted"):
+        self.name = name
+        self.dns_label = f"{name}.{domain}"
+        self._sock: socket.socket | None = socket.socket()
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(16)
+        self.port = int(self._sock.getsockname()[1])
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        assert self._sock is not None
+        self._sock.settimeout(0.1)
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            conn.close()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._sock is not None:
+            with contextlib.suppress(OSError):
+                self._sock.close()
+            self._sock = None
+        self._thread.join(timeout=5)
+
+
+class _RunningControlPlane:
+    """Disposable loopback TLS management server backed by live peer probes."""
+
+    def __init__(self, dns_name: str, *, probe_peers: bool = True, stored_connected: bool = True):
+        assert RemoteCertificateAuthority.ensure(dns_name)
+        issued = RemoteCertificateAuthority.issue("control-plane", [dns_name])
+        assert issued is not None
+        cert_path, key_path = issued
+        self.dns_name = dns_name
+        self.token = "tok-" + secrets.token_hex(8)
+        self.probe_peers = probe_peers
+        self.stored_connected = stored_connected
+        self._lock = threading.Lock()
+        self._setup_keys: dict[str, str] = {}
+        self._peers: dict[str, dict] = {}
+        tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+        self._server = HTTPServer(("127.0.0.1", 0), self._make_handler())
+        self.port = int(self._server.server_address[1])
+        self._server.socket = tls_ctx.wrap_socket(self._server.socket, server_side=True)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @staticmethod
+    def _probe_port(port: int) -> bool:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+                return True
+        except OSError:
+            return False
+
+    def join_peer(self, setup_key: str, peer: _StandInPeer, os_name: str = "Linux") -> dict:
+        context = ssl.create_default_context(
+            cafile=str(RemoteCertificateAuthority.ca_certificate())
+        )
+        conn = RemoteControlPlane._Connection(self.port, self.dns_name, context, timeout=5.0)
+        try:
+            conn.request(
+                "POST",
+                "/api/peers/join",
+                body=json.dumps(
+                    {
+                        "setup_key": setup_key,
+                        "name": peer.name,
+                        "dns_label": peer.dns_label,
+                        "port": peer.port,
+                        "os": os_name,
+                    }
+                ),
+                headers={"Content-Type": "application/json"},
+            )
+            reply = conn.getresponse()
+            raw = reply.read()
+        finally:
+            conn.close()
+        assert reply.status == 200, raw
+        return json.loads(raw)
+
+    def handle_get_peers(self, authorized: bool) -> tuple[int, object]:
+        if not authorized:
+            return 401, {"error": "unauthorized"}
+        with self._lock:
+            entries = [dict(entry) for entry in self._peers.values()]
+        reported = []
+        for entry in entries:
+            port = entry.pop("port")
+            live = self._probe_port(port) if self.probe_peers else bool(entry.get("connected"))
+            entry["connected"] = live
+            if live:
+                entry["last_seen"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            reported.append(entry)
+        return 200, reported
+
+    def handle_post(self, path: str, body: dict, authorized: bool) -> tuple[int, object]:
+        if path == "/api/setup-keys":
+            if not authorized:
+                return 401, {"error": "unauthorized"}
+            key = "nbk-" + secrets.token_hex(8)
+            with self._lock:
+                self._setup_keys[key] = str(body.get("name") or "")
+            return 200, {"key": key}
+        if path == "/api/peers/join":
+            key = str(body.get("setup_key") or "")
+            with self._lock:
+                if key not in self._setup_keys:
+                    return 403, {"error": "invalid setup key"}
+                del self._setup_keys[key]
+                peer_id = f"peer-{len(self._peers) + 1}"
+                record = {
+                    "id": peer_id,
+                    "name": body["name"],
+                    "dns_label": body["dns_label"],
+                    "port": int(body["port"]),
+                    "connected": self.stored_connected,
+                    "os": body.get("os", "Linux"),
+                    "last_seen": "2026-01-01T00:00:00Z",
+                }
+                self._peers[peer_id] = record
+            return 200, {"id": peer_id, "dns_label": record["dns_label"]}
+        return 404, {"error": "not found"}
+
+    def _make_handler(self) -> type[BaseHTTPRequestHandler]:
+        plane = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args: object) -> None:
+                return
+
+            def _reply(self, status: int, payload: object) -> None:
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _authorized(self) -> bool:
+                return self.headers.get("Authorization") == f"Token {plane.token}"
+
+            def do_GET(self) -> None:
+                if self.path != "/api/peers":
+                    self._reply(404, {"error": "not found"})
+                    return
+                status, payload = plane.handle_get_peers(self._authorized())
+                self._reply(status, payload)
+
+            def do_POST(self) -> None:
+                size = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(size)) if size else {}
+                status, payload = plane.handle_post(self.path, body, self._authorized())
+                self._reply(status, payload)
+
+        return Handler
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_running_control_plane_probes_a_joined_stand_in_peer_before_and_after_it_stops(
+    monkeypatch,
+):
+    plane = _RunningControlPlane(BOX)
+    peer = _StandInPeer("laptop")
+    try:
+        monkeypatch.setattr(control_plane_module, "CONTROL_PLANE_PORT", plane.port)
+        key = RemoteControlPlane.setup_key(BOX, plane.token, "laptop")
+        assert key is not None
+        plane.join_peer(key, peer)
+        while_up = RemoteControlPlane.peers(BOX, plane.token)
+        assert while_up is not None and len(while_up) == 1
+        assert while_up[0]["name"] == "laptop" and while_up[0]["connected"] is True
+
+        peer.stop()
+        after_stop = RemoteControlPlane.peers(BOX, plane.token)
+        assert after_stop is not None and len(after_stop) == 1
+        assert after_stop[0]["name"] == "laptop" and after_stop[0]["connected"] is False
+    finally:
+        peer.stop()
+        plane.close()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_control_plane_reachability_check_fails_when_peers_reads_stored_record_instead_of_probing(
+    monkeypatch,
+):
+    def assert_reachable_then_unreachable(plane: _RunningControlPlane, peer: _StandInPeer) -> None:
+        while_up = RemoteControlPlane.peers(BOX, plane.token)
+        assert while_up is not None and while_up[0]["connected"] is True
+        peer.stop()
+        after_stop = RemoteControlPlane.peers(BOX, plane.token)
+        assert after_stop is not None and after_stop[0]["connected"] is False, (
+            f"expected stopped peer connected=False, got {after_stop!r}"
+        )
+
+    plane = _RunningControlPlane(BOX, probe_peers=False, stored_connected=True)
+    peer = _StandInPeer("laptop")
+    try:
+        monkeypatch.setattr(control_plane_module, "CONTROL_PLANE_PORT", plane.port)
+        key = RemoteControlPlane.setup_key(BOX, plane.token, "laptop")
+        assert key is not None
+        plane.join_peer(key, peer)
+        with pytest.raises(AssertionError, match="expected stopped peer connected=False"):
+            assert_reachable_then_unreachable(plane, peer)
+    finally:
+        peer.stop()
+        plane.close()
+
+
+def _cli_exit(argv: list[str]) -> int:
+    from dreamference.cli import main as cli_main
+
+    with pytest.raises(SystemExit) as caught:
+        cli_main(argv)
+    code = caught.value.code
+    return 0 if code is None else int(code)
+
+
+def _wire_live_status_seams(monkeypatch, plane_port: int) -> None:
+    import dreamference.remote.remote_access as remote_access_module
+    import dreamference.remote.remote_box as remote_box_module
+    import dreamference.remote.remote_control_plane as control_plane_module
+
+    monkeypatch.setattr(control_plane_module, "CONTROL_PLANE_PORT", plane_port)
+    monkeypatch.setattr(remote_box_module, "BOX_PUBLIC_PORT", plane_port)
+    monkeypatch.setattr(remote_access_module, "BOX_PUBLIC_PORT", plane_port)
+    monkeypatch.setattr(
+        RemoteBox,
+        "unit_states",
+        classmethod(lambda cls, d, ssh_to=None: {"haproxy": "active", "relay": "active"}),
+    )
+    original_create = socket.create_connection
+
+    def loopback_box_connection(address, *args, **kwargs):
+        host, port = address
+        if host == BOX and port == plane_port:
+            return original_create(("127.0.0.1", port), *args, **kwargs)
+        return original_create(address, *args, **kwargs)
+
+    monkeypatch.setattr(remote_box_module.socket, "create_connection", loopback_box_connection)
+    real_handshake = RemoteBox._handshake.__func__
+    monkeypatch.setattr(
+        RemoteBox,
+        "_handshake",
+        classmethod(
+            lambda cls, host, port, server_name, ca_file, timeout=10, expected=None: (
+                "closed"
+                if server_name == remote_box_module.OTHER_NAME
+                else real_handshake(
+                    cls, host, port, server_name, ca_file, timeout=timeout, expected=expected
+                )
+            )
+        ),
+    )
+    monkeypatch.setattr(RemoteTunnel, "state", classmethod(lambda cls: "active"))
+    monkeypatch.setattr(RemoteControlPlane, "running", classmethod(lambda cls: True))
+
+
+def _assert_live_peer_reachability_transition(capsys) -> None:
+    """Assert `ragon-admin remote status` and `remote peers` report reachable, then unreachable."""
+    assert _cli_exit(["remote", "status"]) == 0
+    status_up = capsys.readouterr().out
+    assert "Peers:      2 enrolled, 2 connected (ragon-admin remote peers)" in status_up
+
+    assert _cli_exit(["remote", "peers"]) == 0
+    peers_up = capsys.readouterr().out.splitlines()
+    laptop_up = next(line for line in peers_up if line.strip().startswith("laptop "))
+    assert "connected" in laptop_up and "last seen" not in laptop_up
+
+
+def _assert_stopped_peer_reported_unreachable(capsys) -> None:
+    assert _cli_exit(["remote", "status"]) == 0
+    status_down = capsys.readouterr().out
+    assert "Peers:      2 enrolled, 1 connected (ragon-admin remote peers)" in status_down
+
+    assert _cli_exit(["remote", "peers"]) == 0
+    peers_down = capsys.readouterr().out.splitlines()
+    laptop_down = next(line for line in peers_down if line.strip().startswith("laptop "))
+    assert "last seen" in laptop_down and " connected " not in laptop_down
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_remote_status_and_peers_report_joined_stand_in_peer_reachable_then_unreachable(
+    monkeypatch, capsys
+):
+    plane = _RunningControlPlane(BOX)
+    node_peer = _StandInPeer(f"ragon-{NODE_ID}")
+    laptop_peer = _StandInPeer("laptop")
+    try:
+        RemoteSettings.write(
+            {
+                "dns_name": BOX,
+                "overlay_name": f"ragon-{NODE_ID}.netbird.selfhosted",
+                "overlay_domain": "netbird.selfhosted",
+                "node_peer": True,
+            }
+        )
+        RemoteSettings.write_private("admin-token", plane.token + "\n")
+        _wire_live_status_seams(monkeypatch, plane.port)
+
+        node_key = RemoteControlPlane.setup_key(BOX, plane.token, f"ragon-{NODE_ID}")
+        laptop_key = RemoteControlPlane.setup_key(BOX, plane.token, "laptop")
+        assert node_key is not None and laptop_key is not None
+        plane.join_peer(node_key, node_peer)
+        plane.join_peer(laptop_key, laptop_peer)
+
+        _assert_live_peer_reachability_transition(capsys)
+
+        laptop_peer.stop()
+        _assert_stopped_peer_reported_unreachable(capsys)
+
+        node_peer.stop()
+        assert _cli_exit(["remote", "status"]) == 0
+        assert (
+            "Peers:      2 enrolled, 0 connected (ragon-admin remote peers)"
+            in capsys.readouterr().out
+        )
+    finally:
+        laptop_peer.stop()
+        node_peer.stop()
+        plane.close()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_reachability_assertion_fails_when_status_reads_stored_record_instead_of_probing(
+    monkeypatch, capsys
+):
+    plane = _RunningControlPlane(BOX)
+    node_peer = _StandInPeer(f"ragon-{NODE_ID}")
+    laptop_peer = _StandInPeer("laptop")
+    try:
+        _wire_live_status_seams(monkeypatch, plane.port)
+        node_key = RemoteControlPlane.setup_key(BOX, plane.token, f"ragon-{NODE_ID}")
+        laptop_key = RemoteControlPlane.setup_key(BOX, plane.token, "laptop")
+        assert node_key is not None and laptop_key is not None
+        plane.join_peer(node_key, node_peer)
+        plane.join_peer(laptop_key, laptop_peer)
+
+        stored_snapshot = RemoteControlPlane.peers(BOX, plane.token)
+        assert stored_snapshot is not None
+        RemoteSettings.write(
+            {
+                "dns_name": BOX,
+                "overlay_name": f"ragon-{NODE_ID}.netbird.selfhosted",
+                "overlay_domain": "netbird.selfhosted",
+                "node_peer": True,
+                "peers": stored_snapshot,
+            }
+        )
+        RemoteSettings.write_private("admin-token", plane.token + "\n")
+
+        _assert_live_peer_reachability_transition(capsys)
+
+        laptop_peer.stop()
+        monkeypatch.setattr(
+            RemoteControlPlane,
+            "peers",
+            classmethod(lambda cls, dns_name, token: (RemoteSettings.read() or {}).get("peers")),
+        )
+        with pytest.raises(AssertionError, match="2 enrolled, 1 connected"):
+            _assert_stopped_peer_reported_unreachable(capsys)
+    finally:
+        laptop_peer.stop()
+        node_peer.stop()
+        plane.close()

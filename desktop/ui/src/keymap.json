@@ -5,6 +5,7 @@
    "id": "commandMenu",
    "group": "General",
    "label": "Open command menu",
+   "note": "Finds a command, a chat, a project or a setting.",
    "keys": [
     "Ctrl+Shift+P",
     "Ctrl+K"
@@ -15,7 +16,8 @@
   {
    "id": "newWindow",
    "group": "General",
-   "label": "New window",
+   "label": "Open a new window",
+   "note": "A second window with its own chat and layout.",
    "keys": [
     "Ctrl+Alt+Shift+N"
    ],
@@ -25,7 +27,8 @@
   {
    "id": "settings",
    "group": "General",
-   "label": "Settings",
+   "label": "Open settings",
+   "note": "Opens these pages.",
    "keys": [
     "Ctrl+,"
    ],
@@ -36,6 +39,7 @@
    "id": "shortcuts",
    "group": "General",
    "label": "Show keyboard shortcuts",
+   "note": "Lists every key and what it does.",
    "keys": [
     "Ctrl+/"
    ],
@@ -46,6 +50,7 @@
    "id": "openFolder",
    "group": "General",
    "label": "Open folder",
+   "note": "Choose a folder to work in.",
    "keys": [
     "Ctrl+O"
    ],
@@ -55,7 +60,8 @@
   {
    "id": "back",
    "group": "General",
-   "label": "Back",
+   "label": "Go back",
+   "note": "Returns to the page you came from.",
    "keys": [
     "Ctrl+["
    ],
@@ -65,7 +71,8 @@
   {
    "id": "forward",
    "group": "General",
-   "label": "Forward",
+   "label": "Go forward",
+   "note": "Goes to the page you came back from.",
    "keys": [
     "Ctrl+]"
    ],
@@ -75,7 +82,8 @@
   {
    "id": "fontBigger",
    "group": "General",
-   "label": "Font size bigger",
+   "label": "Make the font bigger",
+   "note": "Everything in the window grows one step.",
    "keys": [
     "Ctrl+Shift+=",
     "Ctrl+=",
@@ -87,7 +95,8 @@
   {
    "id": "fontSmaller",
    "group": "General",
-   "label": "Font size smaller",
+   "label": "Make the font smaller",
+   "note": "Everything in the window shrinks one step.",
    "keys": [
     "Ctrl+-"
    ],
@@ -97,7 +106,8 @@
   {
    "id": "fontReset",
    "group": "General",
-   "label": "Font size reset",
+   "label": "Reset the font size",
+   "note": "Back to the size the app started with.",
    "keys": [
     "Ctrl+0"
    ],
@@ -108,6 +118,7 @@
    "id": "toggleSidebar",
    "group": "General",
    "label": "Toggle sidebar",
+   "note": "Shows or hides the list of chats.",
    "keys": [
     "Ctrl+Shift+S",
     "Ctrl+B"
@@ -119,6 +130,7 @@
    "id": "bottomPanel",
    "group": "General",
    "label": "Toggle bottom panel",
+   "note": "Shows or hides the panel under the chat.",
    "keys": [
     "Ctrl+J"
    ],
@@ -129,6 +141,7 @@
    "id": "terminal",
    "group": "General",
    "label": "Toggle terminal",
+   "note": "Shows or hides a terminal in the chat's folder.",
    "keys": [
     "Ctrl+`"
    ],
@@ -139,6 +152,7 @@
    "id": "clearTerminal",
    "group": "General",
    "label": "Clear terminal",
+   "note": "Empties the terminal that has the focus.",
    "keys": [
     "Ctrl+L",
     "Ctrl+K"
@@ -150,6 +164,7 @@
    "id": "clearUnread",
    "group": "General",
    "label": "Clear all unreads",
+   "note": "Marks every chat as read.",
    "keys": [
     "Shift+Escape"
    ],
@@ -160,6 +175,7 @@
    "id": "undoAction",
    "group": "General",
    "label": "Undo last action",
+   "note": "Takes back an archive, a pin or a new name.",
    "keys": [
     "Ctrl+Z"
    ],
@@ -170,6 +186,7 @@
    "id": "redoAction",
    "group": "General",
    "label": "Redo last action",
+   "note": "Does again what you took back.",
    "keys": [
     "Ctrl+Shift+Z",
     "Ctrl+Y"
@@ -181,6 +198,7 @@
    "id": "closeTab",
    "group": "General",
    "label": "Close tab",
+   "note": "Closes the tab in front.",
    "keys": [
     "Ctrl+W",
     "Ctrl+F4"
@@ -192,6 +210,7 @@
    "id": "reopenTab",
    "group": "General",
    "label": "Reopen closed tab",
+   "note": "Brings back the tab closed last.",
    "keys": [
     "Ctrl+Shift+T"
    ],
@@ -202,6 +221,7 @@
    "id": "closeOtherTabs",
    "group": "General",
    "label": "Close other tabs",
+   "note": "Keeps only the tab in front.",
    "keys": [
     "Ctrl+Alt+W"
    ],
@@ -211,7 +231,8 @@
   {
    "id": "fullScreen",
    "group": "General",
-   "label": "Full screen",
+   "label": "Toggle full screen",
+   "note": "The window fills the screen, or stops doing so.",
    "keys": [
     "F11"
    ],
@@ -221,7 +242,8 @@
   {
    "id": "quit",
    "group": "General",
-   "label": "Quit",
+   "label": "Quit Ragon",
+   "note": "Closes every window of the app.",
    "keys": [
     "Ctrl+Q"
    ],
@@ -231,7 +253,8 @@
   {
    "id": "newChat",
    "group": "Chats",
-   "label": "New chat",
+   "label": "Start a new chat",
+   "note": "An empty chat in the current project.",
    "keys": [
     "Ctrl+N",
     "Ctrl+Shift+O"
@@ -242,7 +265,8 @@
   {
    "id": "temporaryChat",
    "group": "Chats",
-   "label": "New temporary chat",
+   "label": "Start a new temporary chat",
+   "note": "A chat that is not kept.",
    "keys": [
     "Ctrl+Shift+N"
    ],
@@ -253,6 +277,7 @@
    "id": "copyLastCodeBlock",
    "group": "Chats",
    "label": "Copy last code block",
+   "note": "Copies the newest code in the answer.",
    "keys": [
     "Ctrl+Shift+;"
    ],
@@ -262,7 +287,8 @@
   {
    "id": "standaloneChat",
    "group": "Chats",
-   "label": "New standalone chat",
+   "label": "Start a new standalone chat",
+   "note": "A chat that belongs to no project.",
    "keys": [
     "Ctrl+Alt+O"
    ],
@@ -272,7 +298,8 @@
   {
    "id": "quickChat",
    "group": "Chats",
-   "label": "Quick chat",
+   "label": "Open quick chat",
+   "note": "Starts a new question in Ask.",
    "keys": [
     "Ctrl+Alt+N"
    ],
@@ -283,6 +310,7 @@
    "id": "archiveChat",
    "group": "Chats",
    "label": "Archive chat",
+   "note": "Puts the open chat away; Settings keeps it.",
    "keys": [
     "Ctrl+Shift+A"
    ],
@@ -293,6 +321,7 @@
    "id": "markUnread",
    "group": "Chats",
    "label": "Mark as unread",
+   "note": "Shows the open chat as unread again.",
    "keys": [
     "Ctrl+Shift+U"
    ],
@@ -303,6 +332,7 @@
    "id": "pinChat",
    "group": "Chats",
    "label": "Toggle pin",
+   "note": "Keeps the open chat at the top of the list.",
    "keys": [
     "Ctrl+Alt+P"
    ],
@@ -313,6 +343,7 @@
    "id": "renameChat",
    "group": "Chats",
    "label": "Rename chat",
+   "note": "Gives the open chat another name.",
    "keys": [
     "Ctrl+Alt+R"
    ],
@@ -323,6 +354,7 @@
    "id": "sideChat",
    "group": "Chats",
    "label": "Open side chat",
+   "note": "Asks beside the open chat without adding to it.",
    "keys": [
     "Ctrl+Alt+S"
    ],
@@ -333,6 +365,7 @@
    "id": "searchChats",
    "group": "Chats",
    "label": "Search chats",
+   "note": "Looks for a chat among all of them.",
    "keys": [],
    "context": "global",
    "status": "built"
@@ -341,6 +374,7 @@
    "id": "findInChat",
    "group": "Chats",
    "label": "Find in chat",
+   "note": "Finds words in the open chat.",
    "keys": [
     "Ctrl+F"
    ],
@@ -351,6 +385,7 @@
    "id": "findNext",
    "group": "Chats",
    "label": "Find next",
+   "note": "The next place the words were found.",
    "keys": [
     "Ctrl+G"
    ],
@@ -361,6 +396,7 @@
    "id": "findPrevious",
    "group": "Chats",
    "label": "Find previous",
+   "note": "The place before that the words were found.",
    "keys": [
     "Shift+F3"
    ],
@@ -370,7 +406,8 @@
   {
    "id": "previousChat",
    "group": "Chats",
-   "label": "Previous chat",
+   "label": "Go to the previous chat",
+   "note": "Moves one chat up the list.",
    "keys": [
     "Ctrl+Shift+[",
     "Ctrl+Shift+Tab",
@@ -382,7 +419,8 @@
   {
    "id": "nextChat",
    "group": "Chats",
-   "label": "Next chat",
+   "label": "Go to the next chat",
+   "note": "Moves one chat down the list.",
    "keys": [
     "Ctrl+Shift+]",
     "Ctrl+Tab",
@@ -395,6 +433,7 @@
    "id": "nextAttention",
    "group": "Chats",
    "label": "Next chat needing attention",
+   "note": "Opens a chat that waits for you or has news.",
    "keys": [
     "Ctrl+Alt+A"
    ],
@@ -405,6 +444,7 @@
    "id": "recentChat1",
    "group": "Chats",
    "label": "Go to recent chat 1",
+   "note": "One of the chats you opened last.",
    "keys": [
     "Ctrl+Alt+1"
    ],
@@ -415,6 +455,7 @@
    "id": "recentChat2",
    "group": "Chats",
    "label": "Go to recent chat 2",
+   "note": "One of the chats you opened last.",
    "keys": [
     "Ctrl+Alt+2"
    ],
@@ -425,6 +466,7 @@
    "id": "recentChat3",
    "group": "Chats",
    "label": "Go to recent chat 3",
+   "note": "One of the chats you opened last.",
    "keys": [
     "Ctrl+Alt+3"
    ],
@@ -435,6 +477,7 @@
    "id": "recentChat4",
    "group": "Chats",
    "label": "Go to recent chat 4",
+   "note": "One of the chats you opened last.",
    "keys": [
     "Ctrl+Alt+4"
    ],
@@ -445,6 +488,7 @@
    "id": "recentChat5",
    "group": "Chats",
    "label": "Go to recent chat 5",
+   "note": "One of the chats you opened last.",
    "keys": [
     "Ctrl+Alt+5"
    ],
@@ -455,6 +499,7 @@
    "id": "recentChat6",
    "group": "Chats",
    "label": "Go to recent chat 6",
+   "note": "One of the chats you opened last.",
    "keys": [
     "Ctrl+Alt+6"
    ],
@@ -465,6 +510,7 @@
    "id": "goToChat1",
    "group": "Chats",
    "label": "Go to chat 1",
+   "note": "A chat by its place in the list.",
    "keys": [
     "Alt+1"
    ],
@@ -475,6 +521,7 @@
    "id": "goToChat2",
    "group": "Chats",
    "label": "Go to chat 2",
+   "note": "A chat by its place in the list.",
    "keys": [
     "Alt+2"
    ],
@@ -485,6 +532,7 @@
    "id": "goToChat3",
    "group": "Chats",
    "label": "Go to chat 3",
+   "note": "A chat by its place in the list.",
    "keys": [
     "Alt+3"
    ],
@@ -495,6 +543,7 @@
    "id": "goToChat4",
    "group": "Chats",
    "label": "Go to chat 4",
+   "note": "A chat by its place in the list.",
    "keys": [
     "Alt+4"
    ],
@@ -505,6 +554,7 @@
    "id": "goToChat5",
    "group": "Chats",
    "label": "Go to chat 5",
+   "note": "A chat by its place in the list.",
    "keys": [
     "Alt+5"
    ],
@@ -515,6 +565,7 @@
    "id": "goToChat6",
    "group": "Chats",
    "label": "Go to chat 6",
+   "note": "A chat by its place in the list.",
    "keys": [
     "Alt+6"
    ],
@@ -525,6 +576,7 @@
    "id": "goToChat7",
    "group": "Chats",
    "label": "Go to chat 7",
+   "note": "A chat by its place in the list.",
    "keys": [
     "Alt+7"
    ],
@@ -535,6 +587,7 @@
    "id": "goToChat8",
    "group": "Chats",
    "label": "Go to chat 8",
+   "note": "A chat by its place in the list.",
    "keys": [
     "Alt+8"
    ],
@@ -545,6 +598,7 @@
    "id": "goToChat9",
    "group": "Chats",
    "label": "Go to chat 9",
+   "note": "A chat by its place in the list.",
    "keys": [
     "Alt+9"
    ],
@@ -555,6 +609,7 @@
    "id": "modelPicker",
    "group": "Input",
    "label": "Select effort",
+   "note": "Chooses the model and how long it thinks.",
    "keys": [
     "Ctrl+Shift+M"
    ],
@@ -565,6 +620,7 @@
    "id": "recentModels",
    "group": "Input",
    "label": "Open recent models",
+   "note": "The models you used last.",
    "keys": [
     "Alt+M"
    ],
@@ -575,6 +631,7 @@
    "id": "projectPicker",
    "group": "Input",
    "label": "Open project picker",
+   "note": "Chooses the project the next chat belongs to.",
    "keys": [
     "Ctrl+Alt+Shift+O"
    ],
@@ -584,7 +641,8 @@
   {
    "id": "send",
    "group": "Input",
-   "label": "Send",
+   "label": "Send the message",
+   "note": "Sends what is written in the message box.",
    "keys": [
     "Enter"
    ],
@@ -594,7 +652,8 @@
   {
    "id": "newLine",
    "group": "Input",
-   "label": "New line",
+   "label": "Start a new line",
+   "note": "Goes to a new line in the message box.",
    "keys": [
     "Shift+Enter"
    ],
@@ -605,6 +664,7 @@
    "id": "restorePrompt",
    "group": "Input",
    "label": "Restore the previous prompt",
+   "note": "Brings back what you wrote before.",
    "keys": [
     "ArrowUp"
    ],
@@ -614,7 +674,8 @@
   {
    "id": "nextPrompt",
    "group": "Input",
-   "label": "Back toward the newest prompt",
+   "label": "Go toward the newest prompt",
+   "note": "Goes from an older prompt to a newer one.",
    "keys": [
     "ArrowDown"
    ],
@@ -625,6 +686,7 @@
    "id": "stopTurn",
    "group": "Input",
    "label": "Stop the running turn",
+   "note": "Stops the answer that is being written.",
    "keys": [
     "Escape"
    ],
@@ -635,6 +697,7 @@
    "id": "editPrevious",
    "group": "Input",
    "label": "Edit the previous message",
+   "note": "Press it twice to change your last message.",
    "keys": [
     "Escape Escape"
    ],
@@ -645,6 +708,7 @@
    "id": "approve",
    "group": "Input",
    "label": "Approve request",
+   "note": "Lets the agent do what it asks for.",
    "keys": [
     "Enter"
    ],
@@ -655,6 +719,7 @@
    "id": "decline",
    "group": "Input",
    "label": "Decline request",
+   "note": "Refuses what the agent asks for.",
    "keys": [
     "Escape"
    ],
@@ -665,6 +730,7 @@
    "id": "voice",
    "group": "Input",
    "label": "Dictate",
+   "note": "Speak, and the words go into the message box.",
    "keys": [
     "Ctrl+Shift+V"
    ],
@@ -675,6 +741,7 @@
    "id": "viewAsk",
    "group": "Input",
    "label": "Switch to Ask",
+   "note": "Questions and answers, without a folder.",
    "keys": [
     "Alt+Shift+1"
    ],
@@ -685,6 +752,7 @@
    "id": "viewWork",
    "group": "Input",
    "label": "Switch to Work",
+   "note": "The agent works in a folder.",
    "keys": [
     "Alt+Shift+2"
    ],
@@ -695,6 +763,7 @@
    "id": "togglePet",
    "group": "General",
    "label": "Show or hide the pet",
+   "note": "The small companion above your other windows.",
    "keys": [
     "Super+Alt+P"
    ],
@@ -705,6 +774,7 @@
    "id": "activityView",
    "group": "Input",
    "label": "Toggle activity view",
+   "note": "Shows or hides the news from your chats.",
    "keys": [
     "Ctrl+Alt+U"
    ],
@@ -714,7 +784,8 @@
   {
    "id": "environmentAction1",
    "group": "Workspace",
-   "label": "Environment action 1",
+   "label": "Run environment action 1",
+   "note": "The first action of the project's environment.",
    "keys": [
     "Super+Shift+D"
    ],
@@ -725,6 +796,7 @@
    "id": "searchFiles",
    "group": "Workspace",
    "label": "Search files",
+   "note": "Opens a file of the project by name.",
    "keys": [
     "Ctrl+P"
    ],
@@ -735,6 +807,7 @@
    "id": "fileTree",
    "group": "Workspace",
    "label": "Toggle navigation panel",
+   "note": "Shows or hides the project's files.",
    "keys": [
     "Ctrl+Shift+E"
    ],
@@ -744,7 +817,8 @@
   {
    "id": "reviewTab",
    "group": "Workspace",
-   "label": "Review",
+   "label": "Open the review",
+   "note": "The changes the agent made.",
    "keys": [
     "Ctrl+Shift+G"
    ],
@@ -755,6 +829,7 @@
    "id": "chatTabsToggle",
    "group": "Workspace",
    "label": "Switch between Chat and tabs",
+   "note": "Moves between the chat and the tabs beside it.",
    "keys": [
     "Ctrl+Alt+B"
    ],
@@ -765,6 +840,7 @@
    "id": "cycleLayout",
    "group": "Workspace",
    "label": "Cycle layout",
+   "note": "Goes through the ways to place chat and tabs.",
    "keys": [
     "Ctrl+Alt+Shift+B"
    ],
@@ -775,6 +851,7 @@
    "id": "toggleBrowser",
    "group": "Workspace",
    "label": "Toggle browser panel",
+   "note": "Shows or hides the browser beside the chat.",
    "keys": [
     "Ctrl+Shift+B"
    ],
@@ -785,6 +862,7 @@
    "id": "focusMainChat",
    "group": "Workspace",
    "label": "Focus main chat",
+   "note": "Puts the cursor back in the chat.",
    "keys": [
     "Alt+L"
    ],
@@ -795,6 +873,7 @@
    "id": "focusTab1",
    "group": "Workspace",
    "label": "Focus tab 1",
+   "note": "A tab by its place in the row.",
    "keys": [
     "Ctrl+1"
    ],
@@ -805,6 +884,7 @@
    "id": "focusTab2",
    "group": "Workspace",
    "label": "Focus tab 2",
+   "note": "A tab by its place in the row.",
    "keys": [
     "Ctrl+2"
    ],
@@ -815,6 +895,7 @@
    "id": "focusTab3",
    "group": "Workspace",
    "label": "Focus tab 3",
+   "note": "A tab by its place in the row.",
    "keys": [
     "Ctrl+3"
    ],
@@ -825,6 +906,7 @@
    "id": "focusTab4",
    "group": "Workspace",
    "label": "Focus tab 4",
+   "note": "A tab by its place in the row.",
    "keys": [
     "Ctrl+4"
    ],
@@ -835,6 +917,7 @@
    "id": "focusTab5",
    "group": "Workspace",
    "label": "Focus tab 5",
+   "note": "A tab by its place in the row.",
    "keys": [
     "Ctrl+5"
    ],
@@ -845,6 +928,7 @@
    "id": "focusTab6",
    "group": "Workspace",
    "label": "Focus tab 6",
+   "note": "A tab by its place in the row.",
    "keys": [
     "Ctrl+6"
    ],
@@ -855,6 +939,7 @@
    "id": "focusTab7",
    "group": "Workspace",
    "label": "Focus tab 7",
+   "note": "A tab by its place in the row.",
    "keys": [
     "Ctrl+7"
    ],
@@ -865,6 +950,7 @@
    "id": "focusTab8",
    "group": "Workspace",
    "label": "Focus tab 8",
+   "note": "A tab by its place in the row.",
    "keys": [
     "Ctrl+8"
    ],
@@ -875,6 +961,7 @@
    "id": "focusTab9",
    "group": "Workspace",
    "label": "Focus tab 9",
+   "note": "A tab by its place in the row.",
    "keys": [
     "Ctrl+9"
    ],
@@ -884,7 +971,8 @@
   {
    "id": "fullView",
    "group": "Workspace",
-   "label": "Full view",
+   "label": "Toggle full view",
+   "note": "The tab in front fills the window.",
    "keys": [
     "Ctrl+Shift+F"
    ],
@@ -895,6 +983,7 @@
    "id": "goToLine",
    "group": "Workspace",
    "label": "Go to line",
+   "note": "Jumps to a line of the open file.",
    "keys": [
     "Ctrl+L"
    ],
@@ -905,6 +994,7 @@
    "id": "addressBar",
    "group": "Workspace",
    "label": "Focus browser address bar",
+   "note": "Type another address for the page.",
    "keys": [
     "Ctrl+L"
    ],
@@ -915,6 +1005,7 @@
    "id": "previewOpen",
    "group": "Workspace",
    "label": "Open browser tab",
+   "note": "A new page beside the chat.",
    "keys": [
     "Ctrl+T"
    ],
@@ -924,7 +1015,8 @@
   {
    "id": "previewBack",
    "group": "Workspace",
-   "label": "Browser back",
+   "label": "Go back in the browser",
+   "note": "The page before this one.",
    "keys": [
     "Alt+ArrowLeft"
    ],
@@ -934,7 +1026,8 @@
   {
    "id": "previewForward",
    "group": "Workspace",
-   "label": "Browser forward",
+   "label": "Go forward in the browser",
+   "note": "The page after this one.",
    "keys": [
     "Alt+ArrowRight"
    ],
@@ -944,7 +1037,8 @@
   {
    "id": "previewReload",
    "group": "Workspace",
-   "label": "Reload Browser Page",
+   "label": "Reload the browser page",
+   "note": "Loads the page again.",
    "keys": [
     "Ctrl+R"
    ],
@@ -954,7 +1048,8 @@
   {
    "id": "previewReloadHard",
    "group": "Workspace",
-   "label": "Force Reload Browser Page",
+   "label": "Reload the browser page without its cache",
+   "note": "Loads every part of the page again.",
    "keys": [
     "Ctrl+Shift+R"
    ],
@@ -965,6 +1060,7 @@
    "id": "copyUrl",
    "group": "Workspace",
    "label": "Copy the preview's address",
+   "note": "Copies the address of the page shown.",
    "keys": [
     "Ctrl+Shift+C"
    ],
@@ -974,7 +1070,8 @@
   {
    "id": "commentMode",
    "group": "Workspace",
-   "label": "Comment mode",
+   "label": "Toggle comment mode",
+   "note": "Point at a part of the page and write about it.",
    "keys": [
     "Ctrl+Shift+."
    ],
@@ -985,6 +1082,7 @@
    "id": "copyConversationPath",
    "group": "Workspace",
    "label": "Copy conversation path",
+   "note": "Where the open chat is kept on this computer.",
    "keys": [
     "Ctrl+Alt+Shift+C"
    ],
@@ -995,6 +1093,7 @@
    "id": "copyDeepLink",
    "group": "Workspace",
    "label": "Copy deeplink",
+   "note": "A link that opens this chat in the app.",
    "keys": [
     "Ctrl+Alt+L"
    ],
@@ -1005,6 +1104,7 @@
    "id": "copyWorkingDirectory",
    "group": "Workspace",
    "label": "Copy working directory",
+   "note": "The folder the open chat works in.",
    "keys": [
     "Ctrl+Shift+C"
    ],

@@ -8,6 +8,15 @@ Readers: the Python writer (`tests/test_logging_writer.py`) and the Rust crate (
 run every case byte for byte; `tests/test_log_vectors.py`
 and `ragon-rs/src/log_vectors.rs` check the shape of every file and every case against `line.re`.
 
+`content-free.json` holds the lines while `[features] telemetry` is on: `fields`, cases as above without `env`, and
+`lines`, each `allowed` or not. `tests/test_log_content_free.py` and `ragon-rs/log/tests/content_free.rs` run them.
+
+`drop-reports.json` holds what a telemetry producer tells the writer about the records it lost. `totals` are whole
+reports: the Python producer (`tests/test_telemetry_producer.py`), the Rust one (`ragon-rs/log/src/telemetry/producer.rs`)
+and the desktop app's (`desktop/electron/src/telemetry.test.ts`) must each send exactly these. The writer
+(`ragon-rs/log/src/telemetry/writer.rs`) counts them, and the `new` ones, which name no producer; each of `refused` is
+one invalid record.
+
 ## Open: cases the writers do not yet agree with
 
 An earlier draft of these cases pinned choices that the Python writer does not make, so they are left out until the

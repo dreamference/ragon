@@ -11,6 +11,10 @@ class StubAdvisorEngine:
         self.loaded_half: int | None = None
         self.fail_health = False
 
+    def unavailable(self) -> str:
+        """The stub always runs."""
+        return ""
+
     def load(self, model_dir: Path, half: int) -> None:
         """Records the half."""
         self.loaded_half = half
@@ -22,3 +26,11 @@ class StubAdvisorEngine:
     def healthy(self) -> bool:
         """True while a half is loaded and `fail_health` is off."""
         return self.loaded_half is not None and not self.fail_health
+
+    def identity(self) -> tuple[str, str]:
+        """A fixed build and split."""
+        return "stub", "0-0/1-1"
+
+    def endpoint(self) -> tuple[str, str]:
+        """A fixed local address and no CA."""
+        return "http://127.0.0.1:8730", ""

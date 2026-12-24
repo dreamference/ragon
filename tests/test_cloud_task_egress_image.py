@@ -23,7 +23,6 @@ from dreamference.remote.cloud_task_egress import (
 )
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_rules import IMAGE
-from dreamference.remote.cloud_task_sandbox import Sandbox
 
 PRIMARY, PORT = "10.20.30.40", 8000
 
@@ -401,13 +400,11 @@ def test_a_crashing_runner_is_a_refusal_not_an_exception():
     assert node.make("ragon-task-a") is False and node.slots == {}
 
 
-def test_isolation_and_the_container_use_the_namespace_this_code_made(tmp_path):
+def test_isolation_makes_and_drops_the_namespace_of_each_task(tmp_path):
     node, kernel = egress()
     isolation = Isolation(str(tmp_path / "jobs"), node.make, node.drop)
     one, two = isolation.create("task_1"), isolation.create("task_2")
     assert one and two and one.netns != two.netns and node.slots == {one.netns: 0, two.netns: 1}
-    argv = Sandbox("linux").wrap(one, ["true"])
-    assert f"--network=ns:/run/netns/{one.netns}" in argv
     isolation.release(one)
     assert node.slots == {two.netns: 1}
     assert ["ip", "netns", "delete", one.netns] in kernel.log
@@ -437,7 +434,7 @@ def text():
 
 def test_the_shipped_containerfile_is_sound_and_its_tag_is_the_one_the_sandbox_runs():
     assert image.CONTAINERFILE.is_file() and image.check(text()) == []
-    assert IMAGE == "ragon-task-base"
+    assert IMAGE == "localhost/ragon-task-base"
     assert "task_image/*" in (Path(__file__).parents[1] / "setup.py").read_text()
 
 
@@ -447,8 +444,8 @@ def test_the_shipped_containerfile_is_sound_and_its_tag_is_the_one_the_sandbox_r
         ("USER 10001:10001", "USER root", "unprivileged"),
         ("USER 10001:10001", "USER 0", "unprivileged"),
         ("USER 10001:10001", "", "unprivileged"),
-        ("debian:12-slim", "debian:latest", "fixed tag"),
-        ("debian:12-slim", "debian", "fixed tag"),
+        ("ubuntu:24.04", "ubuntu:latest", "fixed tag"),
+        ("ubuntu:24.04", "ubuntu", "fixed tag"),
         (
             "COPY ragon /usr/local/bin/ragon",
             "ADD https://x.invalid/ragon /usr/local/bin/ragon",
@@ -468,9 +465,7 @@ def test_a_containerfile_that_breaks_a_rule_is_flagged(old, new, word):
 def test_a_release_build_needs_the_base_by_digest():
     digest = "docker.io/library/debian@sha256:" + "a" * 64
     assert any("digest" in p for p in image.check(text(), release=True))
-    assert (
-        image.check(text().replace("docker.io/library/debian:12-slim", digest), release=True) == []
-    )
+    assert image.check(text().replace("docker.io/library/ubuntu:24.04", digest), release=True) == []
 
 
 def test_the_build_command_is_one_argv_for_the_image_with_no_shell():
@@ -478,6 +473,7 @@ def test_the_build_command_is_one_argv_for_the_image_with_no_shell():
     assert command[:2] == ["podman", "build"] and command[-2:] == ["--", "/build/ctx"]
     assert command[command.index("--tag") + 1] == IMAGE and "--no-cache" in command
     assert command[command.index("--file") + 1] == str(image.CONTAINERFILE)
+    assert image.build_command("/c", runtime="docker")[:2] == ["docker", "build"]
     digest = "docker.io/library/debian@sha256:" + "b" * 64
     assert ["--build-arg", f"BASE={digest}"] == image.build_command("/c", digest)[-4:-2]
 

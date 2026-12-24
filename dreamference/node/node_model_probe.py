@@ -169,8 +169,15 @@ class PairedModelTrust:
         except (OSError, TypeError, ValueError, subprocess.SubprocessError):
             return None
 
-    def info(self, argv: list[str]) -> subprocess.CompletedProcess | None:
-        """Authenticate with only the snapshotted host pins and the existing paired identity."""
+    def info(
+        self, argv: list[str], timeout: float | None = None
+    ) -> subprocess.CompletedProcess | None:
+        """Authenticate with only the snapshotted host pins and the existing paired identity.
+
+        Raises:
+            subprocess.TimeoutExpired: The node took the connection and gave no answer in
+                `timeout` seconds.
+        """
         if not _direct_config(argv):
             return None
         alias = NodePairing.host_alias(self.node)
@@ -197,7 +204,9 @@ class PairedModelTrust:
                 "--",
                 *argv[-2:],
             ]
-            result = subprocess.run(strict, capture_output=True, text=True, check=False)
+            result = subprocess.run(
+                strict, capture_output=True, text=True, timeout=timeout, check=False
+            )
         self._publish(result)
         return result
 

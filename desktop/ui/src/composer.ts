@@ -52,6 +52,51 @@ export function mentionPath(root: string, path: string): string {
   return /\s/.test(relative) ? `"${relative}"` : relative;
 }
 
+/** The mention that turns browser use on for a chat (BROWSER_USE §4.5, §10.3). Work only. */
+export const BROWSER_MENTION = "@Browser";
+
+/** Whether the typed word after `@` is the start of "Browser", so the menu offers it. */
+export function browserCompletion(query: string): boolean {
+  return "browser".startsWith(query.toLowerCase());
+}
+
+/** Whether the message names the browser with `@Browser`, as a word of its own. */
+export function browserMentioned(text: string): boolean {
+  return /(^|\s)@browser(?![\w-])/i.test(text);
+}
+
+/**
+ * What Work knows of browser use for the window: on (the agent has the tools); switchable (off in
+ * the user's own settings: `@Browser` in a new chat turns it on for that chat); later (the same, but
+ * a chat that is already open cannot gain it); off (an administrator's policy or a start-up flag
+ * holds it off, and nothing here may change that). Ask never has it.
+ */
+export type BrowserUse = "on" | "switchable" | "later" | "off" | "needs-folder";
+
+/** The state of the chip for the chat in front (`null`: a new one): see [`BrowserUse`]. */
+export function browserState(on: boolean, switchable: boolean, thread: string | null, enabledChats: ReadonlySet<string>, sendsAsAsk = false): BrowserUse {
+  if (sendsAsAsk) return "needs-folder";
+  if (on || (thread !== null && enabledChats.has(thread))) return "on";
+  if (!switchable) return "off";
+  return thread === null ? "switchable" : "later";
+}
+
+/** The line under a message that names the browser: what the mention does here, in plain words. */
+export function browserChipText(state: BrowserUse): string {
+  switch (state) {
+    case "needs-folder":
+      return "Choose a folder for this Work chat to use @Browser.";
+    case "on":
+      return "Browser use is on for this chat: Ragon can work in a browser window of its own.";
+    case "switchable":
+      return "Browser use is off in Settings. Sending this message turns it on for this chat only: Ragon can then work in a browser window of its own.";
+    case "later":
+      return "Browser use is off in Settings, and this chat was started without it. Start a new chat with @Browser to turn it on there.";
+    case "off":
+      return "Your administrator's policy (or a start-up setting) blocks browser use, so @Browser cannot turn it on.";
+  }
+}
+
 /** What the view a command runs in must offer. */
 export type Needs = "thread" | "work" | "none";
 
@@ -294,8 +339,13 @@ export function effortWord(effort: string): string {
  * the model's own default), as "model · Medium".
  */
 export function modelChipLabel(model: Model | null, fallbackName: string | null, effort: string | null): string {
+  return modelChipParts(model, fallbackName, effort).filter(Boolean).join(" · ");
+}
+
+/** The chip's two words apart, so the effort can be drawn quieter than the model: the model, then the effort or null. */
+export function modelChipParts(model: Model | null, fallbackName: string | null, effort: string | null): [string, string | null] {
   const used = hasEffortLevels(model) ? effort ?? effortChoices(model).preferred : null;
-  return `${model?.displayName || fallbackName || "model"}${used ? ` · ${effortWord(used)}` : ""}`;
+  return [model?.displayName || fallbackName || "model", used ? effortWord(used) : null];
 }
 
 /** What the picker says about a third-party adapter: the line `/adapter` prints (ragon-rs/src/adapter.rs). */
@@ -410,10 +460,14 @@ export function keyAnswer(method: ServerRequest["method"], key: "approve" | "dec
   }
 }
 
-/** The collaboration mode a turn carries (`turn/start` `collaborationMode`): Plan mode, or none for the default. */
-export function collaborationMode(mode: "default" | "plan", model: string | null, effort: string | null): { mode: "plan" | "default"; settings: { model: string; reasoning_effort: string | null; developer_instructions: null } } | null {
-  if (mode !== "plan" || !model) return null;
-  return { mode: "plan", settings: { model, reasoning_effort: effort, developer_instructions: null } };
+/**
+ * The collaboration mode a turn carries (`turn/start` `collaborationMode`). The server keeps a
+ * thread's mode for the turns after it, and across a resume, so leaving Plan mode has to be said:
+ * "default" ends it. null (a thread never in Plan mode) sends none.
+ */
+export function collaborationMode(mode: "default" | "plan" | null, model: string | null, effort: string | null): { mode: "plan" | "default"; settings: { model: string; reasoning_effort: string | null; developer_instructions: null } } | null {
+  if (!mode || !model) return null;
+  return { mode, settings: { model, reasoning_effort: effort, developer_instructions: null } };
 }
 
 /** The target `/review <args>` names: uncommitted changes, `base <branch>`, `commit <sha>`, or instructions of its own. */

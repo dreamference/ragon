@@ -11,6 +11,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from dreamference.night_shift import (
     NightShiftCompactionAudit,
     NightShiftReport,
@@ -63,11 +65,14 @@ def ledger(text):
 
 
 def write_rollout(
-    sessions: Path, records, name="rollout-2020-10-03T01-00-00-01502e05-ca33-7922-94e0-1f6a473522a8"
+    sessions: Path,
+    records,
+    name="rollout-2020-10-03T01-00-00-01502e05-ca33-7922-94e0-1f6a473522a8",
+    cwd="/repo",
 ):
     day = sessions / "2020" / "10" / "03"
     day.mkdir(parents=True, exist_ok=True)
-    session = {"id": "01a10215-c233", "cwd": "/repo", "timestamp": "2020-10-03T01:00:00Z"}
+    session = {"id": "01a10215-c233", "cwd": cwd, "timestamp": "2020-10-03T01:00:00Z"}
     meta = {"type": "session_meta", "payload": session}
     path = day / f"{name}.jsonl"
     path.write_text(
@@ -129,6 +134,34 @@ def test_each_compaction_is_judged_against_what_it_replaced(tmp_path):
         "last test result": (0, 0),
     }
     assert second["ledger_covered"] == 0
+
+
+@pytest.mark.parametrize(
+    ("cwd", "command"),
+    [
+        ("C:\\repo", "cat > C:\\repo\\src\\util.py <<'EOF'\nx = 1\nEOF"),
+        ("C:\\repo", "cat > C:/repo/src/util.py <<'EOF'\nx = 1\nEOF"),
+        ("C:\\repo", "echo 'x = 1' >> c:\\Repo\\src/util.py"),
+        ("C:/repo/", "echo 'x = 1' | tee -a C:\\repo\\src\\util.py"),
+        ("C:\\repo", "sed -i 's/0/1/' C:/repo/src/util.py"),
+        ("C:\\repo", 'python -c \'open("C:\\\\repo\\\\src\\\\util.py", "w").write("")\''),
+        ("C:\\repo", "*** Begin Patch\n*** Update File: C:\\repo\\src\\util.py\n*** End Patch\n"),
+    ],
+)
+def test_a_file_written_to_a_windows_drive_path_is_credited(tmp_path, cwd, command):
+    scratch = "cat > C:\\Temp\\repro.py <<'EOF'\nEOF && cat > D:/repo/src/other.py <<'EOF'\nEOF"
+    done = "Process exited with code 0"
+    records = [*call("1", command, done), *call("2", scratch, done), *compacted("Nothing named.")]
+    path = write_rollout(tmp_path / "sessions", records, cwd=cwd)
+
+    (finding,) = NightShiftCompactionAudit.audit_rollout(path)
+
+    # Relative to the session's folder, as git and the ledger name it; files outside it are scratch.
+    assert finding["lost"]["files changed"] == ["src/util.py"]
+
+
+def test_a_drive_path_outside_a_posix_session_is_scratch():
+    assert NightShiftCompactionAudit.workspace_files(["C:/x/a.py", "/Repo/a.py"], "/repo") == []
 
 
 def test_the_report_lines_total_and_name_only_compactions_that_lost_something(tmp_path):

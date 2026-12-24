@@ -2,6 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { submit } from "../../ActionForm";
+import { AdminPage } from "../../AdminShell";
 import { unavailableArea } from "../../english";
 import { mockPrimary, type Action, type AdminTransport, type Request, type Result, type StepUpRequired } from "../../transport";
 import { StorageView } from "./StoragePage";
@@ -11,9 +12,9 @@ const GB = 1e9;
 /** A mocked home: user data (models, indexes, sessions) and the safe kinds, in memory only. */
 function mockHome(free = 400 * GB) {
   const home = { models: 120 * GB, caches: 8 * GB, logs: 2 * GB, indexes: 5 * GB, sessions: 3 * GB,
-    "rotated logs": 1 * GB, "unused images": 6 * GB, free, total: 1000 * GB };
+    rotatedLogs: 1 * GB, unusedImages: 6 * GB, free, total: 1000 * GB };
   const calls: Request[] = [];
-  const kindsOf = () => ({ models: home.models, caches: home.caches, logs: home.logs + home["rotated logs"],
+  const kindsOf = () => ({ models: home.models, caches: home.caches, logs: home.logs + home.rotatedLogs,
     indexes: home.indexes, sessions: home.sessions });
   const base = mockPrimary();
   const transport: AdminTransport = {
@@ -29,10 +30,10 @@ function mockHome(free = 400 * GB) {
       }
       const kind = String(request.inputs.kind);
       if (!(cleanKinds as readonly string[]).includes(kind)) throw new Error("refused");
-      const freed = kind === "caches" ? home.caches : kind === "rotated logs" ? home["rotated logs"] : home["unused images"];
+      const freed = kind === "caches" ? home.caches : kind === "rotatedLogs" ? home.rotatedLogs : home.unusedImages;
       if (kind === "caches") home.caches = 0;
-      if (kind === "rotated logs") home["rotated logs"] = 0;
-      if (kind === "unused images") home["unused images"] = 0;
+      if (kind === "rotatedLogs") home.rotatedLogs = 0;
+      if (kind === "unusedImages") home.unusedImages = 0;
       home.free += freed;
       return { summary: `freed ${freed}` };
     },
@@ -81,7 +82,7 @@ describe("T15 storage", () => {
     const before = { models: home.models, indexes: home.indexes, sessions: home.sessions };
     for (const kind of cleanKinds) await submit(transport, cleanRequest(transport.primary, kind));
     expect({ models: home.models, indexes: home.indexes, sessions: home.sessions }).toEqual(before);
-    expect([home.caches, home["rotated logs"], home["unused images"]]).toEqual([0, 0, 0]);
+    expect([home.caches, home.rotatedLogs, home.unusedImages]).toEqual([0, 0, 0]);
     expect(home.free).toBe(415 * GB);
     expect(calls.every(call => call.action === "storage.clean" && (cleanKinds as readonly string[]).includes(String(call.inputs.kind)))).toBe(true);
     // The page cannot even build a request for a user-data kind; the primary refuses one that is forced.
@@ -91,14 +92,13 @@ describe("T15 storage", () => {
 });
 
 it("mounts the storage, night and power pages only for the offered node actions", async () => {
-  const { AdminPage } = await import("../../AdminShell");
   const { connectAdmin } = await import("../../production");
   const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
     { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } :
-    { status: 200, body: { actions: { "night.status": {risk: "read"}, "storage.usage": {risk: "read"}, "node.reboot": {risk: "danger"} } } }, true);
+    { status: 200, body: { actions: { "night.status": {risk: "read"}, "storage.usage": {risk: "read"}, "services.restart": {risk: "risky"}, "node.reboot": {risk: "danger"} } } }, true);
   const props = { session: { signedIn: true, role: "admin", accounts: true, local: false, reachable: true, user: "sample", apiKey: false },
     node: transport.nodes[0], transport, openJob() {} };
-  for (const [area, label] of [["storage", "Reading disk use"], ["night", "Reading the Night Shift schedule"], ["services", "Force while a job runs"]] as const) {
+  for (const [area, label] of [["storage", "Reading disk use"], ["night", "Reading the Night Shift schedule"], ["services", "sudo shutdown -r now"]] as const) {
     expect(render(h(AdminPage, { area, ...props }))).toContain(label);
     expect(render(h(AdminPage, { area, ...props, transport: { ...transport, catalogue: () => [] } }))).toContain(unavailableArea[area][0]);
   }

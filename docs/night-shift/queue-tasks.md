@@ -1,50 +1,61 @@
 # Queue tasks
 
-Night Shift runs what is in a repository's queue. Add a task from a `ragon` session or from the
-command line, repeat a task on a schedule, or let a night start by queueing small fixes of its own.
+Give Night Shift a list of tasks for a repository, from a `ragon` session or from your shell.
 
 ## Queue a task
 
-In a repository, in `ragon`:
+In the repository, in `ragon`:
 
 ```text
 /night add Fix the off-by-one in the pager and add a test
 /night add --test "pytest tests/test_pager.py -q" Fix the off-by-one in the pager
 /night list
 /night show <id>
+/night retry <id>
 /night drop <id>
 ```
 
-Queueing never calls the model. `--test` names the command that must pass for the task; without one
-the model's own comparison decides between attempts. The same commands work from a shell as
-`ragon night add …`, `ragon night list` and so on. `--best-of N` sets the number of attempts for one
-task, and `--on <node>` sends it to a paired node (worked once there).
+From a shell, write `ragon night add …`, `ragon night list` and so on. Queueing does not use the model.
 
-## Repeating tasks
+| Option | What it does |
+|---|---|
+| `--test "<command>"` | The command that must pass for the task to count |
+| `--best-of N` | How many attempts this task gets (3 unless you change it) |
+| `--on <primary>` | From a client: send the task to your primary, which works it once. Other [nodes](../nodes/connect.md) only compute the model and refuse it |
+
+Without `--test`, the model compares the attempts and picks one.
+
+## Repeat a task
 
 ```bash
 ragon-admin night every --daily -- Run the slow tests and fix what is flaky
-ragon-admin night every add --weekly mon --test "pytest -q" -- Update the changelog
+ragon-admin night every --weekly mon --test "pytest -q" -- Update the changelog
 ragon-admin night every list
 ragon-admin night every drop <id>
 ```
 
-Cadences: `--daily`, `--weekly <day>`, `--days mon,thu`, `--every <N>` nights, `--monthly <D>`.
-Each night's run queues the templates that are due, as ordinary tasks.
+Choose `--daily`, `--weekly <day>`, `--days mon,thu`, `--every <N>` (nights) or `--monthly <day>`.
 
-## Let it fill its own queue
+## Let it find its own work
 
-Off by default. With `[night] autofill = true` in `dreamference.toml`, each night starts by queueing up
-to five small tasks (`[night] autofill_max`, 1 to 5) from the failing tests of the latest failed CI
-run, the desktop QA report and unchecked items in the repository's `specs/` documents.
+This is off unless you turn it on. Add to `dreamference.toml`:
 
-```bash
-ragon-admin night autofill --dry-run    # what it would queue
+```toml
+[night]
+autofill = true
+autofill_max = 5   # 1 to 5 tasks a night
 ```
 
-Autofilled tasks are marked `[autofill:...]` on their first line. Review them like any other result.
+Each night then starts by queueing small tasks from failing tests in your latest CI run on `main` and
+unchecked items in the repository's `specs/` folder. See what it would queue first:
+
+```bash
+ragon-admin night autofill --dry-run
+```
+
+Autofilled tasks start with `[autofill:...]`. Review them like any other result.
 
 ## Next steps
 
-- [The morning report](morning-report.md): read what the night did and bring a result back.
+- [The morning report](morning-report.md): read what the night did.
 - [Manage Night Shift](manage.md): tidy old runs and fix a night that did nothing.

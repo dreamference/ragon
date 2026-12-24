@@ -10,13 +10,21 @@ from dreamference.chat.siglip_tokenizer_adapter import TokenizerAdapter
 TEXT_LENGTH: Final[int] = 64
 CPU_PROVIDER: Final[str] = "CPUExecutionProvider"
 POOLED_OUTPUT: Final[str] = "pooler_output"
+# (batch, width); an output with more has the sequence between them.
+POOLED_NDIM: Final[int] = 2
 
 
 def _pooled(session: OnnxSession, feed: dict) -> object:
-    """The tower's 2D `pooler_output` (named, as the Rust embedder does), else its first output."""
+    """One row per input: `pooler_output` by name, as the Rust embedder reads it, else the first output.
+
+    An export with only `last_hidden_state` (batch, seq, width) gives the mean over its sequence. The
+    models Ragon ships name `pooler_output`; the mean is not the same vector as that one.
+    """
     outputs = session.run(None, feed)
     names = [o.name for o in session.get_outputs()] if hasattr(session, "get_outputs") else []
-    return outputs[names.index(POOLED_OUTPUT)] if POOLED_OUTPUT in names else outputs[0]
+    if POOLED_OUTPUT in names:
+        return outputs[names.index(POOLED_OUTPUT)]
+    return outputs[0].mean(axis=1) if outputs[0].ndim > POOLED_NDIM else outputs[0]
 
 
 class OnnxSiglipBackend:

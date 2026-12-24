@@ -1,6 +1,7 @@
 """Every service unit Ragon writes carries the logging directives of LOGGING §3.3."""
 
 import re
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,7 +14,10 @@ from dreamference.chat.matrix_homeserver import MatrixHomeserver
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.forge.forge_service import ForgeService
 from dreamference.night_shift.night_shift_scheduler import NightShiftScheduler
+from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+from dreamference.node.cluster_door_setup import ClusterDoorSetup
 from dreamference.node.node_monitor_service import NodeMonitorService
+from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.remote.remote_box import RemoteBox
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
@@ -28,6 +32,7 @@ COMPONENTS = [
     if line.strip() and not line.startswith("#")
 ]
 RUST_UNIT_FILES = {
+    "ragon-rs/automations-sched/src/service.rs": "automations",
     "ragon-rs/monitor/src/units.rs": "monitor",
     # ragon-relay.service for the remote access box (a Linux host the node deploys to over ssh),
     # rendered by a Windows node without Python; the Rust port of RemoteBox.relay_unit, so the same
@@ -35,6 +40,9 @@ RUST_UNIT_FILES = {
     "ragon-rs/remote-node/src/box_deploy.rs": "relay",
     "ragon-rs/signal/src/unit.rs": "signal",
     "ragon-rs/sync/src/cli.rs": "sync",
+    "ragon-rs/watchdog/src/service.rs": "primary-watchdog",
+    # The boot job that finishes or undoes an interrupted update (ragon-rescue is the launcher's helper).
+    "ragon-rs/update-rollback/src/boot.rs": "launcher",
     "ragon-rs/web/src/cli.rs": "web",
     "ragon-rs/chat/src/cli.rs": "chat",
 }
@@ -49,6 +57,20 @@ RUST_UNIT_READERS = {
         "registered NetBird service runs (ragon repairs and starts only its own client); writes no unit",
         (
             'unit.lines().find_map(|line| line.trim().strip_prefix("ExecStart=").and_then(program_of))',
+        ),
+    ),
+    "ragon-rs/watchdog/src/linux.rs": (
+        "reads the port of the running web server from what systemctl shows of its unit; writes no unit",
+        ('.filter_map(|line| line.strip_prefix("ExecStart="));',),
+    ),
+}
+# The one file that writes a DROP-IN over a unit that exists already: it changes only which program
+# starts, so the unit under it keeps its own directives. With why, and the exact code lines.
+RUST_UNIT_DROP_INS = {
+    "ragon-rs/update-rollback/src/units.rs": (
+        "puts the version that the update record names in front of a unit's own start command",
+        (
+            r'''"{HEAD}[Service]\nExecStart=\nExecStart={prefix}{rescue} --start={label} -- {command}\n"''',
         ),
     ),
 }
@@ -71,7 +93,7 @@ def _unlisted_writers(sources: dict[Path, str], writers: set[Path]) -> set[Path]
     for path, text in sources.items():
         if "ExecStart=" not in text or path in writers:
             continue
-        reader = RUST_UNIT_READERS.get(path.as_posix())
+        reader = (RUST_UNIT_READERS | RUST_UNIT_DROP_INS).get(path.as_posix())
         if reader is not None and _production_code_lines(text) == list(reader[1]):
             continue
         unlisted.add(path)
@@ -101,6 +123,9 @@ def _python_units() -> dict[str, str]:
         + list(RemoteControlPlane.proxy_units().items())
         + list(RemotePublicCertificate.timer_units().items())
         + list(MatrixHomeserver.proxy_units("127.0.0.1:1").items())
+        + list(ClusterCertificateTimer.units().items())
+        + list(ClusterDoorSetup.units("owner").items())
+        + list(NodePoolTimer.units().items())
     ):
         units[name] = text
     return units
@@ -125,7 +150,8 @@ def _check(name: str, text: str) -> None:
             assert re.search(f"^{line}$", body, re.MULTILINE), f"{name}: missing {line}"
 
 
-def test_every_python_unit_text_carries_the_log_directives():
+def test_every_python_unit_text_carries_the_log_directives(monkeypatch):
+    monkeypatch.setattr(sys, "executable", "/usr/bin/python3")  # a unit never names a Windows path
     units = _python_units()
     assert len(units) >= 10
     serviced = 0
@@ -197,8 +223,13 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "remote/remote_control_plane",
             "remote/remote_public_certificate",
             "remote/remote_public_web_timer",
+            "remote/remote_public_web_tunnel",
             "night_shift/night_shift_scheduler",
+            "node/cluster_certificate_timer",
+            "node/cluster_door_setup",
+            "node/node_pool_timer",
             "node/node_monitor_service",
+            "node/gate_web_service",
             "forge/forge_service",
             "chat/matrix_homeserver",
             "accounts/accounts_home",
@@ -225,6 +256,17 @@ def test_the_unit_reader_names_execstart_only_to_parse_it(path, reader):
         assert 'strip_prefix("ExecStart=")' in line, f"{path}: {line}"
     found = _production_code_lines((ROOT / path).read_text(encoding="utf-8"))
     assert found == list(lines), f"{path}: production lines naming ExecStart= changed: {found}"
+
+
+@pytest.mark.parametrize("path,drop_in", sorted(RUST_UNIT_DROP_INS.items()))
+def test_the_drop_in_only_replaces_the_start_command(path, drop_in):
+    """It clears the unit's `ExecStart=`, sets its own, and touches no log directive."""
+    reason, lines = drop_in
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert reason.strip()
+    assert _production_code_lines(source) == list(lines)
+    assert all(r"[Service]\nExecStart=\nExecStart=" in line for line in lines)
+    assert not re.search("SyslogIdentifier=|LogExtraFields=|LogRateLimit", source)
 
 
 def test_a_new_unlisted_writer_still_fails():

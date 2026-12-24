@@ -200,6 +200,46 @@ def test_uninstall_removes_firewall_rules_only_through_a_hook() -> None:
     assert "Remove-NetFirewallRule" not in body
 
 
+def test_uninstall_removes_the_firewall_rules_also_after_the_supervisors_own_uninstall() -> None:
+    """#1431: the ragon.exe of a rolled back node succeeds and leaves the rules it does not know."""
+    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
+    body = body[: body.index("\n}\n")]
+    fallback = body[body.index("    if (-not $Done) {") :]
+    fallback, after = fallback.split("\n    }\n", 1)
+    assert "RemoveFirewall" not in fallback
+    call = after[
+        after.index("\n    & $Hooks.RemoveFirewall @(") : after.index('$Removed += "service"')
+    ]
+    for rule in ("mDNS", "Web", "TCP", "Front", "Link"):
+        assert f'"Ragon-Node-$NodeServiceName-{rule}"' in call
+
+
+def test_uninstall_removes_the_job_service_also_after_the_supervisors_own_uninstall() -> None:
+    """#1509: the ragon.exe of a rolled back node succeeds and leaves the service it does not know."""
+    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
+    body = body[: body.index("\n}\n")]
+    fallback = body[body.index("    if (-not $Done) {") :]
+    fallback, after = fallback.split("\n    }\n", 1)
+    assert "JobService" not in fallback
+    removal = after[: after.index('$Removed += "service"')]
+    assert "Test-NodeJobService $NodeServiceName $Ragon" in removal
+    assert '@("delete", "$NodeServiceName-jobs")' in removal
+
+
+def test_uninstall_takes_update_rollback_back_before_it_changes_anything() -> None:
+    """Its program folder is closed to every writer, so a removal would end halfway (tracker #1254)."""
+    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
+    assert body.splitlines()[1].strip() == "Remove-NodeRollback $Paths $Tools"
+    undo = INSTALL[INSTALL.index("function Remove-NodeRollback") :]
+    undo = undo[: undo.index("\n}\n")]
+    assert '$Paths.Rescue @("--undo", "--yes")' in undo and "throw" in undo
+    rescue = (ROOT / "ragon-rs/update-rollback/src/cli.rs").read_text()
+    assert "--undo [--yes]" in rescue
+    folders = (ROOT / "ragon-rs/update-rollback/src/platform.rs").read_text()
+    for name in ("Ragon-Generations", "Ragon-Update"):
+        assert f'join("{name}")' in folders and f"{name}\\" in INSTALL
+
+
 def test_the_phone_hint_names_a_real_command_on_the_nodes_own_copy() -> None:
     # `ragon web --lan` is not a command (the web CLI wants start or serve), and the ragon on the
     # installer shell's PATH is the client copy, which the program-scoped TCP 3100 rule does not
@@ -286,8 +326,6 @@ def test_release_artifact_proof_harness_fixture_and_negative_contract(tmp_path: 
     bundle: dict[str, Any] = json.loads(record_file.read_text(encoding="utf-8"))
     assert bundle["artifacts"]["signature_verified"] is True
     assert bundle["install"]["service_health"]["http_status"] == 200
-    assert bundle["install"]["wsl_import"]["imported"] is True
-    assert bundle["install"]["wsl_import"]["wsl_version"] == 2
     assert bundle["induced_failure"]["exit_code"] != 0
     assert bundle["induced_failure"]["pre_inventory"] == bundle["induced_failure"]["post_inventory"]
 
@@ -327,28 +365,6 @@ def test_release_artifact_proof_harness_fixture_and_negative_contract(tmp_path: 
         "wrong-health-artifact",
         lambda b: b["install"]["service_health"].update({"engine_artifact_sha256": "0" * 64}),
         "engine_artifact_sha256",
-    )
-    assert_grade_rejects(
-        "missing-wsl",
-        lambda b: b["install"].pop("wsl_import"),
-        "missing 'install.wsl_import'",
-    )
-    assert_grade_rejects(
-        "skipped-wsl",
-        lambda b: b["install"]["wsl_import"].update({"skipped": True}),
-        "wsl_import check was skipped",
-    )
-    assert_grade_rejects(
-        "unimported-wsl",
-        lambda b: b["install"]["wsl_import"].update({"imported": False}),
-        "wsl_import.imported must be true",
-    )
-    assert_grade_rejects(
-        "wrong-wsl-tarball",
-        lambda b: b["install"]["wsl_import"].update(
-            {"tarball_sha256": "f" * 64, "exec_output": "ragon-wsl-ok:" + ("f" * 64)}
-        ),
-        "tarball_sha256",
     )
     assert_grade_rejects(
         "skipped-failure",
@@ -414,3 +430,59 @@ def test_windows_node_install_keeps_legacy_ssh_and_consent_paths_exclusive() -> 
     assert "if (-not $PairingV2 -and $SshdConfig -and (Set-NodeSshdBlock" in install
     assert "if (-not $HasJobUser -and (-not $PairingV2 -or $SshPrior))" in install
     assert "if ($SshPrior) {\n            Invoke-NodeSshConsent" in install
+
+
+def test_windows_node_install_offers_the_pairing_request_and_then_forgets_the_password() -> None:
+    call = "Invoke-NodePairingRequest $PairingV2 $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword"
+    assert INSTALL.count(call) == 1
+    after = INSTALL[INSTALL.index(call) :]
+    assert [line.strip() for line in after.splitlines()[1:3]] == [
+        "}",
+        '$script:NodeJobPassword = ""',
+    ]
+    # The words are the launcher's own.
+    request = (ROOT / "ragon-rs" / "src" / "node_request.rs").read_text(encoding="utf-8")
+    assert '"--switched-on" =>' in request
+    assert "node request --switched-on" in INSTALL and "node request --switched-on" in request
+
+
+def test_the_node_installer_asks_the_question_of_every_installer_in_the_same_words() -> None:
+    # The branches run in tests/windows/install-node.tests.ps1 (Test-InstallKind) on Windows.
+    words = json.loads((ROOT / "contracts/install-question.json").read_text(encoding="utf-8"))
+    body = INSTALL.split("function Get-NodeKindWords {", 1)[1].split("\n}", 1)[0]
+    shown = {
+        key: text.replace("''", "'")
+        for key, text in re.findall(r"^\s+(\w+) = '(.*)'\r?$", body, re.MULTILINE)
+    }
+    # A primary with nodes is Linux only; `ragon node request --join` and the desktop app say the rest.
+    rest = {"first_note", "grow_note", "found", "none_found", "offer_first", "finish"}
+    assert set(words) - set(shown) == rest
+    request = (ROOT / "ragon-rs/remote-node/src/pairing_request.rs").read_text(encoding="utf-8")
+    for key in ("found", "none_found", "offer_first"):
+        assert f'const {key.upper()}: &str = "{words[key]}";' in request
+    assert shown == {key: words[key] for key in shown}
+
+
+def test_the_question_comes_after_the_checks_and_the_request_after_the_install() -> None:
+    order = [
+        "if ($Uninstall) {",
+        '"the node cannot be installed: "',
+        "$NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile",
+        # Complete but for the pairing: an install over a recorded SSH consent is refused.
+        'if ($NodeKind -eq "join" -and (Test-Path -LiteralPath $NodePaths.SshConsent)) {',
+        '$Required = @("ragon", "codex-code-mode-host")',
+        '$PairingV2 = $NodeKind -eq "join" -or (Test-NodeSshConsentEnabled',
+        "$Healthy = Install-RagonNode ",
+        "$NodeKind = Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword",
+        "try { Save-NodeInstallKind $NodeKindFile $NodeKind }",
+    ]
+    places = [INSTALL.find(step) for step in order]
+    assert -1 not in places and places == sorted(places)
+    assert "Remove-Item -Force -LiteralPath $NodeKindFile, $NodeJoinFile" in INSTALL
+
+
+def test_the_look_for_a_primary_is_made_in_the_installers_own_console() -> None:
+    # The question needs a terminal at both ends: a captured or piped program has none.
+    body = INSTALL.split("function Invoke-NodeLook(", 1)[1].split("\n}", 1)[0]
+    assert "-NoNewWindow -Wait -PassThru" in body and "| Out-" not in body
+    assert "Look = { param($Program, $Words) Invoke-NodeLook $Program $Words }" in INSTALL

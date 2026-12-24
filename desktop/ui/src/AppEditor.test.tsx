@@ -1,0 +1,74 @@
+// @vitest-environment happy-dom
+// The window in the editor's panel (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §3.3): Work alone, without the
+// places the editor has no page for, and with the air-gap command going to the extension host.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type Message = { type: string; level?: string; message?: { id?: number; method?: string } };
+
+const messages: Message[] = [];
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(async () => {
+  let level = "off";
+  // Set before App.tsx is read: it asks for its host once.
+  window.ragonWindowType = "ide";
+  window.electronBridge = {
+    sendMessageFromView: async (message: Message) => {
+      messages.push(message);
+      if (message.type === "work/start") return { served_model: "test-model", started: true };
+      if (message.type === "work/target") return { cwd: "/work/project", thread: null };
+      if (message.type === "work/airgapped") return { level, source: "the test" };
+      if (message.type === "work/airgapped-default") return `Default level: ${(level = message.level!)}`;
+      if (message.type === "prefs/read") return {};
+      if (message.type === "work/send" && message.message?.method && message.message.id !== undefined) {
+        const list = /\/(?:list|readDirectory)$/.test(message.message.method);
+        queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
+          data: { channel: "work://message", payload: { id: message.message!.id, result: list ? { data: [], entries: [], nextCursor: null } : { config: {}, requirements: null } } },
+        })));
+      }
+      return null;
+    },
+  } as unknown as typeof window.electronBridge;
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  const { App } = await import("./App");
+  await act(async () => root.render(<App />));
+  await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>(".composer textarea")?.disabled).toBe(false));
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  delete window.electronBridge;
+  delete window.ragonWindowType;
+});
+
+async function submit(text: string): Promise<void> {
+  const composer = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(composer, text);
+    composer.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!.click());
+}
+
+it("shows Work in the opened folder, and none of the app's other places", async () => {
+  await vi.waitFor(() => expect(host.textContent).toContain("/work/project"));
+  expect(host.querySelector(".work.view-work")).not.toBeNull();
+  for (const place of [".rail", ".avatar-button", ".views", ".settings-nav"]) expect(host.querySelector(place), place).toBeNull();
+  await submit("/mcp");
+  await vi.waitFor(() => expect(host.textContent).toContain("That page is in the Ragon app."));
+});
+
+it("sends the air-gap command to the extension host and shows the level it answers", async () => {
+  await submit("/airgapped default on");
+  await vi.waitFor(() => expect(messages).toContainEqual({ type: "work/airgapped-default", level: "on" }));
+  await submit("/airgapped");
+  await vi.waitFor(() => expect(host.querySelector('.info-panel[aria-label="Airgapped"] p strong')?.textContent).toBe("on"));
+});

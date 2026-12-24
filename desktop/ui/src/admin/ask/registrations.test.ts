@@ -3,14 +3,26 @@
 // `.venv/bin/python scripts/gen_admin_ask_reference.py` to rejoin ragon-rs/web/admin-reference.json.
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import reference from "../../../../../ragon-rs/web/admin-reference.json";
 import { AdminPage } from "../AdminShell";
 import { areas, type Area } from "../english";
 import { askCatalogueForms, presentedActions } from "../production";
-import { mockPrimary, previewActions, type Session } from "../transport";
+import { mockPrimary, previewActions, type AdminTransport, type Session } from "../transport";
 import { mounted, mountedSources, sources, unregisteredControls } from "./mountedSources";
 import { classify, CUSTOM_FORMS, literalAnchors, pageRegistrations } from "./registrations";
+
+import { resolveProposal, resolveTarget } from "./resolve";
+
+const switches = vi.hoisted(() => ({ models: undefined as boolean | undefined }));
+vi.mock("../askSwitch", async original => {
+  const built = await original<typeof import("../askSwitch")>();
+  return {
+    ...built,
+    get ASK_MODELS_CATALOGUE_IN_APP() { return switches.models ?? built.ASK_MODELS_CATALOGUE_IN_APP; },
+  };
+});
+afterEach(() => { switches.models = undefined; });
 
 const registrations = pageRegistrations(mountedSources(), [...presentedActions(), ...askCatalogueForms(), ...previewActions()]);
 const registered = new Set(registrations.map(item => `${item.page}/${item.id}`));
@@ -32,6 +44,8 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../pages/first-run/FirstRunWizard.tsx", 'name="first-run-role"'],
   // The idle lock's unlock password is a proof field, like the confirmation's.
   ["../AdminShell.tsx", 'data-admin-control="idle-unlock-password"'],
+  // Admin's own sign-in: it stands in the place of the pages, before the Ask box is there.
+  ["../AdminShell.tsx", 'data-admin-control="admin-password"'],
   ["../pages/nodes/move/MovePage.tsx", 'name="password"'],
   // The menu's area filter and the command palette find pages; neither is a control of a page.
   ["../AdminShell.tsx", 'data-admin-control="areas-filter"'],
@@ -54,6 +68,61 @@ describe("the Ask reference's page side", () => {
     for (const id of ["nodes/node.remove", "nodes/node.remove.name", "nodes/node.remove.wipe"]) expect(registered).toContain(id);
     const remove = (reference as unknown as { actions: { id: string; proposable: boolean; scope: string }[] }).actions.find(item => item.id === "node.remove");
     expect(remove).toMatchObject({ proposable: true, scope: "primary" });
+  });
+
+  it.each([false, true])("registers and resolves Models catalogue cards with the switch set to %s", enabled => {
+    switches.models = true;
+    const modelForms = askCatalogueForms().filter(action => action.area === "models");
+    const expected = [
+      "clear.model-cache", "clear.tensorize-cache", "diffusion-model.set", "diffusion-model.set.name",
+      "main-model.inspect", "main-model.inspect.deep", "main-model.set", "main-model.set.modelName",
+      "model.download", "model.download.all", "model.download.model", "model.download.tensorize", "model.list",
+    ];
+    // The main model picker is a destination either way; the switch covers the other Models cards.
+    const offered = enabled ? expected : ["main-model.set", "main-model.set.modelName"];
+    switches.models = enabled;
+    const actionIds = askCatalogueForms();
+    const controls = pageRegistrations({}, actionIds).filter(item => item.page === "models").map(item => item.id);
+    expect(controls.sort()).toEqual(offered);
+    expect(actionIds.filter(item => item.area !== "models").map(item => item.id)).toEqual(["node.remove"]);
+
+    const preview = mockPrimary();
+    const [node] = preview.nodes;
+    const absent = { ...node, id: "other-node" };
+    const transport: AdminTransport = {
+      ...preview, nodes: [node, absent], catalogue: id => id === node.id ? modelForms : [],
+      picks: () => ["sample-model"],
+    };
+    const html = render(h(AdminPage, { area: "models", node, session: admin, transport, openJob: () => {} }));
+    const ids = [...html.matchAll(/data-ask-id="([^"]+)" data-ask-page="models"/g)].map(([, id]) => id);
+    expect(ids.sort()).toEqual(offered);
+    expect(html).toContain('data-admin-control="main-model.set"');
+
+    const field = { area: "models" as const, control: "main-model.set.modelName" };
+    const stale = () => "Stale reference label";
+    expect(resolveTarget(transport, field, node, stale)?.control).toBe(field.control);
+    expect(resolveTarget(transport, { ...field, node: absent.id }, node, stale)).toBeNull();
+    expect(resolveProposal(transport, { action: "main-model.set", node: node.id, inputs: { modelName: "sample-model" } }).ok)
+      .toBe(true);
+  });
+
+  it("registers the Models area's main model form, so the box can point at its model picker (spec §18.3 row 33)", () => {
+    for (const id of ["models/main-model.set", "models/main-model.set.modelName"]) expect(registered).toContain(id);
+    const set = (reference as unknown as { actions: { id: string; proposable: boolean; pages: string[] }[] }).actions.find(item => item.id === "main-model.set");
+    expect(set).toMatchObject({ proposable: false, pages: ["models"] });
+  });
+
+  it("renders the main model form's picker anchor on the Models area of a node that offers it (spec §18.3 row 33)", () => {
+    const base = mockPrimary();
+    const form = askCatalogueForms().find(action => action.id === "main-model.set")!;
+    const transport = Object.assign(Object.create(base), {
+      catalogue: (node: string) => [...base.catalogue(node).filter(action => action.id !== form.id), form],
+      picks: () => [],
+    }) as typeof base;
+    const html = render(h(AdminPage, { area: "models", node: transport.nodes[0], session: admin, transport, openJob: () => {} }));
+    const anchors = Array.from(html.matchAll(/<[a-z]+\b([^>]*data-ask-id="([^"]*)"[^>]*)>/g),
+      ([, attributes, id]) => `${/data-ask-page="([^"]*)"/.exec(attributes)?.[1]}/${id}`);
+    expect(anchors).toContain("models/main-model.set.modelName");
   });
 
   it("anchors every form control of every mounted page", () => {

@@ -34,14 +34,19 @@ describe("a command's approval", () => {
     expect(labels({ availableDecisions: ["accept"] })).toEqual(["Allow once"]);
   });
 
-  it("keeps the shell-prompt Deny switched off by default", () => {
-    expect(DEFAULT_PREFS.shellApprovalDeny).toBe(false);
-    expect(sanitize({}).shellApprovalDeny).toBe(false);
-    expect(sanitize({ shellApprovalDeny: "yes" }).shellApprovalDeny).toBe(false);
+  it("has the shell-prompt Deny on by default, and offers none once switched off", () => {
+    expect(DEFAULT_PREFS.shellApprovalDeny).toBe(true);
+    expect(sanitize({}).shellApprovalDeny).toBe(true);
+    for (const broken of [{ shellApprovalDeny: "yes" }, { shellApprovalDeny: null }, null, "text", []]) {
+      expect(sanitize(broken).shellApprovalDeny, JSON.stringify(broken)).toBe(false);
+    }
+    const off = sanitize({ shellApprovalDeny: false }).shellApprovalDeny;
+    expect(off).toBe(false);
     for (const approvalId of [undefined, null]) {
       const params = { command: "touch x", approvalId, availableDecisions: ["accept", "cancel"] };
       expect(labels(params)).toEqual(["Allow once", "Stop the turn"]);
-      expect(commandChoices(params, false, DEFAULT_PREFS.shellApprovalDeny).map((choice) => choice.decision)).toEqual(["accept", "cancel"]);
+      expect(commandChoices(params, false, off).map((choice) => choice.decision)).toEqual(["accept", "cancel"]);
+      expect(commandChoices(params, false, DEFAULT_PREFS.shellApprovalDeny).map((choice) => choice.decision)).toEqual(["decline", "accept", "cancel"]);
     }
   });
 

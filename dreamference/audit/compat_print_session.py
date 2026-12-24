@@ -14,10 +14,11 @@ import json
 import os
 import signal
 import subprocess
-import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
+
+from dreamference import toml_reader
 
 # The launcher's variable for the compatibility mode, its key in the user's own config file, and
 # the one mode there is (ragon-rs/src/compat.rs).
@@ -234,7 +235,7 @@ class CompatPrintSession:
             return value == CLAUDE_MODE
         path = (home or Path.home()) / ".config" / "dreamference" / "config.toml"
         try:
-            setting = tomllib.loads(path.read_text(encoding="utf-8")).get(COMPAT_KEY)
+            setting = toml_reader.loads(path.read_text(encoding="utf-8")).get(COMPAT_KEY)
         except (OSError, ValueError):
             return False
         return isinstance(setting, str) and setting.strip().lower() == CLAUDE_MODE

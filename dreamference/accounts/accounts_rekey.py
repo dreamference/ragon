@@ -212,17 +212,17 @@ class AccountsRekey:
         )
         return int(done.returncode)
 
-    def chat_folder(self) -> Path:
-        """The folder of the chat bridges' `bindings.json`."""
+    def chat_folder(self, kind: str) -> Path:
+        """The folder of the `bindings.json` that holds the pairings of `kind`."""
         if self.chat_dir is not None:
             return self.chat_dir
         from dreamference.admin.chat_actions import AdminChatActions
 
-        return AdminChatActions.chat_dir()
+        return AdminChatActions.bindings_dir(kind)
 
     def to_chat_file(self, kind: str, username: str, key: str, identity: str) -> None:
         """Replaces the key of `<kind>:<identity>` in the chat bridges' `bindings.json` (0600)."""
-        folder = self.chat_folder()
+        folder = self.chat_folder(kind)
         path = folder / "bindings.json"
         # The chat adapters' own lock (`bindings.lock`): a read-modify-write here must not race
         # an adapter's save, or a stale replace restores a binding that was removed meanwhile.

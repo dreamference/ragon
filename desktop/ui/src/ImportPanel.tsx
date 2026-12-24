@@ -6,14 +6,17 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { TYPE_LABELS, caveat, itemKey, resultLines, scopeOf, startsTicked } from "./imports";
+import { useDesktopText } from "./i18n/desktop";
+import { caveat, importedLine, itemKey, itemTitle, resultLines, shortPaths, startsTicked } from "./imports";
 import type { ExternalAgentConfigImportHistory } from "./protocol/v2/ExternalAgentConfigImportHistory";
 import type { ExternalAgentConfigImportTypeResult } from "./protocol/v2/ExternalAgentConfigImportTypeResult";
 import type { ExternalAgentConfigMigrationItem } from "./protocol/v2/ExternalAgentConfigMigrationItem";
+import { SwitchRow } from "./SettingRow";
 import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
 
 export function ImportPanel(props: { client: RpcClient; listen: Listen; cwd: string | null; notice: (error: unknown) => void; onImported: () => void }) {
+  const { locale, text: t } = useDesktopText();
   const { client, listen, cwd, notice, onImported } = props;
   const [items, setItems] = useState<ExternalAgentConfigMigrationItem[] | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
@@ -66,42 +69,40 @@ export function ImportPanel(props: { client: RpcClient; listen: Listen; cwd: str
 
   return (
     <div className="import-panel">
-      <p className="dialog-note">Another coding agent's instructions, skills, MCP servers, hooks, commands and past sessions found on this machine, imported into Ragon's own files. Nothing is sent anywhere, except plugins, which come from their marketplaces.</p>
-      {items === null ? <p className="empty small">Looking…</p> : items.length === 0 ? <p className="empty small">Nothing to import was found{cwd ? " in your home folder or this project" : " in your home folder"}.</p> : (
-        <ul className="import-items" aria-label="Found">
+      <p className="dialog-note">{t("importNote")}</p>
+      {items === null ? <p className="empty small">{t("looking")}</p> : items.length === 0 ? <p className="empty small">{t(cwd ? "nothingToImportProject" : "nothingToImport")}</p> : (
+        <ul className="import-items" aria-label={t("importFound")}>
           {items.map((item) => {
             const key = itemKey(item);
-            const note = caveat(item);
+            const note = caveat(item, locale);
             return (
               <li key={key}>
-                <label title={note ?? undefined}>
-                  <input type="checkbox" disabled={running !== null} checked={ticked.has(key)} onChange={(event) => setTicked((set) => {
+                <SwitchRow title={itemTitle(item, locale)} disabled={running !== null} checked={ticked.has(key)}
+                  note={<span title={item.description}>{shortPaths(item.description)}{note ? ` ${note}` : ""}</span>}
+                  onChange={(value) => setTicked((set) => {
                     const next = new Set(set);
-                    if (event.target.checked) next.add(key);
+                    if (value) next.add(key);
                     else next.delete(key);
                     return next;
                   })} />
-                  <strong>{TYPE_LABELS[item.itemType] ?? item.itemType}</strong> <span className="planned-note">{scopeOf(item)}</span>
-                </label>
-                <div className="import-description">{note ? `${item.description} ${note}` : item.description}</div>
               </li>
             );
           })}
         </ul>
       )}
       <div className="buttons">
-        <button className="primary" disabled={running !== null || !(items ?? []).some((item) => ticked.has(itemKey(item)))} onClick={() => void start()}>{running ? "Importing…" : "Import the ticked items"}</button>
-        <button disabled={running !== null} onClick={detect}>Look again</button>
+        <button disabled={running !== null || !(items ?? []).some((item) => ticked.has(itemKey(item)))} onClick={() => void start()}>{running ? t("importing") : t("importTicked")}</button>
+        <button disabled={running !== null} onClick={detect}>{t("lookAgain")}</button>
       </div>
       {results ? (
-        <div className="notice import-results" role="status">{resultLines(results).map((line) => <div key={line}>{line}</div>)}</div>
+        <div className="notice import-results" role="status">{resultLines(results, locale).map((line) => <div key={line}>{line}</div>)}</div>
       ) : null}
       {history.length ? (
         <>
-          <h3>Earlier imports</h3>
+          <h3>{t("earlierImports")}</h3>
           <ul className="import-history">
             {history.slice(0, 10).map((entry) => (
-              <li key={entry.importId}>{new Date(Number(entry.completedAtMs)).toLocaleString()}: {entry.successes.length} imported{entry.failures.length ? `, ${entry.failures.length} failed` : ""}</li>
+              <li key={entry.importId}><time title={new Date(Number(entry.completedAtMs)).toLocaleString(locale ?? undefined)}>{new Date(Number(entry.completedAtMs)).toLocaleDateString(locale ?? undefined, { dateStyle: "medium" })}</time><span>{importedLine(entry.successes.length, entry.failures.length, locale)}</span></li>
             ))}
           </ul>
         </>

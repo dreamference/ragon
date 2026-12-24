@@ -1,25 +1,35 @@
 """lego, Cloudflare, the CAA record, the served certificate and the renewal timer.
 
-Nothing here reaches Let's Encrypt, Cloudflare, Docker, systemd or a socket: `_run`, `_download`,
-`_cloudflare`, `urllib.request.urlopen` and `socket.create_connection` are replaced, and the
-node's folders are the test's own HOME.
+The unit tests replace external services. The opt-in Pebble test uses local ACME, DNS and TLS
+fixtures started by scripts/remote_acceptance/public-certificate-pebble.sh.
 """
 
 import datetime
 import hashlib
 import io
 import json
+import os
 import socket
 import ssl
 import stat
 import subprocess
+import sys
 import tarfile
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
 
 import pytest
+import yaml
 
-from dreamference.remote import RemoteControlPlane, RemotePublicCertificate, RemoteSettings
+from dreamference.remote import (
+    RemoteAccess,
+    RemoteControlPlane,
+    RemotePublicCertificate,
+    RemoteSettings,
+)
 from dreamference.remote import remote_public_certificate as module
 
 BOX = "remote.example.org"
@@ -633,3 +643,154 @@ def test_remote_public_certificate_install_serves_what_lego_left_on_disk(monkeyp
     )
     assert RemotePublicCertificate.install(BOX) is True
     assert served == [(BOX, "CERT-PEM", "KEY-PEM")]
+
+
+@pytest.fixture
+def pebble_lego(monkeypatch, tmp_path):
+    fixture = os.environ.get("RAGON_PEBBLE_FIXTURE")
+    if fixture is None:
+        pytest.skip("run scripts/remote_acceptance/public-certificate-pebble.sh")
+    fixtures = Path(fixture)
+    acme_port = int(os.environ["RAGON_PEBBLE_ACME_PORT"])
+    dns_resolver = os.environ["RAGON_PEBBLE_DNS_RESOLVER"]
+    dns_api_port = int(os.environ["RAGON_PEBBLE_DNS_API_PORT"])
+
+    # lego computes the real DNS-01 TXT value. Its exec provider places that
+    # value in challtestsrv in place of using the live Cloudflare API.
+    dns_hook = tmp_path / "pebble-dns"
+    dns_hook.write_text(
+        f"""#!{sys.executable}
+import json
+import sys
+import urllib.request
+
+action, fqdn, value = sys.argv[1:]
+if action == "present":
+    route = "set-txt"
+    data = {{"host": fqdn, "value": value}}
+else:
+    assert action == "cleanup"
+    route = "clear-txt"
+    data = {{"host": fqdn}}
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+with opener.open("http://localhost:{dns_api_port}/" + route, json.dumps(data).encode(), timeout=5):
+    pass
+"""
+    )
+    dns_hook.chmod(0o700)
+
+    real_argv = RemotePublicCertificate.lego_argv
+
+    def lego_argv(cls, binary, command, staging, account_id):
+        argv = real_argv(binary, command, staging, account_id)
+        if "--dns" in argv:
+            provider = argv.index("--dns") + 1
+            assert argv[provider] == "cloudflare"
+            argv[provider] = "exec"
+            # challtestsrv is the configured recursive resolver. Pebble
+            # independently checks its DNS answer before issuing.
+            argv += ["--dns.resolvers", dns_resolver, "--dns.propagation.disable-ans"]
+        return argv
+
+    monkeypatch.setattr(module, "ACME_PRODUCTION", f"https://localhost:{acme_port}/dir")
+    monkeypatch.setattr(module, "ACME_STAGING", module.ACME_PRODUCTION)
+
+    # lego appends an explicit port to its account directory. The production
+    # lookup uses the CA hostname since its directory has no explicit port.
+    accounts = RemotePublicCertificate.folder() / "accounts"
+    accounts.mkdir(parents=True)
+    (accounts / "localhost").symlink_to(f"localhost_{acme_port}", target_is_directory=True)
+    monkeypatch.setenv("SSL_CERT_FILE", str(fixtures / "api-ca.pem"))
+    monkeypatch.setenv("EXEC_PATH", str(dns_hook))
+    monkeypatch.delenv("EXEC_MODE", raising=False)
+    monkeypatch.setattr(RemotePublicCertificate, "lego_argv", classmethod(lego_argv))
+    monkeypatch.setattr(RemotePublicCertificate, "lego", classmethod(lambda cls: fixtures / "lego"))
+    monkeypatch.setattr(
+        RemotePublicCertificate, "ensure_caa", classmethod(lambda cls, name, urls: True)
+    )
+    monkeypatch.setattr(RemotePublicCertificate, "install_timer", classmethod(lambda cls: True))
+    _token("synthetic-dns-fixture")
+    return ssl.create_default_context(cafile=str(fixtures / "issued-ca.pem"))
+
+
+@pytest.fixture
+def pebble_tls_listener(monkeypatch):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+
+    def restart(cls):
+        certificate, key = RemotePublicCertificate.served_files()
+        context.load_cert_chain(certificate, key)
+        return True
+
+    # Simulate the control-plane restart by loading the installed files into
+    # a real TLS listener. The test verifies its peer independently of serve().
+    with HTTPServer(("localhost", 0), BaseHTTPRequestHandler) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        port = server.server_port
+        monkeypatch.setattr(module, "CONTROL_PLANE_PORT", port)
+        monkeypatch.setattr(RemoteControlPlane, "running", classmethod(lambda cls: True))
+        monkeypatch.setattr(RemoteControlPlane, "restart", classmethod(restart))
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            yield port
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def _verified_leaf(context, port, dns_name):
+    with (
+        socket.create_connection(("localhost", port), timeout=5) as raw,
+        context.wrap_socket(raw, server_hostname=dns_name) as peer,
+    ):
+        return peer.getpeercert(binary_form=True)
+
+
+def test_pebble_certificate_issue_and_renew_serve_the_verified_chain(
+    monkeypatch, pebble_lego, pebble_tls_listener
+):
+    dns_name = "phone.example.test"
+    RemoteSettings.write({"dns_name": dns_name})
+    assert RemoteAccess.certificate_issue() == 0
+    certificate, _ = RemotePublicCertificate.files(dns_name)
+    issued = RemotePublicCertificate.fingerprint(certificate)
+    served = _verified_leaf(pebble_lego, pebble_tls_listener, dns_name)
+    assert RemotePublicCertificate.fingerprint(served) == issued
+
+    # Bring the 90-day Pebble certificate into the renewal window without
+    # changing system time or replacing lego's renewal decision.
+    monkeypatch.setattr(module, "PUBLIC_RENEW_DAYS", 100)
+    assert RemoteAccess.certificate_renew() == 0
+    renewed = RemotePublicCertificate.fingerprint(certificate)
+    assert renewed is not None and renewed != issued, "Pebble must issue a new leaf"
+    served = _verified_leaf(pebble_lego, pebble_tls_listener, dns_name)
+    assert RemotePublicCertificate.fingerprint(served) == renewed, "TLS must serve the renewed leaf"
+
+
+def test_ci_runs_the_pebble_script():
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/public-certificate-pebble.yml"
+    )
+    job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["pebble"]
+    commands = [step.get("run") for step in job["steps"]]
+    assert "bash scripts/remote_acceptance/public-certificate-pebble.sh python" in commands
+    assert "if" not in job and "continue-on-error" not in workflow.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+def test_ci_limits_pebble_to_certificate_changes_on_the_release_lines(event):
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/public-certificate-pebble.yml"
+    )
+    # PyYAML's SafeLoader reads the YAML 1.1 key `on` as True.
+    trigger = yaml.safe_load(workflow.read_text(encoding="utf-8"))[True][event]
+    assert trigger["branches"] == ["main", "next/0.9.12"]
+    assert set(trigger["paths"]) == {
+        "dreamference/remote/**",
+        "scripts/remote_acceptance/public-certificate-pebble.sh",
+        "tests/test_remote_public_certificate.py",
+        "tests/conftest.py",
+        "setup.py",
+        ".github/workflows/public-certificate-pebble.yml",
+    }

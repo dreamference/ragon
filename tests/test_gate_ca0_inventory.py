@@ -3,10 +3,12 @@
 from collections import defaultdict
 from collections.abc import Iterator
 from csv import DictReader
+from hashlib import sha256
 from json import loads
 from pathlib import Path
 from re import fullmatch, sub
 from runpy import run_path
+from tempfile import TemporaryDirectory
 from typing import Final
 from unittest import TestCase
 
@@ -30,6 +32,15 @@ CLAUDE_PAGE: Final = """url: https://platform.claude.com/docs/en/api/beta/messag
 - `messages: array of BetaBlock`
   - `content: string or array of BetaBlock`
 - `output_config: optional BetaOutputConfig`
+"""
+CLAUDE_VALUE_PAGES: Final = """url: https://platform.claude.com/docs/en/api/sessions/create
+**POST** `/v1/sessions`
+## Body parameters
+- `currency: BetaCurrency`
+- `action: NextStep or null`
+url: https://platform.claude.com/docs/en/api/sessions
+- `BetaCurrency = "USD"`
+- `NextStep = "verify" or "wait"`
 """
 OPENAI_SPEC: Final = """
 paths:
@@ -159,6 +170,57 @@ class TestCa0Inventory(TestCase):
         self.assertLessEqual({"output_config.effort", "output_config.effort.=low"}, body)
         self.assertIn("messages.content", body)
         self.assertNotIn("messages.content.content", body)
+
+    def test_the_table_says_what_the_builder_says(self) -> None:
+        """A row on a route the node has is changed in the builder, never by hand in the table."""
+        builder = run_path(str(BUILDER))
+        kinds = {"header", "query", "path", "body", "response", "error"}
+        seen = 0
+        for (vendor, scope, kind, case), target in self.read_cases().items():
+            if vendor != "claude" or scope.split("?")[0] not in builder["CLAUDE_TARGETS"]:
+                continue
+            # The builder adds the query's one value beside the page's fields.
+            if kind in kinds and (kind, case) != ("query", "beta=true"):
+                seen += 1
+                self.assertEqual(target, builder["claude_state"](scope, kind, case), case)
+        self.assertGreater(seen, 30_000)
+
+    def test_builder_reads_values_a_resource_page_defines(self) -> None:
+        """Give a field its values when only another page lists them."""
+        rows = run_path(str(BUILDER))["claude_rows"](CLAUDE_VALUE_PAGES)
+        body = {case for _, kind, _, case in rows if kind == "body"}
+        self.assertEqual(
+            body, {"currency", "currency.=USD", "action", "action.=verify", "action.=wait"}
+        )
+
+    def test_named_value_types_have_rows_on_their_hosted_routes(self) -> None:
+        """Find the values of the three types the operation pages only name."""
+        cases = self.read_cases()
+        ban = "UserProfileEnforcementActionBan>.action.=verify"
+        for scope, kind, case in (
+            ("POST /v1/sessions?beta=true", "body", "budget.max_list_cost.currency.=USD"),
+            ("GET /v1/user_profiles/{user_profile_id}", "response", f"<{ban}"),
+            ("GET /v1/user_profiles/{user_profile_id}?beta=true", "response", f"<Beta{ban}"),
+        ):
+            with self.subTest(scope=scope):
+                self.assertEqual(cases.get(("claude", scope, kind, case)), "not supported")
+
+    def test_sources_name_each_snapshot_and_its_digest(self) -> None:
+        """Tell a changed reference from a changed builder."""
+        builder = run_path(str(BUILDER))
+        with (FIXTURES / "sources.tsv").open(encoding="utf-8", newline="") as file:
+            recorded = list(DictReader(file, delimiter="\t"))
+        self.assertEqual({row["source"]: row["url"] for row in recorded}, builder["SOURCES"])
+        for row in recorded:
+            self.assertIsNotNone(fullmatch("[0-9a-f]{64}", row["sha256"]))
+        with TemporaryDirectory() as folder:
+            for name in builder["SOURCES"]:
+                (Path(folder) / name).write_text(name, encoding="utf-8")
+            builder["write_sources"](Path(folder), Path(folder))
+            with (Path(folder) / "sources.tsv").open(encoding="utf-8", newline="") as file:
+                written = {row["source"]: row["sha256"] for row in DictReader(file, delimiter="\t")}
+        expected = {name: sha256(name.encode()).hexdigest() for name in builder["SOURCES"]}
+        self.assertEqual(written, expected)
 
     def test_builder_keeps_headers_of_inline_and_referenced_responses(self) -> None:
         """Visit response headers behind a component reference and keep the inline status."""

@@ -105,9 +105,85 @@ def test_an_update_changes_one_record_and_keeps_the_rest():
         "web": "3000",
         "search": "8888",
         "state": "loading",
+        "cluster": "ragon",
     }
     assert NodeServiceFile.update(state="ready") is True
     assert NodeServiceFile.read()["state"] == "ready" and NodeServiceFile.read()["port"] == "8010"
+
+
+PRIMARY = "0f0e0d0c-1111-4222-8333-444455556666"
+
+
+def _place():
+    records = NodeServiceFile.read()
+    return records.get("role"), records.get("cluster"), records.get("primary")
+
+
+def test_the_advert_says_what_the_machine_is_in_its_cluster_as_soon_as_that_changes(tmp_path):
+    from dreamference.node.cluster_name import ClusterName
+
+    NodeServiceFile.service_path.write_text(
+        # As 0.9.11 wrote it: neither record.
+        NodeServiceFile.render(8000, NODE_ID, "0.9.11", "ready", main=True),
+        encoding="utf-8",
+    )
+    assert _place() == (None, None, None)
+    NodeServiceFile.update(version="0.9.12")
+    assert _place() == (None, "ragon", None)  # a primary with no nodes
+    ClusterName.set("office")
+    assert _place() == (None, "office", None)
+    NodeSettings.set_self_primary()
+    assert _place() == (None, "office", None) and NodeServiceFile.read()["auth"] == "primary"
+    NodeSettings.set_pinned_primary(PRIMARY)
+    assert _place() == ("node", None, PRIMARY) and "auth" not in NodeServiceFile.read()
+    for state in ("stopped", "loading", "ready"):
+        NodeServiceFile.update(state=state)
+        assert _place() == ("node", None, PRIMARY)
+    # Out of the cluster with no model running it waits to be paired; serving, it works alone.
+    NodeServiceFile.update(state="stopped")
+    NodeSettings.write_value("primary", None)
+    assert _place() == ("unpaired", None, None)
+    NodeServiceFile.update(state="ready")
+    assert _place() == (None, "office", None)
+    NodeServiceFile.update(state="stopped")
+    assert _place() == (None, "office", None)
+
+
+def test_a_role_change_that_cannot_be_advertised_is_kept_and_said(monkeypatch, capsys):
+    path = NodeServiceFile.service_path
+    path.write_text(NodeServiceFile.render(8000, NODE_ID, "1", "ready"), encoding="utf-8")
+    monkeypatch.setattr(NodeServiceFile, "write", classmethod(lambda cls, text: False))
+    NodeSettings.set_self_primary()
+    assert NodeSettings.auth_primary() and "ragon-admin node enable" in capsys.readouterr().err
+
+
+def test_a_fresh_box_is_unpaired_until_its_model_starts_and_pairing_still_finds_it(
+    machine, monkeypatch
+):
+    monkeypatch.setattr(NodeAdvertiser, "model_answers", classmethod(lambda cls, port: False))
+    NodeServiceFile.service_path.write_text("", encoding="utf-8")
+    assert NodeAdvertiser.enable() is True
+    assert _place() == ("unpaired", None, None)
+    assert NodeAdvertiser.enable() is True  # once more, as an update does
+    assert _place() == ("unpaired", None, None)
+    # What the admin's side browses with leaves no machine out.
+    records = NodeServiceFile.read()
+    text = " ".join(f'"{key}={value}"' for key, value in records.items() if key != "port")
+    line = f"=;eth0;IPv4;box;_ragon-node._tcp;local;box.local;192.0.2.4;8000;{text}"
+    assert [entry["node"] for entry in NodeBrowser.parse(line)] == [records["node"]]
+    NodeServiceFile.update(state="loading")
+    assert _place() == (None, "ragon", None)
+    NodeServiceFile.update(state="stopped")
+    assert _place() == (None, "ragon", None)
+    assert NodeAdvertiser.enable() is True
+    assert _place() == (None, "ragon", None)
+
+
+def test_a_machine_is_called_by_its_clusters_name_and_its_own():
+    assert NodeBrowser.title({"name": "spark-1", "cluster": "office"}) == "office (spark-1)"
+    assert NodeBrowser.title({"name": "Ragon", "cluster": "ragon"}) == "Ragon"
+    for cluster in ("", "a b", "\x1b[31m"):
+        assert NodeBrowser.title({"name": "spark-1", "cluster": cluster}) == "spark-1"
 
 
 def test_an_update_that_does_not_name_the_state_or_main_keeps_them():
@@ -161,7 +237,8 @@ def test_a_service_file_that_cannot_be_written_is_a_failure(monkeypatch):
 
 def test_an_update_that_changes_nothing_needs_no_write(monkeypatch):
     path = NodeServiceFile.service_path
-    path.write_text(NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready"), encoding="utf-8")
+    text = NodeServiceFile.render(8000, NODE_ID, "0.9.0", "ready", cluster="ragon")
+    path.write_text(text, encoding="utf-8")
     original = Path.write_text
 
     def refuse(self, *args, **kwargs):
@@ -438,14 +515,14 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
     monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(privileged))
     assert NodeAdvertiser.enable() is True
     out = capsys.readouterr().out
-    assert "paired" in out  # what sharing the web UI means, said at enable
+    assert "is on the local network" in out  # what sharing the web UI means, said at enable
     assert "searxng" in machine
     assert asked[0][:3] == ["install", "-m", "644"] and asked[0][-1] == str(
         NodeServiceFile.service_path
     )
     records = NodeServiceFile.read()
     assert records["node"] == NodeIdentity.read()
-    # The advert names `ragon web`, which enable put on the network (pairing still guards it).
+    # The advert names `ragon web`, which enable put on the network (signing in guards it).
     assert (records["web"], records["search"], records["state"], records["main"]) == (
         "3100",
         "8888",
@@ -453,7 +530,7 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
         "1",
     )
     assert ragon_web() == ["web start --lan"]
-    assert "ragon web pair" in out
+    assert "The Ragon web UI" in out
 
     # `ragon web start` wrote its unit with --lan; a stand-in for it, since the fake ragon writes none.
     unit = tmp_path / "ragon-web.service"
@@ -463,12 +540,21 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
     assert len(asked) == 1
     assert ragon_web()[-1] == "web start"  # back on loopback
     assert "web" not in NodeServiceFile.read() and NodeServiceFile.read()["search"] == "8888"
-    assert "ragon web pair" not in capsys.readouterr().out.split("advertised as")[-1]
+    assert "The Ragon web UI" not in capsys.readouterr().out.split("advertised as")[-1]
 
     assert NodeAdvertiser.disable() is True
     assert asked[-1] == ["rm", "-f", str(NodeServiceFile.service_path)]
     assert not NodeServiceFile.service_path.exists()
     assert NodeSettings.load() == {"advertise": False, "web": False}
+
+
+def test_enable_says_that_a_browser_signs_in_to_the_web_page(machine, monkeypatch, capsys):
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(lambda cls, *a, **k: True))
+    assert NodeAdvertiser.enable() is True
+    _, notice = capsys.readouterr().out.split("🌐")
+    assert "signs in with a Ragon username and password" in notice
+    assert "`ragon login`" in notice
+    assert "pair" not in notice  # `ragon web pair` gives a browser no code any more
 
 
 def test_disable_without_root_still_stops_the_advertisement(machine, monkeypatch, capsys):
@@ -772,7 +858,7 @@ def test_enable_warns_off_a_gb10_and_says_nothing_of_a_web_ui_it_does_not_share(
     NodeServiceFile.service_path.write_text("", encoding="utf-8")
     assert NodeAdvertiser.enable(no_web=True) is True
     out = capsys.readouterr().out
-    assert "does not look like a GB10" in out and "ragon web pair" not in out
+    assert "does not look like a GB10" in out and "The Ragon web UI" not in out
 
 
 def test_strix_halo_node_advertises_platform_without_untested_warning(machine, monkeypatch, capsys):
@@ -1513,8 +1599,8 @@ def test_pairing_checks_that_the_machine_that_answered_is_the_advertised_node(mo
         NodePairing,
         "run",
         classmethod(
-            lambda cls, record, request, capture=True, input_text=None: subprocess.CompletedProcess(
-                [], 0, answers[request], ""
+            lambda cls, record, request, capture=True, input_text=None, **_limits: (
+                subprocess.CompletedProcess([], 0, answers[request], "")
             )
         ),
     )
@@ -1528,10 +1614,10 @@ def test_pairing_checks_that_the_machine_that_answered_is_the_advertised_node(mo
         assert oct(NodePairing.key_path().stat().st_mode & 0o777) == "0o600"
     assert NodePairing.paired()[0]["node"] == "2222-bbbb"
     assert "loginctl enable-linger" in capsys.readouterr().out  # a job would die with its sender
-    # Another machine answering at that address: refused, and nothing is left paired.
+    # Another machine answering at that address: refused, and the pairing made before stays.
     answers["info"] = json.dumps({"node": "9999-other"})
     assert NodePairing.add("spark-2", user="owner") is False
-    assert NodePairing.paired() == []
+    assert [record["node"] for record in NodePairing.paired()] == ["2222-bbbb"]
     # Not on the network: pairing by address is tried instead (FLEET §7.6), over one login.
     tried = []
     monkeypatch.setattr(
@@ -1584,6 +1670,7 @@ def _ssh_stand_in(calls, ssh_g="", authorize=(0, "")):
     """Stand in for subprocess.run in pairing, recording every call.
 
     `ssh -G` prints `ssh_g`, `node authorize` answers `authorize`, `info` answers as the node.
+    A node that failed at `node authorize` fails at the request to take the key back the same way.
     """
 
     def run(argv, **kwargs):
@@ -1594,6 +1681,8 @@ def _ssh_stand_in(calls, ssh_g="", authorize=(0, "")):
             return subprocess.CompletedProcess(argv, authorize[0], "", authorize[1])
         if argv[-1] == "info":
             return subprocess.CompletedProcess(argv, 0, json.dumps({"node": "2222-bbbb"}), "")
+        if argv[-1] == "unpair" and authorize[0]:
+            return subprocess.CompletedProcess(argv, authorize[0], "", authorize[1])
         raise AssertionError(f"unexpected command {argv!r}")
 
     return run
@@ -2671,6 +2760,7 @@ def test_out_cannot_reach_outside_the_worktree_through_a_link(job_node, tmp_path
     home = tmp_path / "home-of-the-node"
     (home / ".ssh").mkdir(parents=True)
     (home / ".ssh" / "id_ed25519").write_text("private\n", encoding="utf-8")
+    (tmp_path / "probe").symlink_to(home)  # The job makes the same link: skipped where refused.
     job = NodeJob.submit(
         job_request(commit=job_node["commit"], out="x/.ssh", command=["ln", "-s", str(home), "x"]),
         "/x",
@@ -3160,6 +3250,10 @@ def test_ask_in_the_app_reaches_no_server_and_reads_no_password():
             text = text.replace(
                 "executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: PICK_SCRIPT }], true)", ""
             )
+        # The packaged startup audit reads its own window with two fixed scripts from audit.ts.
+        if source.name == "main.ts":
+            for script in ("AUDIT_INSTALL_OBSERVERS_SCRIPT", "AUDIT_READ_SNAPSHOT_SCRIPT"):
+                text = text.replace(f"webContents.executeJavaScript({script})", "", 1)
         assert "executeJavaScript" not in text and "--print-url" not in text, source.name
         assert "admin@dreamference.dev" not in text and "chat-admin.json" not in text, source.name
 
@@ -3239,7 +3333,7 @@ def test_every_node_command_reaches_its_handler(monkeypatch, capsys):
         NodeRemove,
         "remove",
         classmethod(
-            lambda cls, name, store, wipe=False: (
+            lambda cls, name, store, wipe=False, *, local_only=False: (
                 reached.append("remove") or {"removed": True, "message": "x"}
             )
         ),
@@ -3382,7 +3476,9 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
     from dreamference.node import NodeModelSync, NodePairing
 
     monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
-    here, there = tmp_path / "here", tmp_path / "there"
+    here = tmp_path / "here"
+    # Beside, not in, this test's long folder: with a blob's name Windows' 260 characters are near.
+    there = tmp_path.parent / "there"
     monkeypatch.setenv("HF_HUB_CACHE", str(here))
     from dreamference.hardware.model_matrix_registry import (
         QWEN38_SPARSE_HEAD_ASSET,
@@ -3464,6 +3560,61 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
     # A model this machine does not have is not sent.
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "empty"))
     assert NodeModelSync.sync("spark-2", SYNC_KEY) == 1
+
+
+@pytest.mark.installed_binary
+@pytest.mark.skipif(os.name != "posix", reason="the native hub receiver is Unix-only")
+def test_paired_model_sync_round_trips_through_native_model_download(tmp_path, monkeypatch, capsys):
+    from dreamference.node import NodeModelSync, NodePairing
+    from dreamference.runner.codex_installer import CodexInstaller
+
+    binary = os.environ.get("RAGON_E2E_RAGON")
+    if binary is None:
+        pytest.skip("set RAGON_E2E_RAGON to a built launcher")
+    binary = str(Path(binary).resolve(strict=True))
+    monkeypatch.setattr(CodexInstaller, "get_codex_executable", classmethod(lambda cls: binary))
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
+    paired_record(address="localhost")
+
+    vector = Path(__file__).resolve().parents[1] / "ragon-rs/vectors/model-sync-folders.json"
+    registry = json.loads(vector.read_text(encoding="utf-8"))
+    key = registry["model"]
+    source, peer, returned = (tmp_path / name for name in ("source", "peer", "returned"))
+    for hub in (source, peer, returned):
+        hub.mkdir()
+    expected = {}
+    for folder in registry["folders"]:
+        repo, revision = folder["repo"], folder["revision"]
+        snapshot = revision if len(revision) == 40 else "a" * 40
+        payload = repo.encode()
+        cache = model_cache(source, repo, {"weights.bin": payload}, revision=snapshot)
+        (cache / "refs" / revision).write_text(snapshot, encoding="utf-8")
+        expected[cache.name, snapshot] = payload
+
+    receiver = (
+        "import os, sys; "
+        "from dreamference.node.node_serve import NodeServe; "
+        "from dreamference.runner.codex_installer import CodexInstaller; "
+        "CodexInstaller.get_codex_executable = classmethod(lambda cls: sys.argv[1]); "
+        "os.environ['HF_HUB_CACHE'] = sys.argv[2]; "
+        "sys.exit(NodeServe.serve(sys.argv[3]))"
+    )
+    requests = []
+
+    def loopback(_cls, _record, request):
+        requests.append(request)
+        # Substitute the SSH transport. NodeServe dispatches the actual request.
+        return [sys.executable, "-c", receiver, binary, str(there), request]
+
+    monkeypatch.setattr(NodePairing, "ssh_command", classmethod(loopback))
+    for here, there in ((source, peer), (peer, returned)):
+        monkeypatch.setenv("HF_HUB_CACHE", str(here))
+        assert NodeModelSync.sync("spark-2", key) == 0, capsys.readouterr()
+        for (cache_name, snapshot), payload in expected.items():
+            weights = there / cache_name / "snapshots" / snapshot / "weights.bin"
+            assert weights.is_symlink()
+            assert weights.read_bytes() == payload
+    assert requests == [f"model-sync-version {key}", f"model-sync-v2 {key}"] * 2
 
 
 # What a receiver sees in place of the real disk: 2 TiB free, whatever the machine running the suite has.
@@ -4031,6 +4182,12 @@ def test_the_txt_keys_are_the_shared_vector():
     keys = re.findall(r"<txt-record>([a-z]+)=", node_block)
     assert keys == vector["keys"]
     assert {k: records[k] for k in keys} == vector["values"]
+    place = vector["member"]
+    member = NodeServiceFile.render(
+        8000, NODE_ID, "1", role=place["role"], primary=place["primary"]
+    )
+    last = re.findall(r"<txt-record>([a-z]+)=([^<]*)</txt-record>", member)[-len(place) :]
+    assert last == list(place.items())
     forge_block = NodeServiceFile.service_block(text, "_ragon-forge._tcp")
     assert re.findall(r"<txt-record>([a-z]+)=", forge_block or "") == vector["forge"]["keys"]
 

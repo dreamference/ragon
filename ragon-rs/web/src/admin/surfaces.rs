@@ -4,7 +4,8 @@
 //! Pre-admit adapters (`access/*` and `account*`) run under their own distinct authorities
 //! (login policy, account bearer token, device owner cookie, one-time launch/pair code, or
 //! monitor-page admission) before `admin::admit`. Post-admit node resource adapters
-//! (`listBackups`, `removedAccounts`, `fleetLimits`, `regularKeys`, `forgeAdminLink`, `feedback`)
+//! (`listBackups`, `removedAccounts`, `fleetLimits`, `regularKeys`, `forgeAdminLink`, `feedback`,
+//! `pairingRequests`, `approvePairing`)
 //! run after `admin::admit` with full scope and target-node verification.
 
 use std::net::SocketAddr;
@@ -66,6 +67,8 @@ const NODE_RESOURCE_OPS: &[&str] = &[
     "regularKeys",
     "forgeAdminLink",
     "feedback",
+    "pairingRequests",
+    "approvePairing",
 ];
 
 pub(super) fn is_pre_admit(id: &str) -> bool {
@@ -382,11 +385,11 @@ async fn call_accounts(
         bytes,
     )
     .await?;
-    let parsed: Value = if raw.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}))
-    };
+    accounts_answer(status, wait, serde_json::from_slice(&raw).unwrap_or_else(|_| json!({})))
+}
+
+/// The accounts service's answer; one that is no success becomes the refusal the browser gets.
+fn accounts_answer(status: StatusCode, wait: Option<HeaderValue>, parsed: Value) -> Result<(StatusCode, Value), Response> {
     if !status.is_success() {
         let mut refused = upstream_error_response(status, parsed);
         if let Some(value) = wait {
@@ -395,6 +398,41 @@ async fn call_accounts(
         return Err(refused);
     }
     Ok((status, parsed))
+}
+
+/// A browser's refresh grant: sent and answered as the session it belongs to says
+/// (`Login::browser_presents`, `Login::browser_answered`).
+async fn refresh_browser(server: &Arc<Server>, headers: &HeaderMap, refresh: &str, peer: Option<SocketAddr>) -> Response {
+    let secret = auth::cookie(header_str(headers, header::COOKIE), server::HANDOFF_COOKIE);
+    let renewal = server.login.browser_presents(refresh, secret);
+    let sent = renewal.as_ref().map_or(refresh, |renewal| renewal.token()).to_string();
+    let encoded = web_login::form_encode(&[
+        ("grant_type", "refresh_token"),
+        ("refresh_token", sent.as_str()),
+        ("client_id", web_login::CLIENT_ID),
+    ]);
+    let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
+    let forwarded = account::forward(server, Method::POST, "/oauth/token", None, Some(&ct), None, peer, Bytes::from(encoded)).await;
+    let (status, wait, raw) = match forwarded {
+        Ok((status, _, _, wait, raw)) => (status, wait, raw),
+        Err(unreached) => return unreached,
+    };
+    let parsed = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}));
+    let (status, told) = server.login.browser_answered(renewal, status.as_u16(), parsed).await;
+    match accounts_answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), wait, told) {
+        Ok((_, set)) => {
+            let mut response = no_store(answer(StatusCode::OK, credential_set(&set)));
+            // A page renews only what it stored. So this device sign-in is the one the browser kept, and
+            // the older ones, which open nothing any more, go now.
+            let renewed = set.get("access_token").and_then(Value::as_str).and_then(crate::app_session::session_of);
+            let held: Vec<u64> = server::browser_cookies(headers).into_iter().map(|(session, _)| session).collect();
+            if let Some(renewed) = renewed.filter(|renewed| held.contains(renewed)) {
+                server::delete_browser_cookies(&mut response, held.into_iter().filter(|session| *session < renewed));
+            }
+            response
+        }
+        Err(refused) => refused,
+    }
 }
 
 /// The Ask box keeps a conversation and its pending review for one Admin session only (ADMIN_UI
@@ -516,18 +554,14 @@ pub(super) async fn pre_admit(
             .await
             {
                 Ok((_, mut upstream)) => {
-                    let cookie = upstream.as_object_mut().and_then(|set| set.remove("browser_cookie"));
+                    let Ok(cookie) = server.take_browser_cookie(&mut upstream, &head.headers, &head.extensions) else {
+                        return accounts_unavailable("The accounts service named no session.");
+                    };
                     let mut response = no_store(answer(StatusCode::OK, credential_set(&upstream)));
-                    if let Some(cookie) = cookie.as_ref().and_then(Value::as_str)
-                        && cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-                    {
-                        let tls = head.extensions.get::<ConnectInfo<crate::tls::Peer>>().is_some_and(|p| p.0.tls);
-                        let front = server.public_host(header_str(&head.headers, header::HOST));
-                        let secure = if tls || front { "; Secure" } else { "" };
-                        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::BROWSER_DEVICE_COOKIE, server::DEVICE_COOKIE_MAX_AGE);
-                        if let Ok(value) = HeaderValue::from_str(&value) {
-                            response.headers_mut().insert(header::SET_COOKIE, value);
-                        }
+                    if let Some(cookie) = cookie {
+                        response.headers_mut().insert(header::SET_COOKIE, cookie);
+                        // The cookies there now stay: which sign-in the page stores is not settled yet
+                        // (`refresh_browser`).
                     }
                     response
                 }
@@ -551,30 +585,7 @@ pub(super) async fn pre_admit(
                     "refresh_token is required.",
                 );
             };
-            let sent = server.login.current_refresh(refresh);
-            let encoded = web_login::form_encode(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", sent.as_str()),
-                ("client_id", web_login::CLIENT_ID),
-            ]);
-            let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
-            match call_accounts(
-                server,
-                Method::POST,
-                "/oauth/token",
-                None,
-                Some(ct),
-                peer,
-                Bytes::from(encoded),
-            )
-            .await
-            {
-                Ok((_, upstream)) => {
-                    server.login.browser_answered(refresh, &upstream);
-                    no_store(answer(StatusCode::OK, credential_set(&upstream)))
-                }
-                Err(r) => r,
-            }
+            refresh_browser(server, &head.headers, refresh, peer).await
         }
         "attachSession" => {
             let Some(token) = web_login::bearer(header_str(&head.headers, header::AUTHORIZATION))
@@ -601,28 +612,29 @@ pub(super) async fn pre_admit(
                     );
                 }
             };
-            let identity = match server.verify_served(token).await {
-                Some(identity) => identity,
-                None => match server.login.verify(token).await {
-                    Some(identity) if server.claim_account(&head.headers, &identity) => identity,
-                    Some(_) => {
-                        return err(
-                            StatusCode::FORBIDDEN,
-                            "wrong_account",
-                            server::WRONG_ACCOUNT.trim_end(),
-                        );
-                    }
-                    None => {
-                        return err(
-                            StatusCode::UNAUTHORIZED,
-                            "invalid_token",
-                            "Invalid access token.",
-                        );
-                    }
-                },
+            let mark = server.login.mark();
+            let identity = match server.handing_over(&head.headers, token).await {
+                Ok(identity) => identity,
+                Err(server::HandOverRefusal::WrongAccount) => {
+                    return err(
+                        StatusCode::FORBIDDEN,
+                        "wrong_account",
+                        server::WRONG_ACCOUNT.trim_end(),
+                    );
+                }
+                Err(server::HandOverRefusal::InvalidToken) => {
+                    return err(
+                        StatusCode::UNAUTHORIZED,
+                        "invalid_token",
+                        "Invalid access token.",
+                    );
+                }
+                Err(server::HandOverRefusal::Unavailable(reason)) => return accounts_unavailable(&reason),
             };
-            let told = server.attach_login(&head.headers, token, refresh, identity.clone());
-            no_store(answer(
+            let Some((told, cookie)) = server.attach_login(mark, &head.headers, &head.extensions, token, refresh, identity.clone()) else {
+                return err(StatusCode::CONFLICT, "session_changed", server::SESSION_CHANGED);
+            };
+            let mut response = no_store(answer(
                 StatusCode::OK,
                 json!({
                     "state": "attached",
@@ -630,9 +642,16 @@ pub(super) async fn pre_admit(
                     "role": identity.role,
                     "app_servers": told,
                 }),
-            ))
+            ));
+            if let Some(cookie) = cookie {
+                response.headers_mut().insert(header::SET_COOKIE, cookie);
+            }
+            response
         }
         "signOut" => {
+            if let Some(response) = server::end_overtaken(server, &head.headers).await {
+                return response;
+            }
             // Whatever the accounts service answers, this session's Ask conversation ends here.
             end_ask_conversations(server, &head.headers, false).await;
             if head.uri.query().is_some() {
@@ -642,25 +661,22 @@ pub(super) async fn pre_admit(
                     "Unexpected query string.",
                 );
             }
-            if let Some(response) = server::browser_logout(server, &head.headers).await {
-                return response;
-            }
-            let known = match web_login::bearer(header_str(&head.headers, header::AUTHORIZATION)) {
-                Some(token) => server.verify_served(token).await.is_some(),
-                None => false,
-            };
-            if !known {
-                return err(
+            let (signed_out, ended) = server::sign_out(server, &head.headers).await;
+            let newer = server::newer_browsers(&head.headers);
+            let mut response = match signed_out {
+                Ok(true) => no_store(answer(StatusCode::OK, json!({ "state": "signed_out", "ok": true, "newer": newer }))),
+                Ok(false) => no_store(answer(
                     StatusCode::UNAUTHORIZED,
-                    "invalid_token",
-                    "Invalid access token.",
-                );
-            }
-            server.login.clear_session();
-            no_store(answer(
-                StatusCode::OK,
-                json!({ "state": "signed_out", "ok": true }),
-            ))
+                    json!({
+                        "error": { "code": "invalid_token", "message": "Invalid access token." },
+                        "error_description": "Invalid access token.",
+                        "newer": newer,
+                    }),
+                )),
+                Err(reason) => accounts_unavailable(&reason),
+            };
+            server::delete_browser_cookies(&mut response, ended);
+            response
         }
         "approveDevice" => {
             let Some(token) = web_login::bearer(header_str(&head.headers, header::AUTHORIZATION))
@@ -962,7 +978,6 @@ async fn account_surface(
                     "grant_type is required.",
                 );
             };
-            let mut presented: Option<String> = None;
             let encoded = match grant_type {
                 "password" => {
                     let (Some(u), Some(p)) = (
@@ -1000,12 +1015,7 @@ async fn account_surface(
                             "refresh_token is required.",
                         );
                     };
-                    presented = Some(rt.to_string());
-                    web_login::form_encode(&[
-                        ("grant_type", "refresh_token"),
-                        ("refresh_token", server.login.current_refresh(rt).as_str()),
-                        ("client_id", web_login::CLIENT_ID),
-                    ])
+                    return refresh_browser(server, &head.headers, rt, peer).await;
                 }
                 _ => {
                     return err(
@@ -1027,12 +1037,7 @@ async fn account_surface(
             )
             .await
             {
-                Ok((_, upstream)) => {
-                    if let Some(presented) = &presented {
-                        server.login.browser_answered(presented, &upstream);
-                    }
-                    no_store(answer(StatusCode::OK, credential_set(&upstream)))
-                }
+                Ok((_, upstream)) => no_store(answer(StatusCode::OK, credential_set(&upstream))),
                 Err(r) => r,
             }
         }
@@ -1514,12 +1519,18 @@ async fn account_bearer_surface(
             no_store(answer(StatusCode::OK, paged))
         }
         "newBinding" => {
-            // The accounts service needs the chat kind (accounts_bindings.py `check_kind`).
-            let fields = match parse_json_only(&head.headers, &head.uri, body, &["kind"]).await {
+            // The accounts service needs the chat kind (accounts_bindings.py `check_kind`), and
+            // checks the password before it gives a Signal pairing code.
+            let allowed = &["kind", "password"];
+            let fields = match parse_json_only(&head.headers, &head.uri, body, allowed).await {
                 Ok(v) => v,
                 Err(r) => return r,
             };
             let kind = fields.get("kind").and_then(Value::as_str).unwrap_or("");
+            let mut request = json!({ "chat_kind": kind });
+            if let Some(password) = fields.get("password").and_then(Value::as_str) {
+                request["password"] = json!(password);
+            }
             let (_, upstream) = match call_accounts(
                 server,
                 Method::POST,
@@ -1527,7 +1538,7 @@ async fn account_bearer_surface(
                 auth_hv,
                 json_ct(),
                 peer,
-                Bytes::from(json!({ "chat_kind": kind }).to_string()),
+                Bytes::from(request.to_string()),
             )
             .await
             {
@@ -1681,6 +1692,7 @@ pub(super) async fn node_resource(
     op: &Operation,
     params: &Parameters<'_>,
     key: Option<&KeyRecord>,
+    body: Body,
 ) -> Response {
     let Some(node) = params.node else {
         return super::not_found();
@@ -2030,6 +2042,89 @@ pub(super) async fn node_resource(
                     job: None,
                 },
             );
+            no_store(answer(StatusCode::OK, paged))
+        }
+        // The primary's accounts service owns the switch, the live check of the admin's session and
+        // the approval's own audit line; a switch that is off answers 404 `unknown_url` here too, and
+        // the dashboard's read of a queue that does not exist leaves no line.
+        "pairingRequests" | "approvePairing" => {
+            if caller.owner || caller.key.is_some() {
+                return refuse(StatusCode::FORBIDDEN, "scope_refused");
+            }
+            if primary.as_deref() != Some(node) {
+                return refuse(StatusCode::FORBIDDEN, "wrong_authority");
+            }
+            let approving = op.id == "approvePairing";
+            let (method, path, sent) = if approving {
+                let Some(id) = params.id.filter(|id| {
+                    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                }) else {
+                    return refuse(StatusCode::BAD_REQUEST, "invalid_request");
+                };
+                if let Err(refused) = parse_json_only(headers, uri, body, &[]).await {
+                    return refused;
+                }
+                (Method::POST, "/ragon/v1/nodes/pairing/approve", json!({ "id": id }))
+            } else {
+                (Method::GET, "/ragon/v1/nodes/pairing/requests", Value::Null)
+            };
+            let content_type = approving.then(|| HeaderValue::from_static("application/json"));
+            let bytes = if approving { Bytes::from(sent.to_string()) } else { Bytes::new() };
+            let auth_hv = headers.get(header::AUTHORIZATION);
+            let answered = call_accounts(server, method, path, auth_hv, content_type, peer, bytes).await;
+            let record = |result: &str| {
+                server.admin.write(
+                    caller,
+                    Record {
+                        node,
+                        action: &op.id,
+                        inputs: if approving { sent.clone() } else { json!({}) },
+                        risk: if approving { "risky" } else { "read" },
+                        step_up: false,
+                        result: result.into(),
+                        job: None,
+                    },
+                );
+            };
+            let upstream = match answered {
+                Ok((_, upstream)) => upstream,
+                Err(refused) => {
+                    if approving || refused.status() != StatusCode::NOT_FOUND {
+                        record("failed");
+                    }
+                    return refused;
+                }
+            };
+            if approving {
+                if upstream["status"] != "approved" || upstream["id"] != sent["id"] {
+                    record("failed");
+                    return err(StatusCode::BAD_GATEWAY, "target_unavailable", "The accounts service gave no approval.");
+                }
+                record("ok");
+                return no_store(answer(StatusCode::OK, json!({ "id": sent["id"], "status": "approved" })));
+            }
+            let pending: Option<Vec<Value>> = upstream["requests"].as_array().and_then(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        Some(json!({
+                            "id": row["id"].as_str()?,
+                            "nodeId": row["node_id"].as_str()?,
+                            "code": row["code"].as_str()?,
+                            // The service keeps fractions of a second; the published schema is whole ones.
+                            "expires": row["expires"].as_f64()? as u64,
+                        }))
+                    })
+                    .collect()
+            });
+            let Some(items) = pending else {
+                record("failed");
+                return err(StatusCode::BAD_GATEWAY, "target_unavailable", "The accounts service gave no pairing queue.");
+            };
+            let Some(mut paged) = discovery::paginate(uri, &actor, uri.path(), items, now) else {
+                return refuse(StatusCode::BAD_REQUEST, "invalid_page_token");
+            };
+            paged["overflow"] = json!(upstream["overflow"] == true);
+            record("ok");
             no_store(answer(StatusCode::OK, paged))
         }
         _ => super::not_found(),

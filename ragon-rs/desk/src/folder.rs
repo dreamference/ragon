@@ -86,9 +86,17 @@ pub fn has_project_marker<S: AsRef<str>>(names: &[S]) -> bool {
 }
 
 /// Whether a git repository holds `folder`: a `.git` (a directory, or the file of a worktree or
-/// submodule) in it or any parent.
+/// submodule) in it or any parent. An empty `.git` is not a repository to git either: the Linux
+/// sandbox leaves one in a folder it protects, `/tmp` among them.
 pub fn in_git_repository(folder: &Path) -> bool {
-    folder.ancestors().any(|dir| fs::symlink_metadata(dir.join(".git")).is_ok())
+    folder.ancestors().any(|dir| {
+        let git = dir.join(".git");
+        match fs::metadata(&git) {
+            Ok(found) if found.is_dir() => fs::symlink_metadata(git.join("HEAD")).is_ok(),
+            Ok(found) => found.len() > 0,
+            Err(_) => fs::symlink_metadata(&git).is_ok(),
+        }
+    })
 }
 
 /// Whether `folder` is a desk folder (§6.1). A `view` chosen in the window wins. A folder that
@@ -140,8 +148,24 @@ mod tests {
         fs::create_dir_all(&inner).unwrap();
         assert!(is_desk_folder(&inner, None));
         fs::create_dir(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         assert!(!is_desk_folder(&inner, None));
         assert!(!is_desk_folder(dir.path(), None));
+    }
+
+    #[test]
+    fn an_empty_git_entry_above_the_folder_is_no_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("letters");
+        fs::create_dir(&inner).unwrap();
+        let git = dir.path().join(".git");
+        fs::create_dir(&git).unwrap();
+        assert!(is_desk_folder(&inner, None), "an empty directory");
+        fs::remove_dir(&git).unwrap();
+        fs::write(&git, "").unwrap();
+        assert!(is_desk_folder(&inner, None), "an empty file");
+        fs::write(&git, "gitdir: /elsewhere\n").unwrap();
+        assert!(!is_desk_folder(&inner, None), "a worktree's file");
     }
 
     #[test]

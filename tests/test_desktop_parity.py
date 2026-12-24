@@ -305,7 +305,9 @@ def test_the_policy_has_the_sizes_the_spec_states():
 def test_the_app_server_starts_as_the_spec_states():
     # §1.5: `<resources>/ragon -c features.code_mode_host=true app-server` with `LOG_FORMAT=json`.
     server = (REPO / "desktop" / "electron" / "src" / "server.ts").read_text(encoding="utf-8")
-    assert 'args: ["-c", "features.code_mode_host=true", "app-server"]' in server
+    # "Approve for me" (tracker #934) appends its own `-c` flags to this list when it is on.
+    assert 'const flags = ["-c", "features.code_mode_host=true"];' in server
+    assert 'args: [...flags, "app-server"]' in server
     assert 'LOG_FORMAT: "json"' in server
 
 

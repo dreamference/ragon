@@ -1,113 +1,142 @@
-"""The wait queue of the group endpoint: per-user round-robin, interactive before batch.
+"""The one queue of the FrontDoor: who goes next (specs/DREAMFERENCE_FRONTDOOR.md §2.4.3).
 
-A request with no free slot waits here for up to ``queue_wait_s``. Interactive requests go first;
-a batch request that has waited ``PROMOTE_AFTER_S`` counts as interactive. Within a class, users
-take turns (the user served last goes to the back), and one user's requests leave oldest first.
-The clock is passed in, so the queue holds no timer.
+Interactive requests go before background ones, and a background request that has waited ``W_up``
+counts as interactive (OP8). Within a class the user served longest ago goes first, then the user
+with the oldest waiting request; within a user the oldest request. The queue holds no clock and no
+timer: every call that needs the time takes it.
 """
 
-from collections import namedtuple
-from typing import Final
+import heapq
+from collections.abc import Iterator
 
-INTERACTIVE: Final[str] = "interactive"
-BATCH: Final[str] = "batch"
-PROMOTE_AFTER_S: Final[float] = 60.0
-
-
-Ticket = namedtuple("Ticket", ["seq", "user", "klass", "enqueued_at"])
-"""One waiting request: arrival number, user, class (``interactive``/``batch``), clock at arrival."""
+from dreamference.node.group_endpoint.placement_limits import PlacementLimits
+from dreamference.node.group_endpoint.placement_request import (
+    BACKGROUND,
+    INTERACTIVE,
+    PlacementRequest,
+)
 
 
 class WaitQueue:
-    """Waiting requests, handed out fairly."""
+    """The waiting requests in the order in which they are looked at."""
 
-    def __init__(self, promote_after_s: float = PROMOTE_AFTER_S) -> None:
-        """Create an empty queue.
-
-        Args:
-            promote_after_s: Seconds after which a batch ticket counts as interactive.
-        """
-        self._promote_after_s = promote_after_s
-        self._tickets: list[Ticket] = []
+    def __init__(self, limits: PlacementLimits) -> None:
+        """Create an empty queue with the given waits."""
+        self._limits = limits
+        self._waiting: dict[int, PlacementRequest] = {}
         self._served: dict[str, int] = {}
-        self._arrived: dict[str, int] = {}
-        self._tick = 0
-        self._seq = 0
+        self._serves = 0
 
     def __len__(self) -> int:
-        """Number of waiting requests."""
-        return len(self._tickets)
+        """Return the number of waiting requests."""
+        return len(self._waiting)
 
-    def add(self, user: str, klass: str, now: float) -> Ticket:
-        """Queue a request.
+    def __iter__(self) -> Iterator[PlacementRequest]:
+        """Iterate over the waiting requests, in no useful order."""
+        return iter(self._waiting.values())
 
-        Args:
-            user: The requesting user.
-            klass: ``interactive`` or ``batch``.
-            now: The clock reading.
+    def get(self, request_id: int) -> PlacementRequest | None:
+        """Return a waiting request, None when it is not waiting."""
+        return self._waiting.get(request_id)
 
-        Returns:
-            The ticket.
+    def add(self, request: PlacementRequest, now: float) -> None:
+        """Let a new or a failed request wait."""
+        request.queued_since = now - request.waited_s
+        self._waiting[request.request_id] = request
 
-        Raises:
-            ValueError: When ``klass`` is neither class.
+    def remove(self, request_id: int, now: float) -> PlacementRequest | None:
+        """Take a request out of the queue; None when it is not waiting."""
+        request = self._waiting.pop(request_id, None)
+        if request is not None:
+            request.waited_s = now - request.queued_since
+        return request
+
+    def serve(self, request: PlacementRequest, now: float) -> None:
+        """Take out a request that is being sent; its user goes behind all others."""
+        self.remove(request.request_id, now)
+        self._serves += 1
+        self._served[request.user] = self._serves
+
+    def expire(self, now: float) -> list[PlacementRequest]:
+        """Take out the requests whose longest wait has ended, oldest first."""
+        over = sorted(r.request_id for r in self if now >= self._wait_end(r))
+        return [self._waiting.pop(request_id) for request_id in over]
+
+    def counts_as_interactive(self, request: PlacementRequest, now: float) -> bool:
+        """Whether the request has the rights of an interactive one now (OP8)."""
+        return request.klass == INTERACTIVE or now >= self._promotion(request)
+
+    def in_order(self, now: float) -> list[PlacementRequest]:
+        """Return the waiting requests in the order of §2.4.3."""
+        oldest = self._oldest()
+        return sorted(
+            self,
+            key=lambda r: (
+                not self.counts_as_interactive(r, now),
+                self._served.get(r.user, 0),
+                oldest[r.user],
+                r.request_id,
+            ),
+        )
+
+    def position(self, request_id: int, now: float) -> int | None:
+        """Return the place of a waiting request, 1 for the next one; None when it is not waiting.
+
+        It is the place in which the requests would leave if each could be sent when its turn
+        comes, so users take turns in it: a user with many waiting requests does not push the
+        others back by all of them.
         """
-        if klass not in (INTERACTIVE, BATCH):
-            raise ValueError(f"unknown request class: {klass!r}")
-        self._seq += 1
-        ticket = Ticket(self._seq, user, klass, now)
-        self._tickets.append(ticket)
-        self._arrived.setdefault(user, self._seq)
-        self._served.setdefault(user, 0)
-        return ticket
+        if request_id not in self._waiting:
+            return None
+        leaving = (r.request_id for r in self._turns(now))
+        return next(place for place, leaver in enumerate(leaving, 1) if leaver == request_id)
 
-    def remove(self, ticket: Ticket) -> bool:
-        """Drop a ticket (the client left, or its wait ended).
+    def next_deadline(self, now: float) -> float | None:
+        """Return the first time after ``now`` at which a wait ends, or None."""
+        ends: list[float] = []
+        for request in self:
+            ends.append(self._wait_end(request))
+            if request.klass == BACKGROUND:
+                ends.append(self._promotion(request))
+            if request.home_until is not None:
+                ends.append(request.home_until)
+        return min((end for end in ends if end > now), default=None)
 
-        Args:
-            ticket: The ticket to drop.
-
-        Returns:
-            True when it was waiting.
-        """
-        if ticket not in self._tickets:
-            return False
-        self._tickets.remove(ticket)
-        return True
-
-    def expired(self, now: float, wait_s: float) -> list[Ticket]:
-        """Tickets that have waited at least ``wait_s``.
-
-        Args:
-            now: The clock reading.
-            wait_s: The queue wait (``queue_wait_s``).
-
-        Returns:
-            The expired tickets, oldest first; they stay queued until removed.
-        """
-        return [t for t in self._tickets if now - t.enqueued_at >= wait_s]
-
-    def pop(self, now: float) -> Ticket | None:
-        """Hand out the next request when a slot frees.
-
-        Args:
-            now: The clock reading.
-
-        Returns:
-            The next ticket, or None when the queue is empty.
-        """
+    def _turns(self, now: float) -> Iterator[PlacementRequest]:
+        """Yield the waiting requests as they would leave, one turn of a user at a time."""
+        oldest = self._oldest()
+        served = dict(self._served)
+        turn = self._serves
         for urgent in (True, False):
-            mine = [t for t in self._tickets if self._urgent(t, now) == urgent]
-            if mine:
-                user = min(
-                    {t.user for t in mine}, key=lambda u: (self._served[u], self._arrived[u])
-                )
-                chosen = next(t for t in mine if t.user == user)
-                self._tickets.remove(chosen)
-                self._tick += 1
-                self._served[user] = self._tick
-                return chosen
-        return None
+            mine: dict[str, list[PlacementRequest]] = {}
+            for request in sorted(self, key=lambda r: r.request_id, reverse=True):
+                if self.counts_as_interactive(request, now) == urgent:
+                    mine.setdefault(request.user, []).append(request)
+            users = [(served.get(user, 0), oldest[user], user) for user in mine]
+            heapq.heapify(users)
+            while users:
+                _, age, user = heapq.heappop(users)
+                yield mine[user].pop()
+                turn += 1
+                served[user] = turn
+                if mine[user]:
+                    heapq.heappush(users, (turn, age, user))
 
-    def _urgent(self, ticket: Ticket, now: float) -> bool:
-        return ticket.klass == INTERACTIVE or now - ticket.enqueued_at >= self._promote_after_s
+    def _oldest(self) -> dict[str, int]:
+        """Map each waiting user to the arrival number of their oldest waiting request."""
+        oldest: dict[str, int] = {}
+        for request in self:
+            oldest[request.user] = min(
+                request.request_id, oldest.get(request.user, request.request_id)
+            )
+        return oldest
+
+    def _promotion(self, request: PlacementRequest) -> float:
+        return request.queued_since + self._limits.promote_after_s
+
+    def _wait_end(self, request: PlacementRequest) -> float:
+        interactive = request.klass == INTERACTIVE
+        limits = self._limits
+        return request.queued_since + (
+            limits.interactive_wait_s if interactive else limits.background_wait_s
+        )

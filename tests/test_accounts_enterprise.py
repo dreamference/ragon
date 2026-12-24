@@ -4,19 +4,28 @@ Deterministic clocks and keys, and an in-process provider (tests/enterprise_fake
 """
 
 import argparse
+import http.client
 import io
+import ipaddress
 import json
 import os
 import secrets
+import socket
 import sqlite3
+import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from types import SimpleNamespace
 
 import pytest
 from enterprise_fake_provider import CLIENT_ID, ISSUER, Clock, FakeProvider
 
+from dreamference.accounts import accounts_parallel_server
 from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
+from dreamference.accounts.accounts_enterprise_flow import CALLBACK_PATH
 from dreamference.accounts.accounts_enterprise_identity import EnterpriseIdentity
 from dreamference.accounts.accounts_enterprise_limiter import EnterpriseLimiter
 from dreamference.accounts.accounts_enterprise_provider import EnterpriseProvider
@@ -24,10 +33,15 @@ from dreamference.accounts.accounts_enterprise_refusal import EnterpriseRefusal
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
+from dreamference.accounts.accounts_service import LISTEN_HOST, AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 
 WEB = "https://primary.local:3100"
 CALLBACK = WEB + "/auth/enterprise/callback"
+# Only a request that never gets its answer takes this long: a busy machine needs seconds for one
+# password. The fake provider holds its answer longer, so a request that waits for it is caught.
+ANSWER_S = 30
+HELD_S = 3 * ANSWER_S
 
 
 class MemoryIdentity(EnterpriseIdentity):
@@ -118,6 +132,133 @@ def operator(node):
         store.db.close()
 
 
+def _post_accounts(port, path, fields):
+    with closing(http.client.HTTPConnection(LISTEN_HOST, port, timeout=ANSWER_S)) as connection:
+        connection.request("POST", path, json.dumps(fields), {"Content-Type": "application/json"})
+        answer = connection.getresponse()
+        return answer.status, json.loads(answer.read())
+
+
+def _callback_fields(node):
+    started = node.start("signin")
+    return {"handle": started["handle"], **node.provider.authorize(started["authorization_url"])}
+
+
+@contextmanager
+def _hold_provider_response(node, monkeypatch, fields):
+    entered = threading.Event()
+    release = threading.Event()
+    token = node.provider.token
+
+    def hold_first_exchange(headers, body):
+        form = dict(urllib.parse.parse_qsl(body.decode()))
+        if form.get("code") == fields["code"]:
+            entered.set()
+            assert release.wait(HELD_S), "test never released the fake provider"
+        return token(headers, body)
+
+    monkeypatch.setattr(node.provider, "token", hold_first_exchange)
+    with AccountsService.server(node.oauth, port=0) as service, ThreadPoolExecutor(2) as clients:
+        thread = threading.Thread(target=service.serve_forever, daemon=True)
+        thread.start()
+        port = service.server_address[1]
+        try:
+            callback = clients.submit(_post_accounts, port, CALLBACK_PATH, fields)
+            assert entered.wait(ANSWER_S), "company sign-in did not reach the fake provider"
+            yield port, release, callback, clients
+        finally:
+            release.set()
+            service.shutdown()
+            thread.join(timeout=ANSWER_S)
+
+
+def _password_fields(node):
+    password = "another sufficiently long passphrase"
+    node.store.create_user("local-user", password)
+    return {
+        "grant_type": "password",
+        "username": "local-user",
+        "password": password,
+        "client_id": "ragon-web",
+    }
+
+
+def test_password_sign_in_while_company_provider_waits(node, monkeypatch):
+    node.pass_test()
+    node.link()
+    local = _password_fields(node)
+    with _hold_provider_response(node, monkeypatch, _callback_fields(node)) as blocked:
+        port, release, callback, clients = blocked
+        status, tokens = clients.submit(_post_accounts, port, "/oauth/token", local).result(
+            timeout=ANSWER_S
+        )
+        assert status == 200 and tokens["access_token"]
+        assert not callback.done()
+        release.set()
+        assert callback.result(timeout=ANSWER_S)[1]["ok"] is True
+
+
+def test_a_second_company_callback_waits_its_turn_and_succeeds(node, monkeypatch):
+    node.pass_test()
+    node.link()
+    first, second = _callback_fields(node), _callback_fields(node)
+    with _hold_provider_response(node, monkeypatch, first) as blocked:
+        port, release, callback, clients = blocked
+        waiting = clients.submit(_post_accounts, port, CALLBACK_PATH, second)
+        with pytest.raises(TimeoutError):
+            waiting.result(timeout=1)
+        release.set()
+        assert callback.result(timeout=ANSWER_S)[1]["ok"] is True
+        assert waiting.result(timeout=ANSWER_S)[1]["ok"] is True
+
+
+def test_a_callback_beyond_the_queue_is_refused_and_can_be_sent_again(node, monkeypatch):
+    monkeypatch.setattr(accounts_parallel_server, "MAX_CALLBACKS", 1)
+    node.pass_test()
+    node.link()
+    first, second = _callback_fields(node), _callback_fields(node)
+    with _hold_provider_response(node, monkeypatch, first) as blocked:
+        port, release, callback, clients = blocked
+        status, answer = clients.submit(_post_accounts, port, CALLBACK_PATH, second).result(
+            timeout=ANSWER_S
+        )
+        assert status == 503 and answer["error"]["code"] == "provider_busy"
+        release.set()
+        assert callback.result(timeout=ANSWER_S)[1]["ok"] is True
+        assert _post_accounts(port, CALLBACK_PATH, second)[1]["ok"] is True
+
+
+def test_a_connection_beyond_the_cap_waits_instead_of_being_dropped(node, monkeypatch):
+    monkeypatch.setattr(accounts_parallel_server, "MAX_CONNECTIONS", 1)
+    node.pass_test()
+    node.link()
+    local = _password_fields(node)
+    with _hold_provider_response(node, monkeypatch, _callback_fields(node)) as blocked:
+        port, release, callback, clients = blocked
+        queued = clients.submit(_post_accounts, port, "/oauth/token", local)
+        with pytest.raises(TimeoutError):
+            queued.result(timeout=1)
+        release.set()
+        assert callback.result(timeout=ANSWER_S)[1]["ok"] is True
+        assert queued.result(timeout=ANSWER_S)[0] == 200
+
+
+def test_disabling_company_sign_in_during_provider_wait_cancels_the_callback(node, monkeypatch):
+    node.pass_test()
+    node.link()
+    fields = _callback_fields(node)
+    with _hold_provider_response(node, monkeypatch, fields) as blocked:
+        port, release, callback, _clients = blocked
+        node.state.set_state("mode", "off")
+        release.set()
+        status, answer = callback.result(timeout=ANSWER_S)
+        assert status == 200 and answer["ok"] is False and answer["reason"] == "off"
+        assert (
+            _post_accounts(port, "/internal/enterprise/handoff", {"handle": fields["handle"]})[0]
+            == 400
+        )
+
+
 def test_the_redirect_carries_the_code_flow_with_s256_state_and_nonce(node):
     url = urllib.parse.urlsplit(node.start()["authorization_url"])
     query = dict(urllib.parse.parse_qsl(url.query))
@@ -130,6 +271,59 @@ def test_the_redirect_carries_the_code_flow_with_s256_state_and_nonce(node):
     assert len(query["state"]) >= 40
     assert len(query["nonce"]) >= 40
     assert len(query["code_challenge"]) == 43
+
+
+@pytest.mark.parametrize("purpose", ["signin", "test"])
+@pytest.mark.parametrize(
+    ("level", "destination", "error"),
+    [
+        ("on", "public", "airgapped"),
+        ("on", "mixed", "airgapped"),
+        ("on", "unresolved", "provider-unreachable"),
+        ("on", "internal", None),
+        ("off", "public", None),
+    ],
+)
+def test_air_gap_applies_to_provider_redirects(
+    node, monkeypatch, purpose, level, destination, error
+):
+    node.pass_test()
+    fields = {"purpose": purpose}
+    if purpose == "test":
+        fields["ticket"] = node.state.make_ticket(node.state.config("active")["revision"])
+
+    local = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
+    global_unicast = str(ipaddress.IPv6Address(1 << 125))
+    answers = {
+        "internal": [(socket.AF_INET, local)],
+        "public": [(socket.AF_INET6, global_unicast)],
+        "mixed": [(socket.AF_INET, local), (socket.AF_INET6, global_unicast)],
+    }
+
+    def lookup(host, port, **kwargs):
+        assert host == urllib.parse.urlsplit(ISSUER).hostname
+        assert port == 443
+        assert kwargs == {"type": socket.SOCK_STREAM}
+        assert level == "on", "Switching the air gap off should not require DNS for a redirect"
+        if destination == "unresolved":
+            raise socket.gaierror(socket.EAI_NONAME, "synthetic lookup failed")
+        return [
+            (family, socket.SOCK_STREAM, 0, "", (address, port))
+            for family, address in answers[destination]
+        ]
+
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", level)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    status, answer = node.post("start", **fields)
+
+    if error is None:
+        assert status == 200
+        assert answer["authorization_url"].startswith(ISSUER + "/auth?")
+    else:
+        assert status == 400
+        assert answer["error"] == error
+        assert "authorization_url" not in answer
+        assert "handle" not in answer
 
 
 def test_a_passing_test_activates_the_revision_and_makes_nothing_else(node):
@@ -712,7 +906,11 @@ def test_the_commands_configure_test_and_switch_on(tmp_path, monkeypatch, capsys
         assert status == 200, started
         node.finish(started)
 
-    monkeypatch.setattr("dreamference.accounts.accounts_enterprise_admin.time.sleep", browser)
+    # Only this module's clock: patching `time.sleep` itself also answers background threads.
+    monkeypatch.setattr(
+        "dreamference.accounts.accounts_enterprise_admin.time",
+        SimpleNamespace(monotonic=time.monotonic, sleep=browser),
+    )
     node.state.clock = time.time
     node.clock.now = node.state.clock()
     assert run("test") == 0

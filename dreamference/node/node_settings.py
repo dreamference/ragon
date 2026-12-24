@@ -18,7 +18,10 @@ AUTH_PRIMARY: Final[str] = "primary"
 ROLE_SINGLE: Final[str] = "single"
 ROLE_PRIMARY: Final[str] = "primary"
 ROLE_SECONDARY: Final[str] = "secondary"
+MAX_PORT: Final[int] = 65535
 PRIMARY_BROWSE_TIMEOUT_S: Final[int] = 2
+# The settings the advertisement shows (`NodeServiceFile.place`).
+ADVERTISED_SETTINGS: Final[frozenset[str]] = frozenset({"auth", "primary", "cluster_name"})
 NODE_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:node-([0-9A-Fa-f]{8})|([0-9A-Fa-f]{8})-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})",
 )
@@ -26,6 +29,26 @@ MAX_ROLE_JSON_DEPTH: Final[int] = 32
 DISPLAY_NAME_RECORD: Final[str] = "display-name"
 DISPLAY_NAME_SEPARATORS: Final[str] = " -_"
 NODE_PAIRING_V2: Final[str] = "node_pairing_v2"
+# On a node: which of its pairings with the primary this is. The primary's record has the same id.
+PAIRING_ID: Final[str] = "pairing"
+# This machine is to be a node and waits for its primary (unpaired_node.py).
+UNPAIRED: Final[str] = "unpaired"
+# The three pairing entry points of 0.9.11 that leave in 0.9.13, each with what replaces it.
+LEGACY_PAIRING_NOTICES: Final[dict[str, str]] = {
+    "node add": (
+        "`ragon-admin node add` goes away in 0.9.13. Instead, run `ragon-admin node request` on "
+        "the other machine and approve the request on the primary."
+    ),
+    "node provision": (
+        "`ragon-admin node provision` goes away in 0.9.13. Instead, run `ragon-admin node push "
+        "<address> --user <account> --identity <SSH key>` on the primary, once per machine."
+    ),
+    "remote code": (
+        "Pairing a node through `ragon-admin remote code` goes away in 0.9.13; joining the "
+        "overlay stays. Once a node has joined, run `ragon-admin node request` on it and enter "
+        "the primary's overlay name."
+    ),
+}
 # Whether the node advertises the accounts service (`[accounts] enabled`). On from 0.9.9, so the
 # launcher asks for a sign-in; 0.9.8 shipped it off.
 DEFAULT_ACCOUNTS_ENABLED: Final[bool] = True
@@ -34,6 +57,15 @@ ACCOUNTS_ENABLED_VARIABLE: Final[str] = "DREAMFERENCE_ACCOUNTS_ENABLED"
 
 class NodeSettings:
     """The two switches `ragon-admin node enable|disable` set."""
+
+    @classmethod
+    def legacy_pairing_notice(cls, command: str) -> str | None:
+        """The line a legacy pairing command prints before it runs, or None with the switch off.
+
+        Args:
+            command: A key of `LEGACY_PAIRING_NOTICES`.
+        """
+        return LEGACY_PAIRING_NOTICES[command] if cls.features()[NODE_PAIRING_V2] else None
 
     @classmethod
     def path(cls) -> Path:
@@ -79,6 +111,7 @@ class NodeSettings:
     @classmethod
     def _write(cls, changes: dict[str, Any]) -> None:
         """Merges `changes` into the file (a None value drops the key) and replaces it atomically."""
+        waited = cls.unpaired()
         data = cls._raw()
         for key, value in changes.items():
             if value is None:
@@ -90,6 +123,55 @@ class NodeSettings:
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         staging.write_text(json.dumps(data, indent=2) + "\n")
         Path(staging).replace(path)
+        if (ADVERTISED_SETTINGS | {UNPAIRED}) & changes.keys():
+            cls.advertise()
+            if data.get(UNPAIRED) is True:
+                cls._tell_gate()
+        if cls.unpaired() is not waited:
+            cls.waiting_changed()
+
+    @classmethod
+    def put_back(cls) -> None:
+        """Brings this machine in line with a settings file that a failed step has restored."""
+        cls.advertise()
+        if cls.unpaired():
+            cls.waiting_changed()
+
+    @staticmethod
+    def waiting_changed() -> None:
+        """Has what already runs here serve clients, or stop serving them, from now on."""
+        from dreamference.node.node_advertiser import NodeAdvertiser
+
+        NodeAdvertiser.serve_as_paired_or_not()
+
+    @staticmethod
+    def _tell_gate() -> None:
+        """Has a gate that runs refuse, or serve again, from its next request on."""
+        from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
+
+        if GATE_DIR.is_dir():
+            ModelGate.write_node_info()
+
+    @classmethod
+    def advertise(cls) -> None:
+        """Brings the advertisement in line with the role and the cluster's name, if there is one."""
+        from dreamference.node.node_service_file import NodeServiceFile
+
+        if NodeServiceFile.update(auth_primary=cls.auth_primary()) is False:
+            sys.stderr.write(
+                f"warning: could not update {NodeServiceFile.service_path}; clients see this "
+                "machine's old role until `ragon-admin node enable` is run again\n"
+            )
+
+    @classmethod
+    def read_value(cls, key: str) -> object:
+        """Returns one setting of the file as it is written; None when it is absent."""
+        return cls._raw().get(key)
+
+    @classmethod
+    def write_value(cls, key: str, value: object) -> None:
+        """Sets one setting of the file and keeps the others; None removes it."""
+        cls._write({key: value})
 
     @classmethod
     def auth_primary(cls) -> bool:
@@ -111,6 +193,22 @@ class NodeSettings:
         """Whether the settings are absent or readable and contain no accounts role."""
         data = cls._read_role_object(warn=False)
         return data is not None and data.get("auth") is None and data.get("primary") is None
+
+    @classmethod
+    def unpaired(cls) -> bool:
+        """Whether this machine waits to be paired (R4). Following a primary or being one ends it."""
+        data = cls._read_role_object(warn=False)
+        return data is not None and data.get(UNPAIRED) is True and cls.primary_unchosen()
+
+    @classmethod
+    def set_unpaired(cls) -> None:
+        """Makes this machine a node that waits for a primary; a role chosen later ends it."""
+        cls._write({UNPAIRED: True})
+
+    @classmethod
+    def readable(cls) -> bool:
+        """Whether the settings are absent or can be read; else a write would lose what they hold."""
+        return cls._read_role_object(warn=False) is not None
 
     @classmethod
     def _read_role_object(cls, *, warn: bool = True) -> dict[str, object] | None:
@@ -223,12 +321,28 @@ class NodeSettings:
     @classmethod
     def set_self_primary(cls) -> None:
         """Makes this node the primary: `auth=primary` is advertised, no other id is pinned."""
-        cls._write({"auth": AUTH_PRIMARY, "primary": None})
+        cls._write({"auth": AUTH_PRIMARY, "primary": None, PAIRING_ID: None})
 
     @classmethod
     def set_pinned_primary(cls, node_id: str) -> None:
         """Makes this node a secondary of the primary with `node_id`."""
         cls._write({"auth": None, "primary": node_id})
+
+    @classmethod
+    def pairing(cls) -> str:
+        """The id of this node's pairing with its primary; empty for one of an earlier release."""
+        value = cls.read_value(PAIRING_ID)
+        return value if isinstance(value, str) else ""
+
+    @classmethod
+    def set_pairing(cls, pairing: str) -> None:
+        """Notes the id of a new pairing, or none when empty. The caller holds the pin lock."""
+        cls.write_value(PAIRING_ID, pairing or None)
+
+    @classmethod
+    def clear_pinned_primary(cls) -> None:
+        """Ends following a primary, without making this machine one: it is a node that is not paired."""
+        cls._write({"primary": None, UNPAIRED: True})
 
     @classmethod
     def features(cls) -> dict[str, bool]:
@@ -249,6 +363,79 @@ class NodeSettings:
 
         path = Path("~/.config/dreamference/config.toml").expanduser()
         return NightShiftSettings.read_table(path, section="node").get("auth_enforce") is True
+
+    @classmethod
+    def claude_api(cls) -> bool:
+        """Whether the node answers Claude's Messages API (`[features] claude_api`, false).
+
+        Read from the user-level `config.toml` when the model gate starts.
+        """
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        path = Path("~/.config/dreamference/config.toml").expanduser()
+        return NightShiftSettings.read_table(path, section="features").get("claude_api") is True
+
+    @classmethod
+    def api_services(cls) -> dict[str, dict[str, object]]:
+        """Where this node's own services listen on loopback, for the gate's three API routes.
+
+        Speech to text is the node's own, on its own port. An embedding and a text-to-speech service
+        are the user's: `embeddings_port` and `speech_port` of `[api_services]` in the user-level
+        `config.toml`. A value that is not a port is named on the console of the start and left out.
+        """
+        from dreamference.chat.speech_sidecar import STT_HOST_PORT, STT_MODEL
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        path = Path("~/.config/dreamference/config.toml").expanduser()
+        settings = NightShiftSettings.read_table(path, section="api_services")
+        found: dict[str, dict[str, object]] = {
+            "transcriptions": {"port": STT_HOST_PORT, "model": STT_MODEL}
+        }
+        for name in ("embeddings", "speech"):
+            port = settings.get(f"{name}_port")
+            if type(port) is int and 0 < port <= MAX_PORT:
+                found[name] = {"port": port}
+            elif port is not None:
+                sys.stderr.write(
+                    f"warning: [api_services] {name}_port = {str(port)[:40]!r} in {path} is not a "
+                    f"port number (1 to {MAX_PORT}, without quotes); the route stays off\n"
+                )
+        return found
+
+    @classmethod
+    def openai_api_gaps(cls) -> bool:
+        """Whether the OpenAI routes name what they ignore or map (`[features] openai_api_gaps`, false).
+
+        Read from the user-level `config.toml` when the model gate starts.
+        """
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        path = Path("~/.config/dreamference/config.toml").expanduser()
+        return (
+            NightShiftSettings.read_table(path, section="features").get("openai_api_gaps") is True
+        )
+
+    @classmethod
+    def public_web(cls) -> bool:
+        """Whether the Windows public web service can be set up or purged (`[features] public_web`, false).
+
+        Read from the user-level `config.toml` each time a script is asked for.
+        """
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        path = Path("~/.config/dreamference/config.toml").expanduser()
+        return NightShiftSettings.read_table(path, section="features").get("public_web") is True
+
+    @classmethod
+    def public_names(cls) -> bool:
+        """Whether a name under the project's domain can be claimed (`[features] public_names`, false).
+
+        Read from the user-level `config.toml` each time a name command runs.
+        """
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        path = Path("~/.config/dreamference/config.toml").expanduser()
+        return NightShiftSettings.read_table(path, section="features").get("public_names") is True
 
     @classmethod
     def accounts_enabled(cls) -> bool:
@@ -277,9 +464,13 @@ class NodeSettings:
     def search_bind_address(cls) -> str:
         """Returns the SearXNG host address.
 
-        Every interface on an advertised node, loopback otherwise.
+        Every interface on an advertised node, loopback otherwise, while it is not paired and on a
+        node that accepts only its primary.
         """
-        return EVERY_INTERFACE if cls.advertised() else LOOPBACK
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
+        closed = cls.unpaired() or NodePrimaryOnly.on()
+        return EVERY_INTERFACE if cls.advertised() and not closed else LOOPBACK
 
     @classmethod
     def web_bind_address(cls) -> str:

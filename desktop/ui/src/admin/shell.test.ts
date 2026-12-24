@@ -1,7 +1,7 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AdminConnection, AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
+import { AdminConnecting, AdminConnection, AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
 import { Confirmation, Once, submit } from "./ActionForm";
 import { areas, type Area } from "./english";
 import { transportAudit } from "./pages/audit/auditTransport";
@@ -48,12 +48,12 @@ describe("T15 shared renderer", () => {
       for (const [id, label] of Object.entries(areas)) {
         const area = id as Area;
         const html = render(h(AdminPage, { area, node, session: admin, transport, openJob: noop }));
-        const heading = area === "dashboard" ? "Fleet overview" : area === "audit" ? "Fleet audit log" : area === "keys" ? label : area === "usage" ? "Fleet usage" : `${label} on ${node.name}`;
+        const heading = area === "dashboard" ? "Fleet overview" : area === "audit" ? "Fleet audit log" : area === "keys" ? label : area === "usage" ? "Fleet usage" : area === "traces" ? "Traces" : `${label} on ${node.name}`;
         expect(html).toContain(`<h1>${heading}</h1>`);
         expect(html.match(/<h1>/g)).toHaveLength(1);
         if (area === "server") {
           expect(html).toContain("<h2>Model Server</h2>");
-          expect(html).toContain('<button disabled="">Restart server</button>');
+          expect(html).toContain("<b>Restart server</b> <output>ragon-admin server stop");
           continue;
         }
         if (area === "forge") {
@@ -338,8 +338,11 @@ describe("A27 model server production projection", () => {
       area: "server", node: transport.nodes[1], session: admin, transport, openJob: noop,
     }));
     expect(html).toContain("<dt>Session holders</dt><dd>Unavailable</dd>");
-    expect(html).toContain('<button disabled="">Start server</button>');
-    expect(html).toContain('<button disabled="">Restart server</button>');
+    // The web server refuses `server.start`: the page says what to type, with no button for it.
+    expect(html).toContain("<b>Start server</b> <output>ragon-admin server start</output>");
+    expect(html).toContain("<b>Restart server</b> <output>ragon-admin server stop &amp;&amp; ragon-admin server start</output>");
+    expect(html).toContain("Type the command in a terminal on Member.");
+    expect(html).not.toMatch(/<button[^>]*>(Start|Restart) server</);
     expect(html).toContain('<button disabled="">Stop server</button>');
     expect(html).toContain("Server lifecycle jobs are unavailable on this node.");
   });
@@ -511,6 +514,24 @@ it("gives a primary connection failure its own page heading", () => {
   expect(render(h(AdminConnection, { failed: true }))).toContain("<h1>Primary unreachable</h1>");
 });
 
+it("asks for the account's password in place of a retry when Admin only lacks its grant", () => {
+  const signIn = async () => ({ ok: true as const });
+  const asked = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, state: { wants: "password", binding: "asked-1", account: "ada", node: "box" }, signIn }));
+  expect(asked).toContain('type="password"');
+  expect(asked).toContain("Your account password");
+  expect(asked).not.toContain("Primary unreachable");
+  // Not known is not "a password": the connection failure stands, with its retry.
+  for (const state of [{ wants: null }, { wants: "unknown" as const, binding: "asked-1", account: "ada", node: "box" }, null]) {
+    const failed = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, state, signIn }));
+    expect(failed).toContain("Primary unreachable");
+    expect(failed).toContain("<button");
+    expect(failed).not.toContain('type="password"');
+  }
+  const company = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, state: { wants: "company", binding: "asked-1", account: "ada", node: "box" }, signIn }));
+  expect(company).toContain("Admin does not open in the app for company accounts yet.");
+  expect(company).not.toContain('type="password"');
+});
+
 it("renders each offered catalogue family and retains conditional risk and target", async () => {
   const cases = { models: "model.list", nodes: "node.id", remote: "remote.status", messengers: "chat.status",
     updates: "update.check", monitor: "monitor.status", services: "services.restart", adapters: "adapter.install", mail: "index.status" } as const;
@@ -626,6 +647,21 @@ it("shows the serving certificate warning across admin pages and drops an oversi
       const html = render(h(AdminLayout, { session: admin, modes: null, transport, phone: false, initialArea }));
       expect(html.includes('class="public-cert-warning"')).toBe(warning === "Certificate expired");
       if (warning === "Certificate expired") expect(html).toContain(warning);
+    }
+  }
+});
+
+it("says on every admin page that the node's page is on the internet, only while it is (PW-54)", async () => {
+  for (const [publicPage, shown] of [["chat.example.org", true], [undefined, false], ["", false], ["Not a name", false], [`${"a".repeat(300)}.org`, false], [7, false]] as const) {
+    const transport = await connectAdmin(async ({ type }) => type === "admin/nodes"
+      ? { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary" }, { id: "east", name: "East" }], publicPage } }
+      : { status: 200, body: { actions: {} } }, false);
+    for (const initialArea of ["jobs", "settings", "nodes"] as const) {
+      const html = render(h(AdminLayout, { session: admin, modes: null, transport, phone: false, initialArea }));
+      expect(html.includes('class="public-page-notice"'), `${publicPage} ${initialArea}`).toBe(shown);
+      if (!shown) continue;
+      expect(html).toContain("is on the internet at chat.example.org");
+      for (const exposed of ["sign-in page", "chat and work threads", "admin pages and Full Access", "ragon-admin web public disable"]) expect(html).toContain(exposed);
     }
   }
 });

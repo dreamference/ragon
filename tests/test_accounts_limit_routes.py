@@ -27,6 +27,7 @@ def _make_routes() -> tuple[AccountsLimitRoutes, SimpleNamespace]:
     oauth = SimpleNamespace(
         store=MagicMock(),
         limiter=MagicMock(),
+        shared_throttle=False,
         bindings=MagicMock(),
         caller=MagicMock(return_value=None),
         parse_body=MagicMock(side_effect=lambda _h, body: json.loads(body) if body else None),

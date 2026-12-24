@@ -386,6 +386,17 @@ pub(crate) fn file_validate(file: &AutomationFile) -> Result<()> {
                     "heartbeat target_thread_id must not be empty".to_owned(),
                 ));
             }
+            if tid != tid.trim()
+                || tid.len() > MAX_ID_LEN
+                || tid.contains(['/', '\\'])
+                || matches!(tid.as_str(), "." | "..")
+                || tid.contains("://")
+                || tid.chars().any(|c| c.is_control() || c.is_whitespace())
+            {
+                return Err(AutomationError::Validation(format!(
+                    "invalid heartbeat target_thread_id '{tid}'"
+                )));
+            }
             if let Some(dest) = &file.destination
                 && dest != "thread"
             {
@@ -2374,6 +2385,22 @@ pub(crate) fn store_save_run(store: &AutomationStore, record: &RunRecord) -> Res
     validate_automation_id(&record.automation_id)?;
     validate_automation_id(&record.run_id)?;
     let _lock = store.acquire_lock()?;
+    write_run(store, record, stored_run(store, record).as_ref())
+}
+
+/// The record as it is on disk now; call it with the store's lock held.
+fn stored_run(store: &AutomationStore, record: &RunRecord) -> Option<RunRecord> {
+    let path = store.run_record_path(&record.automation_id, &record.run_id);
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// Writes the record, with the store's lock held. Whose a turn is stays as `stored` has it: a copy
+/// read before a claim does not undo the claim, nor bring back one that was taken back.
+fn write_run(
+    store: &AutomationStore,
+    record: &RunRecord,
+    stored: Option<&RunRecord>,
+) -> Result<()> {
     // A run that outlives its automation (moved to the trash meanwhile) is not written back:
     // that would recreate a sidecar folder outside the trash.
     if !store.automation_dir(&record.automation_id).exists()
@@ -2384,12 +2411,94 @@ pub(crate) fn store_save_run(store: &AutomationStore, record: &RunRecord) -> Res
             record.automation_id
         )));
     }
+    let mut record = record.clone();
+    if let Some(stored) = stored {
+        record.turn_id = record.turn_id.or_else(|| stored.turn_id.clone());
+        record.person_turns = stored.person_turns.clone();
+    }
     let bytes =
-        serde_json::to_vec_pretty(record).map_err(|e| AutomationError::Json(e.to_string()))?;
+        serde_json::to_vec_pretty(&record).map_err(|e| AutomationError::Json(e.to_string()))?;
     atomic_write(
         &store.run_record_path(&record.automation_id, &record.run_id),
         &bytes,
     )
+}
+
+pub(crate) fn store_claim_turn(
+    store: &AutomationStore,
+    record: &mut RunRecord,
+    turn_id: &str,
+) -> Result<bool> {
+    validate_automation_id(&record.automation_id)?;
+    validate_automation_id(&record.run_id)?;
+    let _lock = store.acquire_lock()?;
+    let stored = stored_run(store, record);
+    if stored
+        .as_ref()
+        .is_some_and(|run| run.person_turns.contains_key(turn_id))
+    {
+        return Ok(false);
+    }
+    let mut claimed = record.clone();
+    claimed.turn_id = Some(turn_id.to_owned());
+    write_run(store, &claimed, stored.as_ref())?;
+    *record = claimed;
+    Ok(true)
+}
+
+pub(crate) fn store_give_turn_to_person(
+    store: &AutomationStore,
+    runs: &[(&str, &str)],
+    turn_id: &str,
+    token: &str,
+    deliver: impl FnOnce() -> bool,
+) -> Result<bool> {
+    for (automation_id, run_id) in runs {
+        validate_automation_id(automation_id)?;
+        validate_automation_id(run_id)?;
+    }
+    let _lock = store.acquire_lock()?;
+    let mut written = Vec::new();
+    let mut claim = || -> Result<bool> {
+        for &(automation_id, run_id) in runs {
+            let mut run = store_load_run(store, automation_id, run_id)?;
+            match run.turn_id.as_deref() {
+                Some(owned) if owned == turn_id => return Ok(false),
+                Some(_) => continue,
+                None => {}
+            }
+            let before = run
+                .person_turns
+                .insert(turn_id.to_owned(), token.to_owned());
+            write_run(store, &run, None)?;
+            if before.is_none() {
+                written.push((automation_id, run_id));
+            }
+        }
+        Ok(true)
+    };
+    let claimed = claim();
+    if matches!(claimed, Ok(true)) && deliver() {
+        return Ok(true);
+    }
+    for (automation_id, run_id) in written {
+        let mut run = store_load_run(store, automation_id, run_id)?;
+        // Where the lock keeps nobody out (Windows), another client may have taken the claim.
+        if run.person_turns.get(turn_id).is_some_and(|own| own == token) {
+            run.person_turns.remove(turn_id);
+            write_run(store, &run, None)?;
+        }
+    }
+    claimed.map(|_| false)
+}
+
+/// True when a stored run record names the folder and file it was found in,
+/// and both ids are well formed: a record that says otherwise was edited.
+pub(crate) fn run_record_matches(rec: &RunRecord, automation_id: &str, file_stem: &str) -> bool {
+    validate_automation_id(&rec.run_id).is_ok()
+        && validate_automation_id(&rec.automation_id).is_ok()
+        && rec.run_id == file_stem
+        && rec.automation_id == automation_id
 }
 
 pub(crate) fn store_load_run(
@@ -2406,7 +2515,14 @@ pub(crate) fn store_load_run(
         )));
     }
     let bytes = fs::read(&path)?;
-    serde_json::from_slice(&bytes).map_err(|e| AutomationError::Json(e.to_string()))
+    let rec: RunRecord =
+        serde_json::from_slice(&bytes).map_err(|e| AutomationError::Json(e.to_string()))?;
+    if !run_record_matches(&rec, automation_id, run_id) {
+        return Err(AutomationError::NotFound(format!(
+            "run '{run_id}' for automation '{automation_id}'"
+        )));
+    }
+    Ok(rec)
 }
 
 pub(crate) fn store_find_run(store: &AutomationStore, run_id: &str) -> Result<RunRecord> {
@@ -2427,8 +2543,11 @@ pub(crate) fn store_find_run(store: &AutomationStore, run_id: &str) -> Result<Ru
             let candidate = store.run_record_path(&id, run_id);
             if candidate.is_file() {
                 let bytes = fs::read(&candidate)?;
-                return serde_json::from_slice(&bytes)
-                    .map_err(|e| AutomationError::Json(e.to_string()));
+                let rec: RunRecord = serde_json::from_slice(&bytes)
+                    .map_err(|e| AutomationError::Json(e.to_string()))?;
+                if run_record_matches(&rec, &id, run_id) {
+                    return Ok(rec);
+                }
             }
         }
     }
@@ -2478,6 +2597,10 @@ pub(crate) fn store_list_runs(
             let Ok(rec) = serde_json::from_slice::<RunRecord>(&bytes) else {
                 continue;
             };
+            let stem = path.file_stem().and_then(|e| e.to_str()).unwrap_or("");
+            if !run_record_matches(&rec, &id, stem) {
+                continue;
+            }
             if let Some(floor) = after_ms {
                 let stamp = rec
                     .ended_at_ms

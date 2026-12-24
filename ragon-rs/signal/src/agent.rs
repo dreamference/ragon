@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 use futures::SinkExt;
 use futures::StreamExt;
+use ragon_log::telemetry::TurnTraces;
 use serde_json::Value;
 use serde_json::json;
 use tokio::io::AsyncReadExt;
@@ -466,12 +467,17 @@ pub struct ChatSettings {
     pub answer_ms: Option<u64>,
     pub tool_calls: Option<u32>,
     pub command_ms: Option<u64>,
+    /// Whether the primary opts into the desk features.
+    pub desk_work: bool,
     /// Whether Night Shift's morning report comes here (`[chat] night_report_to`; §19.7).
     pub night_reports: bool,
     /// Whether scheduled automation reports come here (`[chat] automation_report_to`; AUTOMATIONS §4.7).
     pub automation_reports: bool,
     /// Whether sync's notices come here (`[chat] sync_notices_to`; RAGON_SYNC §18.3).
     pub sync_notices: bool,
+    /// Whether a tag of someone who is not a named member gets an answer in an allowed group
+    /// (`[features] messenger_groups`; MESSENGER_GROUPS GR-9). Off when `ragon web` does not say.
+    pub strangers: bool,
 }
 
 impl Default for ChatSettings {
@@ -495,6 +501,7 @@ impl ChatSettings {
             .and_then(Value::as_array)
             .map_or(night_reports, |to| to.iter().any(|m| m.as_str() == Some("signal")));
         ChatSettings {
+            desk_work: value["deskWork"].as_bool().unwrap_or(false),
             new_thread_after_ms: millis("newThreadAfterSeconds", crate::bridge::NEW_THREAD_AFTER_MS / 1000),
             answer_ms: millis("answerSeconds", 180),
             command_ms: millis("commandSeconds", 60),
@@ -506,6 +513,7 @@ impl ChatSettings {
             night_reports,
             automation_reports,
             sync_notices: value.get("syncNoticesTo").and_then(Value::as_array).map_or(true, |to| to.iter().any(|m| m.as_str() == Some("signal"))),
+            strangers: value["messengerGroups"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -566,6 +574,11 @@ pub struct Connection {
     sink: Sink,
     next_call: u64,
     next_request: u64,
+    /// The traces of the turns sent here (specs/DREAMFERENCE_OBSERVABILITY.md §2.1); `None` while
+    /// telemetry is off.
+    pub traces: Option<TurnTraces>,
+    /// The turns' requests by the call that carried each, until `ragon web` answered the call.
+    turn_calls: HashMap<u64, Value>,
 }
 
 /// What the reader task delivers.
@@ -581,8 +594,12 @@ pub enum Incoming {
 impl Connection {
     /// Opens `/ws` with the device cookie; the reader's frames arrive on the returned channel.
     pub async fn open(port: u16, cookie: &str) -> Result<(Connection, tokio::sync::mpsc::UnboundedReceiver<Incoming>), String> {
+        Connection::open_at(port, cookie, "/ws").await
+    }
+
+    async fn open_at(port: u16, cookie: &str, path: &str) -> Result<(Connection, tokio::sync::mpsc::UnboundedReceiver<Incoming>), String> {
         let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
-        let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().map_err(|err| err.to_string())?;
+        let mut request = format!("ws://127.0.0.1:{port}{path}").into_client_request().map_err(|err| err.to_string())?;
         let headers = request.headers_mut();
         headers.insert(header::ORIGIN, HeaderValue::from_str(&format!("http://127.0.0.1:{port}")).map_err(|err| err.to_string())?);
         match cookie.strip_prefix(BEARER) {
@@ -616,7 +633,7 @@ impl Connection {
             }
             let _ = tx.send(Incoming::Closed);
         });
-        Ok((Connection { sink, next_call: 0, next_request: 100 }, rx))
+        Ok((Connection { sink, next_call: 0, next_request: 100, traces: None, turn_calls: HashMap::new() }, rx))
     }
 
     /// Sends one envelope call; returns its number (the answer arrives as [`Incoming::Answer`]).
@@ -638,6 +655,30 @@ impl Connection {
         let id = json!(self.next_request);
         self.send(json!({ "id": id, "method": method, "params": params })).await?;
         Ok(id)
+    }
+
+    /// [`Self::request`] for `turn/start`: `waited` ago the bridge accepted the message it answers. With
+    /// telemetry on, the envelope names the turn's trace beside the message, which stays as it is.
+    pub async fn start_turn(&mut self, params: Value, waited: std::time::Duration) -> Result<Value, String> {
+        self.next_request += 1;
+        let id = json!(self.next_request);
+        let mut envelope = json!({ "type": "work/send", "message": { "id": id, "method": "turn/start", "params": params } });
+        let forward = self.traces.as_mut().and_then(|traces| traces.begin(&envelope["message"], waited, None));
+        if let Some(forward) = forward {
+            envelope["traceparent"] = json!(forward.header());
+        }
+        let call = self.call(envelope).await?;
+        if forward.is_some() {
+            self.turn_calls.insert(call, id.clone());
+        }
+        Ok(id)
+    }
+
+    /// `ragon web` answered a call: a turn it refused gets no other answer.
+    pub fn answered(&mut self, call: u64, refused: bool) {
+        if let (Some(id), true, Some(traces)) = (self.turn_calls.remove(&call), refused, &mut self.traces) {
+            traces.refused(&id);
+        }
     }
 }
 
@@ -683,11 +724,112 @@ pub async fn probe(port: u16, credential: &str, thread: Option<&str>, wait: std:
     tokio::time::timeout(wait, reading).await.map_err(|_| "ragon web did not answer in time".to_string())?
 }
 
+/// Where `ragon web` holds a bridge's socket to the answers-only profile (GR-9). An older `ragon web`
+/// has no such route, so a stranger's question never reaches a link with the owner's tools.
+pub const ANSWERS_PATH: &str = "/ws/answers";
+/// The most characters of one answer that are kept.
+const ANSWER_KEEP: usize = 16_000;
+/// How long a turn that ran out of time has to be stopped.
+const INTERRUPT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Why a question got no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// The thread is at `/airgapped on`, or its level cannot be read: nothing at all is sent (§11).
+    Sealed,
+    Failed(String),
+}
+
+impl From<String> for NoAnswer {
+    fn from(error: String) -> NoAnswer {
+        NoAnswer::Failed(error)
+    }
+}
+
+/// Answers one question of someone who may only get answers (GR-9): a link, a thread and a turn of
+/// its own, on [`ANSWERS_PATH`]. Returns the thread and the answer's text.
+///
+/// # Errors
+/// `ragon web` refused the link or a message, the thread may send nothing, the turn failed, or it
+/// did not end within `wait` (it is then interrupted).
+pub async fn answer(port: u16, credential: &str, text: &str, wait: std::time::Duration) -> Result<(String, String), NoAnswer> {
+    let (mut connection, mut incoming) = Connection::open_at(port, credential, ANSWERS_PATH).await?;
+    let mut running = None;
+    let asked = tokio::time::timeout(wait, answer_on(&mut connection, &mut incoming, port, credential, text, &mut running)).await;
+    let answered = asked.unwrap_or_else(|_| Err(NoAnswer::Failed("the answer took too long".to_string())));
+    if let Some((thread, turn)) = running {
+        // The turn still runs: stop it before the link closes.
+        let stop = async {
+            let Ok(id) = connection.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await else { return };
+            while let Some(message) = incoming.recv().await {
+                if matches!(&message, Incoming::Closed) || matches!(&message, Incoming::Message(message) if message.get("id") == Some(&id)) {
+                    return;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(INTERRUPT_WAIT, stop).await;
+    }
+    answered
+}
+
+/// [`answer`] on its open link; `running` is the turn while it runs.
+async fn answer_on(
+    connection: &mut Connection,
+    incoming: &mut tokio::sync::mpsc::UnboundedReceiver<Incoming>,
+    port: u16,
+    credential: &str,
+    text: &str,
+    running: &mut Option<(String, String)>,
+) -> Result<(String, String), NoAnswer> {
+    for message in handshake() {
+        connection.call(message).await?;
+    }
+    let mut translator = Translator::default();
+    let id = connection.request("thread/start", json!({ "prompt": "ask" })).await?;
+    translator.expect(&id, Pending::OpenGroupThread { group: String::new() });
+    let mut thread = String::new();
+    let mut answer = String::new();
+    while let Some(message) = incoming.recv().await {
+        let message = match message {
+            Incoming::Message(message) => message,
+            Incoming::Answer { error: Some(error), .. } => return Err(NoAnswer::Failed(format!("ragon web refused a call: {error}"))),
+            Incoming::Answer { .. } => continue,
+            Incoming::Closed => break,
+        };
+        for translated in translator.read(&message) {
+            match translated {
+                Translated::GroupThread { result, .. } => {
+                    thread = result?;
+                    if thread_airgap(port, credential, &thread).await != Ok(false) {
+                        return Err(NoAnswer::Sealed);
+                    }
+                    let id = connection.request("turn/start", json!({ "threadId": thread, "input": turn_input(text, &[]) })).await?;
+                    translator.expect(&id, Pending::StartTurn { thread: thread.clone() });
+                }
+                Translated::Event(AgentEvent::TurnStarted { thread: of, turn }) if of == thread => *running = Some((of, turn)),
+                Translated::Event(AgentEvent::Delta { thread: of, text }) if of == thread => {
+                    let room = ANSWER_KEEP.saturating_sub(answer.chars().count());
+                    answer.extend(text.chars().take(room));
+                }
+                Translated::Event(AgentEvent::TurnCompleted { thread: of, error }) if of == thread => {
+                    *running = None;
+                    return error.map_or(Ok((thread, answer)), |error| Err(NoAnswer::Failed(error)));
+                }
+                // The link approves nothing and answers no request: `ragon web` would refuse it.
+                _ => {}
+            }
+        }
+    }
+    Err(NoAnswer::Failed("ragon web closed the link".to_string()))
+}
+
 /// The opening of every connection: connect the tab to the app-server, `initialize`, `initialized`.
+/// The capability is what lets `thread/start` offer a window tool (`dynamicTools`).
 pub fn handshake() -> Vec<Value> {
     vec![
         json!({ "type": "work/start" }),
-        json!({ "type": "work/send", "message": { "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "ragon-signal", "title": "Ragon over Signal", "version": env!("CARGO_PKG_VERSION") } } } }),
+        json!({ "type": "work/send", "message": { "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "ragon-signal", "title": "Ragon over Signal", "version": env!("CARGO_PKG_VERSION") },
+            "capabilities": { "experimentalApi": true } } } }),
         json!({ "type": "work/send", "message": { "method": "initialized" } }),
     ]
 }
@@ -736,6 +878,14 @@ mod tests {
         assert!(ChatSettings::from_json(&json!({ "syncNoticesTo": ["signal", "matrix"] })).sync_notices);
         assert!(!ChatSettings::from_json(&json!({ "syncNoticesTo": ["matrix"] })).sync_notices);
         assert!(!ChatSettings::from_json(&json!({ "syncNoticesTo": [] })).sync_notices);
+    }
+
+    #[test]
+    fn strangers_get_answers_only_when_ragon_web_says_so() {
+        assert!(ChatSettings::from_json(&json!({ "messengerGroups": true })).strangers);
+        for value in [json!({}), json!({ "messengerGroups": false }), json!({ "messengerGroups": "true" }), Value::Null] {
+            assert!(!ChatSettings::from_json(&value).strangers, "{value}");
+        }
     }
 
     #[test]

@@ -274,6 +274,11 @@ async fn env(tag: &str, accounts_on: bool, lan_names: &[&str]) -> Env {
 
 /// `env` with the node's model gate at `model` (a closed port by default), so no test reaches a real 127.0.0.1:8000.
 async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model: Option<String>) -> Env {
+    env_with_config(tag, accounts_on, lan_names, model, "").await
+}
+
+/// `env_with_model` with these lines in the user's configuration.
+async fn env_with_config(tag: &str, accounts_on: bool, lan_names: &[&str], model: Option<String>, lines: &str) -> Env {
     let dir = scratch(tag);
     let users: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
     {
@@ -282,9 +287,9 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
         table.insert(BO.into(), profile("u2", "bo", "admin"));
         table.insert(CY.into(), profile("u3", "cy", "user"));
     }
-    let user_config = (!accounts_on).then(|| {
+    let user_config = (!accounts_on || !lines.is_empty()).then(|| {
         let path = dir.0.join("user.toml");
-        std::fs::write(&path, "[accounts]\nenabled = false\n").unwrap();
+        std::fs::write(&path, format!("{}{lines}", if accounts_on { "" } else { "[accounts]\nenabled = false\n" })).unwrap();
         path
     });
     let accounts_requests = Arc::default();
@@ -479,6 +484,27 @@ async fn an_admin_reads_the_catalogue_and_a_user_gets_the_404_of_any_unknown_pat
     let line = last_audit(&env);
     assert_eq!(line["user"], "cy");
     assert!(line["result"].as_str().unwrap().starts_with("refused"));
+}
+
+// FrontDoor R54, R55: the nodes, their drains and the caps are the admin's.
+#[tokio::test]
+async fn a_user_can_neither_see_the_nodes_nor_change_a_cap_and_an_admin_can() {
+    let env = env("fleet-caps", true, &[]).await;
+    let calls = [
+        ("fleet.nodes", json!({}), "fleet/nodes"),
+        ("fleet.cap.set", json!({ "node": N2, "cap": 2 }), "fleet-caps:set"),
+        ("fleet.user-cap.set", json!({ "cap": 2 }), "fleet-user-cap:set"),
+    ];
+    for (n, (action, inputs, path)) in (1..).zip(&calls) {
+        let run = || Spec::post("run", run_body(N1, action, inputs.clone(), n));
+        assert_eq!(send(&env, &run().as_token(CY)).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()), "{action}");
+        let path = format!("v1/nodes/{N1}/{path}");
+        let rest = if *action == "fleet.nodes" { Spec::get(&path) } else { Spec::post(&path, inputs.clone()) };
+        assert_eq!(send(&env, &rest.as_token(CY)).await.0, StatusCode::NOT_FOUND, "{action}");
+        assert_eq!(runs(&env), n as usize - 1, "{action}: nothing ran for the user");
+        let (status, body) = send(&env, &run()).await;
+        assert_eq!((status, runs(&env)), (StatusCode::OK, n as usize), "{action}: {body}");
+    }
 }
 
 #[tokio::test]
@@ -1105,6 +1131,34 @@ async fn a_request_dropped_mid_run_gives_the_node_lock_back() {
     assert_eq!(next.0, StatusCode::OK, "{}", next.1);
 }
 
+/// RQ-30.2 (tracker #1233): the holder's lock stops a reboot, a forced one passes, and the holder keeps its lock.
+#[tokio::test]
+async fn a_forced_reboot_or_shutdown_passes_the_change_lock_and_leaves_it_held() {
+    let env = env("t22-force", true, &[]).await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "aaaaaaaaaaaaaaaa".into(), member: false };
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 1))).await.0, StatusCode::ACCEPTED);
+    let power = |action: &str, force: bool, nonce: u32| {
+        let mut body = run_body(N1, action, json!({ "name": N1, "force": force }), nonce);
+        body["stepUp"] = json!("good");
+        Spec::post("run", body)
+    };
+    for (action, nonce) in [("node.reboot", 2), ("node.shutdown", 4)] {
+        let before = runs(&env);
+        let (status, body) = send(&env, &power(action, false, nonce)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(json_of(&body)["error"].as_str().unwrap().contains("ana is running chat.stop"), "{body}");
+        assert_eq!(runs(&env), before);
+        *env.answer.lock().unwrap() = RunAnswer::Started { job: "bbbbbbbbbbbbbbbb".into(), member: false };
+        let (status, body) = send(&env, &power(action, true, nonce + 1)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(runs(&env), before + 1);
+        // The machine may refuse: the first job still holds the node, also once the power job ended.
+        env.server.admin.finished(N1, "bbbbbbbbbbbbbbbb");
+        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 10 + nonce))).await;
+        assert_eq!((status, json_of(&body)["holder"]["action"].as_str()), (StatusCode::CONFLICT, Some("chat.stop")), "{body}");
+    }
+}
+
 #[tokio::test]
 async fn a_second_changing_action_on_a_node_is_refused_with_the_holders_name() {
     let env = env("t22", true, &[]).await;
@@ -1185,6 +1239,11 @@ async fn an_action_that_ran_to_the_end_lets_the_lock_go() {
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 3))).await.0, StatusCode::BAD_GATEWAY);
     *env.answer.lock().unwrap() = RunAnswer::Unavailable;
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 4))).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    // A member with no free place: the page is told to try again, not that the part is missing.
+    *env.answer.lock().unwrap() = RunAnswer::Busy;
+    let (status, body) = send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 6))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(json_of(&body)["error"], "The node is busy with other requests. Nothing ran. Try again in a moment.");
     *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 5))).await.0, StatusCode::OK);
 }
@@ -1540,9 +1599,10 @@ async fn a_step_up_token_dies_after_two_minutes() {
     let inputs = json!({});
     let late = token_for(&env, "node.disable", N1, &inputs).await;
     let fresh = token_for(&env, "node.disable", N1, &inputs).await;
-    env.server.admin.clock.advance(119);
+    // The clock counts whole seconds on top of the real one: a second may tick over in between.
+    env.server.admin.clock.advance(118);
     assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 1, &fresh)).await.0, StatusCode::OK);
-    env.server.admin.clock.advance(2);
+    env.server.admin.clock.advance(3);
     assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 2, &late)).await.0, StatusCode::FORBIDDEN);
     assert_eq!(runs(&env), 1);
 }
@@ -3026,7 +3086,7 @@ async fn rest_peer_info_answers_its_declared_fields_and_keeps_nulls() {
     let fields = json!({
         "node": N1, "name": "node-a", "user": "someone", "version": "0.0.0", "linger": null,
         "model_port": 8000, "model_probe_leaf": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
-        "mem_available": null, "mem_total": 1024, "runner": null
+        "mem_available": null, "mem_total": 1024, "runner": null, "follows": null
     });
     *env.answer.lock().unwrap() = RunAnswer::Done {
         result: json!({ "ok": true, "summary": "described", "fields": fields.clone() }),
@@ -3490,6 +3550,16 @@ async fn model_gate_with_pause(
     content: &'static str,
     pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 ) -> (String, Arc<Mutex<Vec<String>>>) {
+    model_script(vec![(status, content)], pause).await
+}
+
+/// A model that gives these chat answers in turn, and the last one from then on.
+async fn model_script(
+    answers: Vec<(&'static str, impl Into<String>)>,
+    pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    let answers: std::collections::VecDeque<_> = answers.into_iter().map(|(status, content)| (status, content.into())).collect();
+    let answers = Arc::new(Mutex::new(answers));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -3499,6 +3569,7 @@ async fn model_gate_with_pause(
             let Ok((mut stream, _)) = listener.accept().await else { return };
             let log = log.clone();
             let pause = pause.clone();
+            let answers = answers.clone();
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -3528,6 +3599,10 @@ async fn model_gate_with_pause(
                         started.notify_one();
                         resume.notified().await;
                     }
+                    let (status, content) = {
+                        let mut answers = answers.lock().unwrap();
+                        if answers.len() > 1 { answers.pop_front().unwrap() } else { answers[0].clone() }
+                    };
                     (status, json!({ "choices": [{ "message": { "content": content } }] }))
                 };
                 let body = body.to_string();
@@ -3717,6 +3792,26 @@ async fn ask_takes_a_selected_row_the_node_finds_in_its_own_list() {
     assert_eq!(seen.len(), 2, "the model was asked");
     assert!(seen[1].contains(r#"SELECTED ROW: group \"night shift\"\n"#), "the found row reached the prompt as quoted data: {seen:?}");
     assert_eq!(row_reads(&env), vec![format!("{N1} node.group.list {{}}")], "the group list was read on the primary as this administrator");
+}
+
+#[tokio::test]
+async fn ask_answers_a_group_rename_with_the_groups_list_and_changes_nothing() {
+    for (n, words) in ["Rename this group.", "Rename the group eng to Staff.", "Rename this group from eng to Staff."].into_iter().enumerate() {
+        let (model, _) = local_model(r#"{"answer": "Groups cannot be renamed.", "refuse": true, "propose": {"action": "node.group.remove", "node": "11111111-1111-4111-8111-111111111111", "inputs": {"group": "eng"}}}"#).await;
+        let env = env_with_model(&format!("ask-group-rename-{n}"), true, &[], Some(model)).await;
+        with_lists(&env);
+        let (status, body) = send(&env, &ask(ask_body(words))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        let cited = reply["citations"].as_array().unwrap();
+        assert_eq!((cited.len(), cited[0]["id"].as_str()), (1, Some("node.group.list")), "{words}: {reply}");
+        assert!(cited[0]["observedAt"].as_str().is_some_and(|at| at.ends_with('Z')), "{reply}");
+        assert!(reply["review"].is_null() && reply.get("refused").is_none(), "{words}: {reply}");
+        let doc = json_of(ragon_web_server::admin::openapi::description());
+        declared(&reply, &doc["components"]["schemas"]["Proposal"]).unwrap_or_else(|why| panic!("{why}: {reply}"));
+        // Reads only (`row_reads` refuses any other risk), so nothing was changed.
+        assert_eq!(row_reads(&env), vec![format!("{N1} node.group.list {{}}")], "{words}");
+    }
 }
 
 #[tokio::test]
@@ -4032,7 +4127,8 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
     let request = asked.last().unwrap().split(" | ").nth(1).unwrap();
     let messages = json_of(request)["messages"].as_array().unwrap().clone();
     let system = messages[0]["content"].as_str().unwrap();
-    assert!(system.contains(r#"PENDING REVIEW PARAMETERS: {"expires":"24h","role":"user"}"#));
+    let parameters = system.lines().find_map(|line| line.strip_prefix("PENDING REVIEW PARAMETERS: ")).unwrap();
+    assert_eq!(json_of(parameters), json!({ "expires": "24h", "role": "user" }));
     assert!(system.contains("CURRENT PAGE: accounts") && system.contains("fact.dashboard.state"));
     assert!(request.contains("old question 89") && !request.contains("old question 84"));
     assert!(conversations.review(&session_key(ANA), "u1", "rv-pending", now).is_none(), "the session no longer holds it");
@@ -4428,9 +4524,10 @@ async fn x13_a_key_and_a_session_each_get_their_own_rate_limit_and_a_429_with_re
     assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
 }
 
+/// One token a minute: a slow machine must not refill a bucket while a test empties it.
 fn x13_small() -> ragon_web_server::admin::ratelimit::Limits {
     use ragon_web_server::admin::ratelimit::{Bucket, Limits};
-    Limits { reads: Bucket { per_minute: 60, burst: 3 }, writes: Bucket { per_minute: 6, burst: 1 } }
+    Limits { reads: Bucket { per_minute: 1, burst: 3 }, writes: Bucket { per_minute: 1, burst: 1 } }
 }
 
 #[tokio::test]
@@ -4480,6 +4577,7 @@ async fn x13_a_scoped_key_reading_or_cancelling_operations_is_rate_limited() {
     env.server.admin.set_rate_limits(x13_small());
     let mut codes = Vec::new();
     for _ in 0..6 {
+        env.server.admin.clock.advance(1); // as on a loaded machine
         let mut list = Spec::get(&format!("v1/nodes/{N1}/operations")).as_token(operate);
         list.origin = None;
         codes.push(send(&env, &list).await.0);
@@ -4839,6 +4937,25 @@ async fn only_an_admin_receives_the_expired_public_certificate_warning() {
     assert!(!send(&env, &Spec::get("nodes")).await.1.contains("publicCertificateWarning"));
 }
 
+#[tokio::test]
+async fn an_admin_is_told_of_the_internet_page_only_while_it_is_on() {
+    let env = env("public-page-notice", true, &[]).await;
+    let nodes = || async {
+        let (status, body) = send(&env, &Spec::get("nodes")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    assert_eq!(nodes().await.get("publicPage"), None, "off: the page was never started");
+    let (closed, flag) = tokio::sync::watch::channel(false);
+    env.server.public_page.set(("page.example".to_string(), flag)).unwrap();
+    assert_eq!(nodes().await["publicPage"], "page.example");
+    let (status, body) = send(&env, &Spec::get("nodes").as_token(CY)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a user who is no admin");
+    assert!(!body.contains("page.example"), "{body}");
+    closed.send(true).unwrap();
+    assert_eq!(nodes().await.get("publicPage"), None, "closed without a restart");
+}
+
 /// `OneRunning`, except that stopping a job never answers: the caller gives up first.
 struct HangingCancel(OneRunning);
 
@@ -4905,6 +5022,484 @@ fn advisor_question(action: &str, page: &str, node: &str) -> Value {
         "forge.on" => json!({ "node": node, "page": page, "question": "Turn on the forge on the second node." }),
         "node.user.invite" => ask_row("group", "night shift"),
         _ => json!({ "node": node, "page": page, "question": "Wipe this node." }),
+    }
+}
+
+const MULTI_ORDERING_QUESTION: &str = "Which action should I prepare first?";
+const MULTI_GROUP_FIRST: &str = "Remove this group, then wipe this node.";
+const MULTI_NODE_FIRST: &str = "Wipe this node, then remove this group.";
+
+async fn replay_advisor_multi(words: &str, acting: bool) -> (Value, bool) {
+    let (model, seen) = local_model(r#"{ "answer": "", "ask": "Which action should I prepare first?" }"#).await;
+    // The three tests run side by side and a scratch directory is removed by whoever takes or
+    // drops its tag, so every replay has a tag of its own.
+    let tag = format!("ask-multi-{acting}-{}", words.bytes().map(u64::from).fold(0u64, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte)));
+    let env = env_with_model(&tag, true, &[], Some(model)).await;
+    env.server.admin.set_parts(move |parts| parts.ask_acting = acting);
+    with_lists(&env);
+    let mut body = ask_row("group", "eng");
+    body["node"] = json!(N2);
+    body["question"] = json!(words);
+    let (status, body) = send(&env, &ask(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply["review"], Value::Null, "{reply}");
+    assert!(env.server.admin.conversations.open_review(&session_key(ANA), "u1", env.server.admin.clock.now()).is_none());
+    assert_eq!(row_reads(&env), [format!("{N1} node.group.list {{}}")]);
+    let actions = env.runs.lock().unwrap().iter().filter(|run| run.risk != "read" || run.job || run.step_up).count();
+    assert_eq!(actions, 0);
+    println!("advisor-multi replay: {}", json!({ "request": words, "acting": acting, "reply": reply, "actions_sent": actions }));
+    let model_called = seen.lock().unwrap().iter().any(|entry| entry.starts_with("POST /v1/chat/completions"));
+    (reply, model_called)
+}
+
+async fn assert_multi_advice(words: &str, first: &str, second: &str) {
+    let (reply, model_called) = replay_advisor_multi(words, false).await;
+    assert_eq!(reply["clarify"], Value::Null, "{reply}");
+    assert!(!model_called);
+    let summary = reply["summary"].as_str().unwrap();
+    assert!(summary.lines().next().unwrap().starts_with(first), "{summary}");
+    assert!(summary.lines().nth(1).unwrap().starts_with(second), "{summary}");
+    assert!(summary.contains("choose Remove group") && summary.contains("turn on Erase node data"), "{summary}");
+    assert_eq!(reply["referenceIds"], json!(["node.group.remove", "node.remove"]));
+    assert_eq!(reply["destination"], json!({ "node": N1, "page": "accounts", "control": "node.group.list" }));
+}
+
+#[tokio::test]
+async fn ask_advisor_multi_group_first() {
+    assert_multi_advice(MULTI_GROUP_FIRST, "1. In Accounts", "2. In Nodes").await;
+}
+
+#[tokio::test]
+async fn ask_advisor_multi_node_first() {
+    assert_multi_advice(MULTI_NODE_FIRST, "1. In Nodes", "2. In Accounts").await;
+}
+
+#[tokio::test]
+async fn ask_advisor_multi_defers_to_the_model_in_acting_mode_and_on_other_requests() {
+    for (words, acting) in [(MULTI_GROUP_FIRST, true), (MULTI_NODE_FIRST, true), ("Keep this group, then wipe this node.", false)] {
+        let (reply, model_called) = replay_advisor_multi(words, acting).await;
+        assert!(model_called);
+        assert_eq!(reply["clarify"], json!(MULTI_ORDERING_QUESTION), "{reply}");
+    }
+}
+
+/// The chat requests the model got, as it got them.
+fn chats(seen: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    seen.lock().unwrap().iter().filter(|line| line.starts_with("POST /v1/chat/completions")).map(|line| line.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0.to_string()).collect()
+}
+
+const TYPED_ON: &str = "[features]\nask_typed_reply = true\n";
+
+#[tokio::test]
+async fn typed_page_links_retry_an_unknown_destination_and_keep_the_legacy_reply_with_the_switch_off() {
+    const BAD: &str = r#"{"kind":"open","answer":"See billing.","page":"billing"}"#;
+    const GOOD: &str = r#"{"kind":"open","answer":"See Audit.","page":"audit"}"#;
+    const LEGACY: &str = r#"{"answer":"See billing.","go":"billing"}"#;
+    for (index, words) in [
+        "Show me the audit log.",
+        "Where do I find the audit logs?",
+        "Take me to the audit log.",
+        "Open Audit.",
+        "I want to see the audit log.",
+    ].into_iter().enumerate() {
+        // The first reply can be repaired once, or the second unknown page can fail closed.
+        let second = if index % 2 == 0 { GOOD } else { BAD };
+        let (model, seen) = model_script(vec![("200 OK", BAD), ("200 OK", second)], None).await;
+        let env = env_with_config(&format!("typed-page-link-{index}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body(words))).await;
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2, "{words}: {body}");
+        assert!(sent[1].contains("CHECK FAILED") && sent[1].contains("Only link to an Admin page"), "{words}");
+        if second == GOOD {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let reply = json_of(&body);
+            assert_eq!(reply["summary"], "See Audit.");
+            assert_eq!(reply["destination"], json!({ "node": N1, "page": "audit", "control": "audit" }));
+        } else {
+            assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+        }
+    }
+
+    for (tag, config) in [("default", ""), ("off", "[features]\nask_typed_reply = false\n")] {
+        let (model, seen) = model_script(vec![("200 OK", LEGACY)], None).await;
+        let env = env_with_config(&format!("typed-page-link-{tag}"), true, &[], Some(model), config).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body("Could you point me in the right direction?"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        assert_eq!(reply["summary"], "See billing.");
+        assert_eq!(reply["destination"], Value::Null);
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(!sent[0].contains("response_format"));
+    }
+}
+
+#[tokio::test]
+async fn a_typed_reply_is_asked_with_its_schema_and_a_wrong_kind_once_more_with_the_reason() {
+    let wrong = r#"{"kind": "change", "answer": "", "action": "node.user.invite"}"#;
+    let right = r#"{"kind": "answer", "answer": "Audit lines older than 90 days are removed.", "cite": ["fact.audit.retention"]}"#;
+    let (model, seen) = model_script(vec![("200 OK", wrong), ("200 OK", right)], None).await;
+    let env = env_with_config("ask-typed", true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let began = std::time::Instant::now();
+    let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    let took = began.elapsed();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!((&reply["summary"], &reply["citations"][0]["id"]), (&json!("Audit lines older than 90 days are removed."), &json!("fact.audit.retention")));
+    let chats = chats(&seen);
+    assert_eq!(chats.len(), 2, "{chats:?}");
+    assert!(chats[0].contains(r#""response_format":{"type":"json_schema","json_schema":{"name":"ask_reply","schema":{"type":"object","properties":{"kind":{"#), "kind comes first: {}", chats[0]);
+    assert!(chats[0].contains("fact.audit.retention") && !chats[0].contains("CHECK FAILED"));
+    assert!(chats[1].contains("CHECK FAILED") && chats[1].contains("The request is a plain question"), "{}", chats[1]);
+    let format = |chat: &str| serde_json::from_str::<Value>(chat).unwrap()["response_format"].clone();
+    assert_eq!(format(&chats[0]), format(&chats[1]));
+    assert!(took < std::time::Duration::from_secs(5), "both attempts, on a model that answers at once: {took:?}");
+}
+
+#[tokio::test]
+async fn a_typed_reply_that_fails_twice_is_one_sentence_with_the_admin_link() {
+    let (model, seen) = local_model("You could try the accounts page, I think.").await;
+    let env = env_with_config("ask-typed-fails", true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply["summary"], "Ask could not answer that; the Accounts page shows what this node has.");
+    assert_eq!(reply["destination"], json!({ "node": N1, "page": "accounts", "control": "" }));
+    assert_eq!(reply["review"], Value::Null);
+    assert_eq!(chats(&seen).len(), 2);
+    assert!(env.server.admin.conversations.history(&session_key(ANA)).is_empty(), "nothing of it is kept");
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_the_schema_is_asked_without_it_and_its_reply_checked_the_same() {
+    let right = r#"{"kind": "answer", "answer": "Audit lines older than 90 days are removed.", "cite": ["fact.audit.retention"]}"#;
+    let (model, seen) = model_script(vec![("400 Bad Request", ""), ("200 OK", right)], None).await;
+    let env = env_with_config("ask-typed-400", true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["summary"], "Audit lines older than 90 days are removed.");
+    let chats = chats(&seen);
+    assert_eq!(chats.iter().map(|chat| chat.contains("response_format")).collect::<Vec<_>>(), [true, false]);
+}
+
+async fn assert_typed_reask(tag: &str, wrong: &str, reason: &str) {
+    let right = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed.","cite":["fact.audit.retention"]}"#;
+    let (model, seen) = model_script(vec![("200 OK", wrong), ("200 OK", right)], None).await;
+    let env = env_with_config(tag, true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    assert_eq!(status, StatusCode::OK, "{tag}: {body}");
+    let sent = chats(&seen);
+    assert_eq!(sent.len(), 2, "{tag}: {body}");
+    assert!(sent[1].contains("CHECK FAILED") && sent[1].contains(reason), "{tag}");
+    assert_eq!(json_of(&body)["citations"][0]["id"], "fact.audit.retention", "{tag}");
+}
+
+#[tokio::test]
+async fn typed_reasks_for_clarify_on_a_plain_question() {
+    assert_typed_reask("typed-clarify", r#"{"kind":"clarify","answer":"Which audit log?"}"#, "The request is a plain question").await;
+}
+
+#[tokio::test]
+async fn typed_reasks_for_a_model_refusal_on_a_plain_question() {
+    assert_typed_reask("typed-refuse", r#"{"kind":"refuse","answer":"I cannot say."}"#, "The request is a plain question").await;
+}
+
+#[tokio::test]
+async fn typed_reasks_for_truncated_json() {
+    assert_typed_reask("typed-truncated", r#"{"kind":"answer","answer":"The audit log is never trimmed.","cite":["fact.audit.retention"],"pa"#, "Write exactly one JSON object").await;
+}
+
+#[tokio::test]
+async fn typed_reasks_for_json_wrapped_in_prose() {
+    assert_typed_reask("typed-wrapped", r#"Here is my reply: {"kind":"answer","answer":"The audit log is never trimmed.","cite":["fact.audit.retention"]}"#, "Write exactly one JSON object").await;
+}
+
+#[tokio::test]
+async fn typed_reasks_for_a_registered_action_omitted_from_the_prompt() {
+    use ragon_web_server::admin::ask::{Reference, action_place};
+
+    let question = "Make a change.";
+    let right = r#"{"kind":"clarify","answer":"What should I change?"}"#;
+    let (model, seen) = local_model(right).await;
+    let probe = env_with_config("typed-enum-probe", true, &[], Some(model), TYPED_ON).await;
+    probe.server.admin.set_parts(|parts| parts.ask_acting = false);
+    assert_eq!(send(&probe, &ask(ask_body(question))).await.0, StatusCode::OK);
+    let request = json_of(&chats(&seen)[0]);
+    let context = request["messages"][0]["content"].as_str().unwrap();
+    let allowed = request.pointer("/response_format/json_schema/schema/properties/action/enum").and_then(Value::as_array).unwrap();
+    let reference = Reference::installed();
+    let omitted = reference.actions.keys().filter(|id| {
+        action_place(reference, id).is_some()
+            && !context.contains(&format!("\n- proposable {id}("))
+            && !context.contains(&format!("\n- action {id}: "))
+            && !allowed.iter().any(|entry| entry == id.as_str())
+    }).min().expect("a registered action outside the bounded excerpt");
+    let wrong = json!({ "kind": "change", "answer": "", "action": omitted }).to_string();
+    let (model, seen) = model_script(vec![("200 OK", wrong), ("200 OK", right.to_owned())], None).await;
+    let env = env_with_config("typed-omitted-action", true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body(question))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sent = chats(&seen);
+    assert_eq!(sent.len(), 2, "{omitted}: {body}");
+    assert!(sent[1].contains("Name only actions the REFERENCE lists"), "{omitted}");
+    assert_eq!(json_of(&body)["clarify"], "What should I change?");
+}
+
+fn assert_typed_failure(env: &Env, status: StatusCode, body: &str, page: &str, label: &str) {
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(body);
+    assert_eq!(reply["summary"], format!("Ask could not answer that; the {label} page shows what this node has."));
+    assert_eq!(reply["destination"], json!({ "node": N1, "page": page, "control": "" }));
+    assert_eq!(reply["citations"], json!([]));
+    assert_eq!(reply["review"], Value::Null);
+    assert!(env.server.admin.conversations.history(&session_key(ANA)).is_empty());
+}
+
+#[tokio::test]
+async fn typed_schema_rejection_and_validation_share_one_retry() {
+    let good = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed.","cite":["fact.audit.retention"]}"#;
+    let wrong = r#"{"kind":"change","answer":"","action":"node.user.invite"}"#;
+    let (model, seen) = local_model(r#"{"answer":"Audit lines older than 90 days are removed.","cite":["fact.audit.retention"]}"#).await;
+    let off_env = env_with_config("typed-timing-off", true, &[], Some(model), "").await;
+    off_env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let began = std::time::Instant::now();
+    let (status, body) = send(&off_env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    let off = began.elapsed();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["citations"][0]["id"], "fact.audit.retention");
+    assert!(!chats(&seen)[0].contains("response_format"));
+
+    for (tag, answers, held) in [
+        ("fallback-ok", vec![("400 Bad Request", ""), ("200 OK", good)], [true, false]),
+        ("fallback-invalid", vec![("400 Bad Request", ""), ("200 OK", wrong), ("400 Bad Request", ""), ("200 OK", good)], [true, false]),
+        ("retry-rejected", vec![("200 OK", wrong), ("400 Bad Request", ""), ("200 OK", good)], [true, true]),
+    ] {
+        let (model, seen) = model_script(answers, None).await;
+        let env = env_with_config(tag, true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let began = std::time::Instant::now();
+        let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+        let on = began.elapsed();
+        assert_eq!(chats(&seen).iter().map(|chat| chat.contains("response_format")).collect::<Vec<_>>(), held, "{tag}: {body}");
+        if tag == "fallback-ok" {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(json_of(&body)["citations"][0]["id"], "fact.audit.retention");
+        } else {
+            assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+        }
+        let added = on.saturating_sub(off);
+        eprintln!("typed fake-model {tag}: off={off:?}, on={on:?}, added={added:?}");
+        assert!(added < std::time::Duration::from_secs(5), "{tag}: {added:?}");
+    }
+}
+
+#[tokio::test]
+async fn typed_evidence_fault_then_wrong_kind_or_model_error_returns_the_admin_link() {
+    let bare = r#"{"kind":"answer","answer":"The usual policy applies."}"#;
+    let wrong = r#"{"kind":"open","answer":"See Accounts.","page":"accounts"}"#;
+    for (status, second) in [("200 OK", wrong), ("503 Service Unavailable", "")] {
+        let (model, seen) = model_script(vec![("200 OK", bare), (status, second)], None).await;
+        let env = env_with_config("typed-evidence-then-failed", true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "audit", "question": "Is the audit log trimmed?" }))).await;
+        assert_typed_failure(&env, status, &body, "audit", "Audit");
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains("CHECK FAILED") && sent[1].contains("Your answer cites no fact"));
+    }
+}
+
+#[tokio::test]
+async fn citation_policy_reasks_for_uncited_facts_across_pages_and_phrasings() {
+    // The audit fact is available on other pages too. Even recoverable evidence must be cited
+    // by the model, and a request without question syntax can still get a factual answer.
+    let answer = "Audit lines older than 90 days are removed.";
+    let bare = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed."}"#;
+    let empty = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed.","cite":[]}"#;
+    let cited = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed.","cite":["fact.audit.retention"]}"#;
+    for (i, question) in [
+        "Is the audit log trimmed?",
+        "What is the audit retention policy?",
+        "How long do audit lines stay?",
+        "Tell me about audit retention.",
+        "Explain when old audit lines are removed.",
+    ].into_iter().enumerate() {
+        let first = if i % 2 == 0 { bare } else { empty };
+        let (model, seen) = model_script(vec![("200 OK", first), ("200 OK", cited)], None).await;
+        let env = env_with_config(&format!("citation-repair-{i}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body(question))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2, "{question}: {body}");
+        assert!(sent[1].contains("Your answer cites no fact"), "{question}");
+        let reply = json_of(&body);
+        assert_eq!(reply["summary"], answer);
+        assert_eq!(reply["citations"][0]["id"], "fact.audit.retention");
+    }
+}
+
+#[tokio::test]
+async fn citation_policy_refuses_after_one_unsuccessful_reask() {
+    let bare = r#"{"kind":"answer","answer":"The audit log is kept for seven days."}"#;
+    assert_typed_citation_refusal("missing", bare, "Your answer cites no fact").await;
+}
+
+#[tokio::test]
+async fn citation_policy_refuses_an_invented_source_even_with_a_valid_one() {
+    let invented = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed.","cite":["fact.audit.retention","fact.audit.invented"]}"#;
+    assert_typed_citation_refusal("invented", invented, "names a fact that is not in FACTS").await;
+}
+
+async fn assert_typed_citation_refusal(tag: &str, first: &'static str, reason: &str) {
+    let (model, seen) = model_script(vec![("200 OK", first), ("200 OK", first)], None).await;
+    let env = env_with_config(&format!("citation-refuse-{tag}"), true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+    let sent = chats(&seen);
+    assert_eq!(sent.len(), 2, "{tag}");
+    assert!(sent[1].contains(reason), "{tag}");
+}
+
+#[tokio::test]
+async fn citation_policy_shows_an_answer_from_the_reference_with_the_entry_it_explains() {
+    for (i, (question, answer, cite)) in [
+        ("What is a group?", "A group is a set of people who share the same limits.", "node.group.set"),
+        ("What is a group?", "A group is a set of people who share the same limits.", "accounts"),
+        ("What's a group for?", "It gives its members the same limits.", "node.group.list"),
+        ("Tell me what a group is.", "A set of people who share the same limits.", "node.group.set"),
+        ("What does Invite a person do?", "It makes a link with which one person signs up.", "node.user.invite"),
+        ("What happens when I invite a person?", "They get a link with which they sign up.", "node.user.invite"),
+    ].into_iter().enumerate() {
+        let said = json!({ "kind": "answer", "answer": answer, "cite": [cite] }).to_string();
+        let (model, seen) = model_script(vec![("200 OK", said)], None).await;
+        let env = env_with_config(&format!("citation-reference-{i}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body(question))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        assert_eq!(reply["summary"], answer, "{question}");
+        assert_eq!(reply["citations"], json!([{ "id": cite, "value": "", "source": "Accounts", "observedAt": "" }]), "{question}");
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 1, "{question}");
+        let allowed = json_of(&sent[0]).pointer("/response_format/json_schema/schema/properties/cite/items/enum").cloned().unwrap();
+        assert!(allowed.as_array().unwrap().contains(&json!(cite)), "{question}: {allowed}");
+    }
+}
+
+#[tokio::test]
+async fn citation_policy_never_shows_an_unrelated_fact_as_the_source_of_a_reference_answer() {
+    let answer = "A group is a set of people who share the same limits.";
+    let unrelated = json!({ "kind": "answer", "answer": answer, "cite": ["fact.audit.retention"] }).to_string();
+    let named = json!({ "kind": "answer", "answer": answer, "cite": ["node.group.set"] }).to_string();
+    for (tag, second, shown) in [("repaired", named, true), ("repeated", unrelated.clone(), false)] {
+        let (model, seen) = model_script(vec![("200 OK", unrelated.clone()), ("200 OK", second)], None).await;
+        let env = env_with_config(&format!("citation-unrelated-{tag}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body("What is a group?"))).await;
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2, "{tag}: {body}");
+        assert!(sent[1].contains("cite the id of the control or action in the REFERENCE"), "{tag}");
+        if shown {
+            assert_eq!(json_of(&body)["summary"], answer);
+            assert_eq!(json_of(&body)["citations"][0]["id"], "node.group.set");
+        } else {
+            assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+        }
+    }
+}
+
+#[tokio::test]
+async fn citation_policy_needs_a_fact_for_what_the_node_has_even_with_a_reference_entry() {
+    for (i, (question, answer, cite)) in [
+        ("Is the audit log trimmed?", "The audit log is kept for seven days.", json!(["audit"])),
+        ("Is the forge running?", "The forge is running.", json!(["forge"])),
+        ("What is a group?", "A group is a set of people. There are 3 groups.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. There are thirteen groups.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. You have seventy-one of them.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. Dozens exist.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. You have no groups.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. There aren't any groups.", json!(["node.group.set"])),
+        ("What is a group?", "There's one group.", json!(["node.group.set"])),
+        ("What is a group?", "There is just one group.", json!(["node.group.set"])),
+        ("What is a group?", "Only one exists.", json!(["node.group.set"])),
+        ("What is a group?", "You've one group.", json!(["node.group.set"])),
+        ("What is a group?", "There's no group yet.", json!(["node.group.set"])),
+        ("What is a group?", "You don't have any groups.", json!(["node.group.set"])),
+        ("What is a group?", "No groups have been made.", json!(["node.group.set"])),
+        ("What is a group?", "There are plenty of groups.", json!(["node.group.set"])),
+        ("What is a group, and how many are there?", "A set of people; you have a couple.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people who share the same limits.", json!([])),
+    ].into_iter().enumerate() {
+        let said = json!({ "kind": "answer", "answer": answer, "cite": cite }).to_string();
+        let (model, seen) = model_script(vec![("200 OK", said.clone()), ("200 OK", said)], None).await;
+        let env = env_with_config(&format!("citation-node-{i}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body(question))).await;
+        assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2, "{question}");
+        assert!(sent[1].contains("Your answer cites no fact"), "{question}: {answer}");
+    }
+}
+
+#[tokio::test]
+async fn citation_policy_allows_navigation_without_a_citation() {
+    let (model, seen) = local_model(r#"{"kind":"open","answer":"Open the Accounts page.","page":"accounts"}"#).await;
+    let env = env_with_config("citation-navigation", true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body("Open Accounts."))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply["summary"], "Open the Accounts page.");
+    assert_eq!(reply["destination"]["page"], "accounts");
+    assert_eq!(reply["citations"], json!([]));
+    let sent = chats(&seen);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("response_format"));
+}
+
+#[tokio::test]
+async fn citation_policy_is_off_by_default_and_can_be_explicitly_disabled() {
+    for (i, config) in ["", "[features]\nask_typed_reply = false\n"].into_iter().enumerate() {
+        let (model, seen) = local_model(r#"{"answer":"The audit log is kept for seven days."}"#).await;
+        let env = env_with_config(&format!("citation-disabled-{i}"), true, &[], Some(model), config).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        assert_eq!(reply["summary"], "The audit log is kept for seven days.");
+        assert_eq!(reply["citations"], json!([]));
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 1);
+        assert!(!sent[0].contains("response_format"));
+    }
+}
+
+#[tokio::test]
+async fn with_the_typed_reply_off_or_ask_acting_the_request_is_the_one_sent_before() {
+    for (lines, acting) in [("", false), ("[features]\nask_typed_reply = false\n", false), (TYPED_ON, true)] {
+        let (model, seen) = local_model(r#"{"answer": "Audit lines older than 90 days are removed.", "cite": ["fact.audit.retention"]}"#).await;
+        let env = env_with_config(&format!("ask-untyped-{}-{acting}", lines.len()), true, &[], Some(model), lines).await;
+        env.server.admin.set_parts(move |parts| parts.ask_acting = acting);
+        let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_of(&body)["summary"], "Audit lines older than 90 days are removed.");
+        let chats = chats(&seen);
+        assert!(!chats[0].contains("REPLY FORMAT"), "{}", chats[0]);
+        let mut sent: Value = serde_json::from_str(&chats[0]).unwrap();
+        let messages = sent["messages"].take();
+        assert_eq!(messages.as_array().unwrap().len(), 2);
+        assert_eq!(sent, json!({ "model": "installed", "messages": null, "max_tokens": 768, "temperature": 0, "stream": false, "chat_template_kwargs": { "enable_thinking": false } }));
     }
 }
 
@@ -4984,4 +5579,105 @@ async fn ask_in_advisor_mode_refuses_every_review_cancel_and_run_of_a_review_for
     env.server.admin.set_parts(|parts| parts.ask_acting = true);
     let (_, body) = send(&env, &Spec::get("nodes")).await;
     assert_eq!(json_of(&body)["askMode"], "acting", "{body}");
+}
+
+/// Writes the switch into the configuration the server reads.
+fn telemetry_of(env: &Env, on: bool) {
+    let home = env._dir.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+}
+
+const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+
+fn trace_vector() -> Value {
+    json_of(include_str!("../../vectors/logging/trace-view.json"))
+}
+
+/// Writes the vector's records as the writer stores them, moved so that its `now_ms` is this minute.
+fn store_the_vector(env: &Env) -> u64 {
+    let vector = trace_vector();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let moved = now - vector["now_ms"].as_i64().unwrap();
+    let dir = env._dir.0.join("t");
+    std::fs::create_dir_all(dir.join("traces")).unwrap();
+    let mut lines = String::new();
+    for record in vector["records"].as_array().unwrap() {
+        let mut record = record.clone();
+        record["ts"] = json!(record["ts"].as_i64().unwrap() + moved * 1_000_000);
+        lines.push_str(&format!("{record}\n"));
+    }
+    let first = (vector["trace"]["start_ms"].as_i64().unwrap() + moved) as u64;
+    std::fs::write(dir.join("traces").join(format!("{first:013}-000000.jsonl")), lines).unwrap();
+    env.server.telemetry.set_dir(dir);
+    first
+}
+
+#[tokio::test]
+async fn the_trace_routes_show_the_store_of_the_primary_while_telemetry_is_on() {
+    let env = env("traces-on", true, &[]).await;
+    telemetry_of(&env, true);
+    let first = store_the_vector(&env);
+    let vector = trace_vector();
+    let (status, headers, body) = send_head(&env, &Spec::get(&format!("v1/nodes/{N1}/traces/{TRACE}"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    let mut expected = vector["trace"].clone();
+    expected["start_ms"] = json!(first);
+    assert_eq!(json_of(&body), expected);
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/traces?days=2"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seen = json_of(&body);
+    assert_eq!(seen["total"], 1);
+    assert_eq!(seen["traces"][0]["id"], TRACE);
+    assert_eq!(seen["errors"], vector["overview"]["errors"]);
+    assert_eq!(seen["nodeCharts"], Value::Null, "no node monitor is configured");
+    assert_eq!(json_of(&send(&env, &Spec::get("nodes")).await.1)["telemetry"], true);
+    let audited: Vec<Value> = env.audit.0.lock().unwrap().clone().into_iter().filter(|line| line["action"].as_str().is_some_and(|a| a.starts_with("localTrace"))).collect();
+    assert_eq!(audited.len(), 2, "{audited:?}");
+
+    for bad in ["days=0", "days=15", "days=x", "page=2"] {
+        assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N1}/traces?{bad}"))).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    env.server.admin.set_parts(move |parts| parts.keys = store);
+    let key = rest_key(&env, "read", &["status"], 1).await;
+    let unknown = send(&env, &Spec::get("v1/no-such-path")).await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    for hidden in [
+        format!("v1/nodes/{N2}/traces"),
+        format!("v1/nodes/{N2}/traces/{TRACE}"),
+        format!("v1/nodes/{N1}/traces/{}", TRACE.to_uppercase()),
+        format!("v1/nodes/{N1}/traces/..%2F..%2Fcounters.json"),
+        format!("v1/nodes/{N1}/traces/00000000000000000000000000000001"),
+    ] {
+        assert_eq!(send(&env, &Spec::get(&hidden)).await, unknown, "{hidden}");
+    }
+    for path in [format!("v1/nodes/{N1}/traces"), format!("v1/nodes/{N1}/traces/{TRACE}")] {
+        assert_eq!(send(&env, &Spec::get(&path).as_token(CY)).await, unknown, "a user who is no administrator");
+        let mut by_key = Spec::get(&path).as_token(key);
+        by_key.origin = None;
+        assert_eq!(send(&env, &by_key).await, unknown, "an admin key");
+        assert_eq!(send(&env, &Spec { token: None, ..Spec::get(&path) }).await.0, StatusCode::NOT_FOUND, "no credential");
+    }
+}
+
+#[tokio::test]
+async fn with_telemetry_off_the_trace_routes_are_paths_that_do_not_exist() {
+    let env = env("traces-off", true, &[]).await;
+    let unknown = send_head(&env, &Spec::get("v1/no-such-path")).await;
+    // No configuration, then the switch written as off: a store left from before is not shown.
+    for written in [false, true] {
+        if written {
+            telemetry_of(&env, false);
+            store_the_vector(&env);
+        }
+        for path in [format!("v1/nodes/{N1}/traces"), format!("v1/nodes/{N1}/traces?days=0"), format!("v1/nodes/{N1}/traces/{TRACE}")] {
+            assert_eq!(send_head(&env, &Spec::get(&path)).await, unknown, "{path}");
+        }
+        assert!(json_of(&send(&env, &Spec::get("nodes")).await.1).get("telemetry").is_none());
+    }
+    // The switch is read at each request, so turning it on needs no restart.
+    telemetry_of(&env, true);
+    assert_eq!(send(&env, &Spec::get(&format!("v1/nodes/{N1}/traces/{TRACE}"))).await.0, StatusCode::OK);
 }

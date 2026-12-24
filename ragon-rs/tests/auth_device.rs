@@ -34,7 +34,7 @@ fn tempdir(name: &str) -> PathBuf {
 fn token(user: &str, role: &str) -> String {
     use base64::Engine;
     let enc = |v: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
-    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"preferred_username": user, "role": role})))
+    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"preferred_username": user, "https://api.openai.com/auth": {"chatgpt_plan_type": role}})))
 }
 
 fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
@@ -84,7 +84,15 @@ fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
                 }
                 ("POST", "/oauth/token") if parsed["grant_type"] == "password" && parsed["password"] == " pw " && name == " ann " => (200, tokens(" ann ", "admin")),
                 ("POST", "/oauth/token") if parsed["grant_type"] == "password" && parsed["password"] == "" && name == "empty" => (200, tokens("empty", "user")),
-                ("POST", "/oauth/token") if parsed["grant_type"] == "password" && name == "invited" => (400, json!({"error": "password_change_required"})),
+                ("POST", "/oauth/token") if name == "reset" && parsed["password"] == "fixture-temporary" => {
+                    if parsed["new_password"] == " fixture-new " {
+                        (200, tokens("reset", "user"))
+                    } else if parsed["new_password"].is_string() {
+                        (400, json!({"error": "invalid_request", "error_description": "The replacement is too short."}))
+                    } else {
+                        (400, json!({"error": "password_change_required", "error_description": "Choose a new password to sign in."}))
+                    }
+                }
                 ("POST", "/oauth/token") if parsed["grant_type"] == "authorization_code" => (200, tokens("dev", "user")),
                 ("POST", "/oauth/token") => (401, json!({"error": "invalid_grant"})),
                 ("POST", "/ragon/v1/users") if name == "taken" => (409, json!({"error": "taken"})),
@@ -149,21 +157,44 @@ async fn the_signin_rpc_keeps_the_text_as_typed_and_writes_the_active_entry() {
     assert_eq!(empty.username, "empty");
 
     assert_eq!(signin_rpc::sign_in(&home, false, "ann", "wrong").await.unwrap_err().code, WRONG_CREDENTIALS);
-    // A must-change account is told so, not "wrong password" (the desktop shows this text as it is).
-    let refused = signin_rpc::sign_in(&home, false, "invited", "temp").await.unwrap_err();
-    assert_eq!(refused.code, REFUSED_IN_WORDS);
-    assert!(refused.message.starts_with("Your password must be changed first"), "{}", refused.message);
     assert_eq!(signin_rpc::sign_in(&home, true, "taken", "x").await.unwrap_err().code, NAME_TAKEN);
     assert_eq!(signin_rpc::sign_in(&home, true, "bad name", "x").await.unwrap_err().code, NAME_TAKEN);
     assert_eq!(signin_rpc::sign_in(&home, true, "newbie", "x").await.unwrap().username, "newbie");
 }
 
 #[test]
+async fn the_signin_rpc_requires_replacement_before_storing_the_account() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (gate, _) = start_stub(0);
+    unsafe { std::env::set_var("CODEX_APP_SERVER_LOGIN_ISSUER", &gate) };
+    let home = tempdir("replace-password");
+
+    let challenge = signin_rpc::sign_in(&home, false, "reset", "fixture-temporary").await.unwrap_err();
+    assert_eq!(challenge.code, signin_rpc::PASSWORD_CHANGE_REQUIRED);
+    assert!(!home.join("auth.json").exists());
+
+    let refused = signin_rpc::sign_in_with_replacement(&home, false, "reset", "fixture-temporary", Some("")).await.unwrap_err();
+    assert_eq!(refused.code, REFUSED_IN_WORDS);
+    assert_eq!(refused.message, "The replacement is too short.");
+    assert!(!home.join("auth.json").exists());
+
+    let wrong = signin_rpc::sign_in_with_replacement(&home, false, "reset", "fixture-wrong", Some(" fixture-new ")).await.unwrap_err();
+    assert_eq!(wrong.code, signin_rpc::WRONG_CREDENTIALS);
+    assert!(!home.join("auth.json").exists());
+
+    let signed_in = signin_rpc::sign_in_with_replacement(&home, false, "reset", "fixture-temporary", Some(" fixture-new ")).await.unwrap();
+    assert_eq!(signed_in.username, "reset");
+    assert!(!signed_in.must_change_password);
+    assert_eq!(switcher::read_state(&home).unwrap().entries["p1"]["tokens"]["access_token"], "at");
+}
+
+#[test]
 async fn the_signin_rpc_names_an_unreachable_primary() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    let gate = format!("http://{}", free.local_addr().unwrap());
-    drop(free);
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let gate = format!("http://{}", socket.local_addr().unwrap());
     unsafe { std::env::set_var("CODEX_APP_SERVER_LOGIN_ISSUER", &gate) };
     let home = tempdir("down");
     assert_eq!(signin_rpc::sign_in(&home, false, "ann", "x").await.unwrap_err().code, UNREACHABLE);

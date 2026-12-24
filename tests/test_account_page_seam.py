@@ -45,6 +45,7 @@ def run_page(
 ) -> dict:
     payload = {
         "js": (PAGE / "account.js").read_text(),
+        "deviceJs": (PAGE / "device-session.js").read_text(),
         "html": (PAGE / "account.html").read_text(),
         "answers": answers,
         "kind": kind,
@@ -198,16 +199,30 @@ SIGN_OUT = "POST " + V1 + ":sign-out"
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
-@pytest.mark.parametrize("how", ["refuse", "fail"])
-def test_sign_out_that_the_service_did_not_complete_leaves_the_page_signed_in_and_says_so(how):
-    # Audit row 59: a refused or unreachable revoke used to clear the tokens and reload as if signed out.
+@pytest.mark.parametrize(
+    ("how", "message"), [("refuse", "Request failed."), ("fail", "network down")]
+)
+def test_sign_out_that_the_service_did_not_complete_leaves_the_page_signed_in_and_says_so(
+    how, message
+):
+    # Audit row 59: a refused or unreachable revoke must leave the page signed in.
+    answers = {
+        "GET " + V1: {"username": "t-alice", "role": "user"},
+        "GET " + V1 + "/keys": {"keys": []},
+    }
+    stored = {"ragon.account.refresh": "r1"}
+    # A startup error must never satisfy the assertion about the sign-out error.
+    before = run_page(answers, "telegram", stored=stored)
+    assert (before["status"], before["statusClass"]) == ("", "")
     extra = {
         how: {SIGN_OUT: {"error": {"code": "accounts_unavailable"}} if how == "refuse" else True}
     }
-    page = run_page({}, "telegram", "signout", stored={"ragon.account.refresh": "r1"}, **extra)
-    assert [s["body"] for s in page["sent"] if s["path"] == V1 + ":sign-out"] == [{"token": "r1"}]
+    page = run_page(answers, "telegram", "signout", stored=stored, **extra)
+    assert [s["body"] for s in page["sent"] if f"{s['method']} {s['path']}" == SIGN_OUT] == [
+        {"token": "r1"}
+    ]
     assert page["removed"] == [] and page["reloads"] == 0
-    assert page["status"] and page["statusClass"] == "error"
+    assert (page["status"], page["statusClass"]) == (message, "error")
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -236,3 +251,75 @@ def test_sign_out_click_revokes_the_session_at_the_real_service_and_clears_the_p
     page = run_page({SIGN_OUT: answer}, "telegram", "signout", stored=stored)
     assert sorted(page["removed"]) == ["ragon.account.refresh", "ragon.account.token"]
     assert page["reloads"] == 1
+
+
+def session(access: str, refresh: str, sid: int, **more: object) -> str:
+    kept = {"access_token": access, "refresh_token": refresh, "at": 1, "id": sid, **more}
+    return json.dumps(kept)
+
+
+ACCOUNT = {"ragon.account.token": "a1", "ragon.account.refresh": "r1"}
+DEVICE = {**ACCOUNT, "ragon.session": session("a1", "r1", 5, device=True, expires=9e15)}
+NEWER = {"ragon.account.token": "b1", "ragon.account.refresh": "s1"}
+NEWER_DEVICE = {**NEWER, "ragon.session": session("b1", "s1", 6, device=True, expires=9e15)}
+RENEWED = {"ragon.account.token": "a2", "ragon.account.refresh": "r2"}
+RENEWED["ragon.session"] = session("a2", "r2", 5, device=True, expires=9e15)
+END_DEVICE = "DELETE /api/admin/v1/access/session"
+
+
+# The answer to a sign-out arrives after another tab signed in anew (or only renewed the same sign-in).
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@pytest.mark.parametrize(
+    ("stored", "meanwhile", "left"),
+    [
+        (DEVICE, NEWER_DEVICE, NEWER_DEVICE),
+        (DEVICE, NEWER, NEWER),
+        (DEVICE, RENEWED, {}),
+        (DEVICE, {}, {}),
+        (ACCOUNT, NEWER_DEVICE, NEWER_DEVICE),
+        (ACCOUNT, NEWER, NEWER),
+        (ACCOUNT, {}, {}),
+    ],
+)
+@pytest.mark.parametrize("click", ["signout", "delete"])
+def test_a_late_sign_out_answer_ends_only_the_sign_in_it_was_asked_for(
+    click, stored, meanwhile, left
+):
+    me = {"username": "t-alice", "role": "user"}
+    call = END_DEVICE if "ragon.session" in stored else SIGN_OUT
+    extra: dict = {"click": "signout"}
+    if click == "delete":
+        call = "DELETE " + V1
+        extra = {"values": {"delete-confirm": "t-alice"}, "submit": "delete-form"}
+    answers = {"GET " + V1: me, "GET " + V1 + "/keys": {"keys": []}, call: {}}
+    page = run_page(answers, "telegram", stored=stored, meanwhile={call: meanwhile}, **extra)
+    assert [c for c in page["sent"] if f"{c['method']} {c['path']}" == call], "it was asked"
+    assert page["stored"] == left
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_a_refused_token_ends_no_sign_in_made_meanwhile():
+    # Two requests are on their way: the later one went out with the new token, the refusal is of the old.
+    refused = {"__status": 401, "__body": {}}
+    stored = {"ragon.account.token": "a1"}
+    read = "GET " + V1
+    page = run_page({read: refused}, "telegram", stored=stored, meanwhile={read: NEWER})
+    assert page["stored"] == NEWER
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_the_page_sends_the_password_a_signal_pairing_code_needs(oauth, users):  # noqa: F811
+    token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    answers = {
+        "GET /api/admin/v1/account": {"username": "t-alice", "role": "user"},
+        "POST " + V1 + "/bindings": {"once": {"code": "ABC123"}},
+    }
+    page = run_page(answers, "signal", "pair-phone", values={"pair-password": ALICE_PW})
+    sent = next(s for s in page["sent"] if s["method"] == "POST")["body"]
+    assert sent == {"kind": "signal", "password": ALICE_PW}
+    fields = {"chat_kind": sent["kind"], "password": sent["password"]}
+    status, _, made = post_json(oauth, "/ragon/v1/bindings", fields, token)
+    assert status == 200 and len(made["code"]) == 6, made
+    # Another chat never carries the password along.
+    other = run_page(answers, "telegram", "pair-phone", values={"pair-password": ALICE_PW})
+    assert [s["body"] for s in other["sent"] if s["method"] == "POST"] == [{"kind": "telegram"}]

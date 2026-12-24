@@ -55,14 +55,22 @@ pub const RAGON_VERSION: Option<&str> = match option_env!("RAGON_VERSION") {
 /// binary was built as. Cargo takes semantic versions only, so a patch release of a release
 /// (`0.9.8.1`) is stamped `0.9.8+1`; `--version`, the session header, the status card and
 /// `exec`'s banner print `0.9.8.1`, the number the release, the updater and the QA checks use.
-/// Every crate of the workspace carries the same version, so the first answer is kept (and a
-/// source build's is allocated once).
+/// A source build's text is allocated once for each version asked about; that is one, or two in a
+/// snapshot test that puts its own text in the version's place.
 pub fn shown_version(cargo: &str) -> &'static str {
-    static SHOWN: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    SHOWN.get_or_init(|| match RAGON_VERSION {
-        Some(release) => release,
-        None => Box::leak(release_form(cargo).unwrap_or_else(|| cargo.to_owned()).into_boxed_str()),
-    })
+    static SHOWN: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if let Some(release) = RAGON_VERSION {
+        return release;
+    }
+    let form = release_form(cargo).unwrap_or_else(|| cargo.to_owned());
+    let mut shown = SHOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(known) = shown.get(form.as_str()) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(form.into_boxed_str());
+    shown.insert(kept);
+    kept
 }
 
 /// The release form of Cargo's stamp for a patch release (`0.9.8+1` -> `0.9.8.1`); `None` for
@@ -115,9 +123,17 @@ pub const AUTOMATIONS_RUNNER_COMMAND: &str = "ragon-automation-run-one";
 /// never looking it up on PATH.
 pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
 
+/// The program of the update rollback (`ragon-rs/update-rollback/`); `ragon update --set-up-rollback`
+/// copies it to its fixed path.
+pub const RESCUE_COMMAND: &str = "ragon-rescue";
+
+/// The primary's watchdog (`ragon-rs/watchdog/`, every system). Its own `install`, run as root or administrator, copies it
+/// for its service; run again after an update, it copies the new one. Never linked onto PATH.
+pub const WATCHDOG_COMMAND: &str = "ragon-primary-watchdog";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 8] {
+pub fn optional_commands() -> [&'static str; 10] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
@@ -127,6 +143,8 @@ pub fn optional_commands() -> [&'static str; 8] {
         MONITOR_COMMAND,
         AUTOMATIONS_RUNNER_COMMAND,
         AUTOMATIONS_CLI_COMMAND,
+        RESCUE_COMMAND,
+        WATCHDOG_COMMAND,
     ]
 }
 
@@ -134,7 +152,11 @@ pub fn optional_commands() -> [&'static str; 8] {
 pub fn linked_onto_path(name: &str) -> bool {
     !matches!(
         name,
-        SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND
+        SIGNAL_COMMAND
+            | AUTOMATIONS_RUNNER_COMMAND
+            | AUTOMATIONS_CLI_COMMAND
+            | RESCUE_COMMAND
+            | WATCHDOG_COMMAND
     )
 }
 
@@ -298,7 +320,7 @@ pub fn decide(current: Option<&str>, latest: &str) -> Decision {
         // The numbering was reset to 0.x when the project moved to its own release repository,
         // so a 1.x or later build against a 0.x release comes from the old numbering, not from
         // the future: the release is authoritative and installs (a rollback works the same way).
-        (Some((current, _)), Some((latest, _))) if latest.major == 0 && current.major >= 1 => {
+        (Some(current), Some(latest)) if latest.major == 0 && current.major >= 1 => {
             Decision::Install
         }
         (Some(current), Some(latest)) if current > latest => Decision::NewerThanRelease,
@@ -317,18 +339,74 @@ fn offered_as_update(release: &serde_json::Value) -> bool {
     !flagged("prerelease") && !flagged("draft")
 }
 
+/// A version in the order releases come in; compared field by field. See [`release_order`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ReleaseOrder {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    /// A patch release's own number: the `1` of `0.9.8.1`, 0 for `0.9.8`.
+    fourth: u64,
+    /// A candidate (`rc.1`) sorts before the release it is for, whose `pre` is empty.
+    pre: semver::Prerelease,
+    build: semver::BuildMetadata,
+}
+
 /// A version in the order releases come in: a semantic version, or a release's own patch release
-/// written with a fourth number (`0.9.8.1`, which semver does not read), as that release plus
-/// the fourth number. `None` for anything else.
-fn release_order(version: &str) -> Option<(semver::Version, u64)> {
+/// written with a fourth number (`0.9.8.1`, or its candidate `0.9.8.1-rc.1`, which semver does not
+/// read), as that release plus the fourth number. `None` for anything else.
+fn release_order(version: &str) -> Option<ReleaseOrder> {
+    let order = |v: semver::Version, fourth| ReleaseOrder {
+        major: v.major, minor: v.minor, patch: v.patch, fourth, pre: v.pre, build: v.build,
+    };
     if let Ok(version) = semver::Version::parse(version) {
-        return Some((version, 0));
+        return Some(order(version, 0));
     }
-    let (release, fourth) = version.rsplit_once('.')?;
-    let release = semver::Version::parse(release)
-        .ok()
-        .filter(|v| v.pre.is_empty() && v.build.is_empty())?;
-    Some((release, fourth.parse().ok()?))
+    let numbers = version.split(['-', '+']).next()?;
+    let (release, fourth) = numbers.rsplit_once('.')?;
+    let rest = &version[numbers.len()..];
+    let release = semver::Version::parse(&format!("{release}{rest}")).ok()?;
+    Some(order(release, fourth.parse().ok()?))
+}
+
+/// The stable release running on the desktop's selected node, when it is newer than the app. The
+/// gate says it on its version route; a node without one (the native engine on macOS and Windows)
+/// is asked for through `advertised` ([`crate::node::advertised_version`]), which may block.
+pub async fn newer_desktop_version(
+    host: &str,
+    installed: &str,
+    advertised: impl FnOnce(&str) -> Option<String> + Send + 'static,
+) -> Option<String> {
+    let installed = release_order(installed)?;
+    let version = match gate_version(host).await {
+        Some(version) => version,
+        None => {
+            let host = host.to_owned();
+            tokio::task::spawn_blocking(move || advertised(&host)).await.ok()??
+        }
+    };
+    let latest = release_order(&version)?;
+    (latest.pre.is_empty() && latest > installed).then_some(version)
+}
+
+/// What the gate's `/ragon/v1/version` says; `None` from a node without that route.
+async fn gate_version(host: &str) -> Option<String> {
+    let client = crate::proxy::direct_client_builder(std::time::Duration::from_secs(2))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let response = client
+        .get(format!("{}/ragon/v1/version", host.trim_end_matches('/')))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    if response.content_length()? > 256 {
+        return None;
+    }
+    let body: serde_json::Value = response.json().await.ok()?;
+    body["version"].as_str().map(str::to_owned)
 }
 
 /// The Rust target triple the release assets are named after: this machine's architecture on
@@ -368,7 +446,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 8] {
+pub fn optional_asset_names(target: &str) -> [String; 10] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -396,9 +474,53 @@ pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
 /// repository name taken over by someone else, would otherwise collect the user's GitHub token.
 const GITHUB_API: &str = "https://api.github.com/";
 
+/// Env var naming a loopback stand-in for GitHub's release API; read only in a `standin-release`
+/// test build (the Admin "Update this node" drill, tests/test_admin_update_real_binary.py).
+#[cfg(feature = "standin-release")]
+pub const STANDIN_API_ENV: &str = "RAGON_STANDIN_RELEASE_API";
+
 /// Whether a request to `url` may carry the token.
 pub(crate) fn sends_token(url: &str) -> bool {
     url.starts_with(GITHUB_API)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_RELEASE_API: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Release metadata for the updater and sibling repair. The installer has its own API setting.
+/// Always `GITHUB_API` in a release build; in a `standin-release` build, a loopback
+/// `http://127.0.0.1:<port>/` named by `STANDIN_API_ENV`. The token is still sent to `GITHUB_API`
+/// only (`sends_token`), never to the stand-in.
+fn api_base() -> String {
+    #[cfg(test)]
+    if let Some(base) = TEST_RELEASE_API.with(|base| base.borrow().clone()) {
+        return base;
+    }
+    #[cfg(feature = "standin-release")]
+    if let Some(base) = std::env::var(STANDIN_API_ENV).ok().and_then(|value| loopback_origin(&value)) {
+        return base;
+    }
+    GITHUB_API.to_string()
+}
+
+/// `value` as `http://127.0.0.1:<port>/`, when it is exactly a loopback origin: the parsed URL is
+/// checked, since `http://127.0.0.1:80@elsewhere/` starts like one and names another host.
+#[cfg(any(test, feature = "standin-release"))]
+fn loopback_origin(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    let origin_only = url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if !origin_only {
+        return None;
+    }
+    Some(format!("http://127.0.0.1:{}/", url.port()?))
 }
 
 /// The token to send, if any. `GH_TOKEN` and `GITHUB_TOKEN` are used when set; the token of a
@@ -488,8 +610,22 @@ pub fn desktop_app_asset<'a>(names: impl IntoIterator<Item = &'a str>, os: &str,
         .map(str::to_string)
 }
 
+/// The version in the name of a desktop installer that [`desktop_app_asset`] takes for macOS or
+/// Windows: `0.9.10.1` for `Ragon-0.9.10.1-arm64-preview.dmg`.
+pub fn desktop_app_version(name: &str) -> Option<&str> {
+    let name = match name.strip_prefix("Ragon-Setup-") {
+        Some(rest) => rest.strip_suffix(".exe")?,
+        None => {
+            let rest = name.strip_prefix("Ragon-")?.strip_suffix(".dmg")?;
+            rest.strip_suffix("-preview").unwrap_or(rest)
+        }
+    };
+    let version = name.strip_suffix("-arm64").or_else(|| name.strip_suffix("-x64"))?;
+    (!version.is_empty()).then_some(version)
+}
+
 /// Runs a tool and fails with its last line of output when it fails.
-fn run_tool(program: &str, args: &[&OsStr]) -> anyhow::Result<()> {
+pub(crate) fn run_tool(program: &str, args: &[&OsStr]) -> anyhow::Result<()> {
     let output = std::process::Command::new(program)
         .args(args)
         .output()
@@ -609,7 +745,7 @@ pub fn install_app_from_deb(
 
 /// Runs a checked NSIS installer silently (`/S`: for this user, no administrator, no window, the
 /// app not started), as install.ps1 does.
-fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
+pub(crate) fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
     let status = std::process::Command::new(setup)
         .arg("/S")
         .status()
@@ -620,10 +756,16 @@ fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The app that the record beside `install_dir` names, whether or not it is still there.
+pub(crate) fn recorded_app(install_dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(install_dir.parent()?.join(APP_RECORD)).ok()?;
+    Some(parse_app_record(&text)?.path)
+}
+
 /// The installers' record of the desktop app, when this is a Mac or Windows and the app is still
 /// where it says. A record whose app is gone (removed by the user) is deleted, so the app is not
 /// brought back.
-fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
+pub(crate) fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
     if !(cfg!(target_os = "macos") || cfg!(windows) || cfg!(target_os = "linux")) {
         return None;
     }
@@ -640,9 +782,28 @@ fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
     Some((file, record))
 }
 
-/// Runs `ragon update`.
+/// The Homebrew formula writes this file beside the programs (scripts/publish_homebrew.sh).
+pub(crate) const HOMEBREW_MARKER: &str = ".ragon-homebrew-managed";
+
+fn ensure_self_update_allowed(install_dir: &Path) -> anyhow::Result<()> {
+    if install_dir.join(HOMEBREW_MARKER).is_file() {
+        bail!("Update this installation with brew upgrade dreamference/tap/ragon.");
+    }
+    Ok(())
+}
+
+/// Runs `ragon update` after the CLI has parsed the subcommand.
 pub async fn run() -> anyhow::Result<()> {
+    // The marker is beside the real executable, even when it was launched through a symlink.
+    let (install_dir, _) = resolve_launcher_exe()?;
+    ensure_self_update_allowed(&install_dir)?;
     update_release().await?;
+    // Last, when every program is the new one. Also on a release that was current already, for
+    // the web servers that an updater without this step left behind.
+    if cfg!(target_os = "macos") && crate::mac_node_update::installed().is_some() {
+        let lines = run_blocking("the web servers were not looked at", || Ok(ragon_web_server::old_servers::restart_replaced())).await;
+        lines.unwrap_or_else(|error| vec![format!("⚠️  {error:#}")]).iter().for_each(|line| println!("{line}"));
+    }
     // An already-current release must also retry a deferred or failed migration.
     #[cfg(target_os = "linux")]
     if let Some(admin) = crate::node_command::admin_path()
@@ -653,7 +814,34 @@ pub async fn run() -> anyhow::Result<()> {
     {
         eprintln!("⚠️  Night Shift migration did not complete: {error:#}.");
     }
+    #[cfg(target_os = "linux")]
+    if let Some(admin) = crate::node_command::admin_path()
+        && let Err(error) = run_blocking("the node's upgrade notice failed", move || tell_node_upgrade(&admin)).await
+    {
+        eprintln!("⚠️  {error:#}");
+    }
     Ok(())
+}
+
+/// Has a node's own `ragon-admin` say what the release changed for it and what is left to do
+/// (specs/DREAMFERENCE_FRONTDOOR.md §2.11). This command does not replace that package, and an
+/// older one does not know the word: then the installer is the missing step.
+#[cfg(target_os = "linux")]
+fn tell_node_upgrade(admin: &Path) -> anyhow::Result<()> {
+    let status = std::process::Command::new(admin)
+        .args(["node", "upgrade", "--notice"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .context("could not start ragon-admin node upgrade")?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(2) => bail!(
+            "This machine is a node, and its node package (ragon-admin) is older than this ragon. \
+             Run the release installer here to update it; until then the node works as before."
+        ),
+        _ => bail!("ragon-admin node upgrade exited with {status}"),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -672,7 +860,55 @@ fn run_night_migration(admin: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where `update_release` looks for the release and what it trusts. Production is always
+/// [`ReleaseSource::github`]; the end-to-end tests in this file hand it a loopback server, a
+/// temporary install folder and their own signing key, so the real download, signature check
+/// and swap run without GitHub.
+struct ReleaseSource {
+    api: String,
+    install_dir: Option<PathBuf>,
+    extra_keys: Vec<[u8; 32]>,
+    offer_prerelease: bool,
+    /// The release this process counts as running; production passes its own build's.
+    running: Option<&'static str>,
+    /// The installation and its record of update rollback (update_rollback.rs).
+    here: Option<crate::update_rollback::Here>,
+}
+
+impl ReleaseSource {
+    fn github() -> anyhow::Result<Self> {
+        Ok(Self {
+            api: api_base(),
+            install_dir: None,
+            extra_keys: Vec::new(),
+            offer_prerelease: false,
+            running: RAGON_VERSION,
+            here: crate::update_rollback::here_for_update()?,
+        })
+    }
+}
+
 async fn update_release() -> anyhow::Result<()> {
+    update_release_from(ReleaseSource::github()?).await
+}
+
+async fn update_release_from(mut source: ReleaseSource) -> anyhow::Result<()> {
+    let Some(mut here) = source.here.take() else {
+        return install_release(&source, None).await.map(|_| ());
+    };
+    if here.updates_through_the_record()? {
+        let (stage, programs) = here.stage()?;
+        let updated = install_release(&source, Some(&programs)).await;
+        return here.install(stage, updated);
+    }
+    let _update_lock = here.before_update()?;
+    install_release(&source, None).await.map(|_| ())
+}
+
+/// Brings the installation to the latest release and returns that version, or `None` if nothing was due.
+/// `stage` is the folder of the programs in a copy of the installed version: then only that copy changes,
+/// and no link on `PATH`.
+async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow::Result<Option<String>> {
     let Some(target) = target() else {
         bail!(
             "`ragon update` has no release builds for {} on {}; releases carry Linux, macOS and Windows builds",
@@ -680,9 +916,13 @@ async fn update_release() -> anyhow::Result<()> {
             std::env::consts::OS
         );
     };
+    // With `stage` the installed node is in the copy, and its old folder stays as it is.
+    let live = source.install_dir.is_none() && stage.is_none();
+    let installed_node = || live.then(crate::node_update::installed).flatten();
+    let installed_mac = || live.then(crate::mac_node_update::installed).flatten();
     // On a Windows node, `ragon` in a new shell is the node's own copy (C:\Ragon\bin is on the
     // machine PATH); it must not update itself, so it stops before anything is downloaded.
-    if let Some(node) = crate::node_update::installed() {
+    if let Some(node) = installed_node() {
         crate::node_update::refuse_node_own(&std::env::current_exe()?, &node)?;
         // A job running on the node would make the swap refuse after the whole release (engine
         // included) was downloaded and staged; ask first. The swap asks again before it stops.
@@ -690,7 +930,7 @@ async fn update_release() -> anyhow::Result<()> {
     }
     // A Mac node's daemon runs its own root-owned copy of ragon: that one must not update itself
     // either, and a busy node is refused before the release is downloaded.
-    if let Some(mac) = crate::mac_node_update::installed() {
+    if let Some(mac) = installed_mac() {
         crate::mac_node_update::refuse_node_own(&std::env::current_exe()?, &mac)?;
         crate::mac_node_update::refuse_busy_node(&mac)?;
     }
@@ -698,17 +938,24 @@ async fn update_release() -> anyhow::Result<()> {
         .ok()
         .filter(|repo| !repo.is_empty())
         .unwrap_or_else(|| RELEASE_REPO.to_string());
-    let token = github_token(&repo);
-    let client = reqwest::Client::builder()
+    let token = if source.install_dir.is_none() {
+        github_token(&repo)
+    } else {
+        None
+    };
+    let mut client = reqwest::Client::builder()
         .user_agent(format!("ragon/{}", RAGON_VERSION.unwrap_or("source")))
-        .connect_timeout(Duration::from_secs(15))
-        .build()?;
+        .connect_timeout(Duration::from_secs(15));
+    if source.install_dir.is_some() {
+        client = client.no_proxy().timeout(Duration::from_secs(15));
+    }
+    let client = client.build()?;
     let authorized = |url: &str, request: reqwest::RequestBuilder| match &token {
         Some(token) if sends_token(url) => request.bearer_auth(token),
         _ => request,
     };
 
-    let latest_url = format!("{GITHUB_API}repos/{repo}/releases/latest");
+    let latest_url = format!("{}repos/{repo}/releases/latest", source.api);
     let response = authorized(
         &latest_url,
         client
@@ -727,7 +974,7 @@ async fn update_release() -> anyhow::Result<()> {
     }
     let release: serde_json::Value = response.error_for_status()?.json().await?;
     let tag = release["tag_name"].as_str().unwrap_or_default();
-    if !offered_as_update(&release) {
+    if !source.offer_prerelease && !offered_as_update(&release) {
         bail!(
             "GitHub named {tag} as the latest release of {repo}, but it is a draft or a \
              pre-release; pre-releases are never offered as updates (install one by hand with \
@@ -736,7 +983,10 @@ async fn update_release() -> anyhow::Result<()> {
     }
     let latest = tag.trim_start_matches('v');
 
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = match stage.or(source.install_dir.as_deref()) {
+        Some(dir) => dir.canonicalize()?.join("ragon"),
+        None => std::env::current_exe()?.canonicalize()?,
+    };
     let install_dir = exe
         .parent()
         .context("the running executable has no parent directory")?;
@@ -751,10 +1001,10 @@ async fn update_release() -> anyhow::Result<()> {
     // Only one that is older than the release: an rc installed with -Version is not moved back.
     // Or one on the release that lacks the release's sidecars (left so by the updater from before
     // them): it is updated to its own tag, which adds the signed archive.
-    let node = crate::node_update::installed().filter(|node| node_due(node, tag));
+    let node = installed_node().filter(|node| node_due(node, tag));
     // A Mac node (install.sh --role node), older than the release: its engine and the daemon's
     // ragon move with the client.
-    let mac = crate::mac_node_update::installed().filter(|mac| mac_node_older(mac, tag));
+    let mac = installed_mac().filter(|mac| mac_node_older(mac, tag));
     let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();
 
     let runner_missing = runner_missing_beside(install_dir);
@@ -764,7 +1014,7 @@ async fn update_release() -> anyhow::Result<()> {
     // earlier) is current but has no plugin mirror: the next `ragon update` adds it.
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
     let sibling_missing = any_binary_sibling_missing_beside(install_dir) || mirror_missing;
-    let version_decision = decide(RAGON_VERSION, latest);
+    let version_decision = decide(source.running, latest);
     if should_short_circuit_before_manifest(
         &version_decision,
         sibling_missing,
@@ -772,7 +1022,7 @@ async fn update_release() -> anyhow::Result<()> {
         has_node(&node),
     ) {
         say_current(&version_decision, latest);
-        return Ok(());
+        return Ok(None);
     }
     let mut binaries_due = match version_decision {
         Decision::UpToDate if sibling_missing => false,
@@ -786,7 +1036,7 @@ async fn update_release() -> anyhow::Result<()> {
             false
         }
         Decision::Install => {
-            match RAGON_VERSION {
+            match source.running {
                 Some(current) => println!("⬆️  Updating Ragon {current} → {latest}"),
                 None => println!("⬆️  This ragon was built from source; installing release {latest}"),
             }
@@ -822,7 +1072,8 @@ async fn update_release() -> anyhow::Result<()> {
         }
     };
 
-    let trusted = release_signature::trusted_keys()?;
+    let mut trusted = release_signature::trusted_keys()?;
+    trusted.extend(source.extra_keys.iter().copied());
     let (all_sums, sums, signed_sums) =
         verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
             .await?;
@@ -832,7 +1083,7 @@ async fn update_release() -> anyhow::Result<()> {
     let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums));
     if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), has_node(&node)) {
         say_current(&version_decision, latest);
-        return Ok(());
+        return Ok(None);
     }
     if node.as_ref().is_some_and(|node| !node_older(node, tag)) {
         println!("⬆️  the node is on {latest} without its sidecars; adding the release's sidecar archive");
@@ -875,7 +1126,7 @@ async fn update_release() -> anyhow::Result<()> {
             binaries_due = true;
         } else if app.is_none() && !has_node(&node) && !mirror_wanted {
             println!("✅ Ragon {latest} is the latest release.");
-            return Ok(());
+            return Ok(None);
         } else if app.is_none() && !has_node(&node) {
             println!("⬆️  Ragon {latest} has no plugin mirror; adding the release's {PLUGIN_MIRROR_ASSET}");
         } else {
@@ -889,7 +1140,10 @@ async fn update_release() -> anyhow::Result<()> {
     // The desktop app, downloaded and checked against the signed SHA256SUMS with everything else,
     // before anything is replaced. Written here, not by a browser: no quarantine mark, no Mark of
     // the Web.
-    let work = std::env::temp_dir().join(format!("ragon-update-{}", std::process::id()));
+    let work = match stage.or(source.install_dir.as_deref()) {
+        Some(dir) => dir.join(".update-work"),
+        None => std::env::temp_dir().join(format!("ragon-update-{}", std::process::id())),
+    };
     let mut staged_app: Option<(PathBuf, PathBuf, AppRecord)> = None;
     if let Some((record_file, record)) = app {
         let asset = desktop_app_asset(assets.keys().copied(), std::env::consts::OS, std::env::consts::ARCH);
@@ -933,7 +1187,9 @@ async fn update_release() -> anyhow::Result<()> {
         Vec::new()
     };
     // The node stages the release's own ragon.exe, whatever the client's file is called.
-    let node_binaries: Vec<(String, Vec<u8>)> = if has_node(&node) {
+    // A node in the copy is part of the same version.
+    let node_copy = stage.and_then(Path::parent).filter(|copy| binaries_due && copy.join("node").is_dir());
+    let node_binaries: Vec<(String, Vec<u8>)> = if has_node(&node) || node_copy.is_some() {
         binaries
             .iter()
             .enumerate()
@@ -986,6 +1242,15 @@ async fn update_release() -> anyhow::Result<()> {
             (None, false) => None,
         }
     };
+    if let (Some(copy), Some((_, ragon))) = (node_copy, binaries.first()) {
+        if cfg!(windows) {
+            let live = crate::node_update::installed().context("the record of this node is missing; nothing was installed")?;
+            crate::node_update::put_into_copy(copy, &live, tag, &assets, &download, &all_sums, &node_binaries).await?;
+        } else {
+            let engine = crate::mac_node_update::fetch_engine(tag, &assets, &download, &all_sums).await?;
+            crate::mac_node_update::put_into_copy(copy, ragon, &engine)?;
+        }
+    }
     let staged_mirror = match stage_plugin_mirror(install_dir, plugin_mirror) {
         Ok(staged) => staged,
         Err(error) => {
@@ -997,10 +1262,10 @@ async fn update_release() -> anyhow::Result<()> {
         place_plugin_mirror(staged_mirror);
         let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
         finish_app(staged_app, &work, tag)?;
-        return node_result;
+        return node_result.map(|()| Some(latest.into()));
     }
     if let Err(error) = install_binaries_async(
-        install_dir, &exe_name, latest, RAGON_VERSION, binaries,
+        install_dir, &exe_name, latest, source.running, binaries, stage.is_none(),
     )
     .await
     {
@@ -1014,14 +1279,16 @@ async fn update_release() -> anyhow::Result<()> {
     if cfg!(windows) {
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
-    println!("✅ Ragon {latest} installed in {}", install_dir.display());
+    if stage.is_none() {
+        println!("✅ Ragon {latest} installed in {}", install_dir.display());
+    }
     let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
     finish_app(staged_app, &work, tag)?;
-    node_result
+    node_result.map(|()| Some(latest.into()))
 }
 
 /// The release asset with the plugin mirror the primary serves (V18, S26).
-const PLUGIN_MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
+pub(crate) const PLUGIN_MIRROR_ASSET: &str = "plugins-mirror.tar.zst";
 
 /// Whether the plugin mirror is absent beside the install folder (where the installers put it).
 pub fn plugin_mirror_missing_beside(install_dir: &Path) -> bool {
@@ -1164,7 +1431,7 @@ where
 /// commands onto the PATH.
 fn install_binaries(install_dir: &Path, binaries: Vec<(String, Vec<u8>)>) -> anyhow::Result<()> {
     let _lock = acquire_destination_lock(install_dir)?;
-    install_binaries_locked(install_dir, binaries)
+    install_binaries_locked(install_dir, binaries, true)
 }
 
 async fn install_binaries_async(
@@ -1173,6 +1440,7 @@ async fn install_binaries_async(
     latest: &str,
     running_release: Option<&str>,
     binaries: Vec<(String, Vec<u8>)>,
+    links: bool,
 ) -> anyhow::Result<()> {
     let dir = install_dir.to_path_buf();
     let launcher = launcher_name.to_string();
@@ -1196,7 +1464,7 @@ async fn install_binaries_async(
                 );
             }
         }
-        install_binaries_locked(&dir, binaries)
+        install_binaries_locked(&dir, binaries, links)
     })
     .await
 }
@@ -1223,10 +1491,12 @@ fn is_running_executable(_destination: &Path) -> bool {
 fn install_binaries_locked(
     install_dir: &Path,
     binaries: Vec<(String, Vec<u8>)>,
+    links: bool,
 ) -> anyhow::Result<()> {
     for (installed, binary) in binaries {
         replace(install_dir, &installed, &binary)?;
-        if optional_commands().contains(&installed.as_str()) && linked_onto_path(&installed) {
+        if links
+            && optional_commands().contains(&installed.as_str()) && linked_onto_path(&installed) {
             link_onto_path(install_dir, &installed);
         }
     }
@@ -1689,7 +1959,7 @@ async fn fetch_and_install_missing_sibling(
     };
 
     let wanted_version = current_version.trim_start_matches('v');
-    let latest_url = format!("{GITHUB_API}repos/{repo}/releases/latest");
+    let latest_url = format!("{}repos/{repo}/releases/latest", api_base());
     let latest_resp = authorized(
         &latest_url,
         client
@@ -1705,7 +1975,7 @@ async fn fetch_and_install_missing_sibling(
         if candidate_tag.trim_start_matches('v') == wanted_version {
             candidate
         } else {
-            let tag_url = format!("{GITHUB_API}repos/{repo}/releases/tags/v{wanted_version}");
+            let tag_url = format!("{}repos/{repo}/releases/tags/v{wanted_version}", api_base());
             authorized(
                 &tag_url,
                 client
@@ -1720,7 +1990,7 @@ async fn fetch_and_install_missing_sibling(
             .await?
         }
     } else {
-        let tag_url = format!("{GITHUB_API}repos/{repo}/releases/tags/v{wanted_version}");
+        let tag_url = format!("{}repos/{repo}/releases/tags/v{wanted_version}", api_base());
         authorized(
             &tag_url,
             client
@@ -2099,7 +2369,35 @@ pub fn sweep_old_in(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stand_in_release_api_is_only_a_loopback_origin() {
+        let origin = Some("http://127.0.0.1:4100/".to_string());
+        assert_eq!(super::loopback_origin("http://127.0.0.1:4100"), origin);
+        assert_eq!(super::loopback_origin("http://127.0.0.1:4100/"), origin);
+        for other in [
+            "http://127.0.0.1:80@example.invalid/",
+            "http://user@127.0.0.1:4100/",
+            "http://127.0.0.1.example.invalid:4100/",
+            "https://127.0.0.1:4100/",
+            "http://127.0.0.1/",
+            "http://127.0.0.1:4100/path",
+            "http://127.0.0.1:4100/?q=1",
+        ] {
+            assert_eq!(super::loopback_origin(other), None, "{other}");
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn homebrew_owns_updates_only_when_its_marker_is_present() {
+        let keg = tempfile::tempdir().unwrap();
+        assert!(ensure_self_update_allowed(keg.path()).is_ok());
+
+        std::fs::write(keg.path().join(".ragon-homebrew-managed"), b"").unwrap();
+        let err = ensure_self_update_allowed(keg.path()).unwrap_err();
+        assert!(err.to_string().contains("brew upgrade dreamference/tap/ragon"));
+    }
 
     #[test]
     fn the_plugin_mirror_is_staged_beside_the_install_folder_and_moved_into_place() {
@@ -2159,7 +2457,10 @@ mod tests {
         let shown = shown_version("0.9.8+1");
         match RAGON_VERSION {
             Some(release) => assert_eq!(shown, release),
-            None => assert_eq!(shown, "0.9.8.1"),
+            None => {
+                assert_eq!(shown, "0.9.8.1");
+                assert_eq!(shown_version("<VERSION>"), "<VERSION>", "an earlier answer is not another version's");
+            }
         }
         assert!(!shown.contains('+'));
     }
@@ -2178,6 +2479,19 @@ mod tests {
         .into_bytes();
         let signature = sign(&all, key, release_signature::RELEASE_NAMESPACE);
         (per_target, all, signature)
+    }
+
+    #[test]
+    fn the_version_is_read_from_a_desktop_installers_name() {
+        for (name, version) in [
+            ("Ragon-0.9.10.1-arm64-preview.dmg", Some("0.9.10.1")),
+            ("Ragon-0.9.12-x64.dmg", Some("0.9.12")),
+            ("Ragon-Setup-0.9.12-rc.1-arm64.exe", Some("0.9.12-rc.1")),
+            ("Ragon-arm64.dmg", None),
+            ("ragon_0.9.12_arm64.deb", None),
+        ] {
+            assert_eq!(desktop_app_version(name), version, "{name}");
+        }
     }
 
     #[test]
@@ -2449,6 +2763,51 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_releases_candidate_sorts_before_it_and_after_the_one_before() {
+        assert_eq!(decide(Some("0.9.9.2-rc.1"), "0.9.9.2"), Decision::Install);
+        assert_eq!(decide(Some("0.9.9.2-rc.1"), "0.9.9.2-rc.2"), Decision::Install);
+        assert_eq!(decide(Some("0.9.9.2-rc.1"), "0.9.10"), Decision::Install);
+        assert_eq!(decide(Some("0.9.9.2-rc.1"), "0.9.9.1"), Decision::NewerThanRelease);
+        assert_eq!(decide(Some("0.9.9.2"), "0.9.9.2-rc.1"), Decision::NewerThanRelease);
+        assert!(release_order("0.9.9.2-rc.1").is_some() && release_order("0.9.9.x-rc.1").is_none());
+    }
+
+    /// A server that answers every request with `status` and `body`; its URL.
+    async fn answering(status: &'static str, body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream.read(&mut [0; 2048]).await;
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        url
+    }
+
+    #[test]
+    async fn the_desktop_notice_reads_a_native_nodes_advertised_release() {
+        // The native engine on the model port has no version route: it answers 404.
+        let native = answering("404 Not Found", "{}").await;
+        let says = |version: &'static str| move |_: &str| Some(version.to_string());
+        assert_eq!(newer_desktop_version(&native, "0.9.11", says("0.9.12")).await.as_deref(), Some("0.9.12"));
+        assert_eq!(newer_desktop_version(&native, "0.9.12", says("0.9.12")).await, None);
+        assert_eq!(newer_desktop_version(&native, "0.9.11", says("0.9.12-rc.1")).await, None);
+        assert_eq!(newer_desktop_version(&native, "0.9.11", |_: &str| None).await, None);
+        // A candidate of a patch release is told about that release.
+        assert_eq!(newer_desktop_version(&native, "0.9.9.2-rc.1", says("0.9.9.2")).await.as_deref(), Some("0.9.9.2"));
+        // A gate that says its version is not asked for again on the network.
+        let gate = answering("200 OK", r#"{"version":"0.9.12"}"#).await;
+        let unasked = |_: &str| -> Option<String> { panic!("the network was browsed") };
+        assert_eq!(newer_desktop_version(&gate, "0.9.11", unasked).await.as_deref(), Some("0.9.12"));
+    }
+
+    #[test]
     fn versions_decide_whether_to_install() {
         assert_eq!(decide(Some("0.9.1"), "0.9.1"), Decision::UpToDate);
         assert_eq!(decide(Some("0.9.0"), "0.9.1"), Decision::Install);
@@ -2539,7 +2898,9 @@ mod tests {
                 "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
         // `ragon signal setup` and the automations scheduler/CLI find their sibling binaries beside
@@ -2549,6 +2910,8 @@ mod tests {
         assert!(optional_commands().contains(&"ragon-automations"));
         assert!(!linked_onto_path("ragon-signal") && linked_onto_path("ragon-code"));
         assert!(!linked_onto_path("ragon-automation-run-one"));
+        assert!(!linked_onto_path("ragon-rescue"));
+        assert!(!linked_onto_path("ragon-primary-watchdog"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
         assert!(!linked_onto_path("ragon-automations"));
@@ -2606,6 +2969,30 @@ mod tests {
         std::fs::write(dir.join("ragon-admin.fail"), "").unwrap();
         let error = run_night_migration(&admin).unwrap_err();
         assert!(error.to_string().contains("exit status: 1"), "{error:#}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_asks_the_node_package_what_changed_and_names_the_installer_when_it_is_older() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = install_scratch("node-upgrade");
+        let admin = dir.join("ragon-admin");
+        let script = "#!/bin/sh\n[ \"$*\" = \"node upgrade --notice\" ] || exit 99\nexit $(cat \"$0.code\")\n";
+        std::fs::write(&admin, script).unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let code = dir.join("ragon-admin.code");
+
+        std::fs::write(&code, "0").unwrap();
+        tell_node_upgrade(&admin).unwrap();
+        // What argparse of an older package answers to a word it does not know.
+        std::fs::write(&code, "2").unwrap();
+        let error = tell_node_upgrade(&admin).unwrap_err().to_string();
+        assert!(error.contains("Run the release installer here"), "{error}");
+        std::fs::write(&code, "1").unwrap();
+        let error = tell_node_upgrade(&admin).unwrap_err().to_string();
+        assert!(error.contains("exit status: 1"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3387,6 +3774,7 @@ mod tests {
                 (CODE_MODE_HOST.to_string(), b"host-0.9.12".to_vec()),
                 (AUTOMATIONS_RUNNER_COMMAND.to_string(), b"runner-0.9.12".to_vec()),
             ],
+            true,
         )
         .await
         .unwrap();
@@ -3447,6 +3835,7 @@ mod tests {
                         ("ragon".into(), b"stale launcher".to_vec()),
                         (AUTOMATIONS_RUNNER_COMMAND.into(), b"stale runner".to_vec()),
                     ],
+                    true,
                 )
                 .await
                 .unwrap_err();
@@ -3477,6 +3866,7 @@ mod tests {
                 ("ragon".into(), b"release launcher".to_vec()),
                 (AUTOMATIONS_RUNNER_COMMAND.into(), b"release runner".to_vec()),
             ],
+            true,
         )
         .await
         .unwrap();
@@ -3647,6 +4037,172 @@ mod tests {
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
+    // Re-exec just this test with a disposable environment. Sibling tests may read the same
+    // environment variables concurrently, and the host may actually have a node installed.
+    fn with_update_fixture(test: &str, check: impl FnOnce()) {
+        const CHILD: &str = "RAGON_UPDATE_TEST_CHILD";
+        if std::env::var(CHILD).ok().as_deref() == Some(test) {
+            check();
+            return;
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let localhost = std::net::Ipv4Addr::LOCALHOST;
+        // Hold the port without serving HTTP. Unexpected HTTPS requests from the updater stay
+        // on loopback, including when a regression ignores the release API fixture.
+        let closed_api = std::net::TcpListener::bind((localhost, 0)).unwrap();
+        let proxy = format!("http://{}", closed_api.local_addr().unwrap());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, test)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("RAGON_MAC_PREFIX", home.path())
+            .env("RAGON_NODE_PROGRAM_FILES", home.path())
+            // Always set on Windows; the updater looks for its rollback record there.
+            .env("ProgramFiles", home.path())
+            .env("RAGON_RELEASE_API", &proxy)
+            .env("RAGON_RELEASE_REPO", "fixture/ragon")
+            .env("GH_TOKEN", "synthetic-release-credential")
+            .env_remove("GITHUB_TOKEN")
+            .env("RAGON_STANDIN_RELEASE_API", format!("{proxy}/"))
+            .env_remove("HTTP_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("https_proxy")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .env_remove("no_proxy")
+            .env("HTTPS_PROXY", &proxy)
+            .env("NO_PROXY", localhost.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{test} failed in its isolated environment:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+            "isolated invocation did not run {test}"
+        );
+    }
+
+    #[test]
+    fn update_release_ignores_the_installers_release_api() {
+        with_update_fixture(
+            "update::tests::update_release_ignores_the_installers_release_api",
+            || {
+                assert!(std::env::var_os("RAGON_RELEASE_API").is_some());
+                // The test build's own address counts only with its feature, which no release has.
+                let standin = std::env::var("RAGON_STANDIN_RELEASE_API").unwrap();
+                let expected = if cfg!(feature = "standin-release") { standin.as_str() } else { GITHUB_API };
+                assert_eq!(api_base(), expected);
+            },
+        );
+    }
+
+    async fn stand_in_release_request(
+        listener: tokio::net::TcpListener,
+        status: &str,
+        json: &str,
+    ) -> std::io::Result<String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = listener.accept().await?;
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            if head.len() == 8192 {
+                return Err(std::io::Error::other(
+                    "release request headers exceed 8192 bytes",
+                ));
+            }
+            head.push(stream.read_u8().await?);
+        }
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+            json.len()
+        );
+        stream.write_all(reply.as_bytes()).await?;
+        Ok(String::from_utf8_lossy(&head).into_owned())
+    }
+
+    async fn run_update_against_fixture(status: &str, json: &str) -> String {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let api = format!("http://{}/", listener.local_addr().unwrap());
+        // The current-thread test runtime keeps the endpoint local to this updater call.
+        TEST_RELEASE_API.with(|base| *base.borrow_mut() = Some(api));
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(stand_in_release_request(listener, status, json), run())
+        })
+        .await;
+        TEST_RELEASE_API.with(|base| *base.borrow_mut() = None);
+        let (head, result) = result.expect("release fixture did not complete within 5 seconds");
+        let head = head.expect("release fixture could not read or answer the request");
+
+        // Never include captured headers in the assertion output.
+        assert!(
+            head.lines().next() == Some("GET /repos/fixture/ragon/releases/latest HTTP/1.1"),
+            "release fixture received an unexpected request line"
+        );
+        let lower = head.to_ascii_lowercase();
+        assert!(
+            lower
+                .lines()
+                .any(|line| line == "accept: application/vnd.github+json")
+        );
+        assert!(
+            lower
+                .lines()
+                .any(|line| line.starts_with("user-agent: ragon/"))
+        );
+        assert!(
+            !lower.lines().any(|line| line.starts_with("authorization:")),
+            "stand-in release request carried an Authorization header"
+        );
+        format!("{:#}", result.unwrap_err())
+    }
+
+    #[test]
+    fn update_release_asks_the_release_server_for_the_latest_and_refuses_a_prerelease() {
+        with_update_fixture(
+            "update::tests::update_release_asks_the_release_server_for_the_latest_and_refuses_a_prerelease",
+            || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let error = runtime.block_on(run_update_against_fixture(
+                    "200 OK",
+                    r#"{"tag_name":"v9.9.9-rc1","prerelease":true,"draft":false,"assets":[]}"#,
+                ));
+                assert!(error.contains("pre-release"), "{error}");
+                assert!(error.contains("v9.9.9-rc1"), "{error}");
+            },
+        );
+    }
+
+    #[test]
+    fn update_release_names_the_repository_when_the_server_has_no_release() {
+        with_update_fixture(
+            "update::tests::update_release_names_the_repository_when_the_server_has_no_release",
+            || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let error = runtime.block_on(run_update_against_fixture(
+                    "404 Not Found",
+                    r#"{"message":"Not Found"}"#,
+                ));
+                assert!(
+                    error.contains("no published release found in fixture/ragon"),
+                    "{error}"
+                );
+            },
+        );
+    }
+
     #[test]
     fn a_mac_node_is_updated_by_ragon_update_not_skipped() {
         // update_nodes once knew the Windows node only: on a Mac the client was updated and the
@@ -3670,3 +4226,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "update_e2e.rs"]
+mod e2e;

@@ -32,7 +32,7 @@ fn tempdir(name: &str) -> PathBuf {
 
 fn jwt(user: &str, role: &str) -> String {
     let enc = |v: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
-    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"preferred_username": user, "role": role, "https://api.openai.com/auth": {"chatgpt_account_id": format!("uid-{user}")}})))
+    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"preferred_username": user, "https://api.openai.com/auth": {"chatgpt_plan_type": role, "chatgpt_account_id": format!("uid-{user}")}})))
 }
 
 /// A stub primary: answers the routes the commands use and records `METHOD path body`.
@@ -105,6 +105,9 @@ fn stub_with_setup(taken: &'static [&'static str], mut first_open: bool, local: 
                 ("GET", me) if me.starts_with("/ragon/v1/users/me") && auth.ends_with("dead") => (401, json!({"error": "invalid_token"})),
                 ("GET", "/ragon/v1/users/me") if auth.ends_with("at") => (200, json!({"username": "ann", "role": "user"})),
                 ("GET", "/ragon/v1/users/me") => (200, json!({"username": "bot", "role": "user"})),
+                ("GET", "/ragon/v1/users/me/sign-in-methods") if taken.contains(&"signal-password") => {
+                    (200, json!({"password": true, "company": null, "signal_pairing_password": true}))
+                }
                 ("GET", "/ragon/v1/users/me/sign-in-methods") if taken.contains(&"company-only") => {
                     (200, json!({"password": false, "company": {"issuer": "https://idp.test", "subject": "ab\u{2026}yz"}, "available": true}))
                 }
@@ -118,6 +121,9 @@ fn stub_with_setup(taken: &'static [&'static str], mut first_open: bool, local: 
                     (200, json!({"id": "b1", "username": "ann", "key": "sk-ragon-bound", "chat_kind": parsed["chat_kind"], "chat_identity": parsed["chat_identity"]}))
                 }
                 ("POST", "/ragon/v1/bindings/redeem") => (401, json!({"error": "invalid_token"})),
+                ("POST", "/ragon/v1/bindings") if taken.contains(&"signal-password") && parsed["password"] != "right" => {
+                    (403, json!({"error": {"code": "invalid_password", "message": "The password is wrong."}}))
+                }
                 ("POST", "/ragon/v1/bindings") => (200, json!({"code": "ABC234", "chat_kind": parsed["chat_kind"], "expires_in": 3600})),
                 ("DELETE", _) => (200, json!({})),
                 _ => (404, json!({})),
@@ -163,6 +169,9 @@ fn the_forms_are_parsed_and_the_codex_ones_forwarded() {
     assert!(commands::parse_login(&args(&["--password-stdin"])).is_err());
     assert_eq!(commands::parse_login(&args(&["status", "--all"])), Ok(Cmd::Status { all: true }));
     assert_eq!(commands::parse_login(&args(&["status", "--json"])), Ok(Cmd::StatusJson));
+    assert_eq!(commands::parse_login(&args(&["--reset-pin"])), Ok(Cmd::ResetPin { certificate: None }));
+    assert_eq!(commands::parse_login(&args(&["--reset-pin", "--certificate", "0f"])), Ok(Cmd::ResetPin { certificate: Some("0f".into()) }));
+    assert!(commands::parse_login(&args(&["--reset-pin", "--certificate"])).is_err());
     assert_eq!(commands::parse_sessions(&args(&["--revoke", "s1"])), Ok(Cmd::Sessions { revoke: Some("s1".into()) }));
     assert_eq!(commands::parse_logout(&args(&["--all"])), Cmd::LogoutAll);
     let Ok(Cmd::Forward(device)) = commands::parse_login(&args(&["--device-auth"])) else { panic!("device auth is forwarded") };
@@ -625,18 +634,29 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
         // SYSTEM, nothing inherited. The path goes by the environment: powershell.exe joins the
         // arguments after -Command into the script text.
         let shell = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        let script = "(Get-Acl -LiteralPath $env:RAGON_TEST_BINDING).Sddl; [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value";
+        let script = "
+            $ErrorActionPreference = 'Stop'
+            (Get-Acl -LiteralPath $env:RAGON_TEST_BINDING).Sddl
+            [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            (New-Object System.Security.Principal.SecurityIdentifier 'LA').Value
+        ";
         let shown = std::process::Command::new(shell)
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("RAGON_TEST_BINDING", &file)
             .output()
             .unwrap();
+        assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
         let shown = String::from_utf8_lossy(&shown.stdout).to_string();
         let mut lines = shown.lines().map(str::trim).filter(|line| !line.is_empty());
         let (sddl, me) = (lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
         assert!(me.starts_with("S-1-"), "{shown}");
-        // SDDL writes well-known SIDs by their alias: SYSTEM's is SY.
-        let me = if me == "S-1-5-18" { "SY".to_string() } else { me.to_string() };
+        // LA identifies the machine's local Administrator by its full SID.
+        let local_admin = lines.next().unwrap_or_default();
+        let me = match me {
+            "S-1-5-18" => "SY",
+            sid if sid == local_admin => "LA",
+            sid => sid,
+        };
         let dacl = &sddl[sddl.find("D:").unwrap_or_else(|| panic!("no DACL in {sddl}")) + 2..];
         let dacl = &dacl[..dacl.find("S:").unwrap_or(dacl.len())];
         // Flags before the first entry (P, often PAI): protected.
@@ -659,6 +679,35 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings {\"chat_kind\":\"signal\"} ") && r.ends_with("Bearer at")));
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.contains("+15550001") && r.ends_with("Bearer sk-ragon-svc")));
     assert!(!seen.iter().any(|r| r.contains("sk-wrong")), "no other key is ever sent");
+}
+
+/// With the primary check on, the CLI sends the password in the authenticated pairing request.
+#[test]
+async fn pair_signal_submits_the_password_to_the_primary_check() {
+    let stub = stub(&["signal-password"]);
+    let (base, home) = (tempdir("pair-signal-primary"), tempdir("pair-signal-primary-home"));
+    let profile = base.join("profile");
+    let config = profile.join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("service-key"), "sk-ragon-svc\n").unwrap();
+    let file = base.join("binding.json");
+    let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()];
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+
+    let (code, out) = pair_in(&args, &stub, &home, &profile, "wrong\n").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("The password is wrong."));
+    assert!(!file.exists());
+    assert!(!stub.seen.lock().unwrap().iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ")));
+
+    let (code, out) = pair_in(&args, &stub, &home, &profile, "right\n").await;
+    assert_eq!(code, 0, "{out}");
+    assert!(file.is_file());
+    let seen = stub.seen.lock().unwrap();
+    let grant_count = seen.iter().filter(|r| r.starts_with("POST /oauth/token ")).count();
+    let pairing_count = seen.iter().filter(|r| r.starts_with("POST /ragon/v1/bindings ") && r.ends_with("Bearer at")).count();
+    assert_eq!(grant_count, 1, "only the initial sign-in uses the password grant");
+    assert_eq!(pairing_count, 2, "both attempts reached the primary's pairing check");
 }
 
 /// A person who signs in only with the company account pairs Signal from the live session: no
@@ -822,9 +871,10 @@ async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     #[cfg(target_os = "linux")]
     assert_eq!(commands::PAIR_NO_ACCOUNTS, ragon_signal::setup::PAIR_NO_ACCOUNTS, "what `ragon signal setup` reads as accounts off");
     assert!(!home.join("chat/primary.json").exists(), "nothing is written for the bridge");
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let gate = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
     let (code, out) = pair(&["telegram"], &Stub { gate, seen: Arc::new(Mutex::new(Vec::new())) }, &home).await;
     assert_eq!((code, out.trim()), (1, "Not signed in. Run ragon login, then ragon pair telegram."));
 }
@@ -859,9 +909,10 @@ async fn status_json_draws_the_desktop_account_window() {
 /// reachable" from it instead of failing.
 #[test]
 async fn status_json_of_an_unreachable_gate_is_still_a_document() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let stub = Stub { gate: format!("http://{}", listener.local_addr().unwrap()), seen: Arc::new(Mutex::new(Vec::new())) };
-    drop(listener);
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let stub = Stub { gate: format!("http://{}", socket.local_addr().unwrap()), seen: Arc::new(Mutex::new(Vec::new())) };
     let home = tempdir("status-json-down");
     let (outcome, out) = run("login", &["status", "--json"], &stub, &home, "").await;
     assert_eq!(outcome.code, 0, "{out}");
@@ -882,13 +933,14 @@ async fn status_json_of_a_node_without_accounts_says_so() {
 /// table in every language. It must be the table itself; `RAGON_WRITE_FIXTURES=1` rewrites it.
 #[test]
 fn the_desktop_text_fixture_is_the_string_table() {
-    let mut table = serde_json::Map::new();
+    // Sorted maps: a build of the whole workspace makes serde_json's own keep the insertion order.
+    let mut table = std::collections::BTreeMap::new();
     for lang in Lang::ALL {
-        let text: serde_json::Map<String, Value> =
-            Key::ALL.iter().map(|key| (format!("{key:?}"), Value::String(strings::text(lang, *key).to_string()))).collect();
-        table.insert(lang.code().to_string(), Value::Object(text));
+        let text: std::collections::BTreeMap<String, String> =
+            Key::ALL.iter().map(|key| (format!("{key:?}"), strings::text(lang, *key).to_string())).collect();
+        table.insert(lang.code().to_string(), text);
     }
-    let want = serde_json::to_string_pretty(&Value::Object(table)).unwrap() + "\n";
+    let want = serde_json::to_string_pretty(&table).unwrap() + "\n";
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/account-text.json");
     if std::env::var_os("RAGON_WRITE_FIXTURES").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

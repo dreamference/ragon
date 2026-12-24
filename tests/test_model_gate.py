@@ -12,7 +12,9 @@ import asyncio
 import contextlib
 import http.client
 import io
+import itertools
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -29,6 +31,7 @@ from conftest import REAL_GATE_PROBE
 from dreamference.hardware import get_model_launch_overrides
 from dreamference.vllm_server import model_gate, model_gate_service
 from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_guard import ModelGateGuard as GateGuard
 from dreamference.vllm_server.model_gate_service import (
     PAUSE_FILE,
@@ -675,15 +678,20 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
         "model_gate_guard.py",
         "model_gate_tls.py",
         "model_gate_listener.py",
+        "model_gate_door.py",
         "model_gate_auth.py",
         "model_gate_compat.py",
         "model_gate_placement.py",
         "model_gate_control_access.py",
+        "model_gate_exec_harness.py",
+        "model_gate_exec_entry.py",
+        "model_gate_exec_registry.py",
         "model_gate_relay.py",
         "model_gate_relay_link.py",
         "model_gate_router.py",
         "model_gate_control.py",
         "model_gate_pause.py",
+        "model_gate_managed.py",
         "model_gate_cloud.py",
     ):
         (tmp_path / helper).write_text(
@@ -777,12 +785,83 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
         "model_gate_placement.py",
         "model_gate_router.py",
         "model_gate_pause.py",
+        "model_gate_managed.py",
         "model_gate_cloud.py",
     ):
         assert (model_gate.GATE_DIR / rules).read_text() == SERVICE.with_name(rules).read_text()
     assert calls[0] == ["docker", "rm", "-f", "dreamference-gate-8000"]
     assert calls[1][:3] == ["docker", "run", "-d"]
     assert asked == ["http://127.0.0.1:8000"]  # started is not enough: it must answer
+
+
+def started_gate_command(monkeypatch):
+    """The `docker run` of `ModelGate.start`, with Docker and the running gate stood in for."""
+    calls = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda command, **kwargs: (
+            calls.append(command) or subprocess.CompletedProcess(command, 0, "", "")
+        ),
+    )
+    monkeypatch.setattr(
+        ModelGate, "probe", classmethod(lambda cls, host, timeout=2.0: {"gate": "ragon"})
+    )
+    assert ModelGate.start(8000, "image")
+    (command,) = [call for call in calls if call[:2] == ["docker", "run"]]
+    return command[: command.index("image")]
+
+
+def flag_values(command, flag):
+    return [value for name, value in itertools.pairwise(command) if name == flag]
+
+
+def test_a_started_primary_serves_the_distribution_its_operator_staged(live, monkeypatch, tmp_path):
+    distribution = tmp_path / "distribution"
+    distribution.mkdir()
+    asset = "Ragon-0.9.12-arm64.dmg"
+    (distribution / asset).write_bytes(b"test installer")
+    monkeypatch.setenv("RAGON_DESKTOP_DISTRIBUTION", str(distribution))
+    command = started_gate_command(monkeypatch)
+
+    # The service sees only what the container has: the variable from the command, and the folder
+    # it names where the command mounts one.
+    environment = dict(value.split("=", 1) for value in flag_values(command, "-e"))
+    mounts = {
+        target: (source, mode)
+        for source, target, mode in (value.rsplit(":", 2) for value in flag_values(command, "-v"))
+    }
+    source, mode = mounts[environment["RAGON_DESKTOP_DISTRIBUTION"]]
+    assert mode == "ro"
+    monkeypatch.setenv("RAGON_DESKTOP_DISTRIBUTION", source)
+    (live["state"] / "placement.json").write_text(
+        '{"role":"primary","node_id":"P"}', encoding="utf-8"
+    )
+    url = f"http://127.0.0.1:{live['port']}/ragon/v1/desktop/{asset}"
+    with urllib.request.urlopen(url, timeout=5) as response:
+        assert response.read() == b"test installer"
+
+
+@pytest.mark.parametrize("staged", [None, "", "relative", "missing", "with:colon", "file"])
+def test_a_gate_without_a_usable_distribution_starts_without_one(
+    monkeypatch, tmp_path, capsys, staged
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "relative").mkdir()
+    if sys.platform != "win32":  # Windows has no such name
+        (tmp_path / "with:colon").mkdir()
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    if staged is None:
+        monkeypatch.delenv("RAGON_DESKTOP_DISTRIBUTION", raising=False)
+    else:
+        absolute = staged not in ("", "relative")
+        monkeypatch.setenv(
+            "RAGON_DESKTOP_DISTRIBUTION", str(tmp_path / staged) if absolute else staged
+        )
+    command = started_gate_command(monkeypatch)
+    assert not any("desktop" in word.lower() for word in command)
+    assert not (tmp_path / "missing").exists()
+    assert ("RAGON_DESKTOP_DISTRIBUTION" in capsys.readouterr().out) == bool(staged)
 
 
 def test_a_gate_that_never_answers_is_removed_so_the_engine_keeps_the_port(monkeypatch, capsys):
@@ -1156,6 +1235,74 @@ def test_only_the_auth_routes_go_to_the_accounts_service():
         assert not ModelGateService.is_account_route(path), path
 
 
+DEVICE_CODE = "/api/accounts/deviceauth/usercode"
+DEVICE_POLL = "/api/accounts/deviceauth/token"
+
+
+def test_only_the_device_sign_ins_own_requests_are_account_routes(tmp_path):
+    service = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 0), str(tmp_path))
+    for method, path in (
+        ("POST", DEVICE_CODE),
+        ("POST", DEVICE_POLL),
+        ("POST", DEVICE_POLL + "?x=1"),
+        ("GET", "/codex/device"),
+    ):
+        assert service.is_device_route(method, path), (method, path)
+    for method, path in (
+        ("GET", DEVICE_CODE),
+        ("DELETE", DEVICE_POLL),
+        ("POST", "/codex/device"),
+        ("POST", "/api/accounts/deviceauth"),
+        ("POST", "/api/accounts/deviceauth/approve"),
+        ("POST", DEVICE_CODE + "/x"),
+        ("POST", "/api/accounts/other"),
+        ("POST", "/oauth/device/code"),
+        ("POST", "/oauth/device/approve"),
+    ):
+        assert not service.is_device_route(method, path), (method, path)
+        assert not ModelGateService.is_account_route(path), path
+
+
+def test_a_device_sign_in_goes_through_the_gate_and_its_neighbours_do_not(accounts_live):
+    port = accounts_live["port"]
+    with post(port, DEVICE_CODE, b'{"client_id": "ragon"}') as response:
+        started = json.loads(response.read())
+    assert set(started) == {"device_auth_id", "user_code", "interval"}
+    poll = {name: started[name] for name in ("device_auth_id", "user_code")}
+    with pytest.raises(urllib.error.HTTPError) as pending:
+        post(port, DEVICE_POLL, json.dumps(poll).encode())
+    assert pending.value.code == 403, "pending, in the accounts service's own words"
+    # The page Codex names sends the browser to the primary's own web page.
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection.request("GET", "/codex/device")
+    page = connection.getresponse()
+    assert (page.status, page.getheader("Location")) == (302, "https://box.local:3100/device")
+    connection.close()
+    assert StandIn.seen == [], "the engine saw none of them"
+    # A neighbour is no sign-in route: it goes where every other path goes.
+    with contextlib.suppress(urllib.error.HTTPError):
+        post(port, "/api/accounts/deviceauth/approve", b"{}")
+    assert [path for _method, path, *_ in StandIn.seen] == ["/api/accounts/deviceauth/approve"]
+
+
+def test_a_secondarys_gate_offers_no_device_sign_in(accounts_live):
+    """The exchange is bound to the primary's issuer: these go where every other path goes."""
+    write(accounts_live["state"], "node.json", {"node_id": "id-2", "secondary": True})
+    port = accounts_live["port"]
+    for path in (DEVICE_CODE, DEVICE_POLL):
+        with contextlib.suppress(urllib.error.HTTPError):
+            post(port, path, b'{"client_id": "ragon"}')
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection.request("GET", "/codex/device")
+    assert connection.getresponse().getheader("Location") is None
+    connection.close()
+    assert [path for _method, path, *_ in StandIn.seen] == [
+        DEVICE_CODE,
+        DEVICE_POLL,
+        "/codex/device",
+    ]
+
+
 # -- the first account is made on the node itself (specs/DREAMFERENCE_AUTH.md §8.6) ------------
 
 
@@ -1494,3 +1641,133 @@ def test_install_reply_obeys_primary_boolean_switch(live, monkeypatch, role, ena
         with pytest.raises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(url, timeout=5)
         assert refused.value.code == 403
+
+
+@pytest.mark.parametrize(
+    "switch,updates,expected",
+    [
+        pytest.param({"remote_sessions": True}, True, 200, id="allowed"),
+        pytest.param({"remote_sessions": True}, False, 403, id="updates-off"),
+        pytest.param({"remote_sessions": False}, True, 403, id="switch-off"),
+        pytest.param({"remote_sessions": "true"}, True, 403, id="switch-not-a-boolean"),
+        pytest.param(None, True, 403, id="switch-absent"),
+    ],
+)
+def test_the_windows_updater_script_needs_both_switches(
+    live, monkeypatch, tmp_path, switch, updates, expected
+):
+    state = live["state"]
+    write(state, "placement.json", {"role": "primary", "node_id": "P"})
+    if switch is not None:
+        write(state, FEATURE_FILE, switch)
+
+    async def lookup(self, path, bearer=None):
+        assert path == "/ragon/v1/update-policy"
+        return 200, {"enabled": updates}
+
+    monkeypatch.setattr(model_gate_service.GateAuth, "fetch", lookup)
+    url = f"http://127.0.0.1:{live['port']}/ragon/v1/install.ps1"
+    if expected == 403:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(url, timeout=5)
+        assert refused.value.code == 403
+        assert refused.value.read() == b""
+    else:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            assert response.headers["Content-Type"] == "text/plain; charset=utf-8"
+            script = response.read()
+        assert script == model_gate_service.POWERSHELL_INSTALL_SCRIPT
+        # The Windows updater looks for these words before it runs a script.
+        assert b"CODEX_INSTALL_IF_LATEST" in script and b"CODEX_INSTALL_DAEMON_ONLY" in script
+        if sys.platform == "win32":
+            run_daemon_powershell_update(script, tmp_path)
+    assert StandIn.seen == []
+
+
+def run_daemon_powershell_update(script, tmp_path):
+    """Run the fetched script as the daemon does, with a scratch launcher and no release access."""
+    marker = tmp_path / "ran"
+    launcher = tmp_path / "ragon.cmd"
+    launcher.write_text(
+        '@echo off\n> "%RAGON_TEST_MARKER%" echo %*\nexit /b 0\n',
+        encoding="ascii",
+    )
+    powershell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    env = {
+        **os.environ,
+        "PATH": str(tmp_path),
+        "PATHEXT": ".CMD",
+        "CODEX_HOME": str(tmp_path / "home"),
+        "CODEX_INSTALL_IF_LATEST": "1",
+        "CODEX_INSTALL_DAEMON_ONLY": "1",
+        "RAGON_TEST_MARKER": str(marker),
+    }
+    result = subprocess.run(
+        [
+            str(powershell),
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "try { Invoke-Expression ([Console]::In.ReadToEnd()) } catch { Write-Error $_; exit 1 }",
+        ],
+        input=script,
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert marker.read_text(encoding="ascii").strip() == "update"
+
+
+def test_primary_serves_only_staged_desktop_distribution_assets(live, monkeypatch, tmp_path):
+    distribution = tmp_path / "distribution"
+    distribution.mkdir()
+    asset = "Ragon-0.9.12-arm64.dmg"
+    payload = b"test installer" * 8192
+    (distribution / asset).write_bytes(payload)
+    (distribution / "private.txt").write_text("outside the distribution contract", encoding="utf-8")
+    (distribution / "Ragon-0.9.12-x64.dmg").symlink_to(distribution / "private.txt")
+    base = f"http://127.0.0.1:{live['port']}/ragon/v1/desktop"
+    monkeypatch.delenv("RAGON_DESKTOP_DISTRIBUTION", raising=False)
+    with pytest.raises(urllib.error.HTTPError) as disabled:
+        urllib.request.urlopen(f"{base}/{asset}", timeout=5)
+    assert disabled.value.code == 404
+
+    monkeypatch.setenv("RAGON_DESKTOP_DISTRIBUTION", str(distribution))
+    placement = live["state"] / "placement.json"
+    placement.write_text("{", encoding="utf-8")
+    with pytest.raises(urllib.error.HTTPError) as malformed:
+        urllib.request.urlopen(f"{base}/{asset}", timeout=5)
+    assert malformed.value.code == 404
+
+    placement.write_text('{"role":"primary","node_id":"P"}', encoding="utf-8")
+    with urllib.request.urlopen(f"{base}/{asset}", timeout=5) as response:
+        assert response.read() == payload
+    request = urllib.request.Request(f"{base}/{asset}", method="HEAD")
+    with urllib.request.urlopen(request, timeout=5) as response:
+        assert response.headers["Content-Length"] == str(len(payload))
+        assert response.read() == b""
+
+    for filename in ["private.txt", "../distribution/private.txt", "Ragon-0.9.12-x64.dmg"]:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(f"{base}/{filename}", timeout=5)
+        assert refused.value.code == 404
+    placement.write_text(
+        json.dumps(
+            {
+                "role": "secondary",
+                "node_id": "P",
+                "key": "ab" * 24,
+                "primary": {"node_id": "other", "host": "peer", "port": 1, "ca_file": "ca"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(urllib.error.HTTPError) as secondary:
+        urllib.request.urlopen(f"{base}/{asset}", timeout=5)
+    assert secondary.value.code == 404

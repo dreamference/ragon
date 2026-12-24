@@ -60,13 +60,7 @@ def test_rows_streams_jsonl(tmp_path):
     assert [r["a"] for r in ask_pilot.rows(path)] == [1, 2]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="The pilot proof uses the POSIX C locale")
-def test_capture_rejects_raw_utf8_jsonl_with_utf8_mode_disabled(tmp_path):
-    payload = "café 日本語 العربية".encode()
-    source = tmp_path / "train.jsonl"
-    source.write_bytes(b'{"text": "' + payload + b'"}\n')
-    repo = Path(__file__).resolve().parents[1]
-    child = """
+CAPTURE_CHILD = """
 import codecs
 import io
 import json
@@ -100,18 +94,38 @@ ask_pilot.urllib.request.urlopen = completion
 ask_pilot.capture(None, Path(source), 1, Path(output))
 """
 
-    def capture(mode, output):
-        return subprocess.run(
-            [sys.executable, "-BPS", "-X", f"utf8={mode}", "-c", child, repo, source, output, mode],
-            cwd=tmp_path,
-            env={"HOME": str(tmp_path), "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"},
-            capture_output=True,
-            check=False,
-            timeout=10,
-        )
+
+def run_capture(tmp_path, source, mode, output):
+    repo = Path(__file__).resolve().parents[1]
+    return subprocess.run(
+        [
+            sys.executable,
+            "-BPS",
+            "-X",
+            f"utf8={mode}",
+            "-c",
+            CAPTURE_CHILD,
+            repo,
+            source,
+            output,
+            mode,
+        ],
+        cwd=tmp_path,
+        env={"HOME": str(tmp_path), "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"},
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The pilot proof uses the POSIX C locale")
+def test_capture_writes_the_same_file_with_utf8_mode_on_and_off(tmp_path):
+    payload = "café 日本語 العربية".encode()
+    source = tmp_path / "train.jsonl"
+    source.write_bytes(b'{"text": "' + payload + b'"}\n')
 
     reference = tmp_path / "reference.json"
-    working = capture("1", reference)
+    working = run_capture(tmp_path, source, "1", reference)
     assert working.returncode == 0, working.stderr
     output_bytes = reference.read_bytes()
     assert output_bytes.isascii()
@@ -120,12 +134,24 @@ ask_pilot.capture(None, Path(source), 1, Path(output))
     assert bytes(record["ids"]) == payload
     assert record["chosen"].encode("utf-8") == payload
 
-    rejected = tmp_path / "rejected.json"
-    failing = capture("0", rejected)
-    assert failing.returncode == 1, failing.stderr
-    assert b"in rows" in failing.stderr
-    assert b"UnicodeDecodeError: 'ascii' codec can't decode byte 0xc3" in failing.stderr
-    assert not rejected.exists()
+    locale_file = tmp_path / "locale.json"
+    other = run_capture(tmp_path, source, "0", locale_file)
+    assert other.returncode == 0, other.stderr
+    assert locale_file.read_bytes() == output_bytes
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The pilot proof uses the POSIX C locale")
+def test_capture_reads_raw_utf8_jsonl_with_utf8_mode_disabled(tmp_path):
+    payload = "café 日本語 العربية".encode()
+    source = tmp_path / "train.jsonl"
+    source.write_bytes(b'{"text": "' + payload + b'"}\n')
+
+    output = tmp_path / "capture.json"
+    run = run_capture(tmp_path, source, "0", output)
+    assert run.returncode == 0, run.stderr.decode(errors="replace")
+    (record,) = json.loads(output.read_bytes())["records"]
+    assert bytes(record["ids"]) == payload
+    assert record["chosen"].encode("utf-8") == payload
 
 
 def test_probes_yield_three_prefixes_per_locale_and_kind(tmp_path):

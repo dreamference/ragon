@@ -75,6 +75,12 @@ describe("several keys for one action (R34)", () => {
     expect(conflicts(KEYMAP)).toEqual([]);
   });
 
+  it("says what each shortcut does, never a bare noun or direction (tracker #976)", () => {
+    const labels = new Set(KEYMAP.map((action) => action.label));
+    for (const bare of ["New window", "Settings", "Back", "Forward", "Font size bigger", "Full screen", "New chat", "Quick chat", "Next chat", "New line", "Review", "Full view", "Browser back", "Comment mode"]) expect(labels, bare).not.toContain(bare);
+    expect(labels.size).toBe(KEYMAP.length);
+  });
+
   it("uses Codex's names for the actions it also lists", () => {
     const labels = new Set(KEYMAP.map((action) => action.label));
     for (const name of ["Mark as unread", "Toggle pin", "Next chat needing attention", "Go to recent chat 1", "Select effort", "Approve request", "Copy deeplink", "Show keyboard shortcuts", "Open command menu"]) expect(labels).toContain(name);

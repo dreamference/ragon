@@ -9,6 +9,8 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node
 ```
 
+On a new PC the installer first asks **Is this the first Ragon machine here?** Press Enter for a first machine. **Add to my cluster** offers to switch SSH on, lists the [primaries](connect.md) on your network and asks the one you choose to take this PC in; its admin [approves](connect.md#pairing-by-request). If there is no primary on the network, it offers to make this the first machine instead, with or without SSH. If the install stops before that, run it again: it goes on with your answer. If the installer could not ask, the desktop app does at its first start, and shows the command to run on the primary. It asks again at each start until the primary has added this PC or you choose **First machine**.
+
 ## Supported hardware and system
 
 | Item | Requirement |
@@ -32,7 +34,22 @@ powershell -ExecutionPolicy Bypass -File .\fit.ps1
 
 - **Model server (`ragon-serve.exe`)**: runs directly on the Radeon GPU.
 - **A Windows service (`ragon-node`)**: starts the model server with Windows and restarts it if memory runs short.
+- **A second Windows service (`ragon-node-jobs`)**: runs the jobs that other machines send, under an account that cannot read the node's keys. `ragon-node` starts and stops it.
 - **Terminal agent, web UI and desktop app**: `ragon`, `ragon web`, `ragon-app`, `ragon server start|stop|status` and `ragon audit egress` (checks what reaches the network) are installed for your Windows account.
+
+## SSH for pairing
+
+Node pairing is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `.config\dreamference\config.toml` in your user folder. The node installer then offers to configure and start Windows OpenSSH Server, if it is already installed and has been started once. It changes nothing unless you type `yes`; `-NoSshd` skips the question.
+
+To undo it, open an elevated PowerShell at the PC itself, not over SSH, and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node -UndoSsh
+```
+
+If you changed the Ragon block in `sshd_config` yourself, undo leaves that block as it is and tells you.
+
+If you allowed SSH, the installer then offers to ask an existing primary to pair with this PC. Type `yes` to ask; a new window shows the comparison code for the admin. You can also ask later: see [A Mac or Windows node](connect.md#pairing-request-mac-windows).
 
 ## What works
 

@@ -7,18 +7,22 @@ def _err(e):
     return e.body["error"]
 
 
-def test_group_endpoint_errors_overloaded_names_wait_and_retry_after():
+def test_group_endpoint_errors_overloaded_names_wait_and_lets_the_client_repeat_at_once():
     e = GroupEndpointError.overloaded(60.2)
     assert e.status == 503
     assert _err(e)["type"] == "server_error"
     assert _err(e)["code"] == "server_overloaded"
     assert "60 s" in _err(e)["message"]
-    assert e.headers == {"Retry-After": "60"}
+    assert e.headers == {"Retry-After": "0"}
     assert set(_err(e)) == {"message", "type", "param", "code"}
 
 
-def test_group_endpoint_errors_overloaded_retry_after_is_at_least_one():
-    assert GroupEndpointError.overloaded(0).headers == {"Retry-After": "1"}
+def test_group_endpoint_errors_user_sessions_names_the_cap_and_the_wait():
+    e = GroupEndpointError.user_sessions(4, 119.6)
+    assert (e.status, e.headers) == (503, {"Retry-After": "0"})
+    assert _err(e)["code"] == "user_sessions_busy"
+    assert "4 sessions running" in _err(e)["message"] and "120 s" in _err(e)["message"]
+    assert "1 session running" in _err(GroupEndpointError.user_sessions(1, 1))["message"]
 
 
 def test_group_endpoint_errors_model_not_found_has_no_header():

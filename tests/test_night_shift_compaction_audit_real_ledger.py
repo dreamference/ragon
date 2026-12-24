@@ -12,15 +12,15 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from dreamference.night_shift import NightShiftCompactionAudit
+from tests.built_ragon import built_here
 from tests.test_night_shift_compaction_audit import PATCH, call, compacted
 
-pytestmark = pytest.mark.installed_binary
+pytestmark = [pytest.mark.installed_binary, built_here(shutil.which("ragon"))]
 
 
 def _binary() -> str:
@@ -41,11 +41,6 @@ def _git(repo: Path, *args: str) -> None:
     )
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="The rollout writes a file by a POSIX heredoc to an absolute path; "
-    "the audit does not read a Windows drive path there",
-)
 def test_the_audit_credits_the_ledger_the_real_hook_wrote(tmp_path):
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
@@ -82,7 +77,7 @@ def test_the_audit_credits_the_ledger_the_real_hook_wrote(tmp_path):
         [_binary(), "ledger"],
         input=json.dumps({"source": "compact", "transcript_path": str(path), "cwd": str(repo)}),
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=True,
         timeout=60,
     )

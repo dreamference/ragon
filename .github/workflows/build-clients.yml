@@ -56,6 +56,12 @@ on:
 permissions:
   contents: read
 
+# One push run per branch at a time; the newest waits. A manual run and a call from the release
+# (which sees the caller's name and ref) have their own group, so no push can replace them.
+concurrency:
+  group: build-clients-${{ github.workflow == 'Build clients' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   build:
     name: ${{ matrix.target }}
@@ -157,6 +163,22 @@ jobs:
           scripts/macos/sign_binaries.sh "$RAGON_BIN"
           # The host starts under the hardened runtime (its V8 starts only with a cell to run).
           "$RAGON_BIN/codex-code-mode-host" --help | head -3
+      - name: Start ragon-rescue
+        # It has no installation to act on here, and says so.
+        run: |
+          { "$RAGON_BIN/ragon-rescue" --status || true; } | grep "not set up"
+      # Killed, hung, off and foreign services under Ragon's own names, about three minutes. Only on a
+      # disposable Mac: the script refuses one that has anything of Ragon's. Homebrew may own /usr/local/lib
+      # on such a Mac, and `install` refuses a folder that anyone but root can change.
+      - name: Test the primary's watchdog against launchd
+        if: ${{ runner.os == 'macOS' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 10
+        run: |
+          if [ -d /usr/local/lib ]; then
+            sudo chown root:wheel /usr/local/lib
+            sudo chmod go-w /usr/local/lib
+          fi
+          sudo python3 scripts/ci/primary_watchdog_mac.py "$RAGON_BIN"
       - name: Test the web commands
         working-directory: ragon-web-rs
         # rustup's shims sit in ~/.cargo/bin when the build installed it, elsewhere when the
@@ -238,6 +260,20 @@ jobs:
             esac
           done
           echo "blocked, as it must be"
+      # Workspace-write sandbox enforcement on Linux (#288): writes outside the workspace and reads
+      # of protected paths are refused by the built ragon, and danger-full-access fails the check.
+      - name: Bubblewrap confines workspace writes and protected reads
+        if: runner.os == 'Linux'
+        run: |
+          command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export RAGON_SANDBOX_TEST="$RAGON_BIN/ragon"
+          test -x "$RAGON_SANDBOX_TEST"
+          python -c "import os, shlex; from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C, CodexBrandedBuilder as B; src = os.path.join(C, 'src'); env = dict(B.fetch_rusty_v8(src), RAGON_EXPORT=os.path.join(src, 'codex-rs'), CARGO_TARGET_DIR=os.path.join(C, 'target'), CARGO_PROFILE_RELEASE_DEBUG='none', CARGO_PROFILE_RELEASE_STRIP='debuginfo'); print(''.join(f'export {k}={shlex.quote(str(v))}\n' for k, v in env.items()))" > "$RUNNER_TEMP/launcher-sandbox-env"
+          . "$RUNNER_TEMP/launcher-sandbox-env"
+          cd "$RAGON_EXPORT"
+          RAGON_RELEASE_GATE=1 cargo test --release -p ragon-launcher --test sandbox_workspace_write -- --nocapture
       # Apple's notary knows each binary from here on, so Gatekeeper accepts one that arrives with a
       # quarantine mark (downloaded by a browser). A bare binary cannot carry a stapled ticket; the
       # check is online. Notarising does not change the files.
@@ -250,7 +286,7 @@ jobs:
         run: |
           staging="$RUNNER_TEMP/ragon-client-${{ matrix.target }}"
           mkdir -p "$staging"
-          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations; do
+          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations ragon-rescue ragon-primary-watchdog; do
             if [[ -f "$RAGON_BIN/$name" ]]; then cp -p "$RAGON_BIN/$name" "$staging/"; fi
           done
           ditto -c -k --keepParent "$staging" "$staging.zip"
@@ -281,12 +317,24 @@ jobs:
         run: |
           work="/private/tmp/ragon-node-jobs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           rm -rf "$work" && mkdir -p "$work"
-          # The supervisor and the crate it takes by path (../node-package).
-          cp -R ragon-rs/supervisor ragon-rs/node-package "$work/"
+          # The supervisor, the crates it takes by path (../node-package, ../log) and the tables
+          # ../log reads at build time (../vectors).
+          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/log ragon-rs/vectors "$work/"
           code=0
           (cd "$work/supervisor" && CARGO_TARGET_DIR="$work/target" cargo test --release) || code=$?
           rm -rf "$work"
           exit "$code"
+      # The runner needs its own Aqua session for the product's user LaunchAgent.
+      - name: Native user LaunchAgent lifecycle
+        if: ${{ !cancelled() && runner.os == 'macOS' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 10
+        run: |
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/log ragon-rs/vectors "$work/"
+          cd "$work/supervisor"
+          export RAGON_LAUNCHAGENT_TEST_LAUNCHER="$RAGON_BIN/ragon"
+          cargo test --release --test drills user_launchagent_starts_and_removes_the_stand_in -- --exact --ignored --nocapture
       # The launcher's serve-job glue (src/node_job_macos.rs), in the export, V8 and target
       # directory the build used, so the tests reuse its crates.
       - name: Launcher node job tests
@@ -296,6 +344,31 @@ jobs:
           . "$RUNNER_TEMP/launcher-test-env"
           cd "$RAGON_EXPORT"
           cargo test --release -p ragon-launcher --lib node_job_macos
+      # The desk PATH and a refused write through a real Seatbelt sandbox (tracker #278). The gate
+      # fails the test instead of skipping it when there is no ragon or no python3.
+      - name: Desk sandbox against the built ragon
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          . "$RUNNER_TEMP/launcher-test-env"
+          test -x "$RAGON_BIN/ragon"
+          # desk is its own workspace in the export (not a member), so it is named by manifest.
+          RAGON_SANDBOX_TEST="$RAGON_BIN/ragon" RAGON_RELEASE_GATE=1 \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
+            cargo test --release --manifest-path "$RAGON_EXPORT/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
+      # The three automations crates, and the smoke that registers a LaunchAgent under a label of its
+      # own and sees one run recorded (tracker #294). It needs an Aqua session, as the drill above.
+      # The grep fails the job when the smoke was filtered out or renamed.
+      - name: Automations crates and their launchd smoke
+        if: ${{ !cancelled() && runner.os == 'macOS' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 30
+        run: |
+          set -o pipefail
+          . "$RUNNER_TEMP/launcher-test-env"
+          export CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone"
+          for crate in automations automations-runner automations-sched; do
+            cargo test --release --manifest-path "$RAGON_EXPORT/ragon/$crate/Cargo.toml" 2>&1 | tee "$RUNNER_TEMP/$crate.log"
+          done
+          grep -q '^test macos_launchd_registration_records_one_run \.\.\. ok$' "$RUNNER_TEMP/automations-sched.log"
       - name: Remove the Developer ID
         if: ${{ always() && steps.apple.outputs.sign == 'true' }}
         run: scripts/macos/remove_identity.sh

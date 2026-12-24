@@ -33,12 +33,12 @@
   },
   "night-shift/overview/": {
     "bring-a-result-back": "night-shift/morning-report/#bring-a-result-back",
-    "let-it-fill-its-own-queue": "night-shift/queue-tasks/#let-it-fill-its-own-queue",
+    "let-it-fill-its-own-queue": "night-shift/queue-tasks/#let-it-find-its-own-work",
     "queue-a-task": "night-shift/queue-tasks/#queue-a-task",
-    "repeating-tasks": "night-shift/queue-tasks/#repeating-tasks",
-    "the-chooser-in-words": "night-shift/morning-report/#the-chooser-in-words",
+    "repeating-tasks": "night-shift/queue-tasks/#repeat-a-task",
+    "the-chooser-in-words": "night-shift/morning-report/#how-an-attempt-is-chosen",
     "the-morning-report": "night-shift/morning-report/#the-morning-report",
-    "tidying-up": "night-shift/manage/#tidying-up",
+    "tidying-up": "night-shift/manage/#tidy-up",
     "troubleshooting": "night-shift/manage/#troubleshooting"
   },
   "terminal/overview/": {

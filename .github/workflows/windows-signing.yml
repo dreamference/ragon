@@ -1,0 +1,163 @@
+# The Windows signing path of the release (release/sign-windows.ps1 and windows.yml's own signing and
+# installer steps), run with a certificate made for this run and thrown away with the runner: the
+# launcher and its programs, the desktop app, the installer and the uninstaller are signed and each
+# signature is read back, and what must be refused is refused. No secret is used, so a pull request
+# may run it. GitHub's runner always: it trusts the throw-away certificate, which no kept machine may.
+#
+# The programs are the newest published release's, not a build of this commit: what is tested here
+# is the signing, and a build of ragon.exe takes over an hour.
+name: Windows signing
+on:
+  pull_request:
+    paths: &signing
+      - release/sign-windows.ps1
+      - desktop/electron/windows/**
+      - .github/scripts/windows_desktop_step.py
+      - .github/workflows/windows.yml
+      - .github/workflows/windows-signing.yml
+  push:
+    branches: [main, "next/**", "windows-signing/**"]
+    paths: *signing
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-signing-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  sign:
+    name: Installer with ${{ matrix.certificate }} certificate
+    runs-on: windows-latest
+    timeout-minutes: 45
+    # Packing the installer takes most of the time, so its two builds run side by side.
+    strategy:
+      fail-fast: false
+      matrix:
+        certificate: ["no", "a test"]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: The published programs and the desktop app around them
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python -m pip install --only-binary=:all: pyyaml
+          target=x86_64-pc-windows-msvc
+          gh release download --repo dreamference/ragon --dir clients --pattern "*-$target.gz" --pattern "ragon-$target.sha256sums"
+          (cd clients && sha256sum -c "ragon-$target.sha256sums")
+          mkdir -p programs desktop/electron/resources
+          for file in clients/*.gz; do
+            gunzip -c "$file" > "programs/$(basename "$file" "-$target.gz").exe"
+          done
+          cp programs/ragon.exe programs/codex-code-mode-host.exe desktop/electron/resources/
+          (cd desktop/ui && npm ci)
+          cd desktop/electron
+          npm ci
+          node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
+          npm run package
+          echo "RAGON_VERSION=$(node -p 'require("./package.json").version')" >> "$GITHUB_ENV"
+      - name: Without a certificate the installer is built and said to be unsigned
+        if: ${{ matrix.certificate == 'no' }}
+        run: |
+          $said = python .github/scripts/windows_desktop_step.py "Installer" x64 | Out-String
+          if ($LASTEXITCODE -ne 0) { Write-Output $said; throw "the unsigned build failed" }
+          Write-Output $said
+          if ($said -notmatch 'This build is unsigned') { throw "the build does not say it is unsigned" }
+          $setup = Get-ChildItem dist-desktop\Ragon-Setup-*.exe
+          $status = (Get-AuthenticodeSignature -LiteralPath $setup.FullName).Status
+          if ($status -ne 'NotSigned') { throw "the unsigned installer's signature is $status" }
+      - name: Make the test certificate and trust it on this runner
+        if: ${{ matrix.certificate == 'a test' }}
+        run: |
+          $made = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Ragon signing check' -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(2)
+          $password = [guid]::NewGuid().ToString('N')
+          Write-Output "::add-mask::$password"
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing-check.pfx'
+          $cer = Join-Path $env:RUNNER_TEMP 'signing-check.cer'
+          Export-PfxCertificate -Cert $made -FilePath $pfx -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          Export-Certificate -Cert $made -FilePath $cer | Out-Null
+          foreach ($store in 'Root', 'TrustedPublisher') {
+            Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+          }
+          $encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pfx))
+          Write-Output "::add-mask::$encoded"
+          # Only the file holds the key from here on, as the release's secret does.
+          Remove-Item $pfx, "Cert:\CurrentUser\My\$($made.Thumbprint)"
+          "TEST_PFX=$encoded", "TEST_PASSWORD=$password", "TEST_THUMBPRINT=$($made.Thumbprint)" | Add-Content $env:GITHUB_ENV
+      - name: What must be refused is refused
+        if: ${{ matrix.certificate == 'a test' }}
+        run: |
+          # A program nobody has signed, made here by Windows PowerShell's compiler.
+          $plain = Join-Path $env:RUNNER_TEMP 'plain.exe'
+          powershell -NoProfile -Command "Add-Type -TypeDefinition 'class P { static void Main() {} }' -OutputAssembly '$plain' -OutputType ConsoleApplication"
+          $before = (Get-FileHash $plain).Hash
+          function Test-Signing([string] $pfx, [string] $password, [string[]] $arguments, [int] $code, [string] $says) {
+            $env:WINDOWS_SIGNING_PFX = $pfx
+            $env:WINDOWS_SIGNING_PASSWORD = $password
+            $said = pwsh -NoProfile -NonInteractive -File release/sign-windows.ps1 -FilePath $plain @arguments 2>&1 | Out-String
+            $left = $LASTEXITCODE
+            Write-Output "expected exit $code, '$says'; exit $left`: $said"
+            if ($left -ne $code -or $said -notmatch $says) { throw "not as expected: '$says'" }
+            if ((Get-FileHash $plain).Hash -ne $before) { throw "the program was changed: '$says'" }
+          }
+          Test-Signing '' '' @() 0 'This build is unsigned'
+          Test-Signing $env:TEST_PFX '' @() 1 'requires both'
+          Test-Signing '' $env:TEST_PASSWORD @() 1 'requires both'
+          Test-Signing $env:TEST_PFX 'wrong' @() 1 'Could not load the Windows signing certificate'
+          Test-Signing $env:TEST_PFX $env:TEST_PASSWORD @('-VerifyOnly') 1 'NotSigned'
+          exit 0
+      - name: Sign the launcher's programs, the app, the installer and the uninstaller
+        if: ${{ matrix.certificate == 'a test' }}
+        run: |
+          $env:WINDOWS_SIGNING_PFX = $env:TEST_PFX
+          $env:WINDOWS_SIGNING_PASSWORD = $env:TEST_PASSWORD
+          # The address windows.yml's steps carry; the next two take it from there themselves.
+          $env:WINDOWS_SIGNING_TIMESTAMP_URL = 'http://timestamp.digicert.com'
+          ./release/sign-windows.ps1 -Directory programs
+          foreach ($step in 'Sign and verify packaged desktop programs', 'Installer') {
+            python .github/scripts/windows_desktop_step.py $step x64
+            if ($LASTEXITCODE -ne 0) { throw "windows.yml's step failed: $step" }
+          }
+      # Read with Windows' own command and the certificate's thumbprint, not by the script under test.
+      - name: Install and read every signature
+        if: ${{ matrix.certificate == 'a test' }}
+        run: |
+          $setup = (Get-ChildItem dist-desktop\Ragon-Setup-*.exe | Select-Object -First 1).FullName
+          $process = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "the installer exited with $($process.ExitCode)" }
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs\Ragon\App'
+          $named = @($setup, 'programs\ragon.exe') + ('Ragon.exe', 'resources\ragon.exe', 'Uninstall Ragon.exe' | ForEach-Object { Join-Path $installed $_ })
+          $all = $named + (Get-ChildItem programs, $installed -Filter *.exe -File -Recurse).FullName
+          $bad = 0
+          foreach ($file in $all | ForEach-Object { (Resolve-Path -LiteralPath $_ -ErrorAction Stop).Path } | Sort-Object -Unique) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            $good = $signature.Status -eq 'Valid' -and $signature.SignerCertificate.Thumbprint -eq $env:TEST_THUMBPRINT -and $signature.TimeStamperCertificate
+            Write-Output "$($signature.Status) $($signature.SignerCertificate.Subject) $file"
+            if (-not $good) { $bad++; Write-Output "::error::not signed by this run's certificate: $file" }
+          }
+          if ($bad) { throw "$bad programs are not signed as they should be" }
+      # The release must stop, and publish nothing, when the uninstaller cannot be signed.
+      - name: An uninstaller that cannot be signed stops the installer build
+        if: ${{ matrix.certificate == 'a test' }}
+        run: |
+          Remove-Item dist-desktop\*
+          $env:WINDOWS_SIGNING_PFX = $env:TEST_PFX
+          $env:WINDOWS_SIGNING_PASSWORD = 'wrong'
+          $said = python .github/scripts/windows_desktop_step.py "Installer" x64 2>&1 | Out-String
+          Write-Output $said
+          if ($LASTEXITCODE -eq 0) { throw "the build went on without a signature" }
+          if ($said -notmatch 'makensis failed') { throw "the build did not stop at the uninstaller" }
+          if (Test-Path dist-desktop\*.exe) { throw "an installer was left behind" }
+          exit 0

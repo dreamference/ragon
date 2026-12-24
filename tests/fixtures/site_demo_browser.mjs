@@ -36,7 +36,7 @@ function send(method, params = {}) {
   });
 }
 async function evaluate(expression) {
-  const result = await send("Runtime.evaluate", { expression, returnByValue: true });
+  const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   assert.equal(result.exceptionDetails, undefined, result.exceptionDetails?.exception?.description);
   return result.result.value;
 }

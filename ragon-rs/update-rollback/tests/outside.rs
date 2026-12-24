@@ -1,0 +1,219 @@
+//! What an updater that does not run through the record asks first (§1 of the spec).
+
+mod support;
+
+use ragon_update_rollback::{before_update, ignored, only_administrators_write};
+use std::fs;
+use support::{Machine, N1};
+
+fn refused(machine: &Machine) -> String {
+    match before_update(&machine.layout) {
+        Ok(_) => panic!("the update may go on"),
+        Err(why) => why,
+    }
+}
+
+/// The record as a crash in this state leaves it.
+fn leave_in(machine: &Machine, state: &str) {
+    let path = machine.layout.record();
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["state"] = state.into();
+    let busy = ["claimed", "held", "checking"].contains(&state);
+    record["operation"] = if busy {
+        "update".into()
+    } else {
+        serde_json::Value::Null
+    };
+    record["target"] = if busy {
+        record["installed"].clone()
+    } else {
+        serde_json::Value::Null
+    };
+    fs::write(path, record.to_string()).unwrap();
+}
+
+#[test]
+fn a_machine_without_a_record_updates_as_before_and_gets_no_file() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = Machine::open_at(root.path());
+    assert!(before_update(&machine.layout).unwrap().is_none());
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn an_unfinished_update_or_rollback_stops_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = Machine::new(root.path());
+    machine.update(true, N1).unwrap();
+    for (state, word) in [
+        ("claimed", "unfinished"),
+        ("held", "unfinished"),
+        ("checking", "unfinished"),
+        ("adopting", "restart this machine"),
+        ("leaving", "restart this machine"),
+        ("repair", "needs repair"),
+        // Finished, but the old paths are closed: only `ragon-rescue` may update.
+        ("stable", "set up on this machine"),
+    ] {
+        leave_in(&machine, state);
+        let before = machine.files();
+        let why = refused(&machine);
+        assert!(why.contains(word), "{state}: {why}");
+        assert_eq!(machine.files(), before, "{state}");
+    }
+    fs::write(machine.layout.record(), "{").unwrap();
+    assert!(refused(&machine).contains("cannot be read"));
+}
+
+#[test]
+fn one_update_at_a_time_where_the_set_up_was_undone() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = Machine::open_at(root.path());
+    fs::create_dir_all(&machine.layout.state).unwrap();
+    let first = before_update(&machine.layout).unwrap();
+    assert!(first.is_some());
+    assert!(refused(&machine).contains("another update or rollback is running"));
+    drop(first);
+    assert!(before_update(&machine.layout).unwrap().is_some());
+}
+
+/// A client's user cannot open the lock that an administrator made. No record: the update goes on.
+#[cfg(unix)]
+#[test]
+fn a_lock_that_this_user_may_not_open_does_not_stop_an_update() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let machine = Machine::open_at(root.path());
+    fs::create_dir_all(&machine.layout.state).unwrap();
+    let lock = machine.layout.state.join("update.lock");
+    fs::write(&lock, "").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::OpenOptions::new().write(true).open(&lock).is_ok() {
+        return; // root may open everything
+    }
+    assert!(before_update(&machine.layout).unwrap().is_none());
+}
+
+/// Tracker #1327: what somebody without administrator rights can write counts for nothing.
+#[test]
+fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = Machine::open_at(&root.path().canonicalize().unwrap());
+    let layout = &machine.layout;
+    assert_eq!(ignored(layout, only_administrators_write), None);
+    fs::create_dir_all(&layout.state).unwrap();
+    fs::write(layout.record(), "x").unwrap();
+    let why = ignored(layout, only_administrators_write).unwrap();
+    assert!(why.contains("without administrator rights"), "{why}");
+    assert_eq!(ignored(layout, |_| Ok(())), None);
+    // A user's own record in a folder that was closed later.
+    let why = ignored(layout, |path| {
+        if path.ends_with("record.json") {
+            Err("the record".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(why, Some("the record".into()));
+}
+
+/// Tracker #1327: a sandbox on Linux is a user namespace, where root's folders show the overflow owner.
+/// The test runs itself again in such a namespace.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_root_owns_counts_inside_a_user_namespace() {
+    use std::process::Command;
+    const INSIDE: &str = "RAGON_TEST_INSIDE_A_USER_NAMESPACE";
+    let name = "what_root_owns_counts_inside_a_user_namespace";
+    if let Some(users) = std::env::var_os(INSIDE) {
+        let bin = fs::canonicalize("/usr/bin").unwrap();
+        assert_eq!(only_administrators_write(&bin), Ok(()));
+        // With no user mapped, the folder of the test looks like root's too: the kernel tells no more.
+        if users == "own" {
+            let own = tempfile::tempdir_in("/var/tmp").unwrap();
+            assert!(only_administrators_write(own.path()).is_err());
+        }
+        return;
+    }
+    let inside = |users: &str, arguments: &[&str]| {
+        Command::new("unshare")
+            .args(arguments)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, users)
+            .output()
+            .unwrap()
+    };
+    let done = inside("none", &["--user"]);
+    assert!(done.status.success(), "{done:?}");
+    // Ubuntu may allow a namespace and forbid to map a user into it.
+    let mapped = ["--user", "--map-current-user"];
+    let allowed = Command::new("unshare").args(mapped).arg("true").status();
+    if allowed.is_ok_and(|status| status.success()) {
+        let done = inside("own", &mapped);
+        assert!(done.status.success(), "{done:?}");
+    }
+}
+
+/// The same with the access lists of the real `C:\ProgramData`, where every user may add a folder.
+#[cfg(windows)]
+#[test]
+fn a_new_folder_in_program_data_is_ignored_until_an_administrator_closes_it() {
+    let data = std::env::var_os("ProgramData").unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("ragon-test-")
+        .tempdir_in(data)
+        .unwrap();
+    let machine = Machine::open_at(root.path());
+    let layout = &machine.layout;
+    fs::create_dir_all(&layout.state).unwrap();
+    fs::write(layout.record(), "x").unwrap();
+    assert!(ignored(layout, only_administrators_write).is_some());
+    let icacls = |rights: &[&str]| {
+        std::process::Command::new("icacls")
+            .arg(root.path())
+            .args(rights)
+            .output()
+            .is_ok_and(|done| done.status.success())
+    };
+    // S-1-5-32-544: Administrators. Only an administrator can give a folder to them. What is inside
+    // inherits the new rights.
+    let administrators = "*S-1-5-32-544:(OI)(CI)F";
+    if icacls(&["/setowner", "*S-1-5-32-544", "/T"])
+        && icacls(&["/inheritance:r", "/grant:r", administrators])
+    {
+        assert_eq!(ignored(layout, only_administrators_write), None);
+        assert!(refused(&machine).contains("cannot be read"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_user_is_told_that_only_an_administrator_can_update() {
+    use ragon_update_rollback::{Folders, Installed, Layout, may_change};
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let client = root.path().join("client");
+    fs::create_dir_all(&client).unwrap();
+    let folders = Folders {
+        generations: root.path().join("generations"),
+        state: root.path().join("state"),
+    };
+    let installed = Installed {
+        client: Some(client),
+        ..Installed::default()
+    };
+    let layout = Layout::unix(&folders, &installed);
+    fs::create_dir_all(&layout.state).unwrap();
+    may_change(&layout).unwrap();
+    let lock = layout.state.join("update.lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o400)).unwrap();
+    // Root may open everything.
+    if fs::OpenOptions::new().write(true).open(&lock).is_err() {
+        assert!(
+            may_change(&layout)
+                .unwrap_err()
+                .contains("sudo ragon update")
+        );
+    }
+}

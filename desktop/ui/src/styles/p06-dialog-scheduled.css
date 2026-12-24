@@ -10,15 +10,27 @@ tr.unseen td:first-child { font-weight: 600; }
 .night-report { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 8px 14px; background: var(--panel); font-size: 13px; }
 /* Scheduled's unread count and Mark all as read, and its archive search (DESKTOP §16 B41). */
 .night-inbox-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.night-inbox-head .count { margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 500; }
+.night-inbox-head .count { margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 500; }
 tr.unseen td:first-child .link-button::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.archive-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: none; background: none; }
+.archive-toggle:hover:not(:disabled) { background: none; color: var(--text); }
+.archive-toggle[aria-expanded="false"] .icon-svg { transform: rotate(-90deg); }
 .night-archive input[type="search"] { width: 100%; margin: 4px 0 8px; }
 .settings-button { margin-top: 8px; }
 .dialog-backdrop { position: fixed; inset: 0; z-index: 30; background: var(--scrim); display: flex; align-items: flex-start; justify-content: center; padding-top: 10vh; }
-.dialog > header { display: flex; align-items: center; justify-content: space-between; }
-.dialog h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.dialog > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.dialog h2 { margin: 0; font-size: 18px; font-weight: 600; }
 .dialog h3 { margin: 16px 0 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .dialog fieldset { border: 1px solid var(--line); border-radius: var(--radius-md); margin: 0 0 10px; padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; }
 .dialog legend { padding: 0 4px; font-weight: 500; }
 .dialog label { display: flex; gap: 8px; align-items: center; }
-
+.automation-form-card { margin: 12px 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); display: flex; flex-direction: column; gap: 12px; }
+.automation-form-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.automation-time-inputs, .automation-add-cwd, .automation-bulk { display: inline-flex; align-items: center; gap: 6px; }
+.automation-projects { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.automation-project-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 12px; }
+.automation-permissions { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 12px; }
+.automation-permissions.elevated-risk { border-color: var(--danger); }
+.automation-error { color: var(--danger); font-size: 12px; margin: 4px 0 0; }
+.automation-tag { margin-left: 6px; }
+.automation-diff-stat { margin: 4px 0; white-space: pre-wrap; }

@@ -36,12 +36,22 @@ export interface AccountState {
   role: string | null;
   apiKey: boolean;
   error: string | null;
+  /** The primary at the remembered name shows another authority: the window asks once whether to trust it (pin.rs). */
+  replaced: { name: string; certificate: string } | null;
 }
 
 /** `ragon login status --json` asks the node once; a slow gate waits ten seconds. */
 const TIMEOUT_MS = 20_000;
 
 const str = (value: unknown): string | null => (typeof value === "string" ? value : null);
+
+/** A certificate's SHA-256 as `ragon login status --json` names it. */
+const FINGERPRINT = /^[0-9a-f]{64}$/;
+
+function replaced(value: unknown): AccountState["replaced"] {
+  const { name, certificate } = (value ?? {}) as Record<string, unknown>;
+  return typeof name === "string" && typeof certificate === "string" && FINGERPRINT.test(certificate) ? { name, certificate } : null;
+}
 
 /** The state's JSON: the last line of the output that is an object (a notice may come first). */
 export function parseState(stdout: string): AccountState {
@@ -70,6 +80,7 @@ export function parseState(stdout: string): AccountState {
     role: str(value.role),
     apiKey: value.apiKey === true,
     error: str(value.error),
+    replaced: replaced(value.replaced),
   };
 }
 
@@ -98,6 +109,24 @@ export const runRagon: Run = (ragon, args, env) =>
 /** The window's state: `ragon login status --json` in the app's language. */
 export async function accountState(ragon: string, locale: string, run: Run = runRagon, env: NodeJS.ProcessEnv = process.env): Promise<AccountState> {
   return parseState(await run(ragon, ["login", "status", "--json"], withLocale(env, locale)));
+}
+
+/**
+ * The user's yes to the primary that replaced the remembered one: the launcher keeps the pins, for
+ * this app, the editor and the terminal alike, and trusts the new one only while it still shows the
+ * certificate the question named. Resolves with whether it did, else its words.
+ */
+export async function trustPrimary(ragon: string | null, certificate: string, locale: string, run: Run = runRagon, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; message: string | null }> {
+  if (!ragon) return { ok: false, message: "ragon is not installed" };
+  if (!FINGERPRINT.test(certificate)) return { ok: false, message: "That is not a certificate's fingerprint." };
+  try {
+    await run(ragon, ["login", "--reset-pin", "--certificate", certificate], withLocale(env, locale));
+    return { ok: true, message: null };
+  } catch (error) {
+    // The launcher's reason is its last line; warnings of its start may come before it.
+    const said = (error instanceof Error ? error.message : String(error)).trim().split("\n").pop() ?? "";
+    return { ok: false, message: said.replace(/^Error: /, "") };
+  }
 }
 
 /**

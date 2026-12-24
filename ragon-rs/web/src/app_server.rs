@@ -32,6 +32,7 @@ use tokio::process::Child;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::sync::broadcast;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 
@@ -78,10 +79,8 @@ impl TestListener {
 pub const START_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// The `-c` settings of the shared server, before `app-server` (§6.4, A7). `code_mode_host` is the
-/// desktop app's; feedback and realtime conversation are the two requests that would reach the
-/// vendor from the server side, closed by config rather than by a frame filter (the front door
-/// copies frames unchanged). Realtime per thread is 1.0. The gate's unit
-/// (`dreamference/vllm_server/model_gate.py`, `APP_SERVER_SETTINGS`) passes the same list.
+/// desktop app's. The gate's unit (`dreamference/vllm_server/model_gate.py`,
+/// `APP_SERVER_SETTINGS`) passes the same list and can configure a local realtime provider.
 pub const SHARED_SETTINGS: [&str; 3] =
     ["features.code_mode_host=true", "feedback.enabled=false", "features.realtime_conversation=false"];
 
@@ -139,6 +138,8 @@ pub struct AppServer {
     launch: Launch,
     child: Mutex<Option<Running>>,
     stderr: broadcast::Sender<String>,
+    /// True once this process is stopping: nothing waits for a server, or starts one, any more.
+    stopping: watch::Sender<bool>,
 }
 
 /// Creates the socket's folder, private to the user: the app-server refuses a parent others could
@@ -164,7 +165,7 @@ pub fn default_socket(state_dir: &Path) -> PathBuf {
 /// folder. A second home on the node (a person's root, served by a `ragon web` of its own) must
 /// never reach the owner's app-server through the shared socket: it starts its own.
 pub fn socket_for(codex_home: &Path, home: &Path, state_dir: &Path) -> PathBuf {
-    if codex_home == home.join(".ragon") {
+    if ragon_automations_sched::host::is_owner_home(codex_home, home) {
         default_socket(state_dir)
     } else if cfg!(unix) {
         state_dir.join("run").join("app-server.sock")
@@ -221,7 +222,7 @@ pub async fn connect_loopback(endpoint: &Path) -> std::io::Result<WebSocketStrea
 impl AppServer {
     pub fn new(socket: PathBuf, launch: Launch) -> AppServer {
         let (stderr, _) = broadcast::channel(256);
-        AppServer { socket, launch, child: Mutex::new(None), stderr }
+        AppServer { socket, launch, child: Mutex::new(None), stderr, stopping: watch::Sender::new(false) }
     }
 
     pub fn socket(&self) -> &Path {
@@ -250,8 +251,17 @@ impl AppServer {
     }
 
     /// Connects, starting the server first when nothing answers. Returns the connection and
-    /// whether this call started the server.
+    /// whether this call started the server. Ends at once when [`Self::stop_child`] is called.
     pub async fn connect(&self) -> Result<(Upstream, bool), String> {
+        let mut stopping = self.stopping.subscribe();
+        tokio::select! {
+            biased;
+            _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => Err("ragon web is stopping".to_string()),
+            answer = self.connect_or_start() => answer,
+        }
+    }
+
+    async fn connect_or_start(&self) -> Result<(Upstream, bool), String> {
         if let Ok(upstream) = self.connect_once().await {
             return Ok((upstream, false));
         }
@@ -301,6 +311,7 @@ impl AppServer {
         command
             .args(server_args(&self.socket, &listen))
             .envs(self.launch.env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
+            .env("RAGON_SHARED_REALTIME_PORT", "0")
             .env("RUST_LOG", "warn")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -314,8 +325,10 @@ impl AppServer {
         Ok(Running { child, stderr })
     }
 
-    /// Stops a server this process started; one started elsewhere is left alone.
+    /// Stops a server this process started; one started elsewhere is left alone. A server still
+    /// waiting for its model holds `child` for up to [`START_TIMEOUT`], so the wait is ended first.
     pub async fn stop_child(&self) {
+        self.stopping.send_replace(true);
         if let Some(mut running) = self.child.lock().await.take() {
             let _ = running.child.kill().await;
         }
@@ -325,15 +338,37 @@ impl AppServer {
 /// Keeps the child's stderr, redacted at the writer (specs/DREAMFERENCE_LOGGING.md §7: the file,
 /// every tab and the exit message only ever see the masked line): appended to `log`, or written to
 /// this process's stderr when `log` is empty (supervised). Returns the last line.
+///
+/// With `[features] telemetry` on, read when the child starts, neither place gets the text
+/// (specs/DREAMFERENCE_OBSERVABILITY.md O4): one line with its size stands for each of the child's.
+/// The tabs and the exit message are shown, not stored, and stay as they are.
 pub async fn keep_stderr<R: tokio::io::AsyncRead + Unpin>(stderr: R, log: PathBuf, sender: broadcast::Sender<String>) -> Option<String> {
+    let content_free = ragon_log::telemetry::default_config().is_some_and(|config| ragon_log::telemetry::enabled_in(&config));
+    keep_stderr_as(stderr, log, sender, content_free).await
+}
+
+async fn keep_stderr_as<R: tokio::io::AsyncRead + Unpin>(
+    stderr: R,
+    log: PathBuf,
+    sender: broadcast::Sender<String>,
+    content_free: bool,
+) -> Option<String> {
     let to_stderr = log.as_os_str().is_empty();
-    let mut file = if to_stderr { None } else { tokio::fs::OpenOptions::new().create(true).append(true).open(&log).await.ok() };
+    let mut sizes = content_free.then(|| size_sink(&log));
+    let mut file = if to_stderr || content_free { None } else { tokio::fs::OpenOptions::new().create(true).append(true).open(&log).await.ok() };
     let redactor = ragon_log::Redactor::new(ragon_log::SECRETS_TXT, ragon_log::Env::from_system());
     let mut lines = tokio::io::BufReader::new(stderr).lines();
     let mut last = None;
     while let Ok(Some(line)) = lines.next_line().await {
+        if let Some(sink) = sizes.as_mut() {
+            use ragon_log::Sink as _;
+            let now = ragon_log::now_ms();
+            sink.write(ragon_log::Level::Info, &ragon_log::output_line(now, "app-server", line.len()), now);
+        }
         let line = redactor.redact(&line, true);
-        if to_stderr {
+        if content_free {
+            // Written above, as its size.
+        } else if to_stderr {
             eprintln!("app-server: {line}");
         } else if let Some(file) = file.as_mut() {
             let _ = file.write_all(format!("{line}\n").as_bytes()).await;
@@ -347,10 +382,51 @@ pub async fn keep_stderr<R: tokio::io::AsyncRead + Unpin>(stderr: R, log: PathBu
     last
 }
 
+/// Where the sizes of the child's lines go: the file `log` names, rotated, or this process's stderr.
+fn size_sink(log: &Path) -> ragon_log::ContentFree {
+    use ragon_log::{ContentFree, FileSink, JournaldSink, Rotation, Sink, StderrSink, under_journald};
+    let sink: Box<dyn Sink> = match (log.parent(), log.file_stem().and_then(|stem| stem.to_str())) {
+        (Some(dir), Some(stem)) => Box::new(FileSink::new(dir, stem, Rotation::default())),
+        _ if under_journald() => Box::new(JournaldSink),
+        _ => Box::new(StderrSink),
+    };
+    ContentFree::new("app-server", sink)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
+
+    /// Tracker #181: a child that prints the prompt, the code and the file of the shared vectors.
+    /// With telemetry on `app-server.log` has their sizes; off, the default, it is today's file.
+    #[tokio::test]
+    async fn the_childs_lines_are_kept_as_sizes_while_telemetry_is_on() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../vectors/logging/telemetry-v1.json")).unwrap();
+        let texts: Vec<&str> = vectors["content"].as_array().unwrap().iter().map(|c| c["input"].as_str().unwrap()).collect();
+        let printed = texts.join("\n") + "\n";
+        let words = ["marigold", "maple", "sequoia"];
+        for content_free in [true, false] {
+            let state = scratch(if content_free { "sizes" } else { "text" });
+            let log = state.join("app-server.log");
+            let (sender, mut tabs) = broadcast::channel(16);
+            let last = keep_stderr_as(printed.as_bytes(), log.clone(), sender, content_free).await;
+            assert_eq!(last.as_deref(), Some("\u{3c0}"));
+            assert_eq!(tabs.recv().await.unwrap(), printed.lines().next().unwrap());
+            let kept = std::fs::read_to_string(&log).unwrap();
+            let held: Vec<&str> = words.into_iter().filter(|word| kept.contains(word)).collect();
+            if content_free {
+                assert_eq!(held, Vec::<&str>::new(), "{kept}");
+                let sizes: Vec<&str> = kept.lines().filter_map(|line| line.split_once(" bytes=")).map(|(_, n)| n).collect();
+                assert_eq!(sizes, ["32", "9", "34", "27", "2"], "{kept}");
+                assert!(kept.lines().all(ragon_log::content_free), "{kept}");
+            } else {
+                assert_eq!((held, kept), (words.to_vec(), printed.clone()));
+            }
+            let _ = std::fs::remove_dir_all(state);
+        }
+    }
 
     static ENV: StdMutex<()> = StdMutex::new(());
 
@@ -395,6 +471,30 @@ mod tests {
         assert_eq!(socket_for(&own, home, &own.join("web")), default_socket(&own.join("web")));
         let theirs = socket_for(&other, home, &other.join("web"));
         assert!(theirs.starts_with(other.join("web").join("run")), "{theirs:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_reached_through_a_link_uses_the_shared_socket() {
+        let _env = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let (home, link) = (dir.path().join("user"), dir.path().join("link"));
+        std::fs::create_dir_all(home.join(".ragon")).unwrap();
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        let before = std::env::var_os("XDG_RUNTIME_DIR");
+        // SAFETY: `ENV` keeps the other tests that read this variable away.
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir.path().join("run")) };
+        let (own, linked) = (home.join(".ragon"), link.join(".ragon"));
+        let sockets = [(&own, &link), (&linked, &home), (&own, &home)].map(|(codex_home, home)| socket_for(codex_home, home, &codex_home.join("web")));
+        unsafe {
+            match before {
+                Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
+                None => std::env::remove_var("XDG_RUNTIME_DIR"),
+            }
+        }
+        for socket in sockets {
+            assert_eq!(socket, dir.path().join("run/ragon/app-server.sock"));
+        }
     }
 
     fn scratch_base_for(windows: bool, short_exists: bool, platform_tmp: PathBuf) -> PathBuf {
@@ -710,6 +810,39 @@ mod tests {
         let server = AppServer::new(root.join("s.sock"), launch("/bin/true", root.join("log")));
         server.stop_child().await;
         let _rx = server.stderr();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #1014: a server that waits for a loading model listens only minutes later. Stopping `ragon
+    /// web` meanwhile must not wait for it, and must take the server with it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_does_not_wait_for_a_server_that_is_still_starting() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("stopping");
+        let (script, pid_file) = (root.join("ragon"), root.join("pid"));
+        std::fs::write(&script, format!("#!/bin/sh\necho $$ > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 600\n", pid_file.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let server = std::sync::Arc::new(AppServer::new(root.join("run").join("s.sock"), launch(script.to_str().unwrap(), root.join("log"))));
+        let tab = tokio::spawn({
+            let server = server.clone();
+            async move { server.connect().await.map(|_| ()) }
+        });
+        let started = tokio::time::timeout(Duration::from_secs(20), async {
+            while !pid_file.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        started.await.expect("the server was started");
+        tokio::time::timeout(Duration::from_secs(10), server.stop_child()).await.expect("stops while the server is starting");
+        assert_eq!(tab.await.unwrap(), Err("ragon web is stopping".to_string()));
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let alive = std::process::Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap();
+        assert!(!alive.success(), "the server ended with it");
+        // A tab that reconnects while the process ends does not start another.
+        std::fs::remove_file(&pid_file).unwrap();
+        assert!(server.connect().await.is_err());
+        assert!(!pid_file.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 }

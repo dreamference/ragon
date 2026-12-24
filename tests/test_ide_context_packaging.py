@@ -20,9 +20,10 @@ def test_the_bundle_resolves_smol_toml_from_the_extension_install():
 
 @pytest.mark.skipif(
     not (VSCODE / "node_modules" / "esbuild").is_dir()
+    or not (ROOT / "desktop" / "ui" / "node_modules" / "vite").is_dir()
     or (ROOT / "desktop" / "electron" / "node_modules").exists()
     or not shutil.which("npm"),
-    reason="needs ide/vscode installed and desktop/electron NOT installed (a clean checkout)",
+    reason="needs ide/vscode and desktop/ui installed, desktop/electron NOT installed (a clean checkout)",
 )
 def test_npm_run_build_works_in_a_clean_checkout():
     r = subprocess.run(

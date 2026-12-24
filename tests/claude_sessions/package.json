@@ -1,0 +1,11 @@
+{
+  "name": "ragon-claude-sessions",
+  "private": true,
+  "description": "The vendor's released terminal client and Agent SDK, unmodified, for tests/test_gate_claude_sessions.py",
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.355",
+    "@anthropic-ai/claude-code": "2.1.355",
+    "playwright-core": "1.56.1"
+  }
+}

@@ -11,9 +11,10 @@ forge of record later never turns a mirror into a second writable forge.
 
 import json
 import os
-import tomllib
 from pathlib import Path
 from typing import Any, Final
+
+from dreamference import toml_reader
 
 # Forgejo's long-term-support line (v15, supported until 2027-07), rootless so the
 # data folder belongs to the node's own user. Pinned by the index digest, as every image
@@ -193,8 +194,8 @@ class ForgeSettings:
         except OSError:
             return True
         try:
-            table = tomllib.loads(text).get("forge", {})
-        except tomllib.TOMLDecodeError:
+            table = toml_reader.loads(text).get("forge", {})
+        except toml_reader.TOMLDecodeError:
             # A config TOML cannot parse still says what the owner switched: its line is read.
             return cls.written_switch(text.splitlines()) != TOML_FALSE
         return not (isinstance(table, dict) and table.get("enabled") is False)

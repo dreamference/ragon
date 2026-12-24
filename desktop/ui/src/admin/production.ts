@@ -1,15 +1,18 @@
 import policyFile from "../../../../ragon-rs/web/policy.json";
 import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
 import { catalogueText, type Area } from "./english";
+import { reported, WEB_HEADER, type Authority } from "./pages/nodes/authority/authority";
 import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
+import { POWER_ACTIONS, SERVER_RUNS_POWER } from "./pages/power/powerFlow";
 import { powerText } from "./pages/power/text";
 import { usageText } from "./pages/usage/text";
 import { settingsEn } from "./pages/settings/strings";
-import { POLICY as releasedPolicy } from "../../../shared/policy";
 import { placementText } from "./pages/placement/text";
 import { moveText } from "./pages/nodes/move/text";
 import { readMoveJob } from "./pages/nodes/move/moveFlow";
+import { tableText } from "./pages/nodes/table/text";
+import { pairingApi } from "./pages/nodes/pairing/api";
 import { en } from "./english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
 import { restRequest } from "./restRequest";
@@ -46,16 +49,18 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
+import { tagActions } from "./pages/dashboard/tagActions";
 import { jobsText } from "./pages/jobs/english";
 import {
   humanActionLabel,
+  isJobActive,
   NO_CANCEL_ACTIONS,
   parseJobRecord,
 } from "./pages/jobs/jobs";
 import type { Action, AskMode, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskCancelTarget, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
-import { ASK_ACTIONS_IN_APP } from "./askSwitch";
+import { ASK_ACTIONS_IN_APP, ASK_MODELS_CATALOGUE_IN_APP } from "./askSwitch";
 import { accountToken, AdminAnswerError, AskAdvisorError, AskModeUnknownError, InsecureOriginError, isAskActing } from "./transport";
-import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
+import { pairingRequest, sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
 registerKeysHelp(helpEn);
@@ -204,9 +209,20 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
     return v1Fetch(restRequest({ operation: "operationLog", node: fields.node, params: { id: fields.job }, inputs: { pageSize: 200, ...(typeof fields.after === "string" && { after: fields.after }) } }), token);
   }
 
+  if (type === "admin/v1/traces" && typeof fields.node === "string" && typeof fields.days === "number") {
+    return v1Fetch(restRequest({ operation: "localTraces", node: fields.node, inputs: { days: fields.days } }), token);
+  }
+
+  if (type === "admin/v1/trace" && typeof fields.node === "string" && typeof fields.trace === "string") {
+    return v1Fetch(restRequest({ operation: "localTrace", node: fields.node, params: { id: fields.trace } }), token);
+  }
+
   if (type === "admin/v1/cancel" && typeof fields.node === "string" && typeof fields.job === "string" && typeof fields.nonce === "string") {
     return v1Fetch(restRequest({ operation: "cancelOperation", node: fields.node, params: { id: fields.job }, nonce: fields.nonce }), token);
   }
+
+  const pairing = pairingRequest(type, fields);
+  if (pairing) return v1Fetch(pairing, token);
 
   if (type === "admin/v1/unlock") {
     const built = restRequest({ operation: "unlock", inputs: fields });
@@ -341,6 +357,17 @@ function decodeBase64Bytes(encoded: string): Uint8Array {
   return bytes;
 }
 
+// The page's own server names the address its certificate covers; the address the page was opened
+// with (a relay's, a forward's) is never used for it.
+export async function webAuthority(): Promise<Authority> {
+  const reply = await fetch("/ragon/v1/ca.pem", { cache: "no-store", redirect: "error" });
+  if (reply.status !== 200 && reply.status !== 404) throw new Error(en.failed);
+  return {
+    pem: reply.status === 200 ? await reply.text() : null,
+    web: reported(reply.headers.get(WEB_HEADER)),
+  };
+}
+
 async function webDownloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
   if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
   const token = await accountToken();
@@ -454,6 +481,8 @@ async function encodeInputs(inputs: Inputs, declaredInputs?: Record<string, stri
   })));
 }
 
+const HOST_NAME_RE = /^(?=.{1,253}$)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
+
 function nodesFrom(answer: ObjectValue): NodeInfo[] {
   if (!Array.isArray(answer.nodes)) throw new Error(en.failed);
   return answer.nodes.map(raw => {
@@ -466,6 +495,7 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
       name: node.name,
       ...(typeof answer.publicCertificateWarning === "string" && answer.publicCertificateWarning.length <= 1024
         ? { publicCertificateWarning: answer.publicCertificateWarning } : {}),
+      ...(typeof answer.publicPage === "string" && HOST_NAME_RE.test(answer.publicPage) ? { publicPage: answer.publicPage } : {}),
       state,
       ...(cap ? { hasSource: cap.hasSource, sources: { codex: cap.codex, desktop: cap.desktop } } : {}),
     };
@@ -500,6 +530,11 @@ const settingsActions: Action[] = [
 
 const nodePages: Action[] = [
   { id: "node.primary", area: "nodes", label: moveText.title, risk: "danger", inputs: {}, cuts: true, effect: () => moveText.title, command: () => "" },
+  { id: "fleet.nodes", area: "nodes", label: tableText.title, risk: "read", inputs: {}, effect: () => tableText.title, command: () => "" },
+  { id: "fleet.cap.set", area: "nodes", label: tableText.cap, risk: "change", inputs: { node: { label: en.node, kind: "pick:node.list" }, cap: { label: tableText.cap, kind: "int:1..100000?" } },
+    effect: (node, inputs) => tableText.capNode(String(inputs.node ?? node)), command: () => "" },
+  { id: "fleet.user-cap.set", area: "nodes", label: tableText.userCap, risk: "change", inputs: { cap: { label: tableText.userCap, kind: "int:1..100000?" } },
+    effect: () => tableText.userCap, command: () => "" },
   { id: "placement.show", area: "nodes", label: placementText["admin.placement.nodes"], risk: "read", inputs: {},
     effect: () => placementText["admin.placement.title"], command: () => "" },
   { id: "placement.set", area: "nodes", label: placementText["admin.placement.save"], risk: "change", inputs: {},
@@ -508,6 +543,8 @@ const nodePages: Action[] = [
     effect: (node, inputs) => placementText["admin.placement.drainConfirm"](String(inputs.name ?? node)), command: () => "" },
   { id: "node.undrain", area: "nodes", label: placementText["admin.placement.undrain"], risk: "risky", inputs: { name: { label: en.node, kind: "pick:node.list" } },
     effect: (node, inputs) => placementText["admin.placement.undrainConfirm"](String(inputs.name ?? node)), command: () => "" },
+  { id: "node.upgrade", area: "nodes", label: tableText.pair, risk: "change", inputs: { name: { label: en.node, kind: "pick:node.list" } },
+    effect: (node, inputs) => tableText.pairNode(String(inputs.name ?? node)), command: () => "" },
 ];
 
 const summary: Action = {
@@ -552,7 +589,7 @@ const backupActions: Action[] = [
   { id: "backup.restore", area: "backups", label: backupsText.restoreButton, risk: "danger",
     inputs: { backup: { label: backupsText.restore, kind: "pick:backup.list" },
       passphrase: { label: backupsText.restorePassphrase, kind: "secret?" } },
-    effect: (node, inputs) => backupsText.restoreEffect(String(inputs.backup), node), command: () => "" },
+    effect: (node, inputs) => `${backupsText.restoreEffect(String(inputs.backup), node)} ${backupsText.restorePrimary}`, command: () => "" },
 ];
 
 const accountsActions: Action[] = [
@@ -735,12 +772,12 @@ const families: Readonly<Record<string, Area>> = {
   adapter: "adapters", gmail: "mail", index: "mail",
 };
 // The dedicated Power page owns the helper and running-job checks for these actions.
-const powerIds = new Set(["node.reboot", "node.shutdown"]);
+const powerIds = POWER_ACTIONS;
 
 // Identify the affected object for the confirmation button. The step-up proof belongs to the selected node.
 const subjectFields: Record<string, string> = {
   "node.remove": "name", "node.promote": "name", "node.power-cycle": "name", "node.start": "name", "node.stop": "name",
-  "node.drain": "name", "node.undrain": "name", "node.balancer.add": "name", "node.balancer.remove": "name",
+  "node.drain": "name", "node.undrain": "name", "node.upgrade": "name", "node.balancer.add": "name", "node.balancer.remove": "name",
   "node.cancel": "job", "node.migrate": "secondary", "node.primary": "primaryId", "remote.revoke": "peer",
   "adapter.remove": "name", "signal.remove": "name", "signal.stop": "name", "signal.trust": "identity",
   "chat.telegram.remove": "id", "update.roll": "nodes", "update.rollback": "nodes", "update.restart": "which",
@@ -751,17 +788,20 @@ function formatChoices(value: string | string[], choiceLabel = (item: string) =>
   return Array.isArray(value) ? value.map(choiceLabel).join(", ") : choiceLabel(value);
 }
 
-/**
- * The catalogue forms the Ask reference registers as page controls. The shell renders every offered catalogue form,
- * but only these are the box's destinations and proposals so far: the Nodes area's remove dialog (RQ-44.1), which
- * the spec §18.3 cases propose with a typed name and step-up. Without it the reference said no page presents
- * `node.remove`, and the box only explained the command.
- */
-export const ASK_CATALOGUE_FORMS: readonly string[] = ["node.remove"];
+/** Catalogue forms that are always Ask destinations: the Nodes area's remove dialog (RQ-44.1) and the Models
+ * area's main-model picker (spec §18.3 row 33). */
+const ASK_CATALOGUE_FORMS: ReadonlySet<string> = new Set(["node.remove", "main-model.set"]);
+
+export const askCatalogueFormIsTarget = (action: Pick<Action, "id" | "area">): boolean =>
+  ASK_CATALOGUE_FORMS.has(action.id) || (action.area === "models" && ASK_MODELS_CATALOGUE_IN_APP);
 
 /** The registered catalogue forms as the shell builds them from the released catalogue. */
-export const askCatalogueForms = (): Action[] => catalogueForms(
-  Object.fromEntries(ASK_CATALOGUE_FORMS.map(id => [id, { risk: POLICY.adminActions.actions[id].risk }])), [], []);
+export const askCatalogueForms = (): Action[] =>
+  catalogueForms(POLICY_ACTIONS, presentedActions(), []).filter(askCatalogueFormIsTarget);
+
+/** Models catalogue controls require the action to be offered by the selected node. */
+export const isModelsCatalogueAction = (id: string): boolean =>
+  families[id.split(".", 1)[0]] === "models" && !presentedActions().some(action => action.id === id);
 
 function catalogueForms(offered: ObjectValue, presented: Action[], nodes: NodeInfo[]): Action[] {
   const nodeNames = new Map(nodes.map(node => [node.id, node.name]));
@@ -830,7 +870,7 @@ function catalogueForms(offered: ObjectValue, presented: Action[], nodes: NodeIn
 }
 
 // Reads a locked page parks once however often they are asked; a change or a password is never merged.
-const PARKED_READ = /^admin\/(?:v1\/operations?|nodes|catalogue|pick)$/;
+const PARKED_READ = /^admin\/(?:v1\/(?:operations?|traces?)|nodes|catalogue|pick)$/;
 function coalesceLockKey(message: AdminMessage): string | null {
   return PARKED_READ.test(message.type) ? JSON.stringify(message) : null;
 }
@@ -839,6 +879,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   // Ask's mode on the node (`askMode` on the nodes answer): read at connect and before a review card sends;
   // any `ask_advisor` refusal also says the node is an advisor. Unknown is `advisor` (fail closed).
   let askMode: AskMode = "advisor";
+  // The browser reads the public files and downloads itself; the app asks its bridge.
+  const inBrowser = sendRaw === webAdminMessage;
   const askModeListeners = new Set<() => void>();
   const setAskMode = (next: AskMode) => {
     if (askMode === next) return;
@@ -859,6 +901,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   let inventory: ObjectValue = { primary: "primary", nodes: [] };
   let nodes: NodeInfo[] = [{ id: "primary", name: "Primary", state: "unknown" }];
   let primary = "primary";
+  let telemetry = false;
   let actions: ObjectValue = {};
   let available: Action[] = [];
   let bootstrapPending = false;
@@ -900,20 +943,35 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     }
     return lines;
   };
-  // `before`: the jobs known when the list was asked for; one started since is newer than the list, not gone from it.
-  const ingestJobs = (rawList: unknown, scopedNode?: string, before?: ReadonlySet<string>) => {
+  // What the page knows of a job may be newer than an answer that arrives: the page started or cancelled it,
+  // or read it, after that answer was asked for. Every question and every such event takes the next number.
+  let moment = 0;
+  const knownAt = new Map<string, number>();
+  const know = (job: Job, at = ++moment) => {
+    jobs.set(job.id, job);
+    knownAt.set(job.id, Math.max(at, knownAt.get(job.id) ?? 0));
+  };
+  const newerThan = (id: string, asked: number) => (knownAt.get(id) ?? 0) > asked;
+  // An answer asked for before the page knew that the job had ended cannot make it run again.
+  const outdated = (answer: Job, asked: number) => {
+    const held = jobs.get(answer.id);
+    return held !== undefined && newerThan(held.id, asked) && isJobActive(answer.state) && !isJobActive(held.state);
+  };
+  // `asked`: the number taken when the list was asked for.
+  const ingestJobs = (rawList: unknown, scopedNode: string, asked: number) => {
     if (!Array.isArray(rawList)) return;
     const seen = new Set<string>();
     for (const item of rawList) {
       const parsed = parseJobRecord(item, resolveActionLabel, (item && typeof item === "object" && typeof (item as ObjectValue).id === "string") ? jobs.get(String((item as ObjectValue).id)) : undefined);
       if (!parsed) continue;
       seen.add(parsed.id);
-      jobs.set(parsed.id, parsed);
+      if (!outdated(parsed, asked)) know(parsed, asked);
     }
     for (const [id, existing] of jobs) {
-      if (scopedNode && existing.node !== scopedNode) continue;
-      if (!seen.has(id) && existing.state !== "cancelling" && (!before || before.has(id))) {
+      if (existing.node !== scopedNode) continue;
+      if (!seen.has(id) && existing.state !== "cancelling" && !newerThan(id, asked)) {
         jobs.delete(id);
+        knownAt.delete(id);
       }
     }
     notifyJobs();
@@ -955,24 +1013,28 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     inventory = nextInventory;
     nodes = nextNodes;
     setAskMode(nextInventory.askMode === "acting" ? "acting" : "advisor");
+    telemetry = nextInventory.telemetry === true;
     primary = nextNodes.some(node => node.id === nextInventory.primary)
       ? String(nextInventory.primary)
       : nextNodes[0].id;
     actions = object(nextCatalogue.actions);
-    available = [...presentedActions(), ...(accounts ? [adminKeyMintAction] : [])].filter(
-      action => Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk,
+    available = [...presentedActions(), ...tagActions, ...(accounts ? [adminKeyMintAction] : [])].filter(
+      action => Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk
+        && (SERVER_RUNS_POWER || !powerIds.has(action.id)),
     );
     available.push(...catalogueForms(actions, available, nextNodes));
     for (const node of nextNodes) {
       const seeded = capabilityFromNode(node);
       if (seeded) nodeSources.set(node.id, seeded);
     }
+    available = available.map(action => ({ ...action, accepts: Object.keys(object(actions[action.id]).inputs ?? {}) }));
     // A locked box answers 423 to any Admin read: one list of the primary's operations tells at load.
     const hasOperations =
       nextCatalogue.messages !== null &&
       typeof nextCatalogue.messages === "object" &&
       !Array.isArray(nextCatalogue.messages) &&
       Object.hasOwn(nextCatalogue.messages, "admin/v1/operations");
+    const asked = ++moment;
     if (hasOperations) await send({ type: "admin/v1/operations", node: primary })
       .then(reply => {
         if (reply.status === 423) {
@@ -983,7 +1045,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
           ingestJobs(((reply.body as ObjectValue).items as unknown[]).map(item => {
             const operation = object(item);
             return { ...operation, state: operation.state === "succeeded" ? "done" : operation.state };
-          }), primary);
+          }), primary, asked);
         }
       })
       .catch(() => {});
@@ -1156,7 +1218,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
             nextStateRaw === "cancelled"
           ? nextStateRaw
           : "cancelled";
-    jobs.set(id, { ...latest, state: nextState, cancelError: undefined });
+    know({ ...latest, state: nextState, cancelError: undefined });
     notifyJobs();
   };
 
@@ -1167,6 +1229,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     get primary() {
       return primary;
     },
+    pairing: accounts ? pairingApi(send, () => primary) : undefined,
     sourceCapability: node => nodeSources.get(node) ?? null,
     watchSourceCapability(listener) {
       sourceListeners.add(listener);
@@ -1185,8 +1248,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id) || node === primary)
-      && (!["node.drain", "node.undrain"].includes(action.id) || !releasedPolicy.adminActions.actions[action.id]?.planned)
+    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
+      && (!["node.drain", "node.undrain"].includes(action.id) || !object(actions[action.id]).planned)
       && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     adminKeyGrants: scope => Object.entries<AdminRoute>(ADMIN_ROUTES).filter(([id, route]) => {
       if (route.binding !== "catalogue" || !route.scope || !Object.hasOwn(actions, id)) return false;
@@ -1293,7 +1356,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       if (body.ok !== true) {
         if (typeof body.id === "string" && JOB_ID_RE.test(body.id) && typeof body.state === "string" && Array.isArray(body.children)) {
           const label = request.action;
-          jobs.set(body.id, { id: body.id, node: request.node, label, state: "running", log: [] });
+          know({ id: body.id, node: request.node, label, state: "running", log: [] });
           return { job: body.id, summary: en.started };
         }
         if (typeof body.summary === "string" && typeof body.changed === "boolean") {
@@ -1308,7 +1371,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       if (typeof body.job === "string") {
         const label = resolveActionLabel(request.action);
         const existing = jobs.get(body.job);
-        jobs.set(body.job, {
+        know({
           id: body.job,
           node: request.node,
           action: request.action,
@@ -1326,7 +1389,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       const once = onceValues(request, result.once);
       return {
         summary: typeof result.summary === "string" ? result.summary : "",
-        ...(object(actions[request.action]).risk === "read" && result.fields != null ? { fields: object(result.fields) } : {}),
+        ...((object(actions[request.action]).risk === "read" || request.action === "placement.set") && result.fields != null ? { fields: object(result.fields) } : {}),
         ...(once && Object.keys(once).length ? { once } : {}),
       };
     },
@@ -1351,6 +1414,9 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       }
       throw Error(en.failed);
     },
+    telemetry: () => telemetry,
+    traces: async days => successful(await call({ type: "admin/v1/traces", node: primary, days })),
+    trace: async id => successful(await call({ type: "admin/v1/trace", node: primary, trace: id })),
     jobs: node => [...jobs.values()].filter(job => job.node === node),
     watchJobs(listener) {
       jobListeners.add(listener);
@@ -1362,8 +1428,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       let failure: unknown;
       for (const node of targetNode !== undefined ? [targetNode] : nodes.map(item => item.id)) {
         try {
-          const before = new Set(jobs.keys());
-          ingestJobs(await listOperations(node), node, before);
+          const asked = ++moment;
+          ingestJobs(await listOperations(node), node, asked);
         } catch (error) {
           failure ??= error;
         }
@@ -1377,14 +1443,19 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       if (!JOB_ID_RE.test(id)) return jobs.get(id) ?? null;
       // v1 reads an operation under its node: the job's own when this page knows it, else the primary's.
       const node = jobs.get(id)?.node ?? primary;
+      const asked = ++moment;
       const body = successful(await call({ type: "admin/v1/operation", node, job: id }));
       // A log that cannot be read (an older box) leaves the lines already shown; the record still counts.
       const log = await readLog(node, id).catch(() => undefined);
       const parsed = parseJobRecord({ ...body, state: body.state === "succeeded" ? "done" : body.state, ...(log && { log }) }, resolveActionLabel, jobs.get(id));
-      if (!parsed) return jobs.get(id) ?? null;
-      jobs.set(id, parsed);
+      const held = jobs.get(id);
+      if (!parsed) return held ?? null;
+      // The log is read after the state, so its lines count also when the state is outdated.
+      const read = held && outdated(parsed, asked) ? { ...held, log: parsed.log } : parsed;
+      const job: Job = log && !isJobActive(read.state) ? { ...read, wholeLog: true } : read;
+      know(job, asked);
       notifyJobs();
-      return parsed;
+      return job;
     },
     cancelJob,
     cancel(id) {
@@ -1493,11 +1564,17 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       const body = successful(reply);
       return parseOperationStatus(body.job ?? body);
     },
+    async authority(): Promise<Authority> {
+      if (inBrowser) return webAuthority();
+      const body = successful(await send({ type: "admin/public/authority" }));
+      if (body.ok !== true || (body.pem !== null && typeof body.pem !== "string")) throw new Error(en.failed);
+      return { pem: body.pem, web: reported(body.web) };
+    },
     async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
       known(node);
       if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
       // The page's own send, not the wrapper above: the browser downloads over its own route.
-      if (sendRaw === webAdminMessage) {
+      if (inBrowser) {
         return webDownloadBundle(node, jobId);
       }
       const body = successful(await send({ type: "admin/bundleDownload", node, job: jobId }));

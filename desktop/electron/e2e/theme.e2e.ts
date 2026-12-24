@@ -71,10 +71,10 @@ test("a stored Dark from the first paint, System following the system, the choic
     // Before the page's script has run, the preload has set it from the window's arguments.
     await page.waitForLoadState("domcontentloaded");
     expect(await shownTheme(page)).toBe("dark");
-    expect(await windowBackground(app)).toBe("#212121");
+    expect(await windowBackground(app)).toBe("#181818");
     expect(await app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe("dark");
     await page.locator(".thread", { hasText: "GB10" }).waitFor({ timeout: 30_000 });
-    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(33, 33, 33)");
+    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(24, 24, 24)");
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe("dark");
 
     // System: the system's theme, live, whichever way it turns.
@@ -86,7 +86,7 @@ test("a stored Dark from the first paint, System following the system, the choic
     expect(await windowBackground(app)).toBe("#ffffff");
     await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = "dark"; });
     await expect.poll(() => shownTheme(page)).toBe("dark");
-    expect(await windowBackground(app)).toBe("#212121");
+    expect(await windowBackground(app)).toBe("#181818");
 
     // Light, whatever the system says; kept for the next start.
     await chooseTheme(page, "Light");
@@ -105,7 +105,7 @@ test("a stored Dark from the first paint, System following the system, the choic
     await chooseTheme(page, "Dark");
     await expect.poll(() => shownTheme(page)).toBe("dark");
     await expect.poll(() => shownTheme(popout)).toBe("dark");
-    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((window) => window.getBackgroundColor().toLowerCase()))).toEqual(["#212121", "#212121"]);
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((window) => window.getBackgroundColor().toLowerCase()))).toEqual(["#181818", "#181818"]);
   } finally {
     await close();
   }
@@ -222,7 +222,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Appearance" }).click();
       await shoot("settings-appearance");
       await page.keyboard.press("Escape");
-      expect(await windowBackground(app)).toBe(theme === "dark" ? "#212121" : "#ffffff");
+      expect(await windowBackground(app)).toBe(theme === "dark" ? "#181818" : "#ffffff");
     } finally {
       await close();
     }

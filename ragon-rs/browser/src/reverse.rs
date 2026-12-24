@@ -175,7 +175,12 @@ where
 pub fn attach_route_browser(home: std::path::PathBuf, requirements: std::path::PathBuf) -> impl LocalBrowser {
     client_browser(home, requirements,
         || crate::attach::session_is_interactive(|key| std::env::var_os(key)),
-        crate::origins::resolve_airgap_level)
+        crate::origins::resolve_airgap_level,
+        || {
+            let profile_home = ragon_airgapped::home_dir().ok_or_else(|| std::io::Error::other("client home unavailable"))?;
+            crate::attach::attach(&crate::attach::AttachOptions::for_home(&profile_home))
+                .map(|browser| browser.runtime).map_err(std::io::Error::other)
+        })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -183,9 +188,11 @@ fn client_browser(
     home: std::path::PathBuf, requirements: std::path::PathBuf,
     attended: impl Fn() -> bool + Send + Sync,
     airgap: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync + 'static,
+    launch: impl Fn() -> std::io::Result<crate::read_tools::BrowserRuntime> + Send + Sync + 'static,
 ) -> impl LocalBrowser {
     use crate::read_tools::{BrowserDispatcher, BrowserSession, ConfigNavigationGate};
     let reader = Arc::new(airgap);
+    let launch = Arc::new(launch);
     let nav_reader = Arc::clone(&reader);
     let (config_home, config_reqs) = (home.clone(), requirements.clone());
     ClientBrowser {
@@ -195,12 +202,9 @@ fn client_browser(
         create: move || -> Arc<ClientDispatch> {
             let reader = Arc::clone(&nav_reader);
             let gate = ConfigNavigationGate::with_airgap_reader(home.clone(), requirements.clone(), move |t| reader(t));
-            let session = BrowserSession::with_launcher(|_| {
-                let profile_home = ragon_airgapped::home_dir().ok_or_else(|| std::io::Error::other("client home unavailable"))?;
-                crate::attach::attach(&crate::attach::AttachOptions::for_home(&profile_home))
-                    .map(|browser| browser.runtime).map_err(std::io::Error::other)
-            })
-            .with_user_rules_from_config(&home, &requirements);
+            let launch = Arc::clone(&launch);
+            let session = BrowserSession::with_launcher(move |_| launch())
+                .with_user_rules_from_config(&home, &requirements);
             let dispatcher = BrowserDispatcher::with_session_and_gate(home.clone(), session, gate);
             Arc::new(crate::mcp::dispatch_session(home.clone(), requirements.clone(), Arc::new(dispatcher)))
         },
@@ -709,6 +713,41 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn browser_user_rules_mask_a_saved_card_value_on_the_reverse_route() {
+        use crate::act_tools::tests::{CARD_PAGE, assert_saved_card_visibility, saved_card_browser};
+        struct Deny(Arc<Mutex<Vec<String>>>);
+        impl Approver for Deny {
+            fn ask(&self, prompt: &ApprovalPrompt) -> Outcome {
+                self.0.lock().unwrap().push(prompt.message().to_owned());
+                Outcome::Denied(DenyReason::Declined)
+            }
+        }
+        for rules in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            if rules {
+                std::fs::write(home.path().join("config.toml"), "[features]\nbrowser_user_rules = true\n").unwrap();
+            }
+            let browser = client_browser(home.path().to_path_buf(), home.path().join("requirements.toml"),
+                || true, |_| ragon_airgapped::Level::Off, || Ok(saved_card_browser()));
+            let prompts = Arc::new(Mutex::new(Vec::new()));
+            let host = ReverseHost::new(browser, Deny(prompts.clone()));
+            let epoch = host.attach("s1").unwrap();
+            let mut calls = 0;
+            let mut call = |tool: &'static str, arguments: Value| {
+                calls += 1;
+                let mut frame = req(epoch, &format!("c{calls}"), tool);
+                frame["arguments"] = arguments;
+                let reply = host.handle(&frame);
+                (reply["text"].as_str().unwrap().to_owned(), std::mem::take(&mut *prompts.lock().unwrap()))
+            };
+            let (opened, asked) = call("browser_open", json!({"url": CARD_PAGE}));
+            assert!(asked.is_empty(), "{asked:?}, {opened}");
+            assert_saved_card_visibility(rules, call);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn client_policy_precedes_real_dispatch_and_detach_revokes_the_call() {
         use std::sync::atomic::AtomicBool;
         let home = tempfile::tempdir().unwrap();
@@ -723,7 +762,7 @@ mod tests {
         }, {
             let gap = isolated.clone();
             move |_| if gap.load(Ordering::SeqCst) { ragon_airgapped::Level::On } else { ragon_airgapped::Level::Off }
-        });
+        }, || Err(std::io::Error::other("no browser in this test")));
         let asked = Arc::new(AtomicUsize::new(0));
         let host = ReverseHost::new(browser, Answer { asked: asked.clone(), outcome: Outcome::Denied(DenyReason::Declined), on_ask: Mutex::new(None) });
         let epoch = host.attach("s1").unwrap();

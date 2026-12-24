@@ -1,7 +1,8 @@
 """The node's own sandbox for a cloud task on macOS and Windows (RS-1, RS-7).
 
 Linux nodes use a container (`cloud_task_sandbox`). macOS runs the task under a Seatbelt profile
-generated per task; Windows runs it under Ragon's unelevated Windows sandbox. Both fail closed: a
+generated per task; Windows runs it under Ragon's unelevated Windows sandbox. Both are refused until
+proven (the flags below), and both fail closed: a
 platform without a sandbox, a missing tool or a path that cannot be passed safely is an error, never
 a command run without its sandbox.
 """
@@ -31,10 +32,12 @@ MACH_SERVICES: Final[tuple[str, ...]] = (
     "com.apple.logd", "com.apple.trustd",
     "com.apple.system.logger", "com.apple.bsd.dirhelper",
 )  # fmt: skip
-# No keychain service (`com.apple.SecurityServer`): a task has no use for the user's keychain.
+# No keychain service (`com.apple.SecurityServer`), and no `security` tool, which lists the user's
+# keychains without that service: a task has no use for the user's keychain.
 # Homebrew's own data (databases, caches, logs of the services it runs) stays unreadable; its
 # programs and libraries stay readable.
 UNREADABLE: Final[tuple[str, ...]] = ("/opt/homebrew/var",)
+KEYCHAIN_TOOL: Final[str] = "/usr/bin/security"
 MAX_PORT: Final[int] = 65535
 DEL: Final[str] = "\x7f"
 DARWIN: Final[str] = "darwin"
@@ -43,7 +46,12 @@ RAGON_NAME: Final[str] = "ragon"
 # Flipped only in a commit that carries the recorded Windows network-denial proof (a box row); a
 # caller's `verified=True` alone never enables the Windows sandbox.
 WINDOWS_NETWORK_DENIAL_PROVEN: Final[bool] = False
+# Flipped only in a commit that carries a passing macOS proof of the profile: what a task cannot
+# read, write or reach, including its own two folders being moved between steps.
+MACOS_SANDBOX_PROVEN: Final[bool] = False
 WINDOWS_ENV: Final[tuple[str, ...]] = ("SystemRoot", "ComSpec", "PATHEXT")
+# `/` itself (the names in it, nothing below) must be readable: from macOS 27 no program starts
+# without it.
 SEATBELT: Final[str] = (
     """(version 1)
 (deny default)
@@ -58,6 +66,7 @@ SEATBELT: Final[str] = (
     + "".join(f'  (global-name "{name}")\n' for name in MACH_SERVICES)
     + """)
 (allow file-read-metadata)
+(allow file-read* (literal "/"))
 (allow file-read*
 """
     + "".join(f'  (subpath "{path}")\n' for path in SYSTEM_READ)
@@ -67,6 +76,7 @@ SEATBELT: Final[str] = (
 (deny file-write-unlink file-write-create (literal (param "WORK")) (literal (param "HOME")))
 """
     + "".join(f'(deny file-read* (subpath "{path}"))\n' for path in UNREADABLE)
+    + f'(deny process-exec (literal "{KEYCHAIN_TOOL}"))\n'
     + """(deny network*)
 """
 )
@@ -158,6 +168,12 @@ def check_host_tool(platform: str, ragon: str) -> None:
         valid = ragon == RAGON_NAME or (posix.is_absolute() and bool(posix.name))
     if not valid:
         raise SandboxUnavailableError("The configured task tool is not a local executable path.")
+
+
+def check_mac_sandbox() -> None:
+    """Refuse a macOS task while its sandbox has no passing proof."""
+    if not MACOS_SANDBOX_PROVEN:
+        raise SandboxUnavailableError("The macOS sandbox is not proven yet.")
 
 
 def check_windows_sandbox(ragon: str, profile: str, verified: bool) -> None:

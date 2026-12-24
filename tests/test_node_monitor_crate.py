@@ -34,9 +34,9 @@ def test_the_binary_is_in_the_branded_build_list_and_the_release():
     assert "ragon-delegate ragon-node-monitor " in installer
     update = (REPO / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
     assert "MONITOR_COMMAND," in update
-    # The expected asset list and the non-Linux skip name it too (a 7-element list does not compile).
+    # The expected asset list and the non-Linux skip name it too (a shorter list does not compile).
     assert '"ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string()' in update
-    assert "[String; 8]" in update
+    assert "[String; 10]" in update
     assert re.search(r"\| MONITOR_COMMAND\s*\| AUTOMATIONS_RUNNER_COMMAND", update)
 
 
@@ -58,6 +58,7 @@ def test_the_binary_names_no_host_but_loopback():
 def test_the_crates_versions_are_the_codex_workspaces():
     deps = tomllib.loads((CRATE / "Cargo.toml").read_text(encoding="utf-8"))["dependencies"]
     assert deps.pop("ragon-monitor") == {"path": "../monitor"}
+    assert deps.pop("ragon-log") == {"path": "../log"}
     workspace = REPO / "codex" / "codex-rs" / "Cargo.toml"
     if not workspace.exists():  # the submodule is not checked out
         return

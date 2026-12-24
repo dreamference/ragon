@@ -159,7 +159,7 @@ export function FileView(props: FileViewProps) {
         ) : editable && loaded.status === "text" ? (
           <button className="link-button" onClick={beginEdit}>Edit</button>
         ) : null}
-        <button className="icon" title="Read the file again" aria-label="Reload the file" disabled={edit !== null} onClick={() => void load()}><Icon name="undo" size={13} /></button>
+        <button className="icon" title="Read the file again" aria-label="Reload the file" disabled={edit !== null} onClick={() => void load()}><Icon name="undo" size={14} /></button>
       </div>
       {edit && conflict !== null ? (
         <div className="notice" role="group" aria-label="File changed on disk">

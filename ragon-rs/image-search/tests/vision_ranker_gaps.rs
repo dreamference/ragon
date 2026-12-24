@@ -160,3 +160,13 @@ fn an_unreachable_server_keeps_the_given_order() {
     assert_eq!(ranker.rank("q", &[vec![1], vec![2]]), [0, 1]);
     assert_eq!(ranker.rank("q", &[]), Vec::<usize>::new());
 }
+
+#[test]
+fn the_completion_reply_limit_keeps_the_given_order_when_exceeded() {
+    let mut body = answer("[1]");
+    let limit = 64 * 1024;
+    body.push_str(&" ".repeat(limit - body.len()));
+    assert_eq!(rank_with("200 OK", &body, 2).0, [1]);
+    body.push(' ');
+    assert_eq!(rank_with("200 OK", &body, 2).0, [0, 1]);
+}

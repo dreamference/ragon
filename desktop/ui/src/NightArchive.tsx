@@ -5,6 +5,7 @@
 import { Fragment, useEffect, useState } from "react";
 
 import * as bridge from "./bridge";
+import { Icon } from "./icons";
 import { renderMarkdown } from "./markdown";
 import { NightRunDetails } from "./NightRunDetails";
 
@@ -15,23 +16,27 @@ const SEARCH_PAUSE = 250;
 
 export function NightArchive(props: { notice: (error: unknown) => void; onOpenThread?: (threadId: string) => void }) {
   const { notice } = props;
+  /** Closed until its row is clicked: the page is about what runs now. */
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<Found | null>(null);
   const [run, setRun] = useState<string | null>(null);
   const [report, setReport] = useState<{ name: string; text: string | null } | null>(null);
   useEffect(() => {
+    if (!open) return;
     let current = true;
     const timer = setTimeout(() => {
       bridge.night.archive(query.trim()).then((answer) => { if (current) setFound(answer); }).catch((error) => { if (current) setFound({ tasks: [], reports: [] }); notice(error); });
     }, query ? SEARCH_PAUSE : 0);
     return () => { current = false; clearTimeout(timer); };
-  }, [query]);
+  }, [open, query]);
   const name = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
   const day = (file: string) => file.replace(/\.md$/, "");
 
   return (
     <section className="night-archive" aria-label="Archive">
-      <h3>Archive</h3>
+      <h3><button className="archive-toggle" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="chevronDown" size={16} />Archive</button></h3>
+      {open ? <>
       <p className="planned-note">Runs and reports older than a few weeks, moved here by <code>ragon-admin night archive</code>; their branches stay.</p>
       <input type="search" value={query} placeholder="Search the archive" aria-label="Search the archive" onChange={(event) => setQuery(event.target.value)} />
       {found === null ? null : found.tasks.length === 0 && found.reports.length === 0 ? (
@@ -69,6 +74,7 @@ export function NightArchive(props: { notice: (error: unknown) => void; onOpenTh
           </tbody>
         </table>
       )}
+      </> : null}
     </section>
   );
 }

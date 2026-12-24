@@ -264,12 +264,17 @@ class AdminEnterpriseSettings:
 
     @classmethod
     def unlock(
-        cls, state: AccountsEnterpriseStore, admin: str, inputs: Mapping[str, Any]
+        cls,
+        state: AccountsEnterpriseStore,
+        admin: str,
+        inputs: Mapping[str, Any],
+        *,
+        shared_throttle: bool = False,
     ) -> dict[str, Any]:
         """`node.user.unlock`: clears an account's sign-in lock (§6.1)."""
         name = str(inputs.get("name") or "")
         if name.lower() not in {user["username"].lower() for user in state.accounts.list_users()}:
             raise EnterpriseError("no-account", TEXT["no_account"].format(name=name))
         del admin  # the unlock writes its own journal line
-        AccountsUnlocks(state.accounts).record(name)
+        AccountsUnlocks(state.accounts).record(name, shared_throttle=shared_throttle)
         return cls.done(TEXT["unlocked"].format(name=name))

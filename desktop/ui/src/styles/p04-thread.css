@@ -1,18 +1,18 @@
 .turn { margin-bottom: 28px; }
 .item { margin: 8px 0; }
-.item.agent, .item.plan { font-size: var(--size-prose); line-height: 1.62; }
-.item.user { white-space: pre-wrap; background: var(--accent-soft); border-radius: var(--radius-lg); padding: 10px 16px; max-width: 80%; margin: 4px 0 16px auto; width: fit-content; font-size: var(--size-prose); line-height: 1.55; }
+.item.agent, .item.plan { font-size: var(--size-prose); line-height: 1.54; }
+.item.user { white-space: pre-wrap; background: var(--bubble); color: var(--on-bubble); border-radius: 22px; padding: 10px 16px; max-width: 70%; margin: 4px 0 16px auto; width: fit-content; font-size: 16px; line-height: 24px; }
 .item.agent .markdown > :first-child, .item.plan > :first-child { margin-top: 0; }
 .item.agent .markdown > :last-child { margin-bottom: 4px; }
 .markdown p, .markdown ul, .markdown ol { margin: 0 0 12px; }
 .markdown li { margin: 4px 0; }
 .markdown ul, .markdown ol { padding-left: 22px; }
 .markdown h1, .markdown h2, .markdown h3 { font-weight: 600; line-height: 1.3; margin: 22px 0 8px; letter-spacing: normal; }
-.markdown h1 { font-size: 20px; }
-.markdown h2 { font-size: 17px; }
-.markdown h3, .markdown h4 { font-size: 15px; }
+.markdown h1 { font-size: 18px; }
+.markdown h2 { font-size: 16px; }
+.markdown h3, .markdown h4 { font-size: 14px; }
 .markdown strong { font-weight: 600; }
-.markdown :not(pre) > code { font-size: 0.86em; background: var(--code-bg); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
+.markdown :not(pre) > code { font-size: 0.92em; background: rgba(128, 128, 128, 0.09); border-radius: 6px; padding: 1px 6px; }
 .markdown pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 12px 14px; line-height: 1.5; }
 .markdown blockquote { margin: 0 0 12px; padding-left: 12px; border-left: 3px solid var(--line-strong); color: var(--muted); }
 .markdown table { border-collapse: collapse; font-size: 14px; }
@@ -20,20 +20,20 @@
 .markdown hr { border: none; border-top: 1px solid var(--line); margin: 20px 0; }
 .markdown img { max-width: 100%; border-radius: var(--radius-sm); }
 .markdown pre, .markdown table { max-width: 100%; overflow-x: auto; }
-.markdown .link, .markdown a { color: var(--accent-text); text-decoration: none; }
+.markdown .link, .markdown a, .setting-note a { color: var(--link); text-decoration: none; }
 .markdown .doc-link { cursor: pointer; text-decoration: underline dotted; }
 .markdown a:hover { text-decoration: underline; }
 .item.agent .copy { margin-left: -4px; }
 
 /* Thinking, commands and edits: one muted line each, opening onto a card. */
-.item.reasoning, .item.command, .item.files, .item.tool, .turn-diff { font-size: 13px; }
+.item.reasoning, .item.command, .item.files, .item.tool, .turn-diff { font-size: 14px; font-weight: 400; }
 .item.files details + details { margin-top: 2px; }
 .item > summary, .item details > summary, .turn-diff > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--muted); list-style: none; padding: 3px 0; border-radius: 6px; min-width: 0; transition: color var(--motion-fast) var(--ease); }
 .item > summary::-webkit-details-marker, .item details > summary::-webkit-details-marker, .turn-diff > summary::-webkit-details-marker { display: none; }
 .item > summary::after, .item details > summary::after, .turn-diff > summary::after { content: ""; flex: none; width: 6px; height: 6px; margin-left: 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); opacity: 0.6; transition: transform var(--motion-fast) var(--ease); }
 .item[open] > summary::after, .item details[open] > summary::after, .turn-diff[open] > summary::after { transform: rotate(45deg); }
 .item > summary:hover, .item details > summary:hover, .turn-diff > summary:hover { color: var(--text); }
-.item > summary code, .item details > summary code { font-size: 12.5px; color: var(--text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.item > summary code, .item details > summary code { font: inherit; color: var(--text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
 .item.reasoning pre { color: var(--muted); font-family: var(--font-ui); font-size: 13px; padding-left: 12px; border-left: 2px solid var(--line); }
 .item.reasoning .markdown { color: var(--muted); font-size: 13px; padding-left: 12px; border-left: 2px solid var(--line); }
 .item.command .shell-mark { flex: none; font-family: var(--font-code); font-weight: 600; color: var(--muted); }
@@ -45,16 +45,17 @@
 .exit { flex: none; font-size: 12px; }
 .status-declined summary { text-decoration: line-through; }
 .item.note, .turn-note { color: var(--faint); font-size: 12px; }
-.item.tool code { font-size: 12.5px; }
+.advisor-answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.item.tool .tool-label code { font: inherit; }
 /* Tool calls in full (DESKTOP §16 B11). */
-div.item.tool { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+div.item.tool { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; }
 .item.tool .tool-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item.tool .tool-state { flex: none; color: var(--faint); font-size: 12px; }
 .item.tool .tool-state.failed { color: var(--danger); }
 .tool-part { margin: 6px 0 0 20px; }
 .tool-part-title { display: block; color: var(--faint); font-size: 12px; margin-bottom: 2px; }
-.tool-part pre { background: var(--code-bg); border: 1px solid var(--line); padding: 8px 10px; border-radius: var(--radius-sm); max-height: 280px; overflow: auto; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
-.diff { background: var(--code-bg); border: 1px solid var(--line); padding: 10px 0; border-radius: var(--radius-sm); overflow-x: auto; font-size: 12.5px; line-height: 1.55; white-space: pre; }
+.tool-part pre { background: var(--code-bg); border: 1px solid var(--line); padding: 8px 10px; border-radius: var(--radius-sm); max-height: 280px; overflow: auto; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.diff { background: var(--code-bg); border: 1px solid var(--line); padding: 10px 0; border-radius: var(--radius-sm); overflow-x: auto; font-size: 12px; line-height: 1.54; white-space: pre; }
 .diff > span { display: block; padding: 0 12px; }
 .diff .add { background: var(--add); }
 .diff .del { background: var(--del); }

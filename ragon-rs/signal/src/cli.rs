@@ -85,12 +85,16 @@ pub struct Invocation {
     pub bridge_commands: bool,
     /// Where the node's files are read: `/`, or a scratch folder in tests.
     pub host: Host,
+    /// The user's home, where this box's role is kept: a paired node refuses `setup` and `start`.
+    pub home: Option<PathBuf>,
+    /// A Windows node's service home, the other place the role is kept.
+    pub service_home: Option<PathBuf>,
 }
 
 impl Invocation {
     /// On the node itself.
     pub fn new(bridge: Option<PathBuf>, bridge_commands: bool) -> Invocation {
-        Invocation { bridge, bridge_commands, host: Host::system() }
+        Invocation { bridge, bridge_commands, host: Host::system(), home: ragon_node_locator::home_dir(), service_home: ragon_node_locator::this_service_home() }
     }
 }
 
@@ -244,6 +248,12 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
         validate_arguments(command, args.get(1..).unwrap_or_default())
     {
         eprintln!("{problem}\n{USAGE}");
+        return 2;
+    }
+    // Before the Windows path below and before any process starts. `ragon signal` also asks in the
+    // launcher, which can find the primary's name; this covers `ragon-signal` run by itself.
+    if let Some(refusal) = ragon_node_locator::signal_refusal(invocation.home.as_deref(), invocation.service_home.as_deref(), args, &|_| None) {
+        eprintln!("{refusal}");
         return 2;
     }
     #[cfg(windows)]
@@ -1031,6 +1041,10 @@ fn run_setup(args: &[String], invocation: &Invocation) -> i32 {
     let port = if dry_run {
         flag(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(3100)
     } else {
+        if let Err(err) = setup::require_account(Path::new("ragon")) {
+            eprintln!("❌ {err}");
+            return 1;
+        }
         match own_web_port(args) {
             Ok(port) => port,
             Err(err) => {
@@ -1093,7 +1107,7 @@ fn run_setup(args: &[String], invocation: &Invocation) -> i32 {
     println!("\nIt pairs the bridge with your `ragon web` and starts `{}`. The bridge connects to Signal's", instance.unit_name());
     println!("servers only, and acts only while the air gap is off.");
     if dry_run {
-        println!("\n(A real run first checks that your `ragon web` answers, and that no other bridge here holds the account.)");
+        println!("\n(A real run checks your Ragon account, that `ragon web` answers, and that no other bridge here holds the Signal account.)");
         return 0;
     }
     if prompt("\nGo ahead? [y/N]").to_ascii_lowercase() != "y" {
@@ -1174,32 +1188,12 @@ fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Optio
         set_note_to_self_timer(instance, arch, &account);
     }
 
-    // With accounts on, the bridge is bound to the signed-in account (AUTH §14.1): the password
-    // again, then a key of its own for that binding. A node without accounts pairs it with the
-    // user's own `ragon web` as a device, as before.
     let binding = match account_binding(&account) {
         Ok(binding) => binding,
         Err(()) => return Err(Abandon { linked_device: linked }),
     };
     let bridge_bin = unit::BRIDGE_PATH.to_string();
     let state_dir = instance.state_dir();
-    if binding.is_none() {
-        let pairing = match run_command(&["ragon".to_string(), "web".to_string(), "pair".to_string()], None) {
-            Ok(output) => setup::pairing_code_in(&output),
-            Err(output) => {
-                eprintln!("❌ `ragon web pair` failed (is `ragon web start` running?):\n{output}");
-                return Err(Abandon { linked_device: linked });
-            }
-        };
-        let Some(pairing) = pairing else {
-            eprintln!("❌ `ragon web pair` printed no code.");
-            return Err(Abandon { linked_device: linked });
-        };
-        if let Err(output) = run_command(&setup::pair_command(instance, port), Some(&format!("{pairing}\n"))) {
-            eprintln!("❌ {output}");
-            return Err(Abandon { linked_device: linked });
-        }
-    }
     let mut init = vec![
         bridge_bin.clone(),
         "init".into(),
@@ -1232,12 +1226,10 @@ fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Optio
         eprintln!("❌ {output}");
         return Err(Abandon { linked_device: linked });
     }
-    if let Some(binding) = &binding {
-        let bind = [bridge_bin.clone(), "account-bind".into(), "--state".into(), state_dir.clone()];
-        if let Err(output) = run_command(&setup::as_bridge(instance, &bind), Some(&format!("{binding}\n"))) {
-            eprintln!("❌ {output}");
-            return Err(Abandon { linked_device: linked });
-        }
+    let bind = [bridge_bin.clone(), "account-bind".into(), "--state".into(), state_dir.clone()];
+    if let Err(output) = run_command(&setup::as_bridge(instance, &bind), Some(&format!("{binding}\n"))) {
+        eprintln!("❌ {output}");
+        return Err(Abandon { linked_device: linked });
     }
     let unit_name = instance.unit_name();
     if linked {
@@ -1275,15 +1267,13 @@ fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Optio
     Ok(())
 }
 
-/// `ragon pair signal` for the Signal number: the binding when the node has accounts (`Ok(Some)`),
-/// `Ok(None)` when it has none (the device cookie then), `Err` when the binding failed (the reason is
-/// on the terminal). It runs on the terminal, so the password prompt is the user's; the binding comes
-/// back through a 0600 file in a 0700 folder of this user, removed at once.
-fn account_binding(number: &str) -> Result<Option<String>, ()> {
+/// `ragon pair signal` runs on the terminal to ask for the user's password. The account binding
+/// comes back through a private file in this user's scratch directory, removed at once.
+fn account_binding(number: &str) -> Result<String, ()> {
     account_binding_with(Path::new("ragon"), number, &std::env::temp_dir())
 }
 
-pub(crate) fn account_binding_with(program: &Path, number: &str, parent: &Path) -> Result<Option<String>, ()> {
+pub(crate) fn account_binding_with(program: &Path, number: &str, parent: &Path) -> Result<String, ()> {
     let dir = setup::work_dir(parent, "ragon-signal-bind");
     if let Err(err) = setup::make_work_dir(&dir) {
         eprintln!("❌ {}: {err}", dir.display());
@@ -1293,7 +1283,11 @@ pub(crate) fn account_binding_with(program: &Path, number: &str, parent: &Path) 
     let status = Command::new(program).args(["pair", "signal", "--identity", number, "--out"]).arg(&file).status();
     let text = std::fs::read_to_string(&file).ok();
     let _ = std::fs::remove_dir_all(&dir);
-    setup::binding_outcome(status.ok().and_then(|s| s.code()), text)
+    let code = status.ok().and_then(|s| s.code());
+    if code == Some(setup::PAIR_NO_ACCOUNTS) {
+        eprintln!("❌ {}", setup::ACCOUNT_REQUIRED);
+    }
+    setup::binding_outcome(code, text)
 }
 
 /// Dedicated mode: registers the number (a CAPTCHA if Signal wants one, then the SMS or voice
@@ -1739,6 +1733,28 @@ fn run_trust_owner(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
+    /// The argv `ragon web`'s Admin actions run (`dreamference/admin/signal_server_actions.py`; its
+    /// Python test asserts the same fixture), parsed by the real `ragon signal` parser: every command
+    /// is known (a bogus flag is refused only for a command with an argument table) and every flag is
+    /// one that command takes.
+    #[test]
+    fn admin_argv_is_accepted_by_the_real_parser() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/admin_argv.json")).unwrap();
+        let cases = cases.as_array().unwrap();
+        assert!(cases.len() >= 6);
+        for case in cases {
+            let argv: Vec<String> = case["argv"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect();
+            let (command, rest) = (argv[0].as_str(), &argv[1..]);
+            assert!(validate_arguments(command, rest).is_ok(), "{argv:?}");
+            let mut probe = rest.to_vec();
+            probe.push("--no-such-flag".to_string());
+            assert!(
+                matches!(validate_arguments(command, &probe), Err(ArgumentError::Invalid(_))),
+                "`{command}` is not a command of `ragon signal`"
+            );
+        }
+    }
+
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
     }
@@ -1801,7 +1817,7 @@ mod tests {
         }
 
         fn invocation(&self) -> Invocation {
-            Invocation { bridge: std::env::current_exe().ok(), bridge_commands: false, host: self.host() }
+            Invocation { bridge: std::env::current_exe().ok(), bridge_commands: false, host: self.host(), home: None, service_home: None }
         }
     }
 
@@ -1863,6 +1879,24 @@ mod tests {
         assert_eq!(run(&args(&["help"]), &present), 0);
         // Nothing was made.
         assert!(node.host().instances().is_empty());
+    }
+
+    #[test]
+    fn setup_is_refused_on_a_paired_node_and_unchanged_on_a_single_box_and_the_primary() {
+        let node = Node::new("role").with("default");
+        let home = node.0.join("home");
+        let role = home.join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(role.parent().unwrap()).unwrap();
+        let invocation = Invocation { home: Some(home), ..node.invocation() };
+        let setup = args(&["setup", "--name", "work", "--dry-run"]);
+        assert_eq!(run(&setup, &invocation), 0, "no role file: a single box");
+        std::fs::write(&role, r#"{"auth": "primary"}"#).unwrap();
+        assert_eq!(run(&setup, &invocation), 0, "the primary");
+        std::fs::write(&role, r#"{"primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#).unwrap();
+        assert_eq!(run(&setup, &invocation), 2);
+        assert_eq!(run(&args(&["setup", "--refresh", "--dry-run"]), &invocation), 2);
+        assert_eq!(run(&args(&["start"]), &invocation), 2);
+        assert_eq!(run(&args(&["help"]), &invocation), 0);
     }
 
     #[test]
@@ -2030,7 +2064,7 @@ mod tests {
 
     #[test]
     fn the_signature_check_fails_closed() {
-        let invocation = Invocation { bridge: None, bridge_commands: true, host: Host::system() };
+        let invocation = Invocation { bridge: None, bridge_commands: true, host: Host::system(), home: None, service_home: None };
         assert_eq!(run(&args(&["verify-signal-cli", "--file", "/nonexistent/a.tar.gz"]), &invocation), 2);
         assert_eq!(run(&args(&["verify-signal-cli", "--file", "/nonexistent/a.tar.gz", "--signature", "/nonexistent/a.tar.gz.asc"]), &invocation), 1);
         // The real signature over anything but the real tarball.
@@ -2050,7 +2084,7 @@ mod tests {
         let node = Node::new("account");
         let state = node.0.join("state");
         std::fs::create_dir_all(&state).unwrap();
-        let bridge = Invocation { bridge: None, bridge_commands: true, host: node.host() };
+        let bridge = Invocation { bridge: None, bridge_commands: true, host: node.host(), home: None, service_home: None };
         let init = [
             "init", "--state", &state.to_string_lossy(), "--account", "+15550000", "--signal-cli", "/x/signal-cli", "--version", "0.14.9",
             "--linked", "--own-uuid", "aci-1", "--own-device", "4", "--instance", "work", "--user", "owner",

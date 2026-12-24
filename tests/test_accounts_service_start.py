@@ -13,10 +13,13 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from dreamference.accounts import accounts_service
+from dreamference.accounts.accounts_feedback_store import FEEDBACK_DAYS
+from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.node.node_settings import ACCOUNTS_ENABLED_VARIABLE, NodeSettings
@@ -240,9 +243,76 @@ def test_the_service_forwards_when_pinned_even_from_an_old_unit(monkeypatch):
     assert built == ["secondary"]
 
 
+def test_feedback_retention_runs_without_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "accounts.db"
+    oauth = AccountsService.build(AccountsStore(path, primary_name="test-node"))
+    feedback = oauth.remote_policy.feedback
+    now = 1_000_000_000
+    monkeypatch.setattr(feedback, "clock", lambda: now)
+    feedback.submit("u1", "fixture", "expires at startup")
+    now += 60
+    later = feedback.submit("u1", "fixture", "expires on the next sweep")
+    now += 60
+    recent = feedback.submit("u1", "fixture", "still retained")
+    now += FEEDBACK_DAYS * 86400 - 120
+
+    def disk_ids() -> list[str]:
+        return [row["id"] for row in json.loads(feedback.path.read_text())]
+
+    stop = threading.Event()
+    snapshots: list[list[str]] = []
+
+    def next_sweep(seconds: float) -> None:
+        nonlocal now
+        snapshots.append(disk_ids())
+        now += seconds
+        if len(snapshots) == 2:
+            stop.set()
+
+    monkeypatch.setattr(stop, "wait", next_sweep)
+    monkeypatch.setattr(accounts_service, "Event", lambda: stop)
+    monkeypatch.setattr(
+        accounts_service,
+        "Thread",
+        lambda target, args, **kwargs: SimpleNamespace(start=lambda: target(*args)),
+    )
+    monkeypatch.setattr(
+        accounts_service.AccountsEnterpriseRecheckRunner, "start", lambda self: None
+    )
+    monkeypatch.setattr(oauth.control_watch, "start_sweeper", lambda log: None)
+    monkeypatch.setattr(AccountsService, "build", classmethod(lambda cls, store: oauth))
+    server = SimpleNamespace(
+        server_address=("127.0.0.1", 0), serve_forever=lambda: None, server_close=lambda: None
+    )
+    monkeypatch.setattr(AccountsService, "server", classmethod(lambda cls, oauth, port: server))
+
+    assert AccountsService.main(["--store", str(path)]) == 0
+    assert snapshots == [[later, recent], [recent]]
+    assert disk_ids() == [recent]
+
+
 def test_a_pinned_node_with_a_stray_store_is_not_its_own_primary(monkeypatch):
     """Third's info said `primary: true` from the store its primary-mode start had left."""
     AccountsStore(AccountsStore.default_path(), primary_name="box", audit_sink=[].append)
     NodeSettings.set_pinned_primary("6f1d2c3b-4a59-4e68-9f70-8a1b2c3d4e5f")
     info = ModelGate.node_info()
     assert info["primary_id"] is None and info["issuer"] is None
+    assert info["follows"] == "6f1d2c3b-4a59-4e68-9f70-8a1b2c3d4e5f"
+
+
+def test_a_secondary_whose_primary_is_not_advertised_waits_with_growing_pauses(monkeypatch) -> None:
+    """Tracker #1555: the service looks again itself; it never exits for systemd to restart."""
+    answers: list[str | None] = [None] * 8 + ["https://192.0.2.1:8000"]
+    pauses: list[float] = []
+    monkeypatch.setattr(NodeSettings, "pinned_primary", staticmethod(lambda: "other-node"))
+    monkeypatch.setattr(
+        AccountsSecondary, "find_primary", classmethod(lambda _cls, _node_id: answers.pop(0))
+    )
+    monkeypatch.setattr("time.sleep", pauses.append)
+
+    secondary = AccountsService.build_secondary()
+
+    assert secondary.primary_url == "https://192.0.2.1:8000"
+    assert pauses == [5, 10, 20, 40, 80, 160, 300, 300]

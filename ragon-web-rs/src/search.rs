@@ -286,6 +286,10 @@ pub fn searxng_url_from(configured: Option<&str>, node: Option<&Node>) -> String
 pub fn start_hint(node: Option<&Node>) -> String {
     match node {
         None => format!("Start it with: {SEARXNG_START_HINT}"),
+        Some(node) if node.leads_nowhere() => format!(
+            "Web search runs on the Ragon node ({}). It is not reached from here, and nothing was searched.",
+            node_label(node)
+        ),
         Some(node) if node.search_port.is_none() => format!(
             "Web search runs on the Ragon node ({}), which does not share its SearXNG. On the node: {SEARXNG_START_HINT}, then ragon-admin node enable",
             node_label(node)
@@ -771,6 +775,30 @@ mod tests {
         // restart changes nothing.
         assert!(!UNAVAILABLE_HINT.contains("docker") && UNAVAILABLE_HINT.contains("ragon-fetch"));
         assert!(UNAVAILABLE_HINT.contains("tell the user"));
+    }
+
+    #[test]
+    fn with_the_vpn_gone_a_search_asks_nobody_here_and_says_why() {
+        // tracker #1603: the primary's advert named no search port.
+        let name = "ragon-7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001.netbird.selfhosted";
+        let primary = Node {
+            node: "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001".to_string(),
+            address: name.to_string(),
+            remote: name.to_string(),
+            search_port: None,
+            ..remote()
+        };
+        let gone = crate::node_locator::reachable(primary, |_| false, || false);
+        let url = searxng_url_from(None, Some(&gone));
+        assert!(url.contains(".invalid:"), "{url}");
+        let hint = start_hint(Some(&gone));
+        assert!(
+            hint.contains("gx10-1a2b, reached over the VPN, which is not connected here"),
+            "{hint}"
+        );
+        assert!(hint.contains("not reached"), "{hint}");
+        // Starting or sharing the search over there does not bring the VPN back.
+        assert!(!hint.contains("ragon-admin"), "{hint}");
     }
 
     #[test]

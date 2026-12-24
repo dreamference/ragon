@@ -1,18 +1,27 @@
 # FAQ
 
+Short answers about hardware, cost, privacy and Night Shift.
+
 ## Hardware and setup
 
 ### Is a DGX Spark needed? {#do-i-need-a-gb10}
 
-A DGX Spark or a compatible 128 GB machine runs the model. Full node support is available on **Linux on AMD Ryzen AI Max** (64 GB+, [setup guide](../nodes/amd-linux.md)); the **Apple silicon Mac node** (M5 Max and M5 Pro, 64 GB+) and the **Windows 11 node on AMD Ryzen AI Max** (64 GB+) are also available as nodes. Machines with **32 GiB** of memory run the client (starting `ragon-serve` on a 32 GiB Windows or AMD host is refused in plain words). Any Linux (Intel/AMD or Arm), macOS (Apple silicon or Intel) or Windows 11 PC can connect as a client ([Installation](../get-started/installation.md#6-optional-your-laptop-as-a-client)).
+To run the model, you need a node: a DGX Spark or a compatible 128 GB machine, a Linux or Windows 11
+computer with AMD Ryzen AI Max (64 GB or more), or an Apple silicon Mac with M5 Max or M5 Pro
+(64 GB or more). See [Nodes](../nodes/overview.md).
+
+Any Linux, macOS or Windows 11 computer can connect to your node as a
+[client](../nodes/connect.md), including one with 32 GB of memory.
 
 ### What is needed besides the machine? {#what-do-i-need-besides-the-machine}
 
-The OS it ships with (DGX OS 7, or Ubuntu 24.04 where the vendor offers it), Docker with the NVIDIA Container Toolkit, Python 3 and Git. On plain Ubuntu, `ragon-admin host check` tells you what is missing. See [Prerequisites](../get-started/installation.md#prerequisites).
+On a DGX Spark: the system it ships with, Docker with the NVIDIA Container Toolkit, Python 3 and Git.
+On plain Ubuntu, `ragon-admin host check` tells you what is missing. Other platforms are listed under
+[Installation](../get-started/installation.md).
 
 ### Which model does it run?
 
-By default Qwen3.8-27B with a 262K-token context. The registry and how to change the model are on [Model server](../models/overview.md).
+Qwen3.8-27B by default, with a 262K-token context. See [Model server](../models/overview.md) to change it.
 
 ## Cost and accounts
 

@@ -20,6 +20,9 @@ async function drive(workspace, enabled, filename, selected) {
   const modules = path.join(vscode.env.appRoot, "node_modules");
   const pty = require(path.join(modules, "node-pty"));
   const { Terminal } = require(path.join(modules, "@xterm/headless"));
+  const prompt = "Check the selected passage.";
+  const userTexts = body => body.input.filter(item => item.role === "user").flatMap(item =>
+    Array.isArray(item.content) ? item.content.map(part => part.text || "") : [item.content]);
   let received, failed;
   const request = new Promise((resolve, reject) => { received = resolve; failed = reject; });
   const provider = http.createServer((req, res) => {
@@ -42,12 +45,15 @@ async function drive(workspace, enabled, filename, selected) {
     });
     req.on("end", () => {
       res.writeHead(400).end();
-      try { received(JSON.parse(Buffer.concat(parts))); } catch (error) { failed(error); }
+      try {
+        // The TUI also sends requests of its own (memories): only the submitted turn is checked.
+        const body = JSON.parse(Buffer.concat(parts));
+        if (userTexts(body).some(text => text.includes(prompt))) received(body);
+      } catch (error) { failed(error); }
     });
   });
   await new Promise((resolve, reject) => provider.once("error", reject).listen(0, "localhost", resolve));
   const screen = new Terminal({ cols: 120, rows: 35, scrollback: 100, allowProposedApi: true });
-  const prompt = "Check the selected passage.";
   const home = process.env.CODEX_HOME;
   const config = [
     'model_provider = "fixture"', 'model = "fixture"', 'check_for_update_on_startup = false',
@@ -95,9 +101,7 @@ async function drive(workspace, enabled, filename, selected) {
     await until(enabled ? /IDE context is on\./ : /IDE context is off\./);
     child.write(prompt + "\r");
     const body = await deadline(Promise.race([request, exited]), "TUI sent no turn to the fixture");
-    const user = body.input.filter(item => item.role === "user").flatMap(item =>
-      Array.isArray(item.content) ? item.content.map(part => part.text || "") : [item.content]
-    ).find(text => text.includes(prompt));
+    const user = userTexts(body).find(text => text.includes(prompt));
     assert.ok(user, "the submitted turn reached the fixture");
     if (enabled) {
       assert.ok(user.includes("## Active file: " + filename), "TUI received the open file");
@@ -118,6 +122,14 @@ async function checkInstalledContext(extension, workspace, filename, selected) {
     "VS Code loaded the extension installed from the VSIX");
   await extension.activate();
   assert.ok(extension.isActive, "the packaged entry point activated");
+  // The manifest shows these to the user; the entry point must answer each one. The commands of the
+  // switched-off native diffs exist only with their switch.
+  const { commands, menus } = extension.packageJSON.contributes;
+  const gated = new Set(menus.commandPalette.filter(item => item.when).map(item => item.command));
+  const promised = commands.map(item => item.command).filter(command => !gated.has(command));
+  assert.ok(promised.includes("ragon.openInTab"), "the manifest offers the panel as an editor tab");
+  const registered = new Set(await vscode.commands.getCommands(true));
+  assert.deepEqual(promised.filter(command => !registered.has(command)), [], "contributed commands nobody registered");
   const { defaultSocketPath, encodeFrame, FrameDecoder } = require(path.join(extension.extensionPath, "dist/ipc.js"));
   const endpoint = defaultSocketPath();
   // Activation starts the listener asynchronously. Wait for the Unix socket before sending a frame.

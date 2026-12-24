@@ -6,9 +6,10 @@ Values are data: nothing here runs a command.
 """
 
 import re
-import tomllib
 from collections.abc import Callable
 from typing import Any, Final
+
+from dreamference import toml_reader
 
 HOUR: Final[re.Pattern[str]] = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 DURATION: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]{0,11}[smhd]")
@@ -131,8 +132,8 @@ class FleetConfig:
             str | None: The text, or None when it holds a raw control character.
         """
         try:
-            return str(tomllib.loads(f'v = "{body}"')["v"])
-        except tomllib.TOMLDecodeError:
+            return str(toml_reader.loads(f'v = "{body}"')["v"])
+        except toml_reader.TOMLDecodeError:
             return None
 
     @classmethod

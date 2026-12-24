@@ -2,13 +2,17 @@
 //! signal-cli as a child, keeps one connection to `ragon web`, and carries out what the conversation
 //! (`bridge.rs`) decides. Nothing here decides anything: every rule is in `gate.rs` and `bridge.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use ragon_log::telemetry;
+use ragon_log::telemetry::Channel;
+use ragon_log::telemetry::TurnTraces;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -34,6 +38,8 @@ use crate::gate::Verdict;
 use crate::group_turns::Do;
 use crate::group_turns::GroupTurns;
 use crate::groups;
+use crate::strangers;
+use crate::strangers::Strangers;
 use crate::rpc;
 use crate::rpc::Launch;
 use crate::rpc::SignalCli;
@@ -43,6 +49,14 @@ use crate::state::Conversation;
 use crate::bridge::Delivery;
 use crate::timing;
 use crate::timing::Timing;
+
+const PAIRING_MESSENGER_PATH: &str = "/ragon/v1/nodes/pairing/messenger";
+
+struct NodePairPrompt {
+    request: String,
+    binding_key: String,
+    answered: bool,
+}
 
 /// Waits between attempts to reach `ragon web`.
 const BACKOFF_S: [u64; 5] = [1, 2, 5, 10, 30];
@@ -58,18 +72,20 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// How long an answer for someone who is not a named member may take.
+const ANSWER_LIMIT: Duration = Duration::from_secs(180);
 const HELD_MESSAGES: usize = 64;
 const HELD_ENVELOPE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
 enum Held {
     Other(Value),
-    Tagged { group: String, sender: String, text: String, timestamp: u64 },
+    Tagged { group: String, sender: String, role: groups::Role, text: String, timestamp: u64 },
 }
 
 // Keep only the authorized question while waiting for the air-gap level.
 // Malformed group envelopes must not fall through to the raw one-to-one queue.
-fn hold_message(params: Value, count: usize, config: &Config, dir: &Path, memory: &mut groups::Memory, now: u64) -> Option<Held> {
+fn hold_message(params: Value, count: usize, config: &Config, dir: &Path, memory: &mut groups::Memory, strangers: bool, now: u64) -> Option<Held> {
     if count >= HELD_MESSAGES { return None; }
     let own = envelope::OwnAccount { uuid: config.own_uuid.as_deref(), number: Some(config.account.as_str()) };
     let linked_group = matches!(config.mode, Mode::Linked { .. }) &&
@@ -78,9 +94,9 @@ fn hold_message(params: Value, count: usize, config: &Config, dir: &Path, memory
         let envelope = envelope::parse(&params, own)?;
         let envelope::Body::Group(message) = envelope.body else { return None };
         let own = groups::Own { uuid: config.own_uuid.as_deref(), number: Some(config.account.as_str()) };
-        let decision = groups::decide(&groups::Groups::load(dir), memory, true, own, envelope.source_uuid.as_deref(), envelope.timestamp, now, &message);
+        let decision = groups::decide(&groups::Groups::load(dir), memory, true, strangers, own, envelope.source_uuid.as_deref(), envelope.timestamp, now, &message);
         return match decision {
-            groups::Decision::Turn { group, sender, text, .. } => Some(Held::Tagged { group, sender, text, timestamp: envelope.timestamp }),
+            groups::Decision::Turn { group, sender, role, text, .. } => Some(Held::Tagged { group, sender, role, text, timestamp: envelope.timestamp }),
             _ => None,
         };
     }
@@ -143,6 +159,13 @@ fn reader_discard(state_dir: &Path) -> (HeldSet, crate::rpc::Discard) {
     (held, discard)
 }
 
+/// How a question of someone who may only get answers ended.
+struct Answered {
+    group: String,
+    /// The thread and its answer.
+    result: Result<(String, String), agent::NoAnswer>,
+}
+
 struct Daemon {
     state_dir: PathBuf,
     runtime_dir: Option<PathBuf>,
@@ -187,13 +210,24 @@ struct Daemon {
     /// the first look after a start only notes the newest.
     sync_seen: Option<u64>,
     sync_notices: bool,
+    node_pair_prompts: HashMap<u64, NodePairPrompt>,
     status: Option<OpenStatus>,
     /// The allowed Signal groups' threads and turns (GR7); never the owner's conversation.
     group_turns: GroupTurns,
     /// What the bridge sent into groups, and the group messages already handled.
     group_memory: groups::Memory,
+    /// Whether others than the owner and the named members get answers in an allowed group; off
+    /// until `ragon web` says that it is on.
+    strangers_on: bool,
+    /// Their questions, and the links that answer them, each apart from the bridge's own.
+    strangers: Strangers,
+    answering: tokio::task::JoinSet<Answered>,
     /// The question in hand's timing, for the journal (§19.8).
     timing: Option<Timing>,
+    /// The way to the telemetry writer, while `[features] telemetry` is on.
+    telemetry: Channel,
+    /// When the message a turn is about to start for was accepted, by its group (`None`: the owner's).
+    accepted: HashMap<Option<String>, Instant>,
 }
 
 /// Why the daemon stopped.
@@ -333,6 +367,9 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
         airgap_known: false,
         group_turns: GroupTurns::default(),
         group_memory: groups::Memory::default(),
+        strangers_on: false,
+        strangers: Strangers::default(),
+        answering: tokio::task::JoinSet::new(),
         held: Vec::new(),
         held_attachments,
         night_seen: start.conversation.night_seen.clone(),
@@ -341,8 +378,11 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
         automation_reports: true,
         sync_seen: None,
         sync_notices: true,
+        node_pair_prompts: HashMap::new(),
         status: None,
         timing: None,
+        telemetry: Channel::new("signal", telemetry::default_config()),
+        accepted: HashMap::new(),
     };
     Ok((daemon, messages))
 }
@@ -382,6 +422,8 @@ pub(crate) async fn serve_inner(
     eprintln!("ragon-signal {}: started ({} mode)", env!("CARGO_PKG_VERSION"), match daemon.config.mode { Mode::Dedicated => "dedicated", Mode::Linked { .. } => "linked" });
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut airgap = tokio::time::interval(AIRGAP_EVERY);
+    let mut node_pairs = tokio::time::interval(Duration::from_secs(30));
+    node_pairs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     #[cfg(unix)]
     let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|err| Stop::Failed(err.to_string()))?;
     #[cfg(windows)]
@@ -418,7 +460,7 @@ pub(crate) async fn serve_inner(
                     daemon.on_signal(params).await;
                 } else {
                     let downloaded = envelope::attachment_ids(&params);
-                    let pending = hold_message(params, daemon.held.len(), &daemon.config, &daemon.state_dir, &mut daemon.group_memory, now_ms());
+                    let pending = hold_message(params, daemon.held.len(), &daemon.config, &daemon.state_dir, &mut daemon.group_memory, daemon.strangers_on, now_ms());
                     if !matches!(pending, Some(Held::Other(_))) { daemon.forget(&downloaded); }
                     if let Some(message) = pending { daemon.held.push(message); }
                 }
@@ -431,6 +473,7 @@ pub(crate) async fn serve_inner(
             } => {
                 daemon.on_incoming(incoming.unwrap_or(Incoming::Closed)).await;
             }
+            Some(answered) = daemon.answering.join_next() => daemon.on_answered(answered).await,
             _ = tick.tick() => {
                 if daemon.unlinked() {
                     daemon.signal.kill().await;
@@ -459,6 +502,7 @@ pub(crate) async fn serve_inner(
                 }
             }
             _ = airgap.tick() => daemon.poll_airgap().await,
+            _ = node_pairs.tick() => daemon.push_node_pairs().await,
             _ = &mut stopping => {
                 daemon.save_conversation();
                 daemon.flush_conversation().await;
@@ -491,11 +535,13 @@ impl Daemon {
     /// web` without them leaves the defaults.
     async fn poll_settings(&mut self) {
         if let Ok(settings) = agent::chat_settings(self.config.port, &self.cookie).await {
+            self.bridge.desk_work = settings.desk_work;
             self.bridge.new_thread_after_ms = settings.new_thread_after_ms;
             self.bridge.limits = crate::limits::Limits::from_settings(&settings);
             self.night_reports = settings.night_reports;
             self.automation_reports = settings.automation_reports;
             self.sync_notices = settings.sync_notices;
+            self.strangers_on = settings.strangers;
         }
     }
 
@@ -591,6 +637,76 @@ impl Daemon {
         }
     }
 
+    fn node_pair_binding(&self) -> Option<state::AccountBinding> {
+        if !self.airgap_known || self.bridge.airgapped() || self.config.owner.is_none() {
+            return None;
+        }
+        state::load_binding(&self.state_dir).filter(|binding| binding.identity == self.config.account)
+    }
+
+    async fn push_node_pairs(&mut self) {
+        let Some(binding) = self.node_pair_binding() else { return };
+        let body = json!({ "kind": "signal", "identity": binding.identity });
+        let Ok(value) = agent::web_json(self.config.port, &binding.credential(), PAIRING_MESSENGER_PATH, Some(&body)).await else { return };
+        let Some(requests) = value["requests"].as_array() else { return };
+        self.node_pair_prompts.retain(|_, prompt| {
+            prompt.binding_key == binding.key && requests.iter().any(|entry| entry["id"] == prompt.request)
+        });
+        if !self.linked() {
+            let Some(owner) = &self.config.owner else { return };
+            if self.fingerprint(&owner.aci).await.as_deref() != Some(owner.fingerprint.as_str()) {
+                return;
+            }
+            // Dedicated installations may have only the bridge's phone number in their config.
+            // Resolve the bridge's own ACI so UUID-only reactions still name the prompt's author.
+            if self.config.own_uuid.is_none() && !requests.is_empty() {
+                let number = self.config.account.as_str();
+                if let Ok(status) = self.signal.call("getUserStatus", json!({ "recipients": [number] })).await {
+                    self.config.own_uuid = status.as_array().and_then(|entries| {
+                        entries.iter().find(|entry| entry["number"] == number && entry["isRegistered"] == true)
+                    }).and_then(|entry| entry["uuid"].as_str())
+                        .filter(|aci| !aci.is_empty() && *aci != owner.aci)
+                        .map(str::to_string);
+                }
+            }
+        }
+        for entry in requests {
+            let (Some(id), Some(node), Some(code)) = (entry["id"].as_str(), entry["node_id"].as_str(), entry["code"].as_str()) else { continue };
+            if self.node_pair_prompts.values().any(|prompt| prompt.request == id) {
+                continue;
+            }
+            let message = Styled::plain(&format!("Node {node} requests pairing. Compare {code} with the code on the secondary, then react ✅ to approve."));
+            let Some(params) = self.send_params(&message, &[]) else { continue };
+            if let Ok(result) = self.signal.call("send", params).await
+                && let Some(timestamp) = rpc::sent_timestamp(&result)
+            {
+                self.node_pair_prompts.insert(timestamp, NodePairPrompt {
+                    request: id.to_string(), binding_key: binding.key.clone(), answered: false,
+                });
+            }
+        }
+    }
+
+    async fn approve_node_pair(&mut self, timestamp: u64) {
+        let Some(binding) = self.node_pair_binding() else { return };
+        let Some(prompt) = self.node_pair_prompts.get_mut(&timestamp) else { return };
+        if prompt.answered || prompt.binding_key != binding.key {
+            return;
+        }
+        prompt.answered = true;
+        let body = json!({ "kind": "signal", "identity": binding.identity, "id": prompt.request });
+        let result = agent::web_json(self.config.port, &binding.credential(), PAIRING_MESSENGER_PATH, Some(&body)).await;
+        let outcome = if result.is_ok_and(|value| value["status"] == "approved") {
+            "Node pairing approved."
+        } else {
+            self.node_pair_prompts.remove(&timestamp);
+            "Node pairing could not be approved. Check the pending requests on the primary."
+        };
+        if let Some(params) = self.send_params(&Styled::plain(outcome), &[]) {
+            let _ = self.signal.call("send", params).await;
+        }
+    }
+
     /// Asks `ragon web` for the air-gap level; the first answer also releases held messages.
     async fn poll_airgap(&mut self) {
         let Ok(on) = agent::airgap_level(self.config.port, &self.cookie).await else { return };
@@ -609,8 +725,11 @@ impl Daemon {
             for held in std::mem::take(&mut self.held) {
                 match held {
                     Held::Other(params) => self.on_signal(params).await,
-                    Held::Tagged { group, sender, text, timestamp } => {
-                        if now_ms().saturating_sub(timestamp) <= crate::gate::STALE_MS && self.group_authorized(&group, &sender) {
+                    Held::Tagged { timestamp, .. } if now_ms().saturating_sub(timestamp) > crate::gate::STALE_MS => {}
+                    Held::Tagged { group, sender, role: groups::Role::AnswersOnly, text, .. } => self.on_stranger(&group, &sender, &text).await,
+                    // Who is no longer named gets nothing for a tag that was held as a member's.
+                    Held::Tagged { group, sender, role: groups::Role::Member, text, .. } => {
+                        if self.group_authorized(&group, &sender) {
                             let todo = self.group_turns.message(&group, &sender, &text);
                             self.carry_out_groups(todo).await;
                         }
@@ -624,6 +743,7 @@ impl Daemon {
         match Connection::open(self.config.port, &self.cookie).await {
             Ok((mut connection, incoming)) => {
                 let starting = connection.call(json!({ "type": "work/start" })).await.ok();
+                connection.traces = self.telemetry.turns("messenger.accept", "messenger.forward").map(TurnTraces::without_sizes);
                 self.translator = Translator::default();
                 self.agent = Some(Agent { connection, incoming, starting });
                 self.attempts = 0;
@@ -667,6 +787,9 @@ impl Daemon {
         match incoming {
             Incoming::Closed => self.disconnect().await,
             Incoming::Answer { call, error } => {
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.connection.answered(call, error.is_some());
+                }
                 let starting = self.agent.as_ref().and_then(|a| a.starting);
                 if starting == Some(call) {
                     if let Some(error) = error {
@@ -692,6 +815,9 @@ impl Daemon {
                 }
             }
             Incoming::Message(message) => {
+                if let Some(traces) = self.agent.as_mut().and_then(|a| a.connection.traces.as_mut()) {
+                    traces.message(&message);
+                }
                 for translated in self.translator.read(&message) {
                     match translated {
                         Translated::GroupThread { group, result } => {
@@ -743,10 +869,97 @@ impl Daemon {
         let own = groups::Own { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
         let allowed = groups::Groups::load(&self.state_dir);
         let linked = self.linked();
-        let decision = groups::decide(&allowed, &mut self.group_memory, linked, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
-        if let groups::Decision::Turn { group, sender, text, .. } = decision {
+        let decision = groups::decide(&allowed, &mut self.group_memory, linked, self.strangers_on, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
+        if let groups::Decision::Turn { group, sender, role, text, .. } = decision {
+            if role == groups::Role::AnswersOnly {
+                self.on_stranger(&group, &sender, &text).await;
+                return;
+            }
             let todo = self.group_turns.message(&group, &sender, &text);
+            if !todo.is_empty() {
+                self.accepted.insert(Some(group), Instant::now());
+            }
             self.carry_out_groups(todo).await;
+        }
+    }
+
+    /// Whether someone who is not a named member may get an answer in this group now.
+    fn answers_allowed(&self, group: &str) -> bool {
+        self.strangers_on && self.linked() && !self.bridge.airgapped() && groups::Groups::load(&self.state_dir).is_allowed(group)
+    }
+
+    /// A tag of someone who may only get answers (GR-9). It never reaches `group_turns` or the
+    /// bridge's own link: neither the group's thread nor a named member's later turn holds it (GR-10).
+    async fn on_stranger(&mut self, group: &str, sender: &str, text: &str) {
+        if self.answers_allowed(group) {
+            let next = self.strangers.message(group, sender, text, now_ms());
+            self.next_answer(group, next).await;
+        }
+    }
+
+    async fn next_answer(&mut self, group: &str, next: strangers::Next) {
+        match next {
+            strangers::Next::Nothing => {}
+            strangers::Next::Say(line) => self.say_in_group(group, None, line).await,
+            strangers::Next::Ask { group, text } => {
+                let (port, cookie) = (self.config.port, self.cookie.clone());
+                self.answering.spawn(async move {
+                    let result = agent::answer(port, &cookie, &text, ANSWER_LIMIT).await;
+                    Answered { group, result }
+                });
+            }
+        }
+    }
+
+    /// A stranger's question ended: its answer goes into the group, if the group still may have one.
+    async fn on_answered(&mut self, answered: Result<Answered, tokio::task::JoinError>) {
+        let Ok(Answered { group, result }) = answered else {
+            self.strangers.forget();
+            return;
+        };
+        match result {
+            Ok((thread, answer)) => self.say_in_group(&group, Some(&thread), answer.trim()).await,
+            Err(agent::NoAnswer::Sealed) => {}
+            Err(agent::NoAnswer::Failed(error)) => {
+                self.note_error(format!("a question in a Signal group got no answer: {error}"));
+                self.say_in_group(&group, None, "I could not answer that.").await;
+            }
+        }
+        // What waited is dropped with the group or the switch; else the next one is asked.
+        loop {
+            let next = self.strangers.done(&group);
+            if next == strangers::Next::Nothing || self.answers_allowed(&group) {
+                return self.next_answer(&group, next).await;
+            }
+        }
+    }
+
+    /// Text for someone who is not a named member, with the prefix on every part; `thread` is where
+    /// it came from. Each part asks again whether it may go.
+    async fn say_in_group(&mut self, group: &str, thread: Option<&str>, text: &str) {
+        for part in crate::group_turns::answer_parts(text) {
+            if let Some(thread) = thread
+                && agent::thread_airgap(self.config.port, &self.cookie, thread).await != Ok(false)
+            {
+                return;
+            }
+            if !self.answers_allowed(group) || !self.send_group_part(group, &part).await {
+                return;
+            }
+        }
+    }
+
+    /// Sends one part into a group and remembers it as the bridge's; whether it went.
+    async fn send_group_part(&mut self, group: &str, part: &Styled) -> bool {
+        match self.signal.call("send", rpc::group_send_params(group, part)).await {
+            Ok(result) => {
+                self.group_memory.note_sent(group, rpc::sent_timestamp(&result).unwrap_or_else(now_ms));
+                true
+            }
+            Err(err) => {
+                self.note_error(format!("could not send to a Signal group: {err}"));
+                false
+            }
         }
     }
 
@@ -773,7 +986,7 @@ impl Daemon {
                         continue;
                     }
                     let input = agent::turn_input(&text, &[]);
-                    self.request("turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
+                    self.start_turn(Some(group), thread, input).await;
                 }
                 Do::Send { group, sender, parts } => {
                     for part in parts {
@@ -782,13 +995,7 @@ impl Daemon {
                             break;
                         }
                         if !self.group_authorized(&group, &sender) { break; }
-                        match self.signal.call("send", rpc::group_send_params(&group, &part)).await {
-                            Ok(result) => self.group_memory.note_sent(&group, rpc::sent_timestamp(&result).unwrap_or_else(now_ms)),
-                            Err(err) => {
-                                self.note_error(format!("could not send to a Signal group: {err}"));
-                                break;
-                            }
-                        }
+                        if !self.send_group_part(&group, &part).await { break; }
                     }
                 }
                 Do::Respond { id, result } => {
@@ -812,7 +1019,7 @@ impl Daemon {
         let own = envelope::OwnAccount { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
         // Every attachment signal-cli downloaded for this message; only the owner's are kept.
         let downloaded = envelope::attachment_ids(&params);
-        let Some(envelope) = envelope::parse(&params, own) else {
+        let Some((envelope, approval_target)) = envelope::parse_with_approval(&params, own) else {
             self.forget(&downloaded);
             return;
         };
@@ -830,6 +1037,11 @@ impl Daemon {
         let now = now_ms();
         match self.gate.check(&envelope, &self.config.mode, fingerprint.as_deref(), now) {
             Verdict::Accept(message) => {
+                if let Some(target) = approval_target {
+                    self.approve_node_pair(target).await;
+                    self.forget(&downloaded);
+                    return;
+                }
                 self.last_owner_message_ms = Some(now);
                 let (server_received, server_delivered) = envelope::server_times(&params);
                 eprintln!("{}", timing::received_line(message.timestamp, server_received, server_delivered, now));
@@ -841,6 +1053,7 @@ impl Daemon {
                 // the question it joins, or from when it is taken from the queue.
                 if !was_busy && self.bridge.is_busy() {
                     self.timing = Some(Timing::new(id, now));
+                    self.accepted.insert(None, Instant::now());
                 }
                 self.carry_out(actions).await;
                 self.save_conversation();
@@ -1050,6 +1263,7 @@ impl Daemon {
                 }
             }
             Action::StartThread => self.request("thread/start", json!({ "prompt": "chat", "windowTools": ["automation_update"] }), Pending::OpenThread).await,
+            Action::StartDeskThread => self.request("thread/start", json!({ "prompt": "desk-work" }), Pending::OpenThread).await,
             Action::StartAskThread => self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenThread).await,
             Action::NightRepos { task } => {
                 let repos = match agent::web_json(self.config.port, &self.cookie, "/api/night/repos", None).await {
@@ -1160,7 +1374,7 @@ impl Daemon {
                     timing.handed_ms = Some(now_ms());
                 }
                 let input = agent::turn_input(&text, &images);
-                self.request("turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
+                self.start_turn(None, thread, input).await;
             }
             Action::Interrupt { thread, turn } => self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other).await,
             Action::AnswerApproval { id, result } => {
@@ -1219,6 +1433,20 @@ impl Daemon {
         };
         match agent.connection.request(method, params).await {
             Ok(id) => self.translator.expect(&id, pending),
+            Err(_) => self.disconnect().await,
+        }
+    }
+
+    /// Starts a turn in the owner's conversation, or in that of `group`. A message that waited for
+    /// another answer is traced from here, where its turn starts.
+    async fn start_turn(&mut self, group: Option<String>, thread: String, input: Value) {
+        let waited = self.accepted.remove(&group).map(|at| at.elapsed()).unwrap_or_default();
+        let Some(agent) = self.agent.as_mut() else {
+            self.disconnect_now().await;
+            return;
+        };
+        match agent.connection.start_turn(json!({ "threadId": thread, "input": input }), waited).await {
+            Ok(id) => self.translator.expect(&id, Pending::StartTurn { thread }),
             Err(_) => self.disconnect().await,
         }
     }
@@ -1393,15 +1621,21 @@ mod tests {
         let mut memory = groups::Memory::default();
         let mut msg = json!({"envelope":{"timestamp":10,"sourceUuid":"own","dataMessage":{"groupInfo":{"groupId":"room"},
             "message":"chatter","attachments":[{"id":"private-file","contentType":"image/png"}]}}});
-        assert!(hold_message(msg.clone(), 0, &config, &dir, &mut memory, 11).is_none());
+        assert!(hold_message(msg.clone(), 0, &config, &dir, &mut memory, false, 11).is_none());
         msg["envelope"]["dataMessage"]["mentions"] = json!([{"uuid":"own"}]);
         msg["envelope"]["dataMessage"]["message"] = json!("question");
-        assert!(hold_message(msg.clone(), HELD_MESSAGES, &config, &dir, &mut memory, 11).is_none());
-        let Some(Held::Tagged { group, sender, text, timestamp }) = hold_message(msg.clone(), 0, &config, &dir, &mut memory, 11) else { panic!("no tagged question") };
+        assert!(hold_message(msg.clone(), HELD_MESSAGES, &config, &dir, &mut memory, false, 11).is_none());
+        let Some(Held::Tagged { group, sender, role: groups::Role::Member, text, timestamp }) = hold_message(msg.clone(), 0, &config, &dir, &mut memory, false, 11) else { panic!("no tagged question") };
         assert_eq!((group.as_str(), sender.as_str(), text.as_str(), timestamp), ("room","own","question",10));
+        // Someone who is not named is held with that role, and only while such tags get answers.
+        msg["envelope"]["sourceUuid"] = json!("someone");
+        assert!(hold_message(msg.clone(), 0, &config, &dir, &mut memory, false, 11).is_none());
+        let held = hold_message(msg.clone(), 0, &config, &dir, &mut memory, true, 11);
+        assert!(matches!(held, Some(Held::Tagged { role: groups::Role::AnswersOnly, .. })), "{held:?}");
+        msg["envelope"]["sourceUuid"] = json!("own");
         msg["envelope"].as_object_mut().unwrap().remove("timestamp");
-        assert!(hold_message(msg, 0, &config, &dir, &mut memory, 11).is_none());
-        assert!(hold_message(json!({"text":"x".repeat(HELD_ENVELOPE_BYTES)}), 0, &config, &dir, &mut memory, 11).is_none());
+        assert!(hold_message(msg, 0, &config, &dir, &mut memory, false, 11).is_none());
+        assert!(hold_message(json!({"text":"x".repeat(HELD_ENVELOPE_BYTES)}), 0, &config, &dir, &mut memory, false, 11).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1465,14 +1699,18 @@ mod tests {
             user: None,
             delivery: crate::bridge::Delivery::Messages,
         };
-        let launch = Launch::for_config(&config, &state);
+        daemon_of(&state, config)
+    }
+
+    fn daemon_of(state: &std::path::Path, config: Config) -> Daemon {
+        let launch = Launch::for_config(&config, state);
         let (signal, _rx) = SignalCli::spawn(&launch).unwrap();
         let info = Info { node: "test-node".to_string(), bridge_version: "0.1.0".to_string(), signal_cli_version: "0.14.9".to_string() };
         let mut bridge = Bridge::new(None, vec![], info);
         bridge.on_airgap(false, 0);
         let (conversation_out, _conversation_rx) = tokio::sync::watch::channel(None);
-        let mut daemon = Daemon {
-            state_dir: state.clone(),
+        Daemon {
+            state_dir: state.to_path_buf(),
             runtime_dir: None,
             config: config.clone(),
             cookie: "ragon_device=test".to_string(),
@@ -1492,6 +1730,9 @@ mod tests {
             airgap_known: true,
             group_turns: GroupTurns::default(),
             group_memory: groups::Memory::default(),
+            strangers_on: false,
+            strangers: Strangers::default(),
+            answering: tokio::task::JoinSet::new(),
             held: Vec::new(),
             held_attachments: HeldSet::default(),
             night_seen: None,
@@ -1500,10 +1741,213 @@ mod tests {
             automation_reports: true,
             sync_seen: None,
             sync_notices: true,
+            node_pair_prompts: HashMap::new(),
             status: None,
             timing: None,
+            telemetry: Channel::new("signal", telemetry::default_config()),
+            accepted: HashMap::new(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn node_pairing_uses_the_dedicated_bridges_aci_and_reprompts_on_failure() {
+        check_node_pairing(Mode::Dedicated).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn node_pairing_uses_a_linked_note_to_self_and_reprompts_on_failure() {
+        check_node_pairing(Mode::Linked { own_device: 4 }).await;
+    }
+
+    #[cfg(unix)]
+    async fn check_node_pairing(mode: Mode) {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let linked = matches!(mode, Mode::Linked { .. });
+        let name = if linked { "linked" } else { "dedicated" };
+        let dir = std::env::temp_dir().join(format!("ragon-signal-node-pair-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("sent.log");
+        let cli = dir.join("fake-signal-cli");
+        std::fs::write(&cli, format!(r#"#!/bin/sh
+while IFS= read -r line; do
+    id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    case "$line" in
+      *'"method":"listIdentities"'*) result='[{{"uuid":"owner","fingerprint":"fp-owner","trustLevel":"TRUSTED_VERIFIED"}}]' ;;
+      *'"method":"getUserStatus"'*) result='[{{"number":"+15550001","uuid":"unrelated","isRegistered":true}},{{"number":"+15550000","uuid":"bridge","isRegistered":true}}]' ;;
+      *'"method":"send"'*) printf '%s\n' "$line" >> '{}'; result='{{"timestamp":'"$id"'}}' ;;
+      *) exit 1 ;;
+    esac
+    printf '{{"jsonrpc":"2.0","result":%s,"id":%s}}\n' "$result" "$id"
+done
+"#, log.display())).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let enabled = Arc::new(AtomicBool::new(false));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let polls = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = {
+            let enabled = enabled.clone();
+            let attempts = attempts.clone();
+            let polls = polls.clone();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let mut stream = BufReader::new(stream);
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    assert_eq!(line.trim_end(), format!("POST {PAIRING_MESSENGER_PATH} HTTP/1.1"));
+                    let mut length: usize = 0;
+                    let mut authorized = false;
+                    loop {
+                        line.clear();
+                        assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(value) = line.strip_prefix("Content-Length: ") {
+                            length = value.trim().parse().unwrap();
+                        }
+                        authorized |= line.trim_end().eq_ignore_ascii_case("Authorization: Bearer fixture-binding");
+                    }
+                    assert!(authorized);
+                    let mut bytes = vec![0; length];
+                    stream.read_exact(&mut bytes).await.unwrap();
+                    let body: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(body["kind"], "signal");
+                    assert_eq!(body["identity"], "+15550000");
+                    let decision = body.get("id").is_some();
+                    if !decision {
+                        polls.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let (status, reply) = if !enabled.load(Ordering::SeqCst) {
+                        (404, json!({ "error": "switch off" }))
+                    } else if decision {
+                        assert_eq!(body["id"], "request-a");
+                        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (502, json!({ "error": "transient" }))
+                        } else {
+                            (200, json!({ "status": "approved" }))
+                        }
+                    } else if attempts.load(Ordering::SeqCst) >= 2 {
+                        (200, json!({ "requests": [] }))
+                    } else {
+                        (200, json!({ "requests": [{ "id": "request-a", "node_id": "node-a", "code": "123 456" }] }))
+                    };
+                    let reply = reply.to_string();
+                    let response = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+                    stream.get_mut().write_all(response.as_bytes()).await.unwrap();
+                }
+            })
         };
-        daemon
+
+        state::save_binding(&dir, &state::AccountBinding {
+            username: "fixture-admin".into(), key: "fixture-binding".into(), identity: "+15550000".into(),
+        }).unwrap();
+        let config = Config {
+            mode,
+            account: "+15550000".into(),
+            own_uuid: linked.then(|| "owner".into()),
+            owner: Some(crate::gate::Owner { aci: "owner".into(), fingerprint: "fp-owner".into() }),
+            binding: None,
+            port,
+            node: "fixture-node".into(),
+            signal_cli: cli,
+            signal_cli_args: vec![],
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".into(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: Delivery::Messages,
+        };
+        let mut daemon = daemon_of(&dir, config);
+        daemon.push_node_pairs().await;
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+        assert!(daemon.node_pair_prompts.is_empty());
+        assert!(!log.exists());
+
+        enabled.store(true, Ordering::SeqCst);
+        if !linked {
+            // Another device answers for the owner's account: the code is not sent to it.
+            let changed = "fp-changed".to_string();
+            let known = std::mem::replace(&mut daemon.config.owner.as_mut().unwrap().fingerprint, changed);
+            daemon.push_node_pairs().await;
+            assert!(daemon.node_pair_prompts.is_empty());
+            assert!(!log.exists());
+            daemon.config.owner.as_mut().unwrap().fingerprint = known;
+        }
+        daemon.push_node_pairs().await;
+        daemon.push_node_pairs().await;
+        let first = *daemon.node_pair_prompts.keys().next().unwrap();
+        let messages = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(messages.lines().count(), 1);
+        let sent: Value = serde_json::from_str(messages.lines().next().unwrap()).unwrap();
+        assert!(sent["params"]["message"].as_str().unwrap().contains("123 456"));
+        if linked {
+            assert_eq!(sent["params"]["noteToSelf"], true);
+        } else {
+            assert_eq!(sent["params"]["recipient"], json!(["owner"]));
+        }
+
+        let own_author = if linked { "owner" } else { "bridge" };
+        let now = now_ms();
+        let react = |sender: &str, author: &str, target: u64| {
+            let reaction = json!({ "emoji": "✅", "isRemove": false, "targetAuthorUuid": author, "targetSentTimestamp": target });
+            let data = if linked {
+                json!({ "syncMessage": { "sentMessage": { "destinationUuid": "owner", "reaction": reaction } } })
+            } else {
+                json!({ "dataMessage": { "reaction": reaction } })
+            };
+            let mut envelope = json!({ "sourceUuid": sender, "sourceDevice": 1, "timestamp": now });
+            envelope.as_object_mut().unwrap().extend(data.as_object().unwrap().clone());
+            json!({ "envelope": envelope })
+        };
+        daemon.on_signal(react("stranger", own_author, first)).await;
+        daemon.on_signal(react("owner", "unrelated", first)).await;
+        let mut wrong_conversation = react("owner", own_author, first);
+        if linked {
+            wrong_conversation["envelope"]["syncMessage"]["sentMessage"]["destinationUuid"] = json!("unrelated");
+        } else {
+            wrong_conversation["envelope"]["dataMessage"]["groupInfo"] = json!({});
+        }
+        daemon.on_signal(wrong_conversation).await;
+        // A separate receipt timestamp for each event admitted by the owner gate.
+        let mut unrelated = react("owner", own_author, first + 100);
+        unrelated["envelope"]["timestamp"] = json!(now + 1);
+        daemon.on_signal(unrelated).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 0);
+        let mut approve = react("owner", own_author, first);
+        approve["envelope"]["timestamp"] = json!(now + 2);
+        daemon.on_signal(approve).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        daemon.push_node_pairs().await;
+        let retry = *daemon.node_pair_prompts.keys().next().unwrap();
+        assert_ne!(first, retry);
+        assert_eq!(daemon.node_pair_prompts.len(), 1);
+
+        for (index, target) in [first, retry, retry].into_iter().enumerate() {
+            let mut event = react("owner", own_author, target);
+            event["envelope"]["timestamp"] = json!(now + 3 + index as u64);
+            daemon.on_signal(event).await;
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        daemon.push_node_pairs().await;
+        assert!(daemon.node_pair_prompts.is_empty());
+        let messages = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(messages.matches("123 456").count(), 2);
+        assert_eq!(messages.matches("Node pairing approved.").count(), 1);
+        assert_eq!(messages.matches("Node pairing could not be approved.").count(), 1);
+        daemon.signal.kill().await;
+        server.abort();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Budget: the stamps the journal's answer line needs are set by the call that sees the event
@@ -1594,6 +2038,164 @@ mod tests {
         assert_eq!(sent.matches("ragon://automations/run-2").count(), 1, "{sent}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// A stand-in for `ragon web`: every thread is off the air gap; `/ws` answers each request and
+    /// hands each `work/send` envelope of a turn to the test. The second turn is refused, the third
+    /// has no answer: the connection closes.
+    async fn turn_envelopes() -> (u16, UnboundedReceiver<Value>) {
+        use futures::{SinkExt, StreamExt};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (turns, seen) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let turns = turns.clone();
+                tokio::spawn(async move {
+                    let mut peek = [0u8; 9];
+                    let n = stream.peek(&mut peek).await.unwrap_or(0);
+                    if peek[..n].starts_with(b"GET /api/") {
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                        let thread = line.split_whitespace().nth(1).and_then(|path| path.split_once("?thread=")).map(|(_, id)| id.to_string());
+                        let body = json!({ "level": "off", "thread": thread, "files": [] }).to_string();
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                        return;
+                    }
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let mut count = 0;
+                    while let Some(Ok(Message::Text(text))) = socket.next().await {
+                        let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+                        let (id, method) = (&frame["message"]["message"]["id"], frame["message"]["message"]["method"].as_str().unwrap_or_default());
+                        count += u32::from(method == "turn/start");
+                        let mut out = Vec::new();
+                        let event = |payload: Value| json!({ "event": { "channel": "work://message", "payload": payload } });
+                        match method {
+                            "turn/start" if count == 2 => out.push(json!({ "answer": frame["call"], "error": "no" })),
+                            _ => out.push(json!({ "answer": frame["call"], "result": {} })),
+                        }
+                        match (method, count) {
+                            ("thread/start", _) => out.push(event(json!({ "id": id, "result": { "thread": { "id": "th-1" } } }))),
+                            ("turn/start", 1) => {
+                                out.push(event(json!({ "id": id, "result": { "turn": { "id": "tu-1" } } })));
+                                out.push(event(json!({ "method": "turn/completed", "params": { "threadId": "th-1", "turn": { "id": "tu-1", "status": "completed" } } })));
+                            }
+                            ("turn/start", _) => {}
+                            (_, _) if id.is_u64() => out.push(event(json!({ "id": id, "result": {} }))),
+                            _ => {}
+                        }
+                        if method == "turn/start" {
+                            let _ = turns.send(frame["message"].clone());
+                        }
+                        for value in out {
+                            if socket.send(Message::Text(value.to_string().into())).await.is_err() {
+                                return;
+                            }
+                        }
+                        if count == 3 {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    /// Runs the daemon on what `ragon web` sends until a turn's envelope came, and a little longer.
+    async fn next_turn(daemon: &mut Daemon, turns: &mut UnboundedReceiver<Value>) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut envelope = None;
+        loop {
+            assert!(tokio::time::Instant::now() < deadline, "no turn reached ragon web");
+            let Some(agent) = daemon.agent.as_mut() else { return envelope.expect("a turn before the end") };
+            match tokio::time::timeout(Duration::from_millis(300), agent.incoming.recv()).await {
+                Ok(Some(incoming)) => daemon.on_incoming(incoming).await,
+                Ok(None) => panic!("the reader ended without saying so"),
+                Err(_) if envelope.is_some() => return envelope.unwrap(),
+                Err(_) => {}
+            }
+            envelope = envelope.or_else(|| turns.try_recv().ok());
+        }
+    }
+
+    async fn owners_turn(daemon: &mut Daemon, turns: &mut UnboundedReceiver<Value>, n: u64) -> Value {
+        let message = json!({ "envelope": { "sourceUuid": "owner", "sourceDevice": 1, "timestamp": now_ms() + n, "dataMessage": { "message": "Sentinel words" } } });
+        daemon.on_signal(message).await;
+        next_turn(daemon, turns).await
+    }
+
+    #[tokio::test]
+    async fn an_accepted_message_is_one_trace_named_beside_the_turn_and_nothing_with_telemetry_off() {
+        for on in [true, false] {
+            let dir = exclusive_dir();
+            let records = dir.join("t");
+            let _writer = on.then(|| telemetry::Writer::start(true, &records).unwrap());
+            let (port, mut turns) = turn_envelopes().await;
+            let mut daemon = fake_daemon(&dir, port);
+            std::fs::write(dir.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+            daemon.telemetry = Channel::new("signal", Some(dir.join("config.toml")));
+            daemon.telemetry.set_dir(records.clone());
+            daemon.connect().await;
+            while daemon.agent.as_ref().is_some_and(|a| a.starting.is_some()) {
+                let incoming = daemon.agent.as_mut().unwrap().incoming.recv().await.unwrap();
+                daemon.on_incoming(incoming).await;
+            }
+            // Answered; refused by `ragon web`; the connection lost.
+            let first = owners_turn(&mut daemon, &mut turns, 0).await;
+            let mut envelopes = vec![first];
+            for n in [1, 2] {
+                // The next one starts a turn of its own: what the conversation makes of the refusal is
+                // not this test's subject.
+                daemon.bridge.on_agent(AgentEvent::TurnCompleted { thread: "th-1".to_string(), error: None }, now_ms());
+                envelopes.push(owners_turn(&mut daemon, &mut turns, n).await);
+            }
+            for envelope in &envelopes {
+                // The protocol's message is the same, on or off.
+                let mut keys: Vec<&String> = envelope["message"].as_object().unwrap().keys().collect();
+                keys.sort();
+                assert_eq!(keys, ["id", "method", "params"]);
+                assert_eq!(envelope["message"]["params"]["input"][0]["text"], "Sentinel words");
+                assert_eq!(envelope.get("traceparent").is_some(), on);
+            }
+            if on {
+                let mut spans: Vec<Value> = Vec::new();
+                for _ in 0..250 {
+                    spans = std::fs::read_dir(records.join("traces"))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
+                        .flat_map(|entry| std::fs::read_to_string(entry.path()).unwrap().lines().filter_map(|line| serde_json::from_str(line).ok()).collect::<Vec<Value>>())
+                        .collect();
+                    if spans.len() >= 6 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert_eq!(spans.len(), 6, "{spans:?}");
+                for (envelope, outcome) in envelopes.iter().zip(["ok", "refused", "disconnected"]) {
+                    let named = telemetry::TraceContext::parse(envelope["traceparent"].as_str().unwrap()).unwrap();
+                    let of = |operation: &str| spans.iter().find(|s| s["trace_id"] == named.trace_id() && s["operation"] == operation).unwrap();
+                    let (accept, forward) = (of("messenger.accept"), of("messenger.forward"));
+                    assert_eq!((accept["component"].as_str(), forward["span_id"].as_str()), (Some("signal"), Some(named.span_id().as_str())));
+                    assert_eq!((forward["parent_span_id"].clone(), accept.get("parent_span_id")), (accept["span_id"].clone(), None));
+                    assert_eq!((accept["outcome"].as_str(), forward["outcome"].as_str()), (Some(outcome), Some(outcome)), "{spans:?}");
+                    assert!(accept["duration_ns"].as_u64() > forward["duration_ns"].as_u64(), "{spans:?}");
+                    assert!(accept.get("bytes").is_none() && accept.get("count").is_none());
+                }
+                assert!(!format!("{spans:?}").contains("Sentinel"));
+            } else {
+                assert!(!records.exists());
+            }
+            drop(daemon);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[tokio::test]
     async fn dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status() {
         let dir = exclusive_dir();
@@ -1678,7 +2280,7 @@ mod tests {
         }
         groups::Groups::apply(&state, &groups::Change::AddMember { group: "named", user: "friend" }).unwrap();
         groups::Groups::apply(&state, &groups::Change::AddMember { group: "stale", user: "friend" }).unwrap();
-        let (now, held) = (now_ms(), |group: &str, sender: &str, timestamp: u64| Held::Tagged { group: group.into(), sender: sender.into(), text: "question".into(), timestamp });
+        let (now, held) = (now_ms(), |group: &str, sender: &str, timestamp: u64| Held::Tagged { group: group.into(), sender: sender.into(), role: groups::Role::Member, text: "question".into(), timestamp });
         // One tag per round, so each effect shows alone. "removed": the sender was named when the tag
         // was held and is not now; "gone": the group is no longer allowed.
         let cases = [
@@ -1843,6 +2445,10 @@ mod tests {
                     return Some(candidate);
                 }
             }
+            // A release-gate run (`RAGON_RELEASE_GATE=1`) must have one: fail, never report ok unrun.
+            let gate = std::env::var("RAGON_RELEASE_GATE").is_ok_and(|v| v == "1");
+            assert!(!gate, "RAGON_RELEASE_GATE=1 but there is no built ragon beside the tests and no RAGON_TEST_BIN: this test would run nothing");
+            eprintln!("skipped: no built ragon beside the tests and no RAGON_TEST_BIN");
             None
         }
 
@@ -2044,7 +2650,6 @@ mod tests {
         // The release build names the ragon it built (RAGON_TEST_BIN); a tree that only builds the
         // bridge crates has none beside its tests.
         let Some(ragon_bin) = real_ragon_binary() else {
-            eprintln!("skipped: no built ragon beside the tests and no RAGON_TEST_BIN");
             return;
         };
         let mut app_child = tokio::process::Command::new(&ragon_bin)
@@ -2067,6 +2672,8 @@ mod tests {
             .env("DREAMFERENCE_RAGON_CODE_TOOLS", "0")
             .env("DREAMFERENCE_RAGON_DOCS", "0")
             .env("RUST_LOG", "warn")
+            // Set for Codex's own tests; under it the launcher leaves the model's address alone.
+            .env_remove("RAGON_UPSTREAM_TESTS")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

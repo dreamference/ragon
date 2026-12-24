@@ -1,0 +1,566 @@
+# rows	surface	control	what	wanted	value chosen over it; reason
+# frame, title row, rail and sidebar
+V185,V196	scheduled	.sidebar-body	h	>=697
+V185,V196	scheduled	.composer	count	0
+V201	customize	.sidebar-body	h	>=697
+V003	dark-ask-home	.title-row	backgroundColor	rgb(20, 20, 20)
+V003	dark-ask-home	.sidebar-body	backgroundColor	rgb(23, 23, 23)
+V003,V004	dark-ask-home	.thread-pane	backgroundColor	rgb(24, 24, 24)
+V037	ask-home	.title-row	backgroundColor	rgb(246, 246, 246)
+V037	ask-home	.sidebar-body	backgroundColor	rgb(252, 252, 252)
+V037	ask-home	.thread-pane	backgroundColor	rgb(255, 255, 255)
+V002,V037	ask-home	.thread-pane	borderTopLeftRadius	10px
+V002	dark-ask-home	.thread-pane	borderTopColor	rgb(29, 29, 29)
+V039	ask-home	.sidebar-body	borderTopColor	rgb(235, 235, 235)
+V013	ask-home	.sidebar-body	w	283
+V038	ask-home	.work	pad	0px 4px 4px 0px
+L045	ask-home	.title-row	h	36
+L045,N070,N085	ask-home	[aria-label=Back]	h	28
+N070,N085	ask-home	[aria-label="View activity"]	h	28
+N085	ask-home	[aria-label="View activity"]	w	28
+N063,N077	ask-home	[aria-label="Hide sidebar"]	w	28
+N063,N077	ask-home	[aria-label="Hide sidebar"]	h	28
+N042,L045	ask-home	[aria-label=Back]	borderTopLeftRadius	9.375px
+N042	ask-home	[aria-label="Hide sidebar"]	borderTopLeftRadius	9.375px
+N042	ask-home	[aria-label="View activity"]	borderTopLeftRadius	9.375px
+L045	ask-home	[aria-label=Back] svg	w	16
+L045	ask-home	.title-menus button	fontSize	14px
+L045	ask-home	.title-menus button	h	23.6
+N071	ask-home	[aria-label=Back]	pad	0px 0px 0px 0px
+N071	ask-home	[aria-label="Hide sidebar"]	pad	0px 0px 0px 0px
+N071	ask-home	[aria-label=Add]	pad	0px 0px 0px 0px
+N071	ask-home	[aria-label="View activity"]	pad	0px 0px 0px 0px
+N082	ask-home	[aria-label=Back]	lineHeight	13px
+N082	ask-home	[aria-label="Hide sidebar"]	lineHeight	13px
+N047	ask-home	[aria-label=Back]	fontWeight	400
+N047	ask-home	.rail-button	fontWeight	400
+N083	ask-home	.rail-button	transitionDuration	0.15s
+N083	ask-home	.mode-button	transitionDuration	0.15s
+N083	ask-home	[aria-label=Back]	transitionDuration	0.15s
+N076	ask-home	.rail-button	w	36
+N061	ask-home	.rail-button	h	36
+V008	ask-home	.rail-button svg	w	20
+V008	dark-ask-home	.rail-button @2	color	rgb(152, 152, 152)
+V246	sidebar-hidden	.rail	w	52
+V246	sidebar-hidden	.title-row	h	36
+V010	ask-home	.avatar	w	26
+V010	ask-home	.avatar	color	rgb(255, 255, 255)
+V010	ask-home	.avatar	borderTopLeftRadius	9999px
+V014,V046	ask-home	.nav-row	fontWeight	400
+V014,V046	ask-home	.nav-row	fontSize	14px
+N002,L047	ask-home	.nav-row	borderTopLeftRadius	12.5px
+N002	ask-home	.thread-row	borderTopLeftRadius	12.5px
+N026	ask-home	.nav-row	color	rgb(26, 28, 31)
+N026	ask-home	.thread	color	rgb(26, 28, 31)
+N028	ask-home	.nav-row	h	30
+N051	ask-home	.nav-row	pad	0px 8px 0px 8px
+N067	ask-home	.nav-row	transitionDuration	0s
+N067	ask-home	.composer-card	transitionDuration	0s
+N021	ask-home	.thread-row	w	263
+N052,V017,V043	ask-home	.thread-row	h	30
+N043	ask-home	.thread	pad	5px 5px 5px 8px
+V016	ask-home	.thread	fontSize	14px
+V018	ask-home	.thread-row .age	count	0
+V019,V252	ask-home	.thread-label	textOverflow	clip
+V019,V252	ask-home	.thread-label	maskImage	~gradient
+N029,V015,L053	ask-home	.section-label	fontSize	14px
+L053,V015	ask-home	.section-label	fontWeight	500
+N011,L053	ask-home	.section-label	color	rgba(26, 28, 31, 0.65)	rgb(97, 99, 102); the 4.5:1 contrast rule
+N081,L053,N054	ask-home	.section-label	lineHeight	21px
+N030	ask-home	.section-label .section-toggle	w	51	70; own wording
+L053	ask-home	.section-label svg	w	13.6
+L053	work-home	.section-head .icon	w	23.6
+L053	work-home	.section-head .icon	h	23.6
+V059	work-home	.section-label	fontSize	14px
+N066	ask-home	.sidebar	transitionDuration	0s
+V060,V078	work-home	.thread-row .icon-alert	count	0
+V078,L047	row-selected-hover	.thread-row.selected	backgroundColor	rgba(26, 28, 31, 0.055)
+L047,V078	row-selected-hover	.thread-row.selected	h	30
+L047,V078	row-selected-hover	.thread-row.selected	borderTopLeftRadius	12.5px
+L046	button-hover-new	.nav-row	backgroundColor	rgba(0, 0, 0, 0)
+L046	row-hover	.thread-row	backgroundColor	rgba(0, 0, 0, 0)
+L002	row-hover	.row-actions .icon	w	20
+L002	row-hover	.row-actions .icon	borderTopLeftRadius	9999px
+L002	row-hover	.row-actions svg	w	13.6
+L002	row-hover	.row-actions .icon	color	rgba(26, 28, 31, 0.49)	rgb(109, 111, 114); the 4.5:1 contrast rule
+L002	row-hover	.row-actions	gap	7px
+L001	row-hover	.row-preview	w	320
+L001	row-hover	.row-preview	borderTopLeftRadius	15px
+L001	row-hover	.row-preview	backgroundColor	rgb(255, 255, 255)
+L005	work-home	.quick-ask	w	20
+L005	work-home	.quick-ask	borderTopLeftRadius	9999px
+L005	work-home	.quick-ask svg	w	16
+V058	work-home	.project h2	fontSize	14px
+V058	work-home	.project h2	fontWeight	400
+L049	view-activity	.activity-list .empty	fontSize	14px
+L049	view-activity	.activity-list .empty	h	37
+L049	view-activity	.activity-list .empty	pad	8px 8px 8px 8px
+V213	view-activity	.bell-button	backgroundColor	!rgba(0, 0, 0, 0)
+V214	view-activity	.activity-heading .icon	opacity	0
+V021,V126,B001	ask-home	*	rule	~:is(:hover, :focus-within) { scrollbar-color: var(--scrollbar) transparent; }
+B012	ask-home	*	rule	~button:active
+B005	ask-home	.rail-button[title]	count	0
+B005	rail-hover-tooltip	.tip	backgroundColor	rgb(26, 28, 31)
+B005	rail-hover-tooltip	.tip	color	rgb(255, 255, 255)
+B005	rail-hover-tooltip	.tip	fontSize	13px
+B005	rail-hover-tooltip	.tip	borderTopLeftRadius	9999px
+L004	activity-tooltip	.tip kbd	backgroundColor	rgba(255, 255, 255, 0.25)
+L004	activity-tooltip	.tip kbd	fontSize	13px
+L004	activity-tooltip	.tip kbd	borderTopLeftRadius	9999px
+L004	activity-tooltip	.tip kbd	h	18
+B003	ask-home	*	var:--motion-fast	0.15s
+B003	ask-home	*	var:--motion-slow	0.3s
+B006,L022	focus-tab1	[aria-label="Hide sidebar"]	outlineColor	rgb(58, 131, 247)
+B006,L022	focus-tab1	[aria-label="Hide sidebar"]	outlineWidth	2px
+B006,L022	focus-tab1	[aria-label="Hide sidebar"]	outlineOffset	-2px
+# home and composer
+V257,I002	ask-home	*	most:fontWeight	400
+V257,I002	work-thread-done	*	most:fontWeight	400
+I001	ask-home	*	most:fontSize	14px
+I008	settings-general	.settings-page *	most:color	rgb(26, 28, 31)
+I014	ask-home	*	most:letterSpacing	normal
+N001,L043,V029,V050	ask-home	.composer-card	borderTopLeftRadius	22px
+N001	ask-composer-focus	.composer-card	borderTopLeftRadius	22px
+L043,V051	ask-home	.composer-card	w	736
+L043,N018	ask-home	.composer-card	h	98.2
+L043	ask-home	.composer-actions .icon	h	28
+N024,V049,L023	ask-home	.composer-card	line	none
+N025,L023,I011	ask-home	.composer-card	boxShadow	rgba(0, 0, 0, 0.04) 0px 0px 0px 1px, rgba(0, 0, 0, 0.04) 0px 2px 8px 0px, rgba(0, 0, 0, 0.024) 0px 4px 80px 8px
+N044,L023	ask-composer-focus	.composer-card	boxShadow	rgba(0, 0, 0, 0.04) 0px 0px 0px 1px, rgba(0, 0, 0, 0.04) 0px 2px 8px 0px, rgba(0, 0, 0, 0.024) 0px 4px 80px 8px
+V260	ask-composer-focus	textarea	boxShadow	none
+V260	ask-composer-focus	textarea	outlineColor	rgba(0, 0, 0, 0)
+V028	dark-ask-home	.composer-card	backgroundColor	rgb(54, 54, 54)
+N013	ask-home	[aria-label=Add]	borderTopLeftRadius	9999px
+N063,N077	ask-home	[aria-label=Add]	w	28
+N057	ask-home	[aria-label=Add]	line	none
+N086	ask-home	[aria-label=Add]	lineHeight	18px
+N032	ask-home	[aria-label="Choose project"]	w	127
+N041	ask-home	[aria-label="Choose project"]	h	28
+N055	ask-home	[aria-label="Choose project"]	fontSize	13px
+N057	ask-home	[aria-label="Choose project"]	line	none
+V064	work-home	.permission-chip	fontSize	13px
+V064	work-home	.permission-chip	h	28
+V064	work-home	.model-chip	fontSize	13px
+L048	ask-home	textarea	placeholder	rgb(198, 199, 199)	rgb(109, 111, 114); the 4.5:1 contrast rule
+N040	ask-home	.mode-button	color	rgba(26, 28, 31, 0.85)
+N084	ask-home	.mode-button	lineHeight	14px
+N073	ask-home	h1	letterSpacing	normal
+V250	narrow-ask-home	h1	h	33.6
+V249	narrow-ask-home	.sidebar-body	w	<=228
+V065	work-thread-done	.bar	pad	6px 16px 6px 16px
+# chat
+N009,L015,V070,V253	work-thread-done	.item.user	backgroundColor	rgb(0, 0, 0)	rgb(13, 13, 13); black or dark grey bubble
+N008,L015	work-thread-done	.item.user	color	rgb(255, 255, 255)
+N001,L015	work-thread-done	.item.user	borderTopLeftRadius	22px
+L015	work-thread-done	.item.user	pad	10px 16px 10px 16px
+V255	work-thread-done	.desk-view-switch	line	none
+V068	work-thread-done	.bar .title	w	>=133
+V079	work-home	.thread-row .thread	pad	5px 5px 5px 8px
+B004	ask-home	*	rule	~@keyframes shimmer
+B004	customize	.skeleton-card	count	>=1
+# menus
+N004	account-menu	.avatar-menu	backgroundColor	rgba(255, 255, 255, 0.9)
+N004	work-permissions-menu	.permission-menu	backgroundColor	rgba(255, 255, 255, 0.9)
+N004	ask-project-menu	.project-menu	backgroundColor	rgba(255, 255, 255, 0.9)
+N024	account-menu	.avatar-menu	line	none
+N005	account-menu	.avatar-menu	h	240	136; own entries
+N007	account-menu	.avatar-menu button	borderTopLeftRadius	15px
+N007	work-permissions-menu	.permission-menu button @2	borderTopLeftRadius	15px
+N027,V097,V106	account-menu	.avatar-menu button	fontSize	13px
+V097,V106	account-menu	.avatar-menu button	fontWeight	400
+V096	account-menu	.avatar-menu button svg	w	16
+V099	dark-account-menu	.avatar-menu	backgroundColor	rgb(43, 42, 43)
+V100	account-menu	.avatar-menu hr	w	198
+V102	account-menu	.menu-key	fontSize	13px
+B002	account-menu	.avatar-menu	animationName	surface-in
+B002	account-menu	.avatar-menu	animationDuration	0.15s
+B002	search	.palette	animationName	surface-in
+L009	more-menu	.rail-menu button	h	28.4
+L009	more-menu	.rail-menu	w	220
+L009	more-menu	.rail-menu button	fontSize	13px
+V225	mode-menu	.menu button	fontWeight	400
+V225	mode-menu	.menu button svg	w	16
+V226	mode-menu	.menu button @2 svg	w	16
+V241,V267	ask-project-menu	.project-menu button	h	28.7
+V266,V242	ask-project-menu	.project-menu input	line	none
+V266,V242	ask-project-menu	.project-menu input	boxShadow	none
+V266	ask-project-menu	.project-menu .menu-search svg	w	16
+V261,N035	work-permissions-menu	.permission-menu	w	389
+V261	work-permissions-menu	.permission-menu button @2	h	43
+V261	work-permissions-menu	.permission-menu button @2 svg	w	16
+N036	work-permissions-menu	.permission-menu button @2	w	381
+N014	work-permissions-menu	.permission-menu	h	162	206; four choices, not three
+L025	work-permissions-menu	.warning .picker-name	color	rgb(226, 85, 7)	rgb(184, 70, 4); the 4.5:1 contrast rule
+L025	work-permissions-menu	.warning .picker-detail	color	rgb(226, 85, 7)	rgb(184, 70, 4); the 4.5:1 contrast rule
+V234,V263	work-permissions-menu	.permission-head .link-button	fontSize	13px
+V234,V263	work-permissions-menu	.permission-head .link-button	color	rgba(26, 28, 31, 0.65)	rgb(97, 99, 102); the 4.5:1 contrast rule
+V234,V263	work-permissions-menu	.permission-head h3	fontSize	13px
+V228	ask-model-menu	.model-menu h3	fontSize	13px
+V228	ask-model-menu	.model-menu .picker-check	count	2
+V239	ask-add-menu	.add-menu	h	<=177
+L040	status-menu	.status-menu	borderTopLeftRadius	20px
+L040	status-menu	.status-menu	line	none
+L040	status-menu	.status-line strong	fontSize	13px
+L040	status-menu	.status-line strong	fontWeight	500
+# search
+V084,V081	search	.palette-field input	boxShadow	none
+V084,V081	search	.palette-field input	line	none
+V084	search	.palette-field svg	count	0
+V082,V088	search	.palette-option	fontWeight	400
+V082,V088	search	.palette-option	fontSize	14px
+V086	search	.palette	w	520
+V086	search	.palette	y	198
+V087	search	.palette-option	h	31
+V090	search	.palette-option kbd	line	none
+V091	search	.palette-project	count	1
+V092	search-hover	.palette-option @2	backgroundColor	rgb(242, 243, 243)
+V083,V080	search	.palette-backdrop	backgroundColor	rgba(0, 0, 0, 0.14)
+# pages
+L011	scheduled	.template-card	w	359
+L011	scheduled	.template-card	h	110
+L011	scheduled	.template-card	borderTopLeftRadius	24px
+L011	scheduled	.template-card	pad	20px 20px 20px 20px
+L011	scheduled	.template-card	borderTopColor	rgba(26, 28, 31, 0.08)
+L011,V191	scheduled	.template-card	backgroundColor	rgba(0, 0, 0, 0)
+L011	scheduled	.template-title	fontSize	16px
+L011	scheduled	.template-title	fontWeight	400
+L011	scheduled	.template-text	lineHeight	20px
+L013	scheduled	.page-hero h2	fontSize	18px
+L013	scheduled	.page-hero h2	fontWeight	400
+L013	scheduled	.page-hero h2	h	26
+L013	scheduled	.page-hero-icon	w	48	54; the glyph of a 48 px emoji is 54 px wide
+L013	scheduled	.page-hero p	h	20
+V190,V200	scheduled	.page-hero button	count	0
+V205	customize	.review-scopes button	h	36
+V205,V211	customize	.review-scopes button	fontSize	14px
+V205,V211	customize	.review-scopes button	fontWeight	400
+V211	customize	.review-scopes .selected	backgroundColor	rgb(240, 240, 240)
+# settings
+V109	settings-general	.title-row	count	1
+V114	settings-general	.settings-nav button svg	w	16
+V114	settings-general	.settings-nav button	h	30
+V114	settings-general	.settings-nav button	fontWeight	400
+N047	settings-general	.settings-nav button @2	fontWeight	400
+N002	settings-general	.settings-nav button	borderTopLeftRadius	12.5px
+N020,V116	settings-general	.settings-nav .selected	backgroundColor	rgba(26, 28, 31, 0.055)
+N059	settings-general	.settings-sidebar h2	fontWeight	600
+N038	settings-general	.settings-sidebar h2	fontSize	18px
+N010,V117,V137	settings-general	.settings-page h3	fontSize	28px
+N050,V117,V137	settings-general	.settings-page h3	fontWeight	500
+N075	settings-general	.settings-page h3	lineHeight	33.6px
+V118,V137	settings-general	.settings-page h3	y	>=119
+V118	settings-general	.setting-rows	w	727
+L041,V119,V150	settings-general	.setting-card-title	fontSize	14px
+L041,V119,V150	settings-general	.setting-card-title	fontWeight	500
+L041,V119	settings-general	.setting-card-title	lineHeight	21px
+L041,V119	settings-general	.setting-card-title	color	rgb(26, 28, 31)
+N053,V120,V110	settings-general	.setting-rows	backgroundColor	rgb(255, 255, 255)
+N048,V120	settings-general	.setting-rows	borderTopColor	rgba(26, 28, 31, 0.08)
+N006	settings-general	.setting-rows	borderTopLeftRadius	20px
+N049	settings-general	.setting-title	fontWeight	500
+V121,V165	settings-general	.setting-title	fontSize	13px
+V165	settings-notifications	.setting-note	fontSize	12px
+V122,L051	settings-general	.setting-row	h	60.5
+V125	settings-general	code.setting-path	fontFamily	~mono
+V125	settings-general	[aria-label="Change the terminal shell"]	h	28
+V122	settings-general	.setting-row	pad	12px 16px 12px 16px
+L050	settings-git	.setting-row @2 .setting-text	w	510
+L052	settings-general	*	var:--link	rgb(44, 103, 197)
+L036,V123,V111,V141,V165	settings-general	select	h	28.2
+L036,V123	settings-general	select	borderTopLeftRadius	12.5px
+L036,V123	settings-general	select	fontSize	13px
+L036,V123	settings-general	select	borderTopColor	rgba(26, 28, 31, 0.08)
+V111,V141	settings-configuration	select	appearance	none
+N080,V124	settings-git	.switch	w	32
+V124	settings-git	.switch	h	20
+V124,N019	settings-personalization	.switch @2	backgroundColor	rgb(58, 131, 247)
+N017,V183	settings-git	.switch	backgroundColor	rgba(26, 28, 31, 0.1)
+N056	settings-git	.switch	pad	0px 0px 0px 0px
+N058	settings-git	.switch	line	none
+N087	settings-git	.switch	transitionDuration	0.15s
+N039	settings-git	[aria-label="Branch prefix"]	borderTopLeftRadius	10px
+N060	settings-git	[aria-label="Branch prefix"]	borderTopColor	rgba(26, 28, 31, 0.118)
+N065	settings-git	[aria-label="Branch prefix"]	pad	0px 10px 0px 10px
+N061	settings-git	[aria-label="Branch prefix"]	h	36
+N039	settings-git	[aria-label="Commit instructions"]	borderTopLeftRadius	10px
+N088	settings-git	[aria-label="Commit instructions"]	pad	8px 10px 8px 10px
+V280	settings-worktrees	[aria-label="Auto-delete limit"]	w	96
+V280	settings-worktrees	[aria-label="Auto-delete limit"]	h	28
+V280	settings-worktrees	[aria-label="Auto-delete limit"]	borderTopLeftRadius	10px
+L037,V139	settings-configuration	.page-subtitle p	fontSize	14px
+L037,V139	settings-configuration	.page-subtitle p	lineHeight	24px
+L037,V139	settings-configuration	.page-subtitle p	color	rgba(26, 28, 31, 0.65)	rgb(97, 99, 102); the 4.5:1 contrast rule
+V140	settings-configuration	.quiet-link	fontSize	13px
+V140	settings-configuration	.quiet-link	line	none
+V155	settings-keyboard-shortcuts	kbd	line	none
+V155,V156	settings-keyboard-shortcuts	kbd	h	20
+V155	settings-keyboard-shortcuts	kbd	fontFamily	!monospace
+V155,V156	settings-keyboard-shortcuts	kbd	borderTopLeftRadius	10px
+V156,V157	settings-keyboard-shortcuts	.key-line .icon	w	28.2
+V156,V157	settings-keyboard-shortcuts	.key-line .link-button	count	0
+L035,V154	settings-keyboard-shortcuts	.shortcut-table .setting-note	count	>=10
+L035,V154	settings-keyboard-shortcuts	.table-card	borderTopLeftRadius	20px
+L035	settings-keyboard-shortcuts	.key-line .icon	borderTopLeftRadius	12.5px
+V159	settings-keyboard-shortcuts	.shortcut-find input	h	36
+V159	settings-keyboard-shortcuts	.shortcut-find svg	count	2
+V160	settings-keyboard-shortcuts	.setting-card-title	fontSize	14px
+V131	settings-appearance	.mode-thumbnail	count	3
+V131	settings-appearance	.theme-tile	w	80
+V131	settings-appearance	.theme-tile	h	60
+V133,V272	settings-appearance	.colour-pill	h	28
+V133,V272	settings-appearance	.colour-pill	borderTopLeftRadius	9999px
+V133,V272	settings-appearance	.colour-pill input	w	14
+V134	settings-appearance	.setting-rows .colour-pill	count	>=3
+V135	settings-appearance	select	h	28
+V136	settings-appearance	.setting-card input[type=checkbox]:text(Advanced)	count	0
+V145	settings-personalization	:text(TChats)	count	0
+V151	settings-personalization	.settings-view button.primary	count	0
+V273	settings-personalization	input[type=checkbox]	appearance	none
+V275	settings-import	.switch	count	>=1
+V169	settings-import	.settings-view button.primary	count	0
+V162	settings-notifications	.settings-view button[disabled]	count	0
+V163	settings-notifications	.setting-text code	count	0
+V164	settings-notifications	.setting-card-title:text(Notifications)	count	0
+V180	settings-voice	.setting-card-title	count	>=2
+V178	settings-voice	.settings-view textarea	count	0
+V177	settings-voice	.setting-row .setting-control	count	>=2
+V152	settings-personalization	.settings-view textarea	count	0
+V278	settings-archived-chats	.table-card	borderTopLeftRadius	20px
+V278	settings-archived-chats	.table-card	borderTopColor	rgba(26, 28, 31, 0.08)
+V278	settings-archived-chats	.shortcut-table	fontSize	13px
+V277	settings-hooks	.settings-page h3	fontSize	28px
+V277	settings-hooks	.page-subtitle p	lineHeight	24px
+V279	settings-worktrees	.setting-card-title	count	>=2
+L031	settings-profile	.profile-avatar	w	112
+L031	settings-profile	.profile-avatar	borderTopLeftRadius	9999px
+L031	settings-profile	.profile-head h3	fontSize	24px
+L031	settings-profile	.profile-head h3	fontWeight	500
+L032	settings-mini-pets	.pet-preview	w	728
+L032	settings-mini-pets	.pet-preview	h	211
+L032	settings-mini-pets	.pet-preview	borderTopLeftRadius	20px
+L033	settings-mini-pets	.pet-look	w	232
+L033	settings-mini-pets	.pet-look	h	225.5
+L033	settings-mini-pets	.pet-look	borderTopLeftRadius	20px
+L033	settings-mini-pets	.pet-look	pad	16px 16px 16px 16px
+L033	settings-mini-pets	.pet-name	fontSize	13px
+V220	work-new-project	[aria-label=Name]	boxShadow	none
+V222	work-new-project	.dialog-backdrop	backgroundColor	rgba(0, 0, 0, 0.14)
+# menus, rail, search, dialogs, pages
+V001,B007	ask-home	.title-menus button	count	4
+V001	ask-home	.title-menus button	color	rgba(26, 28, 31, 0.49)	rgb(97, 99, 102); the 4.5:1 contrast rule
+V005	dark-ask-home	.rail	backgroundColor	rgb(20, 20, 20)
+V006,V041	ask-home	.rail-button @2	x	8
+V006,V041	ask-home	.rail-button @2	y	88
+V040	ask-home	.rail-button.active	backgroundColor	rgb(232, 232, 232)	rgba(26, 28, 31, 0.067); 232 over the window's grey frame
+V006,V041	ask-home	.rail-button	w	36
+N012	ask-home	.rail-button @2	color	rgba(26, 28, 31, 0.494)	rgb(109, 111, 114); the 4.5:1 contrast rule
+N012	ask-home	[aria-label=Back]	color	rgba(26, 28, 31, 0.494)	rgb(109, 111, 114); the 4.5:1 contrast rule
+V011,V042	ask-home	.mode-button	fontSize	18px
+V011,V042	ask-home	.mode-button	fontWeight	600
+N031	ask-home	.mode-button	w	85
+N062	ask-home	.mode-button	h	32
+N069	ask-home	.mode-button	pad	0px 6px 0px 6px
+V012	ask-home	.sidebar-header	y	46
+N006	account-menu	.avatar-menu	borderTopLeftRadius	20px
+N006	work-permissions-menu	.permission-menu	borderTopLeftRadius	20px
+N006	ask-project-menu	.project-menu	borderTopLeftRadius	20px
+N006	settings-git	.setting-rows	borderTopLeftRadius	20px
+N022	work-thread-done	.item.user	fontSize	16px
+N074	work-thread-done	.item.user	lineHeight	24px
+N023	work-thread-done	.item.user	w	515
+V095	account-menu	.avatar-menu .menu-anchor button	line	none
+V095	account-menu	.avatar-menu .menu-anchor button	x	53
+N046,V107	account-menu	.avatar-menu	line	none
+V103	account-menu	.avatar-menu	x	49
+V098	account-menu	.account-head .avatar	w	16
+V098	account-menu	.account-name	fontSize	14px
+N034,V101,V105	account-menu	.avatar-menu button	h	28
+N068	account-menu	.avatar-menu button	pad	5px 8px 5px 8px
+N015,V233	work-permissions-menu	.permission-menu button @2	h	43
+N064,V231,V262	work-permissions-menu	.permission-menu button @2	backgroundColor	rgba(0, 0, 0, 0)
+V262	work-permissions-menu	.permission-menu .picker-check svg	w	16.4
+V232	work-permissions-menu	.warning svg	w	16
+V236	work-permissions-menu	.permission-menu button @3	opacity	1
+N079	work-permissions-menu	.permission-menu	pad	4px 4px 4px 4px
+N079	ask-project-menu	.project-menu	pad	4px 4px 4px 4px
+N037	ask-project-menu	.project-menu	w	260
+N016	ask-project-menu	.project-menu	h	112
+V268,V243	ask-project-menu	.none-found	fontSize	13px
+V264	ask-model-menu	.model-menu	w	255
+V265,V230	ask-model-menu	.model-menu button	fontWeight	400
+V265,V230	ask-model-menu	.model-menu button	backgroundColor	rgba(0, 0, 0, 0)
+V237	ask-add-menu	.add-menu button svg	w	16
+V238	ask-add-menu	.add-menu h3	count	0
+V240	ask-add-menu	.add-menu	pad	4px 4px 4px 4px
+V240	ask-add-menu	.add-menu	borderTopLeftRadius	20px
+V224	mode-menu	.mode-switch .menu	y	>=80
+L010	more-menu	.rail-menu .menu-label	fontSize	13px
+L010	more-menu	.rail-menu .menu-label	h	26
+L003	rail-hover-tooltip	.tip	h	30
+L003	rail-hover-tooltip	.tip	pad	5px 12px 5px 12px
+L006	view-activity	.activity-heading	fontSize	14px
+L006	view-activity	.activity-heading .icon	w	24
+L006	view-activity	.activity-heading .icon	borderTopLeftRadius	9999px
+L007	view-activity	.bell-button	color	rgb(58, 131, 247)
+V089	search	.palette-group	fontWeight	400
+V089	search	.palette-group	fontSize	13px
+V089	search	.palette-group	color	rgba(26, 28, 31, 0.494)	rgb(109, 111, 114); the 4.5:1 contrast rule
+V085	search	.palette-field	borderBottomWidth	0px
+V094	search	.palette-option kbd	count	>=3
+V093	search	.palette	borderTopLeftRadius	20px
+V044	work-home	.section-head .icon	count	>=2
+V061	work-home	.section-head .icon	opacity	0
+V045	ask-home	.no-projects	fontSize	14px
+# home
+N003,V023,V047,V057,V258,L042	ask-home	h1	fontSize	28px
+N045,V023,V047,V057,V258,L042	ask-home	h1	fontWeight	400
+L042	ask-home	h1	lineHeight	33.6px
+L042	ask-home	.ask-empty svg	h	56.4
+V025	ask-home	.ask-empty p	count	0
+V022,V056,V066	ask-home	.bar .title	count	0
+V022,V056	ask-home	.bar .new-tab .icon	w	28
+V022,V056	ask-home	.bar .new-tab .icon	h	28
+V022,V056	ask-home	.bar .new-tab .icon	borderTopLeftRadius	12.5px
+V022,V056	ask-home	.bar .new-tab svg	w	16
+V022,V056	work-home	.bar .new-tab .icon	count	1
+V027,V052,L044	ask-home	.start-row	backgroundColor	rgb(246, 246, 246)
+L044,V027	ask-home	.start-row	w	710
+V245,V247,V251	ask-home	.start-row	x	450
+L044,V052	ask-home	.start-row .chip	h	28
+L044	ask-home	.start-row .chip	borderTopLeftRadius	9999px
+N078	ask-home	.start-row .chip	pad	0px 8px 0px 8px
+V247	sidebar-hidden	.start-row	w	710
+V062	work-home	.permission-chip	backgroundColor	rgba(0, 0, 0, 0)
+V062	work-home	.permission-chip	line	none
+V031	ask-home	textarea	placeholder-text	~Ask anything
+V032	ask-home	.model-chip	x	>=894
+V033,V055	ask-home	.model-chip .model-name	fontSize	13px
+V055,V033	ask-home	.model-chip .model-name	color	rgb(26, 28, 31)
+N033	ask-home	.model-chip	w	152	155; own model's name, shown whole
+N072	ask-home	.model-chip	pad	0px 8px 0px 8px
+V054	ask-home	.mic	h	28
+V036	ask-home	.mic svg	w	18
+V035,V053	ask-home	.send	w	28
+V035,V053	ask-home	.send	backgroundColor	rgb(26, 28, 31)
+V035,V053	ask-home	.send .icon-audioLines	count	1
+V035	dark-ask-home	.send	backgroundColor	rgb(255, 255, 255)
+V030	ask-home	.composer-card	h	97
+# chat
+L016	ask-thread	.turn-actions .icon	w	25.5
+L016	ask-thread	.turn-actions .icon	borderTopLeftRadius	10px
+L016	ask-thread	.turn-actions svg	w	16
+L016	ask-thread	.turn-actions	gap	2.5px
+L017,V073	work-thread-done	.markdown p code	fontSize	12.88px
+L017,V073	work-thread-done	.markdown p code	line	none
+L017,V073	work-thread-done	.markdown p code	borderTopLeftRadius	6px
+L017,V073	work-thread-done	.markdown p code	pad	1px 6px 1px 6px
+L019,V072	work-thread-done	.steps-toggle	fontSize	14px
+L019,V072	work-thread-done	.steps-toggle	fontWeight	400
+L020,V067	ask-thread	.bar .title	fontSize	14px
+L020,V067	ask-thread	.bar .title	fontWeight	500
+L020	ask-thread	.bar .title	w	>=300
+L020	ask-thread	.bar .title-icon svg	w	16
+L021	ask-thread	.bar-action	w	28
+L021	ask-thread	.bar-action	borderTopLeftRadius	12.5px
+L021	ask-thread	.bar-action svg	w	16
+V069	work-thread-done	.desk-view-switch	backgroundColor	rgba(0, 0, 0, 0)
+V071	work-thread-done	.edit-card-actions .link-button	color	rgb(97, 99, 102)
+# Scheduled, Customize, New project
+L014,V186	scheduled	.page-side-title	fontSize	18px
+L014,V186	scheduled	.page-side-title	fontWeight	600
+L014,V186	scheduled	.page-side .nav-row	h	30
+L014	scheduled	.page-side .section-label	fontSize	14px
+V187	scheduled	.page-close	count	0
+V188	scheduled	.page-hero-icon svg	w	54
+V189	scheduled	.page-hero h2	fontWeight	400
+V192	scheduled	.template-title	fontSize	16px
+V192	scheduled	.template-title	fontWeight	400
+V192	scheduled	.template-text	fontWeight	400
+V193,V199	scheduled	.template-card	h	110
+V193,V199	scheduled	.template-card	w	358
+L012	scheduled	.template-icon	w	36
+V195,V194	scheduled	.night-archive h3	fontSize	16px
+V194	scheduled	.night-archive input	count	0
+V197	scheduled	.page-hero	y	218
+V198	scheduled	.template-card	backgroundColor	rgba(0, 0, 0, 0)
+L026,V204	customize	.page-title h2	fontSize	24px
+L026,V204	customize	.page-title h2	fontWeight	500
+L026	customize	.page-title h2	lineHeight	28.8px
+L026	customize	.page-title p	lineHeight	24px
+L027	customize	.review-scopes button	h	36.4
+L027	customize	.review-scopes button	pad	0px 16px 0px 16px
+L027	customize	.review-scopes button @2	color	rgba(26, 28, 31, 0.65)	rgb(97, 99, 102); the 4.5:1 contrast rule
+L029,V203	customize	.page-tools .icon	w	32
+L029	customize	.page-tools .icon	borderTopLeftRadius	9999px
+L030	customize	.page-banner	borderTopLeftRadius	25px
+L030	customize	.page-banner	pad	16px 20px 16px 20px
+L030	customize	.page-banner	h	80
+L030	customize	.page-banner	w	766
+L030	customize	.page-banner strong	fontWeight	500
+V202	customize	.page-side-title	fontSize	18px
+V206	customize	.skills-promo	borderTopLeftRadius	20px
+V215	work-new-project	.dialog .field	y	>=140
+V218	work-new-project	.project-buttons	gap	8px
+V219,V221	work-new-project	.dialog textarea	borderTopLeftRadius	10px
+V221	work-new-project	.dialog input	borderTopLeftRadius	10px
+# Settings, second part
+V108,V113	settings-general	.settings-search input	h	36.4
+V108,V127,V143	settings-appearance	.settings-search input	x	>=0
+V127,V128	settings-appearance	.settings-nav button	h	30
+V143	settings-configuration	.settings-search input	x	>=0
+V113	settings-general	.settings-sidebar h2	fontSize	18px
+V113	settings-general	.settings-sidebar	x	52
+V109	settings-general	.rail	w	52
+V129,V270,V130	settings-appearance	.setting-rows	borderTopLeftRadius	20px
+V129,V270	settings-appearance	.setting-card	line	none
+V132	settings-appearance	.theme-tools .icon	w	31.8
+V132	settings-appearance	.theme-tools .icon	borderTopLeftRadius	9999px
+V144	settings-personalization	.setting-row .switch	count	>=4
+V146,V161,V274	settings-personalization	.setting-card	line	none
+V146,V274	settings-personalization	.setting-rows	backgroundColor	rgb(255, 255, 255)
+V161	settings-notifications	.setting-card	line	none
+V271	settings-appearance	.mode-thumbnail.selected .theme-tile	boxShadow	~rgb(58, 131, 247)
+V172	settings-profile	.profile-avatar	w	112
+V182	settings-mini-pets	.pet-look	w	230
+V182	settings-mini-pets	.pet-look	h	223.6
+L038	settings-browser	.setting-row .switch	w	32
+V181	settings-mini-pets	.pet-preview	h	210.9
+V166,V167	settings-import	.setting-row .switch	count	>=1
+V166	settings-import	.import-items	borderTopLeftRadius	20px
+V171	settings-import	.settings-page h3	fontSize	28px
+L034	settings-keyboard-shortcuts	kbd	h	20
+L034	settings-keyboard-shortcuts	kbd	fontSize	12px
+L034	settings-keyboard-shortcuts	kbd	borderTopLeftRadius	10px
+V276	settings-hooks	.table-card	borderTopLeftRadius	20px
+V276	settings-hooks	.table-card	borderTopColor	rgba(26, 28, 31, 0.08)
+# rows measured on the last surfaces
+V210	customize-plugins	.page-add	backgroundColor	rgb(26, 28, 31)
+V210	customize-plugins	.page-add	h	32
+V210	customize-plugins	.page-add	fontSize	13px
+V210	customize-plugins	.page-add	borderTopLeftRadius	9999px
+V208,L028	customize-plugins	.plugin-card	h	60
+V208,L028	customize-plugins	.plugin-card	w	371
+V208,L028	customize-plugins	.plugin-card	borderTopLeftRadius	20px
+V208,L028	customize-plugins	.card-badge	w	34.5
+V208,L028	customize-plugins	.card-title	fontSize	14px
+V208,L028	customize-plugins	.card-title	fontWeight	500
+V208,L028	customize-plugins	.card-text	fontSize	13px
+V208,L028	customize-plugins	.card-button.icon-only	h	28
+L024	ask-local-menu	.location-menu	w	280
+L024	ask-local-menu	.location-menu h3	fontSize	13px
+L024	ask-local-menu	.location-menu h3	h	26
+L024	ask-local-menu	.location-menu button	h	29
+L024	ask-local-menu	.location-menu button	fontSize	13px
+L024	ask-local-menu	.location-menu .picker-check	count	1
+V075,V254	work-thread-done	.subagents	w	736
+V075,V254	work-thread-done	.subagents	borderTopWidth	0px
+V075,V254	work-thread-done	.subagents	backgroundColor	rgba(0, 0, 0, 0)
+L039	work-review	.review-empty-icon	w	40
+L039	work-review	.review-empty h3	fontSize	18px
+L039	work-review	.review-empty p	fontSize	14px
+V149	settings-personalization	.danger-button	h	28
+V175	settings-profile	.profile-empty	borderTopLeftRadius	20px
+V175	settings-profile	.profile-empty	paddingTop	40px
+L040	work-status-menu	.meter	h	6.4
+L040	work-status-menu	.meter	borderTopLeftRadius	9999px
+L040	work-status-menu	.status-line strong	fontSize	13px

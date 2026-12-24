@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "dependencies": {
+    "@continuedev/cli": "1.5.47",
+    "@openai/codex": "0.158.0",
+    "cline": "3.0.77"
+  }
+}

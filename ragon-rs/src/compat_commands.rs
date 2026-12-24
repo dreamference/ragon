@@ -57,7 +57,7 @@ pub struct Command {
 }
 
 /// The `.md` files under a folder, with the command name each makes.
-fn command_files(dir: &Path) -> Vec<(String, PathBuf)> {
+pub(crate) fn command_files(dir: &Path) -> Vec<(String, PathBuf)> {
     let mut found = Vec::new();
     let mut folders = vec![dir.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -130,6 +130,45 @@ pub fn discover(root: &Path, home: Option<&Path>, project_trusted: bool) -> BTre
         for (name, description, path) in skill_names(&dir) {
             commands.insert(name.clone(), Command { name, description, source: path, kind: Kind::Skill });
         }
+    }
+    commands
+}
+
+/// Adds the commands and skills of Claude Code's plugins, each as `/plugin:name`. A skill is put in
+/// whole, with its folder, rather than as `$name`: another skill may have won the bare name.
+fn add_plugins(commands: &mut BTreeMap<String, Command>, plugins: &crate::compat_plugins::Plugins) {
+    for plugin in &plugins.plugins {
+        let mut add = |name: &str, description: String, source: PathBuf, body: String| {
+            let name = format!("{}:{name}", plugin.name);
+            let body = body.replace("${CLAUDE_PLUGIN_ROOT}", &plugin.root.display().to_string());
+            commands.insert(name.clone(), Command { name, description, source, kind: Kind::File { body } });
+        };
+        for command in &plugin.commands {
+            let Some(text) = command.content.clone().or_else(|| std::fs::read_to_string(&command.source).ok()) else { continue };
+            let (description, body) = read_command(&text);
+            add(&command.name, description, command.source.clone(), body);
+        }
+        for dir in &plugin.skills {
+            let file = dir.join("SKILL.md");
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            let Ok(frontmatter) = ragon_skills::frontmatter::parse(&text) else { continue };
+            let folder = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = frontmatter.name.unwrap_or(folder);
+            // The skill that delegates to ragon is for Claude Code only, here as in the catalogue.
+            if ragon_skills::catalog::BUILTIN_EXCLUDED_FOREIGN_SKILLS.contains(&name.as_str()) {
+                continue;
+            }
+            let body = format!("Base directory for this skill: {}\n\n{}", dir.display(), read_command(&text).1);
+            add(&name, frontmatter.description, file, body);
+        }
+    }
+}
+
+/// The commands of a session that takes over Claude Code's files: [`discover`]'s, and the plugins'.
+pub fn discover_takeover(root: &Path, home: Option<&Path>, trusted: bool, managed: &Path) -> BTreeMap<String, Command> {
+    let mut commands = discover(root, home, trusted);
+    if let Some(home) = home {
+        add_plugins(&mut commands, &crate::compat_plugins::discover(root, home, trusted, managed));
     }
     commands
 }
@@ -260,18 +299,38 @@ pub fn resolve(name: &str, args: &str, commands: &BTreeMap<String, Command>, pro
 
 /// The commands for a session working in `cwd`, found as `ragon` would.
 pub fn for_dir(cwd: &Path) -> (BTreeMap<String, Command>, PathBuf) {
+    let (root, trusted) = project(cwd);
+    (discover(&root, ragon_node_locator::home_dir().as_deref(), trusted), root)
+}
+
+/// The project a session in `cwd` works in, and whether the user trusts it.
+fn project(cwd: &Path) -> (PathBuf, bool) {
     let root = crate::compat_tui::project_root(cwd);
     let trusted = codex_utils_home_dir::find_codex_home()
         .ok()
         .is_some_and(|home| ragon_skills::catalog::is_trusted(home.as_path(), &root));
-    (discover(&root, ragon_node_locator::home_dir().as_deref(), trusted), root)
+    (root, trusted)
+}
+
+/// `/name args` at the start of a prompt, as the name and the arguments.
+fn typed(prompt: &str) -> Option<(&str, &str)> {
+    let rest = prompt.trim_start().strip_prefix('/')?;
+    Some(rest.split_once(char::is_whitespace).unwrap_or((rest, "")))
 }
 
 /// A prompt that starts with `/name`: what it becomes, or None.
 pub fn expand_prompt(prompt: &str, cwd: &Path) -> Option<String> {
-    let rest = prompt.trim_start().strip_prefix('/')?;
-    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let (name, args) = typed(prompt)?;
     let (commands, root) = for_dir(cwd);
+    resolve(name, args, &commands, &root)
+}
+
+/// [`expand_prompt`] for a session that takes over Claude Code's files.
+pub fn expand_takeover_prompt(prompt: &str, cwd: &Path) -> Option<String> {
+    let (name, args) = typed(prompt)?;
+    let (root, trusted) = project(cwd);
+    let managed = Path::new(crate::compat_hooks::MANAGED_SETTINGS);
+    let commands = discover_takeover(&root, ragon_node_locator::home_dir().as_deref(), trusted, managed);
     resolve(name, args, &commands, &root)
 }
 
@@ -329,6 +388,25 @@ mod tests {
         assert_eq!(resolve("review", "", &commands, &p), None, "Codex's command wins");
         assert_eq!(resolve("nothing", "", &commands, &p), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_plugins_commands_and_skills_carry_its_name_and_only_in_the_takeover() {
+        let fixture = crate::compat_plugins::tests::Fixture::new();
+        let plugin = fixture.plugin();
+        fixture.write("home/.claude/plugins/cache/market/tools/1.0/skills/delegate/SKILL.md", "---\nname: delegate\ndescription: d\n---\n");
+        fixture.install(serde_json::json!({"scope": "user", "installPath": plugin}));
+        fixture.enable("home/.claude/settings.json", true);
+        let (home, project) = (fixture.home(), fixture.project());
+        assert!(discover(&project, Some(&home), true).is_empty(), "the compatibility mode reads no plugins");
+        let commands = discover_takeover(&project, Some(&home), true, Path::new("/no-managed-settings"));
+        assert_eq!(commands.keys().collect::<Vec<_>>(), vec!["tools:lint", "tools:ship"]);
+        let at = plugin.display();
+        assert_eq!(resolve("tools:ship", "v2", &commands, &project), Some(format!("Ship v2 with {at}/ship.sh.")));
+        assert_eq!(
+            resolve("tools:lint", "src", &commands, &project),
+            Some(format!("Base directory for this skill: {}\n\nRun {at}/lint.sh on src.", plugin.join("skills").join("lint").display()))
+        );
     }
 
     #[test]

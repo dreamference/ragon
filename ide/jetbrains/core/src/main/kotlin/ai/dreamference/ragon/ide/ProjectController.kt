@@ -97,22 +97,28 @@ class ProjectController(
         next.start()
         // A restart or the project's closing may have come while the child was spawning: it is not the live one.
         if (!current(token)) { next.stop(); return }
-        if (!next.running) set(token, RagonState.Failed(found, "ragon did not start"))
+        if (!next.running) set(token, RagonState.Failed(found, Messages.text("ragonDidNotStart")))
     }
 
     /** The listener of one start: what a session of an older start says is ignored. */
     private inner class Bound(private val token: Long, private val found: Found) : SessionListener {
-        override fun message(message: Map<String, Any?>) { if (current(token)) onMessage(message) }
+        override fun message(message: Map<String, Any?>, childGeneration: Int) {
+            val source = synchronized(lock) { session?.takeIf { !disposed && generation == token } } ?: return
+            onMessage(source, childGeneration, message)
+        }
         override fun diagnostic(text: String) { if (current(token)) onLog(text) }
         override fun exited(code: Int?) {
             if (!current(token)) return
-            onLog("ragon app-server exited" + (code?.let { " with code $it" } ?: ""))
-            if (session?.running != true) set(token, RagonState.Failed(found, "ragon app-server exited; waiting for it to restart"))
+            onLog(
+                if (code == null) Messages.text("appServerExited")
+                else Messages.text("appServerExitedWithCode", "code" to code.toString()),
+            )
+            if (session?.running != true) set(token, RagonState.Failed(found, Messages.text("appServerWaitingForRestart")))
         }
         override fun initialized(answer: Map<String, Any?>) {
             if (!current(token)) return
             if (isRefusal(answer) || answer["error"] != null) {
-                set(token, RagonState.Failed(found, "ragon app-server refused initialize"))
+                set(token, RagonState.Failed(found, Messages.text("initializeRefused")))
             } else {
                 set(token, RagonState.Ready(found, (answer["result"] as? Map<*, *>)?.get("userAgent") as? String ?: "ragon app-server"))
             }
@@ -123,5 +129,5 @@ class ProjectController(
     }
 
     /** Messages from the child for the panel. */
-    @Volatile var onMessage: (Map<String, Any?>) -> Unit = {}
+    @Volatile var onMessage: (AppServerSession, Int, Map<String, Any?>) -> Unit = { _, _, _ -> }
 }

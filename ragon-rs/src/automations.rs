@@ -19,7 +19,7 @@ Commands:
   add --name <name> --rrule <rrule> --cwd <dir> [--cwd <dir> ...]
       [--worktree | --local] [--model <id>] [--effort <level>]
       (--prompt-file <path> | --prompt <text>) [--id <id>] [--paused]
-      [--node <node>] [--notify <findings|always|never>]
+      [--node <primary>] [--notify <findings|always|never>]
       [--catch-up <once|skip>] [--catch-up-hours <hours>]
       [--max-minutes <1..90>] [--json]
       Create a standalone scheduled automation.
@@ -37,6 +37,9 @@ Commands:
       Import automations from ~/.codex/automations as PAUSED without touching originals.
   doctor [--json]
       Report the age of the scheduler's last tick, invalid files, requirements and blockers.
+  enable [--dry-run]
+      Keep the scheduler loop running on a machine with no `ragon web`: a systemd user unit on
+      Linux, a LaunchAgent on a Mac. Off unless `automations_wave2 = true` under [features].
 ";
 
 /// Resolves `ragon-automations` beside `ragon` or under `~/.local/share/dreamference/ragon/bin`,
@@ -84,6 +87,7 @@ pub fn needs_installed_binary(args: &[String]) -> bool {
                 | "doctor"
                 | "serve"
                 | "run-one"
+                | "enable"
         )
     )
 }
@@ -105,7 +109,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let Some(program) = binary() else {
         if !matches!(
             first,
-            "list" | "show" | "add" | "edit" | "pause" | "resume" | "run" | "rm" | "import" | "doctor" | "serve" | "run-one"
+            "list" | "show" | "add" | "edit" | "pause" | "resume" | "run" | "rm" | "import" | "doctor" | "serve" | "run-one" | "enable"
         ) {
             eprintln!("ragon automations: unknown command `{first}`\n\n{USAGE}");
             return 2;
@@ -147,7 +151,7 @@ mod tests {
         assert!(!needs_installed_binary(&words(&["unknown-subcommand"])));
         for known in [
             "list", "show", "add", "edit", "pause", "resume", "run", "rm", "import", "doctor",
-            "serve", "run-one",
+            "serve", "run-one", "enable",
         ] {
             assert!(needs_installed_binary(&words(&[known])), "{known}");
         }

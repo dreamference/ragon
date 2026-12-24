@@ -1,0 +1,88 @@
+[
+  {
+    "schema_version": 1,
+    "ts": 1800000000000000000,
+    "component": "gate",
+    "operation": "gate.route",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0303030303030303",
+    "parent_span_id": "0202020202020202",
+    "outcome": "ok",
+    "duration_ns": 1000000
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000000000000000,
+    "component": "gate",
+    "operation": "gate.forward",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0404040404040404",
+    "parent_span_id": "0202020202020202",
+    "outcome": "error",
+    "error_kind": "upstream_error",
+    "duration_ns": 1000000
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000000000000000,
+    "component": "gate",
+    "operation": "gate.request",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0202020202020202",
+    "parent_span_id": "0101010101010101",
+    "outcome": "error",
+    "error_kind": "upstream_error",
+    "duration_ns": 2000000
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000000000000000,
+    "component": "gate",
+    "operation": "gate.route",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0606060606060606",
+    "parent_span_id": "0505050505050505",
+    "outcome": "refused",
+    "duration_ns": 1000000
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000000000000000,
+    "component": "gate",
+    "operation": "gate.request",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0505050505050505",
+    "outcome": "refused",
+    "duration_ns": 1000000
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000000000000000,
+    "component": "gate",
+    "operation": "gate.request",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0707070707070707",
+    "outcome": "disconnected",
+    "duration_ns": 1000000
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000000000000000,
+    "component": "admin",
+    "operation": "admin.command",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0808080808080808",
+    "outcome": "ok",
+    "duration_ns": 1000000
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000000000000000,
+    "component": "admin",
+    "operation": "admin.command",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0909090909090909",
+    "outcome": "cancelled",
+    "duration_ns": 1000000
+  }
+]

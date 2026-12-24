@@ -284,7 +284,6 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `peer.job-list` | `GET peer/job-list` | — | PeerJobs |
 | `node.enable` | `POST membership:enable` | noWeb bool, noForge bool | Operation |
 | `node.disable` | `POST membership:disable` | — | Operation |
-| `node.join-code` | `POST membership:join-code` | ttl duration:1h, model pick:model.list? | Outcome |
 | `node.add` | `POST membership:add` | — | Operation |
 | `node.remove` | `POST membership:remove` | name pick:node.list, wipe bool | Operation |
 | `node.reboot` | `POST membership:reboot` | name pick:node.list, force bool | Operation |
@@ -311,6 +310,7 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `node.balancer.sessions` | `GET balancer/sessions` | — | Report |
 | `node.drain` | `POST membership:drain` | name pick:node.list | Operation |
 | `node.undrain` | `POST membership:undrain` | name pick:node.list | Operation |
+| `node.upgrade` | `POST membership:upgrade` | name pick:node.list | Operation |
 | `node.service-key.rotate` | `POST service-key:rotate` | — | Outcome |
 | `node.promote` | `POST membership:promote` | name pick:node.list | Operation |
 | `node.user.list` | `GET accounts` | sessions bool | Accounts |
@@ -470,6 +470,9 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `fleet.tag.set` | `POST fleet-tags:set` | node pick:node.list, tag name | Outcome |
 | `fleet.tag.remove` | `POST fleet-tags:remove` | node pick:node.list, tag name | Outcome |
 | `fleet.run` | `POST fleet:run` | action action:fleet, inputs inputs, tag name?, nodes list:pick:node.list? | Operation |
+| `fleet.nodes` | `GET fleet/nodes` | — | Report |
+| `fleet.cap.set` | `POST fleet-caps:set` | node pick:node.list, cap int:1..1024? | Outcome |
+| `fleet.user-cap.set` | `POST fleet-user-cap:set` | cap int:1..1024? | Outcome |
 | `placement.show` | `GET placement/show` | — | Report |
 | `placement.set` | `POST placement:set` | node pick:node.list, accepts bool, reservedGroup pick:node.group.list?, reservedUser username? | Outcome |
 | `maintenance.on` | `POST maintenance:on` | message text, countdown duration:1d? | Outcome |

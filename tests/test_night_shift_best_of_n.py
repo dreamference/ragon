@@ -39,6 +39,8 @@ from dreamference.night_shift import (
 )
 from dreamference.night_shift.night_shift_task_run import PREAMBLE
 from dreamference.night_shift.strategy_hints import DEFAULT_HINTS, HINT_INTRO
+from dreamference.node.group_endpoint.door_request import DoorRequest
+from dreamference.node.group_endpoint.placement_request import BACKGROUND
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -800,7 +802,16 @@ def test_attempts_out_of_time_or_unchanged_leave_no_worktree_and_no_branch(bon, 
 
 
 def test_the_window_closing_chooses_among_the_attempts_that_finished(bon, monkeypatch):
-    status, record, _ = run_best_of(bon, monkeypatch, ["good", "hang", "good"], window_s=6)
+    # The window closes 3 s into the second attempt, however long the first took on this machine.
+    deadline_of = NightShiftBestOfN._attempt_deadline
+
+    def closes_in_the_second(self, number):
+        if number == 2:
+            self.window_end = time.time() + 3
+        return deadline_of(self, number)
+
+    monkeypatch.setattr(NightShiftBestOfN, "_attempt_deadline", closes_in_the_second)
+    status, record, _ = run_best_of(bon, monkeypatch, ["good", "hang", "good"], window_s=300)
     assert status == "done"
     best = record["result"]["best_of"]
     assert (best["ran"], best["chosen"]) == (2, 1)
@@ -958,7 +969,7 @@ def test_server_judge_asks_the_server_without_a_proxy_and_survives_a_refusal(mon
 
 
 def test_server_judge_asks_the_model_once_and_reads_a_reasoning_only_answer():
-    gets = []
+    gets, classes = [], []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -977,7 +988,9 @@ def test_server_judge_asks_the_model_once_and_reads_a_reasoning_only_answer():
             self.reply({"data": [{"id": "served-model"}]})
 
         def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            head = [(k.lower().encode(), v.encode()) for k, v in self.headers.items()]
+            classes.append(DoorRequest.build(self.path, head, body, "u", None).klass)
             self.reply(
                 {
                     "choices": [
@@ -1000,6 +1013,7 @@ def test_server_judge_asks_the_model_once_and_reads_a_reasoning_only_answer():
         a, b = ChooserCandidate("a1", "diff A", ["a1"]), ChooserCandidate("a2", "diff B", ["a2"])
         assert compare(a, b) == (3.0, 9.0) and compare(b, a) == (3.0, 9.0)
         assert gets == ["/v1/models"]
+        assert classes == [BACKGROUND, BACKGROUND], "people's requests go first (tracker #1111)"
     finally:
         server.shutdown()
 

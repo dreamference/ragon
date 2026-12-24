@@ -26,15 +26,21 @@ WORKFLOWS: Final = ROOT / ".github" / "workflows"
 BUILD_JOBS: Final = {
     "test",
     "release-note-row",
+    "messengers-e2e",
     "python-dist",
     "desktop",
     "desk-bundles",
     "ragon",
+    "web-account-e2e",
     "windows",
     "ragon-clients",
     "mac-engine",
     "desktop-mac",
+    "desktop-stop-revert-mac",
+    "desktop-stop-revert-windows",
+    "desktop-remote-awake",
     "ide-extension",
+    "required-jobs",
 }
 PUBLISHING: Final = (
     "gh release",
@@ -86,8 +92,20 @@ def test_workflow_conditions_use_the_caller_event() -> None:
 
 def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> None:
     jobs = workflow("release.yml")["jobs"]
-    expected = {"validate", "mac-clients", "build", "suites", "release", "open-vsx", "winget"}
-    assert set(jobs) == expected
+    assert set(jobs) == {
+        "validate",
+        "mac-clients",
+        "build",
+        "suites",
+        "release",
+        "open-vsx",
+        "winget",
+        "jetbrains-marketplace",
+    }
+    # Marketplace versions are permanent: the upload follows the published release.
+    assert jobs["jetbrains-marketplace"]["needs"] == ["release"]
+    assert jobs["jetbrains-marketplace"]["uses"] == "./.github/workflows/jetbrains-plugin.yml"
+    assert jobs["jetbrains-marketplace"]["with"]["upload"] is True
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
     assert jobs["release"]["needs"] == ["validate", "build", "mac-clients", "suites"]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
@@ -104,6 +122,35 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         "winget_refresh",  # builds nothing: it skips the builds and runs the winget job alone
     }:
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
+def test_a_release_that_builds_the_agent_without_the_desktop_app_is_refused_first() -> None:
+    # The release check suites always download the packaged app when the agent is built.
+    jobs = workflow("release.yml")["jobs"]
+    step = jobs["validate"]["steps"][0]
+    assert step["env"] == {
+        "BUILD_RAGON": "${{ inputs.build_ragon }}",
+        "BUILD_DESKTOP": "${{ inputs.build_desktop }}",
+    }
+    for name in ("build", "suites", "release"):
+        assert "validate" in jobs[name]["needs"]
+    for ragon, desktop, code in (
+        ("true", "true", 0),
+        ("false", "false", 0),
+        ("false", "true", 0),
+        ("true", "false", 1),
+    ):
+        done = subprocess.run(
+            ["bash", "-e", "-c", step["run"]],
+            env={"PATH": "/usr/bin:/bin", "BUILD_RAGON": ragon, "BUILD_DESKTOP": desktop},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert done.returncode == code, (ragon, desktop)
+        assert done.stdout.count("::error::") == code
 
 
 def test_the_extension_reaches_the_marketplaces_only_after_a_published_release() -> None:
@@ -199,10 +246,11 @@ def _run_marketplace_upload(tmp_path: Path, token: str) -> subprocess.CompletedP
 def test_visual_studio_marketplace_uploads_the_release_vsix_with_token(tmp_path: Path) -> None:
     result = _run_marketplace_upload(tmp_path, "fixture-only")
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "publish-args").read_text(encoding="utf-8").splitlines() == [
+    said = (tmp_path / "publish-args").read_text(encoding="utf-8").replace("\\", "/")
+    assert said.splitlines() == [
         "publish",
         "--packagePath",
-        str(tmp_path / "ragon-vscode" / "ragon-vscode-0.9.12.vsix"),
+        (tmp_path / "ragon-vscode" / "ragon-vscode-0.9.12.vsix").as_posix(),
         "--skip-duplicate",
     ]
 
@@ -251,6 +299,58 @@ def test_the_shared_build_holds_every_build_and_publishes_nothing() -> None:
         if name in release_inputs:
             assert spec.get("default") == release_inputs[name].get("default"), name
     assert build_inputs["sign"]["default"] is False
+
+
+def test_native_keep_awake_runs_on_hosted_mac_and_windows() -> None:
+    build = workflow("release-build.yml")["jobs"]
+    assert build["desktop-remote-awake"] == {"uses": "./.github/workflows/desktop-remote-awake.yml"}
+    assert "desktop-remote-awake" in build["required-jobs"]["needs"]
+    native = workflow("desktop-remote-awake.yml")["jobs"]["native"]
+    assert native["runs-on"] == "${{ matrix.runner }}"
+    assert native["strategy"]["matrix"]["runner"] == ["macos-15", "windows-2025"]
+    step = next(
+        step for step in native["steps"] if step.get("name") == "Run remote-awake-native.cjs"
+    )
+    assert "node node_modules/electron/cli.js e2e/remote-awake-native.cjs" in step["run"]
+    assert {"if", "continue-on-error"}.isdisjoint(step)
+    assert "continue-on-error" not in native
+
+
+def test_account_browser_check_uses_only_the_current_release_build_artifact() -> None:
+    jobs = workflow("release-build.yml")["jobs"]
+    producer = jobs["ragon"]
+    caller = jobs["web-account-e2e"]
+    assert caller["needs"] == ["ragon"]
+    assert caller["uses"] == "./.github/workflows/web-account-e2e.yml"
+    assert caller["with"] == {
+        "runner": producer["runs-on"],
+        "artifact_id": "${{ needs.ragon.outputs.artifact_id }}",
+    }
+    upload = next(step for step in producer["steps"] if step.get("id") == "binaries")
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["name"] == "ragon-binaries"
+    assert producer["outputs"]["artifact_id"] == "${{ steps.binaries.outputs.artifact-id }}"
+
+    browser = workflow("web-account-e2e.yml")
+    assert set(trigger(browser)) == {"workflow_call"}
+    assert set(trigger(browser)["workflow_call"]["inputs"]) == {"runner", "artifact_id"}
+    assert browser["permissions"] == {"contents": "read"}
+    job = browser["jobs"]["account-page"]
+    assert job["runs-on"] == "${{ inputs.runner }}"
+    checkout, require_id, download, *_ = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["persist-credentials"] is False
+    assert require_id["env"] == {"ARTIFACT_ID": "${{ inputs.artifact_id }}"}
+    assert "^[1-9][0-9]*$" in require_id["run"]
+    assert download["uses"].startswith("actions/download-artifact@")
+    assert download["with"] == {
+        "artifact-ids": "${{ inputs.artifact_id }}",
+        "merge-multiple": True,
+        "path": "${{ runner.temp }}/release-binaries",
+    }
+    test = job["steps"][-1]
+    assert test["env"]["RAGON_E2E_REQUIRE"] == "1"
+    assert "tests/test_accounts_page_browser.py" in test["run"]
 
 
 def test_the_dry_run_runs_by_hand_and_the_timer_and_calls_the_same_build_and_calls_the_same_build() -> (
@@ -314,7 +414,7 @@ def test_dry_run_attestation_is_opt_in_and_carries_the_signed_bundle() -> None:
     assert download["uses"].startswith("actions/download-artifact@")
     assert download["with"] == {
         "path": "build-output",
-        "pattern": "!release-note-row-*",
+        "pattern": "!{release-note-row-*,windows-sidecars-part-*}",
     }
     assert attest["id"] == "provenance"
     assert attest["uses"] == (
@@ -345,7 +445,8 @@ def test_dry_run_hashes_nested_assets_without_colliding_names(tmp_path: Path) ->
     step = workflow("release-dry-run.yml")["jobs"]["attest"]["steps"][1]
     subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=tmp_path, check=True)
     manifest = (tmp_path / "dry-run-subjects.sha256").read_text()
-    assert manifest.splitlines() == [
+    # sha256sum marks a file read as binary with `*`, which is how it reads every file on Windows.
+    assert manifest.replace(" *./", "  ./").splitlines() == [
         f"{hashlib.sha256(content).hexdigest()}  ./{name}" for name, content in payloads.items()
     ]
 
@@ -359,19 +460,20 @@ def test_dry_run_rejects_an_empty_attestation_manifest(tmp_path: Path) -> None:
     assert result.returncode != 0
 
 
-def test_a_scheduled_run_is_skipped_when_main_has_not_moved() -> None:
-    gate = workflow("release-dry-run.yml")["jobs"]["gate"]
-    check = next(s for s in gate["steps"] if s.get("id") == "check")
-    run = str(check["run"])
-    assert '"$EVENT" == "schedule"' in run
-    assert "release-dry-run.yml/runs?branch=main&status=success&per_page=1" in run
-    assert '"$last" == "$GITHUB_SHA"' in run
-    assert "run=false" in run
+def test_dry_runs_always_build_and_run_suites() -> None:
+    jobs = workflow("release-dry-run.yml")["jobs"]
+    check = next(s for s in jobs["gate"]["steps"] if s.get("id") == "check")
+    assert '"run=true"' in check["run"]
+    assert '"run=false"' not in check["run"]
+    assert "needs.gate.outputs.run" in jobs["build"]["if"]
+    assert "needs.gate.outputs.run" in jobs["suites"]["if"]
+    assert jobs["report"]["if"] == "${{ !cancelled() }}"
+    assert jobs["report"]["steps"][0]["run"].rstrip().endswith("exit 1")
 
 
 def test_the_report_opens_updates_and_closes_one_issue() -> None:
     report = workflow("release-dry-run.yml")["jobs"]["report"]
-    assert report["needs"] == ["gate", "build", "suites", "e2e-remote"]
+    assert report["needs"] == ["gate", "build", "suites", "e2e-remote", "codex-tests"]
     assert report["if"].startswith("${{ !cancelled()")
     assert report["env"]["TITLE"] == "Release dry run failing"
     run = str(report["steps"][0]["run"])
@@ -381,6 +483,20 @@ def test_the_report_opens_updates_and_closes_one_issue() -> None:
     assert 'gh issue edit "$number"' in run
     assert 'gh issue close "$number"' in run
     assert '"$GITHUB_REF" == "refs/heads/main"' in run
+
+
+def test_a_failing_codex_test_fails_the_dry_run() -> None:
+    dry = workflow("release-dry-run.yml")
+    job = dry["jobs"]["codex-tests"]
+    assert job["needs"] == "gate" and job["runs-on"] == "ubuntu-24.04-arm"
+    test = job["steps"][-1]
+    # The whole suite: no filter narrows it, and nothing swallows its exit code.
+    assert re.fullmatch(
+        r"ragon-admin codex test --jobs 4 --test-threads 4 --memory-max \d+G", test["run"]
+    )
+    for part in (job, *job["steps"]):
+        assert "continue-on-error" not in part
+    assert "needs.codex-tests.result == 'success'" in dry["jobs"]["report"]["env"]["PASSED"]
 
 
 def test_electron_is_fetched_once_before_any_desktop_test() -> None:
@@ -473,6 +589,24 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
     assert listed == {d.name for d in manifests if names[d] in leaves}
 
 
+def test_programs_with_their_own_lockfile_run_their_whole_suite_and_stop_a_release() -> None:
+    """`ragon-web-rs`, `ragon-docs-rs`, `ragon-code-rs`: every target of each, not only `--lib`."""
+    job = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))["jobs"][
+        "ragon"
+    ]
+    programs = {path.parent.name for path in ROOT.glob("*/Cargo.toml")} - {"ragon-rs"}
+    whole = {
+        step["working-directory"]
+        for step in job["steps"]
+        if step.get("working-directory") in programs
+        and step["run"].splitlines()[-1] == "~/.cargo/bin/cargo test --release --locked"
+        and "if" not in step
+        and "continue-on-error" not in step
+    }
+    assert "continue-on-error" not in job
+    assert whole == programs, f"no blocking step runs the whole suite of {programs - whole}"
+
+
 def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() -> None:
     """The e2e step feeds the look and theme specs.
 
@@ -488,13 +622,12 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     assert 'export RAGON_LOOK_DIR="$RUNNER_TEMP/look"' in run
     assert run.index("RAGON_LOOK_DIR") < run.index("npm run e2e")
     assert run.index("RAGON_E2E_CHROME") < run.index("npm run e2e")
+    assert r"--grep-invert 'gate-signin\.e2e\.ts'" in run
     exempt = re.search(r"grep -vE '([^']+)'", run)
     assert exempt is not None
     fixture_specs = {
-        "gate-signin",
         "node-pieces",
         "node-chat",
-        "admin-entry",
         "web-signin",
         "gate-forge",
         "admin-style-shots",
@@ -502,9 +635,23 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     assert set(exempt.group(1).split("|")) == fixture_specs
     e2e = ROOT / "desktop" / "electron" / "e2e"
     admin = (e2e / "admin-entry.e2e.ts").read_text(encoding="utf-8")
-    fixture = re.search(r"const (\w+) = process\.env\.RAGON_GATE_ADMIN_CASE;", admin)
-    assert fixture and f"test.skip(!{fixture[1]}," in admin
-    # Every spec that skips on an env var is either fed here or exempt above.
+    assert "test.skip(" not in admin
+    packaged = next(
+        step
+        for step in workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+        if step.get("name") == "Packaged Admin against a disposable web primary"
+    )
+    assert "if" not in packaged
+    assert packaged.get("continue-on-error") in (None, False)
+    assert 'xvfb-run -a "$fixture_python" e2e/admin-primary.py "$app_dir/Ragon"' in packaged["run"]
+    assert "playwright test -c e2e/playwright.config.ts admin-entry" in packaged["run"]
+    assert "grep -Eq '^ +1 passed'" in packaged["run"]
+    # The project goes in without its runtime dependencies: the embedding stack has no place in this job.
+    assert [line for line in packaged["run"].splitlines() if "pip install" in line] == [
+        '"$fixture_python" -m pip install --no-deps ../..',
+        "\"$fixture_python\" -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'",
+    ]
+    # Every spec that skips on an env var is fed here, required in its own step, or exempt above.
     skipping = {
         path.stem.removesuffix(".e2e")
         for path in e2e.glob("*.e2e.ts")
@@ -513,7 +660,7 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
             path.read_text(encoding="utf-8"),
         )
     }
-    assert skipping - (fixture_specs | {"look", "theme"}) == set()
+    assert skipping - (fixture_specs | {"gate-signin", "look", "theme"}) == set()
 
 
 def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
@@ -539,6 +686,44 @@ def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
     assert any(
         "RAGON_REQUIRE_REAL=1" in line and "src/automations.real.test.ts" in line for line in lines
     )
+    # Tracker #1042: the handoff runs on the built app-server, and a skip there is a failure.
+    handoff = next(line for line in lines if "src/handoff.appserver.test.ts" in line)
+    assert "RAGON_REQUIRE_REAL=1" in handoff
+    assert 'RAGON_APP_SERVER="$RAGON_REAL_BIN"' in handoff
+    assert "||" not in handoff
+
+
+def test_desktop_release_runs_the_ssh_project_on_the_bundled_ragon() -> None:
+    """Tracker #996: the SSH acceptance test runs on the built `ragon`, and a skip there fails."""
+    steps = workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+    names = [step.get("name") for step in steps]
+    at = names.index("SSH project against the bundled ragon")
+    # The e2e step installs bubblewrap and the AppArmor profile the proof runs under.
+    assert names.index("Electron e2e specs") < at
+    assert "if" not in steps[at] and "continue-on-error" not in steps[at]
+    lines = steps[at]["run"].splitlines()
+    assert "scripts/ci/ssh_project_proof.sh desktop/electron/resources/ragon" in lines
+    proof = (ROOT / "scripts" / "ci" / "ssh_project_proof.sh").read_text(encoding="utf-8")
+    assert "--setenv RAGON_REQUIRE_REAL 1" in proof
+    assert "vitest run src/ssh-project.real.test.ts" in proof
+
+
+def test_desktop_release_runs_real_ragon_docs_against_staged_binaries() -> None:
+    """Tracker #23 / b-file-01: real-ragon.test.ts and docs.test.ts run with RAGON_REAL_DOCS=1."""
+    steps = {s.get("name"): s for s in workflow("release-build.yml")["jobs"]["desktop"]["steps"]}
+    bundled = steps["Bundled binaries"]["run"]
+    assert 'gunzip -c "dist/ragon-docs-$target.gz" > "$RUNNER_TEMP/ragon-docs"' in bundled
+    calls = steps["Desktop calls against the bundled ragon"]
+    assert calls.get("continue-on-error") in (None, False)
+    assert "if" not in calls
+    run = calls["run"]
+    assert 'test -x "$RUNNER_TEMP/ragon-docs"' in run
+    assert 'RAGON_REAL_BIN="$PWD/resources/ragon"' in run
+    assert 'RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs"' in run
+    assert "RAGON_REAL_DOCS=1" in run
+    assert "src/real-ragon.test.ts" in run
+    assert "src/docs.test.ts" in run
+    assert 'export RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs"' in steps["Electron e2e specs"]["run"]
 
 
 def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
@@ -547,7 +732,7 @@ def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
     desktop = workflow("release-build.yml")["jobs"]["desktop"]
     # A disabled step or job runs nothing and reports green: none of the e2e steps may carry an `if`.
     assert "if" not in desktop or "false" not in str(desktop["if"]).lower()
-    for name in ("Electron e2e specs", "Admin and Ask browser suites"):
+    for name in ("Electron e2e specs", "Packaged desktop sign-in", "Admin and Ask browser suites"):
         assert "if" not in steps[name], name
         assert steps[name].get("continue-on-error") in (None, False), name
     electron = steps["Electron e2e specs"]["run"]
@@ -555,6 +740,18 @@ def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
     assert "|| true" not in electron
     guard = next(line for line in electron.splitlines() if "grep -E '^ +- +[0-9]+ '" in line)
     assert guard.rstrip().endswith("exit 1; fi")
+    assert (
+        'python scripts/desktop_signin_release_check.py --app "$app" --version "$RAGON_VERSION"'
+        in steps["Packaged desktop sign-in"]["run"].splitlines()
+    )
+    artifact = next(
+        step
+        for step in desktop["steps"]
+        if step.get("with", {}).get("name", "").startswith("desktop-bundles-")
+    )
+    assert desktop["steps"].index(steps["Packaged desktop sign-in"]) < desktop["steps"].index(
+        artifact
+    )
     admin = steps["Admin and Ask browser suites"]["run"]
     on_disk = {
         p.relative_to(ROOT / "desktop" / "ui").as_posix()
@@ -732,3 +929,82 @@ def test_post_draft_open_vsx_dispatch_verifies_run_release_state_and_signed_sums
         tmp_path / "bad", "0.9.11", "42", trusted_run, published, tamper_vsix=True
     )
     assert bad.returncode != 0
+
+
+# Import names of setup.py's runtime dependencies, keyed by distribution name.
+RUNTIME_IMPORTS: Final = {
+    "pyyaml": "yaml",
+    "toml": "toml",
+    "rich": "rich",
+    "requests": "requests",
+    "sentence-transformers": "sentence_transformers",
+    "sqlite-vec": "sqlite_vec",
+    "tensorizer": "tensorizer",
+    "einops": "einops",
+    "Pillow": "PIL",
+    "beautifulsoup4": "bs4",
+    "safetensors": "safetensors",
+    "argon2-cffi": "argon2",
+    "cryptography": "cryptography",
+}
+ADMIN_FIXTURE_PROBE: Final = """
+import importlib.abc, io, json, runpy, sys
+from pathlib import Path
+
+blocked = set(sys.argv[2].split(","))
+
+class Missing(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in blocked:
+            raise ModuleNotFoundError("not installed in the Admin fixture: " + name, name=name)
+
+sys.meta_path.insert(0, Missing())
+fixture = runpy.run_path(sys.argv[1])
+fixture["seed"](Path.home())
+from dreamference.accounts.accounts_service import AccountsService
+from dreamference.admin import catalogue
+from dreamference.admin.runner import AdminRunner
+from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+ModelGateTls.ensure(names=["localhost"])
+ModelGate.node_info()
+replies = io.StringIO()
+reads = [a for a in catalogue.load_catalogue()["actions"] if AdminRunner._is_read_worker_request({"action": a})]
+assert reads
+AdminRunner.run_read_worker(io.StringIO("".join(json.dumps({"action": a}) + "\\n" for a in reads)), replies)
+assert len(replies.getvalue().splitlines()) == len(reads) + 1, replies.getvalue()
+assert "not installed in the Admin fixture" not in replies.getvalue(), replies.getvalue()
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="the release runs the packaged Admin fixture on Linux"
+)
+def test_packaged_admin_fixture_runs_with_only_the_packages_its_step_installs(
+    tmp_path: Path,
+) -> None:
+    run = next(
+        step["run"]
+        for step in workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+        if step.get("name") == "Packaged Admin against a disposable web primary"
+    )
+    installed = set(re.findall(r"'([A-Za-z0-9_-]+)>=", run))
+    blocked = sorted(module for name, module in RUNTIME_IMPORTS.items() if name not in installed)
+    fixture = ROOT / "desktop" / "electron" / "e2e" / "admin-primary.py"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(ROOT),
+        "DREAMFERENCE_ACCOUNTS_ENABLED": "1",
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", ADMIN_FIXTURE_PROBE, str(fixture), ",".join(blocked)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr[-4000:]

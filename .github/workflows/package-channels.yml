@@ -1,0 +1,120 @@
+# Install a published release the way Homebrew and Scoop users do, on clean GitHub-hosted runners:
+# generate the formula and the manifest from the release's signed SHA256SUMS, install from them,
+# run `ragon --version`, remove. No tap, bucket or token is read or written, so it also runs before
+# the channels exist. Run by hand after a release; give `previous` to install that release first and
+# then upgrade from it.
+# Never self-hosted: a clean machine is the point.
+name: Package channels
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Published stable release to install, for example 0.9.12"
+        type: string
+        required: true
+      previous:
+        description: "Older release to install first and upgrade from (empty: a fresh install only)"
+        type: string
+        default: ""
+permissions:
+  contents: read
+env:
+  VERSION: ${{ inputs.version }}
+  PREVIOUS: ${{ inputs.previous }}
+jobs:
+  homebrew:
+    name: Homebrew on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the signed checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -v '^#' ragon-rs/release-signing.pub | awk 'NF {print "ragon-release " $1 " " $2}' > trusted
+          for version in $PREVIOUS $VERSION; do
+            gh release download "v$version" --repo dreamference/ragon --dir "sums-$version" \
+              --pattern SHA256SUMS --pattern SHA256SUMS.sig
+            ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release \
+              -s "sums-$version/SHA256SUMS.sig" < "sums-$version/SHA256SUMS"
+          done
+      - name: Install, run and remove with Homebrew
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          tap="$(brew --repository)/Library/Taps/dreamference/homebrew-release-check"
+          mkdir -p "$tap/Formula"
+          for version in $PREVIOUS $VERSION; do
+            bash scripts/publish_homebrew.sh --formula "$version" "sums-$version/SHA256SUMS" > "$tap/Formula/ragon.rb"
+            if brew list --formula ragon > /dev/null 2>&1; then
+              brew upgrade --formula dreamference/release-check/ragon
+            else
+              brew install --formula dreamference/release-check/ragon
+            fi
+            installed="$("$(brew --prefix)/bin/ragon" --version)"
+            echo "$installed"
+            [[ " $installed " == *" $version "* ]]
+          done
+          brew uninstall --formula ragon
+          [[ ! -e "$(brew --prefix)/bin/ragon" ]]
+  scoop:
+    name: Scoop on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the signed checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -v '^#' ragon-rs/release-signing.pub | awk 'NF {print "ragon-release " $1 " " $2}' > trusted
+          for version in $PREVIOUS $VERSION; do
+            gh release download "v$version" --repo dreamference/ragon --dir "sums-$version" \
+              --pattern SHA256SUMS --pattern SHA256SUMS.sig
+            ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release \
+              -s "sums-$version/SHA256SUMS.sig" < "sums-$version/SHA256SUMS"
+          done
+      - name: Generate the manifests
+        shell: bash
+        run: |
+          for version in $PREVIOUS $VERSION; do
+            python scripts/scoop_manifest.py "$version" "sums-$version/SHA256SUMS" > "sums-$version/ragon.json"
+          done
+      - name: Install, run and remove with Scoop
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:SCOOP = Join-Path (Get-Location) 'scoop'
+          $app = Join-Path $env:SCOOP 'apps\scoop\current'
+          foreach ($folder in 'shims', 'buckets') { $null = New-Item -ItemType Directory (Join-Path $env:SCOOP $folder) }
+          git clone --quiet --depth 1 https://github.com/ScoopInstaller/Scoop $app
+          if ($LASTEXITCODE) { throw 'Scoop could not be fetched' }
+          $scoop = Join-Path $app 'bin\scoop.ps1'
+          $ragon = Join-Path $env:SCOOP 'shims\ragon.exe'
+          & $scoop bucket add main
+          $bucket = New-Item -ItemType Directory (Join-Path $env:SCOOP 'buckets\release-check\bucket')
+          foreach ($version in @($env:PREVIOUS, $env:VERSION) | Where-Object { $_ }) {
+            Copy-Item "sums-$version\ragon.json" (Join-Path $bucket 'ragon.json') -Force
+            if (Test-Path $ragon) { & $scoop update ragon } else { & $scoop install release-check/ragon }
+            $installed = [string](& $ragon --version)
+            $installed
+            if (" $installed " -notlike "* $version *") { throw "expected $version, got '$installed'" }
+          }
+          & $scoop uninstall ragon
+          if (Test-Path $ragon) { throw 'ragon is still there after the uninstall' }

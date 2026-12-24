@@ -17,6 +17,7 @@ under `$CODEX_HOME/audit/`.
 import contextlib
 import datetime
 import hashlib
+import ipaddress
 import json
 import os
 import shutil
@@ -27,12 +28,13 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlparse
 
+from dreamference import toml_reader
+from dreamference.audit.cluster_connections import ClusterConnections
 from dreamference.audit.compat_print_session import CompatPrintSession
 from dreamference.audit.egress_trace import EgressTrace
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED, EgressVerdict
@@ -40,8 +42,11 @@ from dreamference.audit.ide_editor_session import CREATION_SYSCALLS, IdeEditorSe
 from dreamference.audit.preview_page import PreviewPage
 from dreamference.audit.strace_parser import StraceParser
 from dreamference.audit.tui_session import TuiSession
-from dreamference.config.ports import SEARXNG_PORT
+from dreamference.config.ports import SEARXNG_PORT, WEB_PORT
 from dreamference.node.service_key import ServiceKey
+
+if TYPE_CHECKING:
+    from dreamference.vllm_server.model_gate_placement import Target
 
 # The loopback port each implemented search backend uses, by the name `[search] backends` gives it
 # (ragon-web-rs/src/backend.rs). Only a backend that is turned on is allowed and named.
@@ -129,10 +134,7 @@ SESSION_NAMES: Final[dict[str, str]] = {
 # The desktop app's session (specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md §6): `ragon-app` is
 # started as `ragon app` starts it, with `RAGON_APP_AUDIT=<seconds>`: one window opens hidden
 # on Ask (no other: the session restores none), the app-server it owns is started (and traced
-# with it), and it quits by itself after that many seconds. Its allowlist is the `exec`
-# session's: the app opens no window on `ragon web`
-# (specs/DREAMFERENCE_RAGON_ASK.md §18.6), so a connection to that server's port 3100, like
-# one to port 3000, is a finding.
+# with it), and it quits by itself after that many seconds.
 APP_SESSION_S: Final[int] = 40
 
 # Ragon over Signal (specs/DREAMFERENCE_RAGON_SIGNAL.md §10): the one component that talks to
@@ -217,9 +219,6 @@ def _remove_work_dir(path: str) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
-TOKEN_SEPARATOR = ":"  # a Telegram bot token is "<bot id>:<secret>"
-
-
 class EgressAudit:
     """Traces one session and judges where it connected."""
 
@@ -244,11 +243,11 @@ class EgressAudit:
         path = Path.home() / ".config" / "dreamference" / "config.toml"
         try:
             names = (
-                tomllib.loads(path.read_text(encoding="utf-8"))
+                toml_reader.loads(path.read_text(encoding="utf-8"))
                 .get("search", {})
                 .get("backends", [])
             )
-        except (OSError, tomllib.TOMLDecodeError, AttributeError):
+        except (OSError, toml_reader.TOMLDecodeError, AttributeError):
             names = []
         if not isinstance(names, list):
             names = []
@@ -263,9 +262,8 @@ class EgressAudit:
 
         Args:
             vllm_host (str): The model server's base URL.
-            session (str): `exec`, `tui`, `app`, `web` or `ide`; every kind has the same
-                allowlist (the app's reached `ragon web` until its Ask window was folded into the
-                app window; the editor's reaches only the node, specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §6).
+            session (str): `exec`, `tui`, `app`, `web` or `ide`. The app also checks the
+                status of the local node monitor.
 
         Returns:
             Dict[int, str]: Port to the service behind it.
@@ -282,6 +280,8 @@ class EgressAudit:
         for name in cls.search_backends():
             port, label = SEARCH_BACKEND_PORTS[name]
             allowed[port] = f"{label} (search backend)"
+        if session == APP:
+            allowed.setdefault(WEB_PORT, "local node monitor")
         return allowed
 
     @classmethod
@@ -843,34 +843,55 @@ class EgressAudit:
     def _unit_enabled(cls, unit: str, user: bool) -> bool:
         """Whether a systemd unit is enabled (`--user` for the user's own units). Reads only."""
         command = ["systemctl"] + (["--user"] if user else []) + ["is-enabled", "--quiet", unit]
-        return subprocess.run(command, capture_output=True).returncode == 0
+        try:
+            return subprocess.run(command, capture_output=True).returncode == 0
+        except OSError:
+            return False
+
+    @staticmethod
+    def _supervised_node_dir() -> Path | None:
+        from dreamference.chat.telegram_bridge_sidecar import (
+            DEFAULT_WINDOWS_PROGRAM_DATA,
+            WINDOWS_PLATFORM_PREFIX,
+        )
+
+        raw = os.environ.get("RAGON_NODE_DIR", "").strip()
+        if raw:
+            return Path(raw)
+        if sys.platform.startswith(WINDOWS_PLATFORM_PREFIX):
+            program_data = os.environ.get("PROGRAMDATA") or DEFAULT_WINDOWS_PROGRAM_DATA
+            candidate = Path(program_data) / "Ragon"
+            if (candidate / "node-id").exists() or (candidate / "node").is_dir():
+                return candidate
+        return None
 
     @classmethod
     def telegram_configured(cls, include_node: bool = True) -> bool:
         """Whether a Telegram bot token is set: inline in `telegram.json` or in the secret store.
 
         `include_node=False` looks only where `ragon chat serve` (the user unit) reads it: the chat
-        folder, not the supervised node's secret store.
+        folder and user home secret store, not the supervised node's secret store.
 
         `ragon chat telegram setup` (supervised) and Admin's `chat.telegram.setup` keep the token in
         `secrets/telegram-bot-token` (under the chat folder or `$RAGON_NODE_DIR`) and leave it out of
         `telegram.json`.
         """
+        from dreamference.chat.telegram_bridge_sidecar import SIDECAR_ID, TelegramBridgeSidecar
         from dreamference.runner.codex_installer import CodexInstaller
 
-        if cls._chat_file("telegram.json").get("token"):
+        inline = cls._chat_file("telegram.json").get("token")
+        if isinstance(inline, str) and inline.strip():
             return True
-        roots = [Path(CodexInstaller.home_dir(), "chat")]
-        node_dir = os.environ.get("RAGON_NODE_DIR", "").strip()
-        if node_dir and include_node:
-            roots.append(Path(node_dir))
-        for root in roots:
-            with contextlib.suppress(OSError):
-                if TOKEN_SEPARATOR in (root / "secrets" / "telegram-bot-token").read_text(
-                    encoding="utf-8"
-                ):
-                    return True
-        return False
+        home = Path.home()
+        chat_dir = Path(CodexInstaller.home_dir(), "chat")
+        if TelegramBridgeSidecar.has_configured_token(chat_dir, (home,)):
+            return True
+        if not include_node:
+            return False
+        node_dir = cls._supervised_node_dir()
+        if node_dir is None:
+            return False
+        return TelegramBridgeSidecar.has_configured_token(node_dir / SIDECAR_ID, (node_dir, home))
 
     @classmethod
     def supervised_telegram_running(cls) -> bool:
@@ -881,16 +902,13 @@ class EgressAudit:
         """
         from dreamference.chat.telegram_bridge_sidecar import SIDECAR_ID, TelegramBridgeSidecar
 
-        raw = os.environ.get("RAGON_NODE_DIR", "").strip()
-        if not raw and sys.platform.startswith("win"):
-            raw = str(Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "Ragon")
-        if not raw:
+        node_dir = cls._supervised_node_dir()
+        if node_dir is None:
             return False
-        node_dir = Path(raw)
         data_dir = node_dir / SIDECAR_ID
-        return TelegramBridgeSidecar.has_configured_token(data_dir, (node_dir,)) and bool(
-            TelegramBridgeSidecar.sidecar_running_in_state(node_dir / "node", SIDECAR_ID)
-        )
+        return TelegramBridgeSidecar.has_configured_token(
+            data_dir, (node_dir, Path.home())
+        ) and bool(TelegramBridgeSidecar.sidecar_running_in_state(node_dir / "node", SIDECAR_ID))
 
     @classmethod
     def _chat_file(cls, name: str) -> dict[str, Any]:
@@ -1130,28 +1148,41 @@ class EgressAudit:
 
     @staticmethod
     def _public_web_exceptions() -> list[str]:
-        """The public page's ACME exchange (PUBLIC_WEB PW-27): declared while the page is on.
+        """The public page's ACME exchange (PUBLIC_WEB PW-27) and its route's tunnel (PW-8).
 
         Returns:
-            List[str]: One line when `web-public.toml` says the page is on, none otherwise (also when
-            the file cannot be read: nothing is claimed that cannot be checked).
+            List[str]: The exchange while `web-public.toml` says the page is on (not when the file cannot
+            be read: nothing is claimed that cannot be checked), and the tunnel whenever its unit is
+            installed, also when a page that is off left it behind.
         """
         from dreamference.remote.remote_public_route_error import PublicRouteError
         from dreamference.remote.remote_public_web_settings import PublicWebSettings
+        from dreamference.remote.remote_public_web_timer import PublicWebTimer
+        from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
 
         try:
             current = PublicWebSettings().read()
         except PublicRouteError:
-            return []
+            current = None
+        tunnel: list[str] = []
+        if PublicWebTunnel.enabled():
+            left = (
+                "" if current else "; the page is off, `ragon-admin web public disable` removes it"
+            )
+            tunnel = [
+                f"Public page's route: {PublicWebTunnel.name()} keeps one ssh connection to your box, "
+                f"outside this trace; closed and removed at `/airgapped on`{left}."
+            ]
         if current is None:
-            return []
+            return tunnel
         name, staging = current
         authority = "Let's Encrypt's staging service" if staging else "Let's Encrypt"
         return [
             f"Public page enabled ({name}): `ragon-admin web public enable` and the renewal timer "
-            f"(ragon-web-public-renew.timer) reach {authority} to obtain and renew its certificate, "
+            f"({PublicWebTimer.name()}) reach {authority} to obtain and renew its certificate, "
             "one declared outbound connection, outside this trace; refused at `/airgapped on`. "
-            "`ragon-admin web public status` shows it."
+            "`ragon-admin web public status` shows it.",
+            *tunnel,
         ]
 
     @classmethod
@@ -1173,15 +1204,16 @@ class EgressAudit:
         - Remote access (`ragon-admin remote setup`, REMOTE_ACCESS §6): the user unit
           `ragon-remote-tunnel.service` keeps an SSH tunnel to the box, and NetBird's client
           reaches the box's relay and the peers.
+        - Session placement (`placement.json` in the gate's state folder): the gate dials the other
+          nodes on the local network or the overlay.
 
         Returns:
             List[str]: One line per enabled exception; empty when there is none.
         """
         if shutil.which("systemctl") is None:
             # No systemd (Windows, macOS): a supervised node's running Telegram bridge still counts.
-            return (
-                [cls._telegram_line(supervised=True)] if cls.supervised_telegram_running() else []
-            )
+            telegram = cls.supervised_telegram_running()
+            return ([cls._telegram_line(supervised=True)] if telegram else []) + cls.node_lines()
         lines = cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
@@ -1194,7 +1226,63 @@ class EgressAudit:
             )
         lines += cls._public_web_exceptions()
         lines += cls.forge_lines()
+        lines += cls.node_lines()
         return lines
+
+    @classmethod
+    def node_lines(cls) -> list[str]:
+        """Name the nodes the gate dials to place sessions (REMOTE_SESSIONS §7.2, owner answer 10).
+
+        A primary dials its secondaries and a secondary its primary, from the gate's own process,
+        so no traced session shows it. A file the gate cannot use places nothing and dials nobody.
+
+        Returns:
+            list[str]: One line per node dialled; empty without placement.
+        """
+        from dreamference.vllm_server.model_gate import GATE_DIR
+        from dreamference.vllm_server.model_gate_placement import GatePlacement
+
+        config = GatePlacement(str(GATE_DIR)).config()
+        if config is None:
+            return []
+        targets = [peer.target for peer in config.peers.values()]
+        if config.primary is not None:
+            targets.append(config.primary)
+        return [cls._node_line(target) for target in targets]
+
+    @classmethod
+    def _node_line(cls, target: "Target") -> str:
+        """The line for one node: allowed at a local address, unchecked by name, else not allowed."""
+        from dreamference.vllm_server.model_gate_placement import is_local_address
+
+        where = f"node {target.node_id} at {target.host}:{target.port}"
+        removal = "Removing `placement.json` from the gate's state folder turns it off."
+        if is_local_address(target.host):
+            return (
+                f"Session placement enabled: the gate dials {where}, a local network or overlay "
+                f"address, over TLS under that node's CA, outside this trace. {removal}"
+            )
+        try:
+            ipaddress.ip_address(target.host.split("%", 1)[0])
+        except ValueError:
+            return (
+                f"Session placement enabled: the gate dials {where} over TLS under that node's CA, "
+                "outside this trace. This is a name, and this audit did not look it up: it is an "
+                "allowed exception only while it resolves to local network or overlay addresses, "
+                f"which the gate checks at each dial, refusing any other. {removal}"
+            )
+        return (
+            f"Session placement names {where}, which is NOT on the local network or the overlay: "
+            "this is not an allowed exception, and the gate refuses to dial it."
+        )
+
+    @classmethod
+    def _say_declared(cls, cluster: ClusterConnections) -> None:
+        """Prints the cluster's own connections and what the user turned on."""
+        for line in cluster.lines():
+            _say(f"{INFO}  {line}")
+        for exception in cls.declared_exceptions():
+            _say(f"{INFO}  Declared exception: {exception}")
 
     @classmethod
     def forge_lines(cls) -> list[str]:
@@ -1432,10 +1520,11 @@ class EgressAudit:
                 page.start()
                 cls.preview_url = page.url
                 allowed = {**allowed, page.port: "the audit's preview page"}
-            trace, replied, _ = cls.trace_session(
-                ragon_bin, vllm_host, prompt or DEFAULT_PROMPT, work_dir, session, app_bin
-            )
-            verdict = cls.judge(trace, allowed, replied, cls.discord_hosts())
+            with ClusterConnections() as cluster:
+                trace, replied, _ = cls.trace_session(
+                    ragon_bin, vllm_host, prompt or DEFAULT_PROMPT, work_dir, session, app_bin
+                )
+            verdict = cluster.apply(cls.judge(trace, allowed, replied, cls.discord_hosts()))
             if page and verdict.status == PASS and not page.loaded():
                 verdict = EgressVerdict(
                     TRACE_FAILED,
@@ -1451,8 +1540,7 @@ class EgressAudit:
                 )
             for line in cls.render(trace, verdict, allowed):
                 _say(line)
-            for exception in cls.declared_exceptions():
-                _say(f"{INFO}  Declared exception: {exception}")
+            cls._say_declared(cluster)
             if web:
                 _say(f"{INFO}  Image search turn: {cls.image_turn}")
             if verdict.status == TRACE_FAILED:
@@ -1467,9 +1555,9 @@ class EgressAudit:
                     f"💡 The session needs the model server at {vllm_host}: `ragon-admin server start`."
                 )
             if write_json:
+                identity = cls.build_identity(ragon_bin) | cluster.record()
                 _say(
-                    f"💡 Full result: "
-                    f"{cls.write_result(trace, verdict, allowed, cls.build_identity(ragon_bin), session)}"
+                    f"💡 Full result: {cls.write_result(trace, verdict, allowed, identity, session)}"
                 )
         finally:
             if page:
@@ -1533,14 +1621,15 @@ class EgressAudit:
             # `--pidns-translation` gives strace's own id for sandboxed helpers; `abbrev=!execve`
             # keeps the editor utility's environment so the extension host's role is in the trace.
             strace[1:1] = ["--pidns-translation", "-e", "abbrev=!execve"]
-            replied, reported = IdeEditorSession.run(
-                strace,
-                env,
-                work_dir,
-                repo,
-                str(ragon_bin),
-                prompt or DEFAULT_PROMPT,
-            )
+            with ClusterConnections() as cluster:
+                replied, reported = IdeEditorSession.run(
+                    strace,
+                    env,
+                    work_dir,
+                    repo,
+                    str(ragon_bin),
+                    prompt or DEFAULT_PROMPT,
+                )
             raw = trace_path.read_text(errors="replace") if trace_path.is_file() else ""
             kept, rest, ragon_part, unscoped = IdeEditorSession.scoped(
                 raw, str(ragon_bin), reported, IdeEditorSession.editor_of(work_dir)
@@ -1563,18 +1652,22 @@ class EgressAudit:
                 verdict = EgressVerdict(
                     TRACE_FAILED, ["the extension's `ragon` never reached the model server"]
                 )
+            verdict = cluster.apply(verdict)
             for line in cls.render(trace, verdict, allowed, node):
                 _say(line)
             _say(f"{INFO}  {IdeEditorSession.outside_line(outside)}")
-            for exception in cls.declared_exceptions():
-                _say(f"{INFO}  Declared exception: {exception}")
+            cls._say_declared(cluster)
             if verdict.status == TRACE_FAILED:
                 _say(
                     f"💡 The session needs the model server at {vllm_host}: `ragon-admin server start`."
                 )
             if write_json:
                 path = cls.write_result(
-                    trace, verdict, allowed, cls.build_identity(str(ragon_bin)), IDE
+                    trace,
+                    verdict,
+                    allowed,
+                    cls.build_identity(str(ragon_bin)) | cluster.record(),
+                    IDE,
                 )
                 IdeEditorSession.annotate(path, node, outside)
                 _say(f"💡 Full result: {path}")

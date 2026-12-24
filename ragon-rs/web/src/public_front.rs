@@ -221,11 +221,11 @@ impl PublicAuth for SessionAuth {
     }
 }
 
-/// The sign-in service over `accounts` with the shipped limits, lifetimes and answer floor.
-pub fn service(accounts: Arc<dyn Accounts>) -> Result<Arc<Service>, String> {
+/// The sign-in service over `accounts` within `limits`, with the shipped lifetimes and answer floor.
+pub fn service(accounts: Arc<dyn Accounts>, limits: crate::public_limits::Config) -> Result<Arc<Service>, String> {
     Service::new(
         accounts,
-        crate::public_limits::Config::default(),
+        limits,
         crate::public_session::Config::default(),
         crate::public_signin::Config::default(),
         crate::public_signin::system_clock(),
@@ -235,12 +235,14 @@ pub fn service(accounts: Arc<dyn Accounts>) -> Result<Arc<Service>, String> {
 
 /// What the startup wiring serves on TLS: the sign-in in front of the LAN router of `server`. Err
 /// when the server has no accounts service (a Windows node whose forwarder could not start) or the
-/// service cannot be built: the wiring then serves `public::deny_router` (fail closed).
+/// service cannot be built: the wiring then serves `public::deny_router` (fail closed). The limits are
+/// those of the node's setting; `public_wiring::start` refuses a setting that cannot be read.
 pub fn front(server: Arc<Server>, home: &Path) -> Result<crate::public_wiring::Front, String> {
     if server.config.accounts_addr.is_empty() {
         return Err("the accounts service is off on this node".into());
     }
-    let service = service(Arc::new(LiveAccounts::new(server.clone(), denied_path(home))))?;
-    let app = crate::public::public_inner(server, Arc::new(SessionAuth::new(service.clone())));
-    Ok(crate::public_wiring::Front::signin(service, app))
+    let limits = crate::public_wiring::read_settings(&home.join(crate::public_wiring::SETTINGS)).ok().flatten().map(|set| set.limits).unwrap_or_default();
+    let service = service(Arc::new(LiveAccounts::new(server.clone(), denied_path(home))), limits)?;
+    let app = crate::public::public_inner(server.clone(), Arc::new(SessionAuth::new(service.clone())));
+    Ok(crate::public_wiring::Front::signin(service, app).while_primary(server))
 }

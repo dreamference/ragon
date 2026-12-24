@@ -56,7 +56,7 @@ describe("statusLines", () => {
       { key: "working", label: "2 working", detail: "Chats and subagents working at once share the one model server." },
       { key: "node", label: "Node ok", detail: "Node monitor: everything is ok", tone: "ok" },
       { key: "airgap", label: "Air-gapped strict", detail: "workspace policy", tone: "ok" },
-      { key: "context", label: "Context 89%", detail: `${(450).toLocaleString()} of ${(1000).toLocaleString()} tokens`, tone: "ok" },
+      { key: "context", label: "Context 89%", detail: `${(450).toLocaleString()} of ${(1000).toLocaleString()} tokens`, percent: 89, tone: "ok" },
     ]);
 
     const warnLines = statusLines({

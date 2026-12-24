@@ -18,7 +18,7 @@ _IGNORED = (
     "tcp-request inspect-delay", "tcp-request content accept if { req.ssl_hello_type 1 }",
     # Routing decisions are independent of counters. The real parser and the relay policy
     # assertions check the generated table and connection rules.
-    "stick-table type ", "tcp-request connection track-sc0 src table ",
+    "stick-table type ", "tcp-request connection track-sc0 src,ipmask(32,64) table ",
     "tcp-request connection reject if { sc0_conn_cur ", "tcp-request connection reject if { sc0_conn_rate ",
 )  # fmt: skip
 
@@ -29,12 +29,13 @@ class Frontend:
     rules: list[tuple[str, str]] = field(default_factory=list)  # (backend, sni or "")
     default: str = ""
     hello_only: bool = False
+    unique_id: str | None = None
 
 
 @dataclass
 class Backend:
     server: str = ""
-    route_secret: str | None = None
+    sends_unique_id: bool = False
     proxy_v2: bool = False
     reject: bool = False
 
@@ -111,10 +112,12 @@ class StandInHaproxy:
     def _line(section, line, words):
         if isinstance(section, Frontend):
             if words[0] == "bind":
-                section.port = int(words[1].removeprefix(":"))
+                section.port = int(words[1].rpartition(":")[2])
             elif words[:2] == ["use_backend", words[1]] and words[2:4] == ["if", "{"]:
                 assert words[4:6] == ["req.ssl_sni", "-i"] and words[7] == "}", line
                 section.rules.append((words[1], words[6]))
+            elif words[0] == "unique-id-format" and len(words) == 2:
+                section.unique_id = words[1]
             elif words[0] == "default_backend":
                 section.default = words[1]
             else:
@@ -122,8 +125,8 @@ class StandInHaproxy:
         elif words[0] == "server":
             section.server = words[2]
             extra = words[3:]
-            if len(extra) == 3 and extra[:2] == ["send-proxy-v2", "set-proxy-v2-tlv-fmt(0xE0)"]:
-                section.route_secret = extra[2]
+            if extra == ["send-proxy-v2", "proxy-v2-options", "unique-id"]:
+                section.sends_unique_id = True
                 extra = extra[:1]
             if extra not in ([], ["send-proxy-v2"]):
                 raise ValueError(f"unknown server option: {line}")
@@ -148,7 +151,11 @@ class StandInHaproxy:
         if backend.reject or not backend.server:
             return Decision("refuse")
         prefix = (
-            RemotePublicRoute.proxy_v2(client, (dest[0], dest[1] or port), backend.route_secret)
+            RemotePublicRoute.proxy_v2(
+                client,
+                (dest[0], dest[1] or port),
+                frontend.unique_id if backend.sends_unique_id else None,
+            )
             if backend.proxy_v2
             else b""
         )

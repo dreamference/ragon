@@ -1,14 +1,11 @@
-# Ragon for JetBrains IDEs (skeleton, row IX4a)
+# Ragon for JetBrains IDEs
 
-The JetBrains plugin of `specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md` (§14, rows IX4a to IX4d). This row
-is the skeleton: the tool window, finding and starting `ragon app-server`, the `initialize` handshake,
-and the policy filter. The editor context and diagnostics (IX4b), diffs, approvals and apply (IX4c)
-and packaging and the marketplace upload (IX4d) come after it. The plugin adds no protocol and no
-network code: it speaks to `ragon app-server` on this machine, as the VS Code extension does.
+The JetBrains plugin starts a project session through the shared Rust IDE bridge. The tool window
+offers the composer, diffs, approvals and undo when the JetBrains feature switch is enabled.
 
 | Module | What | Needs an IDE? |
 |---|---|---|
-| `core` | `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines to `ragon ide-bridge --stdio`, restart, an `initialize` for every spawn), `ProjectController` (one child at most, none after the project closes) | no, plain TestNG |
+| `core` | `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines to `ragon ide-bridge --stdio`, restart, an `initialize` for every spawn), `ProjectController` (one child at most, none after the project closes), `ApprovalCard` and `ApprovalsPane` (the approval cards, plain Swing) | no, plain TestNG |
 | `plugin` | the IntelliJ Platform part: tool window, settings page, project service | built against IntelliJ IDEA 2025.3, runs in 2025.3 and newer |
 
 The plug-in carries no policy code (spec §7). It starts `ragon ide-bridge --stdio` (Rust,
@@ -17,8 +14,8 @@ through the same `Policy` as `ragon web` on every message both ways; a refused m
 and comes back as a line with `__ragonFailed`. There is no fallback: a `ragon` without that command makes
 the child exit and the window says it is not connected. The conformance cases
 `ragon-rs/web/vectors/outgoing.json` and `account.json` run through the bridge's own stdin-to-child path in
-the Rust tests (`cargo test -p ragon-web-server ide_bridge`, in the export). The shared context vectors
-(IX4b) will be read from `ide/vscode/test/vectors/context.json`.
+the Rust tests (`cargo test -p ragon-web-server ide_bridge`, in the export). The editor context (IX4b)
+is rendered by the core and held to the VS Code extension's vectors, `ide/vscode/test/vectors/context.json`.
 
 ## Build and test
 
@@ -65,3 +62,29 @@ IntelliJ IDEA 2025.3 distribution (the `idea` artifact, which the vendor ships a
 2025.3) as the compile-time API only; none of it is copied into the plugin or redistributed.
 Test-only, never packaged: `kotlin-test-testng` (Apache-2.0) and TestNG (Apache-2.0); no JUnit
 (EPL-2.0) is declared, though Gradle's own test runner uses it internally.
+
+## Diffs, approvals and undo
+
+Add this setting to the user's Ragon `config.toml`, then restart the Ragon tool window's session.
+
+```toml
+[features]
+jetbrains_plugin = true
+```
+
+The feature is off by default. Run `ragon ide-bridge --features` to see the user setting
+the bridge reads. With the feature enabled, send a turn from the Ragon tool window to review
+changes, answer approvals and undo a turn's file changes. File approvals apply through the
+app-server. Undo uses an IDE write command and skips files it cannot restore safely.
+
+## Editor context
+
+With the same setting on, each message carries the active file, the selection, the open tabs and
+the errors and warnings the IDE shows. The line above the message box says what will be sent.
+Clear "Editor context" to send only the text you type; the plugin then reads nothing from the editor.
+
+## Languages (IE-9)
+
+Every string the plugin shows is in `core/src/main/resources/ai/dreamference/ragon/ide/i18n/<code>.json`, one file per language of the site (20), `en` the base, read through `Messages`. `MessagesTest` checks that each file has every key, no other, no blank or untranslated value and the same `{placeholders}` as English, that the language set is the site's, and that no visible text is written in the code. `germanMessagesTest` runs the panel's texts in a German JVM. The language follows the system language Java reports, because the IDEs have language packs for only a few of the 20; a missing key falls back to English.
+
+A locale maps to its language by the first part of its tag, so `zh-TW` and `zh-Hant` show Simplified Chinese (the site has one Chinese language).

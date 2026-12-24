@@ -15,19 +15,16 @@ export interface FileUpdateChange {
 
 export type PatchOutcome = { ok: true; content: string } | { ok: false; reason: string };
 
+/** Lines end at "\n"; a "\r" before it is part of its line, so every line keeps its own ending. */
 interface SplitText {
   lines: string[];
-  eol: "\n" | "\r\n";
   trailingNewline: boolean;
 }
-
-export const PATCH_LINE_ENDINGS = "the patch line endings do not match the file";
 
 interface HunkOp {
   kind: "context" | "remove" | "add";
   text: string;
   noEol: boolean;
-  crlf: boolean;
 }
 
 type ParsedHunk =
@@ -67,23 +64,9 @@ function stripMoveFooter(diff: string, moveTarget: string | null): string {
 }
 
 function splitText(raw: string): SplitText {
-  const hasCrlf = raw.includes("\r\n");
-  const hasBareLf = /(?:^|[^\r])\n/.test(raw);
-  const eol: "\n" | "\r\n" = hasCrlf && !hasBareLf ? "\r\n" : "\n";
-  const normalized = raw.replace(/\r\n/g, "\n");
-  if (normalized.length === 0) {
-    return { lines: [], eol, trailingNewline: false };
-  }
-  if (normalized.endsWith("\n")) {
-    return { lines: normalized.slice(0, -1).split("\n"), eol, trailingNewline: true };
-  }
-  return { lines: normalized.split("\n"), eol, trailingNewline: false };
-}
-
-function joinText(lines: readonly string[], eol: "\n" | "\r\n", trailingNewline: boolean): string {
-  if (lines.length === 0) return "";
-  const body = lines.join(eol);
-  return trailingNewline ? `${body}${eol}` : body;
+  if (raw.length === 0) return { lines: [], trailingNewline: false };
+  const trailingNewline = raw.endsWith("\n");
+  return { lines: (trailingNewline ? raw.slice(0, -1) : raw).split("\n"), trailingNewline };
 }
 
 /** Parses unified diff hunks (both standard numbered hunks and Codex streaming `@@` progress chunks). */
@@ -91,8 +74,7 @@ export function parseUnifiedHunks(diff: string): { ok: true; hunks: ParsedHunk[]
   const rawLines = diff.split("\n");
   if (rawLines.at(-1) === "") rawLines.pop();
   const lines = rawLines.map((line) => line.replace(/\r$/, ""));
-  const operation = (kind: HunkOp["kind"], text: string, index: number): HunkOp =>
-    ({ kind, text, noEol: false, crlf: rawLines[index].endsWith("\r") });
+  const operation = (kind: HunkOp["kind"], text: string): HunkOp => ({ kind, text, noEol: false });
   if (lines.length === 0) return { ok: false, reason: "empty diff" };
 
   const hunks: ParsedHunk[] = [];
@@ -143,7 +125,7 @@ export function parseUnifiedHunks(diff: string): { ok: true; hunks: ParsedHunk[]
           continue;
         }
         if (line.startsWith(" ") && oldRem > 0 && newRem > 0) {
-          ops.push(operation("context", line.slice(1), index));
+          ops.push(operation("context", rawLines[index].slice(1)));
           oldRem -= 1;
           newRem -= 1;
           lastKind = "context";
@@ -151,21 +133,21 @@ export function parseUnifiedHunks(diff: string): { ok: true; hunks: ParsedHunk[]
           continue;
         }
         if (line.startsWith("-") && oldRem > 0) {
-          ops.push(operation("remove", line.slice(1), index));
+          ops.push(operation("remove", rawLines[index].slice(1)));
           oldRem -= 1;
           lastKind = "remove";
           index += 1;
           continue;
         }
         if (line.startsWith("+") && newRem > 0) {
-          ops.push(operation("add", line.slice(1), index));
+          ops.push(operation("add", rawLines[index].slice(1)));
           newRem -= 1;
           lastKind = "add";
           index += 1;
           continue;
         }
         if (line === "" && oldRem > 0 && newRem > 0) {
-          ops.push(operation("context", "", index));
+          ops.push(operation("context", rawLines[index]));
           oldRem -= 1;
           newRem -= 1;
           lastKind = "context";
@@ -209,19 +191,19 @@ export function parseUnifiedHunks(diff: string): { ok: true; hunks: ParsedHunk[]
           continue;
         }
         if (line.startsWith(" ")) {
-          ops.push(operation("context", line.slice(1), index));
+          ops.push(operation("context", rawLines[index].slice(1)));
           lastKind = "context";
           index += 1;
           continue;
         }
         if (line.startsWith("-")) {
-          ops.push(operation("remove", line.slice(1), index));
+          ops.push(operation("remove", rawLines[index].slice(1)));
           lastKind = "remove";
           index += 1;
           continue;
         }
         if (line.startsWith("+")) {
-          ops.push(operation("add", line.slice(1), index));
+          ops.push(operation("add", rawLines[index].slice(1)));
           lastKind = "add";
           index += 1;
           continue;
@@ -270,6 +252,7 @@ function findSubsequence(
   needle: readonly string[],
   fromIndex: number,
   atEndOnly: boolean,
+  same: (line: string, wanted: string) => boolean = (line, wanted) => line === wanted,
 ): number {
   if (needle.length === 0) {
     return atEndOnly ? haystack.length : fromIndex;
@@ -278,14 +261,14 @@ function findSubsequence(
     const start = haystack.length - needle.length;
     if (start < fromIndex) return -1;
     for (let offset = 0; offset < needle.length; offset += 1) {
-      if (haystack[start + offset] !== needle[offset]) return -1;
+      if (!same(haystack[start + offset], needle[offset])) return -1;
     }
     return start;
   }
   for (let start = fromIndex; start + needle.length <= haystack.length; start += 1) {
     let matches = true;
     for (let offset = 0; offset < needle.length; offset += 1) {
-      if (haystack[start + offset] !== needle[offset]) {
+      if (!same(haystack[start + offset], needle[offset])) {
         matches = false;
         break;
       }
@@ -301,13 +284,9 @@ function applyParsedHunks(
   options: { requireUniqueContextMatch?: boolean } = {},
 ): PatchOutcome {
   const base = splitText(baseText);
-  // All reconstructed lines use the base EOL. Decline any hunk that would require
-  // a conversion or mixed endings, including on the side being reconstructed.
-  if (/\r(?!\n)/.test(baseText) || (base.eol === "\n" && baseText.includes("\r\n")) ||
-      hunks.some((hunk) => hunk.ops.some((op) =>
-        op.text.includes("\r") || (op.noEol ? op.crlf : op.crlf !== (base.eol === "\r\n"))))) {
-    return { ok: false, reason: PATCH_LINE_ENDINGS };
-  }
+  // A streamed chunk is the model's own text: like the agent, find its LF lines in a CRLF file.
+  const same = (line: string, wanted: string, hunk: ParsedHunk): boolean =>
+    line === wanted || (hunk.kind === "context" && !options.requireUniqueContextMatch && line === `${wanted}\r`);
   const out: string[] = [];
   let cursor = 0;
   let trailingNewline = base.lines.length === 0 ? true : base.trailingNewline;
@@ -323,7 +302,8 @@ function applyParsedHunks(
       const oldLines = hunk.ops.filter((op) => op.kind !== "add").map((op) => op.text);
       let searchStart = cursor;
       if (hunk.changeContext !== null) {
-        const ctxIdx = base.lines.indexOf(hunk.changeContext, cursor);
+        const anchor = hunk.changeContext;
+        const ctxIdx = base.lines.findIndex((line, at) => at >= cursor && same(line, anchor, hunk));
         if (ctxIdx < 0) {
           return { ok: false, reason: `context anchor not found: ${hunk.changeContext}` };
         }
@@ -345,6 +325,7 @@ function applyParsedHunks(
         oldLines,
         searchStart,
         hunk.isEndOfFile && oldLines.length > 0,
+        (line, wanted) => same(line, wanted, hunk),
       );
       if (targetIndex < 0) {
         return { ok: false, reason: "chunk lines do not match file" };
@@ -369,15 +350,15 @@ function applyParsedHunks(
 
     for (const op of hunk.ops) {
       if (op.kind === "context") {
-        if (pos >= base.lines.length || base.lines[pos] !== op.text) {
+        if (pos >= base.lines.length || !same(base.lines[pos], op.text, hunk)) {
           return { ok: false, reason: "context line mismatch" };
         }
-        out.push(op.text);
+        out.push(base.lines[pos]);
         pos += 1;
         lastOldOp = op;
         lastNewOp = op;
       } else if (op.kind === "remove") {
-        if (pos >= base.lines.length || base.lines[pos] !== op.text) {
+        if (pos >= base.lines.length || !same(base.lines[pos], op.text, hunk)) {
           return { ok: false, reason: "removed line mismatch" };
         }
         pos += 1;
@@ -415,7 +396,7 @@ function applyParsedHunks(
   if (out.length === 0) {
     return { ok: true, content: "" };
   }
-  return { ok: true, content: joinText(out, base.eol, trailingNewline) };
+  return { ok: true, content: `${out.join("\n")}${trailingNewline ? "\n" : ""}` };
 }
 
 /** Applies a unified diff forward onto `baseText`. */

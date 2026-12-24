@@ -84,6 +84,30 @@ describe("the forwarder checks in the main process", () => {
     });
   });
 
+  it("reads the primary's pairing queue on v1 and sends only the request ID to approve", async () => {
+    const { seen, forwarder } = recorder();
+    const id = "a".repeat(32);
+    await forwarder.forward({ type: "admin/v1/pairingRequests", node: NODE });
+    await forwarder.forward({ type: "admin/v1/approvePairing", node: NODE, id });
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({
+      url: `https://primary.example:3100/api/admin/v1/nodes/${NODE}/pairing-requests`, method: "GET", ca: CA, body: null,
+    });
+    expect(seen[1]).toMatchObject({
+      url: `https://primary.example:3100/api/admin/v1/nodes/${NODE}/pairing-requests/${id}:approve`, method: "POST", ca: CA,
+      body: "{}", headers: { Origin: "app://-", Authorization: `Bearer ${TARGET.token}` },
+    });
+    await expect(forwarder.forward({ type: "admin/v1/approvePairing", node: NODE, id, code: "ABCD" })).rejects.toBeInstanceOf(AdminRefusal);
+    await expect(forwarder.forward({ type: "admin/v1/approvePairing", node: NODE })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("passes the pairing refusal of a primary to the page as its status", async () => {
+    const off = { error: { code: "unknown_url" } };
+    const { forwarder } = recorder(404, JSON.stringify(off));
+    await expect(forwarder.forward({ type: "admin/v1/pairingRequests", node: NODE })).resolves.toEqual({ status: 404, body: off });
+  });
+
   it("sends a GET message's fields in the query", async () => {
     const { seen, forwarder } = recorder();
     await forwarder.forward({ type: "admin/audit", days: 7 });
@@ -113,6 +137,19 @@ describe("the forwarder checks in the main process", () => {
       ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef/log?pageSize=200`],
       ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef/log?pageSize=200&after=200`],
     ]);
+  });
+
+  it("reads the primary's traces and one trace on the v1 routes, and no other name", async () => {
+    const { seen, forwarder } = recorder();
+    const id = "0af7651916cd43dd8448eb211c80319c";
+    await forwarder.forward({ type: "admin/v1/traces", node: NODE, days: 7 });
+    await forwarder.forward({ type: "admin/v1/trace", node: NODE, trace: id });
+    expect(seen.map(request => [request.method, request.url, request.body])).toEqual([
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/traces?days=7`, null],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/traces/${id}`, null],
+    ]);
+    for (const trace of ["../counters", "", 7]) await expect(forwarder.forward({ type: "admin/v1/trace", node: NODE, trace })).rejects.toThrow();
+    await expect(forwarder.forward({ type: "admin/v1/traces", node: NODE, days: 15 })).rejects.toThrow();
   });
 
   it("forwards the review id of an Ask card dismissed before its ticket", async () => {
@@ -394,6 +431,28 @@ describe("the session and the trust root", () => {
     return { home, auth };
   }
 
+  it("uses the replacement password to open the Admin session after app-server sign-in", async () => {
+    const { home } = accountFixture();
+    try {
+      const request = vi.fn(server.request);
+      const send = vi.fn(async (_request: AdminRequest) => ({
+        status: 200, body: JSON.stringify({ access_token: jwt("ragon-web") }),
+      }));
+      const session = new AdminSession(() => home, home, send);
+      expect(await session.signIn({ request }, "signIn", username, "fixture-temporary", "fixture-new"))
+        .toMatchObject({ ok: true, username });
+      expect(request).toHaveBeenCalledExactlyOnceWith("account/ragon/signIn", {
+        mode: "signIn", username, password: "fixture-temporary", newPassword: "fixture-new",
+      });
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        url: "https://primary.example:3100/api/auth/login",
+        body: JSON.stringify({ username, password: "fixture-new" }),
+      }));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("obtains the web grant in main after account sign-in and clears it on a primary change", async () => {
     const { home, auth } = accountFixture();
     try {
@@ -513,6 +572,235 @@ describe("the session and the trust root", () => {
       });
       await session.signIn(server, "signIn", username, "fixture-password");
       expect(await session.target()).toBeNull();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  const METHODS = { password: true, company: null, available: true };
+  /** The node's answer about the account's sign-in, then `reply` to the password; `sent` holds the password requests. */
+  function node(reply: { status: number; body: string; headers?: Record<string, string> }, methods: unknown = METHODS) {
+    const sent: AdminRequest[] = [];
+    const transport: AdminTransport = async (request) => {
+      if (request.method === "GET") return { status: 200, body: JSON.stringify(methods) };
+      sent.push(request);
+      return reply;
+    };
+    return { sent, transport };
+  }
+  const granted = { status: 200, body: JSON.stringify({ access_token: jwt("ragon-web") }) };
+  const bindingOf = async (session: AdminSession) => {
+    const state = await session.state();
+    return state.wants ? state.binding : "";
+  };
+  /** The password typed at once for what Admin asked about. */
+  const answer = async (session: AdminSession) => session.adminSignIn("fixture-password", await bindingOf(session));
+
+  it("asks for the password once when the app holds the account but no Admin grant, and keeps the grant in memory only", async () => {
+    const { home, auth } = accountFixture();
+    try {
+      const { sent, transport } = node(granted);
+      const files = () => fs.readdirSync(home, { recursive: true }).sort();
+      const before = files();
+      const session = new AdminSession(() => home, home, transport);
+      expect(await session.state()).toEqual({ wants: "password", binding: expect.stringMatching(/^[0-9a-f]{64}$/), account: username, node: "primary.example" });
+      expect(await answer(session)).toEqual({ ok: true });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        method: "POST", url: "https://primary.example:3100/api/auth/login", ca: CA,
+        headers: { Origin: "https://primary.example:3100" }, body: JSON.stringify({ username, password: "fixture-password" }),
+      });
+      expect(await session.target()).toEqual({ ...TARGET, token: jwt("ragon-web") });
+      expect(await session.state()).toEqual({ wants: null });
+      expect(files()).toEqual(before);
+      expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(JSON.stringify(auth));
+      session.clear();
+      expect(await session.target()).toBeNull();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [{ status: 400, body: '{"error":"invalid_grant"}' }, { ok: false, reason: "password", seconds: 0 }],
+    [{ status: 400, body: '{"error":"invalid_grant"}', headers: { "retry-after": "1" } }, { ok: false, reason: "password", seconds: 1 }],
+    [{ status: 400, body: "{}", headers: { "retry-after": "64" } }, { ok: false, reason: "limited", seconds: 64 }],
+    [{ status: 400, body: "{}", headers: { "retry-after": "900" } }, { ok: false, reason: "limited", seconds: 900 }],
+    [{ status: 429, body: "{}", headers: { "retry-after": "42" } }, { ok: false, reason: "limited", seconds: 42 }],
+    [{ status: 502, body: "" }, { ok: false, reason: "unreachable" }],
+    [{ status: 200, body: JSON.stringify({ access_token: jwt("ragon") }) }, { ok: false, reason: "unreachable" }],
+  ])("says why Admin got no grant: %j", async (reply, result) => {
+    const { home } = accountFixture();
+    try {
+      const session = new AdminSession(() => home, home, node(reply).transport);
+      const asked = await session.state();
+      expect(await answer(session)).toEqual(result);
+      expect(await session.target()).toBeNull();
+      expect(await session.state()).toEqual(asked);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  const OTHER = "other-primary";
+  /** `jwt("ragon")` with other claims. */
+  const changed = (fields: Record<string, unknown>, org = NODE) => {
+    const claims = JSON.parse(Buffer.from(jwt("ragon", org).split(".")[1], "base64url").toString("utf8"));
+    return `fixture.${Buffer.from(JSON.stringify({ ...claims, ...fields })).toString("base64url")}.fixture`;
+  };
+  type Fixture = ReturnType<typeof accountFixture>;
+  const setToken = ({ home, auth }: Fixture, token: string) => {
+    auth.entries[NODE].tokens.access_token = token;
+    fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+  };
+  it.each<[string, (fixture: Fixture) => void]>([
+    ["another account on the same node", f => setToken(f, changed({ sub: "second-user", preferred_username: "second-admin" }))],
+    ["another account with the same name", f => setToken(f, changed({ sub: "second-user" }))],
+    ["a new session of the same account", f => setToken(f, changed({ "https://ragon.dev/auth": { org: NODE, sid: 2 } }))],
+    ["the same name on another node", ({ home, auth }) => {
+      fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "https://other.example:8000/backend-api/"');
+      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({
+        ...auth, active: OTHER, entries: { ...auth.entries, [OTHER]: { tokens: { access_token: changed({}, OTHER) } } },
+      }));
+      fs.mkdirSync(path.dirname(pinnedCaPath(home, OTHER)), { recursive: true });
+      fs.writeFileSync(pinnedCaPath(home, OTHER), CA);
+    }],
+  ])("sends no password when the active sign-in became %s while the dialog was open", async (_case, change) => {
+    const fixture = accountFixture();
+    try {
+      const { sent, transport } = node(granted);
+      const session = new AdminSession(() => fixture.home, fixture.home, transport);
+      const asked = await bindingOf(session);
+      change(fixture);
+      expect(await session.adminSignIn("fixture-password", asked)).toEqual({ ok: false, reason: "changed" });
+      expect(sent).toEqual([]);
+      expect(await session.target()).toBeNull();
+      // Asked again, for the one active now, the password goes there.
+      expect(await session.state()).toMatchObject({ wants: "password" });
+      expect(await bindingOf(session)).not.toBe(asked);
+      await answer(session);
+      expect(sent).toHaveLength(1);
+    } finally {
+      fs.rmSync(fixture.home, { recursive: true, force: true });
+    }
+  });
+
+  it("names the account and node its binding is about, as the launcher's files have them now", async () => {
+    const fixture = accountFixture();
+    try {
+      const session = new AdminSession(() => fixture.home, fixture.home, node(granted).transport);
+      expect(await session.state()).toMatchObject({ account: username, node: "primary.example" });
+      setToken(fixture, changed({ sub: "second-user", preferred_username: "second-admin", "https://ragon.dev/auth": { org: NODE, sid: 2, primary_name: "studio" } }));
+      expect(await session.state()).toMatchObject({ wants: "password", account: "second-admin", node: "studio" });
+    } finally {
+      fs.rmSync(fixture.home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["another account", { sub: "second-user", preferred_username: "second-admin" }],
+    ["a new session", { "https://ragon.dev/auth": { org: NODE, sid: 2 } }],
+    ["a new token of the same session", { iat: 1 }],
+  ])("does not know the sign-in method when the store got %s while the node answered", async (_case, fields) => {
+    const fixture = accountFixture();
+    try {
+      const bearers: (string | undefined)[] = [];
+      let replace = true;
+      const session = new AdminSession(() => fixture.home, fixture.home, async (request) => {
+        bearers.push(request.headers.Authorization);
+        if (replace) setToken(fixture, changed(fields));
+        replace = false;
+        return { status: 200, body: JSON.stringify(METHODS) };
+      });
+      expect(await session.state()).toMatchObject({ wants: "unknown", account: username });
+      expect(await session.state()).toMatchObject({ wants: "password" });
+      expect(bearers).toEqual([`Bearer ${jwt("ragon")}`, `Bearer ${changed(fields)}`]);
+    } finally {
+      fs.rmSync(fixture.home, { recursive: true, force: true });
+    }
+  });
+
+  it("takes no binding of another run, and none that is empty", async () => {
+    const { home } = accountFixture();
+    try {
+      const { sent, transport } = node(granted);
+      const earlier = await bindingOf(new AdminSession(() => home, home, transport));
+      const session = new AdminSession(() => home, home, transport);
+      for (const binding of [earlier, ""]) {
+        expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "changed" });
+      }
+      expect(sent).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("asks for no password, and sends none, without an administrator on a pinned primary", async () => {
+    const fixture = accountFixture();
+    const { home } = fixture;
+    try {
+      const { sent, transport } = node(granted);
+      const session = new AdminSession(() => home, home, transport);
+      const binding = await bindingOf(session);
+      const nothing = { wants: null };
+      setToken(fixture, changed({ "https://api.openai.com/auth": { chatgpt_plan_type: "user" } }));
+      expect(await session.state()).toEqual(nothing);
+      expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable" });
+      setToken(fixture, jwt("ragon"));
+      expect(await session.state()).toMatchObject({ wants: "password", binding });
+      fs.rmSync(pinnedCaPath(home, NODE));
+      expect(await session.state()).toEqual(nothing);
+      expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable" });
+      expect(sent).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  const COMPANY = { issuer: "https://idp.test" };
+  it.each<[string, () => Promise<{ status: number; body: string }>, string]>([
+    ["a healthy company account", async () => ({ status: 200, body: JSON.stringify({ password: false, company: COMPANY, available: true }) }), "company"],
+    ["a healthy account with a password", async () => ({ status: 200, body: JSON.stringify(METHODS) }), "password"],
+    ["an account with both", async () => ({ status: 200, body: JSON.stringify({ password: true, company: COMPANY, available: true }) }), "password"],
+    ["no answer in time", async () => { throw new Error("no answer"); }, "unknown"],
+    ["an expired access token", async () => ({ status: 401, body: '{"password":true}' }), "unknown"],
+    ["a server error", async () => ({ status: 500, body: '{"password":true}' }), "unknown"],
+    ["a node without the route", async () => ({ status: 404, body: "" }), "unknown"],
+    ["an answer that is no JSON", async () => ({ status: 200, body: "<html>" }), "unknown"],
+    ["an answer that names no method", async () => ({ status: 200, body: "{}" }), "unknown"],
+  ])("knows how the account signs in only from the node's own word: %s", async (_case, reply, wants) => {
+    const { home } = accountFixture();
+    try {
+      const seen: AdminRequest[] = [];
+      const session = new AdminSession(() => home, home, async (request) => {
+        seen.push(request);
+        return reply();
+      });
+      expect(await session.state()).toMatchObject({ wants });
+      expect(seen).toEqual([expect.objectContaining({
+        method: "GET", url: "https://primary.example:8000/ragon/v1/users/me/sign-in-methods", ca: CA, body: null,
+        headers: { Authorization: `Bearer ${jwt("ragon")}`, Accept: "application/json" },
+      })]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("gives out no grant that has run out, and wants the password when Admin is opened again", async () => {
+    const { home } = accountFixture();
+    try {
+      const ending = JSON.parse(Buffer.from(jwt("ragon-web").split(".")[1], "base64url").toString("utf8"));
+      const token = (exp: number) => `fixture.${Buffer.from(JSON.stringify({ ...ending, exp })).toString("base64url")}.fixture`;
+      let next = token(Date.now() / 1000 + 600);
+      const session = new AdminSession(() => home, home, async (request) =>
+        ({ status: 200, body: JSON.stringify(request.method === "GET" ? METHODS : { access_token: next }) }));
+      const binding = await bindingOf(session);
+      await session.adminSignIn("fixture-password", binding);
+      expect(await session.target()).not.toBeNull();
+      next = token(Date.now() / 1000 - 1);
+      await session.adminSignIn("fixture-password", binding);
+      expect(await session.target()).toBeNull();
+      expect(await session.state()).toMatchObject({ wants: "password" });
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
@@ -639,6 +927,26 @@ describe("the transport (a loopback server with its own certificate)", () => {
 
   it.skipIf(!openssl)("shows the page a plain sentence when nothing listens, never the address", async () => {
     await expect(pinnedHttps({ method: "GET", url: "https://127.0.0.1:1/x", ca: CA, headers, body: null })).rejects.toThrow(/^The primary did not answer\.$/);
+  });
+
+  it("reads the primary's public certificate authority without a token, and says when there is none", async () => {
+    const seen: AdminRequest[] = [];
+    const headers = { "x-ragon-lan-web": "https://box.local:8443" };
+    const replies = [{ status: 200, body: "PEM", headers }, { status: 404, body: "no certificate" }, { status: 500, body: "x" }];
+    const forwarder = new AdminForwarder(
+      async () => ({ url: "https://primary.example:3100", nodeId: NODE, token: "jwt-admin" }),
+      async (request) => { seen.push(request); return replies[seen.length - 1]!; },
+      async () => CA,
+    );
+    const ask = () => forwarder.forward({ type: "admin/public/authority" });
+    const origin = "https://primary.example:3100";
+    const own = { web: headers["x-ragon-lan-web"] };
+    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: "PEM", ...own } });
+    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: null, web: null } });
+    expect(await ask()).toEqual({ status: 500, body: {} });
+    expect(seen[0]).toEqual({ method: "GET", url: `${origin}/ragon/v1/ca.pem`, ca: CA, headers: {}, body: null });
+    await expect(forwarder.forward({ type: "admin/public/authority", path: "/x" })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(3);
   });
 
   it("forwards vetted admin/bundleDownload binary archives and refuses malformed bundleDownload messages", async () => {

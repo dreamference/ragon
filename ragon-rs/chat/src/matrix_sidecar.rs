@@ -112,6 +112,7 @@ impl MatrixSidecar {
         hub: mpsc::UnboundedSender<Inbound>,
         outbound: mpsc::UnboundedReceiver<Outbound>,
         accounts: bool,
+        groups: bool,
     ) -> Result<Health, MatrixError> {
         let api = MatrixApi::on_overlay(config, self.overlay, self.client_port)?;
         let sync = matrix::start_client(
@@ -121,6 +122,7 @@ impl MatrixSidecar {
             hub,
             outbound,
             accounts,
+            groups,
         )
         .await?;
         Ok(Health {

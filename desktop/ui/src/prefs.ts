@@ -55,6 +55,12 @@ export interface Prefs {
   summarizeThreads: boolean;
   /** Whether the sidebar's Recent list is open. */
   recentsOpen: boolean;
+  /** Whether the sidebar's Projects are listed under their heading. */
+  projectsOpen: boolean;
+  /** The First steps card of a new installation was closed. */
+  firstStepsHidden: boolean;
+  /** The Skills page's card about importing skills was closed. */
+  skillsNoteHidden: boolean;
   /** The spaces of the rail's More menu pinned onto the rail (APP_UI_MATCH R11). */
   pinnedSpaces: string[];
   /** The activity view's sections the Show menu turned off (R13). */
@@ -77,7 +83,7 @@ export interface Prefs {
   petShown: boolean;
   /** The agent may search earlier Ask questions (DESKTOP_PARITY_CLAUDE §4.4): copies kept and a skill in place; off by default. */
   recallQuestions: boolean;
-  /** Offer Deny on a shell command approval whose server list omits it (Settings › General); off by default. */
+  /** Offer Deny on a shell command approval whose server list omits it (Settings › General); on by default, off when the stored value cannot be read. */
   shellApprovalDeny: boolean;
   /** Quick Entry (DESKTOP_PARITY_CLAUDE §4.2): a question from anywhere through a system-wide shortcut; off by default. */
   quickEntry: boolean;
@@ -87,6 +93,10 @@ export interface Prefs {
   keepInTray: boolean;
   /** The first-run page was seen (DESKTOP §16 B6). */
   welcomed: boolean;
+  /** "Add to my cluster" was chosen on the installer's question, which comes back until this machine is paired. */
+  installJoin: boolean;
+  /** The first-run messages of browser use already shown, by key (browserFirstRun.ts, BU28). */
+  browserFirstRunSeen: string[];
   /** Names, paths and symbols dictation should spell as written (Settings › Voice), sent to the speech-to-text service as its prompt. */
   dictationWords: string[];
   /** Work's sidebar: threads by project (the default), or every thread by date (DESKTOP §16 B10). */
@@ -147,18 +157,23 @@ export interface WorktreeLink {
   snapshot: string | null;
 }
 
-type Spec = { default: unknown; enum?: string[]; type?: string; nullable?: boolean };
+type Spec = { default: unknown; unreadable?: unknown; enum?: string[]; type?: string; nullable?: boolean };
 const SCHEMA = (schemaFile as { keys: Record<string, Spec> }).keys;
 
 export const DEFAULT_PREFS: Prefs = Object.fromEntries(Object.entries(SCHEMA).map(([key, spec]) => [key, spec.default])) as unknown as Prefs;
 
+const unreadable = (spec: Spec): unknown => (spec.unreadable === undefined ? spec.default : spec.unreadable);
+
+/** The preferences when the stored ones cannot be read. */
+const UNREADABLE_PREFS: Prefs = Object.fromEntries(Object.entries(SCHEMA).map(([key, spec]) => [key, unreadable(spec)])) as unknown as Prefs;
+
 /** Where a browser keeps them; theme.ts reads the theme from it before the first render. */
 export const STORAGE_KEY = "ragon.prefs";
 
-/** Keeps only the keys the schema has, with values of the right kind; the rest fall back. */
+/** Keeps only the keys the schema has, with values of the right kind; a wrong value falls back to its `unreadable`. */
 export function sanitize(stored: unknown): Prefs {
   const result: Record<string, unknown> = { ...DEFAULT_PREFS };
-  if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return result as unknown as Prefs;
+  if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return { ...UNREADABLE_PREFS };
   for (const [key, value] of Object.entries(stored)) {
     const spec = Object.prototype.hasOwnProperty.call(SCHEMA, key) ? SCHEMA[key] : undefined;
     if (!spec) continue;
@@ -173,7 +188,7 @@ export function sanitize(stored: unknown): Prefs {
             : spec.type === "list"
               ? Array.isArray(value)
             : typeof value === spec.type;
-    if (ok) result[key] = value;
+    result[key] = ok ? value : unreadable(spec);
   }
   return result as unknown as Prefs;
 }
@@ -183,13 +198,13 @@ export async function loadPrefs(): Promise<Prefs> {
     try {
       return sanitize(await bridge.readPrefs());
     } catch {
-      return { ...DEFAULT_PREFS };
+      return { ...UNREADABLE_PREFS };
     }
   }
   try {
-    return sanitize(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null"));
+    return sanitize(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}"));
   } catch {
-    return { ...DEFAULT_PREFS };
+    return { ...UNREADABLE_PREFS };
   }
 }
 

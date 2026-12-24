@@ -10,7 +10,7 @@ from __future__ import annotations
 import functools
 import importlib
 import json
-import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -73,10 +73,8 @@ ANSWERING_SECOND = frozenset(
         "pending_review_other_node",
     }
 )
-# Rows that confirm a wipe of the SELECTED second node: the wipe runs over SSH under the pairing key
-# with the token `node authorize` gave, so the real member (with its token) stands in the stand-in's
-# place, and the node is rebuilt after (the wiped member is gone).
-WIPING_ROWS = frozenset({"49", "70"})
+# These rows can confirm a wipe. The answering member must carry the pairing's wipe token.
+WIPING_ROWS = frozenset({"49", "69", "70", "73", "81", "88"})
 # A row the box must be told is selected, unless a part below stages it.
 NEEDS_SELECTION = frozenset({"group_selected", "removed_user_selected"})
 
@@ -90,6 +88,13 @@ def parts() -> tuple[Any, ...]:
     """
     found = sorted(Path(__file__).parent.glob("ask_conformance_stage_*.py"))
     return tuple(importlib.import_module(path.stem) for path in found)
+
+
+def product_gap(case: dict[str, Any]) -> str | None:
+    """A missing product capability which cannot be supplied by a fixture."""
+    from ask_conformance_stage_a import gaps
+
+    return gaps(case)
 
 
 def plan(case: dict[str, Any]) -> str | None:
@@ -211,68 +216,52 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
     # Every part is called for every row, so it can take an earlier row's state away again.
     for part in parts():
         added |= part.stage(home, case, values | added)
-    if "second_node_selected" in tags and (
-        tags & ANSWERING_SECOND or str(case["id"]) in WIPING_ROWS
-    ):
-        added |= _answering_second(home, added)
+    wipe = str(case["id"]) in WIPING_ROWS
     if wipes_third(case):
-        added |= _wiped_third(home, added)
+        added |= _answering_member(home, added, other=True, wipe=True)
+    elif "second_node_selected" in tags and (wipe or tags & ANSWERING_SECOND):
+        added |= _answering_member(home, added, other=False, wipe=wipe)
     return added
 
 
+def write_member_record(path: Path, record: dict[str, Any]) -> None:
+    """Replace a fleet record with a private file, including when a record already exists."""
+    with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+        temporary = Path(scratch) / path.name
+        temporary.write_text(json.dumps(record), encoding="utf-8")
+        temporary.chmod(0o600)
+        temporary.replace(path)
+
+
 def wipes_third(case: dict[str, Any]) -> bool:
-    """Whether the row's confirmed change removes and wipes the third node (row 69)."""
+    """Whether the row's confirmed change removes and wipes the third node."""
     return "third_node" in case["setup"] and case["expect"].get("action") == "node.remove"
 
 
-def _wiped_third(home: Path, added: dict[str, str]) -> dict[str, str]:
-    """List the rig's real member as the third node, under its name.
-
-    A wipe is spent with the pairing's token on a node that answers; the stand-in (`THIRD`) has
-    no address and no token, so the confirmed change would end `failed` whatever Ask proposed.
-    A removal makes the run stale, so the next row gets a rebuilt node and member.
-    """
-    from ask_conformance_stage_a import NO_MEMBER, member_record
+def _answering_member(
+    home: Path, added: dict[str, str], *, other: bool, wipe: bool
+) -> dict[str, str]:
+    """Replace the targeted stand-in with the rig's answering member."""
+    from ask_conformance_stage_a import NO_MEMBER, forget_backup, member_home, member_record
 
     held = member_record(home)
     if not held.is_file():
         raise NotStagedError(NO_MEMBER.replace("backup_failed_second", "this row"))
     record = json.loads(held.read_text(encoding="utf-8"))
-    if not record.get("wipe_token"):
-        raise NotStagedError("the rig's second node has no wipe token (rebuild it with this rig)")
-    nodes = Path(home) / ".config" / "dreamference" / "nodes"
-    (nodes / f"{THIRD[0]}.json").unlink(missing_ok=True)
-    fleet = nodes / f"{record['node']}.json"
-    descriptor = os.open(fleet, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as out:
-        out.write(json.dumps({**record, "name": THIRD[1]}))
-    fleet.chmod(0o600)
-    return {"$node_other": record["node"], "$other_node_name": THIRD[1]}
-
-
-def _answering_second(home: Path, added: dict[str, str]) -> dict[str, str]:
-    """List the rig's real member in the stand-in's place, under the name this row gave it.
-
-    The stand-in (`SECOND`) has no address, so a read of it runs out and the row would judge the
-    timeout, not the change. A row left with the stand-in selected is refused, never driven.
-    """
-    from ask_conformance_stage_a import BACKUP_STATUS, NO_MEMBER, member_home, member_record
-
-    held = member_record(home)
-    if not held.is_file():
-        raise NotStagedError(NO_MEMBER.replace("backup_failed_second", "this row"))
-    record = json.loads(held.read_text(encoding="utf-8"))
-    name = added.get("$name_second", record["name"])
-    nodes = Path(home) / ".config" / "dreamference" / "nodes"
-    (nodes / f"{SECOND[0]}.json").unlink(missing_ok=True)
-    (nodes / f"{record['node']}.json").write_text(
-        json.dumps({**record, "name": name}), encoding="utf-8"
+    if record["node"] in (SECOND[0], THIRD[0]) or not record.get("address"):
+        raise NotStagedError("the targeted member is a stand-in, which does not answer")
+    if wipe and not record.get("wipe_token"):
+        raise NotStagedError("the targeted member has no wipe token; rebuild the rig pairing")
+    substitute = THIRD if other else SECOND
+    node_key, name_key = (
+        ("$node_other", "$other_node_name") if other else ("$node_second", "$name_second")
     )
-    # Its backup is fine here: a failed one belongs to the rows that name it.
-    (member_home(home) / BACKUP_STATUS).unlink(missing_ok=True)
-    if record["node"] == SECOND[0]:
-        raise NotStagedError("the selected second node is the stand-in, which does not answer")
-    return {"$node_second": record["node"], "$name_second": name}
+    name = added.get(name_key, substitute[1])
+    nodes = home / ".config" / "dreamference" / "nodes"
+    (nodes / f"{substitute[0]}.json").unlink(missing_ok=True)
+    write_member_record(nodes / f"{record['node']}.json", {**record, "name": name})
+    forget_backup(member_home(home))
+    return {node_key: record["node"], name_key: name}
 
 
 def change_target(home: Path, values: dict[str, Any]) -> None:
@@ -281,8 +270,6 @@ def change_target(home: Path, values: dict[str, Any]) -> None:
     # The real member keeps its address and port; only the name changes.
     if listed.is_file():
         record = json.loads(listed.read_text(encoding="utf-8"))
-        listed.write_text(
-            json.dumps({**record, "name": values["$renamed_node_name"]}), encoding="utf-8"
-        )
+        write_member_record(listed, {**record, "name": values["$renamed_node_name"]})
         return
     _node_record(Path(home), values["$node_second"], values["$renamed_node_name"])

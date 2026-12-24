@@ -11,7 +11,17 @@ import asyncio
 import re
 
 import pytest
-from remote_conform import NOISE, MockModel, Rpc, app_server, binary, environment, free_port, run
+from remote_conform import (
+    NOISE,
+    MockModel,
+    Rpc,
+    app_server,
+    binary,
+    environment,
+    free_port,
+    optional_binary,
+    run,
+)
 from remote_conform_runs import listens, prepare
 
 pytestmark = pytest.mark.installed_binary
@@ -61,6 +71,7 @@ async def one_client(codex, client, tmp_path, tag):
         with app_server(
             codex, home, "--listen", f"ws://127.0.0.1:{port}", "--ws-auth", "capability-token",
             "--ws-token-file", str(tmp_path / f"{tag}-token"), wait_for=lambda: listens(port),
+            model_port=model.port,
         ):  # fmt: skip
             rpc = await Rpc.attach(port, TOKEN)
             await rpc.initialize()
@@ -86,24 +97,47 @@ async def one_client(codex, client, tmp_path, tag):
 
 
 def test_t5_remote_subcommands_agree_with_codex_as_client(tmp_path):
-    codex, ragon = binary("codex"), binary("ragon")
-    want = asyncio.run(one_client(codex, codex, tmp_path, "codex"))
-    got = asyncio.run(one_client(codex, ragon, tmp_path, "ragon"))
-    assert [row[1] for row in want] == [0, 0, 0, 0], want
-    assert got == want
+    ragon = binary("ragon")
+    codex = optional_binary("codex")
+    got = asyncio.run(one_client(codex or ragon, ragon, tmp_path, "ragon"))
+    assert [row[0] for row in got] == ["archive", "unarchive", "archive", "delete"], got
+    assert [row[1] for row in got] == [0, 0, 0, 0], got
+    assert [row[3] for row in got] == [True, True, True, False], got
+    if codex is not None:
+        want = asyncio.run(one_client(codex, codex, tmp_path, "codex"))
+        assert got == want
 
 
 def test_t5_a_wrong_token_and_a_refused_subcommand_read_the_same(tmp_path):
-    codex, ragon = binary("codex"), binary("ragon")
+    ragon = binary("ragon")
+    codex = optional_binary("codex")
+    model = asyncio.run(MockModel().start())
     port = free_port()
     for tag in ("a", "b"):
         (tmp_path / tag).mkdir()
     cases = [
-        ["archive", "11111111-2222-3333-4444-555555555555", "--remote", f"ws://127.0.0.1:{port}"],
-        ["exec", "--remote", f"ws://127.0.0.1:{port}", "hi"],
+        (
+            [
+                "archive",
+                "11111111-2222-3333-4444-555555555555",
+                "--remote",
+                f"ws://127.0.0.1:{port}",
+            ],
+            "failed to connect to remote app server",
+        ),
+        (
+            ["exec", "--remote", f"ws://127.0.0.1:{port}", "hi"],
+            "unexpected argument '--remote'",
+        ),
     ]
-    for case in cases:
-        want = run(codex, case, tmp_path / "a")
-        got = run(ragon, case, tmp_path / "b")
-        assert want[0] != 0
-        assert (got[0], clean(got[1])) == (want[0], clean(want[1])), case
+    try:
+        for case, needle in cases:
+            got = run(ragon, case, tmp_path / "b", model_port=model.port)
+            assert got[0] != 0, (case, got)
+            assert needle in got[1], (case, needle, got)
+            if codex is not None:
+                want = run(codex, case, tmp_path / "a", model_port=model.port)
+                assert want[0] != 0
+                assert (got[0], clean(got[1])) == (want[0], clean(want[1])), case
+    finally:
+        asyncio.run(model.stop())

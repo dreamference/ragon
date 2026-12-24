@@ -1,0 +1,168 @@
+//! Local telemetry (specs/DREAMFERENCE_OBSERVABILITY.md O1, §2.1, §3): one [`Writer`] per user and
+//! node stores what the [`Producer`]s of the product's processes send it over private OS IPC. Off
+//! unless `[features] telemetry = true`: then nothing is created, no thread, socket or file.
+//!
+//! Nothing here blocks a turn. A producer's queue is bounded in bytes and in records; a record
+//! that does not fit, or has no writer to go to, is dropped and counted by reason. The writer reads
+//! a bounded number of records from each connection in turn, so one that floods fills its own queue only.
+//!
+//! There is no network here and no exporter (O-E). The records are typed, so no text of a user can
+//! be put in one, and the writer stores its own rendering of what it accepted, never the bytes it was sent.
+
+mod context;
+pub mod instrument;
+mod ipc;
+mod producer;
+mod record;
+mod storage;
+mod turns;
+pub mod view;
+mod writer;
+
+pub use context::TraceContext;
+pub use producer::Producer;
+pub use record::{ErrorKind, OPERATIONS, Operation, Outcome, Record, Severity};
+pub use storage::{COUNTERS_FILE, Limits};
+pub use turns::{Channel, TurnTraces};
+pub use writer::Writer;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// One framed record: a 4-byte big-endian length and the JSON (provisional, §3 Storage budgets).
+pub const RECORD_MAX_BYTES: usize = 4 * 1024;
+/// Everything queued on the node, over all producers (provisional, §3 Storage budgets).
+pub const NODE_QUEUE_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Connections the writer holds; with [`PRODUCER_QUEUE_MAX_BYTES`] this keeps the node's cap.
+pub const CONNECTIONS_MAX: usize = 128;
+/// One producer's share of the node's queue.
+pub const PRODUCER_QUEUE_MAX_BYTES: usize = NODE_QUEUE_MAX_BYTES / CONNECTIONS_MAX;
+/// One producer's queue in records.
+pub const PRODUCER_QUEUE_MAX_RECORDS: usize = 256;
+
+/// Records dropped, by reason. The keys are those of `dreamference/config/trace_storage_budget.py`
+/// and the writer's own: `unavailable`, `invalid_record`, `not_authorized`.
+pub type Drops = BTreeMap<&'static str, u64>;
+
+pub(crate) mod reason {
+    pub const TOO_LARGE: &str = "record_too_large";
+    pub const QUEUE_FULL: &str = "queue_full";
+    pub const UNAVAILABLE: &str = "unavailable";
+    pub const INVALID: &str = "invalid_record";
+    pub const NOT_AUTHORIZED: &str = "not_authorized";
+    pub const STORAGE_FULL: &str = "storage_full";
+    pub const STORAGE_ERROR: &str = "storage_error";
+    pub const EXPIRED: &str = "expired";
+    pub const EVICTED: &str = "storage_evicted";
+
+    /// Every reason a counter may carry.
+    pub const ALL: [&str; 9] = [
+        TOO_LARGE,
+        QUEUE_FULL,
+        UNAVAILABLE,
+        INVALID,
+        NOT_AUTHORIZED,
+        STORAGE_FULL,
+        STORAGE_ERROR,
+        EXPIRED,
+        EVICTED,
+    ];
+    /// The reasons a producer may report.
+    pub const PRODUCER: [&str; 3] = [TOO_LARGE, QUEUE_FULL, UNAVAILABLE];
+}
+
+/// Whether a `config.toml` switches telemetry on. Only `[features] telemetry = true` does; a file
+/// that does not parse, a missing key and a value of another type are off.
+pub fn enabled(config: &str) -> bool {
+    config
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|table| table.get("features")?.get("telemetry")?.as_bool())
+        .unwrap_or(false)
+}
+
+/// Makes `dir` this account's own private directory, or says why it is not.
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+    ipc::private_dir(dir)
+}
+
+fn home() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// The user's `config.toml`: under `$CODEX_HOME`, else `~/.ragon`.
+pub fn default_config() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home().map(|home| home.join(".ragon")))
+        .map(|dir| dir.join("config.toml"))
+}
+
+/// Where the writer keeps its endpoints and records: `telemetry` in the diagnostics directory
+/// ([`crate::default_log_dir`]; `%LOCALAPPDATA%\dreamference\logs` on Windows). `None` without a home.
+pub fn default_dir() -> Option<PathBuf> {
+    let logs = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())?
+            .join("dreamference")
+            .join("logs")
+    } else {
+        Some(crate::default_log_dir()).filter(|p| p.is_absolute())?
+    };
+    Some(logs.join("telemetry"))
+}
+
+/// [`enabled`] for a file; one that cannot be read is off.
+pub fn enabled_in(config: &Path) -> bool {
+    std::fs::read_to_string(config).is_ok_and(|text| enabled(&text))
+}
+
+/// A payload with its length in front, or `None` when it is over [`RECORD_MAX_BYTES`].
+fn frame(payload: &[u8]) -> Option<Vec<u8>> {
+    let framed = payload.len() + 4;
+    if framed > RECORD_MAX_BYTES {
+        return None;
+    }
+    let mut out = Vec::with_capacity(framed);
+    out.extend((payload.len() as u32).to_be_bytes());
+    out.extend(payload);
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_boolean_true_switches_telemetry_on() {
+        assert!(enabled("[features]\ntelemetry = true\n"));
+        assert!(enabled("model = \"m\"\nfeatures.telemetry = true\n"));
+        for off in [
+            "",
+            "[features]\n",
+            "[features]\ntelemetry = false\n",
+            "[features]\ntelemetry = \"true\"\n",
+            "[features]\ntelemetry = 1\n",
+            "telemetry = true\n",
+            "[features]\ntelemetry = true\nbroken",
+        ] {
+            assert!(!enabled(off), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn the_producers_together_keep_the_nodes_queue_cap() {
+        assert_eq!(
+            PRODUCER_QUEUE_MAX_BYTES * CONNECTIONS_MAX,
+            NODE_QUEUE_MAX_BYTES
+        );
+        assert!(PRODUCER_QUEUE_MAX_BYTES >= RECORD_MAX_BYTES);
+        assert_eq!(frame(&[0; RECORD_MAX_BYTES - 4]).unwrap().len(), 4096);
+        assert!(frame(&[0; RECORD_MAX_BYTES - 3]).is_none());
+    }
+}

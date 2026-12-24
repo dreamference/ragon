@@ -1,10 +1,15 @@
-"""Every relative link and anchor in docs/ (outside releases/) points at a page that exists."""
+"""Every relative link and anchor in docs/ (outside releases/) points at a page that exists.
+
+The README is held to the same, with its pictures and its links into the published docs.
+"""
 
 import os
 import re
 from pathlib import Path
 
 DOCS = Path(__file__).resolve().parent.parent / "docs"
+README = DOCS.parent / "README.md"
+SITE_DOCS = "https://ragon.dreamference.ai/docs/"
 FENCE = re.compile(r"```.*?```", re.S)
 
 
@@ -41,3 +46,61 @@ def test_relative_links_and_anchors_in_docs_resolve():
             elif frag and target.suffix == ".md" and frag not in _anchors(target):
                 broken.append(f"{page.relative_to(DOCS)}: {url} (anchor)")
     assert not broken, broken
+
+
+def _broken_readme_links(readme: Path) -> list:
+    """Links of a README that stands in the repository root and that do not open."""
+    text = FENCE.sub("", readme.read_text(encoding="utf-8"))
+    # `[![badge](picture)](target)` holds two links; HTML names files in src and srcset.
+    links = re.findall(r"\]\(([^)\s]+)", text)
+    links += re.findall(r'(?:src|srcset|href)="([^"\s]+)', text)
+    broken = []
+    for url in links:
+        path, _, frag = url.partition("#")
+        if url.startswith(SITE_DOCS):
+            name = path.removeprefix(SITE_DOCS).strip("/")
+            pages = [DOCS / f"{name}.md", DOCS / name / "index.md"]
+            target = next((page for page in pages if page.is_file()), pages[0])
+        elif re.match(r"(https?:|mailto:|tel:)", url):
+            continue
+        else:
+            target = README.parent / path if path else readme
+        if not target.exists():
+            broken.append(f"{url} (missing)")
+        elif frag and target.suffix == ".md" and frag not in _anchors(target):
+            broken.append(f"{url} (anchor)")
+    return broken
+
+
+def test_links_anchors_and_pictures_of_the_readme_resolve():
+    assert _broken_readme_links(README) == []
+
+
+def test_a_dead_link_in_the_readme_is_caught(tmp_path):
+    copy = tmp_path / "README.md"
+    dead = [
+        "release/no-such-file.md",
+        "#no-such-section",
+        "specs/README.md#no-such-section",
+        f"{SITE_DOCS}no/such/page/",
+        f"{SITE_DOCS}get-started/installation/#no-such-section",
+    ]
+    lines = [f"[a link]({url})" for url in dead]
+    lines += ["[![badge](https://img.shields.io/x)](NO-LICENSE)", '<img src="images/no-such.svg">']
+    text = README.read_text(encoding="utf-8")
+    copy.write_text(text + "\n" + "\n\n".join(lines) + "\n", encoding="utf-8")
+    broken = {entry.split(" ")[0] for entry in _broken_readme_links(copy)}
+    assert broken == {*dead, "NO-LICENSE", "images/no-such.svg"}
+
+
+def test_no_page_has_a_section_twice():
+    """A section that landed by two routes stands in its page twice, word for word."""
+    twice = []
+    for page in sorted(DOCS.rglob("*.md")):
+        sections = re.split(r"^(?=## )", page.read_text(encoding="utf-8"), flags=re.M)[1:]
+        whole = [section.strip() for section in sections if section.strip().count("\n") > 0]
+        twice += [
+            f"{page.relative_to(DOCS)}: {section.splitlines()[0]}"
+            for section in {s for s in whole if whole.count(s) > 1}
+        ]
+    assert not twice, twice

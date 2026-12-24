@@ -204,7 +204,9 @@ def world(tools):
         client_bin.mkdir()
         ssh = client_bin / "ssh"
         # Use real OpenSSH without runner config that may hash the pending alias.
-        ssh.write_text(f'#!/bin/sh\nexec {quote(tools["ssh"])} -F /dev/null "$@"\n')
+        config = client / "ssh_config"
+        config.write_text("")
+        ssh.write_text(f'#!/bin/sh\nexec {quote(tools["ssh"])} -F {quote(str(config))} "$@"\n')
         ssh.chmod(0o700)
         agent = str(root / "agent.sock")
         log = root / "agent.log"
@@ -224,6 +226,7 @@ def world(tools):
             "stack": stack,
             "agent": agent,
             "client": client,
+            "ssh_config": config,
             "key": key,
             "known": client / ".config/dreamference/nodes/known_hosts",
             "tools": tools,
@@ -368,4 +371,49 @@ def test_the_product_client_rejects_a_different_host_key_for_the_same_node(world
     assert all(
         line in world["known"].read_text().splitlines() for line in original_pin.splitlines()
     )
+    assert not (replacement["node"] / ".ssh/authorized_keys").exists()
+
+
+def test_pairing_completes_when_openssh_hashes_known_hosts(world):
+    # Debian's and Ubuntu's own ssh_config says this, so it is what most clients run with.
+    world["ssh_config"].write_text("Host *\n    HashKnownHosts yes\n")
+    known = world["known"]
+    known.parent.mkdir(parents=True)
+    # What an attempt against another machine that never reported a node id left behind.
+    other = " ".join(_key(world["tools"], world["root"] / "other").split()[:2])
+    known.write_text(f"ragon-node-pending {other}\n")
+    subprocess.run(
+        [world["tools"]["ssh-keygen"], "-q", "-H", "-f", str(known)],
+        check=True,
+        capture_output=True,
+        timeout=15,
+    )
+
+    pair_node(world)
+    host_key = " ".join((world["root"] / "sshd/host_key.pub").read_text().split()[:2])
+    assert known.read_text() == f"ragon-node-{NODE_ID} {host_key}\n"
+    info = over_key(world, "info")
+    assert info.returncode == 0, info.stderr
+    assert json.loads(info.stdout)["node"] == NODE_ID
+
+
+def test_a_different_host_key_is_refused_when_the_pinned_name_is_hashed(world):
+    world["ssh_config"].write_text("Host *\n    HashKnownHosts yes\n")
+    pair_node(world)
+    known = world["known"]
+    subprocess.run(
+        [world["tools"]["ssh-keygen"], "-q", "-H", "-f", str(known)],
+        check=True,
+        capture_output=True,
+        timeout=15,
+    )
+    pinned = known.read_text()
+    assert NODE_ID not in pinned
+    replacement = _start_node(
+        world["stack"], world["tools"], world["root"] / "replacement", world["public_key"]
+    )
+    changed = ragon_pair(world, port=replacement["port"])
+    assert changed.returncode != 0
+    assert "differs from the one pinned at an earlier pairing; refusing" in changed.stderr
+    assert set(pinned.splitlines()) <= set(known.read_text().splitlines())
     assert not (replacement["node"] / ".ssh/authorized_keys").exists()

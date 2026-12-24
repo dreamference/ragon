@@ -8,7 +8,11 @@
 //! when the app-server sends `account/chatgptAuthTokens/refresh`.
 
 use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -20,6 +24,8 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
+use crate::app_session::session_of;
+use crate::auth;
 use crate::relay::next_internal_id;
 
 /// The accounts service on loopback (`ports.py` ACCOUNTS_PORT).
@@ -92,21 +98,115 @@ pub struct LiveBridgeBinding {
     pub role: String,
 }
 
+/// A refresh token and how many rotations it is away from the one the sign-in brought.
+#[derive(Clone, Debug)]
+struct Refresh {
+    token: String,
+    step: u64,
+    /// When the accounts service's answer brought it, as a count of the answers this server got.
+    /// Two different successors of one step are more than 30 seconds apart at the service.
+    issued: u64,
+}
+
+impl Refresh {
+    /// Whether this one was issued after `other`. At the same step the later answer has the newer
+    /// token: the accounts service replaces an offer nobody redeemed (`refresh_rotation.py`).
+    fn follows(&self, other: &Refresh) -> bool {
+        self.step > other.step || (self.step == other.step && self.token != other.token && self.issued > other.issued)
+    }
+}
+
 /// The tokens of the browser session the app-server works under.
 #[derive(Clone, Debug)]
 struct Handoff {
+    /// Which sign-in this is. Every hand-over gets its own number, also one with the same tokens,
+    /// and keeps it through its refreshes.
+    generation: u64,
+    /// The last pair whose account was checked. Both halves change together.
     access_token: String,
-    refresh_token: String,
+    refresh: Refresh,
+    /// A successor of `refresh` whose account could not be checked yet. Only the next refresh uses
+    /// it: `refresh` is spent.
+    pending: Option<Refresh>,
     /// The refresh token the browser holds: the last one it gave or was answered with. The
-    /// app-server's own refreshes rotate `refresh_token` past it.
-    browser_refresh: String,
+    /// app-server's own refreshes rotate past it.
+    browser: Refresh,
+    /// The token that browser last asked with. It still holds this one when the answer that brought
+    /// `browser` was lost on its way.
+    asked: String,
+    /// The hash of the cookie the hand-over gave that browser (`HANDOFF_COOKIE`). None: it gave none.
+    bound: Option<String>,
     identity: Identity,
+}
+
+impl Handoff {
+    /// Whether the hand-over gave its browser the cookie `had`.
+    fn given_to(&self, had: Option<&str>) -> bool {
+        self.bound.is_some() && self.bound == had.map(auth::sha256_hex)
+    }
+
+    /// The refresh token to present next.
+    fn next(&self) -> &Refresh {
+        self.pending.as_ref().unwrap_or(&self.refresh)
+    }
+
+    /// Whether the service has replaced the offer `successor` with a later one the session holds.
+    fn replaced(&self, successor: &Refresh) -> bool {
+        [Some(&self.refresh), self.pending.as_ref()].into_iter().flatten().any(|held| held.step == successor.step && held.follows(successor))
+    }
+}
+
+/// A refresh on its way to the accounts service: the session it started from and the token it
+/// presents. Its answer changes that session only.
+#[derive(Clone, Debug)]
+pub struct Renewal {
+    started: Handoff,
+    presented: Refresh,
+    /// The token the browser asked with. None: the app-server's own refresh.
+    asked: Option<String>,
+}
+
+impl Renewal {
+    /// The refresh token to send to the accounts service.
+    pub fn token(&self) -> &str {
+        &self.presented.token
+    }
+}
+
+/// What became of a refresh.
+enum Renewed {
+    /// The session's access token now, from this refresh or from another one that was first.
+    Token(String),
+    /// The answer named another account: the session was ended.
+    Ended,
+    /// The new token's account could not be checked. The session keeps its checked pair.
+    Unchecked,
+    /// The session this refresh started from is gone.
+    Gone,
+}
+
+/// What a browser is told about the token set its refresh brought.
+enum Told {
+    Set,
+    OtherAccount,
+    /// The account could not be checked, or the service has replaced this offer meanwhile and using
+    /// it would end the session.
+    Unchecked,
+    /// Signed out, or signed in anew, while the refresh was on its way.
+    Gone,
 }
 
 /// The sign-in state of one `ragon web`.
 pub struct Login {
     addr: String,
     handoff: Mutex<Option<Handoff>>,
+    generations: AtomicU64,
+    /// The sessions (`session_of`) signed out here, or replaced by a newer sign-in of the same browser,
+    /// newest last: a hand-over of one of them that arrives late opens nothing. With a replaced one goes
+    /// the sign-in that replaced it, for `discard`.
+    ended: Mutex<VecDeque<(u64, Option<u64>)>>,
+    /// Counts the answers that brought a token set (`Refresh::issued`).
+    issues: AtomicU64,
     verified: Mutex<HashMap<String, (Instant, Identity)>>,
     upstreams: Mutex<HashMap<u64, UnboundedSender<UpstreamMessage>>>,
     /// Ids of the `account/login/start` requests sent, whose answers the page never sees.
@@ -189,7 +289,7 @@ async fn exchange(addr: &str, method: &str, path: &str, headers: &[(&str, &str)]
 
 impl Login {
     pub fn new(addr: &str) -> Login {
-        Login { addr: addr.to_string(), handoff: Mutex::new(None), verified: Mutex::new(HashMap::new()), upstreams: Mutex::new(HashMap::new()), sent: Mutex::new(Default::default()) }
+        Login { addr: addr.to_string(), handoff: Mutex::new(None), generations: AtomicU64::new(0), ended: Mutex::default(), issues: AtomicU64::new(0), verified: Mutex::new(HashMap::new()), upstreams: Mutex::new(HashMap::new()), sent: Mutex::new(Default::default()) }
     }
 
     /// The service's answer to a grant at `/oauth/token`, passed on unchanged.
@@ -263,21 +363,33 @@ impl Login {
     /// Who the Bearer JWT is, asked of the service (so revoked sessions stop at once, after at most
     /// the short cache). None when the service refuses it or cannot be reached: it opens nothing.
     pub async fn verify(&self, token: &str) -> Option<Identity> {
+        self.check(token).await.ok().flatten()
+    }
+
+    /// `verify` that tells a refusal (`Ok(None)`) from a check that could not be made now (`Err`): that
+    /// one opens nothing either, and says nothing about the token.
+    pub async fn check(&self, token: &str) -> Result<Option<Identity>, String> {
         let key = crate::auth::sha256_hex(token);
         {
             let mut verified = self.verified.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             verified.retain(|_, (when, _)| when.elapsed() < VERIFIED_FOR);
             if let Some((_, identity)) = verified.get(&key) {
-                return Some(identity.clone());
+                return Ok(Some(identity.clone()));
             }
         }
-        let (status, profile) = self.as_user("GET", "/ragon/v1/users/me", token, None).await.ok()?;
-        if status != 200 {
-            return None;
-        }
-        let identity = Identity::from_profile(&profile)?;
+        let (status, profile) = self.as_user("GET", "/ragon/v1/users/me", token, None).await?;
+        let identity = match status {
+            200 => match Identity::from_profile(&profile) {
+                Some(identity) => identity,
+                // An answer about a credential that opens no session, such as a key without its binding.
+                None if profile["username"].is_string() => return Ok(None),
+                None => return Err(UNCHECKED.to_string()),
+            },
+            401 | 403 => return Ok(None),
+            _ => return Err(UNCHECKED.to_string()),
+        };
         self.verified.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, (Instant::now(), identity.clone()));
-        Some(identity)
+        Ok(Some(identity))
     }
 
     /// Ask Accounts on every poll so an unbound or revoked credential cannot use cached identity.
@@ -309,49 +421,182 @@ impl Login {
         })
     }
 
+    /// The access token of the sign-in held for the app-server, when one is.
+    pub(crate) fn access_token(&self) -> Option<String> {
+        self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|held| held.access_token.clone())
+    }
+
     /// Keeps the browser session's tokens and hands them to every app-server connection.
     /// Returns how many connections were told.
     pub fn set_session(&self, access_token: &str, refresh_token: &str, identity: Identity) -> usize {
-        *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff { access_token: access_token.to_string(), refresh_token: refresh_token.to_string(), browser_refresh: refresh_token.to_string(), identity: identity.clone() });
+        self.hand_over(None, access_token, refresh_token, identity, None, None).unwrap_or(0)
+    }
+
+    /// The mark of the latest sign-in or sign-out: taken before a hand-over's token is checked, and
+    /// given to `set_session_since`.
+    pub fn mark(&self) -> u64 {
+        self.generations.load(Ordering::Relaxed)
+    }
+
+    /// `set_session` for the browser that is given the cookie `secret` and brought `had`, unless someone
+    /// signed in or out since `mark`, or this session was signed out or replaced: None, and nothing changes.
+    pub fn set_session_since(&self, mark: u64, access_token: &str, refresh_token: &str, identity: Identity, secret: &str, had: Option<&str>) -> Option<usize> {
+        self.hand_over(Some(mark), access_token, refresh_token, identity, Some(auth::sha256_hex(secret)), had)
+    }
+
+    fn hand_over(&self, since: Option<u64>, access_token: &str, refresh_token: &str, identity: Identity, bound: Option<String>, had: Option<&str>) -> Option<usize> {
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if since.is_some_and(|mark| mark != self.mark()) {
+            return None;
+        }
+        if let Some(sid) = session_of(access_token) {
+            if self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(over, _)| *over == sid) {
+                return None;
+            }
+            // Session numbers only grow: of two sign-ins of one browser the greater is the newer one.
+            match slot.as_ref().filter(|held| held.given_to(had)).and_then(|held| session_of(&held.access_token)) {
+                Some(held) if held > sid => return None,
+                Some(held) if held < sid => self.end(held, Some(sid)),
+                _ => {}
+            }
+        }
+        let generation = self.generations.fetch_add(1, Ordering::Relaxed);
+        let refresh = Refresh { token: refresh_token.to_string(), step: 0, issued: 0 };
+        *slot = Some(Handoff { generation, access_token: access_token.to_string(), refresh: refresh.clone(), pending: None, browser: refresh, asked: refresh_token.to_string(), bound, identity: identity.clone() });
+        drop(slot);
         let mut told = 0;
         for tx in self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values() {
             if tx.send(UpstreamMessage::text(self.login_request(access_token, &identity).to_string())).is_ok() {
                 told += 1;
             }
         }
-        told
+        Some(told)
     }
 
-    /// The refresh token to send for a browser's refresh. Refresh tokens rotate on use: when the
-    /// app-server's refresh already moved the session past the token the browser holds, the
-    /// session's current one goes instead. Only the exact token the browser was last given is
-    /// replaced; any other (an old or stolen one) goes through as it is, so the accounts service
-    /// applies its reuse rule to it.
-    pub fn current_refresh(&self, presented: &str) -> String {
+    /// To be called before a browser's refresh goes out with `presented`: Some when that is the token
+    /// the session's browser holds; `Renewal::token` is then the one to send. The browser the session
+    /// was handed over by proves itself with the cookie it got (`secret`) and goes on with the session's
+    /// current token, however often the app-server renewed it, also with the token it asked with last,
+    /// whose answer it may never have got. Anyone else who has the token, such as
+    /// the holder of a copy, sends it as it is, so the accounts service's reuse rule holds for them: a
+    /// spent token is good for 30 seconds only.
+    pub fn browser_presents(&self, presented: &str, secret: Option<&str>) -> Option<Renewal> {
         let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match held.as_ref() {
-            Some(held) if held.browser_refresh == presented => held.refresh_token.clone(),
-            _ => presented.to_string(),
+        let held = held.as_ref()?;
+        let its_own = held.given_to(secret);
+        if held.browser.token != presented && !(its_own && held.asked == presented) {
+            return None;
+        }
+        let sent = if its_own { held.next() } else { &held.browser };
+        Some(Renewal { started: held.clone(), presented: sent.clone(), asked: Some(presented.to_string()) })
+    }
+
+    /// Takes the service's answer to a browser's refresh into the session that refresh started from,
+    /// like the app-server's own, and returns what the browser is told. A refusal or a failure is
+    /// passed on as it came. A token set is passed on only when this answer's own check named the
+    /// session's account and that sign-in is still the current one; otherwise the browser gets an
+    /// error without any token, and an unchecked successor stays in the session. It runs to its end also when the browser hangs up: the token
+    /// it presented is spent. A refresh the session does not track (None) is passed on unchanged.
+    pub async fn browser_answered(self: &Arc<Self>, renewal: Option<Renewal>, status: u16, answer: Value) -> (u16, Value) {
+        let Some(renewal) = renewal else { return (status, answer) };
+        if !(200..300).contains(&status) {
+            self.not_renewed(&renewal, refuses(status, &answer));
+            return (status, answer);
+        }
+        let withheld = || (502, unavailable("The new token could not be checked: try again."));
+        let text = |name: &str| answer.get(name).and_then(Value::as_str).filter(|t| !t.is_empty());
+        let Some(access) = text("access_token").map(str::to_string) else { return withheld() };
+        let successor = self.successor(&renewal, text("refresh_token"));
+        let login = self.clone();
+        match tokio::spawn(async move { login.adopt_browsers(&renewal, &access, successor).await }).await {
+            Ok(Told::Set) => (status, answer),
+            Ok(Told::OtherAccount) => (400, json!({ "error": "invalid_grant", "error_description": "The session ended: sign in again." })),
+            Ok(Told::Gone) => (409, json!({ "error": { "code": "session_changed", "message": "The session changed while it was renewed." } })),
+            Ok(Told::Unchecked) | Err(_) => withheld(),
         }
     }
 
-    /// Notes the refresh token a browser was just answered with (what it holds from now on), when
-    /// `presented` was the one it held.
-    pub fn browser_answered(&self, presented: &str, answer: &Value) {
-        let Some(new) = answer.get("refresh_token").and_then(Value::as_str).filter(|t| !t.is_empty()) else { return };
-        let mut held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(held) = held.as_mut()
-            && held.browser_refresh == presented
-        {
-            held.browser_refresh = new.to_string();
-            held.refresh_token = new.to_string();
+    /// `adopt` for a browser's refresh, which also moves the browser's token when the browser is told
+    /// the new set.
+    async fn adopt_browsers(&self, renewal: &Renewal, access: &str, successor: Refresh) -> Told {
+        let account = self.verify(access).await.map(|identity| identity.user_id);
+        let ours = account.as_ref().map(|account| *account == renewal.started.identity.user_id);
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        settle(&mut slot, renewal, access, successor.clone(), account);
+        if ours == Some(false) {
+            return Told::OtherAccount;
+        }
+        let Some(now) = slot.as_mut().filter(|now| now.generation == renewal.started.generation) else {
+            return Told::Gone;
+        };
+        if ours.is_none() || now.replaced(&successor) {
+            return Told::Unchecked;
+        }
+        if successor.follows(&now.browser) {
+            now.browser = successor;
+            now.asked = renewal.asked.clone().unwrap_or_default();
+        }
+        Told::Set
+    }
+
+    /// A sign-out with `access_token`, by the browser that brought the cookie `had`. It ends that sign-in,
+    /// also for a hand-over of it still on its way, and the session held here when it is that one or an
+    /// older one of the same browser. Another sign-in stands. A token that names no session ends the held one.
+    pub fn sign_out(&self, access_token: &str, had: Option<&str>) {
+        let Some(sid) = session_of(access_token) else { return self.clear_session() };
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.end(sid, None);
+        let other = slot.as_ref().is_some_and(|held| session_of(&held.access_token).is_some_and(|of| of != sid && !(of < sid && held.given_to(had))));
+        if !other {
+            self.generations.fetch_add(1, Ordering::Relaxed);
+            *slot = None;
         }
     }
 
-    /// Forgets the session at logout.
+    /// A sign-out by the browser that brought the cookie `had`, whose token cannot be checked any more: it
+    /// ends the session held here when that browser handed it over, up to the sign-in `of` when it names one.
+    pub fn leave(&self, of: Option<u64>, had: Option<&str>) {
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(held) = slot.as_ref().filter(|held| held.given_to(had)) else { return };
+        let sid = session_of(&held.access_token);
+        if of.is_none_or(|of| sid.is_none_or(|sid| sid <= of)) {
+            if let Some(sid) = sid { self.end(sid, None) }
+            self.generations.fetch_add(1, Ordering::Relaxed);
+            *slot = None;
+        }
+    }
+
+    /// Remembers that the session `sid` is over: the last 1024 are enough for requests on their way.
+    fn end(&self, sid: u64, by: Option<u64>) {
+        let mut ended = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(over) = ended.iter_mut().find(|(over, _)| *over == sid) {
+            // Signed out as well: no `discard` brings it back.
+            over.1 = over.1.and(by);
+            return;
+        }
+        if ended.len() == 1024 {
+            ended.pop_front();
+        }
+        ended.push_back((sid, by));
+    }
+
+    /// The browser did not keep the sign-in `sid`: another one of its own had overtaken it. It is over
+    /// here, and what it had replaced may be handed over again. Another sign-in held here stays.
+    pub fn discard(&self, sid: u64) {
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.end(sid, None);
+        self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(_, by)| *by != Some(sid));
+        if slot.as_ref().is_some_and(|held| session_of(&held.access_token) == Some(sid)) {
+            self.generations.fetch_add(1, Ordering::Relaxed);
+            *slot = None;
+        }
+    }
+
+    /// Forgets the session at logout, also for a hand-over whose token is still being checked.
     pub fn clear_session(&self) {
-        *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.generations.fetch_add(1, Ordering::Relaxed);
+        *slot = None;
     }
 
     /// Whether a browser session is held.
@@ -374,39 +619,124 @@ impl Login {
     }
 
     /// The answer to the app-server's `account/chatgptAuthTokens/refresh` request `id`: a refresh
-    /// at the primary with the session's refresh token, keeping the new set.
+    /// at the primary with the session's refresh token, keeping the new set. The primary's answer
+    /// changes only the session the refresh started from: a sign-out or a sign-in made while it was
+    /// on its way stands. Only a refusal of the token ends the session; an outage leaves it.
     pub async fn refresh_answer(&self, id: Value) -> Value {
         let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let failed = |message: &str| json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32001, "message": message } });
-        let Some(held) = held else {
+        let Some(started) = held else {
             return failed("No one is signed in to ragon web.");
         };
-        let fields = [("grant_type", "refresh_token"), ("refresh_token", held.refresh_token.as_str()), ("client_id", CLIENT_ID)];
-        let set = match self.token(&fields).await {
-            Ok((200, set)) => set,
-            Ok(_) => {
-                self.clear_session();
-                return failed("The session ended: sign in again.");
+        let renewal = Renewal { presented: started.next().clone(), asked: None, started };
+        let fields = [("grant_type", "refresh_token"), ("refresh_token", renewal.presented.token.as_str()), ("client_id", CLIENT_ID)];
+        let (renewed, unchanged) = match self.token(&fields).await {
+            Ok((200, set)) => match set.get("access_token").and_then(Value::as_str) {
+                Some(access) => {
+                    let successor = self.successor(&renewal, set.get("refresh_token").and_then(Value::as_str));
+                    (self.adopt(&renewal, access, successor).await, "The new token could not be checked: try again.".to_string())
+                }
+                None => (self.not_renewed(&renewal, false), "The authentication server sent no token.".to_string()),
+            },
+            Ok((status, answer)) => (self.not_renewed(&renewal, refuses(status, &answer)), "The session could not be renewed: try again.".to_string()),
+            Err(reason) => (self.not_renewed(&renewal, false), reason),
+        };
+        match renewed {
+            Renewed::Token(access) => {
+                let identity = &renewal.started.identity;
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "accessToken": access, "chatgptAccountId": identity.user_id, "chatgptPlanType": identity.role },
+                })
             }
-            Err(reason) => return failed(&reason),
-        };
-        let Some(access) = set.get("access_token").and_then(Value::as_str) else {
-            return failed("The authentication server sent no token.");
-        };
-        let refresh = set.get("refresh_token").and_then(Value::as_str).unwrap_or(&held.refresh_token);
-        *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff {
-                access_token: access.to_string(),
-                refresh_token: refresh.to_string(),
-                browser_refresh: held.browser_refresh.clone(),
-                identity: held.identity.clone(),
-            });
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "accessToken": access, "chatgptAccountId": held.identity.user_id, "chatgptPlanType": held.identity.role },
-        })
+            Renewed::Ended => failed("The session ended: sign in again."),
+            Renewed::Unchecked => failed(&unchanged),
+            Renewed::Gone => failed("The session changed while it was renewed."),
+        }
     }
+
+    /// The refresh token an answer brought, to be called when the answer arrives: the order of these
+    /// calls is the order in which the service issued them. Without a new one the presented one stays.
+    fn successor(&self, renewal: &Renewal, refresh: Option<&str>) -> Refresh {
+        Refresh {
+            token: refresh.unwrap_or(&renewal.presented.token).to_string(),
+            step: renewal.presented.step + 1,
+            issued: self.issues.fetch_add(1, Ordering::Relaxed) + 1,
+        }
+    }
+
+    /// Takes a new token set into the session its refresh started from. The refresh token came from
+    /// the page and was never checked (checking it spends it), so the account the new set answers
+    /// for is checked here, and no token of an unchecked set is handed out.
+    async fn adopt(&self, renewal: &Renewal, access: &str, successor: Refresh) -> Renewed {
+        let account = self.verify(access).await.map(|identity| identity.user_id);
+        settle(&mut self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner), renewal, access, successor, account)
+    }
+
+    /// A refresh that brought no token set. A refusal ends the session when the refused token is
+    /// still the one it would present; a session renewed meanwhile answers with its newer token.
+    fn not_renewed(&self, renewal: &Renewal, refused: bool) -> Renewed {
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(now) = slot.as_ref().filter(|now| now.generation == renewal.started.generation) else {
+            return Renewed::Gone;
+        };
+        if refused && now.next().token == renewal.presented.token {
+            *slot = None;
+            return Renewed::Ended;
+        }
+        if now.access_token != renewal.started.access_token {
+            return Renewed::Token(now.access_token.clone());
+        }
+        Renewed::Unchecked
+    }
+}
+
+/// Takes a token set whose account was asked (None: it could not be) into the session in `slot`.
+fn settle(slot: &mut Option<Handoff>, renewal: &Renewal, access: &str, successor: Refresh, account: Option<String>) -> Renewed {
+    let Some(now) = slot.as_mut().filter(|now| now.generation == renewal.started.generation) else {
+        return Renewed::Gone;
+    };
+    let renewed = now.access_token != renewal.started.access_token;
+    match account {
+        Some(account) if account != now.identity.user_id => {
+            if !renewed {
+                *slot = None;
+                return Renewed::Ended;
+            }
+        }
+        Some(_) => {
+            if successor.follows(&now.refresh) {
+                // A pending token issued after this one stays the next to present.
+                now.pending = now.pending.take().filter(|pending| pending.follows(&successor));
+                now.access_token = access.to_string();
+                now.refresh = successor;
+            }
+        }
+        None => {
+            if successor.follows(now.next()) {
+                now.pending = Some(successor);
+            }
+            if !renewed {
+                return Renewed::Unchecked;
+            }
+        }
+    }
+    Renewed::Token(now.access_token.clone())
+}
+
+/// Said when the accounts service answered neither yes nor no about a token.
+const UNCHECKED: &str = "The session could not be checked: try again.";
+
+/// The relay's refusal shape (account.rs), so the page says it in the reader's language.
+pub fn unavailable(reason: &str) -> Value {
+    json!({ "error": { "code": "accounts_unavailable", "reason": "unreachable", "message": reason } })
+}
+
+/// Whether the accounts service refused the refresh token itself (`invalid_request`: there was none
+/// to present). Anything else, such as a limit, a 5xx or a proxy's page, says nothing about it.
+fn refuses(status: u16, answer: &Value) -> bool {
+    matches!(status, 400 | 401) && matches!(answer.get("error").and_then(Value::as_str), Some("invalid_grant" | "invalid_request"))
 }
 
 #[cfg(test)]

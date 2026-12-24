@@ -19,7 +19,7 @@
 #
 # Runs on pushes to `windows/**` branches while the port is worked on, by hand, and from the
 # Release workflow (`build_windows`), which then publishes what this uploads. Windows builds are a
-# preview and are not signed (decided).
+# preview, signed when that workflow asks for it and the release environment has the certificate.
 name: Windows
 
 on:
@@ -43,6 +43,10 @@ on:
         default: ""
   workflow_call:
     inputs:
+      sign:
+        description: "Sign the programs and the installer when the release environment has the Windows certificate"
+        type: boolean
+        default: false
       version:
         description: "Release version compiled into ragon (empty: a source build)"
         type: string
@@ -61,6 +65,12 @@ on:
 
 permissions:
   contents: read
+
+# One push run per branch at a time; the newest waits. A manual run and a call from the release
+# (which sees the caller's name and ref) have their own group, so no push can replace them.
+concurrency:
+  group: windows-${{ github.workflow == 'Windows' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   # The small crates and the two standalone ones: minutes, so their failures show long before the
@@ -99,18 +109,36 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: ${{ matrix.target }}
-      # The std-only crates, each in a copy outside the launcher workspace (they inherit nothing
-      # from it), tested natively: the air-gap resolver, the node locator, the skills crate with
-      # its directory junctions.
+      # Test these crates natively from copies outside the launcher workspace. The skills crate
+      # exercises directory junctions and model-transfer exercises the portable file protocol.
       - name: Test the launcher's standalone crates
         shell: bash
         run: |
           set -euo pipefail
-          for crate in airgapped node-locator skills; do
+          for crate in airgapped node-locator skills model-transfer; do
             rm -rf "$RUNNER_TEMP/$crate"
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
             (cd "$RUNNER_TEMP/$crate" && cargo test --release)
           done
+      # Log rotation and the telemetry writer take a file lock, which Windows grants on other terms.
+      - name: Test the log crate's files and locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$RUNNER_TEMP/log-crate"
+          rm -rf "$tree"
+          mkdir -p "$tree/ragon-rs" "$tree/specs"
+          cp -r ragon-rs/log ragon-rs/vectors "$tree/ragon-rs/"
+          cp specs/DREAMFERENCE_OBSERVABILITY.md "$tree/specs/"
+          cd "$tree/ragon-rs/log" && cargo test --release --test behaviour --test telemetry --test content_debug
+      # It names its neighbours by path, so it stays in the checkout.
+      - name: Test the primary's watchdog
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
+          trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
+          cargo test --release --manifest-path ragon-rs/watchdog/Cargo.toml
       - name: Test the Windows sidecars for the nightly gate
         if: github.workflow == 'Release dry run' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: bash
@@ -131,6 +159,9 @@ jobs:
   ragon:
     name: ragon - ${{ matrix.target }}
     runs-on: ${{ fromJSON(matrix.runner) }}
+    # The certificate lives only in the release environment, which only main and release/* may use;
+    # a job asks for it only when signing is asked for, so every other run builds unsigned.
+    environment: ${{ inputs.sign && 'release' || '' }}
     # Upstream's own Windows release builds "can exceed an hour" on larger machines.
     timeout-minutes: 360
     strategy:
@@ -208,10 +239,24 @@ jobs:
           "$bin/ragon.exe" --help > /dev/null
           "$bin/ragon-search.exe" --help > /dev/null
           "$bin/ragon-code.exe" --help > /dev/null
+          # It has no installation to act on here, and says so.
+          { "$bin/ragon-rescue.exe" --status || true; } | grep "not set up"
+          "$bin/ragon-primary-watchdog.exe" --version
+      - name: Sign and verify Windows client programs
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: http://timestamp.digicert.com
+        run: |
+          $launcher = python -c "from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not locate the Windows launcher.' }
+          ./release/sign-windows.ps1 -Directory (Split-Path -Parent $launcher)
       - name: Package
+        id: package
         run: python .github/scripts/package_ragon.py dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         with:
           name: ragon-windows-${{ matrix.target }}
           path: dist/*
@@ -228,6 +273,23 @@ jobs:
         run: |
           Set-Location $env:RAGON_EXPORT
           cargo test --release -p ragon-launcher
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # `ragon server start|status|stop` and the restarts, the supervisor over its stand-in engine.
+          cargo test --release -p ragon-supervisor --test drills
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The desk PATH through a real Windows sandbox (tracker #277). The gate fails the test instead of
+      # skipping it when there is no ragon.
+      - name: Desk sandbox against the built ragon
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ragon = python -c "from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())"
+          if (-not (Test-Path $ragon)) { throw "no built ragon at $ragon" }
+          $env:RAGON_SANDBOX_TEST = $ragon
+          $env:RAGON_RELEASE_GATE = "1"
+          # desk is its own workspace in the export (not a member), so it is named by manifest.
+          $env:CARGO_TARGET_DIR = Join-Path $HOME ".cache/dreamference/ragon-codex/target-standalone"
+          cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # install.ps1, the air gap and the egress audit, from the build the ragon job uploaded, on GitHub's
@@ -315,6 +377,15 @@ jobs:
             if ($null -ne $savedPath) { $envKey.SetValue("Path", "$savedPath;$($env:RAGON_INSTALL_DIR)", $savedKind) }
             $envKey.Close()
           }
+      # Killed, hung, off and foreign services under Ragon's own names, about five minutes. Only on a
+      # disposable computer: the script refuses one that has anything of Ragon's.
+      - name: The primary's watchdog against the service manager
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          $watchdog = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon-primary-watchdog.exe"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ci\primary_watchdog_windows.ps1 $watchdog
+          if ($LASTEXITCODE -ne 0) { throw "the watchdog failed" }
       # The signed path of install.ps1 (Test-Signature -> ssh-keygen.exe -Y verify, under 5.1): the
       # stand-in release is signed with a key made here, and a copy of install.ps1 trusts that key.
       # A signed release installs; the same release with SHA256SUMS changed after signing does not.
@@ -343,6 +414,8 @@ jobs:
             if ($case -eq "signed" -and $code -ne 0) { throw "a correctly signed release did not install" }
             if ($case -eq "tampered" -and $code -eq 0) { throw "a release whose SHA256SUMS changed after signing installed" }
           }
+          # Clear the expected refusal's exit code before the Actions wrapper returns it.
+          $LASTEXITCODE = 0
       # Phase 2 (WINDOWS_ARM §7, §14, §18): the refusal at `on`, the offline account taking a
       # sandboxed command's network away, and the egress audit over ETW, against a stand-in model
       # server. The runner is an administrator, which both the sandbox and ETW need.
@@ -396,6 +469,7 @@ jobs:
       # and every user set up before must get them too. A stand-in second profile holds a passwords
       # file from before; after this user's setup it must hold the new one, and this user's sandbox runs.
       - name: Sandbox setup on a PC with two users
+        if: ${{ !cancelled() }} # a red audit above must not hide this result
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -422,6 +496,7 @@ jobs:
       # permission profile denies cannot be read. The same commands with the sandbox off must do
       # both, or the refusals would prove nothing.
       - name: The sandbox refuses writes outside and protected reads
+        if: ${{ !cancelled() }} # a red audit above must not hide this result
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -591,6 +666,99 @@ jobs:
           if ($failures.Count -gt 0) { throw ($failures -join "; ") }
           # The refusals left a non-zero $LASTEXITCODE, which the runner would take as the step's result.
           exit 0
+      - name: Launcher hooks complete on Windows
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
+          $workspace = Join-Path $env:RUNNER_TEMP "launcher-hook-work"
+          New-Item -ItemType Directory -Force $workspace | Out-Null
+          $env:DREAMFERENCE_VLLM_HOST = "http://127.0.0.1:8796"
+          $stub = Join-Path $env:GITHUB_WORKSPACE ".github\scripts\stub_model_server.py"
+          $server = Start-Process -PassThru -NoNewWindow python -ArgumentList "`"$stub`"", "8796", "--shell-call", '"Set-Content -LiteralPath hook-probe.txt -Value tool-ran"'
+          try {
+            Start-Sleep -Seconds 3
+            Set-Location $workspace
+            $out = & $ragon -c windows.sandbox=elevated -s workspace-write exec --skip-git-repo-check "Run the shell probe" 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Write-Host $out
+            if ($code -ne 0) { throw "the shell probe session exited $code" }
+            if ($out -match 'hook:[^\r\n]*\bFailed\b') { throw "a launcher hook failed" }
+            foreach ($event in @("PreToolUse", "PostToolUse", "Stop")) {
+              if ($out -notmatch "hook: $event Completed") { throw "$event did not complete" }
+            }
+            if ((Get-Content hook-probe.txt -ErrorAction Stop) -ne "tool-ran") { throw "the shell call did not write the probe" }
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+      # `ragon app-server daemon update` (tracker #886): the built ragon asks a real gate, runs the
+      # script it hands over and drops an old daemon package; a refusal runs nothing. Windows starts
+      # no daemon, and updates none, from an elevated terminal, which this runner's is, so the tests
+      # run as a standard user made for them. A test that is skipped or missing fails the step.
+      - name: Daemon updates through the primary
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
+          if (-not (Test-Path $ragon)) { throw "$ragon is not there" }
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          # Only what the tests import: of the package's own dependencies, PyTorch and sqlite-vec have
+          # no Windows on Arm wheel.
+          & $python -m pip install -q --no-deps -e .
+          if ($LASTEXITCODE -ne 0) { throw "pip install of the package failed (exit $LASTEXITCODE)" }
+          & $python -m pip install -q --require-hashes --only-binary=:all: --no-deps -r .github/ci-requirements/launcher-tests.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip install of its imports failed (exit $LASTEXITCODE)" }
+          & $python -m pip install -q --only-binary=:all: pytest
+          if ($LASTEXITCODE -ne 0) { throw "pip install of pytest failed (exit $LASTEXITCODE)" }
+          $name = "ragon-ci-daemon"
+          $plain = "Aa1!" + [Guid]::NewGuid().ToString("N").Substring(0, 24)
+          $password = ConvertTo-SecureString $plain -AsPlainText -Force
+          New-LocalUser -Name $name -Password $password | Out-Null
+          $work = Join-Path $env:RUNNER_TEMP "daemon-update"
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Copy-Item -Recurse (Split-Path $ragon) (Join-Path $work "ragon")
+          icacls $work /grant "${name}:(OI)(CI)F" | Out-Null
+          icacls $env:GITHUB_WORKSPACE /grant "${name}:(OI)(CI)RX" | Out-Null
+          icacls (Split-Path $python) /grant "${name}:(OI)(CI)RX" | Out-Null
+          # The task below has that user's environment, not this step's, so the settings travel in
+          # the program it starts.
+          $start = Join-Path $work "start.py"
+          @(
+            "import os, runpy, sys"
+            "os.environ.update(RAGON_REQUIRE_CONFORM='1', RAGON_CONFORM_RAGON=r'$work\ragon\ragon.exe')"
+            "os.environ.update(TEMP=r'$work', TMP=r'$work')"
+            "sys.path[0] = os.getcwd()"
+            "runpy.run_module('pytest', run_name='__main__', alter_sys=True)"
+          ) | Set-Content -Encoding ascii $start
+          try {
+            $log = Join-Path $work "pytest.log"
+            $tests = @("an_update_hands_a_stopped_daemon_over", "a_primary_that_refuses", "with_the_switch_off", "an_idle_daemon_is_restarted") -join " or "
+            $words = "`"$start`" tests/test_daemon_update.py -q -rs -p no:cacheprovider -o faulthandler_timeout=120 --basetemp `"$work\pytest`" -k `"$tests`""
+            # A scheduled task: what Start-Process starts as another user is in a job no process may
+            # outlive, and the daemon must. Performance Log Users may log on for a task; the group
+            # makes nobody an administrator.
+            Add-LocalGroupMember -SID S-1-5-32-559 -Member $name
+            $command = "/d /c `"`"$python`" $words >`"$log`" 2>&1`""
+            Register-ScheduledTask -TaskName $name -User $name -Password $plain `
+              -Action (New-ScheduledTaskAction -Execute $env:ComSpec -Argument $command -WorkingDirectory $env:GITHUB_WORKSPACE) `
+              -Settings (New-ScheduledTaskSettingsSet -Priority 4 -AllowStartIfOnBatteries) | Out-Null
+            Start-ScheduledTask $name
+            $until = (Get-Date).AddMinutes(10)
+            # The task is ready, running or queued.
+            do {
+              Start-Sleep -Seconds 1
+              $code = (Get-ScheduledTaskInfo $name).LastTaskResult
+            } while ($code -in 0x41303, 0x41301, 0x41325 -and (Get-Date) -lt $until)
+            if (Test-Path $log) { Get-Content $log | Write-Host }
+            if ($code -eq 0x41301) { throw "the tests did not end in 10 minutes" }
+            if ($code -ne 0) { throw "the tests failed (exit $code)" }
+            # 3 selections, 2 with 3 refusals, 2 switch states, 3 selections of a running daemon.
+            if (-not (Select-String -Path $log -Pattern "^14 passed" -Quiet)) { throw "not every test ran" }
+          } finally {
+            Stop-ScheduledTask $name -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask $name -Confirm:$false -ErrorAction SilentlyContinue
+            Remove-LocalUser -Name $name
+          }
       # `ragon uninstall` (WINDOWS_ARM section 16.4) on what install.ps1 installed: the folder (the
       # running ragon.exe by a detached step once it exits), the user's Path entry and the mDNS rule.
       # The runner is an administrator, so the firewall step runs without a prompt.
@@ -784,17 +952,29 @@ jobs:
           # `git config --get` of an unset key leaves $LASTEXITCODE at 1, which pwsh would return.
           exit 0
 
+  # The node's sidecars with their models, for a release and a dry run: install.ps1 and `ragon update`
+  # fetch the archive beside the engine's.
+  sidecars:
+    name: Sidecar archive
+    if: ${{ inputs.version != '' }}
+    uses: ./.github/workflows/windows-sidecars.yml
+    with:
+      version: ${{ inputs.version }}
+
   # The desktop app for Windows (DESKTOP_PARITY Phase 3 item 12; WINDOWS_ARM §11, superseded by
   # Electron): desktop/electron packaged natively on each runner with this run's ragon.exe and
   # codex-code-mode-host.exe inside, its tests and typecheck first, then the same hidden audit
   # session the Mac preview runs (the window opens, the bundled app-server starts, the app quits by
-  # itself), from where the installer put it. An NSIS installer (windows/installer.nsi), per user and
-  # unsigned like the rest of the Windows preview, installed, started and uninstalled here.
+  # itself), from where the installer put it. An NSIS installer (windows/installer.nsi), per user,
+  # installed, started and uninstalled here. The app, the uninstaller and the installer are signed when
+  # the release asks for it (`sign`) and its environment has the certificate; every other run builds
+  # them unsigned and says so. windows-signing.yml runs the signing with a test certificate.
   desktop:
     name: Desktop app - ${{ matrix.target }}
     needs: ragon
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    environment: ${{ inputs.sign && 'release' || '' }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -865,9 +1045,38 @@ jobs:
           RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
           RAGON_RELEASE_GATE: "1"
         run: npm test
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      # Tracker #862, the release check's Windows sign-in row: the packaged app signs in and out against a
+      # real gate and accounts service on this runner. scripts/required_ci_jobs.py looks the step up by name.
+      - name: Packaged desktop sign-in
+        timeout-minutes: 10
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          set -euo pipefail
+          python -m pip install --no-deps -e .
+          python -m pip install --only-binary=:all: 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
+          python scripts/desktop_signin_release_check.py \
+            --app "desktop/electron/out/Ragon-win32-${{ matrix.arch }}/Ragon.exe" --version "$RAGON_VERSION"
+      # Sign the app and its bundled programs before NSIS embeds them.
+      - name: Sign and verify packaged desktop programs
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: http://timestamp.digicert.com
+        run: ./release/sign-windows.ps1 -Directory "desktop/electron/out/Ragon-win32-${{ matrix.arch }}"
       # The installer, built with makensis (where it comes from: below).
       - name: Installer
+        id: installer
         shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          WINDOWS_SIGNING_TIMESTAMP_URL: http://timestamp.digicert.com
         run: |
           # NSIS from the runner image if it has one, else NSIS 3.12 as electron-builder ships it, from its
           # GitHub release and pinned by SHA-256 (Chocolatey's feed answered 503 in runs 39257291454 and
@@ -892,8 +1101,15 @@ jobs:
           # numbers: 0.9.1.0, and a patch release of a release (0.9.8.1) keeps its own four.
           $numeric = ($env:RAGON_VERSION -split '[-+]')[0]
           if (($numeric -split '\.').Count -lt 4) { $numeric = "$numeric.0" }
-          & $makensis /V2 "/DVERSION=$env:RAGON_VERSION" "/DNUMERIC_VERSION=$numeric" "/DARCH=${{ matrix.arch }}" "/DSOURCE=$source" "/DOUTFILE=$out" desktop\electron\windows\installer.nsi
+          $finalize = @()
+          if ($env:WINDOWS_SIGNING_PFX) {
+            # NSIS generates the uninstaller during compilation. Sign and verify it before embedding it.
+            $signer = (Resolve-Path release/sign-windows.ps1).Path
+            $finalize = @('/X!uninstfinalize ''pwsh.exe -NoProfile -NonInteractive -File "{0}" -FilePath "%1"'' = 0' -f $signer)
+          }
+          & $makensis /V2 @finalize "/DVERSION=$env:RAGON_VERSION" "/DNUMERIC_VERSION=$numeric" "/DARCH=${{ matrix.arch }}" "/DSOURCE=$source" "/DOUTFILE=$out" desktop\electron\windows\installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+          ./release/sign-windows.ps1 -FilePath $out
           Get-Item $out | Format-List Name, Length
       # Installed silently, as a user would get it; then the audit's session, hidden, from the installed
       # app: the window opens on Ask, its own `ragon app-server` starts (the bundled ragon.exe), and the
@@ -1001,11 +1217,55 @@ jobs:
           if (Test-Path "$installed.old") { throw "the uninstaller left the folder it moved aside" }
           if (-not $started.HasExited) { throw "the uninstaller left the app running" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
         with:
           name: desktop-windows-${{ matrix.arch }}
           path: dist-desktop/Ragon-Setup-*.exe
           if-no-files-found: error
+
+  # The node's supervisor over its stand-in engine, the ways Windows runs it: `server start`, the
+  # installed service and a scheduled task. The engine is killed and must come back and answer.
+  # GitHub's runner always: a service and a task need an administrator.
+  supervisor-drills:
+    name: Supervisor drills (service and scheduled task)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      # Without the launcher's manifest above it, each crate builds alone (as in job `tools`).
+      - name: The guarded services run, update and go back as the update record says
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f ragon-rs/Cargo.toml
+          cd ragon-rs/update-rollback
+          # The examples are the programs that the tests start.
+          cargo build --examples
+          cargo test --test services -- --include-ignored --nocapture | tee services.log
+          grep -q "^test result: ok. 9 passed" services.log
+          cargo test --test windows_rollback -- --include-ignored --nocapture | tee rollback.log
+          grep -q "^test result: ok. 8 passed" rollback.log
+          cargo test --test typed | tee typed.log
+          grep -q "^test result: ok. 3 passed" typed.log
+          cargo test --test firewall -- --include-ignored --nocapture | tee firewall.log
+          grep -q "^test result: ok. 1 passed" firewall.log
+      - name: A killed engine comes back under start, service and task
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f ragon-rs/Cargo.toml
+          cd ragon-rs/supervisor
+          for drill in a_started_server_comes_back_after_a_kill_and_answers \
+            registered::a_service_brings_a_killed_engine_back_and_status_says_so \
+            registered::an_install_closes_its_state_folder_and_refuses_what_another_account_put_there \
+            registered::a_job_of_the_service_reads_none_of_its_keys \
+            registered::a_service_of_another_program_with_the_job_services_name_is_left_alone \
+            registered::a_scheduled_task_brings_a_killed_engine_back_and_status_says_so; do
+            cargo test --release --test drills -- --exact --include-ignored --nocapture "$drill" | tee drill.log
+            # A name that matches nothing passes: one test must have run.
+            grep -q "^test result: ok. 1 passed" drill.log
+          done
 
   # The fit check for Windows (specs/DREAMFERENCE_FIT_CARD.md, row R3): scripts/fit/fit.ps1 under
   # Windows PowerShell 5.1 (powershell.exe) against each fixture case, never the runner's own
@@ -1023,3 +1283,13 @@ jobs:
       - name: Installer fit preflight against signed fixtures
         shell: powershell
         run: .\tests\windows\install-fit.tests.ps1
+      # install.ps1 against a signed stand-in release whose Setup exe was damaged: refused, nothing
+      # installed. Stand-in programs, a temporary folder, no build needed.
+      - name: A damaged desktop app installer is refused under Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\windows\install-setup-checksum.tests.ps1
+      # The same stand-in release: unsigned or swapped it is refused, -Source installs it offline,
+      # -NoPath and -NoApp leave PATH and the app alone, and wrong arguments change nothing.
+      - name: install.ps1's refusals and parameters under Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\windows\install-refusals.tests.ps1

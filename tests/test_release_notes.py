@@ -240,7 +240,9 @@ def test_the_test_release_runs_the_row_and_bundle_gates(tmp_path):
         for step in publish["jobs"]["release"]["steps"]
         if step.get("uses", "").startswith("actions/download-artifact@")
     )
-    assert download["with"]["pattern"] == "!{release-note-row-*,plugins-mirror-egress}"
+    assert download["with"]["pattern"] == (
+        "!{release-note-row-*,plugins-mirror-egress,windows-sidecars-part-*}"
+    )
     assert download["with"]["merge-multiple"] is True
     assert "release-note-row" in jobs["python-dist"]["needs"]
     assert any(
@@ -327,10 +329,8 @@ def test_generated_notes_waive_only_the_localized_asset(tmp_path):
     # The node engines the release always requires (--require in release.yml).
     (artifacts / "ragon-engine-9.9.9-windows-gfx1151.zip").write_bytes(b"win")
     (artifacts / "ragon-engine-macos-arm64-9.9.9.tar.gz").write_bytes(b"mac")
-    # The WSL distribution tarballs are required too.
+    (artifacts / "ragon-rescue-x86_64-pc-windows-msvc.gz").write_bytes(b"rescue")
     (artifacts / "ragon-sidecars-9.9.9-windows-x86_64.zip").write_bytes(b"side")
-    (artifacts / "ragon-wsl-amd64.tar.gz").write_bytes(b"wsl")
-    (artifacts / "ragon-wsl-arm64.tar.gz").write_bytes(b"wsl")
     # The asset check also wants a non-empty SHA256SUMS listing every file, and its signature.
     sums = "".join(
         f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
@@ -574,3 +574,14 @@ def test_a_planted_fault_in_english_fails(notes, tmp_path, extra, expected):
     source.write_text(body.replace("### Fix", f"### Fix {extra}"), encoding="utf-8")
     problems = notes.check_bundle(folder)
     assert any("en.md line 2" in problem and expected in problem for problem in problems)
+
+
+def test_the_0910_notes_say_beside_the_claim_that_desk_undo_does_not_work_on_windows(notes):
+    """The published notes promised snapshot undo without the Windows exception (#1085)."""
+    folder = notes.bundle_dir("0.9.10")
+    files = [notes.spec_path("0.9.10"), *(folder / f"{code}.md" for code in notes.LANGUAGES[1:])]
+    for path in files:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        claim = next(i for i, line in enumerate(lines) if "`ragon desk undo`" in line)
+        erratum = lines[claim + 1]
+        assert erratum.startswith("- **`ragon desk undo` ") and "Windows" in erratum, path.name

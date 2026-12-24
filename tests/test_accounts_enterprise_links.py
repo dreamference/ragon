@@ -10,7 +10,7 @@ import secrets
 import threading
 
 import pytest
-from enterprise_fake_provider import ISSUER
+from enterprise_fake_provider import CLIENT_ID, ISSUER
 from test_accounts_enterprise import Node
 from test_accounts_store import blank_password
 
@@ -146,6 +146,61 @@ def test_the_first_sign_in_makes_one_regular_user_and_later_ones_keep_the_id(pri
     assert primary.flow.links.link_of(ISSUER, SUBJECT)["refresh"]
 
 
+@pytest.mark.parametrize("username", ["", "dana"], ids=["preview", "submit"])
+@pytest.mark.parametrize(
+    "new_client", [CLIENT_ID, "replacement-client"], ids=["revision", "client"]
+)
+def test_pending_first_sign_in_requires_the_active_registration(primary, username, new_client):
+    started, answer = primary.sign_in()
+    assert answer["reason"] == "first-sign-in"
+    staged = primary.state.edit(client_id=new_client)
+    assert primary.state.activate(staged)
+    primary.restart()
+
+    status, refusal = primary.choose(started, username)
+
+    assert (status, refusal.get("error")) == (400, "changed")
+    assert primary.people() == ["root"]
+    assert primary.flow.links.link_of(ISSUER, SUBJECT) is None
+
+
+def test_pre_upgrade_pending_first_sign_in_requires_fresh_approval(primary):
+    started, answer = primary.sign_in()
+    assert answer["reason"] == "first-sign-in"
+    pending = primary.flow.links.pending(started["handle"])
+    legacy = {key: pending[key] for key in ("iss", "sub", "refresh", "return_to")}
+    with primary.state.db as db:
+        db.execute(
+            "UPDATE enterprise_pending SET identity = ? WHERE handle_hash = ?",
+            (json.dumps(legacy), primary.state.digest(started["handle"])),
+        )
+    primary.restart()
+
+    status, refusal = primary.choose(started, "dana")
+
+    assert (status, refusal.get("error")) == (400, "changed")
+    assert primary.people() == ["root"]
+
+
+@pytest.mark.parametrize(
+    ("client_id", "review"), [("older-client", 0), (CLIENT_ID, 1)], ids=["client", "review"]
+)
+def test_pending_first_sign_in_respects_the_link_created_while_waiting(primary, client_id, review):
+    waiting, answer = primary.sign_in()
+    assert answer["reason"] == "first-sign-in"
+    primary.first()
+    with primary.state.db as db:
+        db.execute(
+            "UPDATE enterprise_links SET client_id = ?, review = ? WHERE iss = ? AND sub = ?",
+            (client_id, review, ISSUER, SUBJECT),
+        )
+
+    status, refusal = primary.choose(waiting, "other")
+
+    assert (status, refusal.get("error")) == (400, "changed")
+    assert primary.people() == ["dana", "root"]
+
+
 def test_two_pending_first_sign_ins_of_one_person_give_one_account(primary):
     one, _ = primary.sign_in()
     two, _ = primary.sign_in()
@@ -238,6 +293,25 @@ def test_a_company_account_has_no_password_at_all_not_the_empty_one(primary):
     exported.import_json(primary.store.export_json())
     assert exported.password_state("dana", "") == "none"
     assert exported.user_by_name("dana")["user_id"] == primary.user_id(tokens)
+
+
+def test_signal_pairing_preserves_the_company_only_session_exception(primary):
+    tokens = primary.first()
+    path = "/ragon/v1/bindings"
+
+    status, answer = primary.call("POST", path, tokens, chat_kind="signal")
+    assert status == 200 and answer["code"]
+
+    user_id = primary.user_id(tokens)
+    assert primary.store.revoke_sessions(user_id) >= 1
+    assert primary.call("POST", path, tokens, chat_kind="signal")[0] == 401
+
+
+def test_signal_pairing_requires_the_password_when_both_sign_in_methods_exist(primary):
+    _, tokens = primary.linked_user()
+    status, answer = primary.call("POST", "/ragon/v1/bindings", tokens, chat_kind="signal")
+    assert status == 400
+    assert answer["error"]["code"] == "password_required"
 
 
 # ----- linking ------------------------------------------------------------------------------

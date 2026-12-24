@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
-import { blocks, stepsLabel, workedFor } from "./steps";
+import { blocks, stepsLabel, workBlocks, workedFor } from "./steps";
 
 const command = (id: string, source = "agent", status = "completed") => ({ type: "commandExecution", id, command: `run ${id}`, source, status }) as unknown as ThreadItem;
 const message = (id: string) => ({ type: "agentMessage", id, text: "x" }) as unknown as ThreadItem;
@@ -11,6 +11,13 @@ describe("a step's commands", () => {
     const out = blocks([command("a"), command("b"), message("m"), command("c", "userShell"), command("d")]);
     expect(out.map((block) => block.kind)).toEqual(["steps", "item", "item", "steps"]);
     expect(out[0].kind === "steps" && out[0].items.map((item) => item.id)).toEqual(["a", "b"]);
+  });
+
+  it("are the work a turn did for its answer, from the user's last message on", () => {
+    const asked = (id: string) => ({ type: "userMessage", id, content: [] }) as unknown as ThreadItem;
+    expect([...workBlocks(blocks([asked("q"), command("a"), command("b"), message("m"), command("c"), message("answer")]), "answer")]).toEqual(["a", "m", "c"]);
+    expect([...workBlocks(blocks([asked("q"), command("a"), asked("more"), command("b"), message("answer")]), "answer")]).toEqual(["b"]);
+    expect(workBlocks(blocks([asked("q"), message("answer")]), "answer").size).toBe(0);
   });
 
   it("say what runs, or how many ran", () => {

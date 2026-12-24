@@ -117,7 +117,7 @@ A search of `ragon-rs/` and `dreamference/` for the word "advisor" finds no advi
 - **Role by model, advertised like other node roles.** The matrix entry gains `role` with values `main` (default), `advisor` and the roles that already exist for sidecar models. A node whose assigned model has role `advisor` advertises `advisor=1` and does not advertise `main=1`, so an unprompted client never picks it as its coder. Nobody sets or stores a role (decision of 2026-11-06). The rest of the advertisement (state, model, context) is unchanged; a client asks `/v1/models` for the model and the context length.
 - **The node is a node in every other respect:** it is paired, listed, assigned a model and stopped with `ragon-admin node` as any other.
 - **The client resolves the advisor separately from its coder,** first match wins: `advisor.node` in the user's config (a node name), then the node remembered in the previous session, then the nodes in the paired list that advertise `advisor=1`, then a browse. No match means no advisor; the session runs as today. More than one match: the first paired one, and `ragon-admin node list` shows which.
-- **Who calls it.** The main session's launcher registers the hooks; each runs the installed binary as `ragon advise --hook <event>`. The command builds the packet, sends one request to the advisor's model server and returns the answer to Codex as the hook's output. The same command is available by hand (`ragon advise "<question>"`).
+- **Who calls it.** The main session's launcher registers the hooks when `ragon-admin advisor setup` recorded an advisor on this box (a node that only advertises one gets none); each runs the installed binary as `ragon advise --hook <event>`. The command builds the packet, sends one request to the advisor's model server and returns the answer to Codex as the hook's output. The same command is available by hand (`ragon advise "<question>"`).
 - **What the transport is.** The same authenticated node channel the client already uses for the coder's model server; the advisor box opens no new port. Air-gap `on` applies to the client as it does to any node traffic: the request goes to the paired local node only.
 
 Requirements:
@@ -179,7 +179,7 @@ Requirements:
 
 ### 3.6 On by default (A4)
 
-When a node resolves (§2), consults are on. `advisor.level` takes `off`, `verdict` (no `stuck` consults) and `auto` (both, the default); `ragon advise --status` prints what a session would do. With no advisor node the level is moot. The advice is never forced on the model: findings are text it weighs.
+When a node resolves (§2), consults are on. `advisor.level` takes `off`, `verdict` (no `stuck` consults) and `auto` (both, the default); `ragon advise --status` prints what a session would do; at air-gap `on` it sends no browse and names the remembered node, because the desktop app runs it unasked. With no advisor node the level is moot. The advice is never forced on the model: findings are text it weighs.
 
 ### 3.7 Night Shift, automations and the benchmark
 

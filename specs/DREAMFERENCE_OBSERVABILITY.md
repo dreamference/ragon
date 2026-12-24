@@ -43,6 +43,184 @@ For O-A and O-B, require the build team to record before/after bytes for matched
 6. **O6 — Export.** Only an admin completing the existing target-bound second step may enable or change the single collector they control. Store its settings and credentials in user-owned protected state. Enabling requires explicit ownership confirmation. No shipped address or fallback. Export all three signals to a stock collector using OTLP. At effective air-gap on, unreadable policy or transition to on, refuse enablement, cancel in-flight sends, close existing connections, disable retries and discard pending batches before confirming the transition. Local diagnostics continue. Use a fresh export generation on resume: admit only records generated under a currently enabled generation, never backfill from local logs, traces or a persisted cursor. Treat uncertain generation as local-only, including after process restart or rapid toggles.
 7. **O7 — Audit and transport.** Off adds no DNS or connection. On admits only the configured collector's exact scheme, authority, port and signal paths to the exporter process, with only the necessary resolver lookup. Permit cleartext HTTP only on a directly attached, explicitly trusted home-LAN interface and subnet. An address being private or a hostname looking local is insufficient. Verify the current on-link route and source interface, and connect only to the validated pinned address. Recheck address, route and policy at connect, reconnect and before batches. Exclude VPN overlays (including the WireGuard remote-access overlay), links through gateways, link-local and metadata endpoints, loopback and other addresses of the node itself, and local Ragon service targets including the engine, web and [watchdog status](DREAMFERENCE_PRIMARY_WATCHDOG.md) ports (including TCP 3197). Ambiguous or changed answers or routes fail closed. Outside home LAN require encrypted, authenticated OTLP with certificate and name validation and collector authentication. Never downgrade HTTPS. The cleartext path carries no reusable credential. Refuse redirects, inherited proxies, SDK environment overrides and alternate destinations. Audit the exporter and child processes as well as ordinary entry points. Any bundled collector must pass the same audit. Two-family security review gates export.
 
+### 2.1 Telemetry schema v1 (O-A1)
+
+The writer and producers share this schema. A change to a field's meaning, type or allowed
+values requires a versioned schema change and updated conformance vectors. Apply an
+allowlist at record creation and again at the local writer and exporter. Refuse records
+with unknown fields or invalid types. The local writer may project the approved fields
+into the existing readable format; its OpenTelemetry library stays behind the typed writer.
+The feature switch is `[features] telemetry`, off by default. O-B0 exercises both
+states: off creates no telemetry socket or file, and on exercises the local writer.
+
+| Field | Type and scope |
+|---|---|
+| `schema_version` | Integer, fixed at 1 for the local record envelope. |
+| `ts` | UTC Unix time in nanoseconds, unsigned 64-bit. A span uses its start time. |
+| `component`, `operation` | Registered pair from the table below. |
+| `trace_id`, `span_id`, `parent_span_id` | Nonzero 16-, 8- and 8-byte IDs encoded as lower-case hex in the local envelope. Both IDs are required on spans; the parent is present only on child spans. Logs may carry the trace/span pair. Metrics carry no IDs. |
+| `outcome` | `ok`, `error`, `cancelled`, `disconnected`, `refused`, or `timeout`. Required at span close and allowed on terminal log events. Use one terminal outcome per attempt. |
+| `error_kind` | Optional on failure. One of `invalid_request`, `not_authorized`, `unavailable`, `resource_exhausted`, `upstream_error`, `internal`. Omit when no kind applies. |
+| `duration_ns` | Unsigned 64-bit monotonic elapsed nanoseconds. |
+| `bytes`, `count` | Optional unsigned 64-bit sizes or counts. `bytes` counts bytes, including UTF-8 bytes for text. |
+| `attempt` | Unsigned 32-bit attempt number starting at 1. Retries produce distinct span IDs under the same trace. |
+| `severity` | Logs only. `trace`, `debug`, `info`, `warn`, or `error`. A log event is identified by its registered operation and typed fields. |
+| `instrument`, `value` | Metrics only. Instrument name, unit and numeric kind come from the instrument registry. O-B adds no instruments. Later instrument work must register each name, kind, unit and allowed label set before it emits. |
+
+For a metric instrument, at most `component`, `operation`, `outcome` and `error_kind`
+are dimensions, and each instrument uses only its registered subset. This bounds labels
+by the sizes of the tables above and below. Counts, times, attempts, IDs and data
+derived from request content are excluded as dimensions. Resource attributes are
+limited to the registered service component. SDK resource detectors stay disabled.
+
+Use the existing [logging component registry](../ragon-rs/vectors/logging/components.txt).
+O-B may emit only the following pairs. The issue column identifies the consumer.
+
+| Component | Operation names | O-B issues |
+|---|---|---|
+| `app` | `desktop.send`, `desktop.ipc` | #174 |
+| `web` | `web.submit`, `web.turn` | #175, #176 |
+| `app-server` | `app-server.turn` | #174, #175 |
+| `chat`, `signal`, `matrix` | `messenger.accept`, `messenger.forward` | #176 |
+| `launcher` | `cli.turn`, `cli.exec`, `provider.dispatch`, `provider.retry`, `tool.call`, `model.call` | #174, #175, #177 |
+| `gate` | `gate.request`, `gate.route`, `gate.forward` | #178 |
+| `admin` | `admin.command` | #178 |
+| `engine`, `sglang` | `engine.request` | #179 |
+| `launcher` | `telemetry.write` | #173 |
+
+On the desktop, `desktop.send` lasts from the page's send to the end of the turn and
+`desktop.ipc`, its child, from the main process to the app-server's answer. Both are records of
+the main process: the page gives only how long it held the turn. The `trace` field of the app-server
+protocol's `turn/start` names `desktop.ipc`, and `app-server.turn` is its child. A message queued
+behind a running turn or steering one from the desktop starts no trace yet.
+
+In the web service, `web.submit` lasts from a browser's or phone's send to the end of the turn and
+`web.turn`, its child, from the arrival at the web service to the app-server's answer. Both are its
+own records, made after sign-in and the message policy, and `trace` names `web.turn`. A trace in a
+message from the page is removed, with telemetry on or off.
+
+A messenger bridge records `messenger.accept`, from its acceptance of a paired message to the end of
+the turn, and its child `messenger.forward`, from the send to the web service to the app-server's
+answer, with outcome and duration only. It names `messenger.forward` in `traceparent` beside the
+message it sends, not in the message. The web service reads that field only from a signed-in bridge
+of the same account and then records `web.turn` as its child, without a `web.submit`. A message that
+steers a running turn starts no trace; one that waited for another answer is timed from the start of
+its own turn. Matrix turns use the component `matrix`; the other messengers of `ragon chat` use `chat`.
+
+In a terminal session and in `ragon exec` the turn's root is `cli.turn` or `cli.exec`, from the
+start of the turn to its end, made in the process that runs the turn. Below it, and below
+`app-server.turn` in an app-server, each `model.call` is one answer the turn waited for, with
+`provider.dispatch` for the first attempt and one `provider.retry` for every further one, numbered by
+`attempt`. An attempt that was dropped without an error gets its outcome from what followed. Repeats
+the HTTP client makes before it has an answer are inside one attempt. Each `tool.call` is one call
+with its outcome, without the tool's name. The trace stays in the process: it is on no request to the
+model server yet and never in the environment of a child process. Turns of subagents, `review`,
+and a terminal session attached to another app-server start no trace.
+
+The model gate records `gate.request` for each generation request in the OpenAI format, from its head
+to its end, with `gate.route` (admission and routing) and `gate.forward` (the engine's connection and
+answer) below it. It continues the trace of a `traceparent` only when the caller's socket belongs, in
+the kernel's socket table, to the account the gate runs as on the same machine (Linux); any other
+caller starts a new trace. To the engine it sends one `traceparent` of its own, naming `gate.forward`,
+and drops the caller's `traceparent`, `tracestate` and `baggage`. When the cluster's nodes
+answer, `gate.forward` covers the choice of a node, the wait and the answer; no node is sent a
+`traceparent`, as headers pass to a node by a fixed list only (FRONTDOOR R17). The random IDs of the compatibility
+headers are unrelated and unchanged. While telemetry is on, the gate's container gets the writer's
+directory read-only, with an empty file system over the stored traces. The gate reads the switch when
+its container is made. An error inside an answer that began well is not seen, and the Claude format
+(`/v1/messages`) starts no trace yet. Each `ragon-admin` command is one root span `admin.command`,
+without its name or arguments. Both use a producer of the Python standard library; no OpenTelemetry
+package is loaded.
+
+`ragon-serve` records `engine.request` from the admission of a generation request to the end of its
+answer. The start of the Linux node's engine names the writer's socket with `--telemetry` and gives its
+container the same read-only folder as the gate's, only while telemetry is on and only when the
+image that starts is a pinned one whose engine takes the flag (`QWEN38_RAGON_IMAGE_TAKES_TELEMETRY` in the model
+registry, each pin for itself; any other image counts as not taking it); the switch is read at the start. An image
+may list `telemetry` only after tracker #1800: until then the writer refuses the spans of an engine that runs as
+root in its container. An image without it, SGLang and the engines of the Mac and Windows nodes start without
+the flag, and one line in the log of the start or in `supervisor.log` says so.
+
+Phone browser submits use `web.submit`. The same gate operations apply on primary and
+secondary nodes. O-B7 exercises these registered pairs across platforms.
+
+In the legacy writer (`ragon-rs/log/src/writer.rs`) a closing line uses `ms` and
+`finish=error` for sampling. Project `duration_ns` to `ms` as needed, and keep the
+legacy `finish` semantics distinct from the telemetry `outcome` enum. Likewise
+`site`, `reason`, `count`, `errors`, `p50_ms` and `p95_ms` on legacy
+suppression, drop and summary lines retain their existing formats. A legacy `site`,
+free-form error or other text field cannot become a telemetry label or attribute.
+
+While `[features] telemetry` is on the text logs hold no content either (O4). A line keeps its form
+and its numbers, ids, enums, versions and error class. A note, a path, a URL, a pseudonym and an
+error's message are written as `<key>_bytes`, at every level, and an address other than loopback as
+`[addr]`. In front of the file, the journal and the container's stream each line is checked again; one that
+could hold text is replaced by `log line refused reason=content bytes=N`. Of the output of another
+program only the size of each line or run is kept: the app-server's in `app-server.log` or the
+supervisor's journal, a sidecar's in its log, an indexer's in `code-index.log`, and in `engine.log`
+that of an engine started without a container (macOS, Windows). What a tab shows of
+the app-server's output is not stored and stays. A support bundle takes from a component's log the
+lines that pass the same check and counts the others, so logs from before the switch leak nothing
+through it; it leaves out structured files and files and folders with other names. The shared cases
+are in [content-free.json](../ragon-rs/vectors/logging/content-free.json). A process reads the switch
+when it starts. Off, the default, all of this is as before.
+
+### 2.2 Trace context and content vectors
+
+The internal carrier accepts exactly the [W3C Trace Context version-00 layout](https://www.w3.org/TR/trace-context/#traceparent-header),
+`00-<32 lower-case hex>-<16 lower-case hex>-<2 lower-case hex>` (55 ASCII bytes).
+Both IDs must be nonzero. Read only the low bit of the flag byte as the sampled bit.
+Send version 00 with reserved flag bits cleared. Reject other versions, extra characters
+and combined or duplicate values. Discard separate baggage and tracestate headers.
+A valid carrier is eligible for inheritance only from an authenticated Ragon
+service or node channel in the verified account scope. At a trusted entry, mint
+a fresh root for invalid, absent or untrusted context in the verified caller's
+or isolated local scope, as specified by O2 and O3. These vectors cover syntax.
+Producer tests must separately verify channel trust and account isolation.
+
+The shared [v1 vectors](../ragon-rs/vectors/logging/telemetry-v1.json) record a complete parsed result
+`[trace_id, parent_span_id, flags_byte]` or `null` for each carrier string.
+The content entries provide synthetic prompt, code and file values and their expected
+UTF-8 byte counts. Producer tests inject those values and check that their ordinary
+records contain only the allowed metadata and omit the content. Sink tests use the same
+sentinels against raw and decoded outputs, as specified by O-C. O-A1 exercises
+test-only reference parsers and the existing typed size projection in Python and Rust.
+Subsequent producers exercise the same file through their production entry points.
+
+### 2.3 Instruments and the Admin view (O-D1)
+
+The names of the measurements, their kinds, units and permitted dimensions are one list in
+[instrument.rs](../ragon-rs/log/src/telemetry/instrument.rs). The view, the node monitor and the exporter take
+them from there, so a sample is mapped once. The node monitor keeps its samples in its own database and
+answers `ragon-node-monitor instruments --days N`; they are not copied into the trace store. Queue depth, the
+engine's mean time to the first token and memory pressure are sampled only while telemetry is on.
+
+**First word.** The service that takes a turn in writes one event in its root span when the first piece of
+the answer's text arrives: the operation of that span, `severity` `info`, `duration_ns` from the send to
+that moment, and no `outcome`. The desktop app and `ragon web` write it. The engine's first token is the
+same event of `engine.request`; until an engine writes it the view says "not recorded", and the monitor's
+mean per interval is shown as a chart, never as the value of a trace. Queue wait is the duration of
+`gate.route`. A terminal turn has no first word event yet.
+
+**View.** `GET /api/admin/v1/nodes/{nodeId}/traces?days=1..14` and `/traces/{id}` read the primary's store for
+a signed-in administrator. While `[features] telemetry` is off, for an admin key, for another node and for an
+unknown trace they answer as a path that does not exist, and Admin has no Traces page. A span whose parent is
+not in the store is drawn below a missing step, which was not recorded, was sampled away or is still
+running. The page shows the counters of the writer by reason. The view's answer to one store is the shared
+vector [trace-view.json](../ragon-rs/vectors/logging/trace-view.json), read by the crate, the web server and
+the page's tests.
+
+### 2.4 The content-debug store (O4, #182)
+
+`ragon content-debug on` makes `content-debug/on` in the user's Ragon home (`CODEX_HOME` or `~/.ragon`). That file is the only switch: no feature flag, level, project or imported setting turns it on. While it is there, each turn that this account's `ragon` or app-server runs makes one record `<milliseconds>-<8 hex>.jsonl` with the turn's input and each finished part of the answer. Tool results are not recorded. Directory 0700, files 0600.
+
+- **Quota:** 256 MiB for all records, separate from the ordinary diagnostics. Full, the store refuses new text, counts it and shows that at the session's start and in the list. It never evicts.
+- **Failures.** A turn that could not be recorded, or only in part, for another reason than the quota leaves a marker. The session's start and the list say it until the next `ragon content-debug on`; the store itself writes nothing to the terminal.
+- **Kept until deleted.** Turning it off or ending a session deletes nothing. `ragon content-debug` lists each record with its size; `delete <id>` and `delete --all` delete. A record deleted while its turn runs is not made again.
+- **Sinks.** The logs, the trace store, the Admin pages and the exporter do not read the directory. A support bundle skips it. `ragon-admin diag --content-record <id>` adds one named record, redacted, with its last 256 KiB; the Admin's bundle job has no such input.
+- **`logs_2.sqlite`** keeps the size of a text in place of the text, always ([codex-log-store.md](../docs/dev/codex-log-store.md)).
+- **Open:** a list with a delete button in the desktop app and `ragon web`.
+
 ## 3. Build and acceptance
 
 | Step | Work and test | Depends on | Box |
@@ -78,6 +256,6 @@ Admin shows record counts by reason from the writer. Count discarded records on 
 
 ## 4. Open design details
 
-- O-C/O-D must finalize the listing surface and per-record bundle confirmation. Use a separate bounded debug store as the design baseline so captures cannot evict ordinary signals. Set the quota before enabling capture. When it fills, refuse new captures visibly and preserve existing records until the user deletes them.
+- The debug store, its quota, its command-line list and the per-record bundle choice are built (§2.4). O-D still owes the list with a delete button in the app.
 - O-A2 may exercise provisional 8 MiB aggregate queued bytes and 4 KiB framed record size behind the telemetry switch. These are engineering limits for the staged contract, pending confirmation before the budget freeze. Set artifact-size, incremental RSS and latency ceilings from matched platform builds after 0.9.11 ships.
 - O-E must qualify the native interface and route classifiers and collector authentication configuration. Any LAN collector requiring reusable credentials uses TLS. Extending trace views to non-admins requires a separate account-scoped access design and confirmation.

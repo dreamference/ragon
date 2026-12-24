@@ -1,0 +1,10 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/automations-cli/src/args.rs", "summary": {"lines": {"count": 258, "covered": 225}, "regions": {"count": 452, "covered": 395}}},
+    {"filename": "ragon-rs/automations-cli/src/commands.rs", "summary": {"lines": {"count": 1010, "covered": 794}, "regions": {"count": 2075, "covered": 1578}}},
+    {"filename": "ragon-rs/automations-cli/src/doctor.rs", "summary": {"lines": {"count": 203, "covered": 175}, "regions": {"count": 336, "covered": 283}}},
+    {"filename": "ragon-rs/automations-cli/src/lib.rs", "summary": {"lines": {"count": 161, "covered": 118}, "regions": {"count": 261, "covered": 178}}},
+    {"filename": "ragon-rs/automations-cli/src/main.rs", "summary": {"lines": {"count": 3, "covered": 0}, "regions": {"count": 9, "covered": 0}}},
+    {"filename": "ragon-rs/automations-cli/src/remote.rs", "summary": {"lines": {"count": 691, "covered": 587}, "regions": {"count": 1372, "covered": 1144}}},
+    {"filename": "ragon-rs/automations/src/definition.rs", "summary": {"lines": {"count": 372, "covered": 100}, "regions": {"count": 411, "covered": 127}}},
+    {"filename": "ragon-rs/automations/src/engine.rs", "summary": {"lines": {"count": 2215, "covered": 603}, "regions": {"count": 3803, "covered": 1054}}}
+]}]}

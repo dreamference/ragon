@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { auditPreview, auditSeconds, linkTarget, workTarget } from "./args";
 
@@ -60,8 +63,50 @@ describe("Quick Entry's links (DESKTOP_PARITY_CLAUDE §2.9)", () => {
     expect(linkTarget("ragon://new?originUrl=git%40github.com%3Aacme%2Fapp.git&prompt=x")).toEqual({ cwd: null, thread: null, prompt: "x", page: "new", origin: "git@github.com:acme/app.git" });
     expect(linkTarget("ragon://settings/notifications")).toEqual({ cwd: null, thread: null, page: "settings", settingsPage: "notifications" });
     expect(linkTarget("ragon://settings/Bad_Page")).toEqual({ cwd: null, thread: null, page: "settings" });
-    expect(linkTarget("ragon://automations")).toEqual({ cwd: null, thread: null, page: "night" });
+    expect(linkTarget("ragon://automations")).toEqual({ cwd: null, thread: null, page: "night", automationRun: null });
+    expect(linkTarget("ragon://automations/run-1_a")).toEqual({ cwd: null, thread: null, page: "night", automationRun: "run-1_a" });
+    for (const link of ["ragon://automations/a/b", "ragon://automations/..%2Fx", `ragon://automations/${"a".repeat(129)}`]) {
+      expect(linkTarget(link)).toEqual({ cwd: null, thread: null, page: "night" });
+    }
     expect(linkTarget("ragon://plugins/lint@team")).toEqual({ cwd: null, thread: null, page: "plugins", plugin: "lint@team" });
   });
 });
 
+describe("connection links (tracker #871)", () => {
+  const connections = "ragon://settings/connections";
+  const general = { cwd: null, thread: null, page: "settings" };
+  let home: string;
+  const config = (text: string) => fs.writeFileSync(path.join(home, "config.toml"), text);
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-links-"));
+    vi.stubEnv("CODEX_HOME", home);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it("names the pane, and the alias only as a value of the add dialog", () => {
+    config("[features]\nremote_sessions = true\n");
+    for (const pane of ["computer", "devices", "ssh"]) {
+      expect(linkTarget(`${connections}/${pane}`)).toEqual({ ...general, settingsPage: "connections", connection: { pane } });
+    }
+    expect(linkTarget(`${connections}/ssh/add?name=build%2Dbox.lan`).connection).toEqual({ pane: "ssh", addAlias: "build-box.lan" });
+    expect(linkTarget(`${connections}/other`)).toEqual(general);
+  });
+
+  it("drops a name that ssh could read as an option or that is no alias", () => {
+    config("[features]\nremote_sessions = true\n");
+    for (const name of ["", "-oProxyCommand=x", "a b", "a;b", "*", "x".repeat(254)]) {
+      expect(linkTarget(`${connections}/ssh/add?name=${encodeURIComponent(name)}`).connection).toEqual({ pane: "ssh", addAlias: "" });
+    }
+  });
+
+  it("opens Settings plainly unless the switch is literally true", () => {
+    for (const text of ["", "[features]\nremote_sessions = false\n", "[features]\nremote_sessions = \"true\"\n", "not toml ["]) {
+      config(text);
+      expect(linkTarget(`${connections}/ssh`)).toEqual(general);
+      expect(linkTarget(`${connections}/ssh/add?name=box`)).toEqual(general);
+    }
+  });
+});

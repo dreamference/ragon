@@ -6,14 +6,14 @@ use crate::gate::{self, Consult};
 use crate::packet::{self, Inputs};
 use crate::rollout::{self, Item};
 use crate::schema::{self, Answer, Verdict};
-use crate::store::{State, Store};
+use crate::store::Store;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const TIME_LIMIT: Duration = Duration::from_secs(90);
 const NO_ANSWER: &str = "The advisor did not answer. Continuing without advice.";
@@ -45,6 +45,10 @@ pub enum Level {
 pub struct Env {
     /// The advisor's folder: state, session logs, `calls.jsonl`, the skip file.
     pub home: PathBuf,
+    /// `ragon-admin advisor setup` ran, its pairing binding verifies, and the session was handed what
+    /// it recorded. Without it nothing is consulted, whatever the variables say. `Env::new` is true
+    /// (callers that build an `Env` by hand mean to consult); `from_process` reads the state.
+    pub set_up: bool,
     pub url: Option<String>,
     pub token: Option<String>,
     /// The paired node's pinned CA (a PEM file the launcher exports); an `https` address is called
@@ -63,15 +67,21 @@ pub struct Env {
     /// How long to wait behind another consult before skipping.
     pub queue_wait: Duration,
     pub probe_timeout: Duration,
-    /// The launcher creates this file when the user presses the skip key.
+    /// Created or written again when the user presses the skip key. Only a write after the hook
+    /// started is a skip of this consult.
     pub skip_file: PathBuf,
+    /// The skip file's time as the hook started (`Some(None)`: there was none); `None`: not looked yet.
+    skip_before: Option<Option<SystemTime>>,
     pub cap_chars: usize,
+    pub short_context: bool,
+    effort_rule: bool,
 }
 
 impl Env {
     pub fn new(home: &Path) -> Env {
         Env {
             home: home.to_path_buf(),
+            set_up: true,
             url: None,
             token: None,
             ca_file: None,
@@ -83,12 +93,39 @@ impl Env {
             queue_wait: Duration::from_secs(60),
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
+            skip_before: None,
             cap_chars: packet::DEFAULT_CAP_CHARS,
+            short_context: false,
+            effort_rule: false,
         }
     }
 
+    pub fn set_short_context(&mut self, settings: &toml::Table) {
+        self.short_context = settings.get("features")
+            .and_then(|features| features.get("advisor_short_context"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+    }
+
+    pub fn set_effort_rule(&mut self, settings: &toml::Table) {
+        self.effort_rule = settings.get("features")
+            .and_then(|features| features.get("advisor_effort_rule"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+    }
+
     pub fn from_process() -> Env {
-        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let setup = crate::setup::state_dir().map(|dir| crate::setup::read(&dir));
+        Env::from_vars(setup, &|name: &str| std::env::var(name).ok())
+    }
+
+    /// The environment from the verified setup state and a variable lookup. The advisor is set up
+    /// only when the state is installed and its pairing binding verifies and the address, the CA and
+    /// the pairing's identity handed to the session are the recorded ones; the address, the CA
+    /// and `paired` the consult uses come from the launcher's one trusted record, never from the
+    /// variables.
+    pub fn from_vars(setup: Option<crate::setup::Setup>, lookup: &dyn Fn(&str) -> Option<String>) -> Env {
+        let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
         let home = var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
             let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".codex")));
             codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
@@ -97,12 +134,15 @@ impl Env {
         env.url = var("RAGON_ADVISOR_URL");
         env.token = var("RAGON_ADVISOR_TOKEN");
         // `paired` and `ca_file` are never read from the environment: the launcher derives them,
-        // with the address, from one trusted record of a paired node (src/advise.rs; AD1 F3).
-        env.level = match var("RAGON_ADVISOR_LEVEL").as_deref() {
-            Some("off") => Level::Off,
-            Some("verdict") => Level::Verdict,
-            _ => Level::Auto,
-        };
+        // with the address, from one trusted record (src/advise.rs; AD1 F3). The CA variable is only
+        // compared here with the recorded one, never used as the CA.
+        let handed_ca = var("RAGON_ADVISOR_CA").map(PathBuf::from);
+        let handed_pair = var("RAGON_ADVISOR_PAIR");
+        env.set_up = setup.is_some_and(|s| {
+            let recorded_ca = (!s.ca_file.is_empty()).then(|| PathBuf::from(&s.ca_file));
+            s.installed && s.pair.is_some() && handed_pair == s.pair && env.url.as_deref() == Some(s.url.as_str()) && handed_ca == recorded_ca
+        });
+        env.level = crate::resolve::parse_level(var("RAGON_ADVISOR_LEVEL").as_deref());
         if var("RAGON_ADVISOR_BACKGROUND").as_deref() == Some("1") {
             env.wait = Duration::from_secs(20 * 60);
         }
@@ -112,7 +152,33 @@ impl Env {
         if let Some(path) = var("RAGON_ADVISOR_SKIP_FILE") {
             env.skip_file = PathBuf::from(path);
         }
+        env.note_old_skip();
         env
+    }
+
+    fn skip_time(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.skip_file).and_then(|meta| meta.modified()).ok()
+    }
+
+    /// Remembers a skip file left from before this hook. It is not removed here: the hook runs after
+    /// every tool call, and the file may be the skip of another hook that is waiting now.
+    fn note_old_skip(&mut self) {
+        if self.skip_before.is_none() {
+            self.skip_before = Some(self.skip_time());
+        }
+    }
+
+    /// Whether the user pressed the skip key since the hook started. Compares the file's time with
+    /// its own earlier one, never with the clock, which can run ahead of file times.
+    fn skip_pressed(&self) -> bool {
+        self.skip_time().is_some_and(|time| self.skip_before != Some(Some(time)))
+    }
+
+    /// Clears the skip file, and says whether it was a skip of this consult.
+    fn take_skip(&self) -> bool {
+        let pressed = self.skip_pressed();
+        let _ = std::fs::remove_file(&self.skip_file);
+        pressed
     }
 
     /// Account for discovery and setup in the same budget as the network call.
@@ -154,17 +220,31 @@ fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
     Ended { outcome, reason: reason.into(), user_skipped: false, too_long: false }
 }
 
+fn skipped_by_user() -> Ended {
+    Ended { user_skipped: true, ..ended("skipped", "skipped by the user") }
+}
+
 /// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
-fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
+fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'static str) -> Result<Answer, Ended> {
+    if !env.set_up {
+        return Err(ended("skipped", "advisor is not set up"));
+    }
     let mut user_text = user.ok_or_else(|| Ended { too_long: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
         return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
     }
     let mut endpoint: Endpoint = client::parse_url(url, env.token.clone()).ok_or_else(|| ended("skipped", "advisor address is not an http(s) node address"))?;
+    if env.airgap && !crate::lan::is_local(&endpoint.host) {
+        return Err(ended("skipped", "air-gap is on: the paired advisor address is outside the local network"));
+    }
     endpoint.ca_pem = env.ca_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
     if let Err(why) = client::check(&endpoint) {
         return Err(ended("skipped", why));
+    }
+    // Git, the node search and the ledger may have taken seconds: a skip pressed meanwhile counts.
+    if env.take_skip() {
+        return Err(skipped_by_user());
     }
     let probe_model = |endpoint: &Endpoint, timeout| match client::probe(endpoint, timeout) {
         Probe::Ready(model) => Ok(model),
@@ -181,9 +261,9 @@ fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
             .ok_or_else(|| ended("timeout", "advisor wait limit reached")),
         None => Ok(None),
     };
-    let _ = std::fs::remove_file(&env.skip_file);
     let (tx, rx) = mpsc::channel();
     let queue_wait = env.queue_wait;
+    let short_context = env.short_context;
     let work = move || {
         let model = match model {
             Some(model) => model,
@@ -193,7 +273,7 @@ fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
         let queue_deadline = Instant::now() + queue_wait;
         let mut retry = false;
         loop {
-            let content = match client::complete_with_timeout(&endpoint, &model, packet::SYSTEM_PROMPT, &user_text, 700, remaining()?) {
+            let content = match client::complete_with_timeout(&endpoint, &model, system, &user_text, 700, effort, remaining()?) {
                 Ok(content) => content,
                 Err(CallError::Busy) if limit.is_some() => return Err(ended("skipped", "advisor busy")),
                 Err(CallError::Busy) if Instant::now() < queue_deadline => {
@@ -207,7 +287,11 @@ fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
                 Ok(answer) => return Ok(answer),
                 Err(_) if retry => return Err(ended("invalid", format!("invalid answer after one retry: {content}"))),
                 Err(why) => {
-                    user_text.push_str(&format!("\n\nYour last answer was invalid ({why}). Reply with the JSON object only."));
+                    if short_context {
+                        user_text.push_str(packet::SHORT_RETRY);
+                    } else {
+                        user_text.push_str(&format!("\n\nYour last answer was invalid ({why}). Reply with the JSON object only."));
+                    }
                     retry = true;
                 }
             }
@@ -241,9 +325,9 @@ fn wait_for_answer(
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(ended("error", "consult worker ended without an answer")),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if env.skip_file.exists() {
-            let _ = std::fs::remove_file(&env.skip_file);
-            return Err(Ended { user_skipped: true, ..ended("skipped", "skipped by the user") });
+        if env.skip_pressed() {
+            env.take_skip();
+            return Err(skipped_by_user());
         }
         if now() >= deadline {
             return Err(timeout());
@@ -252,7 +336,21 @@ fn wait_for_answer(
 }
 
 fn git_head(cwd: &Path) -> String {
-    Command::new("git").args(["rev-parse", "HEAD"]).current_dir(cwd).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    ragon_safegit::output(cwd, &["rev-parse", "HEAD"]).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+fn consult_packet(env: &Env, items: &[Item], question: &str, full: impl FnOnce() -> Option<String>) -> (Result<Answer, Ended>, u128) {
+    let (system, user) = if env.short_context {
+        match packet::short(items, question) {
+            Ok(user) => (packet::SHORT_SYSTEM_PROMPT, Some(user)),
+            Err(why) => return (Err(ended("skipped", why)), 0),
+        }
+    } else {
+        (packet::SYSTEM_PROMPT, full())
+    };
+    let started = Instant::now();
+    let result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question));
+    (result, started.elapsed().as_millis())
 }
 
 #[derive(Default)]
@@ -320,13 +418,14 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
     Ok(Diff { text: head, hash: format!("{hash:016x}") })
 }
 
+/// The hooks run outside the sandbox in a checkout whose config the agent can write, so git goes
+/// through `ragon_safegit`, which starts none of the programs that config names.
 fn git_diff(cwd: &Path, head: &str) -> Diff {
-    let mut command = Command::new("git");
-    command.arg("diff");
+    let mut args = vec!["diff"];
     if !head.is_empty() {
-        command.arg(head);
+        args.push(head);
     }
-    let Ok(mut child) = command.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+    let Ok(mut child) = ragon_safegit::command(cwd, &args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return Diff::default();
     };
     let captured = capture_diff(child.stdout.take().expect("piped git stdout"));
@@ -372,13 +471,29 @@ fn framed(advice: &str) -> String {
 /// Answers a hook. `input` is the JSON Codex writes to stdin; `ledger` renders the compaction ledger
 /// for the rollout text and the working directory. Returns the hook's stdout, or `None`.
 pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Path) -> String) -> Option<String> {
-    // With no switch and no node, keep the silent fast path (ADV-N2).
+    // Not set up: silent, whatever the time-limit switch says. Set up without the switch and
+    // without a node: the same silent fast path (ADV-N2).
+    if !env.set_up {
+        return None;
+    }
     if env.deadline.is_none() {
         env.url.as_ref()?;
     }
+    answer(event, input, env, None, ledger)
+}
+
+/// [`run_hook`] for a caller that has to search the network for the node: `find` puts its address in
+/// the environment, and runs only once this event asks for a consult, not on every tool call.
+pub fn run_hook_finding(event: Event, input: &str, env: &Env, find: &dyn Fn(&mut Env), ledger: &dyn Fn(&str, &Path) -> String) -> Option<String> {
+    answer(event, input, env, Some(find), ledger)
+}
+
+fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>, ledger: &dyn Fn(&str, &Path) -> String) -> Option<String> {
     if env.level == Level::Off || (env.level == Level::Verdict && event == Event::PostToolUse) {
         return None;
     }
+    let mut found = env.clone();
+    found.note_old_skip();
     let data: Value = serde_json::from_str(input).ok()?;
     let session = data["session_id"].as_str().unwrap_or("session").to_string();
     let cwd = PathBuf::from(data["cwd"].as_str().unwrap_or("."));
@@ -391,76 +506,94 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
         }
         Err(rollout::ReadError::Unavailable) => return None,
     };
-    let items = rollout::parse(&rollout_text);
-    let mut state = store.load(&session).unwrap_or_else(|| State { head: git_head(&cwd), ..State::default() });
-    let initial = state.clone();
+    let rollout = rollout::parse(&rollout_text);
+    let items = &rollout.items;
+    let state = match store.resume(&session, || git_head(&cwd)) {
+        Ok(state) => state,
+        Err(why) => {
+            // What was answered before is not known, and nothing can be saved: asking now would ask at every failure.
+            store.log(&session, "state", "not-read", &why.to_string());
+            return None;
+        }
+    };
 
-    // Whether the retry after the last stuck consult passed.
-    if let Some((_, key, at)) = state.pending.clone()
-        && items.iter().skip(at).any(|i| i.key().map(|k| crate::store::slot(&k)).as_deref() == Some(key.as_str()) && i.exit_code() == Some(0))
-    {
+    // Whether the retry after the last stuck consult passed. The hook that marks the watch records it. The
+    // record follows the save: when that fails there is none, and the watch stays for the next hook.
+    let passed = state.pending.as_ref().filter(|(_, key, at)| {
+        items.iter().enumerate().skip(*at).any(|(index, item)| {
+            item.exit_code() == Some(0)
+                && item.key().map(|k| crate::store::slot(&k)).as_deref() == Some(key.as_str())
+                && rollout.follows(index, key, &state)
+        })
+    });
+    if passed.is_some_and(|watch| store.update(&session, &state.head, |saved| saved.take(watch)) == Some(true)) {
         store.record_retry(&session, "stuck", true);
-        state.pending = None;
-        // It passed: the next failure of this command is a first failure again, not a second round.
-        state.commands.remove(&key);
     }
+
+    // Codex runs this hook after every tool. Only the event of the failed command itself is about the
+    // failure: a tool that succeeds after it neither searches for the node nor asks. The command need not
+    // be the newest: the next call may be written before this one ends.
+    let own_command = data["tool_use_id"].as_str().and_then(|id| rollout.command(id));
 
     let captured_diff = std::cell::OnceCell::new();
     let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head));
     let (kind, consult_kind, round, question, event_name) = match event {
-        Event::PostToolUse => match gate::stuck(&items, &state) {
+        Event::PostToolUse => match own_command.and_then(|own| gate::stuck(&rollout, own, &state)) {
             Some(Consult::Stuck { key, round, prior }) => {
-                let question = match &prior {
-                    Some(advice) => format!("{} Your earlier advice was followed and the command `{key}` still fails. Your earlier advice was:\n{advice}\nWhat did it miss?", packet::QUESTION_STUCK),
-                    None => format!("{} The command `{key}` has failed three times.", packet::QUESTION_STUCK),
-                };
+                let question = packet::stuck_question(&key, prior.as_deref(), env.short_context);
                 ("stuck", Consult::Stuck { key, round, prior }, round, question, "PostToolUse")
             }
             Some(Consult::Exhausted { key }) => {
-                state.commands.entry(crate::store::slot(&key)).or_default().told = true;
+                // Another run of the command may have ended at the same moment: one of them tells the user.
+                let first = store.update(&session, &state.head, |saved| {
+                    let due = matches!(own_command.and_then(|own| gate::stuck(&rollout, own, saved)), Some(Consult::Exhausted { .. }));
+                    if due {
+                        saved.commands.entry(crate::store::slot(&key)).or_default().told = true;
+                    }
+                    due
+                });
+                if first == Some(false) {
+                    return None;
+                }
                 store.log(&session, "stuck", "exhausted", "two rounds spent on a failing command; the user is told");
-                store.save(&session, &state);
                 return Some(context_output(
                     "PostToolUse",
                     &format!("The advisor was consulted twice about `{key}` and it still fails. Stop trying new fixes: tell the user what fails and what you and the advisor tried."),
                 ));
             }
-            _ => {
-                if state != initial {
-                    store.save(&session, &state);
-                }
-                return None;
-            }
+            _ => return None,
         },
         Event::Stop => {
             let current = diff();
             let changed = current.hash != state.diff_hash && !current.text.is_empty();
             let active = data["stop_hook_active"].as_bool().unwrap_or(false);
-            match gate::verdict(&items, &state, active, changed) {
+            match gate::verdict(items, &state, active, changed) {
                 Ok(c) => ("verdict", c, 1, packet::QUESTION_VERDICT.to_string(), "Stop"),
                 Err(reason) => {
                     // A turn that is not reviewed is not logged as a skip: nothing was asked.
                     let _ = reason;
-                    if state != initial {
-                        store.save(&session, &state);
-                    }
                     return None;
                 }
             }
         }
     };
 
+    if let Some(find) = find {
+        find(&mut found);
+        // As in `run_hook`: with no switch and no node nothing was asked, so no consult is recorded and
+        // the next failure asks again (ADV-N2).
+        if found.deadline.is_none() && found.url.is_none() {
+            return None;
+        }
+    }
+    let env = &found;
     let current_diff = diff();
-    let ledger_text = ledger(&rollout_text, &cwd);
-    let user = packet::build(&Inputs { items: &items, ledger: &ledger_text, diff: &current_diff.text, question: &question, cap_chars: env.cap_chars });
-    let started = Instant::now();
-    let result = consult(env, user);
-    let millis = started.elapsed().as_millis();
+    let (result, millis) = consult_packet(env, items, &question, || packet::build(&Inputs {
+        items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
+    }));
 
-    // The consult counts as asked even when it failed: the same gate does not fire again at once.
-    state.consult_at = items.len();
-    state.diff_hash.clone_from(&current_diff.hash);
-    let key = if let Consult::Stuck { key, .. } = &consult_kind { Some(key.clone()) } else { None };
+    // What the answer leaves for later: the advice about a failing command, or that the turn was sent back.
+    let (mut advised, mut blocked) = (None, false);
     let output = match result {
         Err(failure) => {
             store.log(&session, kind, failure.outcome, &failure.reason);
@@ -468,21 +601,16 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
             failure.notice(env).map(|message| json!({"systemMessage": message}).to_string())
         }
         Ok(mut answer) => {
-            related(&mut answer, &items, &current_diff.text);
+            related(&mut answer, items, &current_diff.text);
             let advice = answer.render();
             store.record_call(&session, kind, round, "answered", millis);
-            match consult_kind {
+            match &consult_kind {
                 Consult::Stuck { .. } if !advice.is_empty() => {
-                    let key = key.clone().unwrap_or_default();
-                    let entry = state.commands.entry(crate::store::slot(&key)).or_default();
-                    entry.rounds = round;
-                    entry.at = items.len();
-                    entry.advice = advice.chars().take(1_500).collect();
-                    state.pending = Some((String::new(), crate::store::slot(&key), items.len()));
+                    advised = Some(advice.chars().take(1_500).collect::<String>());
                     Some(context_output(event_name, &framed(&advice)))
                 }
                 Consult::Verdict if answer.verdict == Verdict::Revise && !advice.is_empty() => {
-                    state.blocked_turns.push(rollout::turn_start(&items));
+                    blocked = true;
                     Some(json!({"decision": "block", "reason": framed(&advice)}).to_string())
                 }
                 _ => {
@@ -492,28 +620,51 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
             }
         }
     };
-    if let Some(key) = key {
+    store.update(&session, &state.head, |saved| {
+        // The consult counts as asked even when it failed: the same gate does not fire again at once. One that
+        // was saved while this one waited and had seen more of the session stays the last one.
+        if saved.consult_at == state.consult_at || saved.consult_at <= items.len() {
+            saved.consult_at = items.len();
+            saved.diff_hash.clone_from(&current_diff.hash);
+        }
+        if blocked {
+            saved.blocked_turns.push(rollout::turn_start(items));
+        }
+        let Consult::Stuck { key, .. } = &consult_kind else { return };
+        let slot = crate::store::slot(key);
         // A failed or skipped consult must not leave the gate open to fire on the very next tool
         // call; a spent second round is told to the user on the next failure.
-        let entry = state.commands.entry(crate::store::slot(&key)).or_default();
-        entry.at = items.len();
-        if round == 2 {
-            entry.rounds = 2;
+        let mut rounds = if advised.is_some() || round == 2 { round } else { 0 };
+        let mut at = items.len();
+        let entry = saved.commands.entry(slot.clone()).or_default();
+        if entry.at_ms == state.commands.get(&slot).map_or(0, |command| command.at_ms) {
+            entry.told = false;
+        } else {
+            // Another run of this command got its answer while this one waited: no round is given back.
+            rounds = rounds.max(entry.rounds);
+            at = at.max(entry.at);
         }
-    }
-    store.save(&session, &state);
+        entry.rounds = rounds;
+        entry.at = at;
+        entry.at_ms = crate::store::now_ms().max(entry.at_ms);
+        if let Some(advice) = advised {
+            entry.advice = advice;
+            saved.pending = Some((data["tool_use_id"].as_str().unwrap_or_default().into(), slot, items.len()));
+        }
+    });
     output
 }
 
 /// `ragon advise "<question>"`: one manual consult about the current directory; returns the advice
 /// text or the reason there is none.
 pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
+    let mut env = env.clone();
+    env.note_old_skip();
+    let env = &env;
     let store = Store::new(&env.home);
-    let diff = git_diff(cwd, "HEAD");
-    let user = packet::build(&Inputs { items: &[Item::User(question.to_string())], ledger: "", diff: &diff.text, question, cap_chars: env.cap_chars });
-    let started = Instant::now();
-    let result = consult(env, user);
-    let millis = started.elapsed().as_millis();
+    let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
+        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD").text, question, cap_chars: env.cap_chars,
+    }));
     match result {
         Ok(answer) => {
             store.record_call("manual", "manual", 1, "answered", millis);

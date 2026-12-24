@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import filecmp
 import http.client
 import json
 import os
@@ -13,7 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -21,6 +22,8 @@ from dreamference import __version__
 from dreamference.admin.jobs import OPEN_STATES, AdminJobs
 from dreamference.admin.root_ticket import RootTicket
 from dreamference.admin.root_ticket_error import RootTicketError
+from dreamference.admin.update_generations import CODES, MANUAL, VERB, UpdateGenerations
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_reboot_record import NodeRebootRecord
@@ -51,7 +54,24 @@ ADMIN_STATE_REL: Final[str] = ".local/share/dreamference/admin"
 UPDATE_STATUS_FILE: Final[str] = "update-status.json"
 UPDATE_ROLL_FILE: Final[str] = "update-roll.json"
 UPDATE_PREV_FILE: Final[str] = "update-previous.json"
+# Written before an update touches the installed programs and removed once it has returned: found at
+# the next start, it names an update that was cut off (a forced reboot, a stopped job).
+UPDATE_PENDING_FILE: Final[str] = "update-pending.json"
+# Not "run the update again": `ragon update` replaces `ragon` first and then calls itself current,
+# whatever the programs beside it are.
+UPDATE_LOST_DETAIL: Final[str] = (
+    "The update was cut off and the copies it kept cannot be found, so it cannot be undone."
+    " Install Ragon again on this node."
+)
+# While the update stays pending: the installers remove its mark (install.sh).
+UPDATE_COPY_GONE: Final[str] = (
+    " A program that was kept to go back to is gone. Install Ragon again on this node with its"
+    " installer; updates work again after that."
+)
+UPDATE_LOCK_FILE: Final[str] = ".update.lock"
 ROLLBACK_SUFFIX: Final[str] = ".rollback"
+KEPT_SUFFIX: Final[str] = ".keep"
+WINDOWS: Final[str] = "nt"
 # The programs `ragon update` replaces beside `ragon`: a rollback that restored only `ragon` would leave
 # these on the newer release (the bundled Codex host in particular is version-locked to the launcher).
 SIBLING_BINARIES: Final[tuple[str, ...]] = (
@@ -64,6 +84,9 @@ SIBLING_BINARIES: Final[tuple[str, ...]] = (
     "ragon-code",
     "ragon-docs",
     "ragon-signal",
+    "ragon-node-monitor",
+    "ragon-rescue",
+    "ragon-primary-watchdog",
 )
 # A remote update runs as an Operation (HTTP 202); it is polled to a terminal state.
 OPERATION_POLL_S: Final[float] = 2.0
@@ -75,7 +98,8 @@ OPERATION_FAILED: Final[frozenset[str]] = frozenset(
 SUMS_ASSET: Final[str] = "SHA256SUMS"
 SIG_ASSET: Final[str] = "SHA256SUMS.sig"
 HTTP_TIMEOUT_S: Final[int] = 20
-CLI_TIMEOUT_S: Final[int] = 120
+# Allow slow bundle downloads while leaving time for recovery before the remote poll expires.
+CLI_TIMEOUT_S: Final[int] = 20 * 60
 PRIVATE_DIR_MODE: Final[int] = 0o700
 PRIVATE_FILE_MODE: Final[int] = 0o600
 EXEC_FILE_MODE: Final[int] = 0o755
@@ -93,6 +117,16 @@ RESTART_GROUP_UNITS: Final[dict[str, tuple[str, ...]]] = {
     "bridges": ("ragon-chat.service",),
 }
 RESTART_GROUPS: Final[tuple[str, ...]] = ("server", "web", "bridges")
+# The units that run an installed program: one that started before an undo runs the newer release.
+PROGRAM_UNITS: Final[tuple[str, ...]] = (
+    "ragon-web.service",
+    "ragon-app-server.service",
+    "ragon-chat.service",
+    "ragon-automations.service",
+    "ragon-node-monitor.service",
+)
+UNIT_STARTED: Final[str] = "ExecMainStartTimestampMonotonic"
+MICROSECONDS: Final[int] = 1_000_000
 
 
 class AdminUpdatePowerActions:
@@ -147,6 +181,8 @@ class AdminUpdatePowerActions:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(json.dumps(dict(payload), indent=2) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
             tmp.replace(path)
         except Exception:
             with contextlib.suppress(OSError):
@@ -268,6 +304,8 @@ class AdminUpdatePowerActions:
                 staging.unlink()
             return None
         siblings = cls._stash_siblings(binary_path)
+        if any(n not in siblings and binary_path.with_name(n).is_file() for n in SIBLING_BINARIES):
+            return None
         with contextlib.suppress(OSError):
             cls._write_state_json(
                 UPDATE_PREV_FILE,
@@ -326,37 +364,226 @@ class AdminUpdatePowerActions:
                 failed.append(str(name))
         return failed
 
-    @classmethod
-    def _set_aside_backup(cls, binary_path: Path) -> tuple[Path, Path, dict[str, Any]] | None:
-        """Moves the recorded rollback backup aside while an update may replace it."""
-        prior = cls._read_state_json(UPDATE_PREV_FILE)
-        backup = Path(str(prior.get("backupPath") or ""))
-        if not str(prior.get("backupPath") or "") or not backup.is_file():
-            return None
-        kept = backup.with_name(f"{backup.name}.keep")
-        try:
-            backup.replace(kept)
-        except OSError:
-            return None
-        return backup, kept, prior
+    @staticmethod
+    def _backup_files(record: Mapping[str, Any]) -> list[Path]:
+        """The backups a rollback record names: `ragon` first, then the programs beside it."""
+        siblings = record.get("siblings")
+        named = [
+            record.get("backupPath"),
+            *(siblings.values() if isinstance(siblings, dict) else ()),
+        ]
+        return [Path(str(name)) for name in named if name]
 
     @classmethod
-    def _settle_aside_backup(
-        cls, aside: tuple[Path, Path, dict[str, Any]] | None, *, keep_new: bool
-    ) -> None:
+    def _set_aside_backup(cls, prior: Mapping[str, Any]) -> bool:
+        """Moves the recorded rollback backups aside while an update may replace them."""
+        if not prior.get("backupPath") or not Path(str(prior["backupPath"])).is_file():
+            return False
+        try:
+            for backup in cls._backup_files(prior):
+                if backup.is_file():
+                    backup.replace(backup.with_name(backup.name + KEPT_SUFFIX))
+        except OSError:
+            return False
+        return True
+
+    @classmethod
+    def _settle_aside_backup(cls, prior: Mapping[str, Any], *, keep_new: bool) -> None:
         """An update that changed nothing leaves the older release as the rollback target."""
-        if aside is None:
+        pairs = [(b, b.with_name(b.name + KEPT_SUFFIX)) for b in cls._backup_files(prior)]
+        pairs = [(backup, kept) for backup, kept in pairs if kept.is_file()]
+        if not pairs:
             return
-        backup, kept, prior = aside
         with contextlib.suppress(OSError):
-            if keep_new and backup.is_file():
-                kept.unlink()
+            if keep_new and pairs[0][0].is_file():
+                for _, kept in pairs:
+                    kept.unlink()
                 return
-            kept.replace(backup)
+            for backup, kept in pairs:
+                kept.replace(backup)
             cls._write_state_json(UPDATE_PREV_FILE, prior)
 
+    # ---- an update that was cut off (RQ-30.2) ----------------------------------------------
+
     @classmethod
-    def _invoke_ragon_update(cls, binary: str) -> tuple[bool, str]:
+    @contextlib.contextmanager
+    def _update_lock(cls) -> Iterator[int | None]:
+        """Holds this node's update lock; yields its descriptor, or None while another holds it.
+
+        `ragon update` inherits the descriptor, so the lock stays held for as long as it runs,
+        whatever happens to this process.
+        """
+        folder = cls._admin_state_dir()
+        folder.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+        fd = os.open(folder / UPDATE_LOCK_FILE, os.O_RDWR | os.O_CREAT, PRIVATE_FILE_MODE)
+        with os.fdopen(fd, "r+") as handle:
+            try:
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                yield None
+                return
+            try:
+                yield handle.fileno()
+            finally:
+                FileLock.unlock(handle)
+
+    @classmethod
+    def undo_cut_off_update(cls) -> str | None:
+        """Undoes an update a restart of the node cut off; called when a service of it starts.
+
+        Returns:
+            Optional[str]: What was done, for the caller's log; None when there was nothing to do
+                or an update runs now.
+        """
+        if not (cls._admin_state_dir() / UPDATE_PENDING_FILE).is_file():
+            return None
+        with cls._update_lock() as held:
+            done = None if held is None else cls._undo_locked(restart=True)
+            return None if done is None else str(done["summary"])
+
+    @classmethod
+    def _undo_locked(cls, *, restart: bool, failure: str = "") -> dict[str, Any] | None:
+        """Puts the kept programs back after a failed or cut-off update; call it under the lock.
+
+        Args:
+            restart: Restart every program unit that runs. Else only those that started since the
+                update began, which may run the new program.
+            failure: What the update said when it failed; empty for one that was cut off.
+
+        Returns:
+            Optional[Dict[str, Any]]: None without a mark. Else an answer: `ok` is false when the
+                programs were not put back (the mark stays while a later try can still do it),
+                `fields.changed` says whether they were.
+        """
+        marker = cls._admin_state_dir() / UPDATE_PENDING_FILE
+        # Where whole versions are kept, their record finishes a cut-off update; the copies stay as they are.
+        if not marker.is_file() or UpdateGenerations.offer() is not None:
+            return None
+        pending = cls._read_state_json(UPDATE_PENDING_FILE)
+        prior = pending.get("prior")
+        kept = cls._read_state_json(UPDATE_PREV_FILE)
+        version = str(pending.get("version") or "")
+        ok, changed = True, False
+        retry = False
+        detail = failure or "The update was cut off before it changed anything."
+        if not pending or (
+            pending.get("installing") is True
+            and not (pending.get("stashed") is True and cls._names_a_copy(kept))
+        ):
+            ok = False
+            detail = UPDATE_LOST_DETAIL
+        elif pending.get("installing") is True and cls._programs_differ(kept):
+            answer = cls._local_rollback(record_status=False)
+            if answer["ok"] is not True:
+                ok, retry = False, True
+                reason = failure or "The update was cut off."
+                detail = f"{reason} The update is not undone yet. {answer['summary']}{cls._way_out(kept)}"
+            else:
+                changed = True
+                reason = (
+                    f"{failure} The update was undone"
+                    if failure
+                    else "The update was cut off and undone"
+                )
+                detail = f"{reason}: this node is back on {version}."
+                cls._restart_program_units(
+                    PROGRAM_UNITS if restart else cls._units_started_since(pending.get("at"))
+                )
+        if ok:
+            if pending.get("installing") is True:
+                # Once the programs match, a restart must only settle the older backups.
+                cls._write_state_json(UPDATE_PENDING_FILE, {**pending, "installing": False})
+            cls._settle_aside_backup(prior if isinstance(prior, dict) else {}, keep_new=False)
+        installed = version if ok else cls._installed_version()
+        cls._write_state_json(
+            UPDATE_STATUS_FILE,
+            {
+                "ok": False,
+                "state": "failed",
+                "detail": detail,
+                "previousVersion": version,
+                "version": installed,
+                "at": int(time.time()),
+            },
+        )
+        if retry:
+            return {**cls._refused(detail, code="unavailable"), "fields": {"version": installed}}
+        marker.unlink(missing_ok=True)
+        return {"ok": ok, "summary": detail, "fields": {"version": installed, "changed": changed}}
+
+    @classmethod
+    def _way_out(cls, kept: Mapping[str, Any]) -> str:
+        """What to do when a kept program is gone, so that no later try can undo the update."""
+        return "" if all(copy.is_file() for copy in cls._backup_files(kept)) else UPDATE_COPY_GONE
+
+    @staticmethod
+    def _names_a_copy(kept: Mapping[str, Any]) -> bool:
+        """Whether the kept record says which program was copied where; a lost record does not."""
+        return all(
+            isinstance(path, str) and Path(path).name
+            for path in (kept.get("binaryPath"), kept.get("backupPath"))
+        )
+
+    @staticmethod
+    def _programs_differ(kept: Mapping[str, Any]) -> bool:
+        """Whether an installed program is not the one kept before the update."""
+        target = Path(str(kept.get("binaryPath") or ""))
+        siblings = kept.get("siblings")
+        named = {target.name: kept.get("backupPath")}
+        named.update(siblings if isinstance(siblings, dict) else {})
+        try:
+            return any(
+                not filecmp.cmp(target.with_name(str(name)), str(backup), shallow=False)
+                for name, backup in named.items()
+            )
+        except OSError:
+            return True
+
+    @classmethod
+    def _units_started_since(cls, since: object) -> list[str]:
+        """The program units whose program started at `since` (Unix time) or later."""
+        if not isinstance(since, int):
+            return []
+        try:
+            said = subprocess.run(
+                ["systemctl", "--user", "show", f"--property=Id,{UNIT_STARTED}", *PROGRAM_UNITS],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+        boot = time.time() - time.monotonic()  # systemd counts from there
+        found = []
+        for block in said.split("\n\n"):
+            fields = dict(line.partition("=")[::2] for line in block.splitlines())
+            at = fields.get(UNIT_STARTED, "")
+            if at.isdecimal() and int(at) and boot + int(at) / MICROSECONDS >= since:
+                found.append(fields.get("Id", ""))
+        return [unit for unit in PROGRAM_UNITS if unit in found]
+
+    @classmethod
+    def _restart_program_units(cls, units: Sequence[str]) -> None:
+        """Restarts those of `units` that run now, without waiting; a stopped one stays so."""
+        if cls.SERVICE_RESTART is not None:
+            for unit in units:
+                cls.SERVICE_RESTART(unit)
+            return
+        if not units:
+            return
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                ["systemctl", "--user", "--no-block", "try-restart", *units],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+
+    @classmethod
+    def _invoke_ragon_update(cls, binary: str, lock: int | None = None) -> tuple[bool, str]:
         if cls.UPDATE_RUNNER is not None:
             return cls.UPDATE_RUNNER(binary)
         try:
@@ -367,6 +594,7 @@ class AdminUpdatePowerActions:
                 text=True,
                 timeout=CLI_TIMEOUT_S,
                 check=False,
+                pass_fds=() if lock is None or os.name == WINDOWS else (lock,),
             )
         except OSError:
             return False, "Ragon binary is unavailable on this node."
@@ -381,14 +609,64 @@ class AdminUpdatePowerActions:
     def update_run(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`update.run`: runs `ragon update` locally and records status for dashboard alerts."""
         del inputs
+        with cls._update_lock() as held:
+            if held is None:
+                return cls._refused("An update is running on this node.", code="busy")
+            undone = cls._undo_locked(restart=False)
+            if undone is not None and undone["ok"] is not True:
+                return undone
+            return cls._update_locked(held)
+
+    @classmethod
+    def _update_locked(cls, lock: int) -> dict[str, Any]:
         binary = cls._ragon_executable()
         prev_ver = cls._installed_version()
-        aside = cls._set_aside_backup(Path(binary))
-        cls._stash_current_binary(Path(binary), prev_ver)
-        ok, summary = cls._invoke_ragon_update(binary)
+        if UpdateGenerations.offer() is not None:
+            # `ragon update` keeps the previous version itself, so nothing is copied here.
+            ok, summary = cls._invoke_ragon_update(binary, lock)
+            return cls._updated(ok, summary, prev_ver)
+        prior = cls._read_state_json(UPDATE_PREV_FILE)
+        pending: dict[str, Any] = {"version": prev_ver, "prior": prior, "at": int(time.time())}
+        try:
+            cls._write_state_json(UPDATE_PENDING_FILE, pending)
+            cls._set_aside_backup(prior)
+            stashed = cls._stash_current_binary(Path(binary), prev_ver) is not None
+            if not stashed and Path(binary).is_file():
+                cls._settle_aside_backup(prior, keep_new=False)
+                (cls._admin_state_dir() / UPDATE_PENDING_FILE).unlink(missing_ok=True)
+                return cls._refused(
+                    "The installed version could not be kept (is the disk full?),"
+                    " so an update that is cut off could not be undone. Nothing was changed."
+                )
+            cls._write_state_json(
+                UPDATE_PENDING_FILE, {**pending, "installing": True, "stashed": stashed}
+            )
+        except OSError:
+            return cls._refused("Could not write the update's record; nothing was changed.")
+        ok, summary = cls._invoke_ragon_update(binary, lock)
+        if not ok and stashed:
+            undone = cls._undo_locked(restart=False, failure=summary)
+            if undone is not None:
+                return {
+                    **undone,
+                    "ok": False,
+                    "fields": {
+                        "previousVersion": prev_ver,
+                        "version": undone["fields"]["version"],
+                        "changed": False,
+                        "restartNeeded": [],
+                    },
+                }
+        (cls._admin_state_dir() / UPDATE_PENDING_FILE).unlink(missing_ok=True)
+        answer = cls._updated(ok, summary, prev_ver)
+        cls._settle_aside_backup(prior, keep_new=answer["fields"]["changed"])
+        return answer
+
+    @classmethod
+    def _updated(cls, ok: bool, summary: str, prev_ver: str) -> dict[str, Any]:
+        """Records how an update ended, for the dashboard, and answers it."""
         new_ver = cls._installed_version() if ok else prev_ver
         changed = ok and new_ver != prev_ver
-        cls._settle_aside_backup(aside, keep_new=changed)
         restart_needed = list(RESTART_GROUPS) if ok else []
         cls._write_state_json(
             UPDATE_STATUS_FILE,
@@ -508,7 +786,12 @@ class AdminUpdatePowerActions:
             return {"ok": True, "summary": f"Node {node_id} updated.", "fields": fields}
         err = body.get("error")
         msg = err.get("message") if isinstance(err, dict) else None
-        return {"ok": False, "summary": str(msg or f"Node {node_id} answered HTTP {status}.")}
+        code = err.get("code") if isinstance(err, dict) else None
+        return {
+            "ok": False,
+            "summary": str(msg or f"Node {node_id} answered HTTP {status}."),
+            **({"refused": code} if code in CODES else {}),
+        }
 
     @classmethod
     def _await_operation(
@@ -610,7 +893,23 @@ class AdminUpdatePowerActions:
         }
 
     @classmethod
-    def _local_rollback(cls) -> dict[str, Any]:
+    def _own_rollback(cls, inputs: Mapping[str, Any], targets: list[str]) -> dict[str, Any]:
+        with cls._update_lock() as held:
+            if held is None:
+                return cls._refused("An update is running on this node.", code="busy")
+            refusal = UpdateGenerations.refusal(inputs, targets, NodeIdentity.read() or "")
+            if refusal is not None:
+                return cls._refused(refusal[1], code=refusal[0])
+            if inputs.get("previous"):
+                return cls._generation_rollback(str(inputs["previous"]))
+            undone = cls._undo_locked(restart=True)
+            # Undoing a cut-off update is the way back that was asked for, not one version more.
+            if undone is not None and (undone["ok"] is not True or undone["fields"]["changed"]):
+                return undone
+            return cls._local_rollback()
+
+    @classmethod
+    def _local_rollback(cls, *, record_status: bool = True) -> dict[str, Any]:
         prev = cls._read_state_json(UPDATE_PREV_FILE)
         backup = Path(str(prev.get("backupPath") or ""))
         target = Path(str(prev.get("binaryPath") or cls._ragon_executable()))
@@ -639,16 +938,17 @@ class AdminUpdatePowerActions:
                 "fields": {},
             }
         restored_ver = str(prev.get("previousVersion") or cls._installed_version())
-        cls._write_state_json(
-            UPDATE_STATUS_FILE,
-            {
-                "ok": True,
-                "state": "ok",
-                "detail": "",
-                "version": restored_ver,
-                "at": int(time.time()),
-            },
-        )
+        if record_status:
+            cls._write_state_json(
+                UPDATE_STATUS_FILE,
+                {
+                    "ok": True,
+                    "state": "ok",
+                    "detail": "",
+                    "version": restored_ver,
+                    "at": int(time.time()),
+                },
+            )
         return {
             "ok": True,
             "summary": f"Rolled back to {restored_ver}.",
@@ -656,24 +956,82 @@ class AdminUpdatePowerActions:
         }
 
     @classmethod
-    def update_rollback(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
-        """`update.rollback`: restores the previous binary release in reverse roll order."""
+    def _unchanged(cls, message: str, code: str) -> dict[str, Any]:
+        """A refusal before the rollback began, so the installed version is the same."""
+        return {**cls._refused(message, code=code), "fields": {"changed": False}}
+
+    @classmethod
+    def _generation_rollback(cls, previous: str) -> dict[str, Any]:
+        """Starts the confirmed rollback through the root helper, in a unit of its own, and waits.
+
+        `ragon-rescue` checks everything again under its own lock, so only its answer for this job says
+        how the rollback ended. If this process is stopped before that, `AdminJobs.interrupt` asks.
+        """
+        from dreamference.admin.runner import AdminRunner
+        from dreamference.vllm_server.host_root_helper import HostRootHelper
+
+        if not UpdateGenerations.helper_can(HostRootHelper.status()):
+            return cls._unchanged(
+                "The root helper of this node cannot start it. Run on the node:"
+                f" {UpdateGenerations.command()}",
+                code=MANUAL,
+            )
+        why = UpdateGenerations.why_not()
+        if why is not None:
+            return cls._unchanged(why, code="unavailable")
+        job = AdminRunner.current_job()
+        if job is None:
+            return cls._unchanged("A rollback runs only as an Admin job.", code="not_long")
+        try:
+            ok, summary = cls._call_helper(VERB, [previous], job)
+        except RootTicketError:
+            return cls._unchanged("The key that signs root tickets cannot be used.", code="ticket")
+        if ok:
+            return UpdateGenerations.wait(job)
+        return {
+            "ok": False,
+            "summary": summary or "The root helper refused the rollback.",
+            "fields": {"changed": False},
+        }
+
+    @classmethod
+    def _rollback_targets(cls, inputs: Mapping[str, Any], own: str) -> list[str]:
         raw_nodes = inputs.get("nodes")
-        own = NodeIdentity.read() or ""
         if isinstance(raw_nodes, list) and raw_nodes:
-            targets = [str(item).strip() for item in raw_nodes if str(item).strip()]
-        else:
-            last_roll = cls._read_state_json(UPDATE_ROLL_FILE).get("nodes")
-            if isinstance(last_roll, list) and last_roll:
-                targets = [str(item) for item in reversed(last_roll) if str(item)]
-            else:
-                targets = [own] if own else []
+            return [str(item).strip() for item in raw_nodes if str(item).strip()]
+        last_roll = cls._read_state_json(UPDATE_ROLL_FILE).get("nodes")
+        if isinstance(last_roll, list) and last_roll:
+            return [str(item) for item in reversed(last_roll) if str(item)]
+        return [own] if own else []
+
+    @classmethod
+    def rollback_refusal(cls, inputs: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Why this node does not take an `update.rollback`; asked before its job starts, too."""
+        own = NodeIdentity.read() or ""
+        refusal = UpdateGenerations.refusal(inputs, cls._rollback_targets(inputs, own), own)
+        return None if refusal is None else cls._unchanged(refusal[1], code=refusal[0])
+
+    @classmethod
+    def update_rollback(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`update.rollback`: back to the kept version, or the previous programs in reverse roll order.
+
+        A machine that keeps whole versions takes only a confirmed request for itself alone.
+        """
+        own = NodeIdentity.read() or ""
+        targets = cls._rollback_targets(inputs, own)
         if not targets:
             return cls._refused("No nodes recorded for rollback.", code="unavailable")
+        # Before the first node changes, and not only when this node's turn comes.
+        refused = cls.rollback_refusal(inputs)
+        if refused is not None:
+            return refused
+        if inputs.get("previous"):
+            # For this node alone, and in the words of `ragon-rescue`.
+            return cls._own_rollback(inputs, targets)
         rows: list[dict[str, Any]] = []
         for nid in targets:
             ans = (
-                cls._local_rollback()
+                cls._own_rollback(inputs, targets)
                 if nid == own
                 else cls._call_remote_update(nid, "updates:rollback", {"nodes": [nid]})
             )
@@ -694,6 +1052,7 @@ class AdminUpdatePowerActions:
                     "ok": False,
                     "summary": f"Rollback stopped on {nid}: {ans.get('summary')}",
                     "fields": {"items": rows, "stoppedOn": nid},
+                    **({"refused": ans["refused"]} if ans.get("refused") else {}),
                 }
         return {
             "ok": True,
@@ -741,15 +1100,45 @@ class AdminUpdatePowerActions:
 
     @classmethod
     def _other_job_running(cls) -> bool:
+        return bool(cls._other_jobs())
+
+    @classmethod
+    def _other_jobs(cls) -> list[str]:
+        """The actions of the jobs open on this node, this one's own job left out."""
         jobs_root = AdminJobs.state_dir() / "admin-jobs"
         if not jobs_root.is_dir():
-            return False
+            return []
         current_job = os.environ.get("RAGON_ADMIN_JOB_ID", "")
         try:
             entries = list(jobs_root.iterdir())
         except OSError:
-            return False
-        return any(cls._job_entry_is_open(entry, current_job) for entry in entries)
+            return []
+        return [
+            str((AdminJobs.read(entry.name) or {}).get("action") or "An Admin job")
+            for entry in entries
+            if cls._job_entry_is_open(entry, current_job)
+        ]
+
+    @classmethod
+    def _call_helper(
+        cls, verb: str, args: list[str], job: str, node: str | None = None
+    ) -> tuple[bool, str]:
+        """Runs one ticketed verb of the root helper; `job` names the ticket outside an Admin job.
+
+        Raises:
+            RootTicketError: This node has no key that signs a ticket.
+        """
+        from dreamference.node.move_primary import MovePrimary
+
+        ticket = RootTicket.issue(
+            str(MovePrimary.paths()["ticketKey"]),
+            os.environ.get("RAGON_ADMIN_JOB_ID") or job,
+            node or NodeIdentity.read() or "",
+            verb,
+            args,
+        )
+        proc = RootTicket.call(verb, args, ticket)
+        return proc.returncode == 0, (proc.stderr or proc.stdout or "").strip()
 
     @classmethod
     def _execute_power(
@@ -760,9 +1149,11 @@ class AdminUpdatePowerActions:
         if not target or (own and target != own):
             return cls._refused("Target node name does not match this node.")
         force = inputs.get("force") is True
-        if not force and cls._other_job_running():
+        running = [] if force else cls._other_jobs()
+        if running:
             return cls._refused(
-                "Another Admin job is running on this node; pass force=true to proceed.",
+                f"Running on this node, and stopped by a {reason}: {', '.join(running)}."
+                " Pass force=true to proceed.",
                 code="busy",
             )
         NodeRebootRecord.record(reason)
@@ -775,20 +1166,13 @@ class AdminUpdatePowerActions:
                 "summary": summary,
                 "fields": {"node": node_id, "action": reason, "force": force, "changed": ok},
             }
-        from dreamference.node.move_primary import MovePrimary
-
-        ticket_key = MovePrimary.paths()["ticketKey"]
-        job_id = os.environ.get("RAGON_ADMIN_JOB_ID") or f"pwr-{secrets.token_hex(8)}"
         try:
-            ticket = RootTicket.issue(str(ticket_key), job_id, node_id, "power", args)
+            ok, detail = cls._call_helper("power", args, f"pwr-{secrets.token_hex(8)}", node_id)
         except RootTicketError:
             return cls._refused(
                 "This node lacks the admin-ticket signing key required for root power commands.",
                 code="ticket",
             )
-        proc = RootTicket.call("power", args, ticket)
-        ok = proc.returncode == 0
-        detail = (proc.stderr or proc.stdout or "").strip()
         summary = detail or (f"Node {reason} initiated." if ok else f"Node {reason} refused.")
         return {
             "ok": ok,

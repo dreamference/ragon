@@ -2,6 +2,7 @@
 
 import json
 import runpy
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -368,6 +369,34 @@ def test_rust_cli_rejects_bad_reports_without_partial_output(tmp_path, replaceme
     assert message in result.stderr
 
 
+def test_rust_shared_test_code_outside_src_is_not_counted(tmp_path):
+    """`#[path = "../test_home.rs"]` is recorded as `src/../test_home.rs`, outside `src/`."""
+    write_rust_reports(tmp_path, "ragon-rs")
+    (tmp_path / "ragon-airgapped.json").write_text(
+        llvm_report("ragon-rs/airgapped/src/lib.rs", "ragon-rs/airgapped/src/../test_home.rs")
+    )
+    output = subprocess.check_output([*TABLE, "--rust-json", tmp_path], text=True).splitlines()
+    assert "rust:ragon-airgapped\t1\t6/10 (60.0%)\t5/8 (62.5%)\tunknown" in output
+
+
+def test_the_recorded_rust_run_shows_every_recorded_crate(tmp_path):
+    """`tests/coverage/rust/`: a `cargo llvm-cov` run of every crate's own tests.
+
+    A crate added after the recording gets a stand-in here, so adding one needs no new recording.
+    """
+    recorded = ROOT / "tests/coverage/rust"
+    write_rust_reports(tmp_path, "ragon-rs")
+    shutil.copytree(recorded, tmp_path, dirs_exist_ok=True)
+    output = subprocess.check_output([*TABLE, "--rust-json", tmp_path], text=True).splitlines()
+    rows = {line.split("\t")[0]: line.split("\t")[1:4] for line in output}
+    names = [report.stem for report in recorded.glob("*.json")]
+    assert len(names) >= 33
+    for name in names:
+        files, lines, regions = rows[f"rust:{name}"]
+        assert int(files) > 0
+        assert "%" in lines and "%" in regions, name
+
+
 def test_rust_only_table_and_json_with_windows_source_root(tmp_path):
     source_root = r"C:\work\ragon-rs"
     measured = write_rust_reports(tmp_path, source_root)
@@ -397,6 +426,7 @@ def test_rust_only_table_and_json_with_windows_source_root(tmp_path):
         "rust:ragon-node-locator",
         "rust:ragon-remote-node",
         "rust:ragon-safegit",
+        "rust:ragon-update-rollback",
         "rust:ragon-web-server",
     }
     launcher = components["rust:ragon-launcher"]
@@ -436,6 +466,22 @@ def test_recorded_mutation_scores_are_per_component():
         "sample": 4,
         "score": 0.75,
     }
+
+
+def test_the_recorded_mutation_runs_score_each_security_component():
+    """`tests/coverage/mutation_security.json`: real runs, unlike the synthetic sample."""
+    recorded = ROOT / "tests/coverage/mutation_security.json"
+    output = subprocess.check_output([*TABLE, "--mutation-json", recorded, "--json"], text=True)
+    rows = {row["id"]: row["mutation"] for row in json.loads(output)["components"]}
+    for name, scope in (
+        ("py:sandbox", "full"),
+        ("rust:ragon-airgapped", "full"),
+        ("rust:ragon-launcher:update", "sample"),
+        ("ts:desktop-ui:signin", "full"),
+    ):
+        assert rows[name]["scope"] == scope
+        assert rows[name]["killed"] > 0
+        assert 0 < rows[name]["score"] < 1, name
 
 
 def test_mutation_only_distinguishes_empty_from_missing(tmp_path):
@@ -743,3 +789,26 @@ def test_cargo_mutants_reject_incomplete_or_inconsistent_runs(tmp_path, fields):
     result = normalized_run(tmp_path, {"rust:ragon-airgapped": native})
     assert result.returncode == 2
     assert not result.stdout
+
+
+@pytest.mark.parametrize(
+    ("metric", "with_python", "heading"),
+    [
+        ("regions", False, "TypeScript branches / Rust regions"),
+        ("regions", True, "Python and TypeScript branches / Rust regions"),
+        ("branches", False, "Branches"),
+    ],
+)
+def test_heading_names_the_metric_of_the_typescript_rows(tmp_path, metric, with_python, heading):
+    write_rust_reports(tmp_path, "ragon-rs")
+    counts = {"lines": {"total": 20, "covered": 15}, "branches": {"total": 6, "covered": 3}}
+    summary = tmp_path / "typescript" / "coverage-summary.json"
+    summary.parent.mkdir()
+    summary.write_text(json.dumps({"total": counts, "/work/desktop/ui/src/a.ts": counts}))
+    command = [*TABLE, "--rust-json", tmp_path, "--rust-metric", metric]
+    command += ["--ts-json", f"ts:desktop-ui={summary}"]
+    if with_python:
+        command += ["--python-json", FIXTURE]
+    table = subprocess.check_output(command, text=True).splitlines()
+    assert table[0].split("\t")[3] == f"{heading} (covered/total)"
+    assert "ts:desktop-ui\t1\t15/20 (75.0%)\t3/6 (50.0%)\tunknown" in table

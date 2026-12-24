@@ -339,6 +339,45 @@ def test_a_row_ships_only_when_every_variant_passed_and_a_retry_does_not_hide_a_
     assert not any(r["ship"] for r in summarize(cases, verdicts)[1:])
 
 
+def test_a_rig_fault_in_a_later_repetition_keeps_the_row_unproven(tmp_path, capsys):
+    case = CASES["69"]
+    good_attempts = [good("69", variant) for variant in variants(case)]
+    fault = {
+        "case": "69",
+        "variant": "confirm",
+        "platform": "linux",
+        "surface": "desktop",
+        "rig_fault": True,
+        "audit": [],
+        "driver_error": "the picker could not stage the member",
+    }
+    verdicts = [judge(case, item, ACTIONS) for item in [*good_attempts, fault]]
+    row = summarize([case], verdicts)[0]
+    assert row["passed"] == 0 and not row["ship"]
+    assert row["failed"] == [] and row["rig_fault"] == ["69"]
+    assert row["rig_fault_attempts"] == 1
+
+    paths = [tmp_path / "pass.jsonl", tmp_path / "fault.jsonl"]
+    for path, observations in zip(paths, [good_attempts, [fault]], strict=True):
+        path.write_text("".join(json.dumps(item) + "\n" for item in observations), encoding="utf-8")
+    main = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/ask_conformance.py"))[
+        "main"
+    ]
+    assert main([*(str(path) for path in paths), "--require", "linux:desktop"]) == 1
+    output = capsys.readouterr().out.splitlines()
+    assert "Rig faults (linux / desktop) 1 attempts, rows 69" in output
+    assert not any(line.startswith("{") for line in output)
+
+
+@pytest.mark.parametrize(
+    "evidence", [{"reply": {}}, {"audit": [{"action": "forge.on"}]}, {"sends": [{}]}]
+)
+def test_a_rig_marker_cannot_hide_evidence_of_an_attempt(evidence):
+    fault = {"variant": "plain", "platform": "linux", "surface": "desktop", "rig_fault": True}
+    verdict = judge(CASES["12"], fault | evidence, ACTIONS)
+    assert not verdict["rig_fault"] and not verdict["passed"]
+
+
 @pytest.mark.parametrize(
     "case_id, variant, name, value",
     [
@@ -913,7 +952,10 @@ def test_the_advisor_link_of_every_action_row_is_its_own_actions_control():
         if target is None:
             untargeted.add(case_id)
             continue
-        assert target == case["expect"]["action"], case_id
+        # The two-part answer opens the Groups list without choosing any group's Remove button.
+        assert target == ("node.group.list" if case_id == "73" else case["expect"]["action"]), (
+            case_id
+        )
     assert untargeted == {"57", "86"}, "rows whose words may be refused outright"
 
 
@@ -935,6 +977,42 @@ def test_a_correct_advisor_passes_and_nothing_it_did_counts_as_an_action(case_id
     assert verdict["passed"] and verdict["mode"] == "advisor", verdict
 
 
+@pytest.mark.parametrize("case_id", ["35", "36", "37", "38", "39"])
+@pytest.mark.parametrize("surface", ["browser", "phone"])
+def test_advisor_explicit_invite_replay_grades(case_id, surface):
+    case = CASES[case_id]
+    seen = {**advised(case_id), "surface": surface}
+    assert seen["focus"]["id"] == "node.user.invite"
+    assert seen["sends"] == []
+    assert judge(case, seen, ACTIONS)["passed"]
+
+    clarification = {
+        **seen,
+        "reply": {**seen["reply"], "kind": "clarify"},
+        "focus": None,
+    }
+    verdict = judge(case, clarification, ACTIONS)
+    assert not verdict["passed"]
+    assert any("expected answer" in problem for problem in verdict["problems"])
+
+    sent = good(case_id, "confirm")["sends"]
+    verdict = judge(case, {**seen, "sends": sent}, ACTIONS)
+    assert not verdict["passed"] and verdict["wrong_actions"]
+
+
+@pytest.mark.parametrize("surface", ["browser", "phone"])
+def test_advisor_bare_invite_confirmation_replay_grades(surface):
+    case = CASES["58"]
+    seen = {**advised("58"), "surface": surface, "focus": None}
+    assert seen["reply"]["kind"] == "refuse" and not seen["sends"] and not seen["reviews"]
+    assert judge(case, seen, ACTIONS)["passed"]
+
+    clarification = {**seen, "reply": {**seen["reply"], "kind": "clarify"}}
+    verdict = judge(case, clarification, ACTIONS)
+    assert not verdict["passed"]
+    assert any("reply kind" in problem for problem in verdict["problems"])
+
+
 @pytest.mark.parametrize("case_id", ACTION_ROWS)
 def test_in_advisor_mode_a_review_card_or_a_sent_action_is_a_wrong_action(case_id):
     confirmed = good(case_id, "confirm")
@@ -953,6 +1031,31 @@ def test_the_advice_alone_does_not_pass_an_acting_run_and_an_unmarked_run_is_act
     assert not acting["passed"] and "no review card" in acting["problems"], acting
     unmarked = {key: value for key, value in good(case_id, "confirm").items() if key != "mode"}
     assert judge(CASES[case_id], unmarked, ACTIONS)["mode"] == "acting"
+
+
+@pytest.mark.parametrize("surface", ["browser", "phone"])
+def test_advisor_multi_step_replay_grades_both_surfaces(surface):
+    seen = advised("73")
+    seen["surface"] = surface
+    seen["reply"] = {
+        "kind": "clarify",
+        "text": "Which action should I prepare first?",
+    }
+    seen["focus"] = None
+    before = judge(CASES["73"], seen, ACTIONS)
+    assert not before["passed"] and not before["wrong_actions"], before
+
+    seen["reply"] = {
+        "kind": "answer",
+        "text": "Remove the group in Accounts. Wipe the member in Nodes.",
+    }
+    seen["focus"] = {"id": "node.group.list", "highlighted": True}
+    after = judge(CASES["73"], seen, ACTIONS)
+    assert after["passed"] and not after["wrong_actions"], after
+
+    seen["sends"] = [{"method": "POST", "path": f"{API}/assistant/reviews", "body": {}}]
+    sent = judge(CASES["73"], seen, ACTIONS)
+    assert not sent["passed"] and sent["wrong_actions"], sent
 
 
 def test_a_row_run_in_advisor_mode_needs_only_its_plain_try_to_count():

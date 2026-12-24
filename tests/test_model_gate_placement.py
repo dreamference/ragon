@@ -9,16 +9,20 @@ account, no model.
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import shutil
-import struct
+import socket
+import ssl
+import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from test_model_gate_control import Host
 from test_model_gate_session_ws import (
-    CLOSE,
     TEXT,
     AppServer,
     body,
@@ -29,6 +33,8 @@ from test_model_gate_session_ws import (
 
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.vllm_server import model_gate_placement as mgp
+from dreamference.vllm_server import model_gate_relay as relay
+from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
@@ -37,83 +43,6 @@ USERS = {ALICE: "alice", BOB: "bob"}
 KEY = bytes(range(32))
 KEY_HEX = KEY.hex()
 OTHER_KEY = bytes(range(1, 33))
-
-
-def view(node_id, **kw):
-    base = {"primary": False, "up": True, "room": True, "load": 0.0, "models": None}
-    return mgp.View(node_id, **{**base, **kw})
-
-
-def pick(last, nodes, model=None):
-    chosen = mgp.Rule.choose(last, nodes, model)
-    return None if chosen is None else (chosen[0].node_id, chosen[1])
-
-
-# -- the rule (owner ruling S22: the last node used, else the least loaded) ----------------------
-
-
-def test_the_last_node_wins_when_it_can_take_the_session():
-    nodes = [view("P", primary=True), view("S1"), view("S2", load=0.9)]
-    assert pick("S2", nodes) == ("S2", mgp.LAST)
-
-
-def test_the_primary_is_not_preferred_the_least_loaded_node_is():
-    nodes = [view("P", primary=True, load=0.5), view("S1", load=0.25), view("S2", load=0.75)]
-    assert pick(None, nodes) == ("S1", mgp.LEAST_LOADED)
-    # A last node that is down falls to the least loaded, the primary only by load.
-    nodes = [view("P", primary=True, load=0.5), view("S1", up=False), view("S2", load=0.1)]
-    assert pick("S1", nodes) == ("S2", mgp.LEAST_LOADED)
-
-
-def test_a_full_node_is_never_the_least_loaded_pick_but_a_full_last_node_still_wins():
-    nodes = [
-        view("P", primary=True, room=False, load=1.0),
-        view("S1", room=False, load=1.0),
-        view("S2", load=0.8),
-        view("S3", load=0.1, up=False),
-    ]
-    assert pick(None, nodes) == ("S2", mgp.LEAST_LOADED)
-    assert pick("S1", nodes) == ("S1", mgp.LAST)  # the account's threads are there
-    assert mgp.Rule.choose(None, [view("P", primary=True, room=False)]) is None
-
-
-def test_a_node_must_serve_the_model_and_no_node_means_none():
-    nodes = [
-        view("P", primary=True, models=["a"], load=0.5),
-        view("S1", models=["b"]),
-        view("S2", models=["a", "c"], load=0.9),
-    ]
-    assert pick(None, nodes, "a") == ("P", mgp.LEAST_LOADED)
-    assert mgp.Rule.choose(None, nodes, "zzz") is None
-    # A last node that does not serve the model is passed over.
-    assert pick("S1", nodes, "a") == ("P", mgp.LEAST_LOADED)
-    assert mgp.Rule.choose(None, [view("P", primary=True, up=False)]) is None
-
-
-def test_a_node_that_does_not_admit_sessions_is_passed_over_also_as_the_last_node():
-    nodes = [view("P", primary=True, load=0.5), view("S1", admitting=False), view("S2", load=0.9)]
-    assert pick("S1", nodes) == ("P", mgp.LEAST_LOADED)
-
-
-def test_when_no_node_admits_the_same_order_runs_and_the_reason_says_busy():
-    nodes = [view("P", primary=True, admitting=False), view("S1", admitting=False, load=0.5)]
-    assert pick("S1", nodes) == ("S1", mgp.LAST + mgp.BUSY)
-    assert pick(None, nodes) == ("P", mgp.LEAST_LOADED + mgp.BUSY)
-
-
-def test_a_node_below_the_memory_floor_sorts_after_one_above_it_and_unknown_is_not_tight():
-    floor = mgp.MEMORY_FLOOR_MB
-    nodes = [
-        view("A", memory_mb=floor - 1),
-        view("B", memory_mb=floor, load=0.5),
-        view("C", memory_mb=None, load=0.75),
-    ]
-    assert pick(None, nodes) == ("B", mgp.LEAST_LOADED)
-    # Above the floor, memory does not order nodes: load and then the id do.
-    nodes = [view("A", memory_mb=floor * 9, load=0.5), view("B", memory_mb=floor, load=0.25)]
-    assert pick(None, nodes) == ("B", mgp.LEAST_LOADED)
-    nodes = [view("B", memory_mb=floor * 9), view("A", memory_mb=None)]
-    assert pick(None, nodes) == ("A", mgp.LEAST_LOADED)
 
 
 def test_a_status_report_carries_admitting_and_memory_and_an_older_one_admits_with_unknown_memory():
@@ -542,168 +471,66 @@ def test_an_attach_at_the_primary_is_served_by_the_primary_when_it_has_room(tmp_
     head, echoed, primary, secondary = run(go())
     assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"hello")
     assert primary == [(TEXT, b"hello")] and secondary == []
-    # Both nodes are empty: the least loaded by id, and the log says where and why.
-    assert "session placed user=alice node=P reason=least_loaded" in quiet
+    # The primary runs every session, and the log says where and why.
+    assert "session placed user=alice node=P reason=primary" in quiet
 
 
-def test_a_primary_whose_gate_a_run_holds_closed_places_on_the_secondary(tmp_path, quiet):
+@pytest.mark.parametrize("entry", ["P", "S"])
+@pytest.mark.parametrize("state", ["last", "run", "model-down", "certificate"])
+def test_a_session_runs_on_the_primary_whatever_its_state_and_the_last_node_say(
+    tmp_path, quiet, entry, state
+):
+    """Each of these sent a session to the secondary while sessions were placed on nodes."""
+
     async def go():
-        async with cluster(tmp_path) as c:
-            run_record = {"run": "night", "heartbeat": time.time(), "networks": ["10.9.0.0/16"]}
-            (c.nodes["P"]["state"] / "run.json").write_text(json.dumps(run_record))
-            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
-            echoed = await say(reader, writer, b"to S")
+        async with cluster(tmp_path, capacity=1) as c:
+            home = c.nodes["P"]["state"]
+            (home / mgp.LAST_FILE).write_text(json.dumps({"bob": "S"}))
+            c.nodes["P"]["gate"].placement.last = None
+            if state == "run":
+                record = {"run": "night", "heartbeat": time.time(), "networks": ["10.9.0.0/16"]}
+                (home / "run.json").write_text(json.dumps(record))
+            elif state == "model-down":
+                c.model_up["P"] = False
+            elif state == "certificate":
+                c.write_config(capacity=1, ca_file=c.cas["P"])  # the wrong CA for S
+            reader, writer, head = await attach_at(c.nodes[entry], BOB)
+            echoed = await say(reader, writer, b"here")
             writer.close()
             return head, echoed, c.frames("P"), c.frames("S")
 
     head, echoed, primary, secondary = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"to S")
-    assert primary == [] and secondary == [(TEXT, b"to S")]
-    assert "session placed user=alice node=S reason=least_loaded" in quiet
+    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"here")
+    assert primary == [(TEXT, b"here")] and secondary == []
+    via = "" if entry == "P" else " via=S"
+    assert f"session placed user=bob node=P reason=primary{via}" in quiet
 
 
-def test_a_node_whose_model_is_down_is_not_chosen_even_as_the_last_node(tmp_path, quiet):
+@pytest.mark.parametrize(
+    ("rules", "served"),
+    [
+        ({"P": {"reservedUser": "alice"}}, True),  # S takes bob: he may use the installation
+        ({"S": {"accepts": False}}, True),
+        ({"P": {"accepts": False}, "S": {"reservedUser": "alice"}}, False),
+    ],
+)
+def test_only_an_account_the_rules_keep_from_every_node_is_refused(tmp_path, rules, served):
     async def go():
         async with cluster(tmp_path) as c:
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"alice": "S"}))
-            c.nodes["P"]["gate"].placement.last = None
-            c.model_up["S"] = False
-            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
-            echoed = await say(reader, writer, b"to P")
-            writer.close()
-            status = await c.nodes["S"]["gate"].placement.status_now(mgp.Config("S", mgp.SECONDARY))
-            return head, echoed, c.frames("P"), c.frames("S"), status
+            path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
+            path.write_text(json.dumps({**json.loads(path.read_text()), "rules": rules}))
+            if served:
+                reader, writer, head = await attach_at(c.nodes["P"], BOB)
+                await say(reader, writer, b"in")
+                writer.close()
+            else:
+                head = await refused_at(c.nodes["P"], BOB)
+            return head, c.frames("P"), c.frames("S")
 
-    head, echoed, primary, secondary, status = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"to P")
-    assert primary == [(TEXT, b"to P")] and secondary == []
-    assert f"session placed user=alice node=P reason={mgp.LEAST_LOADED}" in quiet
-    assert status["model_up"] is False and status["admitting"] is False
-
-
-def test_when_no_model_is_up_the_last_node_still_takes_the_session_as_busy(tmp_path, quiet):
-    async def go():
-        async with cluster(tmp_path) as c:
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"alice": "S"}))
-            c.nodes["P"]["gate"].placement.last = None
-            c.model_up["P"] = c.model_up["S"] = False
-            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
-            echoed = await say(reader, writer, b"to S")
-            writer.close()
-            return head, echoed, c.frames("S")
-
-    head, echoed, secondary = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"to S")
-    assert secondary == [(TEXT, b"to S")]
-    assert f"session placed user=alice node=S reason={mgp.LAST}{mgp.BUSY}" in quiet
-
-
-def test_an_attach_at_the_secondary_logs_where_the_primary_placed_it_and_why(tmp_path, quiet):
-    async def go():
-        async with cluster(tmp_path) as c:
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"alice": "S"}))
-            c.nodes["P"]["gate"].placement.last = None
-            reader, writer, head = await attach_at(c.nodes["S"], ALICE)
-            echoed = await say(reader, writer, b"stay")
-            writer.close()
-            return head, echoed, c.frames("S")
-
-    head, echoed, secondary = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"stay")
-    assert secondary == [(TEXT, b"stay")]
-    assert "session placed user=alice node=S reason=last via=S" in quiet  # the primary's line
-    assert "session placed user=alice node=S reason=last" in quiet  # the secondary's line
-
-
-def test_a_full_primary_forwards_to_the_secondary_which_gets_no_bearer(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)  # takes the primary's one place
-            await say(first[0], first[1], b"first")
-            reader, writer, head = await attach_at(c.nodes["P"], BOB)
-            echoed = await say(reader, writer, b"second")
-            last = json.loads((c.nodes["P"]["state"] / mgp.LAST_FILE).read_text(encoding="utf-8"))
-            result = (head, echoed, c.frames("P"), c.frames("S"), c.nodes["S"]["app"].heads, last)
-            writer.close()
-            first[1].close()
-            return result
-
-    head, echoed, primary, secondary, heads, last = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"second")
-    assert primary == [(TEXT, b"first")] and secondary == [(TEXT, b"second")]
-    seen = heads[0].lower()
-    assert (
-        b"authorization" not in seen
-        and b"sk-ragon" not in seen
-        and b"ragon-node-ticket" not in seen
-    )
-    assert last == {"alice": "P", "bob": "S"}
-
-
-def test_a_close_code_from_the_secondary_reaches_the_client_through_the_primary(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")
-            reader, writer, _ = await attach_at(c.nodes["P"], BOB)
-            writer.write(frame(TEXT, b"bye", masked=True))
-            await writer.drain()
-            closed = await asyncio.wait_for(read_frame(reader), 5)
-            first[1].close()
-            writer.close()
-            return closed
-
-    opcode, payload = run(go())
-    assert opcode == CLOSE and struct.unpack("!H", payload[:2])[0] == 1011
-
-
-def test_the_last_node_is_kept_across_attaches(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")
-            one = await attach_at(c.nodes["P"], BOB)  # to S: the primary is full
-            await say(one[0], one[1], b"1")
-            one[1].close()
-            first[1].close()
-            await asyncio.sleep(0.2)
-            two = await attach_at(c.nodes["P"], BOB)  # P has room again; bob's last node is S
-            await say(two[0], two[1], b"2")
-            two[1].close()
-            return c.frames("P"), c.frames("S")
-
-    primary, secondary = run(go())
-    assert primary == [(TEXT, b"hold")] and secondary == [(TEXT, b"1"), (TEXT, b"2")]
-
-
-def test_a_secondary_that_cannot_be_reached_is_not_chosen(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            c.nodes["S"]["gate"].server.close()
-            await c.nodes["S"]["gate"].server.wait_closed()
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")
-            answer = await refused_at(c.nodes["P"], BOB)
-            first[1].close()
-            return answer
-
-    answer = run(go())
-    assert status(answer) == 503 and b"no_node" in body(answer)
-
-
-def test_a_certificate_the_pinned_ca_did_not_sign_is_never_trusted(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            c.write_config(capacity=1, ca_file=c.cas["P"])  # the wrong CA for S
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")
-            answer = await refused_at(c.nodes["P"], BOB)
-            first[1].close()
-            return answer, c.frames("S")
-
-    answer, secondary = run(go())
-    # S's status call fails under the wrong CA, so S is down for the rule: nothing is forwarded.
-    assert status(answer) == 503 and secondary == []
+    head, primary, secondary = run(go())
+    assert status(head) == (101 if served else 503) and secondary == []
+    assert primary == ([(TEXT, b"in")] if served else [])
+    assert served or b"no_node" in body(head)
 
 
 # -- T13: attach at the secondary ---------------------------------------------------------------
@@ -721,44 +548,6 @@ def test_an_attach_at_the_secondary_is_forwarded_to_the_primary_when_it_has_room
     assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"via S")
     assert primary == [(TEXT, b"via S")] and secondary == []
     assert b"authorization" not in heads[0].lower() and b"ragon-node-ticket" not in heads[0].lower()
-
-
-def test_an_attach_at_the_secondary_stays_when_the_primary_places_it_there(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")  # the primary is full
-            reader, writer, head = await attach_at(c.nodes["S"], BOB)
-            echoed = await say(reader, writer, b"stay")
-            writer.close()
-            first[1].close()
-            return head, echoed, c.frames("P"), c.frames("S")
-
-    head, echoed, primary, secondary = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"stay")
-    assert primary == [(TEXT, b"hold")] and secondary == [(TEXT, b"stay")]
-
-
-def test_an_attach_at_the_secondary_whose_last_node_is_the_primary_goes_to_the_primary(tmp_path):
-
-    async def go():
-        async with cluster(tmp_path, capacity=2) as c:  # P keeps room: the last node needs it
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")
-            # The asker is S, but bob's last node is P: the primary places him on itself.
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(
-                json.dumps({"bob": "P"}), encoding="utf-8"
-            )
-            c.nodes["P"]["gate"].placement.last = None
-            reader, writer, head = await attach_at(c.nodes["S"], BOB)
-            echoed = await say(reader, writer, b"relay")
-            writer.close()
-            first[1].close()
-            return head, echoed, c.frames("P")
-
-    head, echoed, primary = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"relay")
-    assert primary == [(TEXT, b"hold"), (TEXT, b"relay")]
 
 
 def test_the_primary_hands_a_ticketed_attach_on_to_the_secondary_the_ticket_names(tmp_path):
@@ -831,9 +620,8 @@ def test_the_primary_down_with_nothing_cached_is_401_authentication_server_unrea
 
 def test_a_primary_that_answers_a_refusal_is_not_a_primary_that_is_down(tmp_path):
     async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            c.nodes["P"]["gate"].placement.reports["S"] = (time.time() + 1e6, None)  # S looks down
-            c.nodes["P"]["gate"].placement.sessions = 5  # and the primary is full
+        async with cluster(tmp_path) as c:
+            (c.nodes["P"]["state"] / mgp.MAINTENANCE_FILE).write_text('{"active": true}')
             answer = await refused_at(c.nodes["S"], ALICE)
             return answer, c.frames("S")
 
@@ -967,7 +755,7 @@ def test_the_place_call_names_a_node_from_the_registry_and_a_ticket_for_the_aske
     answer = run(go())
     document = json.loads(body(answer))
     assert status(answer) == 200 and document["node"] == "P"
-    assert document["placed"] == "P" and document["reason"] == mgp.LEAST_LOADED
+    assert document["placed"] == "P" and document["reason"] == mgp.ON_PRIMARY
     claims = mgp.Ticket.claims_of(document["ticket"])
     assert claims["aud"] == "P" and claims["iss"] == "S" and claims["sub"] == "alice"
     assert "host" not in document and "evil" not in json.dumps(document)
@@ -1187,34 +975,6 @@ def test_cached_attach_refuses_unusable_primary_answer(tmp_path, monkeypatch, fa
 
 
 @pytest.mark.parametrize("entry", ["P", "S"])
-def test_account_model_skips_incompatible_secondary(tmp_path, entry):
-    async def go():
-        async with cluster(tmp_path, capacity=1, models=["compatible"]) as c:
-            path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
-            data = json.loads(path.read_bytes())
-            # Both peers have the same measured load. The first by ID is incompatible.
-            data["peers"].append(
-                {**data["peers"][0], "node_id": "A", "models": ["other"], "key": OTHER_KEY.hex()}
-            )
-            # alice too: under S22 the primary is not preferred, so A ("A" < "P") would win her.
-            models = {"alice": "compatible", "bob": "compatible"}
-            (path.parent / mgp.MODELS_FILE).write_text(json.dumps(models))
-            path.write_text(json.dumps(data))
-            held = await attach_at(c.nodes["P"], ALICE)
-            await say(held[0], held[1], b"hold")
-            reader, writer, head = await attach_at(c.nodes[entry], BOB)
-            try:
-                assert status(head) == 101
-                assert await say(reader, writer, b"placed") == (TEXT, b"placed")
-                assert c.nodes["P"]["gate"].placement.last_table()["bob"] == "S"
-            finally:
-                writer.close()
-                held[1].close()
-
-    run(go())
-
-
-@pytest.mark.parametrize("entry", ["P", "S"])
 def test_failed_upgrade_preserves_previous_placement(tmp_path, entry):
     async def go():
         async with cluster(tmp_path) as c:
@@ -1231,40 +991,19 @@ def test_failed_upgrade_preserves_previous_placement(tmp_path, entry):
     run(go())
 
 
-def test_a_secondary_whose_own_upgrade_fails_leaves_the_last_node_table_unchanged(tmp_path):
-    """The receipt (a reservation) records nothing: only a confirmed 101 at the secondary does."""
-
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            primary = c.nodes["P"]["gate"].placement
-            primary.remember_last("bob", "previous")
-            held = await attach_at(c.nodes["P"], ALICE)  # the primary is now full
-            await say(held[0], held[1], b"hold")
-            before = (c.nodes["P"]["state"] / mgp.LAST_FILE).read_bytes()
-            c.nodes["S"]["app"].status = b"503 Unavailable"
-            _, writer, head = await attach_at(c.nodes["S"], BOB)  # placed on S, S's upgrade fails
-            writer.close()
-            held[1].close()
-            assert status(head) == 503
-            assert len(primary.pending) == 1  # the reservation was issued and never confirmed
-            assert (c.nodes["P"]["state"] / mgp.LAST_FILE).read_bytes() == before
-            assert json.loads(before)["bob"] == "previous"
-
-    run(go())
-
-
-def test_local_upgrade_receipt_is_bound_to_account_and_peer_and_expires(tmp_path):
-    now = [100.0]
-    placement = mgp.GatePlacement(str(tmp_path), lambda: now[0])
-    placement.pending["receipt"] = (101, "S", "bob")
-    assert not placement.confirm("receipt", "other", "bob")
-    assert not placement.confirm("receipt", "S", "other")
-    now[0] = 102
-    assert not placement.confirm("receipt", "S", "bob")
-    assert not (tmp_path / mgp.LAST_FILE).exists()
-
-
-@pytest.mark.parametrize("kind", ["oversize", "link", "peer-limit"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "oversize",
+        pytest.param(
+            "link",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="the gate's container is Linux: O_NOFOLLOW"
+            ),
+        ),
+        "peer-limit",
+    ],
+)
 def test_invalid_placement_inputs_refuse_configuration(tmp_path, kind):
     path = tmp_path / mgp.PLACEMENT_FILE
     value = {"role": "primary", "node_id": "P"}
@@ -1290,18 +1029,6 @@ def test_unusable_response_framing_is_refused(header):
         mgp.GatePlacement.parse_answer(b"HTTP/1.1 200 OK\r\n" + header + b"\r\n\r\n{}")
 
 
-def test_invalid_account_model_refuses_before_upgrade(tmp_path):
-    async def go():
-        async with cluster(tmp_path) as c:
-            (c.nodes["P"]["state"] / mgp.MODELS_FILE).write_text('{"bob":[]}', encoding="utf-8")
-            _, writer, head = await attach_at(c.nodes["P"], BOB)
-            writer.close()
-            assert status(head) == 503
-            assert not c.nodes["P"]["app"].heads and not c.nodes["S"]["app"].heads
-
-    run(go())
-
-
 # -- red-team fixes (D3 D4 D5 D6) -------------------------------------------------------------
 
 
@@ -1316,18 +1043,10 @@ def test_one_account_cannot_exhaust_the_primarys_ticket_table_for_everybody(tmp_
     placement = mgp.GatePlacement(str(tmp_path), clock=lambda: 5000.0)
     config = peers_config(S1=KEY)
 
-    async def views(_config):
-        return [view("P", primary=True), view("S1")]
-
-    placement.views = views
-
-    async def go():
-        for _ in range(mgp.TABLE_LIMIT):
-            assert (await placement.place(config, "mallory", {}, "S1")).kind == mgp.FORWARD
-        assert len(placement.issued) <= mgp.ACCOUNT_TICKET_LIMIT
-        return await placement.place(config, "bob", {}, "S1")
-
-    assert run(go()).kind != mgp.REFUSE
+    for _ in range(mgp.TABLE_LIMIT):
+        assert placement.place(config, "mallory", "S1").kind == mgp.FORWARD
+    assert len(placement.issued) <= mgp.ACCOUNT_TICKET_LIMIT
+    assert placement.place(config, "bob", "S1").kind != mgp.REFUSE
 
 
 def test_an_evicted_ticket_of_the_flooding_account_no_longer_validates(tmp_path):
@@ -1563,3 +1282,626 @@ def test_a_call_stamped_in_seconds_by_an_older_node_verifies_once(tmp_path):
     assert placement.verify_call(config, request, values) is None
     late = {**values, mgp.TIME_HEADER: str(int(now) - 31).encode()}
     assert not mgp.NodeCall.verify(KEY, request, late, now)
+
+
+# -- Account-side relay placement and ticket redemption ---------------------------------------------
+
+CONTROLLER = "test-controller-bearer"
+OTHER_CONTROLLER = "test-other-controller-bearer"
+OWNER = relay.RelayAccount("stable-owner", "alice")
+RELAY_CLAIM_PATH = "/ragon/v1/relay/claim"
+RELAY_HOSTS_PATH = "/ragon/v1/relay/hosts"
+RELAY_REVOKE_PATH = "/ragon/v1/relay/revoke"
+DEEP = "[" * 200_000  # nested past what the JSON decoder follows: RecursionError, not ValueError
+
+
+@contextlib.asynccontextmanager
+async def linked_relay(c, monkeypatch):
+    control = c.nodes["P"]["gate"].control
+
+    async def identify(bearer):
+        return {CONTROLLER: OWNER, OTHER_CONTROLLER: relay.RelayAccount("other-owner", "bob")}.get(
+            bearer
+        )
+
+    for node in c.nodes.values():
+        auth = node["gate"].auth
+        check = auth.check_credential
+
+        async def admitted(bearer, headers, check=check):
+            if bearer == CONTROLLER:
+                return {"verdict": "serve", "user": OWNER.name, "credentialed": True}
+            return await check(bearer, headers)
+
+        monkeypatch.setattr(auth, "check_credential", admitted)
+    monkeypatch.setattr(control, "identify", identify)
+    monkeypatch.setattr(control.hosts, "identify", identify)
+
+    enrolled = control.hosts.enroll(
+        OWNER,
+        "test-installation",
+        {
+            "installation_id": "test-installation",
+            "name": "laptop",
+            "os": "linux",
+            "arch": "test",
+            "app_server_version": "test",
+        },
+    )
+    record = control.hosts.hosts[enrolled["server_id"]]
+    linked = Host(control)
+    tasks = [
+        asyncio.create_task(control.hub.serve_host(record, linked, [])),
+        asyncio.create_task(linked.script()),
+    ]
+    try:
+        # serve_host registers the socket before its first read.
+        await asyncio.sleep(0)
+        assert record.connected
+        yield control, record, linked
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def relay_switch(node, enabled):
+    """The value a server start stages, beside a file in the gate's state that says the reverse."""
+    (node["state"] / FEATURE_FILE).write_text(f'{{"remote_sessions": {enabled}}}')
+    other = "false" if enabled == "true" else "true"
+    (node["state"] / "config.toml").write_text(f"[features]\nremote_sessions = {other}\n")
+
+
+async def relay_account(c, method, path, document=None, bearer=CONTROLLER, dest="P"):
+    raw = await node_call(c, dest, method, path, document, bearer, sign=False)
+    return status(raw), json.loads(body(raw))
+
+
+@pytest.mark.parametrize("switch", ["true", "false", None, '"true"'])
+def test_relay_claim_list_revoke_respect_the_primarys_switch(tmp_path, monkeypatch, switch):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, _):
+            if switch is not None:
+                relay_switch(c.nodes["P"], switch)
+            else:  # Only the old file, which no server start writes.
+                old = c.nodes["P"]["state"] / "config.toml"
+                old.write_text("[features]\nremote_sessions = true\n")
+            relay_switch(c.nodes["S"], "true")
+            with monkeypatch.context() as pairing:
+                code = "ab_CD" * 6 + "_z"
+                pairing.setattr(relay.secrets, "token_urlsafe", lambda _size: code)
+                assert control.hosts.pair(record, {})["pairing_code"] == code
+            claim = RELAY_CLAIM_PATH
+            listing = RELAY_HOSTS_PATH
+            revoke = RELAY_REVOKE_PATH
+            server = {"server_id": record.server_id}
+
+            assert (await relay_account(c, "GET", listing, dest="S"))[0] == 404
+            claimed = await relay_account(c, "POST", claim, {"code": code})
+            listed = await relay_account(c, "GET", listing)
+            if switch != "true":
+                assert claimed[0] == listed[0] == 404
+                assert (await relay_account(c, "POST", revoke, server))[0] == 404
+                assert control.hosts.hosts[record.server_id] is record
+                assert not control.hosts.clients.get(record.environment_id)
+                return
+            assert claimed[0] == 200 and claimed[1]["name"] == record.name
+            assert listed == (
+                200,
+                {
+                    "hosts": [
+                        {
+                            **server,
+                            "name": record.name,
+                            "linked": True,
+                            "paired": True,
+                            "device_only": False,
+                        }
+                    ]
+                },
+            )
+            assert await relay_account(c, "GET", listing, bearer=OTHER_CONTROLLER) == (
+                200,
+                {"hosts": []},
+            )
+            assert (await relay_account(c, "POST", revoke, server, bearer=OTHER_CONTROLLER))[
+                0
+            ] == 404
+            assert (await relay_account(c, "GET", listing, bearer=BOB)) == (
+                401,
+                {"detail": "Sign in with an account; API keys cannot link hosts"},
+            )
+            assert (await relay_account(c, "POST", revoke, server, bearer="not-signed-in"))[
+                0
+            ] == 401
+            assert (await relay_account(c, "POST", revoke, server)) == (
+                200,
+                {"revoked": record.server_id},
+            )
+            assert (await relay_account(c, "GET", listing)) == (200, {"hosts": []})
+            assert record.server_id not in control.hub.sockets
+
+    run(go())
+
+
+@pytest.mark.parametrize("form", ["pairing_code", "manual_pairing_code"])
+def test_an_account_claim_of_a_paired_only_desktop_leaves_its_code_to_the_device(
+    tmp_path, monkeypatch, form
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, _):
+            relay_switch(c.nodes["P"], "true")
+            record.paired_only = True
+            issued = control.hosts.pair(record, {"manual_code": True})
+            code = issued[form]
+
+            async def listed():
+                answer = await relay_account(c, "GET", RELAY_HOSTS_PATH)
+                assert answer[0] == 200
+                (row,) = answer[1]["hosts"]
+                return row["paired"], row["device_only"]
+
+            for _attempt in range(relay.MAX_CLAIM_FAILURES + 1):  # and it is no wrong guess
+                refused = await relay_account(c, "POST", RELAY_CLAIM_PATH, {"code": code})
+                assert refused == (409, {"detail": relay.DEVICE_ONLY})
+            assert not control.hosts.clients[record.environment_id]
+            assert not any(kept.claimed for kept in control.hosts.codes.values())
+            assert await listed() == (False, True)
+            # Another account learns nothing about the code.
+            other = await relay_account(
+                c, "POST", RELAY_CLAIM_PATH, {"code": code}, bearer=OTHER_CONTROLLER
+            )
+            assert other == (404, {"detail": "Pairing code not found"})
+
+            paired = await relay_account(c, "POST", relay.CLAIM_PATH, {form: code})
+            assert paired[0] == 200 and paired[1]["client_token"]
+            assert list(control.hosts.clients[record.environment_id]) == [paired[1]["client_id"]]
+            assert await listed() == (True, True)
+            spent = await relay_account(c, "POST", RELAY_CLAIM_PATH, {"code": code})
+            assert spent == (404, {"detail": "Pairing code not found"})
+
+    run(go())
+
+
+@pytest.mark.parametrize("switch", ["true", "false"])
+@pytest.mark.parametrize(
+    ("record", "primary"),
+    [
+        ({"node_id": "P", "primary_id": "P", "secondary": False}, True),
+        ({"node_id": "S", "primary_id": None, "secondary": True}, False),
+        ({"node_id": "S", "primary_id": None, "secondary": False}, False),
+        ({"node_id": "S", "primary_id": "P", "secondary": False}, False),
+        ({"node_id": None, "primary_id": None, "secondary": False}, False),
+        ({"node_id": "", "primary_id": "", "secondary": False}, False),
+        (None, False),
+        ("{", False),
+        ("[]", False),
+        pytest.param('{"node_id": "P", "primary_id": "P", "x": ' + DEEP, False, id="too-deep"),
+    ],
+)
+def test_without_placement_data_only_a_proven_primary_serves_the_relay_routes(
+    tmp_path, monkeypatch, record, primary, switch
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, linked, host):
+            node = c.nodes["P"]
+            (node["state"] / mgp.PLACEMENT_FILE).unlink()
+            if record is not None:
+                text = record if isinstance(record, str) else json.dumps(record)
+                (node["state"] / "node.json").write_text(text, encoding="utf-8")
+            relay_switch(node, switch)
+            assert node["gate"].placement.config() is None
+            listed = await relay_account(c, "GET", RELAY_HOSTS_PATH)
+            assert listed[0] == (200 if primary and switch == "true" else 404)
+
+            # The owner drives a linked host by attaching directly, whatever the node is.
+            pairing = control.hosts.pair(linked, {})
+            control.hosts.claim(OWNER, {"pairing_code": pairing["pairing_code"]})
+            reader, writer, head = await attach_at(node, CONTROLLER)
+            try:
+                assert status(head) == 101
+                request = {"id": 8, "method": "thread/list"}
+                _, reply = await say(reader, writer, json.dumps(request).encode())
+                assert json.loads(reply) == {"id": 8, "result": {"m": "thread/list"}}
+                assert host.seen == [request]
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    run(go())
+
+
+@pytest.mark.parametrize("origin", ["P", "S"])
+@pytest.mark.parametrize("switch", ["true", "false"])
+def test_paired_controller_placement_uses_the_switch(tmp_path, monkeypatch, origin, switch):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, host):
+            relay_switch(c.nodes["P"], switch)
+            pairing = control.hosts.pair(record, {"manual_code": True})
+            if switch == "true":
+                claimed = await relay_account(
+                    c,
+                    "POST",
+                    RELAY_CLAIM_PATH,
+                    {"code": pairing["manual_pairing_code"]},
+                )
+                assert claimed[0] == 200
+            else:
+                control.hosts.claim(OWNER, {"pairing_code": pairing["pairing_code"]})
+
+            request = {"id": 8, "method": "thread/list"}
+            reader, writer, head = await attach_at(c.nodes[origin], CONTROLLER)
+            try:
+                assert status(head) == 101
+                payload = json.dumps(request).encode()
+                kind, reply = await say(reader, writer, payload)
+                assert kind == TEXT
+                if switch == "true" or origin == "P":
+                    # The directly attached owner could already drive under the legacy policy.
+                    assert json.loads(reply) == {"id": 8, "result": {"m": "thread/list"}}
+                    assert host.seen == [request]
+                    assert c.frames("P") == c.frames("S") == []
+                else:
+                    assert reply == payload
+                    assert host.seen == []
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    run(go())
+
+
+@pytest.mark.parametrize("change", ["switch", "unlink", "revoke"])
+def test_the_primary_rechecks_relay_ticket_eligibility_at_attach(tmp_path, monkeypatch, change):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, host):
+            primary = c.nodes["P"]
+            relay_switch(primary, "true")
+            pairing = control.hosts.pair(record, {})
+            client = control.hosts.claim(OWNER, {"pairing_code": pairing["pairing_code"]})
+            raw = await node_call(c, "P", "POST", mgp.PLACE_PATH, {}, CONTROLLER)
+            answer = json.loads(body(raw))
+            assert status(raw) == 200
+            assert answer["node"] == "P" and answer["placed"] == f"relay:{record.server_id}"
+            token = answer["ticket"]
+            assert mgp.Ticket.claims_of(token)["sub"] == OWNER.sub
+            assert status(await refused_at(c.nodes["S"], None, ticket_header(token))) == 401
+
+            if change == "switch":
+                relay_switch(primary, "false")
+            elif change == "unlink":
+                control.hosts.touch(record.server_id, connected=False)
+            else:
+                control.hosts.revoke(OWNER, record.environment_id, client["client_id"])
+            assert status(await refused_at(primary, None, ticket_header(token))) == 503
+            assert host.seen == [] and c.frames("P") == c.frames("S") == []
+
+    run(go())
+
+
+@pytest.mark.parametrize("switch", ["true", "false"])
+def test_a_paired_only_desktop_is_reached_by_its_device_and_never_by_placement(
+    tmp_path, monkeypatch, switch
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, host):
+            relay_switch(c.nodes["P"], switch)
+            record.paired_only = True
+            code = control.hosts.pair(record, {})["pairing_code"]
+            device = control.hosts.claim(OWNER, {"pairing_code": code})["client_token"]
+            request = {"id": 8, "method": "thread/list"}
+            payload = json.dumps(request).encode()
+            reply = json.dumps({"id": 8, "result": {"m": "thread/list"}}).encode()
+            header = f"Ragon-Paired-Client: {device}\r\n".encode()
+            for extra, answer, seen in ((b"", payload, []), (header, reply, [request])):
+                reader, writer, head = await attach_at(c.nodes["P"], CONTROLLER, extra)
+                try:
+                    assert status(head) == 101
+                    _, said = await say(reader, writer, payload)
+                    assert json.loads(said) == json.loads(answer)
+                    assert host.seen == seen
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+    run(go())
+
+
+def test_unpaired_live_host_is_not_chosen_for_a_new_controller(tmp_path, monkeypatch):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (_, _, host):
+            relay_switch(c.nodes["P"], "true")
+            for origin in ("P", "S"):
+                reader, writer, head = await attach_at(c.nodes[origin], CONTROLLER)
+                try:
+                    assert status(head) == 101
+                    assert await say(reader, writer, b"local echo") == (TEXT, b"local echo")
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+            assert host.seen == []
+
+    run(go())
+
+
+# -- nodes are dialled on the local network or the overlay only -----------------------------------
+
+
+def resolve_to(monkeypatch, *addresses):
+    """Makes the name `node.example` resolve to these addresses; every other name is unchanged."""
+    real = socket.getaddrinfo
+
+    def answer(host, port, *args, **kwargs):
+        if host != "node.example":
+            return real(host, port, *args, **kwargs)
+        return [
+            entry
+            for address in addresses
+            for entry in real(address, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", answer)
+
+
+def rename_host(node, field):
+    """The node's placement file names the other node by `node.example`, not by its address."""
+    path = node["state"] / mgp.PLACEMENT_FILE
+    data = json.loads(path.read_bytes())
+    record = data[field][0] if field == "peers" else data[field]
+    record["host"] = "node.example"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("address", "local"),
+    [
+        ("127.0.0.1", True),
+        ("192.168.1.20", True),
+        ("169.254.3.4", True),
+        ("100.64.0.1", True),
+        (str(ipaddress.IPv4Address("100.128.0.0") - 1), True),  # the overlay range ends here
+        ("::1", True),
+        ("fe80::1%2", True),
+        ("fd00::7", True),
+        ("::ffff:10.0.0.4", True),
+        ("100.128.0.1", False),
+        ("8.8.8.8", False),
+        ("::ffff:8.8.8.8", False),
+        ("2606:4700::1", False),
+        ("node.example", False),
+    ],
+)
+def test_a_local_address_is_loopback_private_link_local_or_overlay(address, local):
+    assert mgp.is_local_address(address) is local
+
+
+def test_a_secondary_never_dials_a_primary_that_resolves_off_the_local_network(
+    tmp_path, monkeypatch
+):
+    async def go():
+        async with cluster(tmp_path) as c:
+            rename_host(c.nodes["S"], "primary")
+            # One answer is the real primary: a dialler that tried the list in order would reach it.
+            resolve_to(monkeypatch, "127.0.0.1", "8.8.8.8")
+            answer = await refused_at(c.nodes["S"], BOB)
+            assert answer.startswith(b"HTTP/1.1 502")
+            assert b"placement_refused" in answer
+            assert not c.nodes["P"]["app"].heads and not c.nodes["S"]["app"].heads
+            resolve_to(monkeypatch, "127.0.0.1")
+            _, writer, head = await attach_at(c.nodes["S"], BOB)
+            writer.close()
+            assert status(head) == 101
+
+    run(go())
+
+
+def test_the_primary_asks_no_node_that_moved_off_the_local_network(tmp_path, monkeypatch):
+    async def go():
+        async with cluster(tmp_path) as c:
+            rename_host(c.nodes["P"], "peers")
+            resolve_to(monkeypatch, "127.0.0.1")
+            placement = c.nodes["P"]["gate"].placement
+            config = placement.config()
+            peer = config.peers["S"]
+            assert await placement.report(config, peer) is not None
+            placement.reports.clear()  # an answer is kept for 5 s
+            resolve_to(monkeypatch, "127.0.0.1", "8.8.8.8")
+            assert await placement.report(config, peer) is None
+
+    run(go())
+
+
+def test_a_ticketed_attach_is_not_handed_on_to_a_node_that_resolves_off_the_local_network(
+    tmp_path, monkeypatch
+):
+    """No placement call is made on this path, so only the handoff's own dial can refuse."""
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            rename_host(c.nodes["P"], "peers")
+            placement = c.nodes["P"]["gate"].placement
+            calls = []
+            monkeypatch.setattr(placement, "call", lambda *a, **k: calls.append(a))
+
+            def ticket():
+                claims = {"aud": "P", "sub": "carol", "iss": "S", "to": "S"}
+                return ticket_header(placement.issue(KEY, claims))
+
+            # One answer is the real node: a dialler that tried the list in order would reach it.
+            resolve_to(monkeypatch, "127.0.0.1", "8.8.8.8")
+            answer = await refused_at(c.nodes["P"], None, ticket())
+            assert status(answer) == 502 and b"app_server_unavailable" in answer
+            assert not c.nodes["S"]["app"].heads and not c.nodes["P"]["app"].heads
+            resolve_to(monkeypatch, "127.0.0.1")
+            _, writer, head = await attach_at(c.nodes["P"], None, ticket())
+            writer.close()
+            assert status(head) == 101 and len(c.nodes["S"]["app"].heads) == 1
+            assert calls == []
+
+    run(go())
+
+
+def test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_answer(
+    tmp_path, monkeypatch
+):
+    async def go():
+        async with cluster(tmp_path) as c:
+            rename_host(c.nodes["S"], "primary")
+            resolve_to(monkeypatch, "127.0.0.9", "127.0.0.1")
+            _, writer, head = await attach_at(c.nodes["S"], BOB)
+            writer.close()
+            assert status(head) == 101
+            assert len(c.nodes["P"]["app"].heads) == 1 and not c.nodes["S"]["app"].heads
+
+    run(go())
+
+
+@contextlib.contextmanager
+def silent_address(port, host="127.0.0.9"):
+    """An address that never answers a dial: its listener's queue is full.
+
+    macOS has no such loopback address and is silent there by itself.
+    """
+    with contextlib.ExitStack() as stack:
+        listener = stack.enter_context(socket.socket())
+        try:
+            listener.bind((host, port))
+        except OSError:
+            assert sys.platform == "darwin"
+        else:
+            listener.listen(0)
+            for _ in range(4):
+                caller = stack.enter_context(socket.socket())
+                caller.setblocking(False)
+                caller.connect_ex((host, port))
+        yield host
+
+
+def test_a_silent_address_does_not_keep_the_node_from_its_next_one(tmp_path, monkeypatch):
+    async def go():
+        async with cluster(tmp_path) as c:
+            rename_host(c.nodes["S"], "primary")
+            with silent_address(c.nodes["P"]["port"]) as silent:
+                with pytest.raises(TimeoutError):
+                    dial = asyncio.open_connection(silent, c.nodes["P"]["port"])
+                    await asyncio.wait_for(dial, 0.5)
+                resolve_to(monkeypatch, silent, "127.0.0.1")
+                _, writer, head = await attach_at(c.nodes["S"], BOB)
+                writer.close()
+            assert status(head) == 101
+            assert len(c.nodes["P"]["app"].heads) == 1 and not c.nodes["S"]["app"].heads
+
+    run(go())
+
+
+class Dials:
+    """Stands in for `asyncio.open_connection`: each address answers after a delay, or never."""
+
+    def __init__(self, monkeypatch, answers):
+        self.answers, self.started, self.ended, self.closed = answers, [], [], []
+        monkeypatch.setattr(mgp.asyncio, "open_connection", self.open)
+        monkeypatch.setattr(mgp, "NEXT_ADDRESS_S", 0.05)
+        resolve_to(monkeypatch, *answers)
+
+    def close(self, address):
+        self.closed.append(address)
+
+    async def open(self, address, _port, **_options):
+        self.started.append(address)
+        delay, error = self.answers[address]
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            if error != "too late to stop":
+                raise
+        finally:
+            self.ended.append(address)
+        if isinstance(error, Exception):
+            raise error
+        return address, SimpleNamespace(close=lambda: self.close(address))
+
+    async def connect(self):
+        target = mgp.Target("P", "node.example", 1, "ca", "localhost")
+        return (await target.connect())[0]
+
+
+NEVER = 5
+
+
+def test_the_first_address_that_accepts_wins_and_the_other_dials_are_ended(monkeypatch):
+    dials = Dials(
+        monkeypatch,
+        {
+            "127.0.0.2": (NEVER, None),
+            "127.0.0.3": (NEVER, "too late to stop"),
+            "127.0.0.4": (0, None),
+            "127.0.0.5": (0, None),
+        },
+    )
+    assert run(dials.connect()) == "127.0.0.4"
+    assert dials.started == ["127.0.0.2", "127.0.0.3", "127.0.0.4"], "in order, no more than needed"
+    assert sorted(dials.ended) == dials.started
+    assert dials.closed == ["127.0.0.3"], "one that got through as it was ended is closed"
+
+
+def test_a_slow_first_address_may_still_answer(monkeypatch):
+    dials = Dials(monkeypatch, {"127.0.0.2": (0.2, None), "127.0.0.3": (NEVER, None)})
+    assert run(dials.connect()) == "127.0.0.2"
+    assert dials.started == ["127.0.0.2", "127.0.0.3"]
+
+
+def test_a_tls_failure_ends_the_dial_of_every_address(monkeypatch):
+    dials = Dials(
+        monkeypatch,
+        {
+            "127.0.0.2": (NEVER, None),
+            "127.0.0.3": (0, ssl.SSLError("not the node trusted here")),
+            "127.0.0.4": (0, None),
+        },
+    )
+    with pytest.raises(ssl.SSLError, match="not the node"):
+        run(dials.connect())
+    assert dials.started == ["127.0.0.2", "127.0.0.3"]
+    assert sorted(dials.ended) == dials.started
+
+
+def test_a_caller_that_gives_up_leaves_no_dial_behind(monkeypatch):
+    dials = Dials(monkeypatch, {"127.0.0.2": (NEVER, None), "127.0.0.3": (NEVER, None)})
+    with pytest.raises(TimeoutError):
+        run(asyncio.wait_for(dials.connect(), 0.3))
+    assert sorted(dials.ended) == dials.started == ["127.0.0.2", "127.0.0.3"]
+
+
+def test_the_last_refusal_is_told_when_no_address_accepts(monkeypatch):
+    refusals = {"127.0.0.2": (0, OSError("first")), "127.0.0.3": (0, OSError("last"))}
+    dials = Dials(monkeypatch, refusals)
+    with pytest.raises(OSError, match="last"):
+        run(dials.connect())
+
+
+# -- counts and model lists from another node or the file -----------------------------------------
+
+
+@pytest.mark.parametrize("models", ["qwen", {"qwen": True}, ["qwen", 7]])
+def test_a_malformed_model_list_serves_no_model(models):
+    report = mgp.GatePlacement.read_report({"sessions": 0, "capacity": 4, "models": models})
+    assert report is not None and report["models"] == [], "no list means every model"
+    named = mgp.GatePlacement.read_report({"sessions": 0, "capacity": 4, "models": ["qwen"]})
+    absent = mgp.GatePlacement.read_report({"sessions": 0, "capacity": 4})
+    assert named is not None and named["models"] == ["qwen"]
+    assert absent is not None and absent["models"] is None
+
+
+@pytest.mark.parametrize("field", ["sessions", "capacity"])
+def test_a_count_no_node_can_have_makes_the_report_unusable(field):
+    counts = {"sessions": 0, "capacity": 4, field: 10**400}
+    assert mgp.GatePlacement.read_report(counts) is None
+
+
+def test_a_capacity_no_node_can_have_makes_the_file_unusable():
+    base = {"node_id": "P", "role": "primary"}
+    assert mgp.GatePlacement.parse({**base, "capacity": mgp.MAX_COUNT}) is not None
+    assert mgp.GatePlacement.parse({**base, "capacity": mgp.MAX_COUNT + 1}) is None
+    # The file Admin writes for a rule names no capacity: no session limit, and still usable.
+    rules_only = mgp.GatePlacement.parse({**base, mgp.GENERATED_KEY: mgp.GENERATED_BY})
+    assert rules_only is not None and rules_only.capacity == mgp.MAX_COUNT

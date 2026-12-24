@@ -1,0 +1,59 @@
+diff --git a/codex-rs/exec-server/src/client_transport.rs b/codex-rs/exec-server/src/client_transport.rs
+index a6867f2..1112ea7 100644
+--- a/codex-rs/exec-server/src/client_transport.rs
++++ b/codex-rs/exec-server/src/client_transport.rs
+@@ -323,4 +323,11 @@ impl ExecServerReconnectStrategy {
+ }
+ 
++// Ragon: a rendezvous behind CODEX_CA_CERTIFICATE (the primary's node CA) is trusted; unset, as before.
++pub(crate) fn rendezvous_tls_mode() -> std::io::Result<WebSocketTlsMode> {
++    Ok(codex_http_client::maybe_build_rustls_client_config_with_custom_ca()
++        .map_err(std::io::Error::other)?
++        .map_or(WebSocketTlsMode::TungsteniteDefault, WebSocketTlsMode::Rustls))
++}
++
+ impl ExecServerClient {
+     /// Open the selected transport and run the common JSON-RPC initialization.
+@@ -645,13 +652,12 @@ impl ExecServerClient {
+             })?;
+         request.headers_mut().extend(current_rendezvous_headers());
++        let tls_mode = rendezvous_tls_mode()
++            .map_err(|error| ExecServerError::WebSocketConfiguration(error.to_string()))?;
+         let (stream, _) = timeout(
+             connect_timeout,
+-            WebSocketConnector::new_with_tls_mode(
+-                &http_client_factory,
+-                WebSocketTlsMode::TungsteniteDefault,
+-            )
+-            .map_err(|error| ExecServerError::WebSocketConfiguration(error.to_string()))?
+-            .with_tcp_nodelay()
+-            .connect(request, noise_relay_websocket_config()),
++            WebSocketConnector::new_with_tls_mode(&http_client_factory, tls_mode)
++                .map_err(|error| ExecServerError::WebSocketConfiguration(error.to_string()))?
++                .with_tcp_nodelay()
++                .connect(request, noise_relay_websocket_config()),
+         )
+         .await
+diff --git a/codex-rs/exec-server/src/remote.rs b/codex-rs/exec-server/src/remote.rs
+index 6fa005b..2536201 100644
+--- a/codex-rs/exec-server/src/remote.rs
++++ b/codex-rs/exec-server/src/remote.rs
+@@ -25,5 +25,4 @@ use codex_utils_rustls_provider::ensure_rustls_crypto_provider;
+ use codex_websocket_client::WebSocketConnection;
+ use codex_websocket_client::WebSocketConnector;
+-use codex_websocket_client::WebSocketTlsMode;
+ 
+ use crate::EnvironmentRegistryConnectRequest;
+@@ -801,9 +800,7 @@ async fn connect_rendezvous(
+         let mut request = url.into_client_request()?;
+         request.headers_mut().extend(current_rendezvous_headers());
+-        let connector = WebSocketConnector::new_with_tls_mode(
+-            http_client_factory,
+-            WebSocketTlsMode::TungsteniteDefault,
+-        )
+-        .map_err(|error| tokio_tungstenite::tungstenite::Error::Io(std::io::Error::other(error)))?;
++        let tls_mode = crate::client_transport::rendezvous_tls_mode()?;
++        let connector = WebSocketConnector::new_with_tls_mode(http_client_factory, tls_mode)
++            .map_err(|error| tokio_tungstenite::tungstenite::Error::Io(std::io::Error::other(error)))?;
+         connector
+             .with_tcp_nodelay()

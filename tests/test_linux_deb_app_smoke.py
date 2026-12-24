@@ -20,6 +20,9 @@ from typing import Any, Final
 import pytest
 import yaml
 
+if sys.platform == "win32":
+    pytest.skip("the smoke run needs a Linux .deb, Xvfb and AppArmor", allow_module_level=True)
+
 ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 SMOKE_SCRIPT: Final[Path] = ROOT / "scripts" / "ci" / "linux_deb_app_smoke.py"
 QA_SCRIPT: Final[Path] = ROOT / "scripts" / "qa" / "desktop_linux_qa.sh"
@@ -56,6 +59,7 @@ def _build_synthetic_deb_rig(  # noqa: PLR0913 - one knob per negative control
     renderer_seccomp: int = 2,
     renderer_nspid: str = "204\t1",
     inject_child_no_sandbox: bool = False,
+    inject_renderer_flag: str | None = None,
     apparmor_profile_text: str | None = None,
     kernel_apparmor_active: bool = True,
     app_attr_current: str = "ragon (unconfined)",
@@ -143,6 +147,7 @@ def _build_synthetic_deb_rig(  # noqa: PLR0913 - one knob per negative control
             RENDERER_SECCOMP = {renderer_seccomp!r}
             RENDERER_NSPID = {renderer_nspid!r}
             INJECT_NO_SANDBOX = {inject_child_no_sandbox!r}
+            RENDERER_FLAGS = {[inject_renderer_flag] if inject_renderer_flag else []!r}
             APP_ATTR = {app_attr_current!r}
             AUDIT_EXIT_CODE = {audit_exit_code!r}
             WS_GUID = {WS_GUID!r}
@@ -161,10 +166,10 @@ def _build_synthetic_deb_rig(  # noqa: PLR0913 - one knob per negative control
             my_pid = os.getpid()
             parent_pid = os.getppid()
 
-            def write_proc(pid, ppid, cmdline, exe_target, seccomp=0, nspid=None, attr="unconfined"):
+            def write_proc(pid, ppid, cmdline, exe_target, seccomp=0, nspid=None, attr="unconfined", sep=b"\\0"):
                 entry = PROC_ROOT / str(pid)
                 (entry / "attr").mkdir(parents=True, exist_ok=True)
-                (entry / "cmdline").write_bytes(b"\\0".join(s.encode() for s in cmdline) + b"\\0")
+                (entry / "cmdline").write_bytes(sep.join(s.encode() for s in cmdline) + b"\\0")
                 status_lines = [
                     f"Pid:\\t{{pid}}",
                     f"PPid:\\t{{ppid}}",
@@ -186,11 +191,12 @@ def _build_synthetic_deb_rig(  # noqa: PLR0913 - one knob per negative control
             write_proc(
                 my_pid + 100000,
                 my_pid,
-                [str(APP_BIN), "--type=renderer"],
+                [str(APP_BIN), "--type=renderer", *RENDERER_FLAGS, "--lang=en-US"],
                 APP_BIN,
                 seccomp=RENDERER_SECCOMP,
                 nspid=RENDERER_NSPID,
                 attr=APP_ATTR,
+                sep=b" ",  # Chromium rewrites its children's argv into one spaced string
             )
             if SPAWN_APP_SERVER:
                 write_proc(
@@ -460,6 +466,8 @@ def test_smoke_fails_on_bootstrap_exit_1_mutation(tmp_path: Path) -> None:
         ),
         ({"ship_suid_helper": True}, "unexpectedly ships SUID sandbox helper"),
         ({"inject_child_no_sandbox": True}, "forbidden sandbox-disabling flag"),
+        ({"inject_renderer_flag": "--no-sandbox"}, "forbidden sandbox-disabling flag"),
+        ({"inject_renderer_flag": "--disable-gpu-sandbox"}, "forbidden sandbox-disabling flag"),
         ({"renderer_seccomp": 0}, "not running in seccomp\\+userns sandbox"),
         ({"renderer_nspid": "204"}, "not running in seccomp\\+userns sandbox"),
         ({"emit_exception": "ReferenceError: broken bundle"}, "uncaught renderer exception"),

@@ -17,8 +17,8 @@ function colours(): Record<string, string> {
   const token = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
   return {
     background: token("--canvas", "#ffffff"),
-    foreground: token("--text", "#0d0d0d"),
-    cursor: token("--text", "#0d0d0d"),
+    foreground: token("--text", "#1a1c1f"),
+    cursor: token("--text", "#1a1c1f"),
     selectionBackground: token("--accent-soft", "#e8f7f6"),
   };
 }

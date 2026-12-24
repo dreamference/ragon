@@ -1,6 +1,7 @@
 //! The line (§5.1) and its typed fields (§5.3), written as the Python writer writes them
 //! (`dreamference/config/log_line_formatter.py`). Redaction happens here, before a line exists.
 
+use crate::content::value_is_content_free;
 use crate::level::Level;
 use crate::redact::{ADDR, Env, Redactor, SECRET, SECRETS_TXT, ip_text, origin, parse_ip, secret_like, urlsplit};
 use crate::time::iso_ms;
@@ -307,12 +308,21 @@ fn is_class(text: &str) -> bool {
 pub struct Formatter {
     pub redactor: Redactor,
     pub salt: Vec<u8>,
+    /// See [`Formatter::without_content`].
+    content_free: bool,
 }
 
 impl Formatter {
     /// A formatter with the shared token shapes, a machine's names and a pseudonym salt.
     pub fn new(env: Env, salt: &[u8]) -> Self {
-        Formatter { redactor: Redactor::new(SECRETS_TXT, env), salt: salt.to_vec() }
+        Formatter { redactor: Redactor::new(SECRETS_TXT, env), salt: salt.to_vec(), content_free: false }
+    }
+
+    /// The same formatter for lines that hold no text from outside (`crate::content`): a field that
+    /// would write such text writes its size as `<key>_bytes`.
+    pub fn without_content(mut self) -> Self {
+        self.content_free = true;
+        self
     }
 
     /// `p-` plus the first 6 bytes of `HMAC-SHA256(salt, kind ‖ 0x1F ‖ value)` in hex (§7.4 rule 2).
@@ -331,6 +341,13 @@ impl Formatter {
         if secret_like(&key) {
             return vec![(key, SECRET.to_string())];
         }
+        if self.content_free {
+            return self.content_free_pairs(field, key);
+        }
+        self.typed(field, key, level)
+    }
+
+    fn typed(&self, field: &Field, key: String, level: Level) -> Vec<(String, String)> {
         let scrub = level <= Level::Info;
         let raw = &field.value;
         let written = match field.kind {
@@ -366,6 +383,37 @@ impl Formatter {
             Kind::Unknown => "[type]".to_string(),
         };
         vec![(key, written)]
+    }
+
+    /// [`Formatter::pairs`] without content; the level changes nothing here.
+    fn content_free_pairs(&self, field: &Field, key: String) -> Vec<(String, String)> {
+        let raw = &field.value;
+        let size = |key: &str, value: &Value| {
+            let bytes = match value {
+                Value::Bytes(b) | Value::Error { message: b, .. } => b.len(),
+                other => text_of(other).len(),
+            };
+            (format!("{key}_bytes"), bytes.to_string())
+        };
+        let or = |text: String, otherwise: &str| {
+            if value_is_content_free(&text) { text } else { otherwise.to_string() }
+        };
+        let written = match field.kind {
+            Kind::Quoted | Kind::Path | Kind::Url | Kind::Pseudo => return vec![size(&key, raw)],
+            Kind::Error => {
+                let class = match raw {
+                    Value::Error { class, .. } if is_class(class) => class.rsplit('.').next().unwrap_or_default(),
+                    _ => "Error",
+                };
+                return vec![(key.clone(), or(class.to_string(), "Error")), size(&key, raw)];
+            }
+            Kind::Addr => return vec![(key, or(Self::address(&text_of(raw), Level::Info), ADDR))],
+            Kind::Enum => "other",
+            Kind::Version => "[version]",
+            _ => "[type]",
+        };
+        // The other kinds are typed already; an enum or a version in a form that could be a path is not.
+        self.typed(field, key, Level::Info).into_iter().map(|(key, value)| (key, or(value, written))).collect()
     }
 
     /// An address: loopback as is, others `[addr]` above `debug` and as is at `debug` (O9).

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_settings import (
@@ -247,7 +248,7 @@ class RemoteControlPlane:
         """
         argv = [
             "docker", "run", "-d", *ContainerLogOptions.args("netbird-server"),
-            "--name", SERVER_CONTAINER, "--restart", "unless-stopped",
+            "--name", SERVER_CONTAINER, *ContainerRestart.args(),
             "--network", CONTROL_NETWORK, "--ip", CONTROL_ADDRESS,
             "--memory", MEMORY_LIMIT, "--memory-swap", MEMORY_LIMIT,
             "--label", "dreamference.service=remote-access",
@@ -352,7 +353,9 @@ class RemoteControlPlane:
         argv = cls.run_command(setup_pat=False)
         start = argv.index("--network")
         argv[start : start + 4] = ["--network", "bridge"]
-        argv[argv.index("--restart") + 1] = "no"
+        restart = ContainerRestart.args()
+        at = argv.index("--restart")
+        argv[at : at + len(restart)] = ["--restart", "no"]
         cls._run(["docker", "rm", "-f", SERVER_CONTAINER], timeout=60)
         if cls._run(argv).returncode != 0:
             LOG.error("❌ Could not start the control plane to fetch its geolocation databases.")

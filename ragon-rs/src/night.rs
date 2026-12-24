@@ -21,10 +21,11 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
+use ragon_node_locator::NodeRole;
 use serde_json::Value;
 use serde_json::json;
 
-const USAGE: &str = "Usage: /night [list [--all]] | /night add [--test \"<cmd>\"] [--on <node>] [--best-of N] <task> | /night retry <id> | /night show <id> | /night apply <id> [--attempt N] | /night drop <id> | /night send | /night report";
+const USAGE: &str = "Usage: /night [list [--all]] | /night add [--test \"<cmd>\"] [--on <primary>] [--best-of N] <task> | /night retry <id> | /night show <id> | /night apply <id> [--attempt N] | /night drop <id> | /night send | /night report";
 
 /// Statuses after which a task is finished for the night: the startup line counts them.
 const FINISHED: &[&str] = &["done", "no-change", "stalled", "failed", "interrupted"];
@@ -40,7 +41,7 @@ pub enum Request {
     ListAll,
     /// Queues a stalled, failed, no-change, interrupted or cancelled task again as a new one.
     Retry(String),
-    /// `on`: a paired node whose own runner works the task (specs/DREAMFERENCE_RAGON_NODE.md §13.3).
+    /// `on`: the primary, whose own runner works a client's task (specs/DREAMFERENCE_RAGON_NODE.md §13.3).
     /// `best_of`: the task's own attempt count, which outranks `[night] best_of`
     /// (specs/DREAMFERENCE_RAGON_NIGHT_SHIFT.md §11.9); None leaves it to the table.
     Add { test: Option<String>, on: Option<String>, best_of: Option<u32>, task: String },
@@ -270,7 +271,8 @@ pub fn night_dir() -> Option<PathBuf> {
 
 /// Runs `/night [args]` from the TUI and returns the lines to print.
 pub fn command(args: &str, cwd: &Path) -> Vec<String> {
-    if let Some(refusal) = client_refusal(&Request::from_line(args), runner_present()) {
+    // The session waits for this answer, so the primary's name is not looked for on the network.
+    if let Some(refusal) = client_refusal(&Request::from_line(args), runner_present(), &known_name) {
         return vec![refusal];
     }
     match night_dir() {
@@ -294,7 +296,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let request = Request::from_args(args);
-    if let Some(refusal) = client_refusal(&request, runner_present()) {
+    if let Some(refusal) = client_refusal(&request, runner_present(), &primary_name) {
         println!("{refusal}");
         return 1;
     }
@@ -319,8 +321,44 @@ fn printable(line: &str) -> String {
 /// never comes (specs/DREAMFERENCE_RAGON_NODE.md §10). Reading the queue is not refused. A task
 /// for `--on <node>` is let through on a client without ragon-admin, whose launcher hands it over itself
 /// (night_send.rs); elsewhere the sender is `ragon-admin night run` (§13.3) and the answer names it.
-pub fn client_refusal(request: &Request, is_node: bool) -> Option<String> {
-    client_refusal_for(request, is_node, crate::night_send::is_sender(is_node))
+/// `name` gives the name of the node with an id.
+pub fn client_refusal(request: &Request, is_node: bool, name: &dyn Fn(&str) -> String) -> Option<String> {
+    let role = ragon_node_locator::home_dir().map_or(NodeRole::Single, |home| ragon_node_locator::node_role(&home));
+    role_refusal(request, &role, name)
+        .or_else(|| client_refusal_for(request, is_node, crate::night_send::is_sender(is_node)))
+}
+
+/// Why this machine's role takes no such task: the primary sends none to a node, and a node takes
+/// no new one at all, whatever node it names. What a node holds still runs, and can be read.
+fn role_refusal(request: &Request, role: &NodeRole, name: &dyn Fn(&str) -> String) -> Option<String> {
+    match (role, request) {
+        (NodeRole::Primary, Request::Add { on: Some(node), .. }) => Some(node_refusal(node)),
+        (NodeRole::Secondary { primary_id }, Request::Add { .. } | Request::Retry(_)) => {
+            let refusal = crate::night_node::node_refused(&name(primary_id));
+            Some(format!("Night Shift: {refusal}."))
+        }
+        _ => None,
+    }
+}
+
+/// The name of the node `id` as it announces itself on the network (up to 2 s), else [`known_name`].
+pub(crate) fn primary_name(id: &str) -> String {
+    crate::chat::browse_primary_name(id).unwrap_or_else(|| known_name(id))
+}
+
+/// The name of the node `id` when this machine remembers that node, else its short id.
+fn known_name(id: &str) -> String {
+    ragon_node_locator::remembered()
+        .filter(|node| node.node == id && !node.name.is_empty())
+        .map_or_else(|| ragon_node_locator::short_node_id(id), |node| node.name)
+}
+
+/// Why the primary takes no `--on`: its nodes compute the model and run no task.
+fn node_refusal(node: &str) -> String {
+    format!(
+        "A Night Shift task cannot run on {node}: nodes only compute the model, and every task runs on the \
+         primary, this machine. Queue it without --on."
+    )
 }
 
 /// [`client_refusal`], with whether this launcher is the sender given (a client without ragon-admin).
@@ -1065,10 +1103,10 @@ fn next_window_line_from(codex_home: Option<&Path>, home: Option<&Path>, config:
 }
 
 /// The line for a machine whose own queue no timer runs. A client without `ragon-admin` (the sender)
-/// has no runner of its own: only tasks queued with `--on <node>` run, on that node.
+/// has no runner of its own: only tasks queued with `--on <primary>` run, on the primary.
 fn not_enabled_line(window: &str, sender: bool) -> String {
     if sender {
-        return "This machine does not run Night Shift itself: tasks queued with `--on <node>` run on that node, in its window.".into();
+        return "This machine does not run Night Shift itself: tasks queued with `--on <primary>` run on the primary, in its window.".into();
     }
     format!("Night Shift is not enabled; `ragon-admin night enable` runs the queue every night, {window}.")
 }
@@ -1382,10 +1420,32 @@ mod tests {
     #[test]
     fn on_a_client_a_task_is_refused_and_the_queue_can_still_be_read() {
         let add = Request::from_line("add Fix the flaky test");
-        assert!(client_refusal(&add, false).is_some_and(|text| text.contains("runs on a Ragon node")));
-        assert_eq!(client_refusal(&add, true), None);
-        assert_eq!(client_refusal(&Request::List, false), None);
-        assert_eq!(client_refusal(&Request::Report, false), None);
+        assert!(client_refusal_for(&add, false, false).is_some_and(|text| text.contains("runs on a Ragon node")));
+        assert_eq!(client_refusal_for(&add, true, false), None);
+        assert_eq!(client_refusal_for(&Request::List, false, false), None);
+        let refused = node_refusal("spark-2");
+        assert!(refused.contains("cannot run on spark-2") && refused.contains("runs on the primary"), "{refused}");
+        assert_eq!(client_refusal_for(&Request::Report, false, false), None);
+    }
+
+    #[test]
+    fn a_node_of_a_primary_takes_no_new_task_and_names_the_primary() {
+        let node = NodeRole::Secondary { primary_id: "1a2b3c4d".into() };
+        let refusal = |line: &str, role: &NodeRole| role_refusal(&Request::from_line(line), role, &|id| format!("spark of {id}"));
+        for line in ["add Fix the flaky test", "add --on spark-3 Fix the flaky test", "retry 20261214-0901-abd"] {
+            let text = refusal(line, &node).unwrap_or_default();
+            assert!(text.contains("nodes only compute the model"), "{line}: {text}");
+            assert!(text.contains("queue it on the primary, spark of 1a2b3c4d."), "{line}: {text}");
+        }
+        // What the node holds can be read, brought in and dropped.
+        for line in ["", "show 20261214-0901-abd", "apply 20261214-0901-abd", "drop 20261214-0901-abd", "report"] {
+            assert_eq!(refusal(line, &node), None, "{line}");
+        }
+        for role in [NodeRole::Primary, NodeRole::Single] {
+            assert_eq!(refusal("add Fix the flaky test", &role), None);
+            assert_eq!(refusal("retry 20261214-0901-abd", &role), None);
+        }
+        assert!(refusal("add --on spark-3 Fix it", &NodeRole::Primary).is_some_and(|text| text.contains("cannot run on spark-3")));
     }
 
     #[test]
@@ -1498,7 +1558,7 @@ mod tests {
             assert!(retry(&dir, &repo, &repo, &old)[0].contains(&format!("is {status}")), "{status}");
         }
         assert!(retry(&dir, &repo, &repo, "nope")[0].starts_with("No task nope"));
-        assert!(client_refusal(&Request::Retry("x".into()), false).is_some());
+        assert!(client_refusal_for(&Request::Retry("x".into()), false, false).is_some());
     }
 
     #[test]
@@ -1870,7 +1930,7 @@ mod tests {
     fn a_windows_client_is_not_told_to_run_ragon_admin() {
         let windows = not_enabled_line("01:00-07:00", true);
         assert!(!windows.contains("ragon-admin"), "{windows}");
-        assert!(windows.contains("--on <node>"), "{windows}");
+        assert!(windows.contains("--on <primary>"), "{windows}");
         let linux = not_enabled_line("01:00-07:00", false);
         assert_eq!(linux, "Night Shift is not enabled; `ragon-admin night enable` runs the queue every night, 01:00-07:00.");
     }

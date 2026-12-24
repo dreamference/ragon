@@ -3,17 +3,13 @@
 // same flow with urllib on Forgejo's own port, patches cookie path matching and posts raw
 // parameters to the legacy authorize route, so a break in the page, the redirect or the cookie
 // path never fails it). Here a real Chromium, with no cookie shortcut:
-//   1. signs in to `ragon web` itself on `<web>/signin` as the gate's test user (the form, not a
+//   1. signs in to `ragon web` itself on `<web>/` as the gate's test user (the form, not a
 //      token): `/forge/` is behind that sign-in, so a fresh browser is refused (HTTP 401) there,
-//   2. opens `<web>/forge/user/oauth2/ragon` (Forgejo, served under /forge/ by `ragon web`), lands
+//   2. opens Forgejo's sign-in page `<web>/forge/user/login`, clicks its Ragon OAuth link, lands
 //      on the accounts authorize page (the sign-in form shows only when that page asks for it) and
 //      presses Allow,
 //   3. is sent back to Forgejo's callback under /forge/, which exchanges the code with the accounts
 //      service itself, and ends on a Forgejo dashboard under /forge/; a reload keeps it.
-// The mount signs in to Forgejo itself as the configured forge owner and keeps Forgejo's session
-// on the server (it strips upstream Set-Cookie headers), so the browser holds no Forgejo cookie
-// and the dashboard names the forge owner: the gate checks the dashboard and the reload, never a
-// Forgejo cookie in the browser.
 // Runs on the gate's client with a virtual display (`xvfb-run`), like E7. Skipped unless the gate
 // sets RAGON_GATE_E7_DIR (a mode-700 folder holding `user` and `pass`).
 //   RAGON_GATE_NODE       the primary's name (required); Forgejo is at http://<name>.local:3100/forge/
@@ -36,17 +32,17 @@ test("E9b: Forgejo signs the test user in through ragon web's /forge/ after Allo
   const page = await context.newPage();
   try {
     // `ragon web` first: the protected /forge/ mount answers 401 to a browser that is not signed in.
-    await page.goto(`${origin}/signin`);
-    await expect(page.locator("#signin:not([hidden])")).toBeVisible({ timeout: 60_000 });
+    await page.goto(`${origin}/`);
+    await expect(page.locator("#signin-form")).toBeVisible({ timeout: 60_000 });
     await page.locator("#username").fill(user);
     await page.locator("#password").fill(password);
     await page.locator("#do-signin").click();
-    await expect(page.locator("#done:not([hidden])")).toBeVisible({ timeout: 60_000 });
-    // Forgejo's "sign in with Ragon" start, now past the web sign-in.
-    const start = await page.goto(`${origin}/forge/user/oauth2/ragon`);
-    expect(start?.status(), "the OAuth start is not refused by ragon web").not.toBe(401);
+    await expect(page.locator("#signin-form")).toHaveCount(0, { timeout: 60_000 });
+    // `/forge/` shows the node's repositories; the forge's own accounts sign in on its own page.
+    await page.goto(`${origin}/forge/user/login`);
+    await page.locator('#oauth2-login-navigator a[href="/forge/user/oauth2/ragon"]').click();
     // The accounts authorize page: it may ask for the password again before the Allow button.
-    await expect(page.locator("#do-allow, #do-signin").first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator("#authorize:not([hidden]) #do-allow, #signin:not([hidden]) #do-signin")).toBeVisible({ timeout: 60_000 });
     if (await page.locator("#do-signin").isVisible()) {
       await page.locator("#username").fill(user);
       await page.locator("#password").fill(password);
@@ -54,15 +50,13 @@ test("E9b: Forgejo signs the test user in through ragon web's /forge/ after Allo
     }
     await expect(page.locator("#do-allow")).toBeVisible({ timeout: 60_000 });
     await page.locator("#do-allow").click();
-    // Back under /forge/ on Forgejo's callback, which lands on its signed-in dashboard.
-    await page.waitForURL((url) => url.pathname.startsWith("/forge/") && !url.pathname.includes("/user/login"), {
-      timeout: 90_000,
-    });
-    await page.goto(`${origin}/forge/`);
+    await page.waitForURL((url) => url.origin === origin && url.pathname === "/forge/", { timeout: 90_000 });
+    const profile = page.locator(`#navbar a[href="/forge/${encodeURIComponent(user)}"]`).first();
     await expect(page).toHaveTitle(/ - Dashboard/i, { timeout: 60_000 });
-    // A reload (a new request) keeps the session, which the mount holds server-side.
+    await expect(profile).toBeAttached();
     await page.reload();
     await expect(page).toHaveTitle(/ - Dashboard/i);
+    await expect(profile).toBeAttached();
   } finally {
     await context.close();
   }

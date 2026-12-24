@@ -2,7 +2,10 @@
 //! stdout and stderr and writes each line, stamped in UTC, to `ProgramData\Ragon\logs\<id>.log`.
 //! The file is rotated at [`FILE_CAP`] or at the first line of a new UTC day, to
 //! `<id>.<YYYYMMDD-HHMMSS>.log`; rotated files older than [`KEEP_DAYS`] days, and the oldest beyond
-//! [`TOTAL_CAP`] per sidecar, are deleted. Nothing is sent anywhere.
+//! [`TOTAL_CAP`] per sidecar, are deleted. Nothing is sent anywhere. While `[features] telemetry`
+//! is on when the log is made, a line holds the size of the sidecar's line instead of its text
+//! (specs/DREAMFERENCE_OBSERVABILITY.md O4). The engine's `engine.log` is kept by this log too
+//! while telemetry is on (src/process.rs).
 //!
 //! The rule takes the clock as an argument (seconds since the Unix epoch), so its tests run on
 //! every platform without waiting a day.
@@ -33,6 +36,7 @@ pub struct Log {
     day: u64,
     file_cap: u64,
     total_cap: u64,
+    content_free: bool,
 }
 
 /// A log the two reader threads (stdout, stderr) share.
@@ -49,7 +53,13 @@ fn stamp(unix: u64) -> String {
 
 impl Log {
     pub fn new(dir: &Path, id: &str) -> Log {
-        Log { dir: dir.to_path_buf(), id: id.to_string(), file: None, size: 0, day: 0, file_cap: FILE_CAP, total_cap: TOTAL_CAP }
+        Log { dir: dir.to_path_buf(), id: id.to_string(), file: None, size: 0, day: 0, file_cap: FILE_CAP, total_cap: TOTAL_CAP, content_free: false }
+    }
+
+    /// Keeps the size of each line instead of its text.
+    pub fn without_content(mut self, content_free: bool) -> Log {
+        self.content_free = content_free;
+        self
     }
 
     /// The caps, smaller in the tests.
@@ -66,7 +76,7 @@ impl Log {
     /// Writes one line at `unix`, rotating and pruning first when due.
     pub fn line_at(&mut self, text: &[u8], unix: u64) -> io::Result<()> {
         let text = &text[..text.len().min(LINE_CAP)];
-        let text = String::from_utf8_lossy(text);
+        let text = if self.content_free { format!("child output bytes={}", text.trim_ascii_end().len()).into() } else { String::from_utf8_lossy(text) };
         let line = format!("{} {}\n", utc_timestamp(unix), text.trim_end_matches(['\r', '\n']));
         if self.file.is_none() {
             std::fs::create_dir_all(&self.dir)?;
@@ -219,6 +229,26 @@ mod tests {
         assert_eq!(buf, b"next\n");
         buf.clear();
         assert_eq!(read_line_capped(&mut reader, &mut buf, 64).unwrap(), 0);
+    }
+
+    /// Tracker #181: the sidecar's own words are in no file while telemetry is on, rotated or not.
+    #[test]
+    fn without_content_a_line_is_its_size() {
+        let printed = b"O-A1 synthetic code maple\r\nsequoia\n";
+        for content_free in [true, false] {
+            let d = dir(if content_free { "sizes" } else { "text" });
+            let log = Log::new(&d, "voice").with_caps(1, 1 << 20).without_content(content_free);
+            let log: Shared = Arc::new(Mutex::new(log));
+            pump(&printed[..], log).join().unwrap();
+            let names = files(&d);
+            assert_eq!(names.len(), 2, "{names:?}");
+            let kept: String = names.iter().map(|name| std::fs::read_to_string(d.join(name)).unwrap()).collect();
+            for word in ["maple", "sequoia"] {
+                assert_eq!(kept.contains(word), !content_free, "{kept}");
+            }
+            assert_eq!(kept.contains(" child output bytes=25\n") && kept.contains(" child output bytes=7\n"), content_free, "{kept}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

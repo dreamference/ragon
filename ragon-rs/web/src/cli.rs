@@ -47,7 +47,7 @@ use crate::server::Server;
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <issue|register|remove> | serve [--lan] [--port N] [--accounts-port N] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | phone [on|off] [--primary <127.0.0.1:PORT|default>] | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <issue|register|remove> | serve [--lan] [--port N] [--accounts-port N] | ask [--port N] <question>";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -404,6 +404,12 @@ fn remove_server_file_if_ours(state: &Path, pid: u32) {
     }
 }
 
+/// The process of the server that wrote this file last.
+pub fn server_pid(state: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(server_file(state)).ok()?;
+    u32::try_from(serde_json::from_str::<Value>(&text).ok()?.get("pid")?.as_u64()?).ok()
+}
+
 /// The port of the running server, from what it wrote at start; the default otherwise.
 pub fn running_port(state: &Path) -> u16 {
     std::fs::read_to_string(server_file(state))
@@ -606,7 +612,14 @@ fn stop(state: &Path) -> i32 {
         let target = format!("{}/{LAUNCHD_LABEL}", launchd_domain());
         launchctl(&["bootout", &target])
     } else {
-        systemctl(&["stop", UNIT_NAME])
+        let stopped = systemctl(&["stop", UNIT_NAME]);
+        // A server that had already failed stays "failed" after a stop, and the node monitor would
+        // take it for one to repair.
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "reset-failed", UNIT_NAME])
+            .stderr(std::process::Stdio::null())
+            .status();
+        stopped
     };
     match result {
         Ok(()) => {
@@ -811,7 +824,13 @@ pub async fn run_cli_with_runner_gate(
     if matches!(words.first().copied(), Some("open" | "pair" | "status"))
         && let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home)
     {
-        return on_secondary(words[0], &primary, words.contains(&"--no-browser") || words.contains(&"--print-url"));
+        return on_secondary(words[0], primary, words.contains(&"--no-browser") || words.contains(&"--print-url")).await;
+    }
+    if matches!(words.first().copied(), Some("open" | "pair" | "status"))
+        && crate::primary_only::role(&environment.home) == crate::primary_only::Role::Unpaired
+    {
+        eprintln!("{}", crate::primary_only::unpaired_line(&environment.home));
+        return 1;
     }
     match words.first().copied() {
         Some("serve") => serve_command(&args[1..], &environment, runner_gate).await,
@@ -821,6 +840,7 @@ pub async fn run_cli_with_runner_gate(
         Some("open") if words.contains(&"--print-url") => print_login_url(&state),
         Some("open") => open(&state, words.contains(&"--no-browser")),
         Some("pair") => pair(&state),
+        Some("phone") => phone_command(&words[1..], &environment),
         Some("owner-pairing") => owner_pairing_command(&words[1..], &environment),
         Some("devices") if words.get(1) == Some(&"--scope") => match (words.get(2), words.get(3).copied().and_then(auth::Scope::parse)) {
             (Some(which), Some(scope)) => set_scope(&state, which, scope),
@@ -1117,10 +1137,10 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // automations API the primary dispatches work through stays (credential required, as before).
     // The accounts forwarder above stays too (a Windows node's gate signs in through it), and so do
     // the scheduler and the server record.
-    let secondary = match crate::primary_only::role(&environment.home) {
-        crate::primary_only::Role::Secondary(primary) => Some(primary),
-        _ => None,
-    };
+    // A node that is not paired serves less still: one line that says how to pair it.
+    // The role is read again at each request; the door and the public page follow the role at start.
+    let role = crate::primary_only::role(&environment.home);
+    let elsewhere = matches!(role, crate::primary_only::Role::Secondary(_) | crate::primary_only::Role::Unpaired);
     let state = environment.state_dir();
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
@@ -1164,6 +1184,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 1;
         }
     };
+    server.primary.follow(&environment.home);
     crate::admin::runtime::install(&server, &environment.home);
     if let Some(dir) = node_dir.clone() {
         server.set_supervised(dir);
@@ -1186,12 +1207,33 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     if tls.is_some() {
         server.set_node_ca_dir(tls_dir.clone());
     }
+    // The door is the primary's; its socket is made on a machine without one too, where nothing opens it.
+    #[cfg(target_os = "linux")]
+    if !elsewhere {
+        let names: Vec<String> = lan_names().into_iter().chain(lan_ipv6_names()).collect();
+        match crate::door::listen(&crate::door::socket_path(&environment.home)) {
+            Ok(listener) => server.open_door(listener, &environment.home, &names),
+            Err(why) => eprintln!("The cluster's door does not reach this page: {why}"),
+        }
+    }
     let https_urls = if tls.is_some() { https_urls(port, lan) } else { Vec::new() };
+    let (tls, desktop_certificate) = match crate::tls::with_desktop_identity(tls.clone()) {
+        Ok((config, certificate)) => (Some(config), Some(certificate)),
+        Err(err) => {
+            eprintln!("Could not prepare the desktop sign-in certificate: {err}");
+            (tls, None)
+        }
+    };
     let _ = auth::write_private(
         &server_file(&state),
-        &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls }).to_string(),
+        &json!({
+            "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls,
+            "desktop_certificate": desktop_certificate,
+        }).to_string(),
     );
-    if let Some(primary) = &secondary {
+    if role == crate::primary_only::Role::Unpaired {
+        eprintln!("{}", crate::primary_only::unpaired_line(&environment.home));
+    } else if let crate::primary_only::Role::Secondary(primary) = &role {
         let id = primary.clone();
         let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
         eprintln!("{}", crate::primary_only::secondary_line(primary, page.as_ref()));
@@ -1204,9 +1246,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let shutdown = stop.requested();
     #[cfg(target_os = "linux")]
     let scheduler = {
-        let model_host = environment.child_env.iter()
-            .find(|(name, _)| name == "DREAMFERENCE_VLLM_HOST")
-            .map(|(_, value)| value.clone());
+        let model_host = ragon_automations_sched::host::ModelHost::given(&environment.child_env);
         let (prepared, api) = ragon_automations_sched::serve::prepare(
             environment.codex_home.clone(),
             environment.home.clone(),
@@ -1219,19 +1259,28 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             prepared,
             environment.ragon.clone(),
             model_host,
+            server.clone(),
             runner_gate,
         )
+    };
+    #[cfg(target_os = "linux")]
+    let shutdown = {
+        let stop_scheduler = scheduler.stop_tx.clone();
+        async move {
+            shutdown.await;
+            let _ = stop_scheduler.send(true);
+        }
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
     // that cannot start is said once and the LAN server serves on without it.
     // Never on a secondary: the public page is a page too.
-    let public = if secondary.is_some() {
+    let public = if elsewhere {
         None
     } else {
         // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
         let front = crate::public_front::front(server.clone(), &environment.home).unwrap_or_else(|reason| {
             eprintln!("The public sign-in is not served: {reason}");
-            crate::public_wiring::Front::deny()
+            crate::public_wiring::Front::deny().while_primary(server.clone())
         });
         match crate::public_wiring::start(
             &environment.home,
@@ -1243,24 +1292,34 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             Ok(running) => running,
             Err(reason) => {
                 eprintln!("The public page is not served: {reason}");
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if server::public_airgap_on() {
+                    let home = environment.home.clone();
+                    tokio::spawn(async move { close_public_route(&home).await });
+                }
                 None
             }
         }
     };
     if let Some(running) = &public {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let admin = environment.home.join(".local/bin/ragon-admin");
+            let home = environment.home.clone();
+            let airgap_closed = running.airgap_closed();
             tokio::spawn(async move {
-                let mut cmd = tokio::process::Command::new(admin);
-                cmd.args(["web", "public", "schedule-renewal"]).kill_on_drop(true);
-                if !matches!(tokio::time::timeout(std::time::Duration::from_secs(130), cmd.status()).await, Ok(Ok(status)) if status.success()) {
+                if !public_admin(&home, "schedule-renewal").await {
                     eprintln!("Could not arm the public certificate renewal timer");
+                }
+                if airgap_closed.await {
+                    // The listeners close first: one that still answers would have the server restarted.
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    close_public_route(&home).await;
                 }
             });
         }
         let folder = crate::public_wiring::name_folder(&environment.home, &running.name, running.staging);
         let _ = server.public_certificate.set((folder, running.name.clone()));
+        let _ = server.public_page.set((running.name.clone(), running.closed_flag()));
         eprintln!(
             "Public page for {} on loopback {} (TLS) and {} (port 80){}",
             running.name,
@@ -1269,10 +1328,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             if running.staging { ", staging certificate" } else { "" }
         );
     }
-    let result = match secondary {
-        Some(primary) => crate::primary_only::serve(listeners, tls, primary, Some(server), shutdown).await,
-        None => server::serve_with(server, listeners, tls, shutdown).await,
-    };
+    let result = server::serve_with(server, listeners, tls, shutdown).await;
     let mut unrecorded = false;
     if let Some(running) = public {
         if let Err(reason) = running.stop().await {
@@ -1325,11 +1381,29 @@ async fn wait_for_stop(stop_rx: &mut tokio::sync::watch::Receiver<bool>) {
     }
 }
 
+/// `ragon-admin web public <command>`; true when it ran and succeeded.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn public_admin(home: &std::path::Path, command: &str) -> bool {
+    let mut cmd = tokio::process::Command::new(home.join(".local/bin/ragon-admin"));
+    cmd.args(["web", "public", command]).kill_on_drop(true);
+    matches!(tokio::time::timeout(std::time::Duration::from_secs(130), cmd.status()).await, Ok(Ok(status)) if status.success())
+}
+
+/// `/airgapped on` closed the page's listeners; `renew` then stops the route's tunnel at once instead
+/// of at the renewal timer's next run (PW-55).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn close_public_route(home: &std::path::Path) {
+    if !public_admin(home, "renew").await {
+        eprintln!("The public page's route could not be closed: run `ragon-admin web public disable`");
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn spawn_gated_scheduler(
     prepared: ragon_automations_sched::serve::PreparedScheduler,
     ragon: PathBuf,
-    model_host: Option<String>,
+    model_host: Option<ragon_automations_sched::host::ModelHost>,
+    server: std::sync::Arc<Server>,
     gate: RunnerGate,
 ) -> GatedScheduler {
     let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
@@ -1342,7 +1416,26 @@ fn spawn_gated_scheduler(
                 ready = (gate.check)() => ready,
             };
             if ready && let Some(runner) = executable_runner_beside(&ragon) {
-                return Some(prepared.start_with_runner_path(runner, model_host));
+                let socket = server.app_server.socket().to_path_buf();
+                let runtime = tokio::runtime::Handle::current();
+                let connect = Box::new(move || {
+                    let mut stop = stop_rx.clone();
+                    // Admission runs on a blocking worker. Relay and scheduler both use the same
+                    // AppServer, including the lock that serializes starts and its child cleanup.
+                    runtime.block_on(async {
+                        tokio::select! {
+                            biased;
+                            () = wait_for_stop(&mut stop) => Err("web server is stopping".to_string()),
+                            result = server.app_server.connect() => result.map(|_| ()),
+                        }
+                    })
+                });
+                return Some(prepared.start_with_runner_and_socket(
+                    runner,
+                    model_host,
+                    Some(socket),
+                    Some(connect),
+                ));
             }
             tokio::select! {
                 () = wait_for_stop(&mut stop_rx) => return None,
@@ -1427,9 +1520,10 @@ fn print_login_url(state: &Path) -> i32 {
 /// `open`, `pair` and `status` on a secondary: the primary's page, found by its id now. `open`
 /// opens it in this machine's browser (or prints it with `--no-browser` / `--print-url`); there is
 /// no one-time link, since this node keeps no sign-in for the primary's page.
-fn on_secondary(command: &str, primary: &str, print_only: bool) -> i32 {
-    let page = crate::primary_only::find(primary);
-    let line = crate::primary_only::secondary_line(primary, page.as_ref());
+async fn on_secondary(command: &str, primary: String, print_only: bool) -> i32 {
+    let id = primary.clone();
+    let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
+    let line = crate::primary_only::secondary_line(&primary, page.as_ref());
     let Some(page) = page else {
         eprintln!("{line}");
         return 1;
@@ -1478,6 +1572,67 @@ fn pair(state: &Path) -> i32 {
     println!("For another computer's sync agent, run `ragon sync enable` there and type this code: {} {}", &code[..4], &code[4..]);
     println!("It works once, for ten minutes.");
     0
+}
+
+/// `ragon web phone [on|off] [--primary ADDRESS|default]`: the phone page's switch and the gate its
+/// cloud tasks go to, and where to open the page. The internet route is not switched here.
+fn phone_command(args: &[&str], environment: &Environment) -> i32 {
+    const USAGE: &str = "Usage: ragon web phone [on|off] [--primary <127.0.0.1:PORT|default>]";
+    let (switch, primary) = match args {
+        [] => (None, None),
+        ["on"] => (Some(true), None),
+        ["off"] => (Some(false), None),
+        ["--primary", address] => (None, Some(*address)),
+        ["on", "--primary", address] => (Some(true), Some(*address)),
+        ["help" | "--help" | "-h"] => {
+            println!("{USAGE}");
+            return 0;
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    };
+    if let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home) {
+        eprintln!("The phone page is served by the primary ({primary}): run `ragon web phone` there.");
+        return 1;
+    }
+    let address = primary.filter(|address| *address != "default");
+    if let Some(address) = address.filter(|address| !crate::phone::is_loopback(address)) {
+        eprintln!("`{address}` is not an address on this machine: --primary takes 127.0.0.1:PORT, or `default`.");
+        return 2;
+    }
+    let state = environment.state_dir();
+    let written = primary.map_or(Ok(()), |_| crate::phone::set_primary(&state, address)).and_then(|()| switch.map_or(Ok(()), |on| crate::phone::set_page(&state, on)));
+    if let Err(err) = written {
+        eprintln!("Could not change the phone page's settings: {err}");
+        return 1;
+    }
+    let port = running_port(&state);
+    println!("{}", phone_lines(&state, port, probe(&state, port).as_ref()));
+    0
+}
+
+/// What `ragon web phone` says: whether the page is on, where to open it, and where a cloud task goes.
+fn phone_lines(state: &Path, port: u16, health: Option<&Value>) -> String {
+    if !crate::phone::page_on(state) {
+        return "The phone page is off. Switch it on with `ragon web phone on`.".to_string();
+    }
+    let reach = match health {
+        None => "The Ragon web server is not running: start it with `ragon web start --lan`.".to_string(),
+        Some(health) if health.get("lan").and_then(Value::as_bool) != Some(true) => {
+            "The Ragon web server answers on this machine only: `ragon web start --lan` opens it to the phone.".to_string()
+        }
+        Some(_) => "On the phone, open /phone at the address of your Web UI and sign in with your Ragon account.".to_string(),
+    };
+    let gate = match std::fs::symlink_metadata(state.join(crate::phone::PRIMARY_MARKER)) {
+        Err(_) => "this machine's own gate".to_string(),
+        Ok(_) => match crate::phone::primary_address(state) {
+            Some(address) => address,
+            None => return format!("The phone page is on: http://127.0.0.1:{port}/phone\n{reach}\nThe address for cloud tasks is not usable: set it with `ragon web phone --primary <127.0.0.1:PORT|default>`."),
+        },
+    };
+    format!("The phone page is on: http://127.0.0.1:{port}/phone\n{reach}\nCloud tasks go to {gate} with this node's sign-in: run `ragon login` here once.")
 }
 
 async fn ask_command(args: &[String], state: &Path) -> i32 {

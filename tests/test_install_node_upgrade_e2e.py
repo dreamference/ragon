@@ -1,0 +1,129 @@
+"""Test a Linux node package upgrade and rollback end to end.
+
+Run install.sh --role node with real Python, virtualenv and pip, from release N-1 to N and back.
+
+The test_release_install.py harness is reused (a signed release bundle, the stand-in root tools and
+`uname`), but its stand-in python3 is removed: the venv is made by python3 itself and the wheel is
+installed by pip itself, with no package index (the bundle's own empty wheelhouse). The wheels are
+built here and carry only a `ragon-admin` console script that prints its version; the installer, the
+checksum and signature checks, the venv and pip are the shipped ones.
+"""
+
+import base64
+import hashlib
+import io
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from tests import test_release_install as harness
+
+release_keys = harness.release_keys
+release_server = harness.release_server
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="install.sh is the Linux/macOS POSIX shell installer"
+)
+
+OPTIONS = ("--role", "node", "--no-advertise", "--no-host-setup", "--no-model", "--no-app")
+# Of different lengths, so that the two sources differ in size: Python takes a cached module for
+# current when its source has the same size and modification second (ragon-tracker#1272).
+OLD, NEW = "9.8.10", "9.9.9"
+
+
+def _wheel(version: str) -> bytes:
+    """A real wheel of a `dreamference` package whose `ragon-admin` prints its version."""
+    dist = f"dreamference-{version}.dist-info"
+    files = {
+        "dreamference/__init__.py": f"VERSION = '{version}'\n",
+        "dreamference/stub_admin.py": (
+            "import sys\n"
+            "from dreamference import VERSION\n\n"
+            "def main():\n"
+            "    if sys.argv[1:] == ['--version']:\n"
+            "        print('ragon-admin ' + VERSION)\n"
+            "    elif sys.argv[1:3] == ['node', 'id']:\n"
+            "        print('0123456789abcdef')\n"
+            "    else:\n"
+            "        import os\n"
+            "        with open(os.path.expanduser('~/admin-calls.log'), 'a') as log:\n"
+            "            log.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        ),
+        f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: dreamference\nVersion: {version}\n",
+        f"{dist}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        f"{dist}/entry_points.txt": "[console_scripts]\nragon-admin = dreamference.stub_admin:main\n",
+    }
+    record = []
+    for name, text in files.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).rstrip(b"=")
+        record.append(f"{name},sha256={digest.decode()},{len(text.encode())}")
+    record.append(f"{dist}/RECORD,,")
+    files[f"{dist}/RECORD"] = "\n".join(record) + "\n"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+    return buffer.getvalue()
+
+
+def _bundle(root: Path, version: str, *, tamper: bool = False) -> Path:
+    """The release as an install.sh --from folder: the signed assets, the wheel, an empty wheelhouse."""
+    assets = harness.binaries(signed=False, node_fit=True)
+    wheel = _wheel(version)
+    assets[f"dreamference-{version}-py3-none-any.whl"] = wheel
+    harness.sign(assets)
+    if tamper:
+        assets[f"dreamference-{version}-py3-none-any.whl"] = wheel + b"\0"
+    folder = root / f"bundle-{version}"
+    (folder / "wheelhouse").mkdir(parents=True, exist_ok=True)
+    for name, body in assets.items():
+        (folder / name).write_bytes(body)
+    return folder
+
+
+@pytest.fixture
+def real_python(monkeypatch):
+    tools = dict(harness.FAKE_TOOLS)
+    tools.pop("python3")
+    monkeypatch.setattr(harness, "FAKE_TOOLS", tools)
+
+
+def _install(home, release_server, bundle):
+    return harness.run_install(home, release_server({}), "--from", str(bundle), *OPTIONS)
+
+
+def _admin_version(home) -> str:
+    venv = home / ".local/share/dreamference/venv/bin/ragon-admin"
+    return subprocess.run(
+        [str(venv), "--version"], capture_output=True, text=True, check=True, timeout=60
+    ).stdout.strip()
+
+
+def test_a_node_upgrades_from_n_minus_1_to_n_and_rolls_back(tmp_path, release_server, real_python):
+    first = _install(tmp_path, release_server, _bundle(tmp_path, OLD))
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert _admin_version(tmp_path) == f"ragon-admin {OLD}"
+
+    upgraded = _install(tmp_path, release_server, _bundle(tmp_path, NEW))
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    assert _admin_version(tmp_path) == f"ragon-admin {NEW}"
+    # An upgrade over an existing install runs the guarded Night Shift migration.
+    assert "night migrate --from-update" in harness.logged(tmp_path, "admin-calls.log")
+
+    # The way back is the installer on the older release; the venv returns to N-1.
+    back = _install(tmp_path, release_server, _bundle(tmp_path, OLD))
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert _admin_version(tmp_path) == f"ragon-admin {OLD}"
+
+
+def test_a_wheel_that_fails_its_checksum_leaves_the_installed_release_alone(
+    tmp_path, release_server, real_python
+):
+    assert _install(tmp_path, release_server, _bundle(tmp_path, OLD)).returncode == 0
+    bad = _install(tmp_path, release_server, _bundle(tmp_path, NEW, tamper=True))
+    assert bad.returncode != 0, bad.stdout
+    assert "checksum" in bad.stdout + bad.stderr
+    assert _admin_version(tmp_path) == f"ragon-admin {OLD}"

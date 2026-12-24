@@ -9,6 +9,8 @@ import io
 import json
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -54,6 +56,12 @@ esac
     "launchctl": r"""echo "launchctl $*" >> "$HOME/launchctl.log"
 [ "$1 $2" = "print-disabled system" ] && echo '"com.openssh.sshd" => enabled'
 exit 0""",
+    # flock(1) on the open descriptor is the same kernel lock as the Mac's `lockf -s -t 0 FD`.
+    "lockf": r"""
+[ -x /usr/bin/lockf ] && exec /usr/bin/lockf "$@"
+[ "$1 $2 $3" = "-s -t 0" ] || exit 64
+PATH=/usr/bin:/bin exec flock -n "$4"
+""",
     "xcode-select": r'[ -n "$FAKE_NO_CLT" ] && exit 2; echo /Library/Developer/CommandLineTools',
     "pmset": r"""echo "Now drawing from 'AC Power'" """,
     "route": r'echo "   interface: en0"',
@@ -143,9 +151,9 @@ def engine_tarball(members=None):
     return buffer.getvalue()
 
 
-def mac_release(engine=True, listed=True, tarball=None, corrupt=False):
+def mac_release(engine=True, listed=True, tarball=None, corrupt=False, launcher=None):
     """A signed release for the Mac: binaries, a fit check that says client only, the engine."""
-    assets = binaries(signed=False, target=MAC_TARGET)
+    assets = binaries(signed=False, target=MAC_TARGET, launcher=launcher)
     assets["fit.sh"] = (
         b"""echo '{"schema":1,"tier":"client","chip":"Fixture","memory_gb":48,"disk_short_gb":0}'\n"""
     )
@@ -422,7 +430,69 @@ def test_a_mac_below_the_smallest_recipe_starts_with_the_launchers_warning(
     assert "❌" not in result.stdout and "Nothing was installed" not in result.stdout
 
 
-@pytest.mark.parametrize("gb", [36, 48, 64, 128, 256])
+def installer_constant(name):
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    found = re.search(rf'^{name}="?(.*?)"?(?:\s+#.*)?$', text, re.MULTILINE)
+    assert found, f"install.sh has no {name}"
+    return found.group(1)
+
+
+@pytest.mark.parametrize("chip", ["Apple M3 Max", "Apple M4 Pro", "Apple M5 Pro"])
+def test_a_48_gb_mac_is_admitted_with_the_fit_checks_warning(tmp_path, release_server, chip):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=chip, FAKE_MEM_GB="48")
+    assert result.returncode == 0, result.stdout + result.stderr
+    warning = (
+        "This Mac has 48 GB of memory: the model fits, but there is little room for a long "
+        "conversation."
+    )
+    assert f"⚠️  memory: 48 GB. {warning}" in result.stdout
+    assert "✅ memory" not in result.stdout and "❌" not in result.stdout
+    guide = (REPO_ROOT / "docs/nodes/mac.md").read_text(encoding="utf-8")
+    assert "the model fits, but there is little room for a long conversation" in guide
+
+
+CHIPS = ("M1", "M2 Ultra", "M3", "M3 Ultra", "M4", "M4 Pro", "M5", "M5 Max")
+
+
+@pytest.mark.parametrize("chip", CHIPS)
+@pytest.mark.parametrize("gb", [48, 64, 96, 128, 192])
+def test_the_fit_check_and_the_installer_give_one_answer(tmp_path, release_server, chip, gb):
+    """The same Mac is a node, or a client, for both; with the same reason or the same warning."""
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB=str(gb))
+    fit = fit_check(tmp_path, f"Apple {chip}", gb)
+    assert (result.returncode == 0) == (fit["tier"] != "client"), (result.stdout, fit)
+    warned = re.search(r"⚠️  memory: \d+ GB\. (.*)", result.stdout)
+    assert (warned.group(1) if warned else None) == fit.get("warning")
+    if fit["tier"] == "client":
+        assert "needs an Apple M3 or later chip" in result.stdout
+        assert fit["reason_key"] == "fc.client_chip_m3"
+
+
+@pytest.mark.parametrize("chip", ["M1", "M2", "M3", "M4 Pro"])
+@pytest.mark.parametrize("gb", [16, 24, 32, 36])
+def test_below_48_gb_an_older_mac_is_a_client_for_both(tmp_path, release_server, chip, gb):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB=str(gb))
+    assert result.returncode == 1
+    assert fit_check(tmp_path, f"Apple {chip}", gb)["tier"] == "client"
+
+
+def fit_check(tmp_path, chip, gb):
+    """The fit check's JSON answer, from its own embedded table, for a Mac of this chip and size."""
+    facts = tmp_path / "fit"
+    shutil.copytree(REPO_ROOT / "tests/fixtures/fit/m5max-128-macos26", facts)
+    (facts / "cpu_brand").write_text(f"{chip}\n", encoding="utf-8")
+    (facts / "memsize").write_text(f"{gb * 1073741824}\n", encoding="utf-8")
+    done = subprocess.run(
+        ["sh", str(REPO_ROOT / "scripts/fit/fit.sh"), "--json"],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(facts), "HOME": str(tmp_path)},
+        check=True,
+    )
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("gb", [36, 64, 128, 256])
 def test_a_mac_of_36_gb_and_more_is_not_warned(tmp_path, release_server, gb):
     result = dry_run(tmp_path, release_server, FAKE_MEM_GB=str(gb))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -451,7 +521,12 @@ def test_dry_run_is_for_a_mac_node_only(tmp_path, release_server):
     assert result.returncode == 1 and "Nothing was installed." in result.stderr
 
 
-def installed(tmp_path, release_server, *args, release=None, terminal_input=None, **env):
+def installed(
+    tmp_path, release_server, *args, release=None, terminal_input=None, kind="1\n", **env
+):
+    # A Mac that was not set up before is asked first what it is; `kind` answers.
+    if terminal_input is not None and not (tmp_path / "mac/lib/engine").exists():
+        terminal_input = kind + terminal_input
     release = release if release is not None else mac_release()
     env = prepare(tmp_path, **env)
     return run_install(
@@ -635,6 +710,12 @@ def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
     family = next(f for f in table["families"] if f["id"] == "apple-silicon")
     assert family["min_os"] == value("MAC_MIN_MACOS")
     assert family["min_memory_gb"] == int(value("MAC_SLOWER_MIN_GB"))
+    # the size that is admitted with the little-room warning, and its words, are the fit check's
+    for apple in (f for f in table["families"] if f["match"].get("os") == "macos" and f["engine"]):
+        assert apple["warn_memory_gb"] == int(value("MAC_TIGHT_GB")), apple["id"]
+    assert installer_constant("MAC_TIGHT_WARNING") == re.search(
+        r'^MAC_TIGHT_WARNING="(.*)"$', fit, re.MULTILINE
+    ).group(1)
 
     from dreamference.hardware import model_matrix_registry as registry
 
@@ -696,6 +777,15 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     assert home == root
     supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text(encoding="utf-8")
     assert 'self.home.join(".config/dreamference/node-id")' in supervisor
+
+
+def test_a_manual_run_opens_the_pairing_socket_only_once_it_is_allowed():
+    """A refused `sudo ragon server run` leaves the running daemon's socket alone (tracker #2002)."""
+    supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text(encoding="utf-8")
+    makes_the_hooks = "mac::MacNode::new(&opts)"
+    assert supervisor.count(makes_the_hooks) == 1
+    allowed = r"serve_if_allowed\(&opts, \|\| \{\s*ragon_supervisor::cli::run_with\(&args, &mut "
+    assert re.search(allowed + re.escape(makes_the_hooks), supervisor)
 
 
 def test_no_advertise_writes_no_node_id(tmp_path, release_server):
@@ -819,7 +909,14 @@ case "$*" in
     '-f -setremotelogin off') next=off ;;
     *) exit 2 ;;
 esac
+if [ "${FAKE_SSH_DENIED:-0}" = 1 ]; then
+    echo "setremotelogin: Turning Remote Login on or off requires Full Disk Access privileges." >&2
+    exit 1
+fi
 [ "${FAKE_SSH_NO_CHANGE:-0}" = 1 ] || echo "$next" > "$HOME/remote-login-state"
+# The change took effect and the installer stopped there, as at a power loss.
+[ "${FAKE_SSH_CUT:-0}" = 1 ] && kill -9 "$PPID"
+exit 0
 """
     )
     systemsetup.chmod(0o755)
@@ -850,7 +947,7 @@ def write_pairing_switch(home, value):
     config.write_text(f"[features]\nnode_pairing_v2 = {value}\n")
 
 
-def undo_remote_login(home, release_server, answer):
+def undo_remote_login(home, release_server, answer, **extra):
     """Run standalone undo against the same disposable Mac."""
     return run_install(
         home,
@@ -862,7 +959,7 @@ def undo_remote_login(home, release_server, answer):
         capture_terminal=True,
         uname_s="Darwin",
         uname_m="arm64",
-        env_extra=prepare(home),
+        env_extra={**prepare(home), **extra},
     )
 
 
@@ -930,6 +1027,7 @@ def test_mac_remote_login_preserves_state(tmp_path, release_server, remote_login
     state, calls = remote_login
     if switch is not None:
         write_pairing_switch(tmp_path, switch)
+    set_up_before(tmp_path)
     state.write_text(f"{prior}\n")
     result = installed(tmp_path, release_server, "--no-model", *args, terminal_input=answer)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -943,7 +1041,73 @@ def test_mac_remote_login_preserves_state(tmp_path, release_server, remote_login
     assert not calls.exists()
 
 
-def test_mac_remote_login_detects_a_service_control_noop(tmp_path, release_server, remote_login):
+@pytest.mark.parametrize("target", ["on", "off"])
+def test_a_remote_login_change_cut_short_can_still_be_undone(
+    tmp_path, release_server, remote_login, target
+):
+    """#376: the installer dies right after macOS made the change; nothing it held blocks undo."""
+    state, _ = remote_login
+    write_pairing_switch(tmp_path, "true")
+    cut = {"FAKE_SSH_CUT": "1"} if target == "on" else {}
+    installed(tmp_path, release_server, "--no-model", terminal_input="y\n", **cut)
+    assert state.read_text() == "on\n"
+    receipt = tmp_path / "mac/lib/remote-login-enabled"
+    assert receipt.is_dir()
+    if target == "off":
+        assert undo_remote_login(tmp_path, release_server, "y\n", FAKE_SSH_CUT="1").returncode != 0
+        assert receipt.is_dir()
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Remote Login (SSH) restored to off." in result.stdout
+    assert state.read_text() == "off\n"
+    assert not receipt.exists()
+
+
+def test_a_lock_folder_left_by_an_earlier_installer_does_not_block_undo(
+    tmp_path, release_server, remote_login
+):
+    state, _ = remote_login
+    write_pairing_switch(tmp_path, "true")
+    installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    old = tmp_path / "mac/lib/remote-login.lock"
+    old.mkdir()
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text() == "off\n"
+    assert not old.exists()
+
+
+def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
+    tmp_path, release_server, remote_login
+):
+    state, calls = remote_login
+    write_pairing_switch(tmp_path, "true")
+    installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    receipt = tmp_path / "mac/lib/remote-login-enabled"
+    with (tmp_path / "mac/lib/remote-login.flock").open() as other:
+        import fcntl
+
+        fcntl.flock(other, fcntl.LOCK_EX)
+        result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode != 0
+    assert calls.read_text().splitlines() == ["-setremotelogin on"]
+    assert receipt.is_dir()
+
+    refused = undo_remote_login(tmp_path, release_server, "y\n", FAKE_SSH_NO_CHANGE="1")
+    assert refused.returncode != 0
+    assert state.read_text() == "on\n"
+    assert receipt.is_dir()
+
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text() == "off\n"
+    assert not receipt.exists()
+
+
+@pytest.mark.parametrize("refusal", ["FAKE_SSH_DENIED", "FAKE_SSH_NO_CHANGE"])
+def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
+    tmp_path, release_server, remote_login, refusal
+):
     state, calls = remote_login
     write_pairing_switch(tmp_path, "true")
     result = installed(
@@ -951,12 +1115,377 @@ def test_mac_remote_login_detects_a_service_control_noop(tmp_path, release_serve
         release_server,
         "--no-model",
         terminal_input="y\n",
-        FAKE_SSH_NO_CHANGE="1",
+        **{refusal: "1"},
     )
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "Remote Login (SSH) could not be verified as enabled" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    (line,) = [x for x in result.stdout.splitlines() if "could not be confirmed" in x]
+    assert line.startswith("  👉 Remote Login (SSH)"), line
+    assert "System Settings > General > Sharing > Remote Login" in line
+    assert "❌" not in result.stdout and "🎉 Done." in result.stdout
     assert state.read_text() == "off\n"
     assert calls.read_text().splitlines() == ["-setremotelogin on"]
     result = undo_remote_login(tmp_path, release_server, "y\n")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "no Remote Login (SSH) change to undo" in result.stdout
+
+
+# Stands in for the launcher: what the installer asked it, and what it was answered on the terminal.
+PAIRING_LAUNCHER = b"""#!/bin/bash
+echo "$*" >> "$HOME/launcher-calls"
+if [ "$1 $2" = "node request" ]; then
+    printf 'Request pairing with an existing primary? [y/N] '
+    read -r answer
+    [ -t 0 ] && [ -t 1 ] && echo "answered $answer" >> "$HOME/launcher-calls"
+    echo "Comparison code: ABCD-EFGH-JKMN-PQRS"
+    exit "${FAKE_REQUEST_EXIT:-0}"
+fi
+"""
+
+
+def set_up_before(home):
+    """An earlier install's engine: this Mac is not asked what it is."""
+    engine = home / "mac/lib/engine-0.9.9"
+    engine.mkdir(parents=True)
+    (home / "mac/lib/engine").symlink_to(engine.name)
+
+
+def pairing_calls(home):
+    calls = (home / "launcher-calls").read_text().splitlines()
+    return [call for call in calls if call.startswith(("node request", "answered"))]
+
+
+@pytest.mark.parametrize("code", ["0", "1", "130"])
+def test_mac_node_install_offers_the_pairing_request_on_the_terminal(
+    tmp_path, release_server, remote_login, code
+):
+    state, _ = remote_login
+    state.write_text("on\n")
+    write_pairing_switch(tmp_path, "true")
+    set_up_before(tmp_path)
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=mac_release(launcher=PAIRING_LAUNCHER),
+        terminal_input="yes\n",
+        FAKE_REQUEST_EXIT=code,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pairing_calls(tmp_path) == ["node request --installer", "answered yes"]
+    assert "Comparison code: ABCD-EFGH-JKMN-PQRS" in result.stdout
+    assert "🎉 Done." in result.stdout and "❌" not in result.stdout
+    logs = [path for path in tmp_path.rglob("*.log") if path.is_file()]
+    assert logs and not any("Comparison code" in path.read_text(errors="replace") for path in logs)
+
+
+@pytest.mark.parametrize(
+    ("switch", "remote", "answer"),
+    [
+        pytest.param(None, "on", "yes\n", id="default-off"),
+        pytest.param("false", "on", "yes\n", id="explicit-off"),
+        pytest.param("true", "on", None, id="unattended"),
+        pytest.param("true", "off", "n\n", id="remote-login-declined"),
+        pytest.param("true", "unknown", "yes\n", id="remote-login-unknown"),
+    ],
+)
+def test_mac_node_install_asks_for_no_pairing(
+    tmp_path, release_server, remote_login, switch, remote, answer
+):
+    state, _ = remote_login
+    state.write_text(f"{remote}\n")
+    if switch is not None:
+        write_pairing_switch(tmp_path, switch)
+    set_up_before(tmp_path)
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=mac_release(launcher=PAIRING_LAUNCHER),
+        terminal_input=answer,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pairing_calls(tmp_path) == []
+    assert ("then run `ragon node request`" in result.stdout) == (remote != "on")
+    assert "Request pairing" not in result.stdout
+
+
+WORDS = json.loads((REPO_ROOT / "contracts/install-question.json").read_text(encoding="utf-8"))
+# Stands in for `ragon node request --join`; with 0 it keeps the primary's key, as a paired Mac does.
+JOIN_LAUNCHER = b"""#!/bin/bash
+echo "$*" >> "$HOME/launcher-calls"
+if [ "$1 $2" = "node request" ]; then
+    [ -t 0 ] && [ -t 1 ] || exit 1
+    echo "Comparison code: ABCD-EFGH-JKMN-PQRS"
+    [ "${FAKE_REQUEST_EXIT:-0}" = 0 ] && echo key > "$HOME/.config/dreamference/primary-jwt.pub.pem"
+    exit "${FAKE_REQUEST_EXIT:-0}"
+fi
+"""
+# As above, with the key where the installed daemon keeps it, in a folder closed to the person here.
+DAEMON_KEEPS = JOIN_LAUNCHER.replace(
+    b"""[ "${FAKE_REQUEST_EXIT:-0}" = 0 ] && echo key > "$HOME/.config/dreamference/primary-jwt.pub.pem"
+""",
+    b"""if [ "${FAKE_FOLLOWS:-0}" = 1 ]; then
+        kept="$RAGON_MAC_STATE/node/.config/dreamference"
+        mkdir -p "$kept" && echo key > "$kept/primary-jwt.pub.pem" && chmod 0 "$kept"
+    fi
+""",
+)
+# Root sees into that folder, and it is closed again afterwards.
+ROOT_SEES = MAC_SUDO.replace(
+    'exec "$@"',
+    """kept="$RAGON_MAC_STATE/node/.config/dreamference"
+[ -d "$kept" ] || exec "$@"
+chmod 700 "$kept"; "$@"; code=$?; chmod 0 "$kept"; exit $code""",
+)
+REQUEST = "node request --join --switched-on"
+BY_HAND = "run `ragon node request --switched-on` here"
+
+
+def saved(home, name):
+    file = home / ".config/dreamference" / name
+    return file.read_text() if file.exists() else None
+
+
+def join(home, server, answers, **extra):
+    """Runs the install at a terminal; a Mac that is asked what it is gets "Add to my cluster"."""
+    release = mac_release(launcher=JOIN_LAUNCHER)
+    kind = "" if saved(home, "joins-cluster") is not None else "2\n"
+    return installed(
+        home, server, "--no-model", release=release, kind=kind, terminal_input=answers, **extra
+    )
+
+
+def test_a_mac_is_asked_in_the_words_of_every_installer(tmp_path, release_server):
+    """FRONTDOOR R2, OP25: a first Mac works alone, as before, and is told that it does."""
+    release = mac_release(launcher=JOIN_LAUNCHER)
+    write_pairing_switch(tmp_path, "true")
+    result = installed(tmp_path, release_server, "--no-model", release=release, terminal_input="")
+    assert result.returncode == 0, result.stdout + result.stderr
+    for key in ("question", "first", "alone_note", "join", "join_note"):
+        assert WORDS[key] in result.stdout, key
+    # Not true of a Mac: it keeps no accounts for others, and no machine can be added to it.
+    assert WORDS["first_note"] not in result.stdout and WORDS["grow_note"] not in result.stdout
+    assert pairing_calls(tmp_path) == []
+    assert (saved(tmp_path, "install-kind"), saved(tmp_path, "joins-cluster")) == ("first\n", None)
+
+
+@pytest.mark.parametrize(
+    ("code", "kind", "said"),
+    [
+        ("0", "join\n", "✅ added to the cluster"),
+        ("4", "first\n", "🎉 Done."),
+        ("1", "join\n", BY_HAND),
+        ("130", "join\n", BY_HAND),
+    ],
+)
+def test_a_mac_added_to_a_cluster_asks_a_primary(
+    tmp_path, release_server, remote_login, code, kind, said
+):
+    result = join(tmp_path, release_server, "y\n", FAKE_REQUEST_EXIT=code)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pairing_calls(tmp_path) == [REQUEST]
+    assert said in result.stdout
+    assert ("✅ added to the cluster" in result.stdout) == (code == "0")
+    # The last line agrees with the steps above it.
+    assert ("This machine works for its primary now" in result.stdout) == (code == "0")
+    assert ("works alone until it is added" in result.stdout) == (code in ("1", "130"))
+    assert saved(tmp_path, "install-kind") == kind
+    # Kept until it is paired, or the first machine after all.
+    assert (saved(tmp_path, "joins-cluster") is None) == (code in ("0", "4"))
+    # The answer stood for the switch: no setting was written, and the code is in no log.
+    assert saved(tmp_path, "config.toml") is None
+    logs = [path for path in tmp_path.rglob("*.log") if path.is_file()]
+    assert logs and not any("Comparison code" in path.read_text(errors="replace") for path in logs)
+
+
+def test_a_mac_without_remote_login_goes_on_with_the_join_once_it_is_on(
+    tmp_path, release_server, remote_login
+):
+    state, _ = remote_login
+    result = join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "then run `ragon node request --switched-on` here" in result.stdout
+    assert pairing_calls(tmp_path) == [REQUEST] and saved(tmp_path, "joins-cluster") is not None
+    state.write_text("on\n")
+    # Nobody to ask: it stays as answered, with a command that works.
+    release = mac_release(launcher=JOIN_LAUNCHER)
+    unattended = installed(tmp_path, release_server, "--no-model", release=release)
+    assert unattended.returncode == 0, unattended.stdout + unattended.stderr
+    assert BY_HAND in unattended.stdout and pairing_calls(tmp_path) == [REQUEST]
+    again = join(tmp_path, release_server, "")
+    assert WORDS["question"] not in again.stdout and "Going on with" in again.stdout
+    assert pairing_calls(tmp_path) == [REQUEST] * 2 and saved(tmp_path, "joins-cluster") is None
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_mac_without_a_node_id_is_told_how_to_get_one(
+    tmp_path, release_server, remote_login, terminal
+):
+    """Tracker #1455: the request would refuse again, so the command alone is no way on."""
+    remote_login[0].write_text("on\n")
+    release = mac_release(launcher=JOIN_LAUNCHER)
+    if not terminal:
+        (tmp_path / ".config/dreamference").mkdir(parents=True)
+        (tmp_path / ".config/dreamference/joins-cluster").touch()
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        "--no-advertise",
+        release=release,
+        kind="2\n",
+        terminal_input="" if terminal else None,
+        FAKE_REQUEST_EXIT="1",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Run this installer again without --no-advertise" in result.stdout
+    assert BY_HAND not in result.stdout and saved(tmp_path, "joins-cluster") is not None
+    calls = pairing_calls(tmp_path)
+    assert calls == ([REQUEST] if terminal else [])
+    # What it says works: the next run has the id, and goes on with the answer.
+    again = join(tmp_path, release_server, "")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout and "Going on with" in again.stdout
+    assert (tmp_path / "mac/state-root/.config/dreamference/node-id").stat().st_size
+    assert pairing_calls(tmp_path) == [*calls, REQUEST]
+    assert "✅ added to the cluster" in again.stdout and saved(tmp_path, "joins-cluster") is None
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_a_mac_with_no_primary_around_can_be_the_first_machine_without_remote_login(
+    tmp_path, release_server, remote_login, resumed
+):
+    if resumed:
+        join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="1")
+        assert saved(tmp_path, "joins-cluster") is not None
+    result = join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="4")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("Going on with" in result.stdout) == resumed
+    assert pairing_calls(tmp_path)[-1:] == [REQUEST]
+    assert (saved(tmp_path, "install-kind"), saved(tmp_path, "joins-cluster")) == ("first\n", None)
+    # Nothing is left to do, and nobody is asked again.
+    assert "👉 not paired yet" not in result.stdout and "🎉 Done." in result.stdout
+    calls = pairing_calls(tmp_path)
+    again = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=mac_release(launcher=JOIN_LAUNCHER),
+        terminal_input="",
+    )
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout and "Going on with" not in again.stdout
+    assert pairing_calls(tmp_path) == calls
+
+
+@pytest.mark.parametrize(
+    "stop_before",
+    [
+        'REQUIRED="ragon codex-code-mode-host"',
+        "    # The role account runs the daemon",
+        "    # Offer this only once the node can be used",
+        '    case "$request" in\n        0) ',
+    ],
+    ids=["before downloads", "after engine", "before request", "after request"],
+)
+def test_a_stopped_add_to_my_cluster_goes_on_on_a_mac(
+    tmp_path, release_server, remote_login, stop_before
+):
+    """It never turns into a first machine, and a Mac that was paired is not paired again."""
+    state, _ = remote_login
+    state.write_text("on\n")
+    installer = base.KEYS["installer"]
+    whole = installer.read_text()
+    assert whole.count(stop_before) == 1
+    installer.write_text(whole.replace(stop_before, "kill -9 $$\n" + stop_before))
+    stopped = join(tmp_path, release_server, "")
+    assert stopped.returncode != 0 and saved(tmp_path, "joins-cluster") is not None
+    installer.write_text(whole)
+    again = join(tmp_path, release_server, "")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout
+    assert pairing_calls(tmp_path) == [REQUEST]
+    assert saved(tmp_path, "joins-cluster") is None
+
+
+@pytest.mark.parametrize(
+    ("code", "stopped"),
+    [("0", False), ("1", False), ("1", True)],
+    ids=["complete", "certificate to come", "paired since"],
+)
+def test_a_mac_whose_daemon_keeps_the_primarys_key_ends_the_join(
+    tmp_path, release_server, remote_login, monkeypatch, code, stopped
+):
+    """Tracker #1568: the key is in the daemon's folder, which the person here cannot look into."""
+    assert b"FAKE_FOLLOWS" in DAEMON_KEEPS and "chmod 700" in ROOT_SEES
+    monkeypatch.setitem(base.FAKE_TOOLS, "sudo", ROOT_SEES)
+    remote_login[0].write_text("on\n")
+    release = mac_release(launcher=DAEMON_KEEPS)
+    kept = tmp_path / "mac/state-root/node/.config/dreamference"
+
+    def run(**extra):
+        kind = "" if saved(tmp_path, "joins-cluster") is not None else "2\n"
+        return installed(
+            tmp_path,
+            release_server,
+            "--no-model",
+            release=release,
+            kind=kind,
+            terminal_input="",
+            **extra,
+        )
+
+    try:
+        if stopped:
+            # Not approved in this run, and by the command it names afterwards.
+            waits = run(FAKE_REQUEST_EXIT="1")
+            assert BY_HAND in waits.stdout and saved(tmp_path, "joins-cluster") is not None
+            kept.mkdir(parents=True)
+            (kept / "primary-jwt.pub.pem").write_text("key\n")
+            kept.chmod(0)
+        result = run(FAKE_REQUEST_EXIT=code, FAKE_FOLLOWS="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert pairing_calls(tmp_path) == [REQUEST]
+        assert saved(tmp_path, "joins-cluster") is None and "Going on with" not in result.stdout
+        assert saved(tmp_path, "install-kind") == "join\n" and BY_HAND not in result.stdout
+        renew = "ragon-admin node certificates --renew" in result.stdout
+        assert renew == (code == "1" and not stopped)
+        # The last line agrees with the steps above it.
+        assert ("works for its primary once the certificate" in result.stdout) == renew
+        assert ("This machine works for its primary now" in result.stdout) != renew
+        assert "works alone until it is added" not in result.stdout
+        assert ("This Mac was added to the cluster." in result.stdout) == stopped
+        # The access to the folder is as the daemon left it.
+        assert kept.stat().st_mode & 0o777 == 0
+        # Nothing is left to go on with.
+        again = run()
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert "Going on with" not in again.stdout and WORDS["question"] not in again.stdout
+        assert pairing_calls(tmp_path) == [REQUEST]
+    finally:
+        if kept.exists():
+            kept.chmod(0o700)
+
+
+def test_the_way_out_of_a_join_that_a_mac_names_works(tmp_path, release_server, remote_login):
+    join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="1")
+    again = join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="1")
+    calls = pairing_calls(tmp_path)
+    (named,) = re.findall(r"works alone: rm (\S+)\)", again.stdout)
+    Path(named).unlink()
+    release = mac_release(launcher=JOIN_LAUNCHER)
+    alone = installed(tmp_path, release_server, "--no-model", release=release, terminal_input="")
+    assert alone.returncode == 0, alone.stdout + alone.stderr
+    assert "Going on with" not in alone.stdout and WORDS["question"] not in alone.stdout
+    assert pairing_calls(tmp_path) == calls
+
+
+def test_a_mac_is_asked_once_and_never_without_a_terminal(tmp_path, release_server):
+    unattended = installed(tmp_path, release_server, "--no-model")
+    assert unattended.returncode == 0, unattended.stdout + unattended.stderr
+    assert WORDS["question"] not in unattended.stdout
+    # Not answered: the desktop app asks at its first start.
+    assert saved(tmp_path, "install-kind") is None
+    again = installed(tmp_path, release_server, "--no-model", terminal_input="2\n")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout and saved(tmp_path, "install-kind") is None

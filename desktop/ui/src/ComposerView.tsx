@@ -5,21 +5,23 @@
 // of follow-ups waiting for the running turn, and the model and effort picker. The logic is in
 // composer.ts; this file is the component (named apart from it, for case-insensitive file systems).
 
-import { useDesktopText } from "./i18n/desktop";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { ringTooltip, type ContextCount } from "./contextRing";
 import {
-  activeTrigger, applyCompletion, effortChoices, effortWord, hasEffortLevels, enterSends, modelChipLabel, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
+  BROWSER_MENTION, activeTrigger, applyCompletion, browserChipText, browserCompletion, browserMentioned, type BrowserUse, effortChoices, effortWord, hasEffortLevels, enterSends, modelChipLabel, modelChipParts, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
   THIRD_PARTY_ADAPTER_WARNING, type CommandContext, type ModelEntry, type PromptHistory, type SlashCommand, type Trigger,
 } from "./composer";
-import { Icon } from "./icons";
+import { Icon, type IconName } from "./icons";
 import { acceptsPrediction } from "./suggestions";
 import { keyAction, keyLabel, matches, shortcutLabel } from "./keymap";
 import type { FuzzyFileSearchResult } from "./protocol/FuzzyFileSearchResult";
 import type { Model } from "./protocol/v2/Model";
 import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { SkillMetadata } from "./protocol/v2/SkillMetadata";
+import { useDesktopText } from "./i18n/desktop";
+import type { DesktopMessage } from "./i18n/desktopMessages";
+import { FULL_ACCESS_AT_ON, NOT_ALLOWED_HERE } from "./store";
 
 /** An attachment shown above the text: an Ask file still to upload, or a Work image by its path. */
 /** A queued message as its row shows it: the words, other inputs by kind. */
@@ -57,6 +59,8 @@ export interface ComposerProps {
   followUp: "steer" | "queue";
   /** The folder `@` searches and paths are made relative to; null hides `@`. */
   root: string | null;
+  /** Work only: `@Browser` is offered and named under the message; null in Ask (BROWSER_USE §10.3). */
+  browser?: BrowserUse | null;
   context: CommandContext;
   contextCount?: ContextCount | null;
   history: PromptHistory;
@@ -83,6 +87,8 @@ export interface ComposerProps {
   leading: ReactNode;
   /** Right of the model chip, before Send: the dictation button. */
   trailing?: ReactNode;
+  /** Starts dictation, offered on the main button while there is nothing to send; null or absent keeps Send there. */
+  onVoice?: (() => void) | null;
   /** "+ › Files and folders" and "+ › Work in a project"; null leaves the entry out. */
   onAttach: () => void;
   onWorkInProject: (() => void) | null;
@@ -105,7 +111,7 @@ export interface ComposerProps {
 const DOUBLE_ESCAPE_MS = 600;
 
 export function Composer(props: ComposerProps) {
-  const { text: desktopText, shared } = useDesktopText();
+  const { text: desktopText, shared, locale } = useDesktopText();
   const send = shared("admin.ask.send");
   const stop = shared("admin.sidecars.sidecarsText.stop");
   const text = useRef<HTMLTextAreaElement>(null);
@@ -115,7 +121,7 @@ export function Composer(props: ComposerProps) {
   /** The queued message being edited, and its words so far. */
   const [editingQueued, setEditingQueued] = useState<{ id: string; text: string } | null>(null);
   const lastEscape = useRef(0);
-  const { draft, setDraft, root, context, skills, searchFiles } = props;
+  const { draft, setDraft, root, browser, context, skills, searchFiles } = props;
 
   // The menu follows the word at the caret.
   useEffect(() => {
@@ -139,14 +145,27 @@ export function Composer(props: ComposerProps) {
       setEntries(matchSkills(skills, trigger.query).slice(0, 12).map((skill) => ({
         key: skill.path, label: `$${skill.name}`, detail: skill.shortDescription || skill.description, insert: `$${skill.name}`,
       })));
-    } else if (root) {
+    } else if (root || browser) {
+      // `@Browser` comes first, and without a folder it is the only `@` entry.
+      const browserEntries: MenuEntry[] = browser && browserCompletion(trigger.query)
+        ? [{ key: "browser", label: BROWSER_MENTION, detail: "Let Ragon work in a browser window for this chat", insert: BROWSER_MENTION }]
+        : [];
+      if (!root) {
+        setEntries(browserEntries);
+        return;
+      }
+      // Refresh the browser match now and keep the last file results until the search answers.
+      setEntries((previous) => [
+        ...browserEntries,
+        ...previous.filter((entry) => entry.key !== "browser" && entry.insert.startsWith("@")),
+      ]);
       const timer = setTimeout(() => {
         searchFiles(trigger.query).then((files) => {
           if (!current) return;
-          setEntries(files.slice(0, 12).map((file) => ({
+          setEntries([...browserEntries, ...files.slice(0, 12).map((file) => ({
             key: `${file.root}/${file.path}`, label: file.file_name, detail: file.path, insert: `@${mentionPath(root, `${file.root}/${file.path}`)}`,
-          })));
-        }).catch(() => current && setEntries([]));
+          }))]);
+        }).catch(() => current && setEntries(browserEntries));
       }, 120);
       return () => {
         current = false;
@@ -157,13 +176,13 @@ export function Composer(props: ComposerProps) {
     return () => {
       current = false;
     };
-  }, [trigger, context, skills, root, searchFiles]);
+  }, [trigger, context, skills, root, browser, searchFiles]);
 
   useEffect(() => setHighlight(0), [entries.length]);
 
   const follow = (value: string, caret: number) => {
     const found = activeTrigger(value, caret);
-    setTrigger(found && (found.kind !== "@" || root) ? found : null);
+    setTrigger(found && (found.kind !== "@" || root || browser) ? found : null);
   };
 
   const choose = (entry: MenuEntry) => {
@@ -268,19 +287,21 @@ export function Composer(props: ComposerProps) {
     if (files.length) props.onFiles(files, event.shiftKey);
   };
 
-  const sendLabel = props.running ? (props.followUp === "queue" ? "Queue" : "Steer") : "Send";
-  const enterHint = props.enterBehaviour === "ctrlEnter" || (props.enterBehaviour === "multiline" && draft.includes("\n")) ? `${keyLabel("Ctrl+Enter", "composer")}; Enter for a new line` : `Enter; ${shortcutLabel("newLine")} for a new line`;
+  const sendLabel = props.running ? desktopText(props.followUp === "queue" ? "queue" : "steer") : send;
+  const newLine = (key: string) => desktopText("forNewLine").replace("{key}", key);
+  const enterHint = props.enterBehaviour === "ctrlEnter" || (props.enterBehaviour === "multiline" && draft.includes("\n")) ? `${keyLabel("Ctrl+Enter", "composer")}; ${newLine("Enter")}` : `Enter; ${newLine(shortcutLabel("newLine"))}`;
   const menuOpen = trigger !== null && entries.length > 0;
+  const voice = !props.sending && !draft.trim() && props.attachments.length === 0 ? props.onVoice ?? null : null;
 
   return (
     <footer className="composer">
       {props.queue.length > 0 ? (
-        <div className="queue" aria-label="Queued follow-ups">
+        <div className="queue" aria-label={desktopText("queuedFollowUps")}>
           {props.queue.map((item, index) => (
             <div key={item.id} className="queued">
               <Icon name="clock" size={14} />
               {editingQueued?.id === item.id ? (
-                <input className="queued-edit" value={editingQueued.text} aria-label="The queued message" autoFocus
+                <input className="queued-edit" value={editingQueued.text} aria-label={desktopText("queuedMessage")} autoFocus
                   onChange={(event) => setEditingQueued({ id: item.id, text: event.target.value })}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
@@ -297,12 +318,12 @@ export function Composer(props: ComposerProps) {
               ) : (
                 <span className="queued-text">{queuedText(item)}</span>
               )}
-              <button className="icon" aria-label="Edit the queued message" title="Edit (Enter keeps it, Esc leaves it as it was)" onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setEditingQueued(editingQueued?.id === item.id ? null : { id: item.id, text: item.input.filter((input) => input.type === "text").map((input) => (input.type === "text" ? input.text : "")).join("\n") })}><Icon name="pencil" size={13} /></button>
-              <button className="icon" aria-label="Move up" title="Earlier in the queue" disabled={index === 0} onClick={() => props.onMoveQueued(item, -1)}><Icon name="arrowUp" size={13} /></button>
-              <button className="icon" aria-label="Move down" title="Later in the queue" disabled={index === props.queue.length - 1} onClick={() => props.onMoveQueued(item, 1)}><Icon name="arrowDown" size={13} /></button>
-              <button className="link-button" onClick={() => props.onSteerQueued(item)} title="Send it into the running turn now">steer now</button>
-              <button className="icon" aria-label="Remove from the queue" onClick={() => props.onDropQueued(item)}><Icon name="x" size={14} /></button>
+              <button className="icon" aria-label={desktopText("editQueued")} title={desktopText("editQueuedHint")} onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setEditingQueued(editingQueued?.id === item.id ? null : { id: item.id, text: item.input.filter((input) => input.type === "text").map((input) => (input.type === "text" ? input.text : "")).join("\n") })}><Icon name="pencil" size={14} /></button>
+              <button className="icon" aria-label={desktopText("moveUp")} title={desktopText("earlierInQueue")} disabled={index === 0} onClick={() => props.onMoveQueued(item, -1)}><Icon name="arrowUp" size={14} /></button>
+              <button className="icon" aria-label={desktopText("moveDown")} title={desktopText("laterInQueue")} disabled={index === props.queue.length - 1} onClick={() => props.onMoveQueued(item, 1)}><Icon name="arrowDown" size={14} /></button>
+              <button className="link-button" onClick={() => props.onSteerQueued(item)} title={desktopText("steerNowHint")}>{desktopText("steerNow")}</button>
+              <button className="icon" aria-label={desktopText("removeQueued")} onClick={() => props.onDropQueued(item)}><Icon name="x" size={14} /></button>
             </div>
           ))}
         </div>
@@ -331,6 +352,12 @@ export function Composer(props: ComposerProps) {
             ))}
           </div>
         ) : null}
+        {browser && browserMentioned(draft) ? (
+          <div className={`browser-chip ${browser}`} role="status">
+            <Icon name="globe" size={14} />
+            <span>{browserChipText(browser)}</span>
+          </div>
+        ) : null}
         <textarea ref={text} value={draft} rows={3} onPaste={props.onPaste} aria-label={desktopText("message")}
           placeholder={props.prediction && !draft ? `${props.prediction}   (Tab to use)` : props.placeholder}
           onChange={(event) => {
@@ -344,19 +371,21 @@ export function Composer(props: ComposerProps) {
         <div className="composer-actions">
           <AddMenu onAttach={props.onAttach} onWorkInProject={props.onWorkInProject} incognito={props.incognito ?? null} plan={props.plan} onTogglePlan={props.onTogglePlan} plugins={props.plugins ?? []} />
           {props.leading}
+          <span className="spacer" />
           <ModelPicker {...props} />
           <ContextRing count={props.contextCount ?? null} />
-          <span className="spacer" />
           {props.trailing}
           {props.running ? <button className="round stop" onClick={props.onStop} title={`${stop} (Esc)`} aria-label={stop}><Icon name="square" size={14} /></button> : null}
           {props.running ? (
             <>
-              <button className="steer" disabled={props.sending} title={`${sendLabel} (${enterHint})`} onClick={() => props.onSend(draft, "default")}>{props.sending ? "Sending…" : sendLabel}</button>
+              <button className="steer" disabled={props.sending} title={`${sendLabel} (${enterHint})`} onClick={() => props.onSend(draft, "default")}>{props.sending ? desktopText("sending") : sendLabel}</button>
               <button className="link-button other-follow-up" disabled={props.sending} onClick={() => props.onSend(draft, props.followUp === "queue" ? "steer" : "queue")}
-                title={props.followUp === "queue" ? "Send into the running turn instead" : "Wait for the next turn instead"}>{props.followUp === "queue" ? "steer" : "queue"}</button>
+                title={desktopText(props.followUp === "queue" ? "steerInstead" : "queueInstead")}>{desktopText(props.followUp === "queue" ? "steer" : "queue").toLocaleLowerCase(locale ?? "en")}</button>
             </>
+          ) : voice ? (
+            <button className="round primary send" onClick={voice} title={desktopText("speakHint")} aria-label={desktopText("startDictation")}><Icon name="audioLines" size={16} /></button>
           ) : (
-            <button className="round primary send" disabled={props.sending} onClick={() => props.onSend(draft, "default")} title={`${send} (${enterHint})`} aria-label={props.sending ? "Sending…" : send}><Icon name="arrowUp" size={18} /></button>
+            <button className="round primary send" disabled={props.sending} onClick={() => props.onSend(draft, "default")} title={`${send} (${enterHint})`} aria-label={props.sending ? desktopText("sending") : send}><Icon name="arrowUp" size={16} /></button>
           )}
         </div>
       </div>
@@ -399,7 +428,9 @@ export function ContextRing({ count }: { count: ContextCount | null }) {
 export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "effort" | "recentModels" | "picker" | "setPicker" | "onPick">) {
   const current = props.models.find((model) => model.id === props.model || model.model === props.model) ?? props.models[0] ?? null;
   const { efforts, preferred } = effortChoices(current);
+  const { text } = useDesktopText();
   const label = modelChipLabel(current, props.model, props.effort);
+  const [name, inUse] = modelChipParts(current, props.model, props.effort);
   const entries = modelEntries(props.models);
   const adapters = entries.filter((entry) => entry.adapter);
   const recent = props.recentModels
@@ -407,29 +438,31 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
     .filter((entry): entry is ModelEntry => Boolean(entry));
   const row = (entry: ModelEntry) => (
     <button key={entry.model.id} role="menuitemradio" aria-checked={entry.model.id === current?.id} autoFocus={props.picker === "open" && entry.model.id === current?.id}
-      title={entry.thirdParty ? THIRD_PARTY_ADAPTER_WARNING : undefined} onClick={() => props.onPick(entry.model.id, props.effort)}>
-      <span className="picker-name">{entry.label}{entry.thirdParty ? <span className="picker-badge">third-party</span> : null}</span>
-      {entry.model.description ? <span className="picker-detail">{entry.model.description}</span> : null}
+      title={[entry.thirdParty ? THIRD_PARTY_ADAPTER_WARNING : "", entry.model.description].filter(Boolean).join("\n") || undefined} onClick={() => props.onPick(entry.model.id, props.effort)}>
+      <span className="picker-text">
+        <span className="picker-name">{entry.label}{entry.thirdParty ? <span className="picker-badge">third-party</span> : null}</span>
+      </span>
+      <PickerCheck on={entry.model.id === current?.id} />
     </button>
   );
   return (
     <span className="picker-anchor">
-      <button className="chip model-chip" aria-label={`Model and effort: ${label}`} title={`Model and effort (${shortcutLabel("modelPicker")})`} aria-haspopup="menu" aria-expanded={props.picker !== "closed"}
+      <button className="chip model-chip" aria-label={`${text("modelAndEffort")}: ${label}`} title={`${text("modelAndEffort")} (${shortcutLabel("modelPicker")})`} aria-haspopup="menu" aria-expanded={props.picker !== "closed"}
         onClick={() => props.setPicker(props.picker === "closed" ? "open" : "closed")}>
-        <span className="chip-label">{label}</span><Icon name="chevronDown" size={12} />
+        <span className="chip-label"><span className="model-name">{name}</span>{inUse ? <> <span className="model-effort">{inUse}</span></> : null}</span><Icon name="chevronDown" size={12} />
       </button>
       {props.picker !== "closed" ? (
-        <div className="picker" role="menu" aria-label="Model and effort" onKeyDown={(event) => event.key === "Escape" && props.setPicker("closed")}>
+        <div className="picker model-menu" role="menu" aria-label={text("modelAndEffort")} onKeyDown={(event) => event.key === "Escape" && props.setPicker("closed")}>
           {props.picker === "recent" && recent.length > 0 ? (
             <>
               <h3>Recent</h3>
               {recent.map(({ model, thirdParty }) => (
                 <button key={`recent-${model.id}`} role="menuitemradio" aria-checked={model.id === current?.id} autoFocus={model.id === recent[0].model.id}
-                  title={thirdParty ? THIRD_PARTY_ADAPTER_WARNING : undefined} onClick={() => props.onPick(model.id, props.effort)}>{model.displayName || model.id}</button>
+                  title={thirdParty ? THIRD_PARTY_ADAPTER_WARNING : undefined} onClick={() => props.onPick(model.id, props.effort)}>{model.displayName || model.id}<PickerCheck on={model.id === current?.id} /></button>
               ))}
             </>
           ) : null}
-          <h3>{adapters.length > 0 ? "Base" : "Model"}</h3>
+          <h3>{adapters.length > 0 ? "Base" : text("selectModel")}</h3>
           {props.models.length === 0 ? <p className="empty small">The model server lists no models.</p> : null}
           {entries.filter((entry) => !entry.adapter).map(row)}
           {adapters.length > 0 ? <h3>Adapters</h3> : null}
@@ -437,16 +470,12 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
           {hasEffortLevels(current) ? (
             <>
               <h3>Reasoning effort</h3>
-              <div className="efforts">
-                {efforts.map((effort) => (
-                  <button key={effort} role="menuitemradio" aria-checked={(props.effort ?? preferred) === effort}
-                    className={(props.effort ?? preferred) === effort ? "selected" : ""}
-                    onClick={() => current && props.onPick(current.id, effort)}>{effortWord(effort)}{effort === preferred ? " (default)" : ""}</button>
-                ))}
-              </div>
+              {efforts.map((effort) => (
+                <button key={effort} role="menuitemradio" aria-checked={(props.effort ?? preferred) === effort}
+                  onClick={() => current && props.onPick(current.id, effort)}>{effortWord(effort)}{effort === preferred ? " (default)" : ""}<PickerCheck on={(props.effort ?? preferred) === effort} /></button>
+              ))}
             </>
           ) : null}
-          <p className="picker-note">{hasEffortLevels(current) ? "One model is served at a time; the efforts are the ones its catalog entry allows." : "One model is served at a time."}</p>
         </div>
       ) : null}
     </span>
@@ -459,21 +488,23 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
  */
 export function AddMenu(props: { onAttach: () => void; onWorkInProject: (() => void) | null; incognito: { on: boolean; toggle: () => void } | null; plan: boolean | null; onTogglePlan: () => void; plugins: { id: string; label: string; onPick: () => void }[] }) {
   const [open, setOpen] = useState(false);
+  const { text, locale } = useDesktopText();
+  /** English spells the state out; elsewhere the check mark and `aria-checked` say it. */
+  const on = (locale ?? "en") === "en" ? " (on)" : "";
   const pick = (action: () => void) => () => { setOpen(false); action(); };
   return (
     <span className="picker-anchor add-anchor">
-      <button className="icon attach add-button" aria-label="Add" title="Add files and more" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="plus" size={18} /></button>
+      <button className="icon attach add-button" aria-label={text("add")} title={text("addFilesAndMore")} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="plus" size={18} /></button>
       {open ? (
-        <div className="picker add-menu" role="menu" aria-label="Add" onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
-          <h3>Add</h3>
-          <button role="menuitem" autoFocus onClick={pick(props.onAttach)}>Files and folders</button>
-          {props.onWorkInProject ? <button role="menuitem" onClick={pick(props.onWorkInProject)}>Work in a project</button> : null}
-          {props.plan !== null ? <button role="menuitemcheckbox" aria-checked={props.plan} onClick={pick(props.onTogglePlan)}>Plan mode{props.plan ? " (on)" : ""}</button> : null}
-          {props.incognito ? <button role="menuitemcheckbox" aria-checked={props.incognito.on} title="An incognito question is not saved: not in your history, your memories or a later search. When you leave it, it is deleted for good." onClick={pick(props.incognito.toggle)}>Temporary chat{props.incognito.on ? " (on)" : ""}</button> : null}
+        <div className="picker add-menu" role="menu" aria-label={text("add")} onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
+          <button role="menuitem" autoFocus onClick={pick(props.onAttach)}><Icon name="paperclip" />{text("filesAndFolders")}</button>
+          {props.onWorkInProject ? <button role="menuitem" onClick={pick(props.onWorkInProject)}><Icon name="folder" />{text("workInProject")}</button> : null}
+          {props.plan !== null ? <button role="menuitemcheckbox" aria-checked={props.plan} onClick={pick(props.onTogglePlan)}><Icon name="listChecks" />{text("planMode")}{props.plan ? on : ""}<PickerCheck on={props.plan} /></button> : null}
+          {props.incognito ? <button role="menuitemcheckbox" aria-checked={props.incognito.on} title={text("temporaryChatHint")} onClick={pick(props.incognito.toggle)}><Icon name="eyeOff" />{text("temporaryChat")}{props.incognito.on ? on : ""}<PickerCheck on={props.incognito.on} /></button> : null}
           {props.plugins.length > 0 ? (
             <>
               <h3>Plugins</h3>
-              {props.plugins.map((plugin) => <button key={plugin.id} role="menuitem" onClick={pick(plugin.onPick)}>{plugin.label}</button>)}
+              {props.plugins.map((plugin) => <button key={plugin.id} role="menuitem" onClick={pick(plugin.onPick)}><Icon name="plug" />{plugin.label}</button>)}
             </>
           ) : null}
         </div>
@@ -482,26 +513,56 @@ export function AddMenu(props: { onAttach: () => void; onWorkInProject: (() => v
   );
 }
 
-/** The permission picker (APP_UI_MATCH R5): a heading, Codex's three names each with a line, Learn more. */
+/** The mark on a picker's chosen row, at its right end; the row itself stays unfilled. */
+export function PickerCheck({ on }: { on: boolean }) {
+  return on ? <span className="picker-check"><Icon name="check" /></span> : null;
+}
+
+/** One icon per permission row, by the profile it runs under (store.ts permissionChoices). */
+const PERMISSION_ICONS: Record<string, IconName> = { ":workspace": "hand", ":approve-for-me": "shield", ":danger-full-access": "alert", ":read-only": "eye" };
+
+/** Each row's name and line, by the same profile; a row not listed here keeps the words it came with. */
+const PERMISSION_TEXT: Record<string, [DesktopMessage, DesktopMessage]> = {
+  ":workspace": ["askForApproval", "askForApprovalHint"], ":approve-for-me": ["approveForMe", "approveForMeHint"],
+  ":danger-full-access": ["fullAccess", "fullAccessHint"], ":read-only": ["readOnly", "readOnlyHint"],
+};
+
+const REASON_TEXT: Record<string, DesktopMessage> = { [NOT_ALLOWED_HERE]: "refusedByMachine", [FULL_ACCESS_AT_ON]: "refusedAirgapped" };
+
+/** A permission row's name, line and refusal in the chosen language. */
+export function permissionText(choice: { id: string; label: string; detail: string; reason: string | null }, text: (key: DesktopMessage) => string) {
+  const known = PERMISSION_TEXT[choice.id];
+  const reason = choice.reason && REASON_TEXT[choice.reason] ? text(REASON_TEXT[choice.reason]) : choice.reason;
+  return { label: known ? text(known[0]) : choice.label, reason, detail: reason ?? (known ? text(known[1]) : choice.detail) };
+}
+
+/** The permission picker (APP_UI_MATCH R5): a heading, Learn more at its right end, Codex's three names each with a line. */
 export function PermissionPicker(props: { choices: { id: string; label: string; detail: string; disabled: boolean; reason: string | null; warning?: boolean }[]; value: string; onChange: (id: string) => void; onLearn: () => void }) {
   const [open, setOpen] = useState(false);
+  const { text } = useDesktopText();
   const current = props.choices.find((choice) => choice.id === props.value) ?? props.choices[0];
   return (
     <span className="picker-anchor permission-anchor">
-      <button className={`chip permission-chip${current?.warning ? " warning" : ""}`} aria-label={`Change permissions: ${current?.label ?? ""}`} title="Change permissions" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="chip-label">{current?.label}</span><Icon name="chevronDown" size={12} />
+      <button className={`chip permission-chip${current?.warning ? " warning" : ""}`} aria-label={`${text("changePermissions")}: ${current ? permissionText(current, text).label : ""}`} title={text("changePermissions")} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name={PERMISSION_ICONS[current?.id ?? ""] ?? "shield"} size={16} /><span className="chip-label">{current ? permissionText(current, text).label : null}</span><Icon name="chevronDown" size={12} />
       </button>
       {open ? (
-        <div className="picker permission-menu" role="menu" aria-label="Change permissions" onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
-          <h3>What may the agent do?</h3>
+        <div className="picker permission-menu" role="menu" aria-label={text("changePermissions")} onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
+          <div className="permission-head" role="presentation">
+            <h3>{text("whatMayAgentDo")}</h3>
+            <button className="link-button" role="menuitem" onClick={() => { setOpen(false); props.onLearn(); }}>{text("learnMore")}</button>
+          </div>
           {props.choices.map((choice) => (
-            <button key={choice.id} role="menuitemradio" aria-checked={choice.id === props.value} disabled={choice.disabled} title={choice.reason ?? undefined}
+            <button key={choice.id} role="menuitemradio" aria-checked={choice.id === props.value} disabled={choice.disabled} title={permissionText(choice, text).reason ?? undefined}
               className={choice.warning ? "warning" : undefined} onClick={() => { setOpen(false); props.onChange(choice.id); }}>
-              <span className="picker-name">{choice.label}</span>
-              <span className="picker-detail">{choice.reason ?? choice.detail}</span>
+              <Icon name={PERMISSION_ICONS[choice.id] ?? "shield"} />
+              <span className="picker-text">
+                <span className="picker-name">{permissionText(choice, text).label}</span>
+                <span className="picker-detail">{permissionText(choice, text).detail}</span>
+              </span>
+              <PickerCheck on={choice.id === props.value} />
             </button>
           ))}
-          <button className="link-button" role="menuitem" onClick={() => { setOpen(false); props.onLearn(); }}>Learn more</button>
         </div>
       ) : null}
     </span>

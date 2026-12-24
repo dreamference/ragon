@@ -12,6 +12,7 @@ export const powerText = localized({
     msg("{count, plural, one {# job is running on {node}. Wait for it, or tick \"Force while a job runs\".} other {# jobs are running on {node}. Wait for them, or tick \"Force while a job runs\".}}", { count, node }),
   helperRequired: "Power controls require a working root helper with the power verb.",
   effect: (action: string, node: string, force: boolean) => force ? msg("{action} {node}. Every session ends. Running jobs will also end.", { action, node }) : msg("{action} {node}. Every session ends.", { action, node }),
+  onTheNode: (node: string) => msg("The web server cannot restart or turn off a machine. Type the command in a terminal on {node}; wait for running jobs first.", { node }),
   forceNote: "Forcing ends the running jobs with the machine.",
   done: (kind: string, node: string) => msg("{kind} sent to {node}.", { kind, node }),
   failed: "The machine did not accept the request.",

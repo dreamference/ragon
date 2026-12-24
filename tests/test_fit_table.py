@@ -6,7 +6,9 @@ mode on a temporary copy. Reads files only; no machine, no network.
 
 import importlib.util
 import json
+import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +106,17 @@ def test_a_row_whose_tier_disagrees_with_its_memory_is_caught(copy_root: Path) -
         _row(table, "apple-m5", 64, "macos")["tier"] = "full"
 
     assert any("disagrees with the rule" in e for e in _edit(copy_root, change))
+
+
+def test_a_48_gb_mac_row_is_an_entry_node_and_nothing_else(copy_root: Path) -> None:
+    """The size a Mac family takes with the little-room warning is a node (spec §3.1)."""
+
+    def add(tier: str) -> Callable[[dict[str, Any]], None]:
+        row = {"family": "apple-m5", "memory_gb": 48, "os": "macos", "tier": tier}
+        return lambda table: table["rows"].append(row)
+
+    assert _edit(copy_root, add("entry")) == []
+    assert any("disagrees with the rule ('entry')" in e for e in _edit(copy_root, add("client")))
 
 
 def test_an_unknown_cell_is_absent_not_empty(copy_root: Path) -> None:
@@ -208,3 +221,19 @@ def test_a_missing_row_source_and_an_unhashable_family_are_caught(copy_root: Pat
     errors = _edit(copy_root, change)
     assert any("source" in e and "none.md" in e for e in errors)
     assert any("unknown family" in e for e in errors)
+
+
+def test_the_speed_floors_of_the_node_health_are_half_of_the_measured_rows() -> None:
+    """specs/DREAMFERENCE_NODE_HEALTH.md N8: a release that measures a machine anew moves its floor."""
+    source = (REPO_ROOT / "ragon-rs/node-monitor/src/health_rules.rs").read_text(encoding="utf-8")
+    listed = source.split("FLOORS: &[(&str, f64)] = &[")[1].split("];")[0]
+    floors = {kind: float(floor) for kind, floor in re.findall(r'\("([^"]+)", ([\d.]+)\)', listed)}
+    table = json.loads((REPO_ROOT / "release/fit-table.json").read_text(encoding="utf-8"))
+    speeds: dict[str, list[float]] = {}
+    for row in table["rows"]:
+        speed = row.get("write_tps")
+        if speed and speed["kind"] == "M":
+            kind = [kind for kind in floors if kind in speed["source"]]
+            assert len(kind) == 1, f"no floor for {speed['source']}"
+            speeds.setdefault(kind[0], []).append(speed["value"])
+    assert floors == {kind: min(values) / 2 for kind, values in speeds.items()}

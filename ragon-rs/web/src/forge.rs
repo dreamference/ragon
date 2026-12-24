@@ -3,9 +3,10 @@
 //!
 //! A paired device with the `control` scope, or this machine's own session, sees the forge signed
 //! in as `owner` without typing a password: `ragon web` signs in to the forge itself with the
-//! owner's password file and keeps the forge's cookies here, in the server. The browser never gets
-//! one: cookies are not kept apart by port, so a forge cookie set through `ragon web` would also sign
-//! the browser in on the forge's own port, and revoking a device would not end it. Forgejo's
+//! owner's password file and keeps that session here, in the server. A browser signed in with a
+//! Ragon account may instead sign in on the forge's own page and use that Forgejo session. Its
+//! cookies are scoped to this mount and renamed for that Ragon browser session, so they cannot
+//! sign in on the forge's own port. Forgejo's
 //! reverse-proxy header sign-in stays off: any process on the node can reach the forge's port.
 //!
 //! The forge's `ROOT_URL` ends in `/forge/` (the Python side writes it), so its pages link under
@@ -39,6 +40,11 @@ use crate::auth;
 pub const DEFAULT_FORGE_URL: &str = "http://127.0.0.1:3200";
 /// The path the forge is served under, as its `ROOT_URL` says.
 pub const PREFIX: &str = "/forge";
+/// The registered callback of the node's `ragon` source (AUTH §14.2).
+pub(crate) const OAUTH_CALLBACK: &str = "/forge/user/oauth2/ragon/callback";
+/// The forge's own sign-in page, and what is under its OAuth sources.
+const SIGN_IN_PAGE: &str = "/forge/user/login";
+const OAUTH_ROUTES: &str = "/forge/user/oauth2/";
 /// The forge account a paired device is signed in as.
 pub const OWNER: &str = "owner";
 /// The owner's password, written by `ragon-admin node enable` (FORGEJO §2.2), relative to the
@@ -190,7 +196,7 @@ fn is_sign_in_page(response: &axum::http::Response<hyper::body::Incoming>) -> bo
             .headers()
             .get(header::LOCATION)
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|location| local_location(location).starts_with("/forge/user/login"))
+            .is_some_and(|location| local_location(location).starts_with(SIGN_IN_PAGE))
 }
 
 impl ForgeProxy {
@@ -249,7 +255,16 @@ impl ForgeProxy {
     /// git's protocol on a LAN name, [`is_git`]).
     /// `password_file` is the owner's password file ([`password_file`], or on a supervised Windows
     /// node the native forge's, node_sidecars.rs `forge_password_file`).
-    pub async fn handle(&self, forge_url: Option<&str>, password_file: Option<&Path>, request: Request) -> Response {
+    /// `browser_device` is the account session already verified by the web guard. Such a browser
+    /// may hold a Forgejo session of its own, from the forge's sign-in page. Without one it sees
+    /// the forge as `owner`, like any other device.
+    pub async fn handle(
+        &self,
+        forge_url: Option<&str>,
+        password_file: Option<&Path>,
+        browser_device: Option<&str>,
+        request: Request,
+    ) -> Response {
         let path = request.uri().path().to_string();
         if path == PREFIX {
             let query = request.uri().query().map(|query| format!("?{query}")).unwrap_or_default();
@@ -259,19 +274,19 @@ impl ForgeProxy {
             return page(StatusCode::NOT_FOUND, "No forge here", "The forge's address is not one this server can reach.");
         };
         let git = is_git(&path);
-        let password = if git {
-            None
-        } else {
-            let Some(text) = password_file.and_then(|file| std::fs::read_to_string(file).ok()) else {
-                return page(
-                    StatusCode::NOT_FOUND,
-                    "No forge on this node",
-                    "This node has no forge set up. <code>ragon-admin forge on</code> on the node starts it.",
-                );
-            };
-            Some(text.trim().to_string())
-        };
-        let (parts, body) = request.into_parts();
+        let browser_prefix = browser_device.filter(|_| !git).map(|device| format!("ragon_forge_{}_", auth::sha256_hex(device)));
+        let own_cookies = browser_prefix.as_deref().and_then(|prefix| browser_cookies(request.headers(), prefix));
+        let signing_in = path == SIGN_IN_PAGE || path.starts_with(OAUTH_ROUTES);
+        let own_session = browser_prefix.is_some() && (signing_in || own_cookies.is_some());
+        let password = password_file.and_then(|file| std::fs::read_to_string(file).ok()).map(|text| text.trim().to_string());
+        if password.is_none() && !git && !own_session {
+            return page(
+                StatusCode::NOT_FOUND,
+                "No forge on this node",
+                "This node has no forge set up. <code>ragon-admin forge on</code> on the node starts it.",
+            );
+        }
+        let (parts, mut body) = request.into_parts();
         let rest = &path[PREFIX.len()..];
         let target = match parts.uri.query() {
             Some(query) => format!("{rest}?{query}"),
@@ -284,14 +299,23 @@ impl ForgeProxy {
         let headers = outgoing_headers(&parts.headers, git);
         let replayable = matches!(parts.method, Method::GET | Method::HEAD);
 
-        let Some(password) = password else {
-            // Git's protocol: the client's own credentials, none of ours, the body streamed.
-            let request = build(&parts.method, &target, &headers, None, body);
-            return match send(&authority, request).await {
-                Ok(response) => incoming(response, None),
-                Err(reason) => page(StatusCode::BAD_GATEWAY, "The forge is not answering", &reason),
+        let mut ended = None;
+        if git || own_session {
+            // Git's own credentials, or the browser's own Forgejo session.
+            let sent = std::mem::replace(&mut body, Body::empty());
+            let response = match send(&authority, build(&parts.method, &target, &headers, own_cookies, sent)).await {
+                Ok(response) => response,
+                Err(reason) => return page(StatusCode::BAD_GATEWAY, "The forge is not answering", &reason),
             };
-        };
+            // A page opened with cookies of a sign-in that ended, or was never finished, opens as
+            // `owner`. A change is never repeated as someone else.
+            let as_owner = own_session && !signing_in && replayable && password.is_some() && is_sign_in_page(&response);
+            if !as_owner {
+                return incoming(response, None, browser_prefix.as_deref());
+            }
+            ended = browser_prefix.as_deref();
+        }
+        let password = password.unwrap_or_default();
 
         // The lock is held to sign in and to read or take in cookies, never while the forge works.
         let cookies = {
@@ -325,7 +349,11 @@ impl ForgeProxy {
             }
         }
         let mut jar = self.jar.lock().await;
-        incoming(response, Some(&mut jar))
+        let mut out = incoming(response, Some(&mut jar), None);
+        for expired in ended.map(|prefix| expired_cookies(&parts.headers, prefix)).unwrap_or_default() {
+            out.headers_mut().append(header::SET_COOKIE, expired);
+        }
+        out
     }
 }
 
@@ -355,6 +383,49 @@ fn outgoing_headers(headers: &HeaderMap, git: bool) -> HeaderMap {
     out
 }
 
+/// Remove the mount's namespace before forwarding cookies from this browser session.
+fn browser_cookies(headers: &HeaderMap, prefix: &str) -> Option<HeaderValue> {
+    let cookies = headers.get_all(header::COOKIE).iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().strip_prefix(prefix))
+        .collect::<Vec<_>>().join("; ");
+    if cookies.is_empty() {
+        return None;
+    }
+    HeaderValue::from_str(&cookies).ok()
+}
+
+/// Removals of the cookies this browser session holds for the mount.
+fn expired_cookies(headers: &HeaderMap, prefix: &str) -> Vec<HeaderValue> {
+    headers.get_all(header::COOKIE).iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('=').map(|(name, _)| name))
+        .filter(|name| name.starts_with(prefix))
+        .filter_map(|name| HeaderValue::from_str(&format!("{name}=; Path={PREFIX}/; Max-Age=0")).ok())
+        .collect()
+}
+
+/// Keep the cookie on this host and under the mount, preserving its lifetime and security flags.
+fn browser_set_cookie(value: &HeaderValue, prefix: &str) -> Option<HeaderValue> {
+    let mut parts = value.to_str().ok()?.split(';').map(str::trim);
+    let pair = parts.next()?;
+    let (name, _) = pair.split_once('=')?;
+    if name.is_empty() {
+        return None;
+    }
+    let mut scoped = format!("{prefix}{pair}; Path={PREFIX}/");
+    for attr in parts {
+        let name = attr.split('=').next().unwrap_or_default().trim();
+        if !attr.is_empty() && !name.eq_ignore_ascii_case("path") && !name.eq_ignore_ascii_case("domain") {
+            scoped.push_str("; ");
+            scoped.push_str(attr);
+        }
+    }
+    HeaderValue::from_str(&scoped).ok()
+}
+
 fn build(method: &Method, target: &Uri, headers: &HeaderMap, cookies: Option<HeaderValue>, body: Body) -> axum::http::Request<Body> {
     let mut request = axum::http::Request::new(body);
     *request.method_mut() = method.clone();
@@ -366,9 +437,12 @@ fn build(method: &Method, target: &Uri, headers: &HeaderMap, cookies: Option<Hea
     request
 }
 
-/// The forge's response as the browser gets it: its cookies kept here, never passed on, a
-/// `Location` under `/forge/` made relative, and a policy when the forge sent none.
-fn incoming(response: axum::http::Response<hyper::body::Incoming>, jar: Option<&mut Jar>) -> Response {
+/// Keep owner and browser cookies separate, make mounted redirects relative, and set a default policy.
+fn incoming(
+    response: axum::http::Response<hyper::body::Incoming>,
+    jar: Option<&mut Jar>,
+    browser_prefix: Option<&str>,
+) -> Response {
     let (parts, body) = response.into_parts();
     let mut out = Response::new(Body::new(body));
     *out.status_mut() = parts.status;
@@ -379,6 +453,9 @@ fn incoming(response: axum::http::Response<hyper::body::Incoming>, jar: Option<&
             continue;
         }
         if lower == "set-cookie" {
+            if let Some(value) = browser_prefix.and_then(|prefix| browser_set_cookie(value, prefix)) {
+                out.headers_mut().append(header::SET_COOKIE, value);
+            }
             if let (Some(jar), Ok(text)) = (jar.as_deref_mut(), value.to_str()) {
                 jar.absorb(text);
             }

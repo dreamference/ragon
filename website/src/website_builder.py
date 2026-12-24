@@ -89,13 +89,13 @@ FIT_CMD_WINDOWS: Final[str] = (
 FIT_FAMILY_NAMES: Final[dict[str, str]] = {
     "nvidia-gb10": "NVIDIA DGX Spark",
     "apple-m5": "Apple M5",
-    "apple-silicon": "Apple M1 to M4 (slower)",
+    "apple-silicon": "Apple M3 and M4 (slower)",
     "amd-gfx1151": "AMD Ryzen AI Max+ 395",
 }
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
-# 270 KB (was 200 KB, 230 KB, 250 KB): the fit-check table and 0.9.10 four-platform sections added ~10 KB in
-# Devanagari, Bengali and Telugu, whose letters take three UTF-8 bytes each.
-SIZE_BUDGET_BYTES: Final[int] = 270 * 1024
+# 290 KB (was 200 KB, 230 KB, 250 KB, 270 KB): the picture of the desktop app takes 25 KB, and the fit-check table
+# and 0.9.10 four-platform sections ~10 KB in Devanagari, Bengali and Telugu, whose letters take three UTF-8 bytes each.
+SIZE_BUDGET_BYTES: Final[int] = 290 * 1024
 ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/copy\.js\b|/(?:assets|demo)/[^\s\"'<>()]+")
 # The share image: the PNG rendered from ``assets/og/main.svg`` (committed, so the build writes no extra file
 # beside the old pages); the old ``/assets/og.png`` stays the link while that PNG is missing.

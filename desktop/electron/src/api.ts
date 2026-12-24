@@ -3,6 +3,8 @@
 // (specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md §3). `desktop/ui/src/bridge.ts` holds the page's
 // copy of these shapes.
 
+import type { RemoteSessionEvent, RemoteSessionMessage } from "../../shared/remote-sessions";
+import type { WorkTarget } from "./args";
 import type { TerminalSession } from "./terminal-mirror";
 import type { WindowsState } from "./windows";
 
@@ -32,8 +34,10 @@ export type FromView =
   | { type: "ssh-project/open"; host: string; cwd: string }
   | { type: "ssh-project/send"; message: unknown }
   | { type: "ssh-project/close" }
+  | RemoteSessionMessage
   | { type: "work/start" }
-  | { type: "work/send"; message: unknown }
+  /** `waited_ms`: how long the page held a turn before it sent it; only while `Started.telemetry` is true. */
+  | { type: "work/send"; message: unknown; waited_ms?: number }
   | { type: "work/stop" }
   /**
    * The window's own account (account.ts, login.ts), every field named by policy.json's
@@ -42,15 +46,21 @@ export type FromView =
    */
   | { type: "account/state" }
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
+  | { type: "account/replacePassword"; username: string; password: string; newPassword: string }
   | { type: "account/signOut" }
+  /** Trust the primary that replaced the remembered one: the fingerprint `account/state` named in `replaced`. */
+  | { type: "account/trustPrimary"; certificate: string }
+  /** Admin's own grant (admin-connection.ts): what it wants of the person, and the account's password with the `binding` it was asked under. */
+  | { type: "account/adminState" }
+  | { type: "account/adminSignIn"; password: string; binding: string }
   /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
   | { type: "account/companyStart" }
   | { type: "account/companyCancel" }
   | { type: "work/target" }
   | { type: "work/airgapped"; thread: string | null }
   /** The session's Advisor line (`ragon advise --status`) and `/advisor <question>` (`ragon advise "<question>"`), advisor.ts. */
-  | { type: "work/advisor-status" }
-  | { type: "work/advise"; question: string; cwd: string | null }
+  | { type: "work/advisor-status"; cwd: string | null; thread: string | null }
+  | { type: "work/advise"; question: string; cwd: string | null; thread: string | null }
   /** `/airgapped default <level>` from the composer: the level new threads start at. */
   | { type: "work/airgapped-default"; level: "off" | "on" }
   /** An attachment for an Ask thread, written into its folder (ask.ts); the bytes base64. */
@@ -66,6 +76,10 @@ export type FromView =
   | { type: "voice/transcribe"; mime: string; data: string }
   /** The node monitor's chip (monitor.ts): `ragon web`'s /api/monitor/status, read by the main process. */
   | { type: "monitor/status" }
+  /** The language the page shows (`desktop_languages`), for the application menu; null is English. */
+  | { type: "app/language"; locale: string | null }
+  /** One of the application menu's menus, opened under its name in the title row. */
+  | { type: "app/menu"; name: string; x: number; y: number }
   | { type: "context-menu"; x: number; y: number; editable: boolean; selection: string }
   /** Window-side git (git.ts): the review pane, commit, push and the pull-request page. */
   | { type: "git/repos"; cwd: string }
@@ -165,6 +179,12 @@ export type FromView =
   /** Settings › Node (nodes.ts): the nodes on the network, by name, and the choice of one. */
   | { type: "node/list" }
   | { type: "node/use"; choice: string }
+  /** The installer's question at the first start of a Mac or Windows node (nodes.ts), and its answer. */
+  | { type: "node/install-question" }
+  | { type: "node/install-kind"; kind: "first" | "join" }
+  /** Settings › Connections › SSH: local discovery and desktop-only choices. */
+  | { type: "ssh/list" }
+  | { type: "ssh/update"; alias: string; choice: "enabled" | "removed" | "listed" }
   /** Settings › Notifications, Connections: read-only status of the messenger bridges or the paired devices (nodes.ts). */
   | { type: "status/text"; kind: "messengers" | "devices" }
   /** Quit and start again, so the agent's server resolves the node chosen (Settings › Node). */
@@ -186,6 +206,9 @@ export type FromView =
   /** A link's folder checked, and a project's origin remote (DESKTOP §16 B19). */
   | { type: "folder/check"; dir: string }
   | { type: "git/origin"; dir: string }
+  /** Undo in the plain Work view (desk-undo.ts, DESK_WORK §6.3): `ragon desk undo` run by the window, never through the server. */
+  | { type: "desk/undo-list"; dir: string }
+  | { type: "desk/undo"; dir: string; target: "change" | "task" | "back" }
   | { type: "night/list" }
   | { type: "night/report"; name: string; archived?: boolean }
   | { type: "night/add"; repo: string; task: string; test: string | null; on?: string | null; bestOf?: number | null }
@@ -233,8 +256,8 @@ export type FromView =
   /** The agent message board (board.ts): its SQLite file, read only; `sqliteHome` is config.toml's `sqlite_home`, if set. */
   | { type: "board/read"; sqliteHome: string | null }
   /** The preview tab (preview.ts): a page in a view laid over the tab's body, under the rules of preview-rules.ts. */
-  | { type: "preview/open"; id: string; url: string; thread: string | null }
-  | { type: "preview/navigate"; id: string; url: string; thread: string | null }
+  | { type: "preview/open"; id: string; url: string; thread: string | null; cwd: string | null }
+  | { type: "preview/navigate"; id: string; url: string; thread: string | null; cwd: string | null }
   | { type: "preview/go"; id: string; step: "back" | "forward" }
   /** The agent's console tool (windowtools.ts): the recent console of the thread's previews. */
   | { type: "preview/console"; thread: string | null }
@@ -244,18 +267,25 @@ export type FromView =
   | { type: "preview/allow-once"; id: string; site: string }
   | { type: "preview/devtools"; id: string }
   | { type: "preview/close"; id: string }
-  | { type: "preview/clear" };
+  | { type: "preview/clear" }
+  /** Node-backed cloud tasks (cloud-tasks.ts), gated behind `[features] remote_sessions`. */
+  | { type: "cloud/environments" }
+  | { type: "cloud/tasks"; cursor: string | null }
+  | { type: "cloud/create"; environmentId: string; environmentLabel: string; branch: string; prompt: string }
+  | { type: "cloud/task"; id: string; environmentId: string; environmentLabel: string; branch: string; prompt: string };
 
 /** What the page hears, re-dispatched by the preload as `MessageEvent`s whose `data` is one of these. */
 export type ForView =
   | { channel: "ssh-project://message"; payload: unknown }
   | { channel: "ssh-project://exit"; payload: string }
+  | { channel: "remote-sessions://event"; payload: RemoteSessionEvent }
   | { channel: "work://message"; payload: unknown }
   | { channel: "work://stderr"; payload: string }
+  | { channel: "desktop/update"; payload: string }
   | { channel: "work://protocol-error"; payload: string }
   | { channel: "work://exit"; payload: number | null }
   /** A link (`ragon://…`) or a second `ragon app` asked for something: the app window shows it. */
-  | { channel: "link"; payload: { cwd: string | null; thread: string | null; prompt?: string | null; page?: string; plugin?: string; send?: boolean } }
+  | { channel: "link"; payload: WorkTarget }
   /** Quick Entry's box was asked for (quick.ts): it clears and takes the focus. */
   | { channel: "quick://open"; payload: null }
   /** A bottom-panel task started, wrote output, or ended (tasks.ts). */
@@ -279,11 +309,16 @@ export type ForView =
 
 export interface Started {
   served_model: string | null;
+  approve_for_me?: boolean;
   /** The node's Slower mode label (older Mac), when the launcher left one. */
   slower_mode?: string | null;
+  /** A newer release reported by the selected node, when the desktop notice is enabled. */
+  update_version?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in, canonical, as `ragon web` answers it too. */
   ask_root: string | null;
+  /** Turns are traced on this machine (`[features] telemetry`): the page says how long it held one. */
+  telemetry?: true;
 }
 
 /** The Advisor line: on (a node resolves and the level is not off), off, or unknown (the launcher did not answer). */

@@ -99,6 +99,55 @@ fn every_shared_case_is_written_byte_for_byte() {
     assert!(failures.is_empty(), "{} of {total} cases differ:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// Collects the lines a logger writes.
+struct Collect(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+impl ragon_log::Sink for Collect {
+    fn write(&mut self, _level: Level, line: &str, _now_ms: u64) -> bool {
+        self.0.lock().unwrap().push(line.to_string());
+        true
+    }
+}
+
+/// A telemetry writer and producer in the same process change nothing in a readable log.
+#[test]
+fn the_readable_log_is_unchanged_with_telemetry_on() {
+    use ragon_log::telemetry::{Operation, Producer, Record, Severity, Writer};
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("telemetry");
+    let writer = Writer::start(true, &dir).unwrap();
+    let producer = Producer::start(true, "web", &dir).unwrap();
+    let event = Record::event(Operation::registered("web", "web.turn").unwrap(), Severity::Info, 1);
+    let wait = std::time::Duration::from_secs(20);
+    let mut compared = 0;
+    for case in serde_json::from_str::<Vec<Json>>(CASES[0].1).unwrap() {
+        let expected = case["expected"].as_str().unwrap();
+        if expected == "PSEUDO" {
+            continue;
+        }
+        let s = |k: &str| case["env"][k].as_str().unwrap();
+        let fields: Vec<Field> = case["fields"].as_array().unwrap().iter().map(field).collect();
+        let lines = std::sync::Arc::default();
+        let logger = ragon_log::Logger::with_sink(
+            case["component"].as_str().unwrap(),
+            Some(Level::Trace),
+            Env::new(s("home"), s("host"), s("user")),
+            s("salt").as_bytes().to_vec(),
+            Box::new(Collect(std::sync::Arc::clone(&lines))),
+        );
+        let text: &'static str = Box::leak(case["message"].as_str().unwrap().to_string().into_boxed_str());
+        assert!(producer.emit(&event));
+        logger.log(level(case["level"].as_str().unwrap()), text, &fields);
+        assert!(logger.flush(wait) && producer.flush(wait));
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].split_once(' ').unwrap().1, expected);
+        compared += 1;
+    }
+    drop(writer);
+    assert!(compared > 5, "only {compared} cases");
+    assert!(std::fs::read_dir(dir.join("traces")).unwrap().count() == 1);
+}
+
 #[test]
 fn the_component_table_is_the_shared_file() {
     let rows: Vec<&str> =

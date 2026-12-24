@@ -935,6 +935,79 @@
         "nextPageToken"
       ]
     },
+    "PairingRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "description": "The comparison code the secondary shows."
+        },
+        "expires": {
+          "type": "integer",
+          "description": "When the request ends, in Unix seconds."
+        }
+      },
+      "required": [
+        "id",
+        "nodeId",
+        "code",
+        "expires"
+      ]
+    },
+    "PairingRequests": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/PairingRequest"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overflow": {
+          "type": "boolean",
+          "description": "Requests were refused because the queue was full."
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken",
+        "overflow"
+      ]
+    },
+    "PairingApproval": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "approved"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ]
+    },
     "Switch": {
       "type": "object",
       "properties": {
@@ -1091,6 +1164,16 @@
               "type": "null"
             }
           ]
+        },
+        "follows": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1103,7 +1186,8 @@
         "model_probe_leaf",
         "mem_available",
         "mem_total",
-        "runner"
+        "runner",
+        "follows"
       ]
     },
     "PeerJob": {
@@ -1888,6 +1972,368 @@
       "required": [
         "sessions",
         "tokensPerDay"
+      ]
+    },
+    "Traces": {
+      "type": "object",
+      "properties": {
+        "traces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/TraceSummary"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "charts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/components/schemas/InstrumentChart"
+          }
+        },
+        "nodeCharts": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/components/schemas/InstrumentChart"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/TraceErrorCount"
+          }
+        },
+        "written": {
+          "type": "integer"
+        },
+        "dropped": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        }
+      },
+      "required": [
+        "traces",
+        "total",
+        "charts",
+        "nodeCharts",
+        "errors",
+        "written",
+        "dropped"
+      ]
+    },
+    "TraceSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "start_ms": {
+          "type": "integer"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TraceRoot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spans": {
+          "type": "integer"
+        },
+        "errors": {
+          "type": "integer"
+        },
+        "retries": {
+          "type": "integer"
+        },
+        "first_word_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "start_ms",
+        "root",
+        "spans",
+        "errors",
+        "retries",
+        "first_word_ns"
+      ]
+    },
+    "TraceRoot": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "duration_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "operation",
+        "duration_ns",
+        "outcome",
+        "error_kind"
+      ]
+    },
+    "InstrumentChart": {
+      "type": "object",
+      "properties": {
+        "unit": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "gauge",
+            "counter",
+            "histogram"
+          ]
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      },
+      "required": [
+        "unit",
+        "kind",
+        "points"
+      ]
+    },
+    "TraceErrorCount": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "error_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "component",
+        "outcome",
+        "error_kind",
+        "count"
+      ]
+    },
+    "Trace": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "start_ms": {
+          "type": "integer"
+        },
+        "spans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/TraceSpan"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "first_word_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "engine_first_token_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "queue_wait_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "start_ms",
+        "spans",
+        "total",
+        "first_word_ns",
+        "engine_first_token_ns",
+        "queue_wait_ns"
+      ]
+    },
+    "TraceSpan": {
+      "type": "object",
+      "properties": {
+        "depth": {
+          "type": "integer"
+        },
+        "span_id": {
+          "type": "string"
+        },
+        "missing": {
+          "type": "boolean"
+        },
+        "component": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "offset_ns": {
+          "type": "integer"
+        },
+        "duration_ns": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attempt": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "depth",
+        "span_id"
       ]
     },
     "RemovedAccount": {

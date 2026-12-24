@@ -64,7 +64,7 @@ async fn start(f: &Fixture, router: Router, hsts: bool, sources: Option<Arc<dyn 
     };
     let app = public::public_router(PublicConfig::new(NAME, hsts).unwrap(), router);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let task = tokio::spawn(public::serve_public(listener, app, async move {
+    let task = tokio::spawn(public::serve_public(listener, app, Default::default(), async move {
         let _ = stopped.await;
     }));
     Running { port, stop: Some(stop), task }
@@ -313,11 +313,73 @@ async fn only_the_authenticated_tunnel_reaches_the_handler() {
     let mut duplicate = good.clone();
     duplicate.extend_from_slice(&good[28..]);
     duplicate[15] = (duplicate.len() - 16) as u8;
-    for header in [wrong, missing, duplicate] {
+    let mut other = good.clone();
+    other[28] = 0xe1;
+    for header in [wrong, missing, duplicate, other] {
         assert!(ask(&f, run.port, Some(header), &get_request("/who", NAME, "")).await.is_none());
     }
-    assert!(ask(&f, run.port, Some(good), &get_request("/who", NAME, "")).await.is_some());
+    // A relay box set up before the unique id was used sends the same secret as the custom TLV.
+    assert_eq!(good[28], public::ROUTE_TLV);
+    let mut before = good.clone();
+    before[28] = public::ROUTE_TLV_BEFORE;
+    let mut wrong_before = before.clone();
+    *wrong_before.last_mut().unwrap() ^= 1;
+    assert!(ask(&f, run.port, Some(wrong_before), &get_request("/who", NAME, "")).await.is_none());
+    for header in [before, good] {
+        assert!(ask(&f, run.port, Some(header), &get_request("/who", NAME, "")).await.is_some());
+    }
     run.stop().await;
+}
+
+/// What HAProxy 3.4.10 sent the tunnel for a client at 203.0.113.9:4242 and one at [2001:db8::9]:4242
+/// that asked for `NAME`, up to the TLS hello. Its backend line was the one of a relay box set up
+/// before the unique id was used: `send-proxy-v2 set-proxy-v2-tlv-fmt(0xE0) <secret>`.
+const RECORDED_V4: &[u8] = b"\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x21\x11\x00\x4f\xcb\x00\x71\x09\xc0\x00\x02\x07\
+      \x10\x92\x01\xbb\xe0\x00\x40\
+      0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const RECORDED_V6: &[u8] = b"\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x21\x21\x00\x67\x20\x01\x0d\xb8\x00\x00\x00\x00\
+      \x00\x00\x00\x00\x00\x00\x00\x09\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x07\
+      \x10\x92\x01\xbb\xe0\x00\x40\
+      0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// What HAProxy 2.8.30 sent the tunnel for the same two clients with the backend line of today's
+/// `RemotePublicRoute.haproxy_config`: `send-proxy-v2 proxy-v2-options unique-id`. For the IPv6 client
+/// the frontend was bound to `:::443`. tests/test_remote_public_route_real_haproxy.py holds the tag and
+/// the secret against what a real HAProxy sends.
+const RECORDED_UNIQUE_ID_V4: &[u8] = b"\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x21\x11\x00\x4f\xcb\x00\x71\x09\xc0\x00\x02\x07\
+      \x10\x92\x01\xbb\x05\x00\x40\
+      0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const RECORDED_UNIQUE_ID_V6: &[u8] = b"\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x21\x21\x00\x67\x20\x01\x0d\xb8\x00\x00\x00\x00\
+      \x00\x00\x00\x00\x00\x00\x00\x09\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x07\
+      \x10\x92\x01\xbb\x05\x00\x40\
+      0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+async fn assert_handled_with_name_and_client(v4: &[u8], v6: &[u8]) {
+    let f = fixture();
+    let routed = Router::new().route(
+        "/routed",
+        get(|ConnectInfo(ClientAddr(client)): ConnectInfo<ClientAddr>, headers: HeaderMap| async move {
+            format!("{} for {client}", headers["host"].to_str().unwrap())
+        }),
+    );
+    let run = start(&f, routed, false, None).await;
+    for (recorded, client) in [(v4, "203.0.113.9:4242"), (v6, "[2001:db8::9]:4242")] {
+        let answer = ask(&f, run.port, Some(recorded.to_vec()), &get_request("/routed", NAME, "")).await;
+        let answer = answer.unwrap_or_else(|| panic!("the stream for {client} was refused"));
+        assert!(status(&answer).contains("200"), "{answer}");
+        assert!(answer.ends_with(&format!("{NAME} for {client}")), "{answer}");
+    }
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recorded_haproxy_streams_reach_the_handler_with_name_and_client() {
+    assert_handled_with_name_and_client(RECORDED_UNIQUE_ID_V4, RECORDED_UNIQUE_ID_V6).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recorded_haproxy_streams_with_the_earlier_tag_reach_the_handler_with_name_and_client() {
+    assert_handled_with_name_and_client(RECORDED_V4, RECORDED_V6).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -330,4 +392,67 @@ async fn only_the_public_certificate_policy_supplies_hsts() {
         assert_eq!(header_of(&reply, "strict-transport-security"), enabled.then_some("max-age=31536000"));
         run.stop().await;
     }
+}
+
+// -- the limits of §8 at their real values, through the route and TLS ---------------------------
+
+type Tls = tokio_rustls::client::TlsStream<TcpStream>;
+
+/// A visitor's open connection from `client`; None when the page refuses it.
+async fn visit(f: &Fixture, port: u16, client: [u8; 4], text: &str) -> Option<Tls> {
+    let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+    tcp.write_all(&proxy_v2(client, 1)).await.ok()?;
+    let name = rustls::pki_types::ServerName::try_from(NAME.to_string()).unwrap();
+    let mut tls = connector(f, &[&rustls::version::TLS13]).connect(name, tcp).await.ok()?;
+    tls.write_all(text.as_bytes()).await.ok()?;
+    Some(tls)
+}
+
+/// Whether a request on the open connection is answered.
+async fn answered(tls: &mut Tls) -> bool {
+    let mut buf = [0u8; 2048];
+    matches!(tokio::time::timeout(Duration::from_secs(10), tls.read(&mut buf)).await, Ok(Ok(n)) if n > 0)
+}
+
+const KEEP: &str = "GET /who HTTP/1.1\r\nHost: chat.example.org\r\n\r\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_half_sent_request_is_closed_after_fifteen_seconds() {
+    let f = fixture();
+    let run = start(&f, inner(), true, None).await;
+    let mut tls = visit(&f, run.port, [203, 0, 113, 9], "GET /who HTTP/1.1\r\nHost: chat.example.org\r\nX-Slow: a").await.unwrap();
+    let mut buf = [0u8; 64];
+    let ended = tokio::time::timeout(Duration::from_secs(40), tls.read(&mut buf)).await;
+    assert!(matches!(ended, Ok(Ok(0) | Err(_))), "a half-sent request held its connection for 40 seconds");
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_does_not_wait_for_a_visitor_who_holds_a_half_sent_request() {
+    let f = fixture();
+    let run = start(&f, inner(), true, None).await;
+    let _held = visit(&f, run.port, [203, 0, 113, 9], "GET /who HTTP/1.1\r\nHost: chat.example.org\r\n").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(Duration::from_secs(12), run.stop()).await.expect("one visitor held the stop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_twenty_first_connection_of_an_address_is_closed_and_other_addresses_are_served() {
+    let f = fixture();
+    let run = start(&f, inner(), true, None).await;
+    let mut open = Vec::new();
+    for n in 0..20 {
+        let mut tls = visit(&f, run.port, [203, 0, 113, 9], KEEP).await.unwrap();
+        assert!(answered(&mut tls).await, "connection {n}");
+        open.push(tls);
+    }
+    let served = match visit(&f, run.port, [203, 0, 113, 9], KEEP).await {
+        Some(mut tls) => answered(&mut tls).await,
+        None => false,
+    };
+    assert!(!served, "the 21st connection was served");
+    let mut other = visit(&f, run.port, [198, 51, 100, 7], KEEP).await.unwrap();
+    assert!(answered(&mut other).await);
+    drop(open);
+    run.stop().await;
 }

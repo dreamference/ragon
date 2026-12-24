@@ -1,0 +1,7 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/automations-sched/src/api.rs", "summary": {"lines": {"count": 601, "covered": 480}, "regions": {"count": 1248, "covered": 1010}}},
+    {"filename": "ragon-rs/automations-sched/src/engine.rs", "summary": {"lines": {"count": 391, "covered": 361}, "regions": {"count": 900, "covered": 812}}},
+    {"filename": "ragon-rs/automations-sched/src/host.rs", "summary": {"lines": {"count": 451, "covered": 272}, "regions": {"count": 799, "covered": 496}}},
+    {"filename": "ragon-rs/automations-sched/src/main.rs", "summary": {"lines": {"count": 16, "covered": 0}, "regions": {"count": 23, "covered": 0}}},
+    {"filename": "ragon-rs/automations-sched/src/serve.rs", "summary": {"lines": {"count": 116, "covered": 4}, "regions": {"count": 245, "covered": 9}}}
+]}]}

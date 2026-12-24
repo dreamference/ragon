@@ -25,6 +25,7 @@ from dreamference.admin.backups import AdminBackups
 from dreamference.audit.admin_audit import AdminAudit, AdminAuditError
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES
+from dreamference.vllm_server.model_gate_settings import GateSettings
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
 
@@ -791,10 +792,15 @@ class AdminLocalReads:
         del inputs
         if not AdminAccounts().owns_primary():
             return cls._refused("Placement rules live on the primary node only.", code="ownership")
-        stored_doc = _read_json_dict(_state_dir() / PLACEMENT_RUNTIME_FILE)
+        settings = GateSettings()
+        settings.set_aside_legacy()
+        stored_doc = _read_json_dict(settings.gate_dir / PLACEMENT_RUNTIME_FILE)
         capacities = cls._placement_capacities(stored_doc)
-        raw_rules = stored_doc.get("rules")
-        rules: Mapping[str, Any] = raw_rules if isinstance(raw_rules, Mapping) else {}
+        try:
+            rules: Mapping[str, Any] = settings.applied_rules()
+            saved = settings.read()["nodes"]
+        except ValueError as err:
+            return cls._refused(str(err), code="inputs")
         node_ids = list(cls.known_node_ids())
         for pid in (*capacities, *rules):
             if isinstance(pid, str) and pid and pid not in node_ids:
@@ -828,13 +834,15 @@ class AdminLocalReads:
                     "reservedFor": reserved_for,
                     "reservedUser": res_user,
                     "reservedGroup": res_group,
-                    "drained": False,
+                    "drained": bool(saved.get(nid, {}).get("drain")),
                 }
             )
-        return {
-            "summary": f"{len(nodes_out)} placement rule(s)",
-            "fields": {"nodes": nodes_out, "recent": [], "items": nodes_out},
-        }
+        summary = f"{len(nodes_out)} placement rule(s)"
+        fields: dict[str, Any] = {"nodes": nodes_out, "recent": [], "items": nodes_out}
+        note = settings.set_aside_note(PLACEMENT_RUNTIME_FILE)
+        if note:
+            summary, fields["setAside"] = f"{summary}. {note}", note
+        return {"summary": summary, "fields": fields}
 
     @classmethod
     def choices(cls, list_name: str) -> list[str]:

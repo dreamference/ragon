@@ -74,7 +74,7 @@ describe.skipIf(!ragon || process.platform !== "linux")("the app's session with 
     const codexHome = await serve("0");
     const session = await localWebSession(codexHome);
     if (!session) throw new Error("no session");
-    const list = () => fetch(`http://127.0.0.1:${session.port}/api/automations`, { headers: { Cookie: session.cookie } }).then((res) => res.status);
+    const list = () => session.request("GET", "/api/automations").then((res) => res.status);
     expect(await list()).toBe(200);
     closeLocalWebSession();
     await expect.poll(list, { timeout: 10_000 }).toBe(401);

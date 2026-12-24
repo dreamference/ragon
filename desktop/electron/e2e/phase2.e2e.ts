@@ -409,7 +409,7 @@ test("7 worktrees: a new thread in a worktree with setup, Create branch here, ha
 
     await page.keyboard.press("ControlOrMeta+,");
     await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Worktrees" }).click();
-    await expect(page.getByRole("textbox", { name: "Worktree root" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Change the worktree root" })).toBeVisible();
     await shoot("7-settings-worktrees.png");
     expect(runs(home).filter((args) => args.includes("app-server"))).toHaveLength(1);
   } finally {
@@ -630,7 +630,7 @@ test("10 settings: Profile, General, Appearance, Personalization, Archived chats
     const settings = page.getByRole("region", { name: "Settings" });
     const go = (name: string) => settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name, exact: true }).click();
     await go("Profile");
-    await expect(settings.locator(".info-rows")).toContainText("48,210");
+    await expect(settings.locator(".stat-strip")).toContainText("48,210");
     await shoot("10-settings-profile.png");
     await go("Notifications");
     await settings.getByRole("combobox", { name: "Turn completion notifications" }).selectOption("never");
@@ -640,6 +640,7 @@ test("10 settings: Profile, General, Appearance, Personalization, Archived chats
     await shoot("10-settings-appearance.png");
     await settings.getByRole("button", { name: "Back to Ragon's own" }).click();
     await go("Personalization");
+    await settings.getByRole("button", { name: "Edit the personal instructions" }).click();
     await settings.getByRole("textbox", { name: "Personal instructions" }).fill("Answer in British English.");
     await settings.getByRole("button", { name: "Save" }).click();
     await expect.poll(() => fs.existsSync(path.join(home, ".ragon", "AGENTS.md")) && fs.readFileSync(path.join(home, ".ragon", "AGENTS.md"), "utf8")).toBe("Answer in British English.");
@@ -720,8 +721,8 @@ test("12 scheduled: Night Shift's inbox with an unread count, the queue, a task 
     await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect(view.locator(".notice")).toContainText("Queued 20151017-0930");
     await view.getByRole("button", { name: "Drop" }).click();
-    // (`night every list` is Scheduled reading the repeating tasks, decision 7.)
-    await expect.poll(() => runs(home).filter((args) => args[0] === "night" && args[1] !== "every").map((args) => args.join(" "))).toEqual([
+    // (`night every list` and `night status --json` are Scheduled reading its tasks and timer, decision 7.)
+    await expect.poll(() => runs(home).filter((args) => args[0] === "night" && args[1] !== "every" && args[1] !== "status").map((args) => args.join(" "))).toEqual([
       "night add Update the changelog for 1.7", "night drop 20151016-2215",
     ]);
     // A finished run is unread until it is opened (DESKTOP §16 B41).

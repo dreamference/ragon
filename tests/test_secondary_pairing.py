@@ -1,14 +1,22 @@
 """Secondary installer pairing against isolated primary fixtures."""
 
+import base64
 import json
 import ssl
 import sys
 from contextlib import closing
 from http import HTTPStatus
+from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
 
 from dreamference.accounts.accounts_secondary import CA_PATH, INFO_PATH, AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
@@ -16,17 +24,30 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node import secondary_pairing as flow
+from dreamference.node.cluster_join import ClusterJoin
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
+    PAIRING_COMPLETE_PATH,
+    PAIRING_PREPARE_PATH,
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
 )
+from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_requests import PENDING_TTL_S, PairingRequests
-from dreamference.node.secondary_pairing import SecondaryPairing
+from dreamference.node.primary_link import PrimaryLink
+from dreamference.node.secondary_pairing import (
+    FIRST_MACHINE,
+    FOUND,
+    KEY_GONE,
+    NONE_FOUND,
+    SecondaryPairing,
+)
+from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 PRIMARY = {
@@ -37,6 +58,14 @@ PRIMARY = {
     "auth": "primary",
 }
 CONTENT_TYPE = {"content-type": "application/json"}
+HOST_KEY = "ssh-ed25519 " + "A" * 68
+FINGERPRINT = "ab" * 32
+SIGNER = base64.b64encode(
+    rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    .public_key()
+    .public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+).decode()
+PRIMARY_ID = "5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11"
 
 
 def _switch(enabled):
@@ -55,14 +84,16 @@ def _cli(*args):
 def secondary(monkeypatch):
     node_id = NodeIdentity.ensure()
     _switch(True)
-    key = (
-        Ed25519PrivateKey.generate()
-        .public_key()
-        .public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
-        .decode()
+    private = Ed25519PrivateKey.generate()
+    key = private.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode()
+    NodePairing.key_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    NodePairing.key_path().write_bytes(
+        private.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption())
     )
     monkeypatch.setattr(NodePairing, "ensure_key", lambda: key)
     monkeypatch.setattr(flow.time, "sleep", lambda _: None)
+    monkeypatch.setattr(SecondaryPairing, "_host_key", lambda: HOST_KEY)
+    monkeypatch.setattr(SecondaryPairing, "_account", lambda: "tester")
     return node_id, key
 
 
@@ -115,7 +146,27 @@ def test_request_switch_off_never_reaches_pairing(configured, monkeypatch, capsy
     monkeypatch.setattr(NodeBrowser, "browse", unexpected)
     assert _cli() == 2
     assert "invalid choice" in capsys.readouterr().err
-    assert SecondaryPairing.run(installer=True) == 0
+    assert SecondaryPairing.run(installer=True) == 1
+
+
+@pytest.mark.parametrize(
+    ("answers", "code"),
+    [([""], FIRST_MACHINE), (["y"], FIRST_MACHINE), (["n", ""], 1)],
+)
+def test_the_installer_offers_a_first_machine_when_it_finds_no_primary(
+    answers, code, secondary, monkeypatch, capsys
+):
+    """FRONTDOOR R2; with "n" a primary on another network can still be typed in."""
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [dict(PRIMARY, auth="")])
+    NodeSettings.write_value("unpaired", True)
+    prompts = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda _: next(prompts))
+    assert _cli("--installer") == code
+    assert next(prompts, None) is None
+    assert NONE_FOUND in capsys.readouterr().out
+    assert NodeSettings.read_value("unpaired") is (code != FIRST_MACHINE)
 
 
 @pytest.mark.parametrize(
@@ -141,14 +192,14 @@ def test_installer_selects_primary_and_displays_until_approved(
         PRIMARY,
     ]
     monkeypatch.setattr(NodeBrowser, "browse", lambda **_: adverts)
-    prompts = iter(["yes", selection])
+    prompts = iter([selection])
     monkeypatch.setattr("builtins.input", lambda _: next(prompts))
     displayed = []
 
     def recording(method, path, fields):
         if path == PAIRING_STATUS_PATH:
             output = capsys.readouterr().out
-            assert "Fixture primary" in output
+            assert output.startswith(FOUND + "\n  1. Fixture primary")
             assert "Fixture secondary" not in output
             assert "This node" not in output
             _, pending = call("GET", PAIRING_REQUESTS_PATH, {}, admin)
@@ -163,9 +214,17 @@ def test_installer_selects_primary_and_displays_until_approved(
 
     def connect(*chosen):
         assert chosen == target
-        return recording
+        return PrimaryLink("primary-a", FINGERPRINT, recording)
+
+    finished = []
+
+    def finish(call, record, *, quiet=False):  # the completion itself: test_e2e_node_request.py
+        assert call is recording and not quiet
+        finished.append(record)
+        return 0
 
     monkeypatch.setattr(SecondaryPairing, "_connect", connect)
+    monkeypatch.setattr(SecondaryPairing, "_finish", finish)
     assert _cli("--installer") == 0
     assert len(displayed) == 1
     terminal = capsys.readouterr().out
@@ -174,7 +233,12 @@ def test_installer_selects_primary_and_displays_until_approved(
     assert submission == {"node_id": node_id, "public_key": key, "receipt": submission["receipt"]}
     assert len(submission["receipt"]) == 64
     assert calls[-1] == ("POST", PAIRING_STATUS_PATH, {"receipt": submission["receipt"]})
-    assert NodeSettings.pinned_primary() is None
+    (record,) = finished
+    assert record == SecondaryPairingRecord.read(node_id), "what a stopped run continues from"
+    assert (record.address, record.port) == target[:2]
+    assert (record.primary_id, record.ca_fingerprint) == ("primary-a", FINGERPRINT)
+    assert (record.receipt, record.public_key) == (submission["receipt"], key)
+    assert record.host_key == HOST_KEY
 
 
 @pytest.mark.parametrize("outcome", ["expired", "refused", "cancelled"])
@@ -196,10 +260,13 @@ def test_secondary_terminal_outcomes_stop_display(outcome, secondary, primary, m
             clock[0] += PENDING_TTL_S
         return call(method, path, fields)
 
-    monkeypatch.setattr(SecondaryPairing, "_connect", lambda *_: recording)
+    link = PrimaryLink("primary-a", FINGERPRINT, recording)
+    monkeypatch.setattr(SecondaryPairing, "_connect", lambda *_: link)
     assert _cli() == (130 if outcome == "cancelled" else 1)
     final = capsys.readouterr().out
     assert outcome in final.lower()
+    assert SecondaryPairingRecord.read(secondary[0]) is None
+    assert NodeSettings.pinned_primary() is None
     if outcome == "refused":
         assert "Comparison code" not in final
     else:
@@ -260,11 +327,242 @@ def test_only_verified_primary_receives_the_receipt(scenario, tmp_path, monkeypa
     monkeypatch.setattr(SecondaryPairing, "_send", send)
     expected = "other-node" if scenario == "stale-advert" else None
     if scenario == "first-contact":
-        call = SecondaryPairing._connect(PRIMARY["address"], 8080, expected)
-        assert call("POST", PAIRING_REQUESTS_PATH, {"receipt": "a" * 64})[0] == HTTPStatus.CREATED
+        link = SecondaryPairing._connect(PRIMARY["address"], 8080, expected)
+        assert (link.node, link.ca_fingerprint) == (node, fingerprint)
+        assert (
+            link.call("POST", PAIRING_REQUESTS_PATH, {"receipt": "a" * 64})[0] == HTTPStatus.CREATED
+        )
         assert calls == [CA_PATH, INFO_PATH, PAIRING_REQUESTS_PATH]
         assert not AccountsSecondary.ca_path(node).exists()
     else:
         with pytest.raises(OSError):
             SecondaryPairing._connect(PRIMARY["address"], 8080, expected)
         assert calls == [CA_PATH, INFO_PATH]
+
+
+def test_a_resumed_request_goes_only_to_the_primary_it_was_sent_to(tmp_path, monkeypatch):
+    pem = (ModelGateTls.ensure(tmp_path / "tls", [PRIMARY["address"]]) / CA_CERT).read_bytes()
+    info = {
+        "node_id": PRIMARY["node"],
+        "primary_id": PRIMARY["node"],
+        "ca_fingerprint_sha256": ModelGateTls.fingerprint(pem),
+    }
+    answers = {CA_PATH: pem, INFO_PATH: json.dumps(info).encode()}
+    monkeypatch.setattr(SecondaryPairing, "_send", lambda *sent: (HTTPStatus.OK, answers[sent[4]]))
+    target = (PRIMARY["address"], 8080, PRIMARY["node"])
+    assert SecondaryPairing._connect(*target, info["ca_fingerprint_sha256"]).node == target[2]
+    with pytest.raises(OSError):
+        SecondaryPairing._connect(*target, FINGERPRINT)
+
+
+def test_a_machine_without_an_ssh_server_sends_no_request(secondary, primary, monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [])
+    monkeypatch.setattr("builtins.input", lambda _: "primary.example")
+    call, _, _, calls = primary
+    link = PrimaryLink("primary-a", FINGERPRINT, call)
+    monkeypatch.setattr(SecondaryPairing, "_connect", lambda *_: link)
+    monkeypatch.setattr(SecondaryPairing, "_host_key", lambda: None)
+    assert _cli() == 1
+    assert "SSH server" in capsys.readouterr().out
+    assert calls == [] and SecondaryPairingRecord.read(secondary[0]) is None
+
+
+@pytest.mark.parametrize(
+    ("prepare", "complete", "words", "kept"),
+    [
+        (HTTPStatus.CONFLICT, None, "node remove {node} --local-only", True),
+        (HTTPStatus.NOT_FOUND, None, "no longer accepts this approval", False),
+        (HTTPStatus.OK, HTTPStatus.CONFLICT, "could not log in to this machine over SSH", True),
+        (HTTPStatus.OK, HTTPStatus.INTERNAL_SERVER_ERROR, "status 500", True),
+        (HTTPStatus.OK, HTTPStatus.SERVICE_UNAVAILABLE, "status 503", True),
+        (HTTPStatus.OK, None, "not finished (connection lost)", True),
+    ],
+)
+def test_an_unfinished_pairing_names_the_cause_and_keeps_what_a_new_run_needs(
+    prepare, complete, words, kept, secondary, capsys
+):
+    node_id, key = secondary
+    record = SecondaryPairingRecord(
+        address="primary.example",
+        port=8000,
+        primary_id=PRIMARY_ID,
+        ca_fingerprint=FINGERPRINT,
+        node_id=node_id,
+        request_id="c" * 32,
+        receipt="a" * 64,
+        public_key=key,
+        host_key=HOST_KEY,
+        ssh_user="fixture",
+    )
+    record.save()
+
+    def call(method, path, fields):
+        if path == PAIRING_PREPARE_PATH:
+            staged = {
+                "status": "approved",
+                "id": record.request_id,
+                "key": f"{key} {PIN_COMMENT}:{PRIMARY_ID}:{node_id}:{SIGNER}",
+            }
+            return prepare, staged if prepare == HTTPStatus.OK else {}
+        assert path == PAIRING_COMPLETE_PATH
+        if complete is None:
+            raise ConnectionError("connection lost")
+        return complete, {}
+
+    assert SecondaryPairing._finish(call, record) == 1
+    assert words.format(node=node_id) in capsys.readouterr().out
+    assert (SecondaryPairingRecord.read(node_id) == record) is kept
+    assert NodeSettings.pinned_primary() is None
+
+
+def test_a_machine_that_got_another_primary_meanwhile_asks_nothing(secondary, monkeypatch, capsys):
+    record = SecondaryPairingRecord(
+        "primary.example",
+        8000,
+        PRIMARY_ID,
+        FINGERPRINT,
+        secondary[0],
+        "c" * 32,
+        "a" * 64,
+        secondary[1],
+        HOST_KEY,
+        "fixture",
+    )
+    monkeypatch.setattr(NodeSettings, "primary_unchosen", lambda: False)
+    monkeypatch.setattr(NodeSettings, "pinned_primary", lambda: "another")
+    assert SecondaryPairing._finish(lambda *_: pytest.fail("asked the primary"), record) == 1
+    assert "it already has another one" in capsys.readouterr().out
+
+
+def _used(secondary, *, prepare="completed", missing=False):
+    """A saved request, and a primary that has used it (`missing`: that has forgotten it)."""
+    node_id, key = secondary
+    record = SecondaryPairingRecord(
+        "primary.example",
+        8000,
+        PRIMARY_ID,
+        FINGERPRINT,
+        node_id,
+        "c" * 32,
+        "a" * 64,
+        key,
+        HOST_KEY,
+        "fixture",
+    )
+    record.save()
+    primary_key = f"ssh-ed25519 AAAAprimary {PIN_COMMENT}:{PRIMARY_ID}:{node_id}:{SIGNER}"
+    asked = []
+
+    def call(method, path, fields):
+        asked.append((method, path))
+        if path == PAIRING_REQUESTS_PATH:
+            return HTTPStatus.TOO_MANY_REQUESTS, {}
+        if missing:
+            return HTTPStatus.NOT_FOUND, {"error": {"code": "request_missing"}}
+        status = prepare if path == PAIRING_PREPARE_PATH else "completed"
+        if path == PAIRING_STATUS_PATH:
+            status = "approved"
+        return HTTPStatus.OK, {"status": status, "id": record.request_id, "key": primary_key}
+
+    return record, primary_key, call, asked
+
+
+def _hold(primary_key, held, follows):
+    if held != "absent":
+        assert NodeServe.authorize(primary_key, issue_wipe=False, probe_only=held == "staged")
+    if follows:
+        NodeAdminRuntime.choose_primary(PRIMARY_ID)
+
+
+def _at_a_terminal(monkeypatch):  # in the test: the capture of its fixtures is another one
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [])
+    monkeypatch.setattr("builtins.input", lambda _: "primary.example")
+
+
+@pytest.mark.parametrize("command", [SecondaryPairing, ClusterJoin], ids=["request", "join"])
+@pytest.mark.parametrize("follows", [False, True], ids=["alone", "follows"])
+@pytest.mark.parametrize("prepare", ["approved", "completed"])
+def test_a_used_request_whose_key_is_gone_is_closed_and_a_new_one_can_be_sent(
+    prepare, follows, command, secondary, monkeypatch, capsys
+):
+    """#1559: the primary answers a used request the same every time, so a retry changed nothing."""
+    _at_a_terminal(monkeypatch)
+    record, primary_key, call, asked = _used(secondary, prepare=prepare)
+    _hold(primary_key, "absent", follows)
+    monkeypatch.setattr(
+        SecondaryPairing, "_connect", lambda *_: PrimaryLink(PRIMARY_ID, FINGERPRINT, call)
+    )
+
+    def removing(method, path, fields):  # the key goes while the primary answers
+        answer = call(method, path, fields)
+        if path == PAIRING_COMPLETE_PATH:
+            NodeServe.authorized_keys().write_text("")
+        return answer
+
+    capsys.readouterr()
+    assert command._finish(removing, record) == 1
+    said = capsys.readouterr().out
+    assert KEY_GONE.format(command=command.command) + "\n" in said, said
+    assert "~/.ssh" not in said
+    assert list(SecondaryPairingRecord.path().parent.glob("pairing-*.json")) == []
+    assert not NodeAdminRuntime.followed()
+
+    # The command it names sends a new request.
+    asked.clear()
+    assert command.run() == 1
+    assert ("POST", PAIRING_REQUESTS_PATH) in asked, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("prepare", ["approved", "completed"])
+@pytest.mark.parametrize("held", ["staged", "full"])
+def test_a_used_request_whose_key_is_there_ends_in_a_membership(
+    prepare, held, secondary, monkeypatch, capsys
+):
+    _at_a_terminal(monkeypatch)
+    record, primary_key, call, _ = _used(secondary, prepare=prepare)
+    _hold(primary_key, held, follows=False)
+    assert SecondaryPairing._finish(call, record) == 0
+    assert "now a member" in capsys.readouterr().out
+    assert list(NodeServe.paired_keys().values()) == [PRIMARY_ID]
+    assert NodeSettings.pinned_primary() == PRIMARY_ID
+
+
+def test_a_used_request_whose_key_cannot_be_promoted_is_kept(secondary, monkeypatch, capsys):
+    """#1559: the key is there, so this one is for a retry."""
+    record, primary_key, call, _ = _used(secondary)
+    _hold(primary_key, "staged", follows=False)
+    monkeypatch.setattr(NodeServe, "authorize", lambda *_, **__: False)
+    assert SecondaryPairing._finish(call, record) == 1
+    assert "can be written" in capsys.readouterr().out
+    assert SecondaryPairingRecord.read(secondary[0]) == record
+
+
+@pytest.mark.parametrize("held", ["full", "staged", "absent"])
+def test_a_forgotten_request_makes_a_member_only_with_the_primarys_key(
+    held, secondary, monkeypatch, capsys
+):
+    """#1559: a node that let its primary in no more said that it was its member."""
+    _at_a_terminal(monkeypatch)
+    _, primary_key, call, asked = _used(secondary, missing=True)
+    _hold(primary_key, held, follows=True)
+    monkeypatch.setattr(
+        SecondaryPairing, "_connect", lambda *_: PrimaryLink(PRIMARY_ID, FINGERPRINT, call)
+    )
+    capsys.readouterr()
+    code, said = SecondaryPairing.run(), capsys.readouterr().out
+    assert SecondaryPairingRecord.read(secondary[0]) is None
+    if held == "full":
+        assert code == 0 and "now a member" in said
+        return
+    assert "That request expired." in said and "now a member" not in said, said
+    assert asked[-1] == ("POST", PAIRING_REQUESTS_PATH) and not NodeAdminRuntime.followed()
+
+
+def test_both_clients_say_the_same_of_a_key_that_is_gone():
+    source = Path(__file__).resolve().parents[1] / "ragon-rs/remote-node/src/pairing_request.rs"
+    words = KEY_GONE.format(command="ragon node request --switched-on")
+    assert f'const KEY_GONE: &str = "{words}";' in source.read_text(encoding="utf-8")

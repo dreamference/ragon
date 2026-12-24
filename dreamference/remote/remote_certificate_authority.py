@@ -13,14 +13,19 @@ Keys are EC P-256, the CA's mode 0600 in a 0700 folder. Every `openssl` call goe
 the seam the tests replace.
 """
 
+import contextlib
 import datetime
 import logging
+import os
+import secrets
 import subprocess
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Final
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.service_key import set_windows_acl
@@ -33,6 +38,22 @@ LOG: Final[logging.Logger] = logging.getLogger(__name__)
 CA_DAYS: Final[int] = 3650
 # The ceiling Apple's and the browsers' stores accept for a server certificate.
 LEAF_DAYS: Final[int] = 825
+# A P-256 key that names its curve: macOS's own openssl (LibreSSL) can write the curve's numbers
+# instead, and OpenSSL refuses such a chain. `ecparam` makes it because LibreSSL 2.8.3 (macOS 12.3)
+# has no working `-pkeyopt ec_paramgen_curve`; `pkcs8` puts it in the form `req -newkey` writes,
+# the one `ragon node` reads.
+NEW_EC_KEY: Final[tuple[str, ...]] = (
+    "openssl",
+    "ecparam",
+    "-name",
+    "prime256v1",
+    "-param_enc",
+    "named_curve",
+    "-genkey",
+    "-noout",
+)
+# The object identifier `prime-field`, encoded: only a key that spells its curve out holds it.
+PRIME_FIELD: Final[bytes] = bytes.fromhex("06072a8648ce3d0101")
 
 
 class RemoteCertificateAuthority:
@@ -98,6 +119,24 @@ class RemoteCertificateAuthority:
         return "critical," + ",".join(f"permitted;DNS:{name}" for name in hosts)
 
     @classmethod
+    @contextlib.contextmanager
+    def _locked(cls, *folders: Path) -> Iterator[None]:
+        """Holds `issue.lock` in each folder, in the order given."""
+        for folder in folders:
+            cls.protect(folder)
+        with contextlib.ExitStack() as stack:
+            for folder in folders:
+                handle = stack.enter_context((folder / "issue.lock").open("a"))
+                FileLock.lock(handle)
+                stack.callback(FileLock.unlock, handle)
+            yield
+
+    @staticmethod
+    def _stage_tag() -> str:
+        """A suffix unique to this call, so concurrent staging files never collide."""
+        return f".{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}"
+
+    @classmethod
     def ensure(cls, hosts: str | Sequence[str]) -> bool:
         """Makes the CA if there is none.
 
@@ -111,15 +150,21 @@ class RemoteCertificateAuthority:
         Returns:
             bool: True when a CA exists afterwards.
         """
-        hosts = cls.hosts(hosts)
-        if cls.ca_certificate().is_file() and cls.ca_key().is_file():
-            with (cls.ca_key().parent / "issue.lock").open("a") as lock:
-                FileLock.lock(lock)  # a rotation in progress finishes first
-                cls._recover()
-            cls.protect(cls.ca_key().parent, cls.ca_key())
-            return True
-        cls.protect(cls.ca_key().parent)
-        return cls._make(hosts, cls.ca_key(), cls.ca_certificate())
+        wanted = cls.hosts(hosts)
+        folder = cls.ca_key().parent
+        with cls._locked(folder):
+            cls._recover()
+            if cls.ca_certificate().is_file() and cls.ca_key().is_file():
+                cls.protect(folder, cls.ca_key())
+                return True
+            new_key, new_certificate = cls._new_files()
+            if not cls._make(wanted, new_key, new_certificate):
+                new_key.unlink(missing_ok=True)
+                new_certificate.unlink(missing_ok=True)
+                return False
+            new_key.replace(cls.ca_key())
+            new_certificate.replace(cls.ca_certificate())
+        return True
 
     @classmethod
     def protect(cls, folder: Path, *keys: Path) -> None:
@@ -148,38 +193,115 @@ class RemoteCertificateAuthority:
         Returns:
             bool: Whether openssl made them.
         """
-        result = cls._run(
-            [
-                "openssl",
-                "req",
-                "-x509",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:P-256",
-                "-nodes",
-                "-days",
-                str(CA_DAYS),
-                "-subj",
-                "/O=Ragon/CN=Ragon node CA",
-                "-keyout",
-                str(key),
-                "-out",
-                str(certificate),
-                "-addext",
-                "basicConstraints=critical,CA:TRUE,pathlen:0",
-                "-addext",
-                "keyUsage=critical,keyCertSign,cRLSign",
-                "-addext",
-                f"nameConstraints={cls.constraints(hosts)}",
-            ]
-        )
+        result = cls.make_ca("Ragon node CA", cls.constraints(hosts), key, certificate)
         if result.returncode != 0:
             LOG.error(f"❌ openssl could not make the node's CA: {result.stderr.strip()[:300]}")
             return False
         key.chmod(0o600)
         set_windows_acl(key, private=True)
         return True
+
+    @classmethod
+    def make_key(cls, key: Path) -> subprocess.CompletedProcess:
+        """Makes a P-256 key that names its curve, as PKCS#8.
+
+        Args:
+            key: Where it is written; created owner-only before openssl writes it.
+
+        Returns:
+            subprocess.CompletedProcess: The last openssl run; its exit code says whether it worked.
+        """
+        made = cls._run(list(NEW_EC_KEY))
+        if made.returncode != 0:
+            return made
+        staged = key.parent / f".{key.name}{cls._stage_tag()}.key"
+        try:
+            fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            os.close(fd)
+            set_windows_acl(staged, private=True)
+            converted = cls._run(
+                ["openssl", "pkcs8", "-topk8", "-nocrypt", "-out", str(staged)], made.stdout
+            )
+            if converted.returncode == 0:
+                staged.chmod(0o600)
+                set_windows_acl(staged, private=True)
+                staged.replace(key)
+            return converted
+        finally:
+            staged.unlink(missing_ok=True)
+
+    @classmethod
+    def make_ca(
+        cls, name: str, constraints: str, key: Path, certificate: Path
+    ) -> subprocess.CompletedProcess:
+        """Makes a CA key and its self-signed certificate.
+
+        The extensions are in a file: `req -addext` does not exist in LibreSSL 2.8.3 (macOS 12.3).
+        Both outputs are staged beside their targets so a failed `req` never leaves an orphan key
+        or overwrites an existing CA key without its matching certificate.
+
+        Args:
+            name: The CA's common name.
+            constraints: The value of its `nameConstraints`.
+            key: Where the private key is written.
+            certificate: Where the certificate is written.
+
+        Returns:
+            subprocess.CompletedProcess: The last openssl run; its exit code says whether it worked.
+        """
+        tag = cls._stage_tag()
+        staged_key = key.parent / f".{key.name}{tag}.tmp"
+        staged_certificate = certificate.parent / f".{certificate.name}{tag}.tmp"
+        config = key.parent / f".ca{tag}.cnf"
+        try:
+            made = cls.make_key(staged_key)
+            if made.returncode != 0:
+                return made
+            config.write_text(
+                "\n".join(
+                    [
+                        "[req]",
+                        "distinguished_name = name",
+                        "x509_extensions = ca",
+                        "[name]",
+                        "[ca]",
+                        "basicConstraints = critical,CA:TRUE,pathlen:0",
+                        "keyUsage = critical,keyCertSign,cRLSign",
+                        f"nameConstraints = {constraints}",
+                        "subjectKeyIdentifier = hash",
+                        "authorityKeyIdentifier = keyid:always",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            signed = cls._run(
+                [
+                    "openssl",
+                    "req",
+                    "-x509",
+                    "-new",
+                    "-sha256",
+                    "-config",
+                    str(config),
+                    "-key",
+                    str(staged_key),
+                    "-days",
+                    str(CA_DAYS),
+                    "-subj",
+                    f"/O=Ragon/CN={name}",
+                    "-out",
+                    str(staged_certificate),
+                ]
+            )
+            if signed.returncode == 0:
+                staged_key.replace(key)
+                staged_certificate.replace(certificate)
+            return signed
+        finally:
+            config.unlink(missing_ok=True)
+            staged_key.unlink(missing_ok=True)
+            staged_certificate.unlink(missing_ok=True)
 
     @classmethod
     def permitted_names(cls) -> list[str] | None:
@@ -244,6 +366,36 @@ class RemoteCertificateAuthority:
         )
 
     @classmethod
+    def spells_out_its_curve(cls, path: Path) -> bool:
+        """Whether a certificate's key holds the curve's numbers instead of its name.
+
+        Args:
+            path: The certificate file.
+
+        Returns:
+            bool: False when there is no such certificate or it cannot be read.
+        """
+        certificate = cls.read_certificate(path)
+        return certificate is not None and PRIME_FIELD in certificate.tbs_certificate_bytes
+
+    @classmethod
+    def curve_notice(cls, dns_name: str) -> str:
+        """What `remote setup` says about a CA whose key does not name its curve.
+
+        Args:
+            dns_name: The control plane's name.
+
+        Returns:
+            str: The warning, with the exact command.
+        """
+        return (
+            "the node's CA was made by macOS's own openssl and does not name its curve, so "
+            "OpenSSL and Python refuse its certificates: run "
+            f"`ragon-admin remote setup {dns_name} --narrow-ca`; every enrolled client must "
+            "then join again"
+        )
+
+    @classmethod
     def rotate(cls, hosts: str | Sequence[str]) -> bool:
         """Remakes the CA constrained to `hosts`, replacing the old one (a new key, 0600 in 0700).
 
@@ -260,10 +412,8 @@ class RemoteCertificateAuthority:
             bool: Whether the new CA is in place.
         """
         folder = cls.ca_key().parent
-        cls.protect(folder)
         new_key, new_certificate = cls._new_files()
-        with (folder / "issue.lock").open("a") as lock:
-            FileLock.lock(lock)
+        with cls._locked(folder):
             cls._recover()
             if not cls._make(cls.hosts(hosts), new_key, new_certificate):
                 new_key.unlink(missing_ok=True)
@@ -334,35 +484,62 @@ class RemoteCertificateAuthority:
             names: The DNS names it is for, the first as its common name.
 
         Returns:
-            Optional[Tuple[Path, Path]]: The certificate and its key, or None when openssl failed.
+            tuple[Path, Path] | None: The certificate and its key, or None when openssl failed.
         """
         folder = RemoteSettings.path("certs")
-        cls.protect(folder)
-        key, request, certificate = (
-            folder / f"{label}.key",
-            folder / f"{label}.csr",
-            folder / f"{label}.crt",
-        )
+        key, certificate = folder / f"{label}.key", folder / f"{label}.crt"
+        tag = cls._stage_tag()
+        new_key = folder / f".{label}.key{tag}.new"
+        new_certificate = folder / f".{label}.crt{tag}.new"
+        request = folder / f".{label}{tag}.csr"
+        request_config = folder / f".{label}{tag}.cnf"
+        extension_file = folder / f".{label}{tag}.ext"
+        with cls._locked(cls.ca_key().parent, folder):
+            cls._recover()
+            try:
+                return cls._issue_locked(
+                    label,
+                    names,
+                    (key, certificate),
+                    (new_key, new_certificate, request, request_config, extension_file),
+                )
+            finally:
+                for staged in (new_key, new_certificate, request, request_config, extension_file):
+                    staged.unlink(missing_ok=True)
+
+    @classmethod
+    def _issue_locked(
+        cls,
+        label: str,
+        names: list[str],
+        targets: tuple[Path, Path],
+        staging: tuple[Path, Path, Path, Path, Path],
+    ) -> tuple[Path, Path] | None:
+        """Creates and signs a leaf certificate while the CA and certificate locks are held."""
+        key, certificate = targets
+        new_key, new_certificate, request, request_config, extension_file = staging
         # Both are made beside the pair in use and replace it only once signed: a failed signing
         # leaves the old key with its own certificate.
-        new_key, new_certificate = folder / f"{label}.key.new", folder / f"{label}.crt.new"
-        made = cls._run(
-            [
-                "openssl",
-                "req",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:P-256",
-                "-nodes",
-                "-subj",
-                f"/O=Ragon/CN={names[0]}",
-                "-keyout",
-                str(new_key),
-                "-out",
-                str(request),
-            ]
-        )
+        made = cls.make_key(new_key)
+        if made.returncode == 0:
+            request_config.write_text(
+                "[req]\ndistinguished_name = name\n[name]\n", encoding="utf-8"
+            )
+            made = cls._run(
+                [
+                    "openssl",
+                    "req",
+                    "-new",
+                    "-config",
+                    str(request_config),
+                    "-key",
+                    str(new_key),
+                    "-subj",
+                    f"/O=Ragon/CN={names[0]}",
+                    "-out",
+                    str(request),
+                ]
+            )
         if made.returncode != 0:
             LOG.error(f"❌ openssl could not make the {label} key: {made.stderr.strip()[:300]}")
             return None
@@ -376,13 +553,14 @@ class RemoteCertificateAuthority:
                 "basicConstraints=critical,CA:FALSE",
             ]
         )
-        extension_file = folder / f"{label}.ext"
-        extension_file.write_text(extensions + "\n")
+        extension_file.write_text(extensions + "\n", encoding="utf-8")
         signed = cls._run(
             [
                 "openssl",
                 "x509",
                 "-req",
+                # LibreSSL signs with SHA-1 unasked, and OpenSSL refuses such a certificate.
+                "-sha256",
                 "-in",
                 str(request),
                 "-CA",
@@ -411,7 +589,7 @@ class RemoteCertificateAuthority:
     def ensure_certificate(
         cls, label: str, names: list[str], renew_before_days: int = 60
     ) -> tuple[Path, Path] | None:
-        """Keeps a server certificate for `names`, issuing a new one when it is due.
+        """Keeps a server certificate for `names`; one that is due, or signed with SHA-1, is issued again.
 
         Args:
             label: The file name under `certs/` (`matrix`).
@@ -428,7 +606,7 @@ class RemoteCertificateAuthority:
             expires = cls.expiry(certificate)
             parsed = cls.read_certificate(certificate)
             covered = False
-            if parsed is not None:
+            if parsed is not None and not isinstance(parsed.signature_hash_algorithm, hashes.SHA1):
                 try:
                     san = parsed.extensions.get_extension_for_class(x509.SubjectAlternativeName)
                     present = {n.lower() for n in san.value.get_values_for_type(x509.DNSName)}

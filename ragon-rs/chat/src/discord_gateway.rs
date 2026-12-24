@@ -29,6 +29,10 @@ pub const INTENTS: u64 = 1 | (1 << 12);
 /// arrive. Not the privileged message-content intent: the test bot mentions this bot, and a message
 /// that mentions the bot carries its content without it.
 pub const INTENTS_WITH_TEST_PEER: u64 = INTENTS | (1 << 9);
+/// [`INTENTS`] and `GUILD_MESSAGES` for guild channels (MESSENGER_GROUPS GR5): a message that does
+/// not mention the bot arrives with no content, a mention carries it, so the privileged
+/// message-content intent stays off.
+pub const INTENTS_WITH_GUILD_MESSAGES: u64 = INTENTS | (1 << 9);
 const IDENTIFY_LIMIT_MARK: &str = "connections in 24 hours";
 const BACKOFF_CAP: Duration = Duration::from_secs(300);
 /// Close codes after which reconnecting cannot help: authentication failed, an invalid shard,
@@ -330,9 +334,10 @@ mod tests {
     #[tokio::test]
     async fn a_gateway_that_does_not_answer_a_resume_is_tried_again() {
         let dir = scratch("no-answer");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = socket.local_addr().unwrap().port();
         resuming_at(&dir, &format!("ws://127.0.0.1:{port}"));
         let (events, _incoming) = mpsc::unbounded_channel();
         let ended = connect_once(&DiscordApi::new("http://127.0.0.1:1", "token"), &dir, &events, 100).await;

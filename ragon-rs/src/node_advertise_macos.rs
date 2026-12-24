@@ -25,6 +25,19 @@ pub struct Advertisement {
     pub remote: Option<String>,
     /// The forge's role (`record` or `mirror`) and HTTP port; None when the forge is off.
     pub forge: Option<(String, u16)>,
+    /// The id of the primary whose cluster the machine is a node of: a client does not list the
+    /// machine, and uses that primary in its place.
+    pub follows: Option<String>,
+}
+
+impl Advertisement {
+    /// The advertisement with the machine's place in its cluster, from the node's settings under
+    /// `home`: the folder its pin is in (`node_link::kept_in`), for an installed service not its
+    /// account's home. A machine that follows no primary says nothing: it works alone, as before.
+    /// One whose pin names nobody says so, and no client uses it.
+    pub fn in_cluster(self, home: &std::path::Path) -> Advertisement {
+        Advertisement { follows: ragon_node_locator::announced_primary(home), ..self }
+    }
 }
 
 /// The node record's TXT entries in `NodeServiceFile.render`'s order.
@@ -46,6 +59,10 @@ pub fn txt_records(ad: &Advertisement) -> Vec<(String, String)> {
     }
     if let Some(remote) = ad.remote.as_deref().filter(|r| !r.is_empty()) {
         out.push(("remote".to_string(), remote.to_string()));
+    }
+    if let Some(primary) = &ad.follows {
+        out.push(("role".to_string(), "node".to_string()));
+        out.push(("primary".to_string(), primary.clone()));
     }
     out
 }
@@ -189,7 +206,12 @@ mod tests {
             main: true,
             remote: Some(v["remote"].as_str().unwrap().into()),
             forge: None,
+            follows: None,
         };
+        let member = &v["member"];
+        let text = |key: &str| (key.to_string(), member[key].as_str().unwrap().to_string());
+        let of_a_cluster = txt_records(&Advertisement { follows: Some(text("primary").1), ..ad.clone() });
+        assert_eq!(of_a_cluster[of_a_cluster.len() - 2..], [text("role"), text("primary")]);
         let records = txt_records(&ad);
         let keys: Vec<&str> = records.iter().map(|(k, _)| k.as_str()).collect();
         let want: Vec<&str> = v["keys"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
@@ -200,6 +222,26 @@ mod tests {
         let forge: Vec<String> = forge_txt_records("x", "record").into_iter().map(|(k, _)| k).collect();
         let want: Vec<&str> = v["forge"]["keys"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
         assert_eq!(forge, want);
+    }
+
+    /// Tracker #1558: said without the role, it would look like a machine that serves clients.
+    #[test]
+    fn a_machine_whose_pin_names_nobody_is_advertised_as_a_node() {
+        let home = std::env::temp_dir().join(format!("advertised-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let settings = home.join(".config").join("dreamference");
+        std::fs::create_dir_all(&settings).unwrap();
+        let said = || -> Vec<(String, String)> {
+            let ad = Advertisement { node_id: "n".into(), ..Default::default() }.in_cluster(&home);
+            txt_records(&ad).into_iter().filter(|(key, _)| ["role", "primary"].contains(&key.as_str())).collect()
+        };
+        let node_of = |primary: &str| vec![("role".to_string(), "node".to_string()), ("primary".to_string(), primary.to_string())];
+        assert_eq!(said(), [], "not paired");
+        std::fs::write(settings.join("primary-jwt.pub.pem"), "damaged").unwrap();
+        assert_eq!(said(), node_of(""));
+        std::fs::write(settings.join("primary-jwt.pub.pem"), "Primary-Node: abc\nkey\n").unwrap();
+        assert_eq!(said(), node_of("abc"));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

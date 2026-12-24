@@ -146,3 +146,51 @@ def test_the_pooled_output_is_read_by_name_not_position() -> None:
         "m",
     )
     assert backend.embed_texts(["a"]) == [[0.6, 0.8]]
+
+
+class _HiddenStateOnlySession:
+    """A SigLIP tower exported with only `last_hidden_state`: (batch, seq, 768), no pooler output."""
+
+    def __init__(self, input_name: str) -> None:
+        self.input_name = input_name
+
+    def get_inputs(self) -> list[types.SimpleNamespace]:
+        return [types.SimpleNamespace(name=self.input_name)]
+
+    def run(self, output_names: None, input_feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+        batch = next(iter(input_feed.values())).shape[0]
+        hidden = np.zeros((batch, 3, 768), dtype=np.float32)
+        # Each input its own direction, spread over the sequence.
+        for row in range(batch):
+            hidden[row, :, row] = [3.0, 0.0, 3.0]
+        return [hidden]
+
+
+def test_text_embeddings_from_a_last_hidden_state_tower_are_one_768_vector_per_text() -> None:
+    backend = OnnxSiglipBackend(
+        _HiddenStateOnlySession("input_ids"),
+        _HiddenStateOnlySession("pixel_values"),
+        _FakeTokenizer(),
+        "m",
+    )
+    vectors = backend.embed_texts(["a cat", "a dog"])
+    assert len(vectors) == 2
+    for row, vector in enumerate(vectors):
+        assert len(vector) == 768
+        assert vector == [float(place == row) for place in range(768)]
+
+
+def test_image_embeddings_from_a_last_hidden_state_tower_are_one_768_vector_per_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        siglip_onnx_backend, "preprocess_image", lambda _raw: np.zeros((3, 224, 224))
+    )
+    backend = OnnxSiglipBackend(
+        _HiddenStateOnlySession("input_ids"),
+        _HiddenStateOnlySession("pixel_values"),
+        _FakeTokenizer(),
+        "m",
+    )
+    vectors = backend.embed_images([b"a", b"b", b"c"])
+    assert vectors == [[float(place == row) for place in range(768)] for row in range(3)]

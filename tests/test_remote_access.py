@@ -432,8 +432,8 @@ def test_a_failed_openssl_run_is_a_failure_not_a_ca_or_a_date(monkeypatch):
     )
     assert not RemoteCertificateAuthority.ensure(BOX) and calls[0][:3] == [
         "openssl",
-        "req",
-        "-x509",
+        "ecparam",
+        "-name",
     ]
 
 
@@ -622,7 +622,7 @@ def test_a_setup_key_is_one_off_one_use_ten_minutes(monkeypatch):
 
 def test_haproxy_passes_only_the_boxs_own_name_to_the_tunnel():
     config = RemoteBox.haproxy_config(BOX)
-    assert "mode tcp" in config and "bind :443" in config
+    assert "mode tcp" in config and "    bind :443\n    bind :::443 v6only\n" in config
     assert "    user haproxy" in config and "    group haproxy" in config, (
         "haproxy drops root after binding"
     )
@@ -992,10 +992,13 @@ def _free_port():
 
 def _post(port, body):
     request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/ragon/enrol", data=json.dumps(body).encode(), method="POST"
+        f"https://127.0.0.1:{port}/ragon/enrol", data=json.dumps(body).encode(), method="POST"
     )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with urllib.request.urlopen(request, timeout=5, context=context) as response:
             return response.status, json.loads(response.read())
     except urllib.error.HTTPError as error:
         return error.code, json.loads(error.read())
@@ -1003,6 +1006,7 @@ def _post(port, body):
 
 def test_the_listener_serves_one_client_then_stops():
     port = _free_port()
+    tls, _ = RemoteEnrolment.pairing_tls()
     outcome = {}
     thread = threading.Thread(
         target=lambda: outcome.update(
@@ -1012,6 +1016,7 @@ def test_the_listener_serves_one_client_then_stops():
                 port=port,
                 minutes=1,
                 host="127.0.0.1",
+                tls=tls,
             )
         )
     )
@@ -1037,6 +1042,7 @@ def test_the_listener_serves_one_client_then_stops():
 
 def test_ten_wrong_proofs_withdraw_the_code():
     port = _free_port()
+    tls, _ = RemoteEnrolment.pairing_tls()
     outcome = {}
     thread = threading.Thread(
         target=lambda: outcome.update(
@@ -1046,6 +1052,7 @@ def test_ten_wrong_proofs_withdraw_the_code():
                 port=port,
                 minutes=1,
                 host="127.0.0.1",
+                tls=tls,
             )
         )
     )
@@ -1841,24 +1848,27 @@ def test_a_handshake_tells_the_node_from_a_stranger_and_from_nothing(tmp_path):
         == "verified"
     )
     stranger_certificate, stranger_key = tmp_path / "s.crt", tmp_path / "s.key"
+    stranger = tmp_path / "s.cnf"
+    stranger.write_text(
+        "[req]\ndistinguished_name = name\nx509_extensions = leaf\n[name]\n[leaf]\n"
+        f"subjectAltName = DNS:{BOX}\n",
+        encoding="utf-8",
+    )
+    assert RemoteCertificateAuthority.make_key(stranger_key).returncode == 0
     subprocess.run(
         [
             "openssl",
             "req",
             "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:P-256",
-            "-nodes",
+            "-new",
+            "-config",
+            str(stranger),
+            "-key",
+            str(stranger_key),
             "-subj",
             f"/CN={BOX}",
-            "-addext",
-            f"subjectAltName=DNS:{BOX}",
             "-days",
             "1",
-            "-keyout",
-            str(stranger_key),
             "-out",
             str(stranger_certificate),
         ],
@@ -3029,7 +3039,7 @@ def _code_ready(monkeypatch, outcome):
     _set_up()
     monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: NODE_ID))
 
-    def serve(cls, code, mint):
+    def serve(cls, code, mint, *, tls):
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
@@ -3043,6 +3053,7 @@ def _code_ready(monkeypatch, outcome):
         ("enrolled:laptop", 0, "laptop has its bundle"),
         ("withdrawn", 1, "ten wrong attempts"),
         ("expired", 1, "expired"),
+        ("older-client", 1, "Update Ragon on the client"),
         (KeyboardInterrupt(), 1, "withdrawn"),
         (OSError("address in use"), 1, "Could not listen"),
     ],
@@ -3259,11 +3270,23 @@ def _function_body(source: str, signature: str) -> str:
 def test_a_session_over_the_overlay_is_never_plain_http_to_a_pinned_node() -> None:
     """A relaying peer passes no proof, so the session never goes around the proof and the binding.
 
-    A node at its overlay name goes through ``overlay_session`` (proof, then TLS under the pin);
-    any other goes through ``secured`` like a LAN node. Neither uses the model URL as it is.
+    A node at its overlay name goes through ``overlay_primary_session`` (proof, then TLS under the
+    pin, for the node and for the primary it follows); any other goes through ``secured`` like a
+    LAN node. Neither uses the model URL as it is.
     """
-    body = _function_body(_NODE_RS.read_text(encoding="utf-8"), "pub async fn resolve_host(")
-    assert "overlay_session(&crate::auth::system_resolver" in body
+    source = _NODE_RS.read_text(encoding="utf-8")
+    # A command and a session that waits for its primary take the same pass over the tiers.
+    assert "resolve_host_with(&inputs()" in _function_body(source, "pub async fn resolve_host(")
+    assert "session_host_with(look" in _function_body(source, "pub async fn session_host(")
+    for way in ("resolve_host_with", "session_host_with"):
+        assert "reach(" in _function_body(source, f"async fn {way}<B: Browser>("), way
+    body = _function_body(source, "async fn reach<B: Browser>(")
+    assert "overlay_primary_session(&crate::auth::system_resolver" in body
+    session = _function_body(source, "pub async fn overlay_primary_session(")
+    assert session.count("overlay_proven(resolver, home, ") == 2 and "model_url()" not in session
+    assert "crate::auth::prove_overlay(resolver" in _function_body(
+        source, "async fn overlay_proven("
+    )
     assert "secured(node.model_url(), &node).await?" in body
     assert "let host = node.model_url()" not in body
 

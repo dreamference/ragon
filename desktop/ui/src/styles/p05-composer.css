@@ -1,27 +1,31 @@
 /* The composer: a card at the foot of the column, its textarea borderless inside it. */
 .composer { padding: 6px 16px 16px; max-width: calc(var(--column) + 32px); width: 100%; margin: 0 auto; }
-.composer-card { display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--raised); box-shadow: var(--shadow); transition: border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease); }
-.composer-card:focus-within { border-color: var(--line-strong); box-shadow: var(--shadow-focus); }
+.composer-card { display: flex; flex-direction: column; border-radius: 22px; background: light-dark(var(--raised), #363636); --faint: light-dark(#6d6f72, #a6a6a6); box-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 4%), #3e3e3e), 0 2px 8px rgb(0 0 0 / 4%), 0 4px 80px 8px rgb(0 0 0 / 2.4%); }
 .composer textarea { width: 100%; resize: none; border: none; background: none; padding: 14px 16px 4px; field-sizing: content; min-height: 56px; max-height: 40vh; line-height: 1.5; font-size: var(--size-prose); }
 .composer textarea:focus-visible { box-shadow: none; }
-.composer-actions { display: flex; gap: 6px; align-items: center; padding: 6px 8px 8px 10px; }
-.composer-actions select { border: none; background: none; font-size: 13px; color: var(--muted); padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.composer-actions { display: flex; gap: 6px; align-items: center; padding: 6px 8px 8px; }
+/* Every control of the box's foot is 28px tall. */
+.composer-actions :is(.chip, button.icon, button.steer) { height: 28px; }
+.composer-actions button.icon { justify-content: center; width: 28px; padding: 0; line-height: 18px; border-radius: 50%; }
+.composer-actions button.icon:not(:hover) { color: var(--faint); }
+.composer-actions select { border: none; background-color: transparent; font-size: 13px; color: var(--muted); padding-block: 4px; padding-inline-start: 6px; border-radius: 6px; cursor: pointer; }
 .composer-run-location { position: relative; font-size: 13px; }
 .composer-run-location summary { cursor: pointer; color: var(--muted); padding: 4px 6px; }
 .composer-run-location .menu { top: auto; bottom: calc(100% + 6px); left: 0; min-width: max-content; }
-.composer-actions select:hover { background: var(--hover); color: var(--text); }
-button.round { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border-radius: 50%; }
+.composer-actions select:hover { background-color: var(--hover); color: var(--text); }
+button.round { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 50%; }
 button.round.primary:disabled { opacity: 0.35; }
 button.stop { background: var(--text); border-color: var(--text); color: var(--canvas); }
 button.stop .icon-svg { fill: currentColor; }
 button.stop:hover:not(:disabled) { background: var(--text); filter: brightness(0.9); }
-button.steer { border-radius: var(--radius-pill); padding: 5px 14px; }
+button.steer { border-radius: var(--radius-pill); padding: 0 14px; font-size: 13px; }
 .composer .attachments { padding: 10px 12px 0; }
 .attachments { display: flex; gap: 6px; flex-wrap: wrap; }
 .attachment { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; border: 1px solid var(--line); background: var(--canvas); border-radius: var(--radius-sm); padding: 3px 3px 3px 4px; font-size: 12px; }
 .attachment img { width: 28px; height: 28px; object-fit: cover; border-radius: 5px; }
-.mic.recording { color: #fff; background: #c0392b; border-color: #c0392b; }
-.found-image { display: inline-block; max-width: min(100%, 360px); max-height: 280px; margin: 4px 6px 4px 0; border-radius: 8px; vertical-align: top; object-fit: cover; }
+.composer-actions .mic { color: var(--text); }
+.composer-actions .mic.recording { color: #fff; background: #c0392b; border-color: #c0392b; }
+.found-image { display: inline-block; max-width: min(100%, 360px); max-height: 280px; margin: 4px 6px 4px 0; border-radius: 10px; vertical-align: top; object-fit: cover; }
 .attachment-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* The composer's menus (DESKTOP_PARITY §2.3): `@` files, `$` skills, `/` commands, above the card. */
 .composer-card { position: relative; }
@@ -29,16 +33,21 @@ button.steer { border-radius: var(--radius-pill); padding: 5px 14px; }
 .completions li { display: flex; gap: 10px; align-items: baseline; padding: 6px 10px; border-radius: var(--radius-sm); cursor: pointer; }
 .completions li.selected { background: var(--selected); }
 .completion-label { font-weight: 500; white-space: nowrap; }
-.completion-detail { color: var(--muted); font-size: 12.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.completion-detail { color: var(--muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .queue { display: flex; flex-direction: column; gap: 4px; margin: 0 6px 6px; }
 .queued { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); font-size: 13px; color: var(--muted); }
 .queued-text { flex: 1; min-width: 0; color: var(--text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .other-follow-up { font-size: 12px; }
 .picker-anchor { position: relative; display: inline-flex; }
-.subagents { max-width: calc(var(--column) + 32px); width: calc(100% - 32px); margin: 0 auto 6px; padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); font-size: 13px; }
+/* As wide as the box under it, with no card of its own. */
+.subagents { max-width: var(--column); width: calc(100% - 32px); margin: 0 auto 6px; font-size: 13px; }
+.subagents .link-button { color: var(--text); font-weight: 400; }
+.subagents .link-button.danger { color: var(--muted); }
 .subagents > header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .subagent { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
-.subagent .running { margin: 0 2px; }
+/* One marker, one size, one colour: a dot while it works, a tick when it is done. */
+.subagent-state { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 14px; color: var(--muted); }
+.subagent-state .running { margin: 0; background: var(--muted); }
 .subagent-name { font-weight: 500; }
 .checklist { max-width: calc(var(--column) + 32px); width: calc(100% - 32px); margin: 0 auto 6px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); font-size: 13px; }
 .checklist.live { max-height: 30vh; overflow: auto; }
@@ -63,23 +72,32 @@ button.steer { border-radius: var(--radius-pill); padding: 5px 14px; }
 .plan-chip { cursor: pointer; border: 1px solid transparent; background: none; color: var(--muted); font-size: 13px; gap: 4px; padding: 3px 10px; }
 .plan-chip:hover { background: var(--hover); color: var(--text); }
 .plan-chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
-.model-chip { cursor: pointer; border: none; background: none; color: var(--muted); font-size: 13px; gap: 4px; padding: 4px 8px; }
+.model-chip { cursor: pointer; border: none; background: none; color: var(--faint); font-size: 13px; font-weight: 400; gap: 4px; padding: 0 8px; }
+.model-chip .model-name { color: var(--text); }
+.model-chip .model-effort, .model-chip .icon-svg { color: var(--muted); }
 .model-chip:hover { background: var(--hover); color: var(--text); }
-.picker { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 6; width: 300px; padding: 6px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-focus); display: flex; flex-direction: column; gap: 2px; }
-.picker h3 { margin: 6px 8px 2px; font-size: 12px; font-weight: 500; color: var(--muted); }
-.picker > button { display: flex; flex-direction: column; align-items: flex-start; text-align: left; border: none; background: none; padding: 6px 8px; border-radius: var(--radius-sm); }
-.picker > button[aria-checked="true"] { background: var(--selected); }
-.picker-detail { color: var(--muted); font-size: 12px; }
+.picker { position: absolute; bottom: calc(100% + 4px); left: 0; z-index: 6; width: 280px; max-width: calc(100vw - 24px); padding: 4px; background: var(--menu); backdrop-filter: blur(16px); border-radius: 20px; box-shadow: var(--shadow-menu); display: flex; flex-direction: column; }
+/* Right of the spacer a picker keeps to its chip's right end, so it stays over the box. */
+.composer-actions > .spacer ~ .picker-anchor .picker { left: auto; right: 0; }
+.picker h3 { margin: 0; padding: 4px 8px; font-size: 13px; line-height: 18px; font-weight: 400; color: var(--muted); }
+.picker > button { display: flex; align-items: center; gap: 8px; min-height: 29px; text-align: left; border: none; background: none; padding: 4px 8px; border-radius: 15px; font-size: 13px; font-weight: 400; line-height: 18px; transition: none; }
+.picker > button > .icon-svg { color: var(--muted); }
+.picker-text { display: flex; flex-direction: column; min-width: 0; }
+.picker-check { display: inline-flex; margin-left: auto; padding-left: 8px; color: var(--muted); }
+.picker-detail { color: var(--muted); font-size: 12px; line-height: 16px; }
 .picker-name { display: inline-flex; align-items: center; gap: 6px; }
-.picker-badge { padding: 0 6px; border: 1px solid var(--danger); border-radius: var(--radius-pill); color: var(--danger); font-size: 11px; line-height: 16px; }
-.efforts { display: flex; gap: 4px; flex-wrap: wrap; padding: 2px 6px 4px; }
-.efforts button { border-radius: var(--radius-pill); padding: 3px 10px; font-size: 12.5px; }
-.efforts button.selected { border-color: var(--accent); background: var(--accent-soft); }
-.picker-note { margin: 6px 8px 2px; color: var(--faint); font-size: 11.5px; }
-.turn-actions { display: inline-flex; gap: 4px; font-size: 12px; margin-left: -4px; }
+.picker-badge { padding: 0 6px; border: 1px solid var(--danger); border-radius: var(--radius-pill); color: var(--danger); font-size: 12px; line-height: 16px; }
+.turn-actions { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; margin-left: -4px; }
+.turn-actions button.icon { justify-content: center; min-width: 25px; height: 25px; padding: 0 4px; border-radius: 10px; }
+.turn-actions .icon-svg { width: 16px; height: 16px; }
+/* Undoing the turn and starting over elsewhere come after the time, and only while the row is in use. */
+.turn-actions .second { opacity: 0; transition: opacity var(--motion-fast); }
+.turn-actions:is(:hover, :focus-within) .second { opacity: 1; }
+@media (hover: none) { .turn-actions .second { opacity: 1; } }
 .message-versions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; font-size: 12px; color: var(--muted); margin: -12px 0 12px; font-variant-numeric: tabular-nums; }
 .message-versions button:disabled { opacity: 0.35; cursor: default; }
 .bar-action { color: var(--muted); }
+button.icon.bar-action { justify-content: center; min-width: 28px; height: 28px; border-radius: 12px; }
 .info-panel { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px 14px 12px; margin: 0 auto 16px; background: var(--panel); }
 .info-panel > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .info-rows { margin: 0; display: grid; gap: 4px; }
@@ -91,6 +109,6 @@ button.steer { border-radius: var(--radius-pill); padding: 5px 14px; }
 .info-list button.selected { border-color: var(--accent); }
 .info-pre { margin: 0; }
 .sidebar-spacer { flex: 1; }
-.nav-row .count { margin-left: auto; min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); font-size: 11px; text-align: center; }
+.nav-row .count { margin-left: auto; min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); font-size: 12px; text-align: center; }
 .night-add { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
 .night-add input { flex: 1; min-width: 160px; }

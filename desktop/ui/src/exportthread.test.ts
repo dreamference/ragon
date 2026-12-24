@@ -12,7 +12,7 @@ const source: ExportSource = {
       { type: "userMessage", id: "u1", content: [{ type: "text", text: "Why does /home/user/src/fetcher/tests/test_fetch.py fail? Ask someone@example.org.", text_elements: [] }, { type: "text", text: "<project_context>\nsecret instructions\n</project_context>", text_elements: [] }] },
       { type: "reasoning", id: "r1", summary: ["Looking at the retry loop."], content: [] },
       { type: "commandExecution", id: "c1", command: "pytest -q", cwd: "/home/user/src/fetcher", processId: null, status: "completed", commandActions: [], exitCode: 1, durationMs: 10, aggregatedOutput: "FAILED with OPENAI_API_KEY=sk-proj-abcdefghijklmnop1234" },
-      { type: "fileChange", id: "f1", status: "completed", changes: [{ path: "fetcher/client.py", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-a\n+b" }] },
+      { type: "fileChange", id: "f1", status: "completed", changes: [{ path: "fetcher/client.py", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-a\n+b" }, { path: "NOTES.md", kind: { type: "add" }, diff: "- run the tests\n" }] },
       { type: "agentMessage", id: "m1", text: "Fixed in `/opt/tools/bin/runner` and /home/user/notes.txt." },
     ],
   } as never],
@@ -25,6 +25,7 @@ describe("a thread's export", () => {
     expect(text).toContain("Why does ./tests/test_fetch.py fail? Ask [email].");
     expect(text).toContain("**Changed `fetcher/client.py`**");
     expect(text).toContain("```diff\n@@ -1 +1 @@\n-a\n+b\n```");
+    expect(text).toContain("**Added `NOTES.md`**\n\n```diff\n+- run the tests\n```");
     expect(text).toContain("Fixed in `…/runner` and ~/notes.txt.");
     for (const absent of ["/home/user", "someone@example.org", "secret instructions", "pytest -q", "Looking at the retry loop"]) expect(text).not.toContain(absent);
   });

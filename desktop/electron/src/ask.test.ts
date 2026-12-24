@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, folderOf, forgetIncognito, isFolder, isWorkFolder, linkThread, MessagePrompts, markIncognito, newFolder, sweepIncognito, writeUpload } from "./ask";
+import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, folderOf, forgetIncognito, isFolder, isWorkFolder, linkThread, MessagePrompts, browserSwitchableIn, markIncognito, newFolder, sweepIncognito, writeUpload } from "./ask";
 import type { ForView } from "./api";
 import { samePath } from "./platform";
 import { AppServer } from "./server";
@@ -75,6 +75,15 @@ const until = async (check: () => boolean, ms = 5000) => {
 };
 
 describe("Ask folders", () => {
+  it("finds the answers-only folder by its prefix on subsequent turns", () => {
+    const root = scratch("answers");
+    const prompts = new MessagePrompts(root, null);
+    const folder = prompts.newScratchFolder("answers");
+    expect(path.basename(folder)).toMatch(/^answers-[0-9a-f]{16}$/);
+    linkThread(root, "thread-1", folder);
+    expect(prompts.scratchFolderOf("thread-1")).toBe(folder);
+  });
+
   it("are private, named after their thread once it exists, and never outside the root", () => {
     const home = scratch("folders");
     const root = path.join(home, "ask");
@@ -123,6 +132,27 @@ describe("Ask folders", () => {
     expect(prompts.deskShellPath("/desk/budget", null)).toBe("/DESK/bin:/usr/bin");
     expect(prompts.deskShellPath("/work/repo", null)).toBeNull();
     expect(new MessagePrompts(root, null).deskShellPath("/desk/budget", "files")).toBeNull();
+  });
+
+  it("let @Browser switch browser use on only where the launcher's note says the user's settings have it off", () => {
+    const home = scratch("browser");
+    expect(browserSwitchableIn(home, 42)).toBe(false);
+    fs.mkdirSync(path.join(home, "browser"));
+    fs.writeFileSync(path.join(home, "outside"), "{}");
+    fs.symlinkSync(path.join(home, "outside"), path.join(home, "browser", "switchable.json"));
+    expect(browserSwitchableIn(home, 42), "a link is not the launcher's note").toBe(false);
+    fs.rmSync(path.join(home, "browser", "switchable.json"));
+    fs.writeFileSync(path.join(home, "browser", "switchable.json"), "{}");
+    expect(browserSwitchableIn(home, 42)).toBe(false);
+    const marker = path.join(home, "browser", "switchable.json");
+    fs.writeFileSync(marker, JSON.stringify({ switchable: false, pid: 42 }));
+    expect(browserSwitchableIn(home, 42)).toBe(false);
+    fs.writeFileSync(marker, JSON.stringify({ switchable: true, pid: 42 }));
+    expect(browserSwitchableIn(home, 41)).toBe(false);
+    expect(browserSwitchableIn(home, 42)).toBe(true);
+    expect(new MessagePrompts("", null, false, new Map(), true).browserSwitchable()).toBe(true);
+    expect(new MessagePrompts("", null, true, new Map(), true).browserSwitchable(), "never at /airgapped on").toBe(false);
+    expect(new MessagePrompts("", null).browserSwitchable()).toBe(false);
   });
 
   it("take attachments within the caps, under safe names, never over a file", () => {

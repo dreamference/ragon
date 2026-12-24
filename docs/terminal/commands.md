@@ -48,9 +48,13 @@ Use `ragon worktree on` before starting a new interactive session in a Git repos
 | `ragon mcp`, `ragon plugin`, `ragon sandbox`, `ragon completion` | Manage MCP servers or plugins, use the sandbox, or print shell completions. |
 | `ragon skill`, `ragon prompt` | Manage [skills](../extend/skills.md) or choose a saved system prompt. |
 | `ragon automations` | Manage scheduled tasks. |
+| `ragon claude` | Off by default. Start your own Claude Code against your node, for one session; what follows goes to Claude Code. A session rejects `--settings` with a value, so Ragon can apply the node's settings. The answers come from the node's model, not from Claude. Set `claude_api = true` under `[features]` in `~/.config/dreamference/config.toml` on the node and on your computer. `ragon claude --env` prints shell exports; if your Claude Code user settings choose another provider, they would override the exports, so it prints none and ends with an error: start with `ragon claude`, or take the setting out. `ragon claude --settings` writes them into Claude Code's own settings file after asking. |
 | `ragon ide install` | Install the bundled extension. See [Ragon in VS Code](../ide.md). |
 | `ragon app`, `ragon update`, `ragon uninstall`, `ragon doctor` | Open the desktop app, update, remove a supported client install, or check your setup. |
 | `ragon server start`, `ragon server stop`, `ragon server status` | Manage the model server on a Windows or Mac node. For Linux, use [`ragon-admin server`](../reference/admin.md#ragon-admin-server). |
+| `ragon content-debug` | Keep the text of your turns on this machine to look into a problem, list the records with their sizes, and delete them. Off until you turn it on. See [Troubleshooting](troubleshooting.md#keep-the-text-of-your-turns). |
 | `ragon audit egress` | Check network activity for a local Windows session. On Linux, see [`ragon-admin audit egress`](../reference/admin.md#ragon-admin-audit-egress). |
 
 On Linux and macOS, `ragon browser clear` clears the local profile for the terminal browser tool. See [Web and browser tools](web-search.md).
+
+`ragon browser status [--json]` shows which browser the next session uses, whether your own browser can be attached and, if not, why, and whether the clean browser is installed. It does not connect to your browser. `--test-attach` makes a real connection, and the browser then asks you to allow it.

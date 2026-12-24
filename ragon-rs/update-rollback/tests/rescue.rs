@@ -1,0 +1,542 @@
+//! The program `ragon-rescue` on a test install (case B8, tracker #1252): how it finds an installation
+//! without the launcher, whose switch counts, and what the set-up leaves for it.
+
+mod support;
+
+use ragon_update_rollback::machine::{Machine, Place, switched_on};
+use ragon_update_rollback::*;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use support::{N, N1};
+
+fn folders(root: &Path) -> Folders {
+    Folders {
+        generations: root.join("generations"),
+        state: root.join("state"),
+    }
+}
+
+/// A client alone, of the user `user`, whose `ragon` cannot start.
+fn client(root: &Path, user: &str) -> Place {
+    let bin = root.join(user).join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("ragon"), "cannot start").unwrap();
+    fs::write(bin.join(program()), format!("rescue of {user}")).unwrap();
+    let config = root.join(user).join(".config/dreamference/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "[features]\nupdate_rollback = true\n").unwrap();
+    let installed = Installed {
+        client: Some(bin),
+        user: Some(user.into()),
+        ..Installed::default()
+    };
+    Place::new(installed, Some(config))
+}
+
+fn program() -> String {
+    format!("ragon-rescue{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn anybody(_: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// What the set-up does for `ragon-rescue`, and then a record of both versions.
+fn set_up(root: &Path, place: &Place, state: State) -> Layout {
+    let folders = folders(root);
+    let layout = Layout {
+        reserve_bytes: 0,
+        ..place.layout(&folders)
+    };
+    // What an update saves of the files that belong to no version; here there were none.
+    let saved = layout.state.join("saved").join(N);
+    fs::create_dir_all(&saved).unwrap();
+    fs::write(saved.join("index.json"), "[]").unwrap();
+    fs::create_dir_all(&layout.generations).unwrap();
+    let mut machine = Machine {
+        trusted: anybody,
+        ..Machine::new(&folders, place)
+    };
+    machine.prepare_rescue(&layout).unwrap();
+    let kept = |version: &str| {
+        let source = root.join("unpacked").join(version);
+        fs::create_dir_all(source.join("client")).unwrap();
+        fs::write(source.join("client/ragon"), version).unwrap();
+        build(
+            &layout,
+            version,
+            version,
+            &source,
+            &Launch::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap()
+    };
+    let record = Record {
+        format: FORMAT,
+        state,
+        installed: kept(N1),
+        previous: Some(kept(N)),
+        activated: 0,
+        operation: None,
+        target: None,
+        operation_id: String::new(),
+        asked_by: "test".into(),
+        was_healthy: true,
+        returning: false,
+        retries: 0,
+        result: String::new(),
+        leftovers: Vec::new(),
+        boot: None,
+        watchdog: None,
+    };
+    atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();
+    layout
+}
+
+fn ask(root: &Path, trusted: fn(&Path) -> Result<()>, args: &[&str]) -> (i32, String) {
+    let mut out = Vec::new();
+    let mut io = cli::Io {
+        input: &mut std::io::empty(),
+        out: &mut out,
+        terminal: false,
+    };
+    let code = rescue::run_in(&folders(root), trusted, args, &mut io);
+    (code, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn the_set_up_leaves_the_program_at_one_path_and_says_where_the_installation_is() {
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = set_up(root.path(), &place, State::Stable);
+    let fixed = folders(root.path()).rescue();
+    assert_eq!(fs::read_to_string(&fixed).unwrap(), "rescue of 501");
+    assert!(
+        !fixed.starts_with(&layout.generations),
+        "outside every generation"
+    );
+    assert_eq!(Place::read(&layout.state).unwrap(), place);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&fixed).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+}
+
+/// What `ragon-containers.service` runs. This installation has no node, so no container is looked at.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_containers_are_started_only_by_files_that_no_user_can_write() {
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = set_up(root.path(), &place, State::Stable);
+    fn nobody(path: &Path) -> Result<()> {
+        Err(format!("{} is open", path.display()))
+    }
+    let run = |trusted| ask(root.path(), trusted, &["--containers"]);
+    // Without the policies of before there is nothing to do.
+    assert_eq!(run(nobody), (0, String::new()));
+    fs::write(layout.state.join("containers.json"), "{}").unwrap();
+    // The folder comes first, because a lock is made in it.
+    let (code, said) = run(nobody);
+    let state = layout.state.display();
+    assert_eq!((code, said), (1, format!("{state} is open\n")));
+    assert!(!layout.state.join("containers.lock").exists());
+    assert_eq!(run(anybody), (0, String::new()));
+    // An undo takes the record and not the place, which the service needs once more.
+    fs::remove_file(layout.record()).unwrap();
+    assert_eq!(run(anybody), (0, String::new()));
+    fs::remove_file(layout.state.join("place.json")).unwrap();
+    let (code, said) = run(anybody);
+    assert!(code == 1 && said.contains("place.json"), "{said}");
+}
+
+#[test]
+fn a_program_of_a_generation_finds_its_installation() {
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = set_up(root.path(), &place, State::Stable);
+    let folders = folders(root.path());
+    let own = layout.generation(N1).join("client/ragon");
+    assert_eq!(Place::of_generation(&folders, &own).unwrap(), Some(place));
+    // It is the installed version, so it starts nothing else; the program at the old path does.
+    assert_eq!(hand_over(&layout, &own).unwrap(), None);
+    let old = root.path().join("501/bin/ragon");
+    assert_eq!(hand_over(&layout, &old).unwrap(), Some(own));
+    let other = root.path().join("generations/502/x/client/ragon");
+    assert_eq!(Place::of_generation(&folders, &other).unwrap(), None);
+}
+
+thread_local! {
+    /// The undo of an installation ends before this file or folder is checked: its name, and the record.
+    static UNDONE: std::cell::RefCell<Option<(&'static str, std::path::PathBuf)>> = Default::default();
+}
+
+/// As the real check does for a file that is gone.
+fn undone_meanwhile(path: &Path) -> Result<()> {
+    if let Some((_, record)) =
+        UNDONE.with_borrow_mut(|undo| undo.take_if(|(name, _)| path.ends_with(name)))
+    {
+        fs::remove_file(record).unwrap();
+    }
+    let found = fs::symlink_metadata(path);
+    found.map_or_else(
+        |error| Err(format!("{}: {error}", path.display())),
+        |_| Ok(()),
+    )
+}
+
+/// Every command first lists the installations that have a record. One whose undo ends right after that is
+/// as one that was never there.
+#[test]
+fn an_installation_whose_undo_ends_meanwhile_does_not_count() {
+    for at in ["record.json", "place.json", "generations"] {
+        let folder = tempfile::tempdir().unwrap();
+        let root = &folder.path().canonicalize().unwrap();
+        let place = client(root, "501");
+        let layout = set_up(root, &place, State::Stable);
+        let undo = || UNDONE.set(Some((at, layout.record())));
+        undo();
+        let said = ask(root, undone_meanwhile, &["--resume"]);
+        assert_eq!(said, (1, format!("{NOT_SET_UP}\n")), "{at}");
+        assert!(UNDONE.take().is_none(), "{at}");
+
+        // Another one is still finished, and nothing is said of the first.
+        fs::remove_dir_all(root.join("unpacked")).unwrap();
+        set_up(root, &client(root, "502"), State::Stable);
+        fs::write(layout.record(), "{}").unwrap();
+        undo();
+        let (_, out) = ask(root, undone_meanwhile, &["--resume"]);
+        assert!(
+            out.contains("502") && out.lines().count() == 1,
+            "{at}: {out}"
+        );
+
+        #[cfg(unix)]
+        {
+            fs::write(layout.record(), "{}").unwrap();
+            undo();
+            let old = root.join("501/bin/ragon");
+            let old = old.to_str().unwrap();
+            let (code, out) = ask(root, undone_meanwhile, &["--which", "--", old]);
+            assert_eq!((code, out), (0, format!("[\"{old}\"]\n")), "{at}");
+        }
+    }
+}
+
+/// The command line that `--which` answers with.
+#[cfg(unix)]
+fn which(root: &Path, program: &Path) -> Vec<String> {
+    let (code, out) = ask(root, anybody, &["--which", "--", program.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    serde_json::from_str(&out).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_at_its_old_path_asks_which_version_to_start() {
+    let folder = tempfile::tempdir().unwrap();
+    // A Mac's folder for temporary files is behind a link.
+    let root = &folder.path().canonicalize().unwrap();
+    let place = client(root, "501");
+    let old = root.join("501/bin/ragon");
+    // Never set up: every program goes on itself.
+    assert_eq!(which(root, &old), [old.to_str().unwrap()]);
+
+    let layout = set_up(root, &place, State::Stable);
+    let new = layout.generation(N1).join("client/ragon");
+    assert_eq!(which(root, &old), [new.to_str().unwrap()]);
+    // A link names the program behind it.
+    let link = root.join("ragon-link");
+    std::os::unix::fs::symlink(&old, &link).unwrap();
+    assert_eq!(which(root, &link), [new.to_str().unwrap()]);
+    // The program of a version, and one that belongs to no installation.
+    for own in [new.clone(), "/usr/bin/env".into()] {
+        assert_eq!(which(root, &own), [own.to_str().unwrap()]);
+    }
+
+    let another = |name: &str| {
+        ask(
+            root,
+            anybody,
+            &["--which", "--", root.join(name).to_str().unwrap()],
+        )
+    };
+    fs::write(root.join("501/bin/gone"), "of the old version only").unwrap();
+    let (code, out) = another("501/bin/gone");
+    assert!(code == 1 && out.contains("is missing"), "{out}");
+    let (code, out) = ask(root, anybody, &["--which", "--"]);
+    assert!(code == 2 && out.contains("usage"), "{out}");
+    // It looks where root would look, and nowhere else.
+    let (code, out) = ask(
+        root,
+        |_| Err("not ours".into()),
+        &["--which", "--", old.to_str().unwrap()],
+    );
+    assert_eq!((code, out), (1, "not ours\n".into()));
+
+    // Between two versions, and with a record nobody can read, nothing starts.
+    fs::remove_dir_all(root.join("unpacked")).unwrap();
+    set_up_again(&layout, State::Held);
+    let (code, out) = another("501/bin/ragon");
+    assert!(code == 1 && out.contains("unfinished"), "{out}");
+    set_up_again(&layout, State::Adopting);
+    assert_eq!(which(root, &old), [old.to_str().unwrap()]);
+    fs::write(layout.record(), "torn").unwrap();
+    assert_eq!(another("501/bin/ragon").0, 1);
+}
+
+/// The same installation in another state.
+#[cfg(unix)]
+fn set_up_again(layout: &Layout, state: State) {
+    let record = Record::read(layout).unwrap().unwrap();
+    let busy = state == State::Held;
+    let record = Record {
+        state,
+        operation: busy.then_some(Operation::Rollback),
+        target: record.previous.clone().filter(|_| busy),
+        ..record
+    };
+    atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();
+}
+
+#[test]
+fn it_answers_for_an_installation_whose_ragon_cannot_start() {
+    let root = tempfile::tempdir().unwrap();
+    set_up(root.path(), &client(root.path(), "501"), State::Stable);
+    let (code, out) = ask(root.path(), anybody, &["--status"]);
+    let status: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &status["state"]), (0, &"stable".into()), "{out}");
+    // Nothing was unfinished. Here nobody closed the old paths, and the boot job names the first one.
+    let (code, out) = ask(root.path(), anybody, &["--resume"]);
+    assert!(
+        code == 1 && out.contains("501") && out.lines().count() == 1,
+        "{out}"
+    );
+    // It is still seen when nobody read the output of that job.
+    let (code, out) = ask(root.path(), anybody, &["--status"]);
+    let status: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &status["state"]), (0, &"stable".into()), "{out}");
+    assert!(
+        status["open"]
+            .as_str()
+            .is_some_and(|open| open.contains("501")),
+        "{out}"
+    );
+    // Both versions are whole. On a Mac and on Windows the rollback needs the boot job of the set-up;
+    // tests/mac_rollback.rs and tests/windows_rollback.rs have one. On Linux this program cannot look at the
+    // live services and data yet.
+    let (code, out) = ask(root.path(), anybody, &["--rollback", "--yes"]);
+    if cfg!(any(target_os = "macos", windows)) {
+        assert!(code == 1 && out.contains("boot job"), "{out}");
+    } else {
+        assert_eq!((code, out), (1, format!("{}\n", machine::NOT_YET)));
+    }
+}
+
+#[test]
+fn it_says_which_stores_its_own_version_reads() {
+    let root = tempfile::tempdir().unwrap();
+    let (code, out) = ask(root.path(), anybody, &["--stores"]);
+    let stores: BTreeMap<String, Vec<String>> = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &stores), (0, &known_stores()));
+    assert!(stores["state"].contains(&"5".into()));
+}
+
+#[test]
+fn the_switch_of_the_installations_owner_counts_at_every_start() {
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    set_up(root.path(), &place, State::Stable);
+    let config = place.config.unwrap();
+    fs::write(&config, "[features]\nupdate_rollback = false\n").unwrap();
+    assert_eq!(
+        ask(root.path(), anybody, &["--rollback", "--yes"]),
+        (1, format!("{OFF}\n"))
+    );
+    fs::remove_file(&config).unwrap();
+    assert_eq!(
+        ask(root.path(), anybody, &["--rollback", "--yes"]),
+        (1, format!("{OFF}\n"))
+    );
+}
+
+#[test]
+fn the_users_configuration_is_read_only_as_a_small_plain_file() {
+    const ON: &str = "[features]\nupdate_rollback = true\n";
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let config = place.config.clone().unwrap();
+    assert!(place.enabled());
+    fs::write(&config, format!("{ON}#{}", "x".repeat(1 << 20))).unwrap();
+    assert!(!place.enabled(), "too large");
+    fs::remove_file(&config).unwrap();
+    fs::create_dir(&config).unwrap();
+    assert!(!place.enabled(), "a folder");
+    fs::remove_dir(&config).unwrap();
+    // Whatever else the file says names no path and no command.
+    fs::write(
+        &config,
+        format!("{ON}[update_rollback]\nstate = \"/elsewhere\"\n"),
+    )
+    .unwrap();
+    assert!(place.enabled());
+    assert_eq!(
+        Place::new(place.installed.clone(), place.config.clone()),
+        place
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let other = root.path().join("other.toml");
+        fs::rename(&config, &other).unwrap();
+        symlink(&other, &config).unwrap();
+        assert!(!place.enabled(), "a link");
+        fs::remove_file(&config).unwrap();
+        let pipe = std::process::Command::new("mkfifo").arg(&config).status();
+        assert!(pipe.unwrap().success());
+        assert!(!place.enabled(), "a pipe");
+        // A folder that became a link after the set-up.
+        fs::remove_file(&config).unwrap();
+        fs::rename(&other, &config).unwrap();
+        let (user, moved) = (root.path().join("501"), root.path().join("moved"));
+        fs::rename(&user, &moved).unwrap();
+        symlink(&moved, &user).unwrap();
+        assert!(!place.enabled(), "a link above");
+    }
+}
+
+#[test]
+fn a_boot_finishes_every_installation_and_a_person_names_one() {
+    let root = tempfile::tempdir().unwrap();
+    for user in ["501", "502"] {
+        set_up(
+            &root.path().join("m"),
+            &client(&root.path().join("m"), user),
+            State::Stable,
+        );
+        fs::remove_dir_all(root.path().join("m/unpacked")).unwrap();
+    }
+    let root = root.path().join("m");
+    let (code, out) = ask(&root, anybody, &["--resume"]);
+    // One line for each: their old paths are open.
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(code == 1 && lines.len() == 2, "{out}");
+    assert!(
+        lines[0].contains("501") && lines[1].contains("502"),
+        "{out}"
+    );
+    let (code, out) = ask(&root, anybody, &["--status"]);
+    assert!(code == 2 && out.contains("--user=501 --user=502"), "{out}");
+    assert_eq!(ask(&root, anybody, &["--status", "--user=502"]).0, 0);
+    let (code, out) = ask(&root, anybody, &["--status", "--user=503"]);
+    assert_eq!((code, out), (1, format!("{NOT_SET_UP}\n")));
+}
+
+#[test]
+fn it_does_nothing_where_somebody_else_could_have_written_the_files() {
+    fn closed(path: &Path) -> Result<()> {
+        Err(format!("{} is open", path.display()))
+    }
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = set_up(root.path(), &place, State::Stable);
+    let (code, out) = ask(root.path(), closed, &["--resume"]);
+    assert!(code == 1 && out.contains("is open"), "{out}");
+    // The set-up asks the same before it writes a program that root will run.
+    let folders = folders(root.path());
+    let program = folders.rescue();
+    fs::remove_file(&program).unwrap();
+    let mut machine = Machine {
+        trusted: closed,
+        ..Machine::new(&folders, &place)
+    };
+    machine.prepare_rescue(&layout).unwrap_err();
+    assert!(!program.exists());
+}
+
+#[test]
+fn a_record_or_a_place_that_a_user_wrote_is_not_used() {
+    fn record(path: &Path) -> Result<()> {
+        if path.ends_with("record.json") {
+            Err("not ours".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn place(path: &Path) -> Result<()> {
+        if path.ends_with("place.json") {
+            Err("not ours".into())
+        } else {
+            Ok(())
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    set_up(root.path(), &client(root.path(), "501"), State::Stable);
+    for trusted in [record, place] {
+        assert_eq!(
+            ask(root.path(), trusted, &["--resume"]),
+            (1, "not ours\n".into())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_of_a_user_is_not_trusted() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().canonicalize().unwrap();
+    let folders = folders(&folder);
+    let place = client(&folder, "501");
+    let layout = set_up(&folder, &place, State::Stable);
+    let why = Machine::new(&folders, &place)
+        .prepare_rescue(&layout)
+        .unwrap_err();
+    assert!(why.contains("without administrator rights"), "{why}");
+}
+
+#[test]
+fn a_record_without_its_place_is_named_and_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let layout = set_up(root.path(), &client(root.path(), "501"), State::Stable);
+    let place = layout.state.join("place.json");
+    for content in [
+        "not json",
+        r#"{"format":2,"installed":{"client":null,"app":null,"node":null,"user":null},"config":null}"#,
+    ] {
+        fs::write(&place, content).unwrap();
+        let (code, out) = ask(root.path(), anybody, &["--resume"]);
+        assert!(code == 1 && out.contains("place.json"), "{out}");
+    }
+    fs::remove_file(&place).unwrap();
+    let (code, out) = ask(root.path(), anybody, &["--resume"]);
+    assert!(code == 1 && out.contains("place.json"), "{out}");
+    assert!(layout.record().exists());
+}
+
+#[test]
+fn a_machine_that_was_never_set_up_has_nothing_to_finish() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(
+        ask(root.path(), anybody, &["--resume"]),
+        (1, format!("{NOT_SET_UP}\n"))
+    );
+}
+
+#[test]
+fn only_a_true_switch_counts() {
+    for config in [
+        "",
+        "[features]\nupdate_rollback = \"true\"\n",
+        "features = 1\n",
+        "[features\nupdate_rollback = true\n",
+    ] {
+        assert!(!switched_on(config), "{config:?}");
+    }
+    assert!(switched_on("[features]\nupdate_rollback = true\n"));
+}

@@ -12,7 +12,8 @@ BLOCK = "import sys\nfor name in ('fcntl', 'pwd', 'grp', 'termios', 'resource'):
 def test_packages_import_without_posix_modules():
     code = (
         BLOCK
-        + "import dreamference.runner, dreamference.node, dreamference.cli, dreamference.night_shift"
+        + "import dreamference.runner, dreamference.node, dreamference.cli, dreamference.night_shift, "
+        + "dreamference.cli.advisor_command"
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr[-800:]

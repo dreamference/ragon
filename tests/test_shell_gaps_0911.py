@@ -157,6 +157,26 @@ def test_netbird_build_names_the_binary_by_target_and_prints_its_sha256(
     assert not list(tmp_path.glob("tmp.*"))  # the work directory is removed on exit
 
 
+def test_netbird_build_prints_the_sha256_on_a_machine_without_sha256sum(netbird, tmp_path):
+    """MacOS has shasum and no sha256sum."""
+    env, _, out, _ = netbird
+    if not Path("/usr/bin/shasum").exists():
+        pytest.skip("this machine has no shasum")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for tool in (*Path("/bin").iterdir(), *Path("/usr/bin").iterdir()):
+        if tool.name != "sha256sum" and not (tools / tool.name).is_symlink():
+            (tools / tool.name).symlink_to(tool)
+    env["PATH"] = f"{tmp_path / 'bin'}:{tools}"
+    done = sh(["bash", str(NETBIRD), "linux", "arm64", str(out)], env, tmp_path)
+    assert done.returncode == 0, done.stderr
+    import hashlib
+
+    path, digest = done.stdout.splitlines()[-1].split()
+    assert path == str(out / "netbird-server-linux-arm64")
+    assert digest == hashlib.sha256(b"binary").hexdigest()
+
+
 # ---- t16.sh ---------------------------------------------------------------------------------
 
 

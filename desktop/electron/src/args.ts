@@ -6,6 +6,7 @@
 // `ragon://thread/<id>` and `ragon://work?cwd=<folder>`.
 
 import app from "../app.json";
+import { codexHome, remoteSessionsEnabled } from "./bridge";
 
 export interface WorkTarget {
   cwd: string | null;
@@ -14,12 +15,16 @@ export interface WorkTarget {
   prompt?: string | null;
   /** A page of the window a link names (`ragon://settings`, `ragon://skills`, …), or `new` for a new thread. */
   page?: "new" | "settings" | "skills" | "night" | "plugins" | "pets" | "ask" | "quick";
+  /** `ragon://automations/<run>`: the automation run to show; null for the form of a new one. Scheduled alone while `scheduled_view` is off. */
+  automationRun?: string | null;
   /** With `page: "ask"`: send the prompt as a new question at once (Quick Entry), rather than leave it in the composer. */
   send?: boolean;
   /** The plugin `ragon://plugins/<id>` names. */
   plugin?: string;
   /** `ragon://settings/<page>`: the Settings page to open (DESKTOP §16 B19). */
   settingsPage?: string;
+  /** A Connections destination; an SSH alias is only a value for the add dialog. */
+  connection?: { pane: "computer" | "devices" | "ssh"; addAlias?: string };
   /** `ragon://new?originUrl=…`: a git remote; the new thread starts in the open project whose remote it is. */
   origin?: string;
 }
@@ -53,14 +58,27 @@ export function linkTarget(link: string): WorkTarget {
         const origin = url.searchParams.get("originUrl");
         return { cwd: url.searchParams.get("path"), thread: null, prompt: url.searchParams.get("prompt")?.slice(0, 4000) ?? null, page: "new", ...(origin ? { origin: origin.slice(0, 500) } : {}) };
       }
-      case "settings":
-        return { cwd: null, thread: null, page: "settings", ...(/^[a-z]{1,32}$/.test(rest) ? { settingsPage: rest } : {}) };
+      case "settings": {
+        const target: WorkTarget = { cwd: null, thread: null, page: "settings" };
+        if (/^[a-z]{1,32}$/.test(rest)) return { ...target, settingsPage: rest };
+        if (url.protocol !== `${app.scheme}:`) return target;
+        const pane = /^connections\/(computer|devices|ssh)$/.exec(rest)?.[1];
+        if ((pane === "computer" || pane === "devices" || pane === "ssh") && remoteSessionsEnabled(codexHome())) {
+          return { ...target, settingsPage: "connections", connection: { pane } };
+        }
+        if (rest === "connections/ssh/add" && remoteSessionsEnabled(codexHome())) {
+          const name = url.searchParams.get("name") ?? "";
+          const addAlias = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,252}$/.test(name) ? name : "";
+          return { ...target, settingsPage: "connections", connection: { pane: "ssh", addAlias } };
+        }
+        return target;
+      }
       case "skills":
       case "night":
         return { cwd: null, thread: null, page: url.hostname };
-      // The Codex app's name for scheduled tasks: Scheduled, over Night Shift.
+      // The Codex app's name for scheduled tasks: Scheduled, on the form of a new automation or on one run.
       case "automations":
-        return { cwd: null, thread: null, page: "night" };
+        return { cwd: null, thread: null, page: "night", ...(!rest ? { automationRun: null } : /^[A-Za-z0-9_-]{1,128}$/.test(rest) ? { automationRun: rest } : {}) };
       // `ragon://pets` and the vendor's `pets/install` shape: Settings › Pets (a pet is not installed from a link).
       case "pets":
         return { cwd: null, thread: null, page: "pets" };

@@ -12,6 +12,7 @@ It listens on a free port of 127.0.0.1, writes that port to <port-file>, and ser
 """
 
 import json
+import socketserver
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,9 +44,21 @@ class Handler(BaseHTTPRequestHandler):
         """Quiet: the step's log is the app's."""
 
 
+class Server(ThreadingHTTPServer):
+    """Binds without the reverse name lookup of `HTTPServer.server_bind`.
+
+    That lookup can block for longer than a launch step waits for the port file.
+    """
+
+    def server_bind(self):
+        """Bind only; the name and port come from the bound address."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main(port_file):
     """Listen, write the port, serve until killed."""
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = Server(("127.0.0.1", 0), Handler)
     # Renamed into place, so a reader never sees half a number.
     part = Path(port_file + ".part")
     part.write_text(str(server.server_address[1]), encoding="ascii")

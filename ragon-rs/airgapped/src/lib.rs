@@ -22,6 +22,7 @@
 //! Standard library only: this file is compiled into Codex's sandbox helper, the launcher and the
 //! web commands.
 
+use std::net::IpAddr;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -731,6 +732,60 @@ pub fn sealed_in(dir: &Path, pid: u32) -> bool {
         .any(|entry| std::fs::read_to_string(entry.path()).is_ok_and(|text| text.trim() == own))
 }
 
+/// The `config` entry with which `ragon web` tells the shared app-server that a thread belongs to a
+/// phone bridge and may have the browser tools (BROWSER_USE §15.2 BR-8).
+pub const PHONE_BROWSER_CONFIG: &str = "ragon_phone_browser";
+
+/// The start of the name of a bridge mark: `<this>-<thread>`, beside the seals.
+const BRIDGE_MARK: &str = "ragon-bridge-thread";
+
+/// Where the phone bridge marks the threads whose turn it is running: the runtime directory, which
+/// a sandboxed command cannot write; where there is none (macOS), the Ragon home.
+pub fn bridge_marks_dir(codex_home: &Path) -> PathBuf {
+    runtime_dir().unwrap_or_else(|| codex_home.to_path_buf())
+}
+
+fn bridge_mark(dir: &Path, thread: &str) -> Option<PathBuf> {
+    let named = !thread.is_empty()
+        && thread.len() <= 64
+        && thread.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    named.then(|| dir.join(format!("{BRIDGE_MARK}-{thread}")))
+}
+
+/// Marks `thread` in `dir` as one whose running turn came from a phone. `proof` is a fresh secret:
+/// the browser takes an approval only with it, so only the bridge that wrote the mark can approve.
+pub fn mark_bridge_thread(dir: &Path, thread: &str, proof: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = bridge_mark(dir, thread)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a thread id"))?;
+    // A mark left by a bridge that was stopped mid-turn holds a proof nobody has any more.
+    match std::fs::remove_file(&path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&path)?.write_all(proof.as_bytes())
+}
+
+/// Removes the mark when the bridge's turn is over.
+pub fn unmark_bridge_thread(dir: &Path, thread: &str) {
+    if let Some(path) = bridge_mark(dir, thread) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The proof in `thread`'s mark; None when no phone turn runs in it or the mark cannot be read.
+pub fn bridge_proof(dir: &Path, thread: &str) -> Option<String> {
+    let path = bridge_mark(dir, thread)?;
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    std::fs::read_to_string(path).ok().filter(|proof| proof.len() >= 32)
+}
+
 /// Whether `id` may name a seal: ids are UUIDs, as for [`session_file`].
 fn seal_file_name(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -790,11 +845,99 @@ pub fn resolve_guarded_read(
 
 /// Reads a tier's file: `None` when it does not exist, its text, or why it could not be read.
 pub fn read_file(path: &Path) -> Option<FileRead> {
-    match std::fs::read_to_string(path) {
+    file_tier(std::fs::read_to_string(path))
+}
+
+fn file_tier(result: std::io::Result<String>) -> Option<FileRead> {
+    match result {
         Ok(text) => Some(Ok(text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => Some(Err(err.to_string())),
     }
+}
+
+/// Maximum bytes read from any one automation configuration tier.
+#[cfg(feature = "automation-reader")]
+pub const AUTOMATION_CONFIG_LIMIT: usize = 256 * 1024;
+
+/// Reads one tier without blocking on a pipe or device. A link is followed, as every other reader
+/// of these files does, but a link to nothing is an unreadable tier here.
+#[cfg(feature = "automation-reader")]
+fn read_automation_file(path: &Path) -> Option<FileRead> {
+    use std::io::{Error, Read};
+    let read = || {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.security_qos_flags(0); // SECURITY_ANONYMOUS
+        }
+        let file = options.open(path).map_err(|err| {
+            // A link to nothing, here or on the way here, is not a tier that is absent.
+            let dangling = |part: &Path| part.is_symlink() && !part.exists();
+            if err.kind() == std::io::ErrorKind::NotFound && path.ancestors().any(dangling) {
+                Error::other("automation configuration is a dangling link")
+            } else {
+                err
+            }
+        })?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(Error::other(
+                "automation configuration is not a regular file",
+            ));
+        }
+        let mut text = String::new();
+        file.take(AUTOMATION_CONFIG_LIMIT as u64 + 1)
+            .read_to_string(&mut text)?;
+        if text.len() > AUTOMATION_CONFIG_LIMIT {
+            return Err(Error::other(
+                "automation configuration exceeds the size limit",
+            ));
+        }
+        Ok(text)
+    };
+    file_tier(read())
+}
+
+/// A scheduled run has no interactive session tier. An invalid environment value and an
+/// unreadable configuration at the selected tier both resolve to On before the runner starts.
+#[cfg(feature = "automation-reader")]
+pub fn resolve_automation_in(cwd: &Path) -> Resolved {
+    match std::env::var(ENV_VAR) {
+        Err(std::env::VarError::NotPresent) => {}
+        Ok(value) if value.len() <= 256 => {
+            if !value.trim().is_empty() {
+                return resolve_read(None, Some(&value), &[]);
+            }
+        }
+        _ => {
+            return Resolved {
+                level: Level::On,
+                source: Source::Environment,
+                invalid: vec!["invalid automation air-gap environment value".into()],
+            };
+        }
+    }
+    resolve_in_with(&[], None, cwd, read_automation_file)
+}
+
+/// [`resolve_automation_in`] for a scheduled turn inside an existing chat: the chat's own level is
+/// the first tier, read by the same bounded reader. An invalid environment value counts as On.
+#[cfg(feature = "automation-reader")]
+pub fn resolve_automation_thread_in(thread: &str, cwd: &Path) -> Resolved {
+    let environment = match std::env::var(ENV_VAR) {
+        Err(std::env::VarError::NotPresent) => None,
+        Ok(value) if value.len() <= 256 => Some(value),
+        _ => Some("invalid".to_string()),
+    };
+    resolve_in_with(&[thread], environment, cwd, read_automation_file)
 }
 
 /// Resolves the level for the first of `ids` that has a session file, reading every tier and the
@@ -814,13 +957,22 @@ pub fn resolve_with(ids: &[&str], environment: Option<String>) -> Resolved {
 /// repository's configuration file is `cwd`'s. The app's policy layer judges a thread this way,
 /// from the folder the thread works in, as the sandbox helper judges its commands.
 pub fn resolve_in(ids: &[&str], environment: Option<String>, cwd: &Path) -> Resolved {
+    resolve_in_with(ids, environment, cwd, read_file)
+}
+
+fn resolve_in_with(
+    ids: &[&str],
+    environment: Option<String>,
+    cwd: &Path,
+    read: fn(&Path) -> Option<FileRead>,
+) -> Resolved {
     let session = ids
         .iter()
         .filter_map(|id| session_file(id))
-        .find_map(|path| read_file(&path));
+        .find_map(|path| read(&path));
     let configs: Vec<(PathBuf, FileRead)> = config_files(cwd)
         .into_iter()
-        .filter_map(|path| read_file(&path).map(|text| (path, text)))
+        .filter_map(|path| read(&path).map(|text| (path, text)))
         .collect();
     let exposed = seal_dir().is_none() && level_files_exposed();
     resolve_guarded_read(
@@ -830,6 +982,11 @@ pub fn resolve_in(ids: &[&str], environment: Option<String>, cwd: &Path) -> Reso
         sealed(ids),
         exposed,
     )
+}
+
+/// Whether a session that works in `cwd` must have no network.
+pub fn sealed_at(ids: &[&str], cwd: &Path) -> bool {
+    resolve_in(ids, std::env::var(ENV_VAR).ok(), cwd).level == Level::On
 }
 
 /// Resolves the level for a command the agent runs, from the ids Codex puts in its environment:
@@ -853,10 +1010,16 @@ pub fn sealed_for_command() -> bool {
 /// §7.3). `get` looks a variable up in that map; the level variable falls back to this process's,
 /// which the command inherits.
 pub fn sealed_for_env(get: impl Fn(&str) -> Option<String>) -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    sealed_for_env_in(get, &cwd)
+}
+
+/// Resolves the command's air-gap level before spawn, relative to its sandbox policy directory.
+pub fn sealed_for_env_in(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> bool {
     let thread = get("CODEX_THREAD_ID").unwrap_or_default();
     let session = get("CODEX_SESSION_ID").unwrap_or_default();
     let environment = get(ENV_VAR).or_else(|| std::env::var(ENV_VAR).ok());
-    resolve_with(&[thread.as_str(), session.as_str()], environment).level == Level::On
+    resolve_in(&[thread.as_str(), session.as_str()], environment, cwd).level == Level::On
 }
 
 /// Whether a command Codex would run in its read-only sandbox gets the network. Sandboxed commands
@@ -866,8 +1029,14 @@ pub fn sealed_for_env(get: impl Fn(&str) -> Option<String>) -> bool {
 /// the command's environment as `get`, as [`sealed_for_env`] takes it. Not at `on`, and not when the
 /// user said no network ([`READ_ONLY_NETWORK_ENV_VAR`] in this process's environment).
 pub fn read_only_network(get: impl Fn(&str) -> Option<String>) -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    read_only_network_in(get, &cwd)
+}
+
+/// [`read_only_network`] for a command whose sandbox policy directory is `cwd`.
+pub fn read_only_network_in(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> bool {
     read_only_network_allowed(std::env::var(READ_ONLY_NETWORK_ENV_VAR).ok().as_deref())
-        && !sealed_for_env(get)
+        && !sealed_for_env_in(get, cwd)
 }
 
 /// Whether [`READ_ONLY_NETWORK_ENV_VAR`]'s value leaves the read-only sandbox its network: anything
@@ -1118,9 +1287,61 @@ pub fn validate_cloud_tasks_base_url(input: &str) -> Result<String, &'static str
     )))
 }
 
+/// Whether an address is the user's own network: loopback, a private range, link-local, the
+/// overlay's carrier-grade range (100.64/10) or an IPv6 unique-local one.
+pub fn private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || (a == 100 && (b & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || v6.to_ipv4_mapped().is_some_and(|v4| private_ip(IpAddr::V4(v4)))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bridge_mark_holds_its_proof_until_the_turn_ends() {
+        let dir = std::env::temp_dir().join(format!("ragon-bridge-marks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = ("a".repeat(64), "b".repeat(64));
+        assert_eq!(bridge_proof(&dir, "th-1"), None);
+        mark_bridge_thread(&dir, "th-1", &first).unwrap();
+        assert_eq!(bridge_proof(&dir, "th-1"), Some(first));
+        assert_eq!(bridge_proof(&dir, "th-2"), None);
+        // The next turn's mark replaces the last one's proof.
+        mark_bridge_thread(&dir, "th-1", &second).unwrap();
+        assert_eq!(bridge_proof(&dir, "th-1"), Some(second.clone()));
+        unmark_bridge_thread(&dir, "th-1");
+        assert_eq!(bridge_proof(&dir, "th-1"), None);
+        for odd in ["", "../x", "a/b", "a b", &"x".repeat(65)] {
+            assert!(mark_bridge_thread(&dir, odd, &second).is_err(), "{odd:?}");
+        }
+        // A mark without a real proof lets nothing through.
+        mark_bridge_thread(&dir, "th-3", "").unwrap();
+        assert_eq!(bridge_proof(&dir, "th-3"), None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            mark_bridge_thread(&dir, "th-4", &second).unwrap();
+            let mark = bridge_mark(&dir, "th-4").unwrap();
+            assert_eq!(std::fs::metadata(&mark).unwrap().permissions().mode() & 0o777, 0o600);
+            // A link is not a mark, and marking replaces the link, not what it points at.
+            let linked = bridge_mark(&dir, "th-5").unwrap();
+            std::os::unix::fs::symlink(&mark, &linked).unwrap();
+            assert_eq!(bridge_proof(&dir, "th-5"), None);
+            mark_bridge_thread(&dir, "th-5", &"c".repeat(64)).unwrap();
+            assert_eq!(bridge_proof(&dir, "th-4"), Some(second));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn config(path: &str, text: &str) -> (PathBuf, String) {
         (PathBuf::from(path), text.to_string())
@@ -2079,5 +2300,16 @@ mod tests {
         // the thread-only reader the CLI used before this fix would have read off for the first case
         assert!(level(child, "").contains("level=off"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_own_network_is_loopback_private_link_local_and_the_overlay() {
+        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.50.105", "169.254.1.1", "100.64.0.1", "100.101.102.103", "::1", "fd12::1", "fe80::1"] {
+            assert!(private_ip(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(private_ip("::ffff:192.168.1.1".parse().unwrap()), "an IPv4-mapped address is its IPv4 one");
+        for ip in ["8.8.8.8", "100.128.0.1", "172.32.0.1", "2001:4860::8888", "1.1.1.1", "::ffff:8.8.8.8", "fec0::1", "ff02::1"] {
+            assert!(!private_ip(ip.parse().unwrap()), "{ip}");
+        }
     }
 }

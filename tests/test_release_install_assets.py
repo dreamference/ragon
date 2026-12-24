@@ -1,12 +1,12 @@
 """Every asset an installer fetches is built by a workflow the release runs and required by release.yml.
 
-The installers' own tests (test_install_wsl_ps1.py, test_release_install.py) fake the release's asset
+The installers' own tests (test_install_node_ps1.py, test_release_install.py) fake the release's asset
 list, so a release could ship without the file an installer demands and every one stayed green
-(fake-tests audit rows 2 and 4: ragon-wsl-<arch>.tar.gz, ragon_<version>_amd64.deb). These tests read
-the real workflows. The WSL distribution is shelved, so the release neither builds nor requires it.
+(fake-tests audit row 4: ragon_<version>_amd64.deb). These tests read the real workflows.
 """
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -62,28 +62,14 @@ def _asset_check_flags() -> str:
     return text[start : text.index("- name: Attest build provenance", start)]
 
 
-def test_the_release_does_not_build_the_shelved_wsl_distribution():
-    # Owner ruling of 2026-12-15: Windows node sidecars are native only, no WSL; the WSL rows are
-    # shelved. wsl-distribution.yml stays, but its lock file is not pinned, so a release that
-    # calls it can never pass.
-    jobs = _release_build_jobs()
-    assert not [
-        name for name, j in jobs.items() if "wsl-distribution.yml" in str(j.get("uses", ""))
-    ]
-    for job in jobs.values():
-        needs = job.get("needs", [])
-        assert "wsl-distribution" not in ([needs] if isinstance(needs, str) else needs)
-
-
-def test_the_release_check_requires_the_native_windows_engine_without_wsl():
+def test_the_release_check_requires_the_native_windows_engine():
     flags = _asset_check_flags()
     branch = flags[flags.index('"$PRERELEASE" == "true" && "$BUILD_WINDOWS" != "true"') :]
     without, _, with_windows = branch.partition("else")
-    assert "--without-windows" in without and "ragon-wsl" not in without
+    assert "--without-windows" in without
     assert (
         '--require "ragon-engine-${VERSION}-windows-gfx1151.zip"' in with_windows.split("fi", 1)[0]
     )
-    assert "ragon-wsl-" not in flags
 
 
 def test_the_desktop_job_builds_a_deb_for_each_architecture_install_sh_looks_for():
@@ -218,13 +204,20 @@ def test_the_gate_passes_exactly_the_debs_the_matrix_builds(
     flags = _deb_flags(desktop, ragon, clients, runner)
     required = [f for f in flags if f.endswith(".deb")]
     assert sorted(required) == sorted(built)
+    # Each architecture's update rollback program (ragon-rescue) is required beside its deb.
+    machines = ["aarch64" if "arm64" in deb else "x86_64" for deb in built]
+    rescues = [f"ragon-rescue-{machine}-unknown-linux-gnu.gz" for machine in machines]
+    assert sorted(f for f in flags if f.startswith("ragon-rescue-")) == sorted(rescues)
     (tmp_path / "ok").mkdir()
-    ok = _run_the_gate(tmp_path / "ok", built, flags)
+    ok = _run_the_gate(tmp_path / "ok", built + rescues, flags)
     assert ok.returncode == 0, ok.stdout
     if built:
         (tmp_path / "bad").mkdir()
-        bad = _run_the_gate(tmp_path / "bad", built[1:], flags)
+        bad = _run_the_gate(tmp_path / "bad", built[1:] + rescues, flags)
         assert bad.returncode == 1 and built[0] in bad.stdout
+        (tmp_path / "worse").mkdir()
+        worse = _run_the_gate(tmp_path / "worse", built + rescues[1:], flags)
+        assert worse.returncode == 1 and rescues[0] in worse.stdout
 
 
 def test_the_runner_choice_reaches_the_gate_only_through_env():
@@ -247,3 +240,77 @@ def test_the_desktop_matrix_takes_its_architecture_from_the_runner_and_never_bui
     extra = include[include.index("(inputs.build_clients") :]
     assert extra.startswith("(inputs.build_clients && endsWith(inputs.desktop_runner, '-arm'))")
     assert include.count('"arch":"amd64","runner":"ubuntu-24.04"') == 1
+
+
+# Who makes each file the release demands: the workflow, the artifact its job uploads, and the file
+# (the workflow itself or the script it runs) with the text that names the asset.
+PRODUCERS = {
+    "ragon-engine-${VERSION}-windows-gfx1151.zip": (
+        "windows.yml",
+        "ragon-engine-windows-gfx1151",
+        ".github/workflows/windows.yml",
+        "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip",
+    ),
+    "ragon-sidecars-${VERSION}-windows-x86_64.zip": (
+        "windows-sidecars.yml",
+        "ragon-sidecars-windows-x86_64",
+        ".github/workflows/windows-sidecars.yml",
+        '$name = "ragon-sidecars-$version-windows-x86_64.zip"',
+    ),
+    "ragon-rescue-x86_64-pc-windows-msvc.gz": (
+        "windows.yml",
+        "ragon-windows-${{ matrix.target }}",
+        ".github/scripts/package_ragon.py",
+        '"ragon-rescue"',
+    ),
+    "ragon-rescue-aarch64-apple-darwin.gz": (
+        "build-clients.yml",
+        "ragon-client-${{ matrix.target }}",
+        "scripts/package_ragon.sh",
+        "names=(ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-rescue)",
+    ),
+    "ragon-rescue-x86_64-apple-darwin.gz": (
+        "build-clients.yml",
+        "ragon-client-${{ matrix.target }}",
+        "scripts/package_ragon.sh",
+        "names=(ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-rescue)",
+    ),
+    "ragon-rescue-${machine}-unknown-linux-gnu.gz": (
+        "release-build.yml",
+        "ragon-binaries",
+        ".github/workflows/release-build.yml",
+        'gzip -9 -c "$bin/ragon-rescue" > "dist/ragon-rescue-$target.gz"',
+    ),
+    "ragon_${VERSION}_${arch}.deb": (
+        "release-build.yml",
+        "desktop-bundles-${{ matrix.arch }}",
+        ".github/workflows/release-build.yml",
+        "desktop/electron/out/make/deb/*/*.deb",
+    ),
+    "ragon-engine-macos-arm64-${VERSION}.tar.gz": (
+        "mac-engine.yml",
+        "ragon-engine-macos-arm64",
+        "scripts/mac_engine_tarball.py",
+        'ASSET_PREFIX = "ragon-engine-macos-arm64-"',
+    ),
+}
+
+
+def test_every_file_the_release_demands_is_made_by_one_of_its_jobs():
+    """Bug #1446: 0.9.11 demanded an archive no workflow builds, so the asset check could not pass."""
+    demanded = set(re.findall(r'--require "([^"]+)"', _asset_check_flags()))
+    assert demanded, "the asset check demands nothing"
+    unmade = sorted(demanded - set(PRODUCERS))
+    assert not unmade, f"release.yml demands files no job of the release makes: {unmade}"
+    reachable = _reachable_workflows()
+    for name in sorted(demanded):
+        workflow, artifact, source, text = PRODUCERS[name]
+        assert workflow in reachable, f"{name}: the release does not run {workflow}"
+        assert artifact in _uploaded_artifact_names(workflow), (
+            f"{name}: {workflow} uploads no {artifact}"
+        )
+        run = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+        assert source.endswith(workflow) or source in run, (
+            f"{name}: {workflow} does not run {source}"
+        )
+        assert text in (ROOT / source).read_text(encoding="utf-8"), f"{name}: not named in {source}"

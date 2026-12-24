@@ -63,3 +63,9 @@ def test_sidecars_are_normalised_in_the_snapshot():
         "images"
     ]
     assert advertised_sidecars(None) == [] and advertised_sidecars("search") == []
+
+
+def test_an_unknown_load_is_not_zero():
+    snap = load_snapshot({**BASE, "sessions_busy": None, "queue": None})
+    assert (snap["sessions_busy"], snap["queue"]) == (None, None)
+    assert ";sessions=-/12;queue=-;" in load_header(snap)

@@ -10,10 +10,10 @@
 | # | Decision | Source |
 |---|---|---|
 | S0.1 | **Sidecars and the forge on Windows and Mac nodes ship in 0.9.11** (they were "1.0" on 2026-11-28). | Owner, 2026-12-07 |
-| S0.2 | **Windows: the sidecars and the forge run in a Ragon WSL2 distribution; the engine stays native.** This replaced WN2's "native per sidecar" (2026-11-06). | Owner Q117, 2026-11-10 |
+| S0.2 | **Windows: the sidecars and the forge run in a Ragon WSL2 distribution; the engine stays native.** This replaced WN2's "native per sidecar" (2026-11-06). **Withdrawn 2026-12-15: every part of a Windows node is a native Windows program, no WSL.** | Owner Q117, 2026-11-10; owner ruling, 2026-12-15 |
 | S0.3 | **macOS: native per sidecar** (no Docker Desktop, no Linux VM), owned by the node's role account. | Owner MN2 (b), 2026-11-20 |
 | S0.4 | **Docker Desktop is never required.** Inside the WSL2 distribution Ragon runs Docker Engine, which has no subscription condition. | WINDOWS_NODE §4.3 |
-| S0.5 | **Not hosted on Windows or Mac nodes in 0.9.11:** the messenger bridges (they run on the primary only), the Google service, the remote-access control plane, the fleet hub. The public web page's outbound tunnel and its loopback listener are not in this list: every node platform serves the public page (owner answer Q113 of 2026-12-07; PUBLIC_WEB PW-65 and PW-66). | WINDOWS_NODE §1.2, MAC_NODE §1.2, the bridges-on-primary spec |
+| S0.5 | **Not hosted on Windows or Mac nodes in 0.9.11:** the messenger bridges (they run on the primary only), the Google service, the remote-access control plane, the fleet hub. The public web page's outbound tunnel and its loopback listener are not in this list: every node platform serves the public page (owner answer Q113 of 2026-12-07; PUBLIC_WEB PW-65 and PW-66). On Windows it comes with 0.9.12 (PW-65). | WINDOWS_NODE §1.2, MAC_NODE §1.2, the bridges-on-primary spec |
 | S0.6 | If a feature is late the date moves, the scope stays. | Owner Q3, 2026-12-07 |
 
 ---
@@ -45,6 +45,8 @@ owner answer Q61 of 2026-12-07: all four on Windows and Mac nodes in 0.9.11.
 ---
 
 ## 2. Windows: the Ragon WSL2 distribution
+
+**Dropped (owner ruling, 2026-12-15): Windows node sidecars are native only, no WSL.** The installer's WSL part, the distribution's build and the supervisor's rule for it are removed; SC1 to SC5 and the WSL half of SC14 are not built. `install.ps1 -Role node` with `RAGON_ENABLE_WSL=1` set refuses before it changes anything and names the way that works: the same command without the variable. Ragon never reads or changes a WSL distribution or a `.wslconfig` a user has. W1 to W8 and the "WSL2" cells of section 4 stay below only as the record of the design that was compared.
 
 ### 2.1 Design
 

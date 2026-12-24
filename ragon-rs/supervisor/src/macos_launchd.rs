@@ -9,6 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::installed_node::{self, Entry, FoundNode, Unsure};
+
 /// The role account the daemon runs as (created by the installer, never a person's account).
 pub const ROLE_ACCOUNT: &str = "_ragon";
 /// Where the installed node keeps its state (status, logs, the saved power settings).
@@ -17,6 +19,12 @@ pub const STATE_DIR: &str = "/Library/Application Support/Ragon/node";
 /// (`.config/dreamference/...`) sit under `/Library/Application Support/Ragon` (§4.2), not under
 /// the role account's `/var/empty`.
 pub const NODE_HOME: &str = "/Library/Application Support/Ragon";
+/// The node id's folder in [`NODE_HOME`]: the role account's, and every account reads there. The
+/// service also says here what the others must know when they cannot enter its `--state-dir`.
+pub const COMMON_DIR: &str = "/Library/Application Support/Ragon/.config/dreamference";
+/// The file there, and in the state folder, that says whom the node follows
+/// (ragon_remote_node::primary_only).
+pub const FACT_FILE: &str = "follows.json";
 /// The directory of the system daemons' plists.
 pub const DAEMONS_DIR: &str = "/Library/LaunchDaemons";
 /// The directory of the agents every login session loads (root's, so the user cannot change it).
@@ -115,6 +123,11 @@ fn escape(text: &str) -> String {
         }
     }
     out
+}
+
+fn unescape(text: &str) -> String {
+    let text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'");
+    text.replace("&amp;", "&")
 }
 
 fn key_string(out: &mut String, key: &str, value: &str) {
@@ -330,6 +343,52 @@ pub fn bootstrap_failure(kind: Kind, service: &str, state: ServiceState, failed:
     )
 }
 
+/// The node that is installed as a daemon, whatever its `--name` and `--state-dir`: the one plist in
+/// `daemons` ([`DAEMONS_DIR`]) that runs `server run`. None when there is none.
+///
+/// # Errors
+/// The folder or a plist cannot be read, or two of them run a node.
+pub fn daemon_node(daemons: &Path) -> Result<Option<FoundNode>, Unsure> {
+    let closed = |error: std::io::Error| Unsure::Unread(format!("{} cannot be read: {error}", daemons.display()));
+    let entries = match std::fs::read_dir(daemons) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        listed => listed.and_then(Iterator::collect::<std::io::Result<Vec<_>>>).map_err(closed)?,
+    };
+    let of = |service: &str| daemons.join(format!("{}.plist", label_for(service)));
+    installed_node::the_one(entries.iter().filter_map(|entry| daemon_in(&entry.path())).collect(), |one, other| {
+        format!("two nodes are installed on this Mac: {} and {}; keep one", of(&one.name).display(), of(&other.name).display())
+    })
+}
+
+/// What the plist at `path` says of a node; None when it is no daemon of Ragon's, or another one.
+fn daemon_in(path: &Path) -> Option<Entry> {
+    let file = path.file_name()?.to_string_lossy();
+    let name = file.strip_prefix(&label_for(""))?.strip_suffix(".plist")?.to_string();
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => return Some(Entry::Unread(format!("{} cannot be read: {error}", path.display()))),
+    };
+    let Some(arguments) = program_arguments(&text) else { return Some(Entry::Unclear(format!("{} does not say what it runs", path.display()))) };
+    let at = arguments.windows(2).position(|two| two == ["server", "run"])?;
+    Some(match crate::cli::parse(&arguments[at + 1..]) {
+        Ok(options) => Entry::Node(FoundNode { name, program: PathBuf::from(&arguments[0]), state: options.state_dir }),
+        Err(error) => Entry::Unclear(format!("{}: {error}", path.display())),
+    })
+}
+
+/// The command line in a plist as [`plist`] writes it.
+fn program_arguments(plist: &str) -> Option<Vec<String>> {
+    let (_, rest) = plist.split_once("<key>ProgramArguments</key>")?;
+    let (list, _) = rest.split_once("<array>")?.1.split_once("</array>")?;
+    Some(list.split("<string>").skip(1).filter_map(|word| word.split_once("</string>")).map(|(word, _)| unescape(word)).collect())
+}
+
+/// The account a daemon's plist, as [`plist`] writes it, runs its service as.
+pub fn user_name(plist: &str) -> Option<String> {
+    let (_, rest) = plist.split_once("<key>UserName</key>")?;
+    Some(unescape(rest.split_once("<string>")?.1.split_once("</string>")?.0))
+}
+
 /// The installed kind from which plist exists (the daemon's first) and the console user's uid.
 pub fn installed_kind(service: &str, exists: impl Fn(&Path) -> bool, console_uid: Option<u32>) -> Option<Kind> {
     if exists(&plist_path(Kind::Daemon, service)) {
@@ -378,6 +437,36 @@ pub fn parse_print_state(output: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_installed_daemon_is_found_by_what_it_runs() {
+        let dir = std::env::temp_dir().join(format!("ragon-daemons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(daemon_node(&dir), Ok(None), "no folder");
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |service: &str, words: &[&str]| {
+            let words = words.iter().map(|word| word.to_string()).collect();
+            std::fs::write(dir.join(format!("{}.plist", label_for(service))), plist(&Daemon::new(service, words, "/x"))).unwrap();
+        };
+        put("ragon-voice", &["/x/ragon", "server", "sidecar", "run", "--state-dir", "/voice"]);
+        std::fs::write(dir.join("org.example.plist"), "bplist00").unwrap();
+        assert_eq!(daemon_node(&dir), Ok(None), "no node among them");
+        // What cannot be listed is not empty.
+        assert!(matches!(daemon_node(&dir.join("org.example.plist")), Err(Unsure::Unread(_))));
+        // Another name, another folder, and the engine's own argument of the same name.
+        put("my-node", &["/x/ragon", "server", "run", "--service", "--name", "my-node", "--state-dir", "/a & b's <c>", "--", "/x/e", "--state-dir", "/no"]);
+        let node = FoundNode { name: "my-node".into(), program: "/x/ragon".into(), state: "/a & b's <c>".into() };
+        assert_eq!(daemon_node(&dir), Ok(Some(node.clone())));
+        put("ragon-node", &["/x/ragon", "server", "run", "--state-dir", STATE_DIR, "--", "/x/e"]);
+        let Err(Unsure::Several { reason: two, nodes: Some(mut nodes) }) = daemon_node(&dir) else { panic!("two") };
+        nodes.sort_by(|one, other| one.name.cmp(&other.name));
+        assert_eq!(nodes, [node, FoundNode { name: "ragon-node".into(), program: "/x/ragon".into(), state: STATE_DIR.into() }]);
+        assert!(two.contains("ai.dreamference.my-node.plist") && two.contains("ai.dreamference.ragon-node.plist"), "{two}");
+        std::fs::write(dir.join("ai.dreamference.my-node.plist"), "bplist00").unwrap();
+        let Err(Unsure::Several { reason: unknown, nodes: None }) = daemon_node(&dir) else { panic!("one is damaged") };
+        assert!(unknown.contains("ai.dreamference.my-node.plist does not say what it runs"), "{unknown}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn daemon() -> Daemon {
         Daemon::new(
@@ -464,6 +553,13 @@ mod tests {
         );
         assert_eq!(bootout_args(agent, "ragon-node"), ["bootout", "gui/501/ai.dreamference.ragon-node"]);
         assert_eq!(kickstart_args(agent, "ragon-node"), ["kickstart", "gui/501/ai.dreamference.ragon-node"]);
+    }
+
+    #[test]
+    fn the_account_of_an_installed_daemon_is_read_from_its_plist() {
+        assert_eq!(user_name(&plist(&daemon())).as_deref(), Some(ROLE_ACCOUNT));
+        assert_eq!(user_name(&plist(&Daemon { user_name: "a&b".into(), ..daemon() })).as_deref(), Some("a&b"));
+        assert_eq!(user_name(&plist(&Daemon::agent("ragon-node", vec!["/x/ragon".into()], "/s"))), None);
     }
 
     #[test]

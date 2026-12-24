@@ -38,6 +38,16 @@ fn run(ragon: &str, codex_home: &Path, folder: &Path, setting: Option<&str>, she
     String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect()
 }
 
+/// What the same shell prints in the same folder without the sandbox.
+#[cfg(unix)]
+fn unsandboxed(folder: &Path, shell: &[&str], script: &str) -> Vec<String> {
+    let output = Command::new(shell[0]).args(&shell[1..]).arg(script).current_dir(folder).output().expect("start the shell");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let lines: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect();
+    assert!(!lines.is_empty(), "the shell printed nothing");
+    lines
+}
+
 const UNIX_SCRIPT: &str = "command -v python3; python3 -c 'import sys; print(sys.executable)'";
 
 #[cfg(unix)]
@@ -55,12 +65,14 @@ fn a_sandboxed_shell_finds_the_desk_python_first_in_a_desk_folder_only() {
         return;
     }
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
+    // macOS: the temporary folder is /var/..., a link to /private/var/..., and python prints the real path.
+    let base = root.path().canonicalize().unwrap();
+    let home = base.join("home");
     fs::create_dir_all(home.join("desk/bin")).unwrap();
     let desk_python = home.join("desk/bin/python3");
     symlink(&system, &desk_python).unwrap();
-    let desk_folder = root.path().join("budget");
-    let code_folder = root.path().join("app");
+    let desk_folder = base.join("budget");
+    let code_folder = base.join("app");
     fs::create_dir_all(&desk_folder).unwrap();
     fs::create_dir_all(&code_folder).unwrap();
     fs::write(code_folder.join("Cargo.toml"), b"").unwrap();
@@ -71,15 +83,19 @@ fn a_sandboxed_shell_finds_the_desk_python_first_in_a_desk_folder_only() {
     assert!(shell_path::override_for_folder(&home, &code_folder, None, inherited.as_deref(), Platform::host()).is_none());
 
     let wanted = desk_python.to_string_lossy().into_owned();
+    // What the desk python3 calls itself, asked without the sandbox (Apple's names its own path).
+    let desk_reports = unsandboxed(&desk_folder, &["sh", "-c"], &format!("'{wanted}' -c 'import sys; print(sys.executable)'")).remove(0);
     // A macOS login shell rebuilds PATH from /etc/paths (path_helper), which puts /usr/bin ahead of the
     // desk bin: only `sh -c` is asserted there, `bash -lc` on Linux too.
     let shells: &[&[&str]] = if cfg!(target_os = "macos") { &[&["sh", "-c"]] } else { &[&["sh", "-c"], &["bash", "-lc"]] };
     for &shell in shells {
         let in_desk = run(&ragon, &home, &desk_folder, Some(&setting), shell, UNIX_SCRIPT);
-        assert_eq!(in_desk, [wanted.clone(), wanted.clone()], "{shell:?}");
-        // A code project: no override, the user's own python3 stays first.
+        assert_eq!(in_desk, [wanted.clone(), desk_reports.clone()], "{shell:?}");
+        // A code project: no override, the user's own python3 stays first: the shell answers what it
+        // answers without the sandbox. (The two lines may differ: a macOS framework python3 reports
+        // its path in the framework, not the one it was found by.)
         let in_code = run(&ragon, &home, &code_folder, None, shell, UNIX_SCRIPT);
-        assert_eq!(in_code[0], in_code[1]);
+        assert_eq!(in_code, unsandboxed(&code_folder, shell, UNIX_SCRIPT), "{shell:?}");
         assert!(!in_code[0].starts_with(&*home.to_string_lossy()), "{in_code:?}");
     }
 }
@@ -111,7 +127,9 @@ fn a_sandboxed_windows_shell_finds_the_desk_python_first_in_a_desk_folder_only()
 
     let shell = &["cmd.exe", "/c"][..];
     let in_desk = run(&ragon, &home, &desk_folder, Some(&setting), shell, "where python3");
-    assert!(in_desk.first().is_some_and(|line| line.eq_ignore_ascii_case(&desk_python.to_string_lossy())), "{in_desk:?}");
+    // Resolved on both sides: the temporary folder may be named in its short 8.3 form, which `where` does not print.
+    let first = in_desk.first().map(|line| fs::canonicalize(line.trim()).unwrap());
+    assert_eq!(first, Some(fs::canonicalize(&desk_python).unwrap()), "{in_desk:?}");
     // `where` exits non-zero when nothing is found, which `run` rejects: a code folder may still have a python3.
     let in_code = Command::new(&ragon)
         .env("CODEX_HOME", &home)
@@ -120,4 +138,28 @@ fn a_sandboxed_windows_shell_finds_the_desk_python_first_in_a_desk_folder_only()
         .output()
         .expect("start ragon sandbox");
     assert!(!String::from_utf8_lossy(&in_code.stdout).to_lowercase().contains(&home.to_string_lossy().to_lowercase()), "{in_code:?}");
+}
+
+/// The same command line must still be sandboxed: under a read-only policy a write in the desk folder
+/// is refused. A sandbox that runs the shell unconfined would pass the `PATH` tests above.
+#[test]
+fn a_sandboxed_shell_is_refused_a_write() {
+    let Some(ragon) = ragon() else {
+        eprintln!("skipped: RAGON_SANDBOX_TEST names no ragon");
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let folder = root.path().join("budget");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let (shell, script): (&[&str], &str) = if cfg!(windows) {
+        (&["cmd.exe", "/c"], "echo ran& (echo x > refused.txt) || echo refused")
+    } else {
+        (&["sh", "-c"], "echo ran; touch refused.txt || echo refused")
+    };
+    let lines = run(&ragon, &home, &folder, Some("sandbox_mode=\"read-only\""), shell, script);
+    let lines: Vec<&str> = lines.iter().map(|line| line.trim()).collect();
+    assert_eq!(lines, ["ran", "refused"], "the write was not refused");
+    assert!(!folder.join("refused.txt").exists(), "a file was written through a read-only sandbox");
 }

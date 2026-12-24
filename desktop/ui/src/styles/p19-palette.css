@@ -1,9 +1,17 @@
-.tip-button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
-.tip { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; display: none; white-space: nowrap; padding: 4px 8px; border-radius: 6px; background: var(--text); color: var(--bg); font-size: 12px; pointer-events: none; }
-.tip kbd { margin-left: 8px; opacity: 0.75; font: inherit; }
-.tip-button:hover .tip, .tip-button:focus-visible .tip { display: block; }
+.tip-button[aria-pressed="true"] { color: var(--accent-text); }
+.tip { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; visibility: hidden; opacity: 0; white-space: nowrap; padding: 5px 12px; border-radius: var(--radius-pill); border: 1px solid rgb(255 255 255 / 5%); background: var(--text); box-shadow: var(--shadow-focus); color: var(--canvas); font-size: 13px; font-weight: 400; line-height: 18px; pointer-events: none; }
+.tip kbd { height: 18px; margin-left: 8px; padding: 0 6px; border-radius: 12.5px; background: color-mix(in srgb, var(--canvas) 25%, transparent); box-shadow: none; color: var(--canvas); font: inherit; }
+:is(.tip-button, .rail-button):is(:hover, :focus-visible) > .tip { visibility: visible; opacity: 1; transition: visibility 0s 400ms, opacity var(--motion-fast) 400ms; }
+/* A click takes a button's tooltip away until the pointer comes back; the same look for a plain title (titletips.ts). */
+:is(.tip-button, .rail-button)[data-tip-off] > .tip { visibility: hidden; opacity: 0; transition: none; }
+.title-tip { position: fixed; inset: auto; z-index: 60; box-sizing: border-box; margin: 0; max-width: 360px; overflow: hidden; overflow-wrap: anywhere; white-space: pre-line; padding: 5px 12px; border: 1px solid rgb(255 255 255 / 5%); border-radius: 15px; background: var(--text); box-shadow: var(--shadow-focus); color: var(--canvas); font-size: 13px; font-weight: 400; line-height: 18px; pointer-events: none; animation: tip-in var(--motion-fast) var(--ease); }
+@keyframes tip-in { from { opacity: 0; } }
 .section-head { display: flex; align-items: center; }
 .section-head .section-label { flex: 1; }
-.section-head .icon { margin-right: 4px; color: var(--muted); }
+.section-head > h2 { flex: 1; }
+/* A header's tools wait for the pointer or the keyboard; one that is on stays, and a touch screen shows them all. */
+.section-head .icon { width: 24px; height: 24px; justify-content: center; margin-right: 4px; color: var(--muted); opacity: 0; }
+.section-head:is(:hover, :focus-within) .icon, .section-head .icon[aria-pressed="true"] { opacity: 1; }
+@media (hover: none) { .section-head .icon { opacity: 1; } }
 .activity-heading { justify-content: space-between; }
 .activity-side .attention-row { gap: 6px; font-weight: 400; }

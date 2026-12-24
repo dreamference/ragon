@@ -52,6 +52,16 @@ const LOOK_EVERY: Duration = Duration::from_secs(5);
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 /// The largest event passed on.
 const EVENT_CAP: usize = 256 << 10;
+/// How the launcher's line begins when it stops a turn whose model node fell silent (`STOPPED` in
+/// ../../src/node_silence.rs); the desktop app's host has the same words.
+const STOPPED: &str = "The turn was stopped: ";
+
+/// Whether a notification is passed on: a followed one, or the one warning another device needs,
+/// why its turn was stopped.
+fn followed(method: &str, message: &Value) -> bool {
+    FOLLOWED.contains(&method) || (method == "warning" && message.pointer("/params/message").and_then(Value::as_str).is_some_and(|text| text.starts_with(STOPPED)))
+}
+
 /// The refusal of a command about a thread kept on this device; the desktop app's host says the same.
 const KEPT: &str = "this thread is kept on this device";
 
@@ -169,7 +179,7 @@ impl Connection {
                     }
                     _ => {}
                 }
-                if FOLLOWED.contains(&method.as_str())
+                if followed(&method, &value)
                     && let Some(thread) = thread
                     && value.to_string().len() <= EVENT_CAP
                 {
@@ -651,6 +661,22 @@ mod tests {
         let small = json!({ "method": "item/agentMessage/delta", "params": { "threadId": "t1", "delta": "hi" } });
         Connection::incoming(&shared, small.clone(), &events);
         assert_eq!(incoming.try_recv().unwrap(), ("t1".to_string(), small));
+
+        // Of the warnings only why Ragon stopped the turn, and only with its thread.
+        let warning = |thread: Value, message: Value| json!({ "method": "warning", "params": { "threadId": thread, "message": message } });
+        let reason = json!("The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume t1");
+        for other in [
+            warning(json!("t1"), json!("Waiting for box: nothing received for 30 seconds.")),
+            warning(json!("t1"), json!("Skill descriptions were shortened")),
+            warning(json!("t1"), Value::Null),
+            warning(Value::Null, reason.clone()),
+        ] {
+            Connection::incoming(&shared, other, &events);
+        }
+        assert!(incoming.try_recv().is_err());
+        let stopped = warning(json!("t1"), reason);
+        Connection::incoming(&shared, stopped.clone(), &events);
+        assert_eq!(incoming.try_recv().ok(), Some(("t1".to_string(), stopped)));
 
         // A message that is neither a request nor a notification changes nothing.
         Connection::incoming(&shared, json!({ "params": { "threadId": "t1" } }), &events);

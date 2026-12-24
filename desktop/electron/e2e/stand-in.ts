@@ -110,24 +110,91 @@ const fs = require("fs");
 fs.appendFileSync(${JSON.stringify(path.join(home, "runs.jsonl"))}, JSON.stringify(process.argv.slice(2)) + "\\n");
 // Airgapped on while the test has left a file saying so (links.e2e.ts).
 // ragon desk shell-path <folder>: nothing printed, as the launcher answers for a code project (the PATH is left alone).
+// The folder’s Undo list: each stand-in snapshot stores one file’s text.
+if (process.argv[2] === "desk" && process.argv[3] === "undo") {
+  const folder = process.argv[5];
+  const file = require("path").join(process.env.CODEX_HOME, "desk", "undo", require("crypto").createHash("sha256").update(folder).digest("hex"), "snapshots.json");
+  const list = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (process.argv[6] === "--list") { console.log(JSON.stringify(list)); process.exit(0); }
+  const task = process.argv[7];
+  const scoped = process.argv[6] === "--latest-for-task";
+  let picked;
+  if (scoped) {
+    let newest = Infinity;
+    for (const entry of list.slice().reverse()) {
+      if (entry.task_id !== task) break;
+      if (entry.id > newest) continue;
+      if (entry.stepped_to) { newest = entry.stepped_to; continue; }
+      if (fs.readFileSync(require("path").join(folder, entry.file), "utf8") !== entry.content) {
+        picked = entry;
+        break;
+      }
+    }
+  } else {
+    picked = list.find((entry) => entry.id === Number(task));
+  }
+  if (!picked) { console.error("There is no saved change to undo."); process.exit(1); }
+  const place = require("path").join(folder, picked.file);
+  const saved = { ...picked, id: list.at(-1).id + 1, kind: "before_undo", task_start: false, content: fs.readFileSync(place, "utf8"), stepped_to: scoped ? picked.id : undefined };
+  fs.writeFileSync(place, picked.content);
+  fs.writeFileSync(file, JSON.stringify([...list, saved]));
+  console.log(JSON.stringify({ restored: { id: picked.id }, saved_present: { id: saved.id } }));
+  process.exit(0);
+}
 if (process.argv[2] === "desk") process.exit(0);
 if (process.argv[2] === "airgapped") { console.log('{"level":"' + (fs.existsSync(${JSON.stringify(path.join(home, "airgapped-on"))}) ? "on" : "off") + '","tier":"default","source":"default","invalid":[]}'); process.exit(0); }
 if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); process.exit(0); }
 if (process.argv[2] === "docs") {
-  // ragon docs add|remove|reindex|status --json, over a file of collections (a project's knowledge, DESKTOP_PARITY_CLAUDE §4.7).
+  // When RAGON_DOCS_BIN names the real ragon-docs binary, delegate straight to it over the scratch home;
+  // otherwise keep a strict stand-in (Windows e2e has no Linux ragon-docs binary).
+  const realDocs = process.env.RAGON_DOCS_BIN;
+  if (realDocs && fs.existsSync(realDocs)) {
+    const pathMod = require("node:path");
+    const realDir = pathMod.dirname(fs.realpathSync.native(realDocs));
+    const hasRuntime = fs.existsSync(pathMod.resolve(realDir, "..", "lib", "ragon-docs", "libonnxruntime.so"))
+      && fs.existsSync(pathMod.resolve(realDir, "..", "models", "snowflake-arctic-embed-m-v2.0-int8", "model.onnx"));
+    const child = require("node:child_process").spawnSync(realDocs, process.argv.slice(3), {
+      stdio: "inherit",
+      env: { ...process.env, RAGON_DOCS_TEST_HOST: "direct", ...(hasRuntime ? {} : { RAGON_DOCS_TEST_EMBEDDER: "1" }) },
+    });
+    process.exit(child.status ?? 1);
+  }
+  // ragon docs add|remove|reindex|locate|status --json, over a file of collections (DESKTOP_PARITY_CLAUDE §4.7).
+  const pathMod = require("node:path");
   const file = ${JSON.stringify(path.join(home, "docs-collections.json"))};
   const all = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
   const counts = { documents: 1, indexed: 1, pending: 0, failed: 0, duplicates: 0, skipped: 0, chunks: 1, embedded: 1, needs_ocr_pages: 0, needs_ocr_documents: 0 };
   const verb = process.argv[3];
   if (verb === "add") {
-    const name = process.argv[process.argv.indexOf("--name") + 1];
-    if (all.some((c) => c.name === name)) { console.error("ragon-docs: a collection named " + name + " already exists"); process.exit(1); }
-    all.push({ name, root: process.argv[4], enabled: true, default: false, counts, last_status: "ok", last_run: 0, disk_bytes: 0 });
+    const root = process.argv[4];
+    if (!root || !pathMod.isAbsolute(root)) { console.error("ragon-docs: folder path must be absolute"); process.exit(1); }
+    const nameIdx = process.argv.indexOf("--name");
+    const name = nameIdx >= 0 ? process.argv[nameIdx + 1] : pathMod.basename(root).toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+    if (all.some((c) => c.name === name)) { console.error("ragon-docs: a collection named \`" + name + "\` exists already (choose another with --name)"); process.exit(1); }
+    all.push({ name, root, enabled: true, default: false, counts, last_status: "ok", last_run: 0, disk_bytes: 4096 });
   } else if (verb === "remove") {
-    all.splice(all.findIndex((c) => c.name === process.argv[4]), 1);
+    const idx = all.findIndex((c) => c.name === process.argv[4]);
+    if (idx < 0) { console.error("ragon-docs: no collection named \`" + process.argv[4] + "\`"); process.exit(1); }
+    all.splice(idx, 1);
+  } else if (verb === "reindex") {
+    if (!all.some((c) => c.name === process.argv[4])) { console.error("ragon-docs: no collection named \`" + process.argv[4] + "\`"); process.exit(1); }
   } else if (verb === "status") {
-    console.log(JSON.stringify({ collections: all, runtime_missing: null }));
+    if (!process.argv.slice(4).includes("--json")) { console.error("ragon-docs: expected --json"); process.exit(1); }
+    console.log(JSON.stringify({ collections: all, runtime_missing: null, ocr_missing: null, network: "none: local only, unaffected by /airgapped" }));
     process.exit(0);
+  } else if (verb === "locate") {
+    if (!process.argv.slice(5).includes("--json")) { console.error("ragon-docs: expected --json"); process.exit(1); }
+    const parts = String(process.argv[4] || "").split("/");
+    const col = all.find((c) => c.name === parts[0]);
+    const n = Number(parts[1]);
+    const entries = col && fs.existsSync(col.root) ? fs.readdirSync(col.root).filter((f) => !f.startsWith(".")).sort() : [];
+    if (!col || !Number.isInteger(n) || n < 1 || n > entries.length) { console.error("ragon-docs: no document " + parts[0] + ":" + parts[1]); process.exit(1); }
+    const hit = pathMod.join(col.root, entries[n - 1]);
+    console.log(JSON.stringify({ doc_id: parts[0] + ":" + n, path: hit, rel: entries[n - 1], kind: "markdown", title: entries[n - 1], size: fs.statSync(hit).size }));
+    process.exit(0);
+  } else {
+    console.error("ragon-docs: unrecognized subcommand: " + verb);
+    process.exit(1);
   }
   fs.writeFileSync(file, JSON.stringify(all));
   console.log("ok");
@@ -169,6 +236,17 @@ if (process.argv[2] === "night" && process.argv[3] === "every") {
   process.exit(0);
 }
 // ragon night apply <id> (DESKTOP §16 B40): says where it ran, as the real one names the checkout.
+if (process.argv[2] === "night" && process.argv[3] === "status") {
+  const timerFile = ${JSON.stringify(path.join(home, ".config", "systemd", "user", "ragon-night.timer"))};
+  if (fs.existsSync(timerFile)) {
+    const line = fs.readFileSync(timerFile, "utf8").split("\\n").find((entry) => entry.startsWith("# Night Shift window: "));
+    const window = line ? line.slice("# Night Shift window: ".length).trim() : null;
+    console.log(JSON.stringify({ timer: "on", window: window || null, running: false, queue: {} }));
+  } else {
+    console.log(JSON.stringify({ timer: "off", window: null, running: false, queue: {} }));
+  }
+  process.exit(0);
+}
 if (process.argv[2] === "night" && process.argv[3] === "apply") { console.log("Applied night/" + process.argv[4] + " to " + process.cwd() + " as uncommitted changes."); process.exit(0); }
 if (process.argv[2] === "night") { console.log(process.argv[3] === "add" ? "Queued 20151017-0930 on branch night/20151017-0930, from 1a2b3c4d5e." : "Dropped " + process.argv[4] + "."); process.exit(0); }
 // RAGON_STAND_IN_EMPTY=1: someone with no threads yet, as at the first start (DESKTOP §16 B6).
@@ -186,6 +264,7 @@ const terminals = {};
 const goals = {};
 const watches = {};
 const config = { features: { memories: false }, memories: {}, desktop: null };
+if (/^desk_work = true$/m.test(fs.existsSync(process.env.CODEX_HOME + "/config.toml") ? fs.readFileSync(process.env.CODEX_HOME + "/config.toml", "utf8") : "")) config.features.desk_work = true;
 // hooks.state as config/batchWrite leaves it: a hook is trusted once its trusted_hash is its current hash.
 const hookState = {};
 // Projects (item 13), as the server keeps them: roots in order, metadata replaced whole on update.
@@ -209,6 +288,20 @@ const skills = [
   { name: "night-shift", description: "Queue a task for tonight", path: "/skills/night-shift/SKILL.md", scope: "user", enabled: true, pluginId: null },
   { name: "slides", description: "Make a slide deck from notes", path: "/home/u/.ragon/skills/from-otheragent/slides/SKILL.md", scope: "user", enabled: true, pluginId: null },
 ];
+const remoteFixture = process.env.RAGON_STAND_IN_REMOTE_SESSIONS;
+// As the app-server does: a computer once enabled links to the relay again at every start, unless its launcher disabled remote control.
+let relayLink = null;
+const remoteOn = () => process.env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED !== "1" && fs.existsSync(remoteFixture + ".enabled");
+const linkRelay = () => {
+  if (!process.env.RAGON_STAND_IN_RELAY || !process.argv.includes("app-server")) return;
+  if (!remoteOn()) { relayLink?.destroy(); relayLink = null; return; }
+  relayLink ??= require("node:net").connect(Number(process.env.RAGON_STAND_IN_RELAY), "127.0.0.1", () => relayLink.write("host\\n")).on("error", () => {});
+};
+linkRelay();
+const remoteStatus = () => ({
+  status: remoteOn() ? "connected" : "disabled",
+  serverName: "Desktop", installationId: "fixture-installation", environmentId: "env_fixture",
+});
 require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
   fs.appendFileSync(log, line + "\\n");
   const m = JSON.parse(line);
@@ -216,6 +309,31 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
   const p = m.params || {};
   const answer = (result) => say({ id: m.id, result });
   switch (m.method) {
+    case "remoteControl/status/read": return answer(remoteStatus());
+    case "remoteControl/enable":
+      if (process.env.RAGON_DESKTOP_REMOTE !== "1") {
+        return say({ id: m.id, error: { code: -32600, message: "Desktop relay path is missing" } });
+      }
+      fs.writeFileSync(remoteFixture + ".enabled", "");
+      linkRelay();
+      return answer(remoteStatus());
+    case "remoteControl/disable":
+      fs.rmSync(remoteFixture + ".enabled", { force: true });
+      linkRelay();
+      return answer(remoteStatus());
+    case "remoteControl/pairing/start":
+      return answer({ manualPairingCode: "ABCD-EFGH", environmentId: "env_fixture", expiresAt: Math.floor(Date.now() / 1000) + 60 });
+    case "remoteControl/pairing/status":
+      return answer({ claimed: fs.existsSync(remoteFixture + ".paired") });
+    case "remoteControl/client/list":
+      return answer({ data: fs.existsSync(remoteFixture + ".paired")
+        ? [{ clientId: "cli_fixture", displayName: "Second device" }] : [], nextCursor: null });
+    case "remoteControl/client/revoke":
+      if (p.clientId !== "cli_fixture" || p.environmentId !== "env_fixture") {
+        return say({ id: m.id, error: { code: -32600, message: "Invalid device" } });
+      }
+      fs.rmSync(remoteFixture + ".paired", { force: true });
+      return answer({});
     case "account/ragon/signIn": {
       const fixture = ${JSON.stringify(path.join(home, "account-sign-in.json"))};
       if (!fs.existsSync(fixture)) return say({ id: m.id, error: { code: -32001, message: "No fixture account" } });
@@ -438,7 +556,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
             const report = require("node:path").join((own && own.cwd) || "/tmp", "report.md");
             require("node:fs").writeFileSync(report, "# Memory on the GB10\\n\\nOne pool of LPDDR5X, shared by the CPU and the GPU.\\n");
             say({ method: "item/completed", params: { threadId: p.threadId, turnId: id, item: { type: "fileChange", id: "f" + id, status: "completed",
-              changes: [{ path: report, kind: { type: "add" }, diff: "+# Memory on the GB10\\n" }] } } });
+              changes: [{ path: report, kind: { type: "add" }, diff: "# Memory on the GB10\\n" }] } } });
           }
           // /init (DESKTOP §16 B38): AGENTS.md at the folder's root, added, or edited when one is there.
           if (asked.includes("AGENTS.md for this repository") || asked.startsWith("This repository already has an AGENTS.md")) {
@@ -447,7 +565,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
             const had = require("node:fs").existsSync(agents);
             require("node:fs").appendFileSync(agents, "# fetcher\\n\\nTests: pytest -q\\n");
             say({ method: "item/completed", params: { threadId: p.threadId, turnId: id, item: { type: "fileChange", id: "f" + id, status: "completed",
-              changes: [{ path: agents, kind: had ? { type: "update", move_path: null } : { type: "add" }, diff: "+# fetcher\\n+\\n+Tests: pytest -q\\n" }] } } });
+              changes: [{ path: agents, kind: had ? { type: "update", move_path: null } : { type: "add" }, diff: had ? "+# fetcher\\n+\\n+Tests: pytest -q\\n" : "# fetcher\\n\\nTests: pytest -q\\n" }] } } });
           }
           // The window's own tools (the owner's decision 5): the agent reads the terminal and the preview's console.
           if (asked.includes("with the terminal")) {

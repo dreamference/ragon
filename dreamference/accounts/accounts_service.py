@@ -2,9 +2,9 @@
 
 A small HTTP/1.0 server around `AccountsOauth`, run with
 `python -m dreamference.accounts.accounts_service`. It binds loopback only; the gate on port 8000
-forwards the auth routes to it. Requests are served one at a time, which also bounds the memory
-argon2 takes. A log line names the method, the path without its query and
-the status, never a body or a header.
+forwards the auth routes to it. Account operations run one at a time, which bounds the memory
+argon2 takes. Other requests run while a company callback waits on its provider.
+A log line names the method, the path without its query and the status, never a body or a header.
 """
 
 import argparse
@@ -13,18 +13,25 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Event, Thread
 from typing import Any, Final
 
+from dreamference import toml_reader
+from dreamference.accounts.accounts_enterprise_flow import CALLBACK_PATH
 from dreamference.accounts.accounts_enterprise_recheck_runner import AccountsEnterpriseRecheckRunner
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_jwt import KEY_FILE, AccountsJwt
 from dreamference.accounts.accounts_key_set import AccountsKeySet
-from dreamference.accounts.accounts_oauth import AccountsOauth
+from dreamference.accounts.accounts_oauth import GET, POST, AccountsOauth
+from dreamference.accounts.accounts_parallel_server import AccountsParallelServer
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.dreamference_config import DreamferenceConfig
 from dreamference.config.ports import ACCOUNTS_PORT, DEFAULT_MODEL_PORT
 from dreamference.node.node_identity import NodeIdentity
 
@@ -33,11 +40,18 @@ MAX_BODY: Final[int] = 64 * 1024
 REQUEST_TIMEOUT_S: Final[float] = 10.0
 METHOD_HEAD: Final[str] = "HEAD"
 CHUNKED: Final[str] = "chunked"
+# The node's air-gap level, for the gate, whose container cannot read it. The gate forwards a fixed
+# list of paths and this is none of them, so only a program on the node itself can ask.
+LEVEL_PATH: Final[str] = "/internal/airgap-level"
 CONTENT_TYPE_LOWER: Final[str] = "content-type"
 # The user unit `server start` keeps running (specs/DREAMFERENCE_AUTH.md §9): nothing else starts
 # the service, and a gate whose info says `accounts` must have it behind its sign-in routes.
 UNIT: Final[str] = "ragon-accounts.service"
 SYSTEMCTL_TIMEOUT_S: Final[float] = 30.0
+# A secondary whose primary is not advertised looks again after this long, then twice as long each
+# time, at most this long (tracker #1555: exiting instead made systemd restart it without end).
+PRIMARY_FIRST_PAUSE_S: Final[float] = 5.0
+PRIMARY_LONGEST_PAUSE_S: Final[float] = 300.0
 
 
 class AccountsService:
@@ -47,6 +61,18 @@ class AccountsService:
     def issuer(cls, primary_name: str) -> str:
         """The primary's issuer URL, `https://<primary>.local:8000`."""
         return f"https://{primary_name}.local:{DEFAULT_MODEL_PORT}"
+
+    @classmethod
+    def shared_throttle_enabled(cls, path: Path | None = None) -> bool:
+        """Reads the default-off password throttle switch from the primary operator's config."""
+        try:
+            settings = toml_reader.loads(
+                (path or ConfigPathResolver.user_path()).read_text(encoding="utf-8-sig")
+            )
+        except (OSError, UnicodeError, toml_reader.TOMLDecodeError):
+            return False
+        accounts = settings.get("accounts")
+        return isinstance(accounts, dict) and accounts.get("shared_throttle") is True
 
     @classmethod
     def build(cls, store: AccountsStore, key_path: Path | None = None) -> AccountsOauth:
@@ -70,7 +96,16 @@ class AccountsService:
         AccountsKeySet.ensure_envelope(signer.key_path)  # before any rollover can change the key
         signer.keyset.journal = store.audit_sink
         signer.keyset.members = AccountsKeyAdmin.paired_members
-        return AccountsOauth(store, signer, log=cls.log, on_first=lambda: cls.first_account(store))
+        service = AccountsOauth(
+            store,
+            signer,
+            log=cls.log,
+            on_first=lambda: cls.first_account(store),
+            shared_throttle=cls.shared_throttle_enabled(),
+        )
+        # An approval that a stop cut off from its audit line still gets it.
+        service.pairing.record_approvals()
+        return service
 
     @classmethod
     def first_account(cls, store: AccountsStore) -> None:
@@ -94,6 +129,18 @@ class AccountsService:
                 cls.log(f"service key written to {ServiceKey.path()}")
         except (AccountsError, OSError) as error:
             cls.log(f"no service key: {error}")
+
+    @classmethod
+    def undo_cut_off_update(cls) -> None:
+        """At start on any node: an Admin update a restart cut off is undone (ADMIN_UI RQ-30.2)."""
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+
+        try:
+            done = AdminUpdatePowerActions.undo_cut_off_update()
+        except Exception as error:  # noqa: BLE001 - sign-in starts whatever an update left
+            done = f"a cut-off update could not be undone: {error}"
+        if done:
+            cls.log(done)
 
     # ----- the user unit -----------------------------------------------------------------
 
@@ -192,6 +239,37 @@ class AccountsService:
         return cls.systemctl("try-restart", UNIT) == 0
 
     @classmethod
+    def pause(cls, note: Path) -> bool:
+        """Stops a running service for as long as its files are moved; `resume` starts it again.
+
+        Args:
+            note: The file that says so, made before the stop: it outlives a killed command.
+
+        Returns:
+            bool: Whether it ran.
+
+        Raises:
+            OSError: When it runs and did not stop: its files must stay where they are.
+        """
+        if shutil.which("systemctl") is None or not (cls.unit_dir() / UNIT).is_file():
+            return False
+        if cls.systemctl("is-active", "--quiet", UNIT) != 0:
+            return False
+        note.touch()
+        if cls.systemctl("stop", UNIT) != 0:
+            note.unlink()
+            raise OSError(f"the accounts service did not stop: systemctl --user stop {UNIT}")
+        return True
+
+    @classmethod
+    def resume(cls) -> bool:
+        """Starts the service that `pause` stopped, in the role this node has now."""
+        started = cls.systemctl("start", UNIT) == 0
+        if not started:
+            print(f"⚠️  The accounts service did not start: systemctl --user status {UNIT}")  # noqa: T201
+        return started
+
+    @classmethod
     def stop(cls) -> bool:
         """Stops and disables the unit, as `server stop` stops the gate it answers behind.
 
@@ -211,14 +289,15 @@ class AccountsService:
         """Builds the secondary's handler for the pinned primary (§7).
 
         Args:
-            primary_url: The primary's gate; found from its advertisement when None.
+            primary_url: The primary's gate; found from its advertisement when None, waiting for
+                as long as it takes to appear.
             ca_file: The primary's pinned CA; `~/.ragon/nodes/<id>/ca.pem` when it exists.
 
         Returns:
             AccountsSecondary: The handler.
 
         Raises:
-            SystemExit: No primary is pinned, or its advertisement is not on the network.
+            SystemExit: No primary is pinned and no URL is given.
         """
         from dreamference.node.node_settings import NodeSettings
 
@@ -226,9 +305,7 @@ class AccountsService:
         if primary_url is None:
             if node_id is None:
                 raise SystemExit("No primary is pinned: run `ragon-admin node primary <node id>`.")
-            primary_url = AccountsSecondary.find_primary(node_id)
-            if primary_url is None:
-                raise SystemExit(f"The primary {node_id} is not advertised on this network.")
+            primary_url = cls.await_primary(node_id)
         if ca_file is None and node_id:
             pinned = AccountsSecondary.ca_path(node_id)
             ca_file = pinned if pinned.is_file() else None
@@ -238,6 +315,22 @@ class AccountsService:
                 " again while it is up"
             )
         return AccountsSecondary(primary_url, ca_file)
+
+    @classmethod
+    def await_primary(cls, node_id: str) -> str:
+        """The pinned primary's gate URL, looked for until it is advertised, with growing pauses."""
+        pause = PRIMARY_FIRST_PAUSE_S
+        said = 0.0
+        while (url := AccountsSecondary.find_primary(node_id)) is None:
+            if pause != said:  # once per new pause: the longest one says it once
+                cls.log(
+                    f"The primary {node_id} is not advertised on this network:"
+                    f" looking again in {pause:.0f} s"
+                )
+                said = pause
+            time.sleep(pause)
+            pause = min(pause * 2, PRIMARY_LONGEST_PAUSE_S)
+        return url
 
     @staticmethod
     def log(line: str) -> None:
@@ -301,17 +394,56 @@ class AccountsService:
             return AccountsOauth.api_error(413, "body_too_large", "The body is too large.")
         body = request.rfile.read(length) if length else b""
         try:
-            return oauth.handle(request.command, request.path, headers, body)
+            return cls._routed(oauth, request, headers, body)
         except Exception as error:  # noqa: BLE001 - one answer for anything unexpected
             cls.log(f"internal error: {type(error).__name__}")
             return AccountsOauth.api_error(500, "server_error", "The accounts service failed.")
+
+    @classmethod
+    def _routed(
+        cls,
+        oauth: "AccountsOauth | AccountsSecondary",
+        request: BaseHTTPRequestHandler,
+        headers: dict[str, str],
+        body: bytes,
+    ) -> tuple[int, dict[str, str], dict[str, Any]]:
+        """The answer of the node itself for its air-gap level, else of the handler."""
+        if urllib.parse.urlsplit(request.path).path == LEVEL_PATH:
+            # Before the handler: a secondary answers for itself, never with its primary's level.
+            if request.command != GET:
+                return AccountsOauth.api_error(405, "method_not_allowed", "Method not allowed.")
+            return 200, {}, {"level": DreamferenceConfig.resolve_airgapped_level()}
+        if isinstance(request.server, AccountsParallelServer):
+            return cls._parallel_answer(oauth, request, headers, body, request.server)
+        return oauth.handle(request.command, request.path, headers, body)
+
+    @staticmethod
+    def _parallel_answer(
+        oauth: "AccountsOauth | AccountsSecondary",
+        request: BaseHTTPRequestHandler,
+        headers: dict[str, str],
+        body: bytes,
+        server: AccountsParallelServer,
+    ) -> tuple[int, dict[str, str], dict[str, Any]]:
+        route = urllib.parse.urlsplit(request.path).path.rstrip("/")
+        with server.account_request(
+            callback=request.command == POST and route == CALLBACK_PATH
+        ) as admitted:
+            if not admitted:
+                return AccountsOauth.api_error(
+                    503, "provider_busy", "Company sign-in is busy. Start again shortly."
+                )
+            return oauth.handle(request.command, request.path, headers, body)
 
     @classmethod
     def server(
         cls, oauth: "AccountsOauth | AccountsSecondary", port: int = ACCOUNTS_PORT
     ) -> HTTPServer:
         """An HTTP server on 127.0.0.1:`port`, not yet serving (port 0 picks one)."""
-        return HTTPServer((LISTEN_HOST, port), cls.handler_class(oauth))
+        handler = cls.handler_class(oauth)
+        if isinstance(oauth, AccountsOauth):
+            return AccountsParallelServer((LISTEN_HOST, port), handler)
+        return HTTPServer((LISTEN_HOST, port), handler)
 
     @classmethod
     def main(cls, argv: list[str] | None = None) -> int:
@@ -321,7 +453,7 @@ class AccountsService:
             argv: The arguments; defaults to the command line.
 
         Returns:
-            int: The exit status.
+            int: The exit status; 1 when its accounts are not in their place (systemd tries again).
         """
         parser = argparse.ArgumentParser(prog="dreamference.accounts.accounts_service")
         parser.add_argument("--port", type=int, default=ACCOUNTS_PORT, help="The port to listen on")
@@ -332,8 +464,17 @@ class AccountsService:
         )
         parser.add_argument("--primary-url", default=None, help="the pinned primary's gate")
         args = parser.parse_args(argv)
+        from dreamference.node.cluster_archive import ClusterArchive
+        from dreamference.node.cluster_archive_error import ClusterArchiveError
         from dreamference.node.node_settings import NodeSettings
 
+        if args.store is None:
+            try:
+                ClusterArchive.before_service()
+            except (ClusterArchiveError, OSError) as error:
+                cls.log(f"the accounts service does not start: {error}")
+                return 1
+            cls.undo_cut_off_update()
         # The pin decides, not only the flag: a unit written before `node primary` must not
         # answer sign-ins from a local store a secondary never keeps (§7).
         if args.secondary or (args.store is None and NodeSettings.pinned_primary()):
@@ -347,10 +488,21 @@ class AccountsService:
             AccountsEnterpriseRecheckRunner(oauth.store, cls.log).start()
             oauth.control_watch.start_sweeper(cls.log)
         httpd = cls.server(oauth, args.port)
-        cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
-        with contextlib.suppress(KeyboardInterrupt):
-            httpd.serve_forever()
-        httpd.server_close()
+        stop_feedback = Event()
+        try:
+            if isinstance(oauth, AccountsOauth):
+                Thread(
+                    target=oauth.remote_policy.feedback.sweep_until_stopped,
+                    args=(stop_feedback, cls.log),
+                    name="feedback-retention",
+                    daemon=True,
+                ).start()
+            cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
+            with contextlib.suppress(KeyboardInterrupt):
+                httpd.serve_forever()
+        finally:
+            stop_feedback.set()
+            httpd.server_close()
         return 0
 
 

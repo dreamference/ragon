@@ -8,7 +8,11 @@ real loopback WebSocket into `ModelGateControl`, the accounts service replaced b
 import asyncio
 import base64
 import json
+import re
 import threading
+from pathlib import Path
+
+import pytest
 
 from dreamference.vllm_server import model_gate_control as control_module
 from dreamference.vllm_server import model_gate_router as router
@@ -17,6 +21,7 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 ENROLL = "/backend-api/wham/remote/control/server/enroll"
 PEOPLE = {
     "tok-owner": {"sub": "u-owner", "name": "owner", "role": "user"},
+    "tok-device": {"sub": "u-owner", "name": "owner", "role": "user"},
     "tok-admin": {"sub": "u-admin", "name": "admin", "role": "admin"},
     "tok-other": {"sub": "u-other", "name": "other", "role": "user"},
 }
@@ -102,7 +107,7 @@ class Host:
                 )
 
 
-async def world():
+async def world(*, desktop=False):
     accounts = Accounts()
     control = control_module.ModelGateControl(
         ("127.0.0.1", 9), accounts.fetch, ModelGateService.respond, lambda _line: None
@@ -113,8 +118,9 @@ async def world():
         (b"x-codex-installation-id", b"inst-1"),
     ]
     body = {"name": "laptop", "os": "linux", "arch": "a", "app_server_version": "v"}
+    enroll_path = control_module.DESKTOP_SERVER_PATH + "/enroll" if desktop else ENROLL
     status, enrolled = await control.hosts.handle(
-        "POST", ENROLL, headers, json.dumps({**body, "installation_id": "inst-1"}).encode()
+        "POST", enroll_path, headers, json.dumps({**body, "installation_id": "inst-1"}).encode()
     )
     assert status == 200, enrolled
     host = Host(control)
@@ -144,12 +150,15 @@ async def world():
 
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
+    host.enrolled = enrolled
     return control, accounts, host, record, server, port
 
 
-async def attach(port, bearer, watch=None):
+async def attach(port, bearer, watch=None, *, paired_client=None):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     extra = f"Ragon-Watch: {watch}\r\n" if watch else ""
+    if paired_client is not None:
+        extra += f"Ragon-Paired-Client: {paired_client}\r\n"
     writer.write(
         (
             "GET / HTTP/1.1\r\nHost: gate\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -164,11 +173,13 @@ async def attach(port, bearer, watch=None):
     return status, head, router.WsLink(reader, writer, server_side=False)
 
 
-async def http(port, method, path, bearer=None):
+async def http(port, method, path, bearer=None, *, body=None):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     auth = f"Authorization: Bearer {bearer}\r\n" if bearer else ""
+    payload = json.dumps(body).encode() if body is not None else b""
     writer.write(
-        f"{method} {path} HTTP/1.1\r\nHost: gate\r\n{auth}Content-Length: 0\r\n\r\n".encode()
+        f"{method} {path} HTTP/1.1\r\nHost: gate\r\n{auth}Content-Length: {len(payload)}\r\n\r\n".encode()
+        + payload
     )
     raw = await asyncio.wait_for(reader.read(), 2)
     writer.close()
@@ -180,9 +191,9 @@ async def recv(link):
     return await asyncio.wait_for(link.recv(), 2)
 
 
-def run(body):
+def run(body, *, desktop=False):
     async def main():
-        made = await world()
+        made = await world(desktop=desktop)
         try:
             await body(*made)
         finally:
@@ -209,6 +220,30 @@ def test_the_owner_drives_their_linked_host_through_the_front_door():
         )
         assert {"id": 1, "result": {"m": "turn/start"}} in (first, second)
         assert accounts.posts == []  # a drive writes no watch line
+
+    run(body)
+
+
+def test_a_new_controller_gets_the_paired_host_with_the_fewest_streams():
+    async def body(control, accounts, host, record, server, port):
+        owner = control_module.RelayAccount("u-owner", "owner")
+        listed = {"name": "desk", "os": "linux", "arch": "a", "app_server_version": "v"}
+        enrolled = control.hosts.enroll(owner, "inst-2", {**listed, "installation_id": "inst-2"})
+        other = control.hosts.hosts[enrolled["server_id"]]
+        desk = Host(control)
+        host.tasks.append(asyncio.create_task(control.hub.serve_host(other, desk, [])))
+        await asyncio.sleep(0)  # serve_host registers the socket before its first read
+        for row in (record, other):
+            code = control.hosts.pair(row, {})["pairing_code"]
+            control.hosts.claim(owner, {"pairing_code": code})
+        for busy, free in ((record, other), (other, record)):
+            # The busier host was seen last, so the tie-breaker alone would choose it.
+            busy.last_seen, free.last_seen = 200.0, 100.0
+            links = [control.hub.open_stream(row, owner.sub, "drive") for row in (busy, busy, free)]
+            assert control.paired_target(owner.sub)[0] is free
+            for link in links:
+                await link.close()
+            assert control.paired_target(owner.sub)[0] is busy  # equal again: seen last wins
 
     run(body)
 
@@ -302,6 +337,78 @@ def test_the_owner_naming_their_own_host_drives_it():
         answers = [await recv(link), await recv(link)]
         assert {"id": 2, "result": {"m": "turn/start"}} in answers
         assert accounts.posts == []
+
+    run(body)
+
+
+class BrokenWriter:
+    """A controller whose connection is lost while the gate answers its upgrade."""
+
+    def __init__(self, error):
+        self.error = error
+        self.closed = False
+
+    def write(self, data):
+        pass
+
+    async def drain(self):
+        raise self.error
+
+    def close(self):
+        self.closed = True
+
+
+def told_closed(host):
+    """Records what the gate sends the host from now on, for the `client_closed` it owes it."""
+    sent = []
+    real = host.send
+
+    async def send(message):
+        sent.append(message["type"])
+        await real(message)
+
+    host.send = send
+    return sent
+
+
+@pytest.mark.parametrize("key", [True, False])
+@pytest.mark.parametrize("error", [ConnectionResetError, asyncio.CancelledError])
+def test_an_upgrade_that_cannot_be_answered_frees_its_place_on_the_host(error, key):
+    async def body(control, accounts, host, record, server, port):
+        sent = told_closed(host)
+        headers = [(b"authorization", b"Bearer tok-owner")]
+        if key:
+            headers.append((b"sec-websocket-key", b"dGhlIHNhbXBsZSBub25jZQ=="))
+        writer = BrokenWriter(error())
+        with pytest.raises(error):
+            await control.attach(asyncio.StreamReader(), writer, headers, ("cli", "127.0.0.1"))
+        assert control.hub.streams[record.server_id] == {}
+        assert sent == ["client_closed"]
+
+    run(body)
+
+
+def test_a_cancelled_attach_frees_its_place_on_the_host_and_closes_the_controller():
+    async def body(control, accounts, host, record, server, port):
+        sent = told_closed(host)
+        attached = []
+        real = control.attach
+
+        async def noted(*args):
+            attached.append(asyncio.current_task())
+            return await real(*args)
+
+        control.attach = noted
+        status, _, client = await attach(port, "tok-owner")
+        assert status == 101
+        await client.send({"id": 1, "method": "thread/list"})
+        assert (await recv(client))["id"] == 1
+        assert len(control.hub.streams[record.server_id]) == 1
+        attached[0].cancel()
+        assert await recv(client) is None, "the controller's socket was left open"
+        await asyncio.gather(*attached, return_exceptions=True)
+        assert control.hub.streams[record.server_id] == {}
+        assert sent[-1] == "client_closed"
 
     run(body)
 
@@ -442,3 +549,155 @@ def test_the_watch_routes_over_the_real_accounts_service(tmp_path):
         lines[1]["inputs"]["threads"] == ["th-1"]
         and lines[1]["inputs"]["owner"] == owner["user_id"]
     )
+
+
+def test_desktop_requires_its_paired_device_credential_and_revokes_the_live_stream():
+    async def body(control, accounts, host, record, server, port):
+        pair_route = control_module.DESKTOP_SERVER_PATH + "/pair"
+        claim_route = control_module.relay.CLAIM_PATH
+        environment_url = (
+            control_module.relay.DESKTOP_PREFIX + f"environments/{record.environment_id}/clients"
+        )
+        assert (await attach(port, "tok-device"))[0] == 418  # no default desktop attach
+        assert (await attach(port, "tok-device", watch=record.server_id))[0] == 403
+        assert (
+            await http(
+                port,
+                "POST",
+                ENROLL.replace("/enroll", "/pair"),
+                host.enrolled["remote_control_token"],
+                body={"manual_code": True},
+            )
+        )[0] == 404
+
+        status, pair = await http(
+            port,
+            "POST",
+            pair_route,
+            host.enrolled["remote_control_token"],
+            body={"manual_code": True},
+        )
+        assert status == 200
+        code = {"manual_pairing_code": pair["manual_pairing_code"], "display_name": "Test device"}
+        assert (await http(port, "POST", claim_route, "tok-other", body=code))[0] == 404
+        status, device = await http(port, "POST", claim_route, "tok-device", body=code)
+        assert status == 200
+        status, paired = await http(
+            port, "POST", pair_route + "/status", host.enrolled["remote_control_token"], body=code
+        )
+        assert (status, paired) == (200, {"claimed": True})
+        status, devices = await http(port, "GET", environment_url, "tok-owner")
+        assert status == 200
+        assert [(d["client_id"], d["display_name"]) for d in devices["items"]] == [
+            (device["client_id"], "Test device"),
+        ]
+        assert device["client_token"] not in json.dumps(devices)
+        assert (await attach(port, "tok-device", paired_client=device["client_id"]))[0] == 403
+        assert (await attach(port, "tok-other", paired_client=device["client_token"]))[0] == 403
+
+        status, _, client = await attach(port, "tok-device", paired_client=device["client_token"])
+        assert status == 101
+        await client.send({"id": 1, "method": "thread/list", "params": {}})
+        assert await recv(client) == {"id": 1, "result": {"m": "thread/list"}}
+        await client.send({"id": 2, "method": "remoteControl/pairing/start", "params": {}})
+        assert (await recv(client))["error"]["code"] == -32600
+        assert all(m.get("method") != "remoteControl/pairing/start" for m in host.seen)
+
+        assert (
+            await http(port, "DELETE", environment_url + "/" + device["client_id"], "tok-owner")
+        )[0] == 200
+        assert await recv(client) is None
+        assert (await attach(port, "tok-device", paired_client=device["client_token"]))[0] == 403
+        # Leaving the device header out is no way back in: not by naming the host, not by default.
+        for bearer in ("tok-device", "tok-owner"):
+            assert (await attach(port, bearer, watch=record.server_id))[0] == 403
+            assert (await attach(port, bearer))[0] == 418
+        assert (await http(port, "GET", environment_url, "tok-owner"))[1]["items"] == []
+
+    run(body, desktop=True)
+
+
+def test_disabling_the_desktop_disconnects_a_paired_device_and_a_stopped_host_refuses_it():
+    async def body(control, accounts, host, record, server, port):
+        pair = control.hosts.pair(record, {"manual_code": True})
+        signed_in_device = await control.identify("tok-device")
+        device = control.hosts.claim(
+            signed_in_device, {"manual_pairing_code": pair["manual_pairing_code"]}
+        )
+        status, _, client = await attach(port, "tok-device", paired_client=device["client_token"])
+        assert status == 101
+        unclaimed = control.hosts.pair(record, {"manual_code": True})
+        await host.close()
+        await host.tasks[0]
+        assert await recv(client) is None
+        assert (await attach(port, "tok-device", paired_client=device["client_token"]))[0] == 403
+        assert (
+            await http(
+                port,
+                "POST",
+                control_module.relay.CLAIM_PATH,
+                "tok-device",
+                body={"manual_pairing_code": unclaimed["manual_pairing_code"]},
+            )
+        )[0] == 404
+
+    run(body, desktop=True)
+
+
+def test_the_desktop_accepts_every_manual_code_the_relay_issues():
+    source = Path(__file__).resolve().parents[1] / "desktop/electron/src/remote-sessions.ts"
+    pattern = re.search(r"^export const PAIRING_CODE = /(.+)/i;$", source.read_text(), re.M)
+    assert pattern is not None
+    accepted = re.compile(pattern[1], re.IGNORECASE)
+
+    async def body(control, accounts, host, record, server, port):
+        digits = 0
+        for _ in range(200):
+            code = control.hosts.pair(record, {"manual_code": True})["manual_pairing_code"]
+            digits += any(ch.isdigit() for ch in code)
+            # The desktop drops spaces and dashes before the match, as the relay's lookup does.
+            assert accepted.fullmatch(re.sub(r"[\s-]", "", code)), code
+        assert digits
+
+    run(body, desktop=True)
+
+
+@pytest.mark.parametrize(
+    ("body", "ends", "expected"),
+    [
+        (b'{"ok": true}', True, (200, {"ok": True})),
+        (b"[" * 60_000, True, (200, None)),
+        (b"x" * control_module.MAX_BODY, False, "too large"),
+    ],
+    ids=["small", "too-deep", "endless"],
+)
+def test_a_watch_answer_is_read_to_a_limit_and_never_raises_on_its_json(
+    monkeypatch, body, ends, expected
+):
+    monkeypatch.setattr(control_module, "ACCOUNTS_TIMEOUT_S", 1.0)
+
+    async def main():
+        done = asyncio.Event()
+
+        async def serve(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body)
+            if not ends:
+                await done.wait()  # an answer over the limit is refused before its end
+            writer.close()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        control = control_module.ModelGateControl(
+            server.sockets[0].getsockname(), None, None, lambda _line: None
+        )
+        try:
+            if isinstance(expected, str):
+                with pytest.raises(OSError, match=expected):
+                    await control.post("/ragon/v1/control/watch", {})
+            else:
+                assert await control.post("/ragon/v1/control/watch", {}) == expected
+        finally:
+            done.set()
+            server.close()
+
+    asyncio.run(main())

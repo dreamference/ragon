@@ -318,10 +318,12 @@ fn serve_stdio() -> io::Result<()> {
     let home = ragon_airgapped::codex_home()
         .ok_or_else(|| io::Error::other("could not resolve CODEX_HOME"))?;
     let requirements = system_requirements_file();
-    let enabled = || BrowserConfig::load(&home, &requirements).map(|config| config.enabled());
-    enabled()?;
     // BR-2: a run with nobody to answer and the marker set by the runner browses read-only.
     let unattended = crate::unattended::is_on(|name| std::env::var_os(name));
+    // BR-8: the server of a phone bridge's thread on the shared app-server.
+    let phone = crate::phone::Phone::from_env(|name| std::env::var_os(name), &home);
+    let enabled = || browser_enabled(&home, &requirements, unattended, phone.is_some());
+    enabled()?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let dispatcher = std::sync::Arc::new(
@@ -346,7 +348,9 @@ fn serve_stdio() -> io::Result<()> {
                 DEFAULT_TIMEOUT,
                 enabled,
                 unattended,
-                dispatch_session(home.clone(), requirements.clone(), dispatcher),
+                phone.clone(),
+                // Nor may a phone's turn use the Firefox on this computer: nobody is at it.
+                local_dispatch(home.clone(), requirements.clone(), dispatcher, unattended || phone.is_some()),
             );
             drop(stop);
             result
@@ -360,12 +364,35 @@ fn serve_stdio() -> io::Result<()> {
         DEFAULT_TIMEOUT,
         enabled,
         unattended,
+        phone.clone(),
         |name, _arguments, _call| ToolOutput::error(format!("{name} is not implemented yet.")),
     );
     #[cfg(not(unix))]
     run_messages(io::stdin().lock(), io::stdout().lock(), enabled, |name, params| {
         unavailable_tool(name, &params["arguments"], unattended)
     })
+}
+
+/// Whether the browser tools are on; an unattended run needs `[features] bridge_browser` as well,
+/// and a phone's thread `[features] remote_browser_approvals`.
+fn browser_enabled(home: &std::path::Path, requirements: &std::path::Path, unattended: bool, phone: bool) -> io::Result<bool> {
+    let config = BrowserConfig::load(home, requirements)?;
+    Ok(config.enabled()
+        && (!unattended || config.bridge_browser_enabled())
+        && (!phone || config.remote_browser_approvals()))
+}
+
+/// The stdio server's dispatcher: a Firefox paired on this computer (BX1), then the native
+/// browser. A run with nobody to answer has no Firefox route at all.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn local_dispatch<W: Write>(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+    dispatcher: std::sync::Arc<crate::read_tools::BrowserDispatcher>,
+    unattended: bool,
+) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
+    let firefox = (!unattended).then(|| crate::ext_pair::ExtensionRoute::new(home.clone(), requirements.clone()));
+    dispatch_with_firefox(home, requirements, dispatcher, firefox)
 }
 
 /// The attach route's tool dispatcher, shared by the local server and the reverse channel.
@@ -384,6 +411,16 @@ pub(crate) fn dispatch_session<W: Write>(
     requirements: std::path::PathBuf,
     dispatcher: std::sync::Arc<crate::read_tools::BrowserDispatcher>,
 ) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
+    dispatch_with_firefox(home, requirements, dispatcher, None)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn dispatch_with_firefox<W: Write>(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+    dispatcher: std::sync::Arc<crate::read_tools::BrowserDispatcher>,
+    firefox: Option<crate::ext_pair::ExtensionRoute>,
+) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
     let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
         crate::mutations::MutationGate::with_origin_gate(home.clone(), requirements.clone(), dispatcher.shared_origin_gate()),
     );
@@ -394,13 +431,28 @@ pub(crate) fn dispatch_session<W: Write>(
         dispatcher.prepare_call(call);
         // Read at each call, as `browser_use` is; an unreadable config leaves the lines off.
         let summaries = BrowserConfig::load(&home, &requirements).is_ok_and(|config| config.summaries_enabled());
+        if let Some(route) = &firefox
+            && let Some(output) = route.dispatch(dispatcher.gate(), name, arguments, call)
+        {
+            // Switched on during the call: what the page said is not passed on.
+            if let Some(refusal) = dispatcher.refuse_airgapped_users_browser(call) {
+                return refusal;
+            }
+            let browser = summaries.then_some("your Firefox");
+            return crate::summary::with_summary_lines(output, browser, None, name, arguments, None);
+        }
+        // Settles which browser this call gets, so that only a later switch counts below.
+        let switches = match dispatcher.settle_airgap(call) {
+            Ok(switches) => switches,
+            Err(refusal) => return refusal,
+        };
         let before = summaries.then(|| call_place(&dispatcher));
         let output = dispatcher
             .dispatch_read_tool_with_summaries(name, arguments, call, summaries)
             .or_else(|| act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call))
             .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")));
         // Switched on during the call: its browser is gone, so its own error would mislead.
-        if let Some(refusal) = dispatcher.airgap_refusal() {
+        if let Some(refusal) = dispatcher.airgap_refusal_since(switches) {
             return refusal;
         }
         match before {
@@ -430,10 +482,14 @@ pub fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some("pair") => crate::ext_pair::run_pair(&args[1..], &mut io::stdout(), &mut io::stderr()),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some("status") => crate::status::run(&args[1..]),
         #[cfg(unix)]
         Some("turn-ended") if args.len() == 2 => turn::run_hook(&args[1]),
         _ => {
-            eprintln!("usage: ragon browser <serve|clear>");
+            eprintln!("usage: ragon browser <serve|pair|status|clear>");
             2
         }
     }
@@ -487,7 +543,24 @@ where
     W: Write + Send,
     F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
 {
-    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), false, dispatch)
+    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), false, None, dispatch)
+}
+
+/// [`run_with_elicitor`] for a phone bridge's thread (BR-8).
+#[cfg(unix)]
+pub fn run_for_phone<W, F>(
+    input: impl BufRead,
+    output: W,
+    channel: Option<String>,
+    timeout: Duration,
+    phone: crate::phone::Phone,
+    dispatch: F,
+) -> io::Result<()>
+where
+    W: Write + Send,
+    F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
+{
+    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), false, Some(phone), dispatch)
 }
 
 /// The unattended read-only server loop (BR-2): no turn channel, every approval denied without
@@ -502,10 +575,11 @@ where
     W: Write + Send,
     F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
 {
-    run_with_feature_and_elicitor(input, output, None, DEFAULT_TIMEOUT, || Ok(true), true, dispatch)
+    run_with_feature_and_elicitor(input, output, None, DEFAULT_TIMEOUT, || Ok(true), true, None, dispatch)
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn run_with_feature_and_elicitor<W, E, F>(
     mut input: impl BufRead,
     output: W,
@@ -513,6 +587,7 @@ fn run_with_feature_and_elicitor<W, E, F>(
     timeout: Duration,
     enabled: E,
     unattended: bool,
+    phone: Option<crate::phone::Phone>,
     dispatch: F,
 ) -> io::Result<()>
 where
@@ -521,7 +596,7 @@ where
     F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
 {
     let writer = SharedWriter::new(output);
-    let elicitor = Elicitor::new(timeout);
+    let elicitor = Elicitor::new(timeout).with_phone(phone.clone());
     let mut turns = turn::Session::new(channel);
     let in_flight = AtomicUsize::new(0);
 
@@ -599,6 +674,16 @@ where
                     continue;
                 }
                 let call_scope = CallScope::from_params(&params);
+                if let Some(phone) = &phone
+                    && !phone.turn_runs(call_scope.thread_id.as_deref())
+                {
+                    writer.write_message(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": ToolOutput::error(crate::phone::NOT_FROM_PHONE).to_json(),
+                    }))?;
+                    continue;
+                }
                 let denials = unattended.then(std::sync::Arc::<crate::unattended::Denials>::default);
                 let guard = if let Some(log) = &denials {
                     // BR-2: no turn to watch and nobody to ask. The tool list is checked here,
@@ -824,6 +909,160 @@ mod tests {
         assert_eq!(result["isError"], true);
         assert!(result["_meta"]["ragon/browserDenials"][0].as_str().unwrap().contains("click"));
         assert!(unavailable_tool("browser_click", &json!({}), false).get("_meta").is_none());
+    }
+
+    /// The browser server as its own process, with a home and a stand-in browser of its own.
+    #[cfg(target_os = "linux")]
+    struct Server {
+        child: std::process::Child,
+        replies: std::sync::mpsc::Receiver<Value>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Server {
+        const CHILD: &str = "RAGON_TEST_BROWSER_SERVER";
+
+        /// Runs `test` of this binary again, which must then call [`serve`].
+        fn start(home: &std::path::Path, test: &str, airgapped: &str) -> Self {
+            use std::process::{Command, Stdio};
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture", test])
+                .current_dir(home)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env(Self::CHILD, "1")
+                .env("HOME", home)
+                .env("CODEX_HOME", home)
+                .env(ragon_airgapped::ENV_VAR, airgapped)
+                .env(crate::unattended::LOG_ENV, home.join("unattended.log"))
+                .env("RAGON_BROWSER_EXECUTABLE", home.join("chromium"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let output = io::BufReader::new(child.stdout.take().unwrap());
+            let (sender, replies) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                // The test harness writes its own words into the same stream, also before a reply.
+                for line in output.lines().map_while(Result::ok) {
+                    let reply = line
+                        .find("{\"")
+                        .and_then(|at| serde_json::from_str(&line[at..]).ok());
+                    if reply.is_some_and(|reply| sender.send(reply).is_err()) {
+                        break;
+                    }
+                }
+            });
+            Self { child, replies }
+        }
+
+        /// The whole reply to one `browser_open`.
+        fn open(&mut self) -> Value {
+            let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "browser_open", "arguments": {"url": "http://127.0.0.1:9/"}}});
+            writeln!(self.child.stdin.as_mut().unwrap(), "{call}").unwrap();
+            self.replies
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the server gave no reply")
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Server {
+        fn drop(&mut self) {
+            drop(self.child.stdin.take());
+            let _ = self.child.wait();
+        }
+    }
+
+    /// Tracker #784: a value of the switch that is no boolean counts as off, for a running server
+    /// and for one that starts with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_damaged_airgap_layers_switch_stops_no_call_and_no_start() {
+        use std::os::unix::fs::PermissionsExt;
+        const TEST: &str = "mcp::tests::a_damaged_airgap_layers_switch_stops_no_call_and_no_start";
+        if std::env::var_os(Server::CHILD).is_some() {
+            assert_eq!(serve(), 0);
+            return;
+        }
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(home, private.clone()).unwrap();
+        std::fs::write(home.join("chromium"), crate::clean::ANSWERING_BROWSER).unwrap();
+        std::fs::set_permissions(home.join("chromium"), private).unwrap();
+        let configure = |line: &str| {
+            let config = format!("[features]\nbridge_browser = true\n{line}\n");
+            std::fs::write(home.join("config.toml"), config).unwrap();
+        };
+        configure("");
+        let mut running = Server::start(home, TEST, "off");
+        // The first reply of a server says once more than the later ones.
+        let (first, later) = (running.open(), running.open());
+        assert!(later["result"].is_object(), "{later}");
+        assert!(
+            home.join("chromium-launches").exists(),
+            "no browser was started: {first}"
+        );
+        for value in ["\"false\"", "\"true\"", "1", "[]"] {
+            configure(&format!("browser_airgap_layers = {value}"));
+            assert_eq!(running.open(), later, "a running server, {value}");
+        }
+        drop(running);
+        configure("browser_airgap_layers = \"false\"");
+        assert_eq!(
+            Server::start(home, TEST, "off").open(),
+            first,
+            "a server started with it"
+        );
+        let refused = Server::start(home, TEST, "on").open();
+        let text = refused["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            text.contains(crate::read_tools::AIRGAPPED_REFUSAL),
+            "{refused}"
+        );
+        // Every other setting is still checked.
+        configure("browser_use = \"true\"");
+        assert!(browser_enabled(home, &home.join("requirements.toml"), true, false).is_err());
+    }
+
+    #[test]
+    fn a_phones_thread_browses_only_with_remote_browser_approvals_on() {
+        let home = tempfile::tempdir().unwrap();
+        let requirements = home.path().join("requirements.toml");
+        let config = home.path().join("config.toml");
+        let on = || browser_enabled(home.path(), &requirements, false, true).unwrap();
+        assert!(!on(), "off by default");
+        std::fs::write(&config, "[features]\nbridge_browser = true\n").unwrap();
+        assert!(!on(), "the automations' switch is another one");
+        std::fs::write(&config, "[features]\nremote_browser_approvals = true\n").unwrap();
+        assert!(on());
+        std::fs::write(&requirements, "[features]\nremote_browser_approvals = false\n").unwrap();
+        assert!(!on(), "requirements forbid it");
+        std::fs::write(&requirements, "").unwrap();
+        std::fs::write(&config, "[features]\nremote_browser_approvals = true\nbrowser_use = false\n").unwrap();
+        assert!(!on());
+    }
+
+    #[test]
+    fn an_unattended_run_browses_only_with_bridge_browser_on() {
+        let home = tempfile::tempdir().unwrap();
+        let requirements = home.path().join("requirements.toml");
+        let config = home.path().join("config.toml");
+        let on = |unattended| browser_enabled(home.path(), &requirements, unattended, false).unwrap();
+        assert!(on(false) && !on(true), "off by default");
+        std::fs::write(&config, "[features]\nbridge_browser = false\n").unwrap();
+        assert!(on(false) && !on(true));
+        std::fs::write(&config, "[features]\nbridge_browser = true\n").unwrap();
+        assert!(on(false) && on(true));
+        std::fs::write(&config, "[features]\nbrowser_use = false\nbridge_browser = true\n").unwrap();
+        assert!(!on(false) && !on(true));
+        std::fs::write(&config, "[features]\nbridge_browser = true\n").unwrap();
+        std::fs::write(&requirements, "[feature_requirements]\nbridge_browser = false\n").unwrap();
+        assert!(on(false) && !on(true), "requirements can forbid it");
     }
 
     fn ask(lines: &[Value]) -> Vec<Value> {

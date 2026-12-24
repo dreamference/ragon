@@ -1,7 +1,7 @@
 //! Reading, navigation, tab, screenshot, console, and close tools (`BU8`, spec §§4.2–4.3, 5.4, 8.1, 10).
 
 use crate::choice::{LazyBrowserRuntime, Seams, Situation};
-use crate::clean::{CleanBrowser, KillSwitch, Mode, open_browser_home, owned_dir};
+use crate::clean::{Allowed, CleanBrowser, KillSwitch, Mode, open_browser_home, owned_dir};
 use crate::config::BrowserConfig;
 use crate::devtools::DevToolsPipe;
 use crate::elicit::NEEDS_APPROVAL_MESSAGE;
@@ -224,6 +224,13 @@ pub trait NavigationGate: Send + Sync {
     ) -> Result<(), ToolOutput> {
         Err(ToolOutput::error(crate::downloads::DOWNLOAD_NEEDS_APPROVAL))
     }
+
+    /// Whether `target` is allowed right now without asking anyone: current policy, live grants
+    /// and their lifetimes decide, a prompt would mean no. Used before showing metadata of a
+    /// page that may have moved. The default refuses: a gate that cannot say shows nothing.
+    fn permits_without_asking<W: Write>(&self, _target: &ValidatedUrl, _call: &Call<'_, W>) -> bool {
+        false
+    }
 }
 
 /// Default navigation gate enforcing [`OriginGate`] (`BU16`, §§4.4, 4.6, 7.1, 7.2, 7.4, 9.2).
@@ -291,6 +298,20 @@ impl NavigationGate for ConfigNavigationGate {
         self.origin_gate
             .evaluate_call(target, call)
             .into_tool_result()
+    }
+
+    fn permits_without_asking<W: Write>(&self, target: &ValidatedUrl, call: &Call<'_, W>) -> bool {
+        let asked = std::cell::Cell::new(false);
+        let verdict = self.origin_gate.evaluate_with(
+            target,
+            call.scope(),
+            || !call.is_cancelled() && call.is_turn_live(),
+            |_| {
+                asked.set(true);
+                crate::elicit::Outcome::Denied(crate::elicit::DenyReason::Declined)
+            },
+        );
+        !asked.get() && matches!(verdict, crate::origins::OriginVerdict::Allow(_))
     }
 
     fn check_download<W: Write>(
@@ -774,6 +795,11 @@ impl BrowserSession {
             self.runtime = None;
             self.hardened = false;
         }
+    }
+
+    /// Whether the open browser was started without a network.
+    fn runs_contained(&self) -> bool {
+        matches!(&self.runtime, Some(BrowserRuntime::Clean(browser)) if browser.contained())
     }
 
     pub fn with_runtime(runtime: BrowserRuntime) -> Self {
@@ -2788,7 +2814,24 @@ impl Drop for BrowserSession {
     }
 }
 
-/// The live browser choice: the session's turn channel and screen, `/airgapped`, `policy.toml`.
+/// The live session: its turn channel and screen, `/airgapped`, the `browser` key of `policy.toml`.
+pub(crate) fn session_situation(
+    home: &Path,
+    requirements: &Path,
+    user_home: &Path,
+    thread_id: Option<&str>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Situation {
+    let setting = crate::policy::MutationPolicy::load(home, requirements).browser();
+    let airgapped = crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
+    let mut situation = Situation::from_env(var, airgapped, setting);
+    // A node has no user browser, whatever display it has (D3).
+    if crate::status::is_node(user_home) {
+        situation.screen = false;
+    }
+    situation
+}
+
 fn real_choice(
     codex_home: &Path,
     requirements: &Path,
@@ -2798,15 +2841,14 @@ fn real_choice(
     let home = codex_home.to_path_buf();
     let requirements = requirements.to_path_buf();
     let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
+    let seams = Seams::real(&user_home, kill, enabled);
     LazyBrowserRuntime::new(
         move |thread_id| {
-            let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
-            let airgapped =
-                crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
-            Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
+            session_situation(&home, &requirements, &user_home, thread_id, |name| std::env::var_os(name))
         },
-        Seams::real(&user_home, kill, enabled),
+        seams,
     )
+    .with_kill_switch(kill)
 }
 
 /// The answer to every browser tool while the air gap is on.
@@ -2816,6 +2858,23 @@ pub const AIRGAPPED_REFUSAL: &str =
 /// The same, while the browser that was open is not yet known to be gone.
 pub const AIRGAPPED_CLOSING: &str =
     "the browser is off while airgapped mode is on; the browser the agent had open is still being closed";
+
+/// While the browser that was open makes way for one without a network, or that one starts.
+pub const AIRGAPPED_SWITCHING: &str =
+    "airgapped mode is on; the browser is being restarted without a network: try again in a moment";
+
+/// A call during which the browser was moved into or out of the air gap.
+pub const AIRGAP_CHANGED: &str = "airgapped mode changed during this call, so the agent's browser was closed; the next browser_open starts it again. Check the page before you repeat an action";
+
+/// What `/airgapped` leaves of the browser.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AirGap {
+    /// Off, or on with a browser that has no network.
+    Open,
+    /// On, and the browser that was open is still held by a call.
+    Switching,
+    Refused,
+}
 
 /// How often a running browser is checked against the air gap, which is switched elsewhere.
 pub(crate) const AIRGAP_POLL: Duration = Duration::from_millis(200);
@@ -3069,50 +3128,123 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
     }
 
     /// The browser's pages load whatever they name (images, scripts, sockets), which no
-    /// address check sees, so under the air gap there is no browser at all.
-    fn refuse_airgapped<W: Write>(&self, call: &Call<'_, W>) -> Option<ToolOutput> {
+    /// address check sees, so under the air gap the browser has no network, or there is none.
+    pub(crate) fn refuse_airgapped<W: Write>(&self, call: &Call<'_, W>) -> Option<ToolOutput> {
         if let Ok(mut threads) = self.threads.lock() {
             threads.insert(call.scope().thread_id.clone());
         }
         self.airgap_refusal()
     }
 
-    /// The refusal, once the browser was ended, if the air gap is on.
-    pub(crate) fn airgap_refusal(&self) -> Option<ToolOutput> {
-        self.enforce_airgap().then(|| {
-            ToolOutput::error(if self.kill.holds_browser() {
-                AIRGAPPED_CLOSING
-            } else {
-                AIRGAPPED_REFUSAL
-            })
+    /// The refusal for a tool that acted in the person's own browser, which has a network of its
+    /// own: any air gap ends it, whatever the clean browser may still do.
+    pub(crate) fn refuse_airgapped_users_browser<W: Write>(
+        &self,
+        call: &Call<'_, W>,
+    ) -> Option<ToolOutput> {
+        self.refuse_airgapped(call).or_else(|| {
+            (self.kill.allowed() != Allowed::Any).then(|| ToolOutput::error(AIRGAPPED_REFUSAL))
         })
     }
 
+    /// The refusal, once the browser was ended, if the air gap is on and leaves no browser.
+    pub(crate) fn airgap_refusal(&self) -> Option<ToolOutput> {
+        match self.apply_airgap() {
+            AirGap::Open => None,
+            AirGap::Switching => Some(ToolOutput::error(AIRGAPPED_SWITCHING)),
+            AirGap::Refused if self.kill.holds_browser() => {
+                Some(ToolOutput::error(AIRGAPPED_CLOSING))
+            }
+            AirGap::Refused => Some(ToolOutput::error(AIRGAPPED_REFUSAL)),
+        }
+    }
+
+    /// [`Self::refuse_airgapped`] in front of a call. The number is for
+    /// [`Self::airgap_refusal_since`] after it: it was read before the check, so any switch the
+    /// check did not see is counted.
+    pub(crate) fn settle_airgap<W: Write>(&self, call: &Call<'_, W>) -> Result<u64, ToolOutput> {
+        loop {
+            let switches = self.kill.switches();
+            if let Some(refusal) = self.refuse_airgapped(call) {
+                return Err(refusal);
+            }
+            if self.kill.switches() == switches {
+                return Ok(switches);
+            }
+        }
+    }
+
+    /// [`Self::airgap_refusal`] at the end of a call. A call that began before the browser was
+    /// moved into or out of the air gap may carry what the other browser said, or its error.
+    pub(crate) fn airgap_refusal_since(&self, switches: u64) -> Option<ToolOutput> {
+        let refusal = match self.apply_airgap() {
+            // The call began with a contained browser, and nothing changed since: another call
+            // only holds the session now.
+            AirGap::Switching if self.kill.switches() == switches => return None,
+            AirGap::Refused => return self.airgap_refusal(),
+            _ => ToolOutput::error(AIRGAP_CHANGED),
+        };
+        (self.kill.switches() != switches).then_some(refusal)
+    }
+
     /// Ends the browser if the air gap is on for a conversation that used it, and says whether
-    /// it is. The clean browser is killed at once, even while it starts or loads a page, and
-    /// none starts again before the air gap is off; the session is tidied as soon as no call
-    /// holds it. Repeated by [`watch_airgap`], so a kill that failed is tried again.
+    /// it leaves no browser to use now. Repeated by [`watch_airgap`], so a kill that failed is
+    /// tried again.
     pub fn enforce_airgap(&self) -> bool {
+        self.apply_airgap() != AirGap::Open
+    }
+
+    /// The clean browser is killed at once, even while it starts or loads a page. None starts
+    /// again before the air gap is off, or, where the browser can run without a network
+    /// ([`crate::clean::can_contain`]), only one that does. The session is tidied as soon as no
+    /// call holds it.
+    fn apply_airgap(&self) -> AirGap {
         // Held throughout, so an older answer cannot release what a newer one engaged.
-        let on = match self.threads.lock() {
+        let allowed = match self.threads.lock() {
             Ok(threads) => {
                 let on = threads.iter().any(|thread| self.gate.airgapped(thread.as_deref()));
-                if on {
-                    self.kill.engage();
-                } else {
-                    self.kill.release();
-                }
-                on
+                let allowed = match on {
+                    false => Allowed::Any,
+                    true if crate::clean::can_contain(&self.codex_home) => Allowed::Contained,
+                    true => Allowed::None,
+                };
+                self.kill.allow(allowed);
+                allowed
             }
             Err(_) => {
                 self.kill.engage();
-                true
+                Allowed::None
             }
         };
-        if on && let Ok(mut session) = self.session.try_lock() {
-            session.close_for_airgap();
+        match allowed {
+            Allowed::Any => {
+                // The normal browser comes back with the next call.
+                if self.kill.holds_contained()
+                    && let Ok(mut session) = self.session.try_lock()
+                    && session.runs_contained()
+                {
+                    session.close_for_airgap();
+                }
+                AirGap::Open
+            }
+            Allowed::Contained => match self.session.try_lock() {
+                Ok(mut session) => {
+                    if !session.runs_contained() {
+                        session.close_for_airgap();
+                    }
+                    AirGap::Open
+                }
+                // A call holds the session. Only a contained browser is known to be safe in it.
+                Err(_) if self.kill.holds_contained() => AirGap::Open,
+                Err(_) => AirGap::Switching,
+            },
+            Allowed::None => {
+                if let Ok(mut session) = self.session.try_lock() {
+                    session.close_for_airgap();
+                }
+                AirGap::Refused
+            }
         }
-        on
     }
 
     fn check_active<W: Write>(&self, call: &Call<'_, W>) -> Result<(), ToolOutput> {
@@ -3144,6 +3276,10 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             Ok(target) => target,
             Err(err) => return ToolOutput::error(err.to_string()),
         };
+        // The air gap of any conversation holds for all of them: they share one browser.
+        if self.kill.allowed() == Allowed::Contained && !target.allowed_when_airgapped() {
+            return ToolOutput::error(target.airgapped_message());
+        }
         // Check capacity before eliciting approval so we never prompt for a tab that cannot open.
         if new_tab {
             let guard = self.session.lock().unwrap();
@@ -8692,6 +8828,7 @@ mod tests {
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
                 unattended: false,
+                phone: false,
             },
             seams,
         ));
@@ -8758,6 +8895,7 @@ mod tests {
                         airgapped: live.load(Ordering::SeqCst),
                         setting: crate::policy::BrowserSetting::User,
                         unattended: false,
+                        phone: false,
                     }
                 },
                 seams,
@@ -8818,6 +8956,74 @@ mod tests {
     }
 
     #[test]
+    fn the_clean_browser_restarts_after_the_idle_close_in_the_mode_it_first_had() {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+
+        // A screen is there both times; only a person's session may put a window on it.
+        for (unattended, expected) in [(true, Mode::Headless), (false, Mode::Headed)] {
+            let dir = crate::downloads::canonical_tempdir();
+            let home = dir.path().to_path_buf();
+            let channel = channel_in(&home);
+            let _turn = FakeTurnOwner::start(&channel, "turn-bu29");
+            let modes = Arc::new(Mutex::new(Vec::new()));
+            let launched = Arc::clone(&modes);
+            let seams = Seams {
+                attach: Box::new(|| panic!("the user's browser must not be asked")),
+                start_browser: Box::new(|_| panic!("the user's browser must not start")),
+                start_wait: Duration::ZERO,
+                clean: Box::new(move |_, mode| {
+                    launched.lock().unwrap().push(mode);
+                    Ok(MockChromium::spawn(sample_pages(), false).0)
+                }),
+            };
+            let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+                move |_| Situation {
+                    attended: !unattended,
+                    screen: true,
+                    airgapped: false,
+                    setting: crate::policy::BrowserSetting::Clean,
+                    unattended,
+                    phone: false,
+                },
+                seams,
+            ));
+            let gate = ConfigNavigationGate::with_airgap_reader(
+                home.clone(),
+                home.join("requirements.toml"),
+                |_| ragon_airgapped::Level::Off,
+            );
+            let mut dispatcher = BrowserDispatcher::with_session_and_gate(home, session, gate);
+            dispatcher.enable_host_safety(Box::new(FakeProbe(Arc::new(Mutex::new(
+                reading(60_000, 0.0, 0.0),
+            )))));
+            let elapsed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let ticks = Arc::clone(&elapsed);
+            let base = Instant::now();
+            dispatcher.set_idle(crate::guard::IDLE_CLOSE, move || {
+                base + Duration::from_secs(ticks.load(Ordering::SeqCst))
+            });
+            let dispatcher = Arc::new(dispatcher);
+            let open = || {
+                call_mcp_sync(
+                    Arc::clone(&dispatcher),
+                    &channel,
+                    "turn-bu29",
+                    "thr-7",
+                    "browser_open",
+                    json!({"url": "http://127.0.0.1:8080/shop"}),
+                )
+            };
+
+            assert_eq!(open()["isError"], false);
+            elapsed.fetch_add(601, Ordering::SeqCst);
+            assert!(dispatcher.close_if_idle());
+            assert!(!dispatcher.session().lock().unwrap().has_runtime());
+            assert_eq!(open()["isError"], false);
+            assert_eq!(*modes.lock().unwrap(), [expected, expected]);
+        }
+    }
+
+    #[test]
     fn the_session_lines_carry_the_choice_notice_outside_the_untrusted_frame() {
         use crate::choice::{LazyBrowserRuntime, Seams, Situation};
         let dir = crate::downloads::canonical_tempdir();
@@ -8833,6 +9039,7 @@ mod tests {
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
                 unattended: false,
+                phone: false,
             },
             Seams {
                 attach: Box::new(|| panic!("a node never attaches")),
@@ -8943,6 +9150,7 @@ mod tests {
             |_| Situation {
                 attended: true,
                 unattended: false,
+                phone: false,
                 screen: false,
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
@@ -9533,6 +9741,7 @@ mod tests {
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
                 unattended: false,
+                phone: false,
             },
             seams,
         ));
@@ -9586,6 +9795,90 @@ mod tests {
 }
 
 #[cfg(test)]
+mod node_choice_tests {
+    use super::*;
+    use crate::choice::Kind;
+    use crate::websocket::test_server as server;
+
+    const CASE: &str = "RAGON_TEST_NODE_CHOICE";
+
+    /// The product's own chooser on a machine with a screen, a person and an attachable browser:
+    /// without a `node-id` file it attaches, with one it never connects (spec D3). A child
+    /// process per case, because the chooser reads the live environment.
+    #[test]
+    fn a_node_with_a_screen_never_uses_the_persons_own_browser() {
+        if let Ok(case) = std::env::var(CASE) {
+            return choose_as(&case);
+        }
+        for case in ["client", "node"] {
+            let dir = crate::downloads::canonical_tempdir();
+            let home = dir.path();
+            let codex_home = home.join(".ragon");
+            std::fs::create_dir_all(&codex_home).unwrap();
+            if case == "node" {
+                let config = home.join(".config/dreamference");
+                std::fs::create_dir_all(&config).unwrap();
+                std::fs::write(config.join("node-id"), "node-1\n").unwrap();
+            }
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "read_tools::node_choice_tests::a_node_with_a_screen_never_uses_the_persons_own_browser",
+                ])
+                .env_clear()
+                .env(CASE, case)
+                .env("HOME", home)
+                .env("CODEX_HOME", &codex_home)
+                .env("DISPLAY", ":0")
+                .env(crate::turn::CHANNEL_ENV, "node-choice")
+                // The clean browser must not really start: its launch fails with this name.
+                .env("RAGON_BROWSER_EXECUTABLE", home.join("no-clean-browser"))
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{case}: {text}{}", String::from_utf8_lossy(&output.stderr));
+            assert!(text.contains("1 passed"), "{case}: {text}");
+        }
+    }
+
+    fn choose_as(case: &str) {
+        let home = ragon_airgapped::home_dir().unwrap();
+        let codex_home = ragon_airgapped::codex_home().unwrap();
+        let (listener, port) = server::listen();
+        let profile = crate::attach::default_candidates(&home).remove(0).root;
+        std::fs::create_dir_all(&profile).unwrap();
+        let state = r#"{"devtools":{"remote_debugging":{"user-enabled":true}}}"#;
+        std::fs::write(profile.join("Local State"), state).unwrap();
+        let endpoint = format!("{port}\n/devtools/browser/abc\n");
+        std::fs::write(profile.join("DevToolsActivePort"), endpoint).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(crate::attach::check_root(&profile).is_ok());
+
+        let mut choice = real_choice(&codex_home, &home.join("none.toml"), false, &KillSwitch::default());
+        if case == "node" {
+            let error = choice.runtime(&codex_home).err().unwrap();
+            assert!(error.to_string().contains("RAGON_BROWSER_EXECUTABLE"), "{error}");
+            let untouched = listener.accept().unwrap_err();
+            assert_eq!(untouched.kind(), io::ErrorKind::WouldBlock);
+            return;
+        }
+        listener.set_nonblocking(false).unwrap();
+        let browser = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = server::read_request(&mut stream);
+            server::accept(&mut stream, &request);
+            let message: Value = serde_json::from_slice(&server::read_text(&mut stream).unwrap()).unwrap();
+            let reply = json!({"id": message["id"], "result": {"product": "Chrome/150.0.0.0"}});
+            server::write_text(&mut stream, &reply.to_string());
+            stream
+        });
+        choice.runtime(&codex_home).unwrap();
+        assert_eq!(choice.kind(), Some(Kind::Attached));
+        browser.join().unwrap();
+    }
+}
+
+#[cfg(test)]
 mod unattended_tests {
     use super::*;
     use crate::mcp::run_unattended;
@@ -9622,5 +9915,253 @@ mod unattended_tests {
         let lines = reply["result"]["_meta"]["ragon/browserDenials"].as_array().unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].as_str().unwrap().contains(&format!("download on {}", target.frame_origin())), "{lines:?}");
+    }
+}
+
+/// `/airgapped on` with `features.browser_airgap_layers` on: the browser without a network.
+#[cfg(all(test, target_os = "linux"))]
+mod airgap_layers_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// One session with a stand-in clean browser, behind an air gap of the conversation `thr-1`.
+    struct Bench {
+        dispatcher: BrowserDispatcher<ConfigNavigationGate>,
+        gap: Arc<AtomicBool>,
+        dir: tempfile::TempDir,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = crate::downloads::canonical_tempdir();
+            let home = dir.path().to_path_buf();
+            let private = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(&home, private.clone()).unwrap();
+            let executable = home.join("chromium");
+            std::fs::write(&executable, crate::clean::ANSWERING_BROWSER).unwrap();
+            std::fs::set_permissions(&executable, private).unwrap();
+            let kill = KillSwitch::default();
+            let launch_kill = kill.clone();
+            let mut session = BrowserSession::with_launcher(move |home| {
+                CleanBrowser::launch_with(&executable, home, Mode::Headless, &launch_kill)
+                    .map(BrowserRuntime::Clean)
+            });
+            session.kill = kill;
+            let gap = Arc::new(AtomicBool::new(false));
+            let live = Arc::clone(&gap);
+            let gate = ConfigNavigationGate::with_airgap_reader(
+                home.clone(),
+                home.join("requirements.toml"),
+                move |thread| match thread == Some("thr-1") && live.load(Ordering::SeqCst) {
+                    true => ragon_airgapped::Level::On,
+                    false => ragon_airgapped::Level::Off,
+                },
+            );
+            let bench = Self {
+                dispatcher: BrowserDispatcher::with_session_and_gate(home, session, gate),
+                gap,
+                dir,
+            };
+            bench.layers("browser_airgap_layers = true");
+            bench.call("thr-1", |call| assert!(bench.dispatcher.refuse_airgapped(call).is_none()));
+            bench
+        }
+
+        fn layers(&self, line: &str) {
+            let config = format!("[features]\n{line}\n");
+            std::fs::write(self.dir.path().join("config.toml"), config).unwrap();
+        }
+
+        fn airgapped(&self, on: bool) {
+            self.gap.store(on, Ordering::SeqCst);
+        }
+
+        /// Runs `body` as one tool call of the conversation `thread`.
+        fn call(&self, thread: &str, body: impl Fn(&Call<'_, &mut Vec<u8>>) + Send + Sync) {
+            let ran = AtomicBool::new(false);
+            let input = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "browser_open", "arguments": {}, "_meta": {"threadId": thread}}});
+            let mut out = Vec::new();
+            crate::mcp::run_unattended(format!("{input}\n").as_bytes(), &mut out, |_, _, call| {
+                body(call);
+                ran.store(true, Ordering::SeqCst);
+                ToolOutput::ok("done")
+            })
+            .unwrap();
+            assert!(ran.load(Ordering::SeqCst), "the call failed");
+        }
+
+        /// Starts the browser if none is open, and says whether it is a contained one.
+        fn start(&self) -> bool {
+            let mut session = self.dispatcher.session().lock().unwrap();
+            session.ensure_runtime(self.dir.path()).unwrap();
+            session.runs_contained()
+        }
+
+        fn open(&self) -> bool {
+            self.dispatcher.session().lock().unwrap().has_runtime()
+        }
+
+        fn launches(&self) -> usize {
+            std::fs::read_to_string(self.dir.path().join("chromium-launches"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        }
+
+        fn attach(&self) {
+            let (_browser_read, writer) = io::pipe().unwrap();
+            let (reader, _browser_write) = io::pipe().unwrap();
+            let pipe = DevToolsPipe::from_pipes(reader, writer).unwrap();
+            self.dispatcher.session().lock().unwrap().runtime =
+                Some(BrowserRuntime::Pipe { pipe, attached: true });
+        }
+
+        fn refusal(&self) -> Option<String> {
+            self.dispatcher.airgap_refusal().map(|refusal| text(&refusal))
+        }
+    }
+
+    fn text(output: &ToolOutput) -> String {
+        output.text.clone()
+    }
+
+    #[test]
+    fn an_idle_browser_is_replaced_when_the_air_gap_goes_on_and_again_when_it_goes_off() {
+        let bench = Bench::new();
+        assert!(!bench.start());
+        bench.airgapped(true);
+        assert_eq!(bench.refusal(), None);
+        assert!(!bench.open(), "the normal browser is still open");
+        assert!(bench.start(), "a normal browser started under the air gap");
+        // The watcher asks again and again: the contained browser stays.
+        for _ in 0..3 {
+            assert!(!bench.dispatcher.enforce_airgap());
+        }
+        assert!(bench.start());
+        assert_eq!(bench.launches(), 2);
+
+        bench.airgapped(false);
+        assert!(!bench.dispatcher.enforce_airgap());
+        assert!(!bench.open(), "the contained browser is still open");
+        assert!(!bench.start());
+        assert_eq!(bench.launches(), 3);
+    }
+
+    #[test]
+    fn a_browser_held_by_a_call_is_ended_and_no_other_call_uses_it_meanwhile() {
+        let bench = Bench::new();
+        bench.start();
+        bench.airgapped(true);
+        {
+            let mut held = bench.dispatcher.session().lock().unwrap();
+            assert_eq!(bench.refusal().as_deref(), Some(AIRGAPPED_SWITCHING));
+            let Some(BrowserRuntime::Clean(browser)) = &held.runtime else { panic!("no browser") };
+            let started = Instant::now();
+            while browser.is_running().unwrap() {
+                assert!(started.elapsed() < Duration::from_secs(5), "still running");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(held.send_command("Browser.getVersion", json!({}), None).is_err());
+        }
+        assert_eq!(bench.refusal(), None);
+        assert!(bench.start());
+        // A contained browser may be held: other calls wait for it as they always do.
+        let _held = bench.dispatcher.session().lock().unwrap();
+        assert_eq!(bench.refusal(), None);
+    }
+
+    #[test]
+    fn the_users_own_browser_is_let_go_and_its_tools_are_refused() {
+        let bench = Bench::new();
+        bench.attach();
+        bench.airgapped(true);
+        {
+            let _held = bench.dispatcher.session().lock().unwrap();
+            assert_eq!(bench.refusal().as_deref(), Some(AIRGAPPED_SWITCHING));
+        }
+        assert_eq!(bench.refusal(), None);
+        assert!(!bench.open(), "still attached");
+        bench.call("thr-2", |call| {
+            let refusal = bench.dispatcher.refuse_airgapped_users_browser(call).unwrap();
+            assert_eq!(text(&refusal), AIRGAPPED_REFUSAL);
+        });
+        bench.airgapped(false);
+        bench.call("thr-2", |call| {
+            assert!(bench.dispatcher.refuse_airgapped_users_browser(call).is_none());
+        });
+    }
+
+    #[test]
+    fn without_the_switch_or_with_a_config_that_cannot_be_read_there_is_no_browser() {
+        for line in [
+            "browser_airgap_layers = false",
+            "browser_airgap_layers = \"true\"",
+            "",
+            "browser_airgap_layers = [",
+        ] {
+            let bench = Bench::new();
+            bench.start();
+            bench.airgapped(true);
+            assert_eq!(bench.refusal(), None);
+            assert!(bench.start());
+            bench.layers(line);
+            // The refusal says "still being closed" until the browser is known to be gone.
+            let refusal = bench.refusal().unwrap();
+            assert!([AIRGAPPED_REFUSAL, AIRGAPPED_CLOSING].contains(&refusal.as_str()), "{refusal}");
+            assert_eq!(bench.refusal().as_deref(), Some(AIRGAPPED_REFUSAL), "{line}");
+            assert!(!bench.open(), "{line}");
+            let mut session = bench.dispatcher.session().lock().unwrap();
+            assert!(session.ensure_runtime(bench.dir.path()).is_err(), "{line}");
+            drop(session);
+            assert_eq!(bench.launches(), 2, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_saw_the_browser_change_says_so_and_others_do_not() {
+        let bench = Bench::new();
+        let dispatcher = &bench.dispatcher;
+        bench.call("thr-1", |call| {
+            let since = dispatcher.settle_airgap(call).unwrap();
+            assert!(dispatcher.airgap_refusal_since(since).is_none());
+            for on in [true, false] {
+                bench.airgapped(on);
+                let changed = dispatcher.airgap_refusal_since(since).unwrap();
+                assert_eq!(text(&changed), AIRGAP_CHANGED);
+            }
+        });
+        // The first call after the switch, with no watcher, is not one of them.
+        bench.airgapped(true);
+        bench.call("thr-1", |call| {
+            let since = dispatcher.settle_airgap(call).unwrap();
+            assert!(dispatcher.airgap_refusal_since(since).is_none());
+            // Another call is starting the contained browser.
+            let _held = dispatcher.session().lock().unwrap();
+            assert!(dispatcher.airgap_refusal_since(since).is_none());
+        });
+        bench.layers("browser_airgap_layers = false");
+        bench.call("thr-1", |call| {
+            assert_eq!(text(&dispatcher.settle_airgap(call).unwrap_err()), AIRGAPPED_REFUSAL);
+        });
+    }
+
+    #[test]
+    fn a_conversation_without_the_air_gap_opens_no_outside_page_in_the_contained_browser() {
+        let bench = Bench::new();
+        bench.airgapped(true);
+        bench.call("thr-2", |call| {
+            let open = |url: &str| {
+                let output = bench.dispatcher.dispatch_read_tool("browser_open", &json!({"url": url}), call);
+                text(&output.unwrap())
+            };
+            for url in ["https://example.com/a", "http://10.0.0.5/a", "http://169.254.169.254/a"] {
+                let refused = open(url);
+                assert!(refused.starts_with("airgapped mode is on: only loopback"), "{url}: {refused}");
+            }
+            assert!(open("file://nas.example/a.html").contains("remote host"));
+        });
+        assert_eq!(bench.launches(), 0);
     }
 }

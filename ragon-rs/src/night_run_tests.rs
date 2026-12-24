@@ -36,6 +36,7 @@ fn setup(name: &str, modes: &[&str]) -> (PathBuf, PathBuf, PathBuf) {
     let script = r#"#!/bin/sh
 root='ROOT'
 echo "$*" >> "$root/calls"
+echo "$1 $DREAMFERENCE_RAGON_CLASS $DREAMFERENCE_VLLM_HOST" >> "$root/env"
 if [ "$1" = sandbox ]; then
   while [ "$1" != "--" ]; do shift; done
   shift
@@ -90,6 +91,21 @@ fn task(dir: &Path, id: &str) -> Value {
 #[cfg(unix)]
 fn branches(repo: &Path) -> String {
     git(repo, &["branch", "--list", "night/*"]).unwrap_or_default()
+}
+
+/// ragon-tracker #1111: no attempt looks for the model server itself, and its requests are of the
+/// background class.
+#[cfg(unix)]
+#[test]
+fn every_attempt_uses_the_primarys_address_in_the_background_class() {
+    let (repo, dir, fake) = setup("class", &["stall", "change", "change", "change"]);
+    let id = queue(&dir, &repo, Some("test ! -f BROKEN"), "Add hello.txt");
+    let mut options = options(&fake);
+    options.host = Some("http://192.0.2.7:8000".to_string());
+    assert_eq!(run(&dir, &options).lines[0], format!("{id}: done"));
+    let env = read(&dir.parent().unwrap_or(&dir).join("env"));
+    assert_eq!(env.lines().filter(|line| line.starts_with("exec ")).count(), 4, "three attempts and a nudge: {env}");
+    assert!(env.lines().all(|line| line.ends_with(" background http://192.0.2.7:8000")), "{env}");
 }
 
 #[cfg(unix)]
@@ -254,8 +270,8 @@ fn runnable_puts_ranked_tasks_first_in_rank_order() {
 }
 
 /// A one-shot HTTP stub of a Model Gate with accounts: 401 without `Authorization: Bearer key`,
-/// else a completion saying `RATING_A: 3`. Returns its URL and the thread to join.
-fn gate_stub(key: &'static str, requests: usize) -> (String, std::thread::JoinHandle<()>) {
+/// else a completion saying `RATING_A: 3`. Padded replies use connection-close framing.
+fn gate_stub(key: &'static str, requests: usize, reply_size: Option<usize>) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
@@ -274,7 +290,13 @@ fn gate_stub(key: &'static str, requests: usize) -> (String, std::thread::JoinHa
             let text = String::from_utf8_lossy(&seen).to_lowercase();
             let reply = if text.contains(&format!("authorization: bearer {key}")) {
                 let body = r#"{"choices":[{"message":{"content":"RATING_A: 3\nRATING_B: 8"}}]}"#;
-                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                match reply_size {
+                    Some(size) => {
+                        let padding = " ".repeat(size - body.len());
+                        format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}{padding}")
+                    }
+                    None => format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+                }
             } else {
                 let body = r#"{"error":"auth refused"}"#;
                 format!("HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
@@ -287,7 +309,7 @@ fn gate_stub(key: &'static str, requests: usize) -> (String, std::thread::JoinHa
 
 #[test]
 fn the_judge_request_carries_the_service_key_a_gate_with_accounts_demands() {
-    let (url, handle) = gate_stub("sk-ragon-test", 2);
+    let (url, handle) = gate_stub("sk-ragon-test", 2, None);
     let body = json!({"model": "m", "messages": []});
     assert_eq!(ask_judge(url.clone(), None, body.clone()), None, "no key: the gate refuses");
     let answer = ask_judge(url, Some("sk-ragon-test".into()), body).expect("the key is accepted");
@@ -310,10 +332,83 @@ fn the_judge_only_attaches_the_key_to_https_or_direct_loopback() {
         ("https://model.invalid", None, false),
     ] {
         let (_, request) = judge_request(url, key.map(str::to_string), &body).unwrap();
+        assert_eq!(request.headers().get("X-Ragon-Class").unwrap(), "background");
         assert_eq!(
             request.headers().get(AUTHORIZATION).and_then(|value| value.to_str().ok()),
             signed.then_some("Bearer fixture-key"),
             "{url}"
         );
     }
+}
+
+#[test]
+fn judge_reply_byte_limit_applies_without_a_content_length() {
+    let limit = 1024 * 1024;
+    for (size, expected) in [(limit, Some((3.0, 8.0))), (limit + 1, None)] {
+        let (url, handle) = gate_stub("sk-ragon-test", 1, Some(size));
+        let reply = ask_judge(url, Some("sk-ragon-test".into()), json!({"model": "m"}));
+        handle.join().unwrap();
+        assert_eq!(reply.as_deref().and_then(ratings), expected, "body size {size}");
+    }
+}
+
+/// A model server that lists `served` (behind an adapter of it) in a body of `listing_size` bytes,
+/// framed by connection close, then rates two solutions. Returns the model each rating was asked of.
+fn model_server_stub(listing_size: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let mut asked = Vec::new();
+        loop {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = header.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut sent = vec![0; length];
+            reader.read_exact(&mut sent).unwrap();
+            let reply = if request.starts_with("GET /v1/models ") {
+                let listing = r#"{"data":[{"id":"adapter","parent":"served"},{"id":"served"}]}"#;
+                format!("{listing}{}", " ".repeat(listing_size - listing.len()))
+            } else if request.starts_with("POST /v1/chat/completions ") {
+                let sent: Value = serde_json::from_slice(&sent).unwrap();
+                asked.push(sent["model"].as_str().unwrap_or_default().to_string());
+                r#"{"choices":[{"message":{"content":"RATING_A: 3\nRATING_B: 8"}}]}"#.to_string()
+            } else {
+                return asked;
+            };
+            // A reader that stops at its limit closes the connection early.
+            let _ = write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{reply}");
+        }
+    });
+    (host, handle)
+}
+
+#[test]
+fn a_model_list_over_the_byte_limit_gives_no_judge() {
+    use std::io::Write as _;
+    let limit = 1024 * 1024;
+    let logs = scratch("model-list-limit");
+    for (size, expected) in [(limit, Some((3.0, 8.0))), (limit + 1, None)] {
+        let (host, handle) = model_server_stub(size);
+        let judge = server_judge(&host, &logs);
+        assert_eq!(judge.is_some(), expected.is_some(), "model list of {size} bytes");
+        assert_eq!(judge.and_then(|judge| judge("issue", "a", "b")), expected, "model list of {size} bytes");
+        let mut stop = std::net::TcpStream::connect(host.trim_start_matches("http://")).unwrap();
+        stop.write_all(b"GET /stop HTTP/1.1\r\n\r\n").unwrap();
+        let asked = handle.join().unwrap();
+        assert_eq!(asked, expected.map(|_| "served".to_string()).into_iter().collect::<Vec<_>>());
+    }
+    std::fs::remove_dir_all(logs).unwrap();
 }

@@ -42,6 +42,7 @@ pub fn dispatch(raw_args: &[String], env: &Environment) -> Output {
         Command::Rm { id, json } => cmd_rm(env, &store, &id, json),
         Command::Import { from, json } => cmd_import(env, &store, from.as_deref(), json),
         Command::Doctor { json } => run_doctor(env, &store, json),
+        Command::Enable { dry_run } => crate::enable::run(env, dry_run),
         Command::Serve => cmd_serve(env),
         Command::RunOne { args } => cmd_run_one(env, &args),
     }
@@ -533,6 +534,11 @@ fn cmd_add(env: &Environment, store: &AutomationStore, args: AddArgs) -> Output 
     };
     if let Err(err) = validate_reserved_id(&file.id) {
         return Output::err(1, format!("ragon automations add: {err}\n"));
+    }
+
+    // A node of a primary runs no automation; the primary refuses its other nodes itself.
+    if owner == env.machine && let Some(primary) = ragon_automations_sched::host::primary_of_node(&env.home) {
+        return Output::err(1, format!("ragon automations add: {}\n", ragon_automations_sched::host::node_refusal(&primary)));
     }
 
     // Foreign owner: forward to the primary's `/api/automations` (§3.3).
@@ -1200,6 +1206,15 @@ fn cmd_serve(env: &Environment) -> Output {
         Ok(rt) => rt,
         Err(err) => return Output::err(1, format!("ragon automations serve: {err}\n")),
     };
+    // The unit of `ragon automations enable` runs this: it must stop cleanly on the service
+    // manager's SIGTERM, and fail loudly when the runner is missing.
+    if ragon_automations_sched::service::wave2_enabled(&env.codex_home) {
+        let served = ragon_automations_sched::serve::run_until_shutdown(env.codex_home.clone(), &env.home, None);
+        return match runtime.block_on(served) {
+            Ok(()) => Output::ok(""),
+            Err(err) => Output::err(1, format!("ragon automations serve: {err}\n")),
+        };
+    }
     runtime.block_on(async {
         let settings = ragon_automations_sched::Settings::new(env.machine.clone(), env.timezone.clone());
         let machine = ragon_automations_sched::host::HostMachine::new(&env.home, &env.codex_home);

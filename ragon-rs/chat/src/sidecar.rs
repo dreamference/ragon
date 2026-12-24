@@ -130,12 +130,19 @@ impl SidecarOptions {
 /// inherited `RAGON_AIRGAPPED=1` at boot while no configuration file has changed since startup, and
 /// follows live `config.toml` / `DREAMFERENCE_RAGON_AIRGAPPED` transitions (`on -> off` and
 /// `off -> on`) thereafter.
+/// A configuration read error keeps the sidecar air-gapped until the file can be read again.
 pub struct AirgapWatch {
     paths: Vec<PathBuf>,
     startup_sup_env: bool,
-    initial_files: Vec<(PathBuf, Option<std::time::SystemTime>, Option<String>)>,
+    initial_files: Vec<AirgapConfigSnapshot>,
     config_changed: std::sync::atomic::AtomicBool,
 }
+
+type AirgapConfigSnapshot = (
+    PathBuf,
+    Option<std::time::SystemTime>,
+    Option<ragon_airgapped::FileRead>,
+);
 
 impl AirgapWatch {
     pub fn new(node_dir: Option<&Path>, home: &Path) -> Self {
@@ -167,14 +174,12 @@ impl AirgapWatch {
         }
     }
 
-    fn snapshot(
-        paths: &[PathBuf],
-    ) -> Vec<(PathBuf, Option<std::time::SystemTime>, Option<String>)> {
+    fn snapshot(paths: &[PathBuf]) -> Vec<AirgapConfigSnapshot> {
         paths
             .iter()
             .map(|p| {
                 let mtime = std::fs::metadata(p).and_then(|m| m.modified()).ok();
-                let text = std::fs::read_to_string(p).ok();
+                let text = ragon_airgapped::read_file(p);
                 (p.clone(), mtime, text)
             })
             .collect()
@@ -183,15 +188,22 @@ impl AirgapWatch {
     pub fn is_airgapped(&self) -> bool {
         use std::sync::atomic::Ordering;
         let current = Self::snapshot(&self.paths);
+        // A read failure must not count as a live change that lifts the supervisor's startup policy.
+        if current
+            .iter()
+            .any(|(_, _, read)| matches!(read, Some(Err(_))))
+        {
+            return true;
+        }
         if !self.config_changed.load(Ordering::SeqCst) && current != self.initial_files {
             self.config_changed.store(true, Ordering::SeqCst);
         }
-        let configs: Vec<(PathBuf, String)> = current
+        let configs: Vec<(PathBuf, ragon_airgapped::FileRead)> = current
             .into_iter()
             .filter_map(|(path, _, text)| text.map(|t| (path, t)))
             .collect();
         let env_override = std::env::var(ragon_airgapped::ENV_VAR).ok();
-        let resolved = ragon_airgapped::resolve_from(None, env_override.as_deref(), &configs);
+        let resolved = ragon_airgapped::resolve_read(None, env_override.as_deref(), &configs);
         if resolved.level == ragon_airgapped::Level::On {
             return true;
         }
@@ -662,8 +674,10 @@ async fn start_session(
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
     let hub_airgap = airgapped_fn.clone();
     let user_config_path = dirs.user_config_for(environment);
+    let mut settings = hub_config_in(&user_config_path, data_dir);
+    settings.browser_home = Some(environment.codex_home.clone());
     let mut hub = Hub::new(
-        hub_config_in(&user_config_path, data_dir),
+        settings,
         agent,
         Box::new(move || (hub_airgap)()),
     );
@@ -706,6 +720,7 @@ async fn start_session(
         rich: chat_flag(&text, "telegram_rich").unwrap_or(defaults.rich),
         mini_app_url: ragon_web_server::telegram_app::mini_app_url(&text),
         accounts,
+        groups: crate::cli::groups_on(&text, "telegram_groups"),
     };
     let node_roots: Vec<PathBuf> = node_dir.into_iter().map(Path::to_path_buf).collect();
     let supervised_tg = telegram::start_supervised(
@@ -751,6 +766,33 @@ mod tests {
 
     fn words(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn airgap_watch_pauses_on_unreadable_config_at_startup_and_during_use() {
+        let scratch = tempfile::tempdir().unwrap();
+        let node_dir = scratch.path().join("node");
+        let home = scratch.path().join("home");
+        let user_dir = home.join(".config/dreamference");
+        std::fs::create_dir_all(&node_dir).unwrap();
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(node_dir.join("config.toml"), "ragon_airgapped = \"off\"\n").unwrap();
+
+        let watch = AirgapWatch::new(Some(&node_dir), &home);
+        assert!(!watch.is_airgapped(), "an absent user config allows node off");
+
+        let user_config = user_dir.join("config.toml");
+        std::fs::write(&user_config, [0xff]).unwrap();
+        assert!(watch.is_airgapped(), "a live read error must pause Telegram");
+        let started_unreadable = AirgapWatch::new(Some(&node_dir), &home);
+        assert!(
+            started_unreadable.is_airgapped(),
+            "a read error at startup must pause Telegram"
+        );
+
+        std::fs::write(&user_config, "ragon_airgapped = \"off\"\n").unwrap();
+        assert!(!watch.is_airgapped(), "readable off resumes Telegram");
+        assert!(!started_unreadable.is_airgapped());
     }
 
     #[test]

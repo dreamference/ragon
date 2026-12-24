@@ -1,0 +1,733 @@
+//! A test install: real files, real record, a stand-in for the services, images and stores.
+#![allow(dead_code)]
+
+use ragon_update_rollback::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
+
+pub const N: &str = "0.9.12";
+pub const N1: &str = "0.9.13";
+pub const N2: &str = "0.9.14";
+
+pub struct Machine {
+    pub root: PathBuf,
+    pub layout: Layout,
+    pub programs: Vec<String>,
+    /// Free bytes by path prefix; everything else has plenty.
+    pub free: BTreeMap<PathBuf, u64>,
+    pub images: BTreeSet<String>,
+    pub stores: std::result::Result<BTreeMap<String, String>, String>,
+    /// The format of `accounts.db` once the services have stopped, if it changes until then.
+    pub store_after_stop: Option<String>,
+    pub job: Option<String>,
+    pub guards: std::result::Result<(), String>,
+    /// Whether every start asks the record, and whether the old paths are closed.
+    pub guarded: bool,
+    pub closed: bool,
+    /// Why the firewall takes no rule.
+    pub no_rules: Option<String>,
+    pub fence: std::result::Result<(), String>,
+    pub can_set_up: std::result::Result<(), String>,
+    pub boots: u32,
+    /// The clock; `None` when it cannot be trusted.
+    pub now: Option<u64>,
+    /// The clock moves on by this while a record with this state is written.
+    pub slow: Option<(State, u64)>,
+    /// The versions run without a model.
+    pub no_model: bool,
+    pub sick: BTreeSet<String>,
+    pub running: Option<String>,
+    pub open: bool,
+    pub alerts: Vec<String>,
+    pub log: Vec<String>,
+    /// What gives the containers back after an undo.
+    pub containers_left: Result<()>,
+    /// Lose power at this effect: 0 before the first one, 1 after it, 2 before the second one...
+    pub crash_at: Option<usize>,
+    pub effects: usize,
+}
+
+fn id_of(generation: &Path) -> String {
+    generation.file_name().unwrap().to_str().unwrap().into()
+}
+
+pub fn release(version: &str) -> Launch {
+    Launch {
+        images: BTreeMap::from([("engine".into(), format!("sha256:engine-{version}"))]),
+        models: Vec::new(),
+        arguments: vec!["--version-under-test".into(), version.into()],
+    }
+}
+
+pub fn stores() -> BTreeMap<String, Vec<String>> {
+    BTreeMap::from([("accounts.db".into(), vec!["7".into()])])
+}
+
+impl Machine {
+    /// Version N, installed at the old paths and set up for rollback by the product.
+    pub fn new(root: &Path) -> Self {
+        let mut machine = Self::open_at(root);
+        for old in &machine.layout.old {
+            fs::create_dir_all(old.path.parent().unwrap()).unwrap();
+        }
+        machine.install_old(N);
+        machine.set_up();
+        machine
+    }
+
+    fn install_old(&mut self, version: &str) {
+        let source = self.unpack(version);
+        for old in &self.layout.old {
+            copy_tree(&source.join(&old.name), &old.path);
+        }
+        self.install_programs(version);
+    }
+
+    /// Write the programs of `version` at the old paths.
+    pub fn install_programs(&mut self, version: &str) {
+        fs::write(self.root.join("bridge.json"), format!("version {version}")).unwrap();
+        for name in &self.programs {
+            write_program(&self.old_program(name), name, version);
+        }
+        self.boot();
+    }
+
+    pub fn set_up(&mut self) {
+        assert_eq!(self.adopt(true), Ok(Outcome::Restart));
+        self.restart();
+        assert_eq!(self.resume(), Ok(Outcome::Adopted));
+        self.log.clear();
+        self.restart();
+    }
+
+    pub fn adopt(&mut self, enabled: bool) -> Result<Outcome> {
+        let launch = self.launch(N);
+        let layout = self.layout.clone();
+        Engine {
+            layout: &layout,
+            host: self,
+            enabled,
+        }
+        .adopt(&Adopt {
+            id: N,
+            version: N,
+            launch,
+            stores: stores(),
+            asked_by: "test",
+        })
+    }
+
+    /// The set-up command, with a person's answer or without a terminal.
+    pub fn set_up_command(&mut self, enabled: bool, answer: Option<&str>) -> (i32, String) {
+        let launch = self.launch(N);
+        let layout = self.layout.clone();
+        let mut out = Vec::new();
+        let mut io = cli::Io {
+            input: &mut io::Cursor::new(answer.unwrap_or("").to_owned()),
+            out: &mut out,
+            terminal: answer.is_some(),
+        };
+        let adopt = Adopt {
+            id: N,
+            version: N,
+            launch,
+            stores: stores(),
+            asked_by: "test",
+        };
+        let mut engine = Engine {
+            layout: &layout,
+            host: self,
+            enabled,
+        };
+        let code = set_up(&mut engine, &adopt, &mut io);
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    /// The machine that is already in `root`: three old paths, side by side.
+    pub fn open_at(root: &Path) -> Self {
+        let old = root.join("old");
+        let old = ["ragon", "ragon-web", "venv"].map(|name| Old::new(old.join(name), name));
+        let layout = Layout {
+            generations: root.join("generations"),
+            state: root.join("state"),
+            install_lock: root.join(".install.lock"),
+            reserve_bytes: 1 << 20,
+            old: old.into(),
+        };
+        Self::with_layout(root, layout, &["ragon", "ragon-web", "venv/bin/python3"])
+    }
+
+    /// `programs` are the files of a version, by their names in a generation.
+    pub fn with_layout(root: &Path, layout: Layout, programs: &[&str]) -> Self {
+        // What survives a restart is read back from the disk, as on a real machine.
+        let on = |name: &str| root.join(name).exists();
+        Self {
+            root: root.into(),
+            guarded: on("guarded"),
+            closed: on("closed"),
+            no_rules: None,
+            layout,
+            programs: programs.iter().map(|name| (*name).into()).collect(),
+            free: BTreeMap::new(),
+            images: [N, N1, N2]
+                .map(|version| format!("sha256:engine-{version}"))
+                .into(),
+            stores: Ok(BTreeMap::from([("accounts.db".into(), "7".into())])),
+            store_after_stop: None,
+            job: None,
+            guards: Ok(()),
+            fence: Ok(()),
+            can_set_up: Ok(()),
+            boots: 1,
+            now: Some(1_000_000),
+            slow: None,
+            no_model: false,
+            sick: BTreeSet::new(),
+            running: None,
+            open: false,
+            alerts: Vec::new(),
+            log: Vec::new(),
+            containers_left: Ok(()),
+            crash_at: None,
+            effects: 0,
+        }
+    }
+
+    pub fn restart(&mut self) {
+        self.boots += 1;
+        self.boot();
+    }
+
+    /// An updater from before rollback, which knows no record and stops after `files` files. As the
+    /// real one, it writes some parts outside its lock.
+    pub fn old_updater(&self, version: &str, files: usize) -> io::Result<()> {
+        if self.closed {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        for name in self.programs.iter().take(files) {
+            write_program(&self.old_program(name), name, version);
+        }
+        Ok(())
+    }
+
+    /// Where a program was before the first generation.
+    pub fn old_program(&self, name: &str) -> PathBuf {
+        let (part, file) = name.split_once('/').unwrap_or((name, ""));
+        let old = self.layout.old.iter().find(|old| old.name == part);
+        let path = &old.unwrap().path;
+        if file.is_empty() {
+            path.clone()
+        } else {
+            path.join(file)
+        }
+    }
+
+    /// The version of every program at the old paths.
+    pub fn old_versions(&self) -> Vec<String> {
+        self.programs
+            .iter()
+            .map(|name| version_of(&self.old_program(name)).unwrap())
+            .collect()
+    }
+
+    pub fn launch(&self, version: &str) -> Launch {
+        let snapshot = self.root.join("models").join(version);
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::write(
+            self.root.join("models").join(format!("blob-{version}")),
+            version,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(format!("../blob-{version}"), snapshot.join("weights"));
+        #[cfg(windows)]
+        fs::write(snapshot.join("weights"), version).unwrap();
+        let model = Model {
+            name: "main".into(),
+            revision: version.into(),
+            snapshot,
+        };
+        Launch {
+            models: vec![model],
+            ..release(version)
+        }
+    }
+
+    /// A small release: a launcher, a sibling program and a Python environment.
+    pub fn unpack(&self, version: &str) -> PathBuf {
+        let source = self.root.join("unpacked").join(version);
+        for name in &self.programs {
+            write_program(&source.join(name), name, version);
+        }
+        #[cfg(unix)]
+        if source.join("venv").exists() {
+            let _ = std::os::unix::fs::symlink("python3", source.join("venv/bin/python"));
+        }
+        source
+    }
+
+    pub fn update(&mut self, enabled: bool, version: &str) -> Result<Outcome> {
+        let source = self.unpack(version);
+        let launch = self.launch(version);
+        let bridge = self.root.join("bridge.json");
+        let service = self.root.join(format!("new-in-{version}.service"));
+        let layout = self.layout.clone();
+        Engine {
+            layout: &layout,
+            host: self,
+            enabled,
+        }
+        .update(&Update {
+            id: version,
+            version,
+            source: &source,
+            launch,
+            stores: stores(),
+            changes: vec![
+                Change {
+                    path: bridge,
+                    content: Some(format!("version {version}").into()),
+                },
+                Change {
+                    path: service,
+                    content: Some("unit".into()),
+                },
+            ],
+            asked_by: "test",
+        })
+    }
+
+    pub fn rollback(&mut self) -> Result<Outcome> {
+        let layout = self.layout.clone();
+        let mut engine = Engine {
+            layout: &layout,
+            host: self,
+            enabled: true,
+        };
+        let plan = engine.plan()?;
+        engine.rollback(&plan, "test")
+    }
+
+    /// What the watchdog asks for the installed version.
+    pub fn watchdog(&mut self, enabled: bool) -> Result<Outcome> {
+        let update = self.record().installed.number().unwrap();
+        self.watchdog_for(update, enabled)
+    }
+
+    pub fn watchdog_for(&mut self, update: u64, enabled: bool) -> Result<Outcome> {
+        let layout = self.layout.clone();
+        Engine {
+            layout: &layout,
+            host: self,
+            enabled,
+        }
+        .rollback_for_watchdog(update)
+    }
+
+    pub fn resume(&mut self) -> Result<Outcome> {
+        let layout = self.layout.clone();
+        Engine {
+            layout: &layout,
+            host: self,
+            enabled: true,
+        }
+        .resume()
+    }
+
+    pub fn cli(&mut self, enabled: bool, args: &[&str], answer: Option<&str>) -> (i32, String) {
+        let layout = self.layout.clone();
+        let mut input = io::Cursor::new(answer.unwrap_or("").to_owned());
+        let mut out = Vec::new();
+        let mut io = cli::Io {
+            input: &mut input,
+            out: &mut out,
+            terminal: answer.is_some(),
+        };
+        let code = cli::run(
+            args,
+            &mut Engine {
+                layout: &layout,
+                host: self,
+                enabled,
+            },
+            "test",
+            &mut io,
+        );
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    pub fn record(&self) -> Record {
+        Record::read(&self.layout).unwrap().unwrap()
+    }
+
+    /// Power returns: whatever ran is gone, and the services start through their entries.
+    pub fn boot(&mut self) {
+        self.running = None;
+        self.open = false;
+        let first = &self.programs[0];
+        let program = if self.guarded {
+            entry(&self.layout).map(|entry| match entry {
+                Entry::Old => self.old_program(first),
+                Entry::Generation(folder) => folder.join(first),
+            })
+        } else {
+            Ok(self.old_program(first))
+        };
+        if let Ok(program) = program {
+            self.running = version_of(&program).ok();
+            self.open = self.running.is_some();
+        }
+    }
+
+    /// Every file of the machine with its content, except empty lock files.
+    pub fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(folder: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for item in fs::read_dir(folder).unwrap() {
+                let path = item.unwrap().path();
+                if path.is_symlink() {
+                    found.insert(
+                        path.clone(),
+                        fs::read_link(&path)
+                            .unwrap()
+                            .into_os_string()
+                            .into_encoded_bytes(),
+                    );
+                } else if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_none_or(|extension| extension != "lock") {
+                    found.insert(path.clone(), fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        for folder in [&self.layout.generations, &self.layout.state] {
+            walk(folder, &mut found);
+        }
+        for item in fs::read_dir(&self.root).unwrap() {
+            let path = item.unwrap().path();
+            let marker = [".install.lock", "guarded", "closed"];
+            if path.is_file() && !marker.iter().any(|name| path.ends_with(name)) {
+                found.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+        found
+    }
+
+    /// Exactly `version` is installed, runs, is open to work and owns the files outside.
+    pub fn assert_installed(&self, version: &str, kept: &[&str]) {
+        assert_eq!(self.record().state, State::Stable);
+        let Entry::Generation(folder) = entry(&self.layout).unwrap() else {
+            panic!("the old paths would be started")
+        };
+        for name in &self.programs {
+            let shown = shown(&folder.join(name)).unwrap();
+            assert_eq!(shown, format!("{name} {version}"));
+        }
+        #[cfg(unix)]
+        if folder.join("venv").exists() {
+            // A link to `python3`, as in a real environment.
+            let shown = shown(&folder.join("venv/bin/python")).unwrap();
+            assert_eq!(shown, format!("venv/bin/python3 {version}"));
+        }
+        assert!(self.old_versions().iter().all(|old| old == N));
+        assert_eq!(
+            self.running.as_deref(),
+            Some(version),
+            "log: {:?}",
+            self.log
+        );
+        assert!(self.open, "log: {:?}", self.log);
+        assert_eq!(self.firewall(), kept, "log: {:?}", self.log);
+        assert_eq!(
+            fs::read_to_string(self.root.join("bridge.json")).unwrap(),
+            format!("version {version}")
+        );
+        for other in [N1, N2] {
+            let unit = self.root.join(format!("new-in-{other}.service"));
+            assert_eq!(unit.exists(), other <= version, "{}", unit.display());
+        }
+        let mut folders: Vec<_> = fs::read_dir(&self.layout.generations)
+            .unwrap()
+            .map(|item| item.unwrap().file_name().into_string().unwrap())
+            .collect();
+        folders.sort();
+        assert_eq!(folders, kept);
+        assert!(!self.layout.state.join("reserve").exists());
+        assert!(self.record().leftovers.is_empty());
+    }
+
+    /// The generations that the firewall has rules for.
+    pub fn firewall(&self) -> Vec<String> {
+        let rules = fs::read_dir(self.root.join("firewall"));
+        let mut found: Vec<_> = rules
+            .into_iter()
+            .flatten()
+            .map(|item| id_of(&item.unwrap().path()))
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn mark(&self, name: &str, on: bool) {
+        let path = self.root.join(name);
+        if on {
+            fs::write(path, "").unwrap();
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    fn effect(&mut self, name: &str) {
+        if self.crash_at == Some(self.effects) {
+            self.crash_at = None;
+            panic!("power lost at effect {} ({name})", self.effects);
+        }
+        self.effects += 1;
+    }
+}
+
+fn write_program(path: &Path, name: &str, version: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\necho {name} {version}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Start a program and return its line. Another test that forks at the wrong moment holds a fresh file
+/// open for writing.
+#[cfg(target_os = "linux")]
+fn shown(program: &Path) -> io::Result<String> {
+    loop {
+        match Command::new(program).output() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
+                std::thread::yield_now()
+            }
+            result => return Ok(String::from_utf8(result?.stdout).unwrap().trim().into()),
+        }
+    }
+}
+
+/// Windows cannot start the test programs, and macOS inspects each new one for up to a second, so their
+/// one command is read.
+#[cfg(not(target_os = "linux"))]
+fn shown(program: &Path) -> io::Result<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(program)?.permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "{}", program.display());
+    }
+    let text = fs::read_to_string(program)?;
+    let line = text.lines().find_map(|line| line.strip_prefix("echo "));
+    Ok(line.unwrap_or_default().into())
+}
+
+pub fn version_of(program: &Path) -> io::Result<String> {
+    let shown = shown(program)?;
+    let version = shown.rsplit(' ').next().filter(|word| !word.is_empty());
+    version
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("the program does not start"))
+}
+
+/// Copy a file, or a folder with its links and rights.
+pub fn copy_tree(from: &Path, to: &Path) {
+    #[cfg(unix)]
+    {
+        let copied = Command::new("cp").arg("-a").args([from, to]).status();
+        assert!(copied.unwrap().success());
+    }
+    #[cfg(windows)]
+    if from.is_dir() {
+        fs::create_dir_all(to).unwrap();
+        for item in fs::read_dir(from).unwrap() {
+            let item = item.unwrap();
+            copy_tree(&item.path(), &to.join(item.file_name()));
+        }
+    } else {
+        fs::copy(from, to).unwrap();
+    }
+}
+
+/// Run `action` and lose power at every effect in turn. After each loss, `check` gets the machine
+/// before anything recovered. Returns the number of points tried.
+pub fn at_every_point(
+    prepare: impl Fn(&Path) -> Machine,
+    action: impl Fn(&mut Machine) -> Result<Outcome>,
+    check: impl Fn(&mut Machine, usize),
+) -> usize {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for point in 0.. {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = prepare(root.path());
+        machine.effects = 0;
+        machine.crash_at = Some(point);
+        if catch_unwind(AssertUnwindSafe(|| action(&mut machine))).is_ok() {
+            return point;
+        }
+        check(&mut machine, point);
+    }
+    unreachable!()
+}
+
+impl Host for Machine {
+    fn free_space(&self, path: &Path) -> io::Result<(String, u64)> {
+        let limited = self
+            .free
+            .iter()
+            .find(|(prefix, _)| path.starts_with(prefix));
+        Ok(limited.map_or(("disk".into(), u64::MAX), |(prefix, free)| {
+            (prefix.display().to_string(), *free)
+        }))
+    }
+    fn services(&self) -> Vec<String> {
+        vec!["ragon-web".into(), "ragon-engine".into()]
+    }
+    fn model_loads(&self, launch: &Launch) -> bool {
+        !self.no_model && !launch.models.is_empty()
+    }
+    fn needs_administrator(&self) -> bool {
+        true
+    }
+    fn guards(&self) -> Result<()> {
+        assert!(self.guarded, "asked before the starts were guarded");
+        self.guards.clone()
+    }
+    fn can_set_up(&self) -> Result<()> {
+        self.can_set_up.clone()
+    }
+    /// `ragon-rescue` is the fixture under examples/ here; tests/rescue.rs has the real one.
+    fn prepare_rescue(&mut self, _layout: &Layout) -> Result<()> {
+        self.effect("rescue");
+        Ok(())
+    }
+    fn guard_starts(&mut self, on: bool) -> Result<()> {
+        self.effect("guard");
+        self.mark("guarded", on);
+        self.guarded = on;
+        self.effect("guarded");
+        Ok(())
+    }
+    fn open_firewall(&mut self, from: Option<&Path>, to: &Path) -> Result<()> {
+        self.effect("firewall");
+        assert!(self.running.is_some(), "stopped before the rules were made");
+        assert!(from.is_none_or(|from| self.firewall().contains(&id_of(from))));
+        self.no_rules.clone().map_or(Ok(()), Err)?;
+        fs::create_dir_all(self.root.join("firewall").join(id_of(to))).unwrap();
+        self.effect("firewall changed");
+        Ok(())
+    }
+    fn close_firewall(&mut self, gone: &[PathBuf], to: Option<&Path>) -> Result<()> {
+        self.effect("firewall");
+        assert!(to.is_none_or(|to| self.firewall().contains(&id_of(to))));
+        for folder in gone {
+            let _ = fs::remove_dir(self.root.join("firewall").join(id_of(folder)));
+        }
+        self.effect("firewall changed");
+        Ok(())
+    }
+    fn left(&mut self) -> Result<()> {
+        assert!(!self.layout.record().exists() && !self.guarded);
+        self.log.push("left".into());
+        self.containers_left.clone()
+    }
+    fn fence(&mut self, _layout: &Layout, on: bool) -> Result<()> {
+        self.effect("fence");
+        if on {
+            self.fence.clone()?;
+        }
+        self.mark("closed", on);
+        self.closed = on;
+        self.effect("fenced");
+        Ok(())
+    }
+    fn fenced(&self, _layout: &Layout) -> Result<()> {
+        if self.closed {
+            self.fence.clone()
+        } else {
+            Err("the old paths are open".into())
+        }
+    }
+    fn now(&self) -> Option<u64> {
+        self.now
+    }
+    fn boot(&self) -> Result<String> {
+        Ok(self.boots.to_string())
+    }
+    fn image_present(&self, id: &str) -> bool {
+        self.images.contains(id)
+    }
+    fn stores(&self) -> Result<BTreeMap<String, String>> {
+        self.stores.clone()
+    }
+    fn hold(&mut self) -> Result<()> {
+        self.effect("hold");
+        self.log.push("hold".into());
+        self.open = false;
+        self.effect("held");
+        self.job.clone().map_or(Ok(()), Err)
+    }
+    fn stop(&mut self) -> Result<()> {
+        self.effect("stop");
+        self.log.push("stop".into());
+        self.running = None;
+        self.open = false;
+        if let (Some(format), Ok(stores)) = (&self.store_after_stop, &mut self.stores) {
+            stores.insert("accounts.db".into(), format.clone());
+        }
+        self.effect("stopped");
+        Ok(())
+    }
+    fn start(&mut self, folder: &Path, launch: &Launch) -> Result<()> {
+        self.effect("start");
+        assert!(
+            self.running.is_none(),
+            "two versions at once: {:?}",
+            self.log
+        );
+        assert!(
+            entry(&self.layout).is_err(),
+            "a guarded entry could start beside the check"
+        );
+        let version =
+            version_of(&folder.join(&self.programs[0])).map_err(|error| error.to_string())?;
+        assert_eq!(
+            launch.arguments[1], version,
+            "the launch record belongs to another version"
+        );
+        self.log.push(format!("start {version}"));
+        self.running = Some(version);
+        self.effect("started");
+        Ok(())
+    }
+    fn healthy(&mut self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|version| !self.sick.contains(version))
+    }
+    fn open(&mut self) {
+        self.effect("open");
+        self.log.push("open".into());
+        self.open = self.running.is_some();
+        self.effect("opened");
+    }
+    fn alert(&mut self, message: &str) {
+        self.alerts.push(message.into());
+    }
+    fn write_record(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.effect("record");
+        atomic_write(path, bytes)?;
+        if let Some((_, delay)) = self.slow.filter(|(state, _)| self.record().state == *state) {
+            self.now = self.now.map(|now| now + delay);
+        }
+        self.effect("recorded");
+        Ok(())
+    }
+}

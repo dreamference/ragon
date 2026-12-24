@@ -677,33 +677,6 @@
       "accept": false
     },
     {
-      "name": "join code for 45 minutes",
-      "message": {
-        "type": "admin/run",
-        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
-        "action": "node.join-code",
-        "inputs": {
-          "ttl": "45m"
-        },
-        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
-      },
-      "accept": true,
-      "risk": "danger"
-    },
-    {
-      "name": "join code for two hours",
-      "message": {
-        "type": "admin/run",
-        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
-        "action": "node.join-code",
-        "inputs": {
-          "ttl": "2h"
-        },
-        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
-      },
-      "accept": false
-    },
-    {
       "name": "invite a user",
       "message": {
         "type": "admin/run",
@@ -2070,23 +2043,6 @@
       "accept": false
     },
     {
-      "name": "mint a key for a join code",
-      "message": {
-        "type": "admin/run",
-        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
-        "action": "admin.key.mint",
-        "inputs": {
-          "name": "monitor",
-          "actions": [
-            "node.join-code"
-          ],
-          "expires": "30d"
-        },
-        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
-      },
-      "accept": false
-    },
-    {
       "name": "mint a key for a remote code",
       "message": {
         "type": "admin/run",
@@ -2218,20 +2174,6 @@
             "node.list"
           ],
           "expires": "30d"
-        },
-        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
-      },
-      "accept": true,
-      "risk": "danger"
-    },
-    {
-      "name": "a join code is danger",
-      "message": {
-        "type": "admin/run",
-        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
-        "action": "node.join-code",
-        "inputs": {
-          "ttl": "30m"
         },
         "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
       },
@@ -3127,6 +3069,33 @@
         "after": "200"
       },
       "accept": true
+    },
+    {
+      "name": "v1 pairing queue message",
+      "message": {
+        "type": "admin/v1/pairingRequests",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 pairing approval message",
+      "message": {
+        "type": "admin/v1/approvePairing",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "accept": true
+    },
+    {
+      "name": "v1 pairing approval message with a comparison code",
+      "message": {
+        "type": "admin/v1/approvePairing",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "code": "ABCD"
+      },
+      "accept": false
     },
     {
       "name": "v1 ask answer message with the focused control",

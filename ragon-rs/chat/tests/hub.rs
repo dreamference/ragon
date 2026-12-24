@@ -76,7 +76,7 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     agent_log.requests.lock().unwrap().push((method.clone(), params.clone()));
                     let _ = reply.send(script(&method, &params));
                 }
@@ -456,8 +456,10 @@ fn app_server_runs(
     match response.get("decision").and_then(Value::as_str) {
         Some("accept") => {
             assert_eq!(response, &json!({ "decision": "accept" }));
-            let status = std::process::Command::new("sh")
-                .arg("-c")
+            // Windows has no `sh` of its own.
+            let (shell, run) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
+            let status = std::process::Command::new(shell)
+                .arg(run)
                 .arg(command)
                 .current_dir(cwd)
                 .status()
@@ -473,12 +475,13 @@ fn app_server_runs(
 
 #[tokio::test]
 async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
+    // `mkdir` with a relative name is the same command in `sh` and in Windows' `cmd`.
     // Declined: the app server receives exact id + {"decision": "decline"} and never runs the command.
     let mut declined = rig("gate-declined", default_script(), false, |_| {});
     std::fs::create_dir_all(&declined.dir).unwrap();
-    let declined_marker = declined.dir.join("declined-marker.txt");
+    let declined_marker = declined.dir.join("declined-marker");
     let declined_params =
-        json!({ "command": format!("touch {}", declined_marker.display()), "cwd": declined.dir.to_str().unwrap() });
+        json!({ "command": "mkdir declined-marker", "cwd": declined.dir.to_str().unwrap() });
     let (declined_id, _, _) =
         open_approval(&mut declined, "item/commandExecution/requestApproval", declined_params.clone()).await;
     declined.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: declined_id.clone(), choice: 1 }).unwrap();
@@ -495,9 +498,9 @@ async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
     // Approved: the app server receives exact id + {"decision": "accept"} and runs the command.
     let mut approved = rig("gate-approved", default_script(), false, |_| {});
     std::fs::create_dir_all(&approved.dir).unwrap();
-    let approved_marker = approved.dir.join("approved-marker.txt");
+    let approved_marker = approved.dir.join("approved-marker");
     let approved_params =
-        json!({ "command": format!("touch {}", approved_marker.display()), "cwd": approved.dir.to_str().unwrap() });
+        json!({ "command": "mkdir approved-marker", "cwd": approved.dir.to_str().unwrap() });
     let (approved_id, _, _) =
         open_approval(&mut approved, "item/commandExecution/requestApproval", approved_params.clone()).await;
     approved.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: approved_id.clone(), choice: 0 }).unwrap();
@@ -512,8 +515,8 @@ async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
     assert!(approved_marker.exists(), "the approved command must run");
 
     // Negative controls: the strict gate rejects a mismatched request ID or non-protocol decision.
-    let bad_marker = approved.dir.join("bad-marker.txt");
-    let bad_params = json!({ "command": format!("touch {}", bad_marker.display()), "cwd": approved.dir.to_str().unwrap() });
+    let bad_marker = approved.dir.join("bad-marker");
+    let bad_params = json!({ "command": "mkdir bad-marker", "cwd": approved.dir.to_str().unwrap() });
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             app_server_runs(&json!(55), &bad_params, &json!(99), &json!({ "decision": "accept" }), &approved.dir);
@@ -538,9 +541,235 @@ async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
     assert!(!bad_marker.exists(), "rejected replies must never execute the command");
 }
 
+/// The browser's question as the app-server passes it on (`McpServerElicitationRequestParams`).
+fn browser_asks(choices: &[&str], default: &str) -> Value {
+    let expires_at = std::time::SystemTime::now() + Duration::from_secs(300);
+    let expires_at_ms = expires_at.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    json!({ "threadId": "th1", "turnId": "tu1", "serverName": "ragon_browser", "mode": "form", "message": "Open https://shop.example?",
+        "_meta": { "ragonApprovalExpiresAtMs": expires_at_ms },
+        "requestedSchema": { "type": "object", "required": ["decision"], "properties": { "decision": {
+            "type": "string", "enum": choices, "default": default } } } })
+}
+
+/// A rig whose home has the switch at `on`, with the folder its browser marks go to.
+fn browser_rig(tag: &str, on: bool) -> (Rig, std::path::PathBuf) {
+    browser_rig_waiting(tag, on, Duration::from_secs(600))
+}
+
+/// [`browser_rig`] whose questions wait `patience` for an answer.
+fn browser_rig_waiting(tag: &str, on: bool, patience: Duration) -> (Rig, std::path::PathBuf) {
+    let home = scratch(&format!("{tag}-home"));
+    let marks = home.join("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    std::fs::write(home.join("config.toml"), format!("[features]\nremote_browser_approvals = {on}\n")).unwrap();
+    let kept = marks.clone();
+    let rig = rig(tag, default_script(), false, move |config| {
+        config.browser_home = Some(home);
+        config.browser_marks = Some(kept);
+        config.approval_timeout = patience;
+    });
+    (rig, marks)
+}
+
+#[tokio::test]
+async fn the_browsers_question_is_answered_on_the_phone_with_the_turns_proof() {
+    let (mut rig, marks) = browser_rig("browser-ask", true);
+    let (id, options, asked) =
+        open_approval(&mut rig, "mcpServer/elicitation/request", browser_asks(&["deny", "once", "turn", "thread", "always"], "deny")).await;
+    assert!(asked.contains("https://shop.example"), "{asked}");
+    assert_eq!(options, ["Allow once", "Allow for this answer", "Allow in this conversation", "Deny"], "no lasting permission from a phone");
+    let proof = ragon_airgapped::bridge_proof(&marks, "th1").expect("the running turn is marked");
+    // Another chat's press is ignored; this chat's carries the choice and the proof.
+    rig.inbound.send(Inbound::Answer { chat: "telegram:8".into(), approval: id.clone(), choice: 0 }).unwrap();
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id.clone(), choice: 1 }).unwrap();
+    assert_eq!(next_settled(&mut rig.telegram).await, Outbound::ApprovalClosed { chat: CHAT.into(), id, outcome: "Approved.".into() });
+    assert_eq!(
+        *rig.log.responses.lock().unwrap(),
+        vec![(json!(55), json!({ "action": "accept", "content": { "decision": "turn", "proof": proof } }))]
+    );
+    // "yes" by text takes the narrowest permission only when it is the one on offer; "no" refuses.
+    rig.events.send(json!({ "id": 56, "method": "mcpServer/elicitation/request", "params": browser_asks(&["deny", "once"], "deny") })).unwrap();
+    settle().await;
+    rig.inbound.send(text(CHAT, "no")).unwrap();
+    settle().await;
+    assert_eq!(rig.log.responses.lock().unwrap()[1], (json!(56), json!({ "action": "decline" })));
+    // The mark goes with the turn.
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    settle().await;
+    assert_eq!(ragon_airgapped::bridge_proof(&marks, "th1"), None);
+}
+
+#[tokio::test]
+async fn a_browser_question_nobody_answers_is_refused_and_so_is_one_too_many() {
+    let (mut rig, _marks) = browser_rig_waiting("browser-silence", true, Duration::from_millis(300));
+    let (id, _, _) = open_approval(&mut rig, "mcpServer/elicitation/request", browser_asks(&["deny", "once"], "deny")).await;
+    let closed = next_settled(&mut rig.telegram).await;
+    assert!(matches!(&closed, Outbound::ApprovalClosed { id: gone, .. } if *gone == id), "{closed:?}");
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(55), json!({ "action": "decline" }))]);
+
+    let (rig, _marks) = browser_rig("browser-many", true);
+    rig.inbound.send(text(CHAT, "look it up")).unwrap();
+    settle().await;
+    for n in 0..33 {
+        rig.events.send(json!({ "id": n, "method": "mcpServer/elicitation/request", "params": browser_asks(&["deny", "once"], "deny") })).unwrap();
+    }
+    settle().await;
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(32), json!({ "action": "decline" }))], "32 wait, the next is refused");
+}
+
+/// Without the browser's own expiry the phone could say yes to a question nobody waits for.
+#[tokio::test]
+async fn a_browser_question_without_a_live_deadline_is_refused_and_the_phone_is_told() {
+    let (mut rig, _marks) = browser_rig("browser-deadline", true);
+    rig.inbound.send(text(CHAT, "look it up")).unwrap();
+    settle().await;
+    let mut absent = browser_asks(&["deny", "once"], "deny");
+    absent.as_object_mut().unwrap().remove("_meta");
+    let mut expired = browser_asks(&["deny", "once"], "deny");
+    expired["_meta"]["ragonApprovalExpiresAtMs"] = json!(1);
+    for (id, params) in [(81, absent), (82, expired)] {
+        rig.events.send(json!({ "id": id, "method": "mcpServer/elicitation/request", "params": params })).unwrap();
+    }
+    settle().await;
+    assert_eq!(
+        *rig.log.responses.lock().unwrap(),
+        vec![(json!(81), json!({ "action": "decline" })), (json!(82), json!({ "action": "decline" }))]
+    );
+    let mut told = Vec::new();
+    while let Ok(out) = rig.telegram.try_recv() {
+        assert!(!matches!(out, Outbound::Approval { .. }), "{out:?}");
+        if let Outbound::Notice { text, .. } = out {
+            told.push(text);
+        }
+    }
+    assert_eq!(
+        told,
+        [
+            "Ragon's browser did not provide an approval deadline, so the question was refused.",
+            "Ragon's browser question expired before it could be shown."
+        ]
+    );
+}
+
+/// The app-server refuses every question of a chat at `never`. In one that asks for the browser's
+/// sake alone the bridge refuses the rest: nobody else is there to answer.
+#[tokio::test]
+async fn a_chat_that_asks_only_for_the_browser_refuses_another_servers_question() {
+    let policy = json!({ "granular": { "sandbox_approval": false, "rules": false, "mcp_elicitations": true } });
+    let script: Script = Arc::new(move |method, params| match method {
+        "thread/start" => Ok(json!({ "thread": { "id": "th1" }, "approvalPolicy": policy })),
+        _ => default_script()(method, params),
+    });
+    let rig = rig("browser-other", script, false, |_| ());
+    rig.inbound.send(text(CHAT, "look it up")).unwrap();
+    settle().await;
+    let mut other = browser_asks(&["deny", "once"], "deny");
+    other["serverName"] = json!("notes");
+    rig.events.send(json!({ "id": 72, "method": "mcpServer/elicitation/request", "params": other })).unwrap();
+    settle().await;
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(72), json!({ "action": "decline" }))]);
+}
+
+/// A chat at `never` is asked nothing about a host outside the managed list. The policy that lets the
+/// browser ask makes the app-server ask, so the bridge refuses; a chat that does ask still sees it.
+#[tokio::test]
+async fn a_chat_that_asks_only_for_the_browser_refuses_an_unlisted_host_unasked() {
+    let host = json!({ "threadId": "th1", "turnId": "tu1", "itemId": "c1", "command": "curl https://files.example", "cwd": "/w",
+        "reason": "files.example is not in the allowed_domains", "networkApprovalContext": { "host": "files.example", "protocol": "https" } });
+    let browser_only = json!({ "granular": { "sandbox_approval": false, "rules": false, "mcp_elicitations": true } });
+    for (tag, policy, shown) in [("host-never", browser_only, false), ("host-asks", json!("on-request"), true)] {
+        let script: Script = Arc::new(move |method, params| match method {
+            "thread/start" => Ok(json!({ "thread": { "id": "th1" }, "approvalPolicy": policy })),
+            _ => default_script()(method, params),
+        });
+        let mut rig = rig(tag, script, false, |_| ());
+        rig.inbound.send(text(CHAT, "fetch it")).unwrap();
+        settle().await;
+        rig.events.send(json!({ "id": 73, "method": "item/commandExecution/requestApproval", "params": host })).unwrap();
+        settle().await;
+        let refused = vec![(json!(73), json!({ "decision": "decline" }))];
+        assert_eq!(*rig.log.responses.lock().unwrap(), if shown { Vec::new() } else { refused }, "{tag}");
+        let mut asked = 0;
+        while let Ok(out) = rig.telegram.try_recv() {
+            asked += usize::from(matches!(out, Outbound::Approval { .. }));
+        }
+        assert_eq!(asked, usize::from(shown), "{tag}");
+    }
+}
+
+/// A bridge killed during an answer leaves its mark; a page's turn would use the phone's browser.
+#[tokio::test]
+async fn a_starting_bridge_removes_the_marks_it_left_and_no_other_bridges() {
+    use ragon_chat::store::{ThreadRef, Threads};
+    let marks = scratch("old-marks-folder");
+    std::fs::create_dir_all(&marks).unwrap();
+    let proof = "a".repeat(64);
+    for thread in ["th-old", "th-older", "th-elsewhere"] {
+        ragon_airgapped::mark_bridge_thread(&marks, thread, &proof).unwrap();
+    }
+    let (home, kept) = (scratch("old-marks-home"), marks.clone());
+    let _rig = rig("old-marks", default_script(), false, move |config| {
+        let mut threads = Threads::load(&config.dir);
+        for id in ["th-older", "th-old"] {
+            threads.started(CHAT, ThreadRef { id: id.into(), name: id.into(), folder: None }, 10);
+        }
+        threads.save(&config.dir).unwrap();
+        // The switch may have been turned off since: there is no config.toml here.
+        config.browser_home = Some(home);
+        config.browser_marks = Some(kept);
+    });
+    settle().await;
+    assert_eq!(ragon_airgapped::bridge_proof(&marks, "th-old"), None);
+    assert_eq!(ragon_airgapped::bridge_proof(&marks, "th-older"), None, "also of a chat's earlier thread");
+    assert_eq!(ragon_airgapped::bridge_proof(&marks, "th-elsewhere"), Some(proof), "another bridge may be answering there");
+}
+
+#[tokio::test]
+async fn a_browser_question_that_cannot_be_shown_or_is_not_switched_on_is_refused() {
+    let odd = [
+        browser_asks(&["cancel", "go"], "cancel"),
+        browser_asks(&["deny", "everything"], "deny"),
+        browser_asks(&["deny", "always"], "deny"),
+        browser_asks(&["once", "deny"], "once"),
+        json!({ "threadId": "th1", "serverName": "ragon_browser", "message": "Sign in", "mode": "url", "url": "https://x.example" }),
+    ];
+    let (mut rig, marks) = browser_rig("browser-odd", true);
+    rig.inbound.send(text(CHAT, "look it up")).unwrap();
+    settle().await;
+    for (n, params) in odd.iter().enumerate() {
+        rig.events.send(json!({ "id": n, "method": "mcpServer/elicitation/request", "params": params })).unwrap();
+        settle().await;
+        assert_eq!(rig.log.responses.lock().unwrap().last(), Some(&(json!(n), json!({ "action": "decline" }))), "{params}");
+    }
+    // Another server's question is none of the bridge's business, as before.
+    let mut other = browser_asks(&["deny", "once"], "deny");
+    other["serverName"] = json!("notes");
+    rig.events.send(json!({ "id": 70, "method": "mcpServer/elicitation/request", "params": other })).unwrap();
+    settle().await;
+    assert_eq!(rig.log.responses.lock().unwrap().len(), odd.len());
+    while let Ok(out) = rig.telegram.try_recv() {
+        assert!(!matches!(out, Outbound::Approval { .. }), "{out:?}");
+    }
+    assert!(ragon_airgapped::bridge_proof(&marks, "th1").is_some());
+
+    let (mut off, marks) = browser_rig("browser-off", false);
+    off.inbound.send(text(CHAT, "look it up")).unwrap();
+    settle().await;
+    assert_eq!(std::fs::read_dir(&marks).unwrap().count(), 0, "no mark with the switch off");
+    off.events.send(json!({ "id": 71, "method": "mcpServer/elicitation/request", "params": browser_asks(&["deny", "once"], "deny") })).unwrap();
+    settle().await;
+    assert_eq!(*off.log.responses.lock().unwrap(), vec![(json!(71), json!({ "action": "decline" }))]);
+    while let Ok(out) = off.telegram.try_recv() {
+        assert!(!matches!(out, Outbound::Approval { .. }), "{out:?}");
+    }
+}
+
 #[tokio::test]
 async fn no_declines_by_text_and_silence_declines_in_time() {
-    let mut rig = rig("decline", default_script(), false, |config| config.approval_timeout = Duration::from_millis(300));
+    let mut rig = rig("decline", default_script(), false, |config| {
+            config.approval_timeout = Duration::from_millis(300);
+            config.settings.desk_work = true;
+        });
     let (id, _, _) = open_approval(&mut rig, "item/fileChange/requestApproval", json!({ "reason": "write notes", "grantRoot": "/w" })).await;
     rig.inbound.send(text(CHAT, "no")).unwrap();
     assert_eq!(next_settled(&mut rig.telegram).await, Outbound::ApprovalClosed { chat: CHAT.into(), id, outcome: "Declined.".into() });
@@ -670,6 +899,70 @@ async fn after_a_reconnection_a_turn_that_ended_meanwhile_is_still_delivered() {
     assert_eq!(next_settled(&mut rig.telegram).await, Outbound::Message { chat: CHAT.into(), markdown: "Done while you were away.".into() });
     assert_eq!(rig.log.params("thread/resume")[0]["threadId"], "th1");
     assert_eq!(rig.log.params("thread/turns/list")[0], json!({ "threadId": "th1", "limit": 1, "sortDirection": "desc" }));
+}
+
+/// `thread/turns/list` as the app-server answers it one look after another; the last one stays.
+fn looks(answers: Vec<Value>) -> Script {
+    let base = default_script();
+    let left = Mutex::new(std::collections::VecDeque::from(answers));
+    Arc::new(move |method, params| {
+        if method != "thread/turns/list" {
+            return base(method, params);
+        }
+        let mut left = left.lock().unwrap();
+        let answer = if left.len() > 1 { left.pop_front() } else { left.front().cloned() };
+        Ok(json!({ "data": [answer] }))
+    })
+}
+
+/// A turn about to end when the link comes up reads as interrupted until its end is written.
+#[tokio::test]
+async fn an_answer_that_ends_as_the_bridge_reconnects_is_not_shown_as_stopped() {
+    let done = json!({ "id": "tu1", "status": "completed", "items": [{ "type": "agentMessage", "id": "m", "text": "The answer.", "phase": "final_answer" }] });
+    let mut rig = rig("late-end", looks(vec![json!({ "id": "tu1", "status": "interrupted", "items": [] }), done]), false, |config| config.recheck_interval = Duration::from_millis(50));
+    rig.inbound.send(text(CHAT, "long task")).unwrap();
+    given(&mut rig.telegram).await;
+    rig.events.send(json!({ "method": CONNECTED })).unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let outs = given(&mut rig.telegram).await;
+    assert_eq!(outs[..2], [Outbound::TurnEnded { chat: CHAT.into() }, Outbound::Message { chat: CHAT.into(), markdown: "The answer.".into() }], "{outs:?}");
+    assert!(!outs.iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("topped"))), "{outs:?}");
+}
+
+/// Its end may come by itself between two looks; it is then shown once.
+#[tokio::test]
+async fn an_end_that_arrives_before_the_next_look_is_the_end() {
+    let interrupted = json!({ "id": "tu1", "status": "interrupted", "items": [] });
+    let mut rig = rig("late-event", looks(vec![interrupted]), false, |config| config.recheck_interval = Duration::from_millis(600));
+    rig.inbound.send(text(CHAT, "long task")).unwrap();
+    given(&mut rig.telegram).await;
+    rig.events.send(json!({ "method": CONNECTED })).unwrap();
+    settle().await;
+    rig.events.send(ended("completed", "The answer.")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    let outs = given(&mut rig.telegram).await;
+    assert_eq!(outs, vec![Outbound::TurnEnded { chat: CHAT.into() }, Outbound::Message { chat: CHAT.into(), markdown: "The answer.".into() }]);
+    assert_eq!(rig.log.params("thread/turns/list").len(), 1);
+}
+
+#[tokio::test]
+async fn a_turn_that_was_interrupted_while_the_bridge_was_away_still_says_stopped() {
+    let interrupted = json!({ "id": "tu1", "status": "interrupted", "items": [] });
+    // Interrupted elsewhere: said after a few looks. Stopped from the chat: said at the first.
+    for (stop, looked) in [(false, 4), (true, 1)] {
+        let mut rig = rig(&format!("really-stopped-{stop}"), looks(vec![interrupted.clone()]), false, |config| config.recheck_interval = Duration::from_millis(50));
+        rig.inbound.send(text(CHAT, "long task")).unwrap();
+        settle().await;
+        if stop {
+            rig.inbound.send(Inbound::Stop { chat: CHAT.into() }).unwrap();
+        }
+        given(&mut rig.telegram).await;
+        rig.events.send(json!({ "method": CONNECTED })).unwrap();
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        let outs = given(&mut rig.telegram).await;
+        assert_eq!(outs, vec![Outbound::TurnEnded { chat: CHAT.into() }, Outbound::Notice { chat: CHAT.into(), text: "Stopped.".into() }]);
+        assert_eq!(rig.log.params("thread/turns/list").len(), looked);
+    }
 }
 
 #[tokio::test]
@@ -1049,6 +1342,108 @@ async fn a_file_the_agent_made_and_named_is_offered_and_sent_only_when_asked() {
     assert!(rig.log.responses.lock().unwrap().is_empty(), "the agent is not answered for the bridge's own question");
 }
 
+/// Desk work from the phone (DESK_WORK DK-7, row DW6): `/desk` starts a thread with the desk prompt
+/// and no folder (the phone names none), the task goes in as a turn, the file the answer names is
+/// offered, and it is sent only when the user presses "Send it".
+#[tokio::test]
+async fn a_desk_task_round_trips_its_request_and_the_file_it_made() {
+    let mut disabled = rig("desk-disabled", default_script(), false, |_| {});
+    disabled.inbound.send(text(CHAT, "/desk make a one-page summary")).unwrap();
+    settle().await;
+    assert!(disabled.log.params("thread/start").is_empty());
+
+    let mut rig = rig("desk-round", default_script(), false, |cfg| cfg.settings.desk_work = true);
+    rig.inbound.send(text(CHAT, "/desk make a one-page summary of notes.docx")).unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("thread/start"), vec![json!({ "prompt": "desk-work" })], "no cwd, no sandbox: the primary decides where it works");
+    let turns = rig.log.params("turn/start");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["threadId"], "th1");
+    assert_eq!(turns[0]["input"][0]["text"], "make a one-page summary of notes.docx");
+    let items = json!([{ "type": "agentMessage", "id": "m", "text": "The summary is in report.md.", "phase": "final_answer" }]);
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": items } }))).unwrap();
+    let offer = loop {
+        if let Outbound::Approval { id, text, .. } = next_settled(&mut rig.telegram).await {
+            break (id, text);
+        }
+    };
+    assert_eq!(offer.1, "Ragon made report.md (2 KB). Send it here?");
+    assert!(rig.log.params("madeFile").is_empty(), "nothing is sent before the press");
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: offer.0, choice: 0 }).unwrap();
+    let mut sent = None;
+    for _ in 0..4 {
+        if let Outbound::File { name, bytes, .. } = next_settled(&mut rig.telegram).await {
+            sent = Some((name, bytes));
+            break;
+        }
+    }
+    assert_eq!(sent, Some(("report.md".to_string(), b"BYTES:report.md".to_vec())));
+}
+
+/// A declined offer, and one nobody answers, send nothing.
+#[tokio::test]
+async fn a_desk_file_is_not_sent_when_declined_or_unanswered() {
+    for (tag, decline) in [("desk-no", true), ("desk-silent", false)] {
+        let mut rig = rig(tag, default_script(), false, |config| {
+            config.approval_timeout = Duration::from_millis(300);
+            config.settings.desk_work = true;
+        });
+        rig.inbound.send(text(CHAT, "/desk summarise notes.docx")).unwrap();
+        settle().await;
+        let items = json!([{ "type": "agentMessage", "id": "m", "text": "Done: report.md.", "phase": "final_answer" }]);
+        rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": items } }))).unwrap();
+        let id = loop {
+            if let Outbound::Approval { id, .. } = next_settled(&mut rig.telegram).await {
+                break id;
+            }
+        };
+        if decline {
+            rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 1 }).unwrap();
+        } else {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            rig.inbound.send(text(CHAT, "yes")).unwrap();
+        }
+        settle().await;
+        while let Ok(out) = rig.telegram.try_recv() {
+            assert!(!matches!(out, Outbound::File { .. }), "{tag}: {out:?}");
+        }
+        assert!(rig.log.params("madeFile").is_empty(), "{tag}");
+    }
+}
+
+/// With no usable desk folder `ragon web` refuses the start, and the phone reads that sentence:
+/// no turn, and no other thread (no Ask scratch folder) takes the task instead.
+#[tokio::test]
+async fn a_desk_task_with_no_folder_is_refused_and_falls_back_to_nothing() {
+    let script: Script = Arc::new(|method, params| match method {
+        "thread/start" if params["prompt"] == "desk-work" => Err("No desk folder is chosen on the primary.".to_string()),
+        "thread/start" => Ok(json!({ "thread": { "id": "other" } })),
+        _ => Ok(json!({})),
+    });
+    let mut rig = rig("desk-nofolder", script, false, |cfg| cfg.settings.desk_work = true);
+    rig.inbound.send(text(CHAT, "/desk summarise notes.docx")).unwrap();
+    let notice = notice_containing(&mut rig.telegram, "Desk work did not start").await;
+    assert!(notice.contains("No desk folder is chosen"), "{notice}");
+    settle().await;
+    assert_eq!(rig.log.params("thread/start"), vec![json!({ "prompt": "desk-work" })]);
+    assert!(rig.log.params("turn/start").is_empty());
+}
+
+/// At `/airgapped on` nothing starts (the result could not be sent back), and a bare `/desk` only
+/// says what to type.
+#[tokio::test]
+async fn a_desk_task_is_not_started_at_air_gap_on_or_without_a_task() {
+    let mut rig = rig("desk-airgap", default_script(), true, |cfg| cfg.settings.desk_work = true);
+    rig.inbound.send(text("matrix:!r:x", "/desk summarise notes.docx")).unwrap();
+    let notice = notice_containing(&mut rig.matrix, "air gap is on").await;
+    assert!(notice.contains("desk work"), "{notice}");
+    let mut rig2 = rig_with("desk-empty", default_script(), Box::new(|| false), |cfg| cfg.settings.desk_work = true);
+    rig2.inbound.send(text(CHAT, "/desk")).unwrap();
+    notice_containing(&mut rig2.telegram, "Say the task").await;
+    settle().await;
+    assert!(rig.log.params("thread/start").is_empty() && rig2.log.params("thread/start").is_empty());
+}
+
 #[tokio::test]
 async fn no_file_is_offered_at_air_gap_on() {
     let mut rig = rig("files-airgap", default_script(), true, |_| {});
@@ -1089,6 +1484,192 @@ async fn the_air_gap_is_read_at_every_message_and_before_a_file_is_sent() {
     assert!(rig.log.params("madeFile").is_empty(), "no file leaves with the gap on");
     while let Ok(out) = rig.telegram.try_recv() {
         assert!(!matches!(out, Outbound::File { .. }), "{out:?}");
+    }
+}
+
+/// A rig whose air gap the test switches.
+fn switched(tag: &str, script: Script, tweak: impl FnOnce(&mut HubConfig)) -> (Rig, Arc<std::sync::atomic::AtomicBool>) {
+    let gap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let read = gap.clone();
+    (rig_with(tag, script, Box::new(move || read.load(std::sync::atomic::Ordering::SeqCst)), tweak), gap)
+}
+
+fn wrote(item: &str, words: &str) -> Value {
+    event("item/agentMessage/delta", json!({ "threadId": "th1", "turnId": "tu1", "itemId": item, "delta": words }))
+}
+
+fn ended(status: &str, words: &str) -> Value {
+    let items = if words.is_empty() { json!([]) } else { json!([{ "type": "agentMessage", "id": "m", "text": words, "phase": "final_answer" }]) };
+    event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": status, "items": items } }))
+}
+
+/// Everything the messenger was given by now.
+async fn given(rx: &mut mpsc::UnboundedReceiver<Outbound>) -> Vec<Outbound> {
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+fn withheld_from(chat: &str) -> Vec<Outbound> {
+    vec![Outbound::TurnEnded { chat: chat.into() }, Outbound::Notice { chat: chat.into(), text: ragon_chat::hub::airgap_withheld(ragon_chat::hub::adapter_of(chat)) }]
+}
+
+/// The air gap switched on while an answer is written (#494): its messenger gets one line and
+/// nothing more of it, with no message from the chat in between.
+#[tokio::test]
+async fn an_answer_stops_reaching_its_messenger_when_the_air_gap_comes_on() {
+    for chat in ["telegram:7", "discord:7", "kakao:alice"] {
+        let (mut rig, gap) = switched(&format!("gap-mid-{}", &chat[..5]), default_script(), |_| {});
+        let out = match chat {
+            "telegram:7" => &mut rig.telegram,
+            "discord:7" => &mut rig.discord,
+            _ => &mut rig.kakao,
+        };
+        rig.inbound.send(text(chat, "write a report")).unwrap();
+        settle().await;
+        rig.events.send(wrote("a", "The first part")).unwrap();
+        let before = given(out).await;
+        assert!(before.contains(&Outbound::Draft { chat: chat.into(), text: "The first part".into() }), "{before:?}");
+
+        gap.store(true, std::sync::atomic::Ordering::SeqCst);
+        rig.events.send(wrote("a", " and the secret part")).unwrap();
+        assert_eq!(given(out).await, withheld_from(chat), "{chat}: told once, while it still runs");
+        rig.events.send(wrote("a", " and more")).unwrap();
+        rig.events.send(ended("completed", "All of it: report.md.")).unwrap();
+        assert_eq!(given(out).await, vec![], "{chat}: nothing of the answer, no file offer, no second line");
+        assert!(rig.log.params("turn/interrupt").is_empty(), "the answer is still finished on the machine");
+    }
+}
+
+/// The end is checked by itself, not at the next tick: every way a turn ends stays here.
+#[tokio::test]
+async fn no_end_of_an_answer_leaves_when_the_air_gap_came_on_just_before_it() {
+    for (tag, status, words) in [("done", "completed", "The answer."), ("stop", "interrupted", "Half of it"), ("fail", "failed", "Half of it"), ("bare", "interrupted", "")] {
+        let (mut rig, gap) = switched(&format!("gap-end-{tag}"), default_script(), |_| {});
+        rig.inbound.send(text(CHAT, "write a report")).unwrap();
+        given(&mut rig.telegram).await;
+        gap.store(true, std::sync::atomic::Ordering::SeqCst);
+        rig.events.send(ended(status, words)).unwrap();
+        assert_eq!(given(&mut rig.telegram).await, withheld_from(CHAT), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_cut_off_by_its_bounds_gets_no_final_turn_with_the_air_gap_on() {
+    let (mut rig, gap) = switched("gap-bounds", default_script(), |config| {
+        config.settings.answer_budget = Some(Duration::from_millis(500));
+        config.grace = Duration::from_millis(10);
+    });
+    rig.inbound.send(text(CHAT, "compare these")).unwrap();
+    settle().await;
+    rig.events.send(wrote("a", "Checking")).unwrap();
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut outs = given(&mut rig.telegram).await;
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(rig.log.params("turn/interrupt").len(), 1);
+    rig.events.send(ended("interrupted", "")).unwrap();
+    outs.extend(given(&mut rig.telegram).await);
+    outs.retain(|out| !matches!(out, Outbound::Draft { .. }));
+    assert_eq!(outs, withheld_from(CHAT), "no cut-off text and no line about its time");
+    assert_eq!(rig.log.params("turn/start").len(), 1);
+}
+
+#[tokio::test]
+async fn matrix_gets_its_answer_when_the_air_gap_comes_on_while_it_is_written() {
+    let (mut rig, gap) = switched("gap-matrix", default_script(), |_| {});
+    rig.inbound.send(text("matrix:!r:x", "write a report")).unwrap();
+    settle().await;
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.events.send(ended("completed", "The answer.")).unwrap();
+    let outs = given(&mut rig.matrix).await;
+    assert!(outs.contains(&Outbound::Message { chat: "matrix:!r:x".into(), markdown: "The answer.".into() }), "{outs:?}");
+}
+
+/// The air gap off again does not bring the withheld answer back; a message sent then is not added
+/// to it either, but gets an answer of its own.
+#[tokio::test]
+async fn a_withheld_answer_stays_withheld_and_the_next_message_gets_its_own() {
+    let (mut rig, gap) = switched("gap-back", default_script(), |_| {});
+    rig.inbound.send(text(CHAT, "write a report")).unwrap();
+    given(&mut rig.telegram).await;
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(given(&mut rig.telegram).await, withheld_from(CHAT));
+    gap.store(false, std::sync::atomic::Ordering::SeqCst);
+    rig.inbound.send(text(CHAT, "and the weather?")).unwrap();
+    rig.events.send(wrote("a", "the secret part")).unwrap();
+    let outs = given(&mut rig.telegram).await;
+    assert!(matches!(&outs[..], [Outbound::Notice { text, .. }] if text.starts_with("Noted:")), "{outs:?}");
+    assert!(rig.log.params("turn/steer").is_empty());
+    rig.events.send(ended("completed", "The secret answer.")).unwrap();
+    assert_eq!(given(&mut rig.telegram).await, vec![Outbound::Draft { chat: CHAT.into(), text: String::new() }], "the next turn starts");
+    assert_eq!(rig.log.params("turn/start")[1]["input"][0]["text"], "and the weather?");
+    rig.events.send(ended("completed", "Sunny.")).unwrap();
+    assert!(given(&mut rig.telegram).await.contains(&Outbound::Message { chat: CHAT.into(), markdown: "Sunny.".into() }));
+}
+
+/// A message that waited for the running answer starts nothing once the air gap is on.
+#[tokio::test]
+async fn a_waiting_message_starts_nothing_when_the_air_gap_came_on() {
+    let script: Script = {
+        let base = default_script();
+        Arc::new(move |method, params| if method == "turn/steer" { Err("no".to_string()) } else { base(method, params) })
+    };
+    let (mut rig, gap) = switched("gap-wait", script, |_| {});
+    rig.inbound.send(text(CHAT, "write a report")).unwrap();
+    settle().await;
+    rig.inbound.send(text(CHAT, "and another")).unwrap();
+    given(&mut rig.telegram).await;
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.events.send(ended("completed", "The answer.")).unwrap();
+    let mut told = withheld_from(CHAT);
+    told.push(Outbound::Notice { chat: CHAT.into(), text: ragon_chat::hub::airgap_pause("telegram") });
+    assert_eq!(given(&mut rig.telegram).await, told);
+    assert_eq!(rig.log.params("turn/start").len(), 1);
+}
+
+/// What the agent asks carries its commands and files: with the air gap on it is refused at once
+/// and not shown.
+#[tokio::test]
+async fn a_request_of_a_running_answer_is_refused_unseen_with_the_air_gap_on() {
+    for (n, (method, refusal)) in [
+        ("item/commandExecution/requestApproval", json!({ "decision": "decline" })),
+        ("item/fileChange/requestApproval", json!({ "decision": "decline" })),
+        ("item/permissions/requestApproval", json!({ "permissions": {}, "scope": "turn" })),
+        ("item/tool/requestUserInput", json!({ "answers": {} })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut rig, gap) = switched(&format!("gap-ask-{n}"), default_script(), |_| {});
+        rig.inbound.send(text(CHAT, "write a report")).unwrap();
+        given(&mut rig.telegram).await;
+        gap.store(true, std::sync::atomic::Ordering::SeqCst);
+        let params = json!({ "threadId": "th1", "turnId": "tu1", "itemId": "c", "command": "cat secret.txt", "questions": [{ "id": "q", "question": "secret.txt?" }] });
+        rig.events.send(json!({ "id": 9, "method": method, "params": params })).unwrap();
+        assert_eq!(given(&mut rig.telegram).await, withheld_from(CHAT), "{method}");
+        assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(9), refusal)], "{method}");
+    }
+}
+
+/// `/airgapped on` in the thread itself, or in its folder, while it answers.
+#[tokio::test]
+async fn an_answer_is_withheld_when_its_own_thread_goes_to_airgapped_on() {
+    // Seen while it runs.
+    let (mut rig, _) = switched("gap-thread", default_script(), |config| config.thread_airgap_interval = Duration::from_millis(10));
+    rig.inbound.send(text(CHAT, "write a report")).unwrap();
+    given(&mut rig.telegram).await;
+    rig.log.sealed.lock().unwrap().push("th1".to_string());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    rig.events.send(wrote("a", "the secret part")).unwrap();
+    assert_eq!(given(&mut rig.telegram).await, withheld_from(CHAT));
+    // Seen at its end; without an answer about the thread the end is not sent either.
+    for (tag, sealed, line) in [("sealed", "th1", "The air gap was turned on"), ("unreadable", "unreadable", "did not say whether this thread is air-gapped")] {
+        let (mut rig, _) = switched(&format!("gap-thread-{tag}"), default_script(), |config| config.thread_airgap_interval = Duration::from_secs(60));
+        rig.inbound.send(text(CHAT, "write a report")).unwrap();
+        given(&mut rig.telegram).await;
+        rig.log.sealed.lock().unwrap().push(sealed.to_string());
+        rig.events.send(ended("completed", "The answer.")).unwrap();
+        let outs = given(&mut rig.telegram).await;
+        assert!(matches!(&outs[..], [Outbound::TurnEnded { .. }, Outbound::Notice { text, .. }] if text.contains(line)), "{outs:?}");
     }
 }
 
@@ -1195,7 +1776,7 @@ async fn the_first_report_is_pushed_when_there_was_none_at_the_first_look() {
         let script = default_script();
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     let _ = reply.send(script(&method, &params));
                 }
                 AgentCommand::Web { path, reply, .. } => {
@@ -1735,7 +2316,7 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
         let script = default_script();
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     let _ = reply.send(script(&method, &params));
                 }
                 AgentCommand::Web { path, reply, .. } => {
@@ -2092,4 +2673,156 @@ async fn automation_update_handles_utf8_until_partial_cron_thread_and_strict_pho
     );
     assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().0, json!(604));
     assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().1["success"], true);
+}
+
+#[tokio::test]
+async fn node_pairing_routes_only_the_prompted_request_from_its_bound_sender() {
+    use ragon_chat::bindings::{Binding, Bindings};
+
+    let dir = scratch("node-pair-message");
+    std::fs::create_dir_all(&dir).unwrap();
+    let chat = "telegram:701";
+    let mut bindings = Bindings::default();
+    bindings.bind("telegram", "701", Binding {
+        username: "fixture-admin".into(), key: "fixture-key".into(), chat: chat.into(),
+    });
+    bindings.save(&dir).unwrap();
+    let enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let switch = enabled.clone();
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = decisions.clone();
+    let first_attempt = std::sync::atomic::AtomicBool::new(true);
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+        .with_node_pairing(Box::new(move |key, body| {
+            assert_eq!(key, "fixture-key");
+            assert_eq!(body["kind"], "telegram");
+            assert_eq!(body["identity"], "701");
+            let result = if !switch.load(std::sync::atomic::Ordering::Relaxed) {
+                Err("HTTP 404".to_string())
+            } else if body.get("id").is_some() {
+                recorded.lock().unwrap().push(body["id"].clone());
+                if body["id"] == "request-a" && first_attempt.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    Err("HTTP 502".to_string())
+                } else {
+                    Ok(json!({ "status": "approved" }))
+                }
+            } else {
+                Ok(json!({ "requests": [
+                    {"id": "request-a", "node_id": "node-a", "code": "123 456"},
+                    {"id": "request-b", "node_id": "node-b", "code": "654 321"}
+                ] }))
+            };
+            Box::pin(async move { result })
+        }));
+    let (output, mut notices) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", output);
+    hub.push_node_pairs().await;
+    assert!(notices.try_recv().is_err());
+
+    enabled.store(true, std::sync::atomic::Ordering::Relaxed);
+    hub.push_node_pairs().await;
+    let Outbound::NodePairApproval { chat: recipient, identity, id: first, text } =
+        notices.try_recv().expect("comparison prompt")
+    else { panic!("expected comparison prompt") };
+    assert_eq!(recipient, chat);
+    assert_eq!(identity, "701");
+    assert!(text.contains("node-a") && text.contains("123 456"));
+    let Outbound::NodePairApproval { id: second, text, .. } = notices.try_recv().unwrap()
+    else { panic!("expected second comparison prompt") };
+    assert!(text.contains("node-b") && text.contains("654 321"));
+    assert_ne!(first, second);
+    hub.push_node_pairs().await;
+    assert!(notices.try_recv().is_err());
+
+    let action = |room: &str, sender: &str, id: &str| Inbound::NodePairAnswer {
+        chat: room.to_string(), identity: sender.to_string(), approval: id.to_string(), choice: 0,
+    };
+    hub.on_inbound(action(chat, "702", &second)).await;
+    hub.on_inbound(action("telegram:702", "701", &second)).await;
+    hub.on_inbound(action(chat, "701", "unknown")).await;
+    hub.on_inbound(Inbound::Answer { chat: chat.into(), approval: second.clone(), choice: 0 }).await;
+    assert!(decisions.lock().unwrap().is_empty());
+    hub.on_inbound(action(chat, "701", &second)).await;
+    hub.on_inbound(action(chat, "701", &second)).await;
+    assert_eq!(*decisions.lock().unwrap(), vec![json!("request-b")]);
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        Outbound::ApprovalClosed { chat: chat.into(), id: second, outcome: "Node pairing approved.".into() },
+    );
+    assert!(notices.try_recv().is_err());
+    hub.on_inbound(action(chat, "701", &first)).await;
+    assert!(matches!(notices.try_recv().unwrap(), Outbound::ApprovalClosed { id, outcome, .. }
+        if id == first && outcome.contains("could not be approved")));
+    hub.on_inbound(action(chat, "701", &first)).await;
+    hub.push_node_pairs().await;
+    let Outbound::NodePairApproval { id: retry, text, .. } = notices.try_recv().unwrap()
+    else { panic!("expected a fresh prompt for the failed approval") };
+    assert_ne!(retry, first);
+    assert!(text.contains("123 456"));
+    hub.on_inbound(action(chat, "701", &retry)).await;
+    assert!(matches!(notices.try_recv().unwrap(), Outbound::ApprovalClosed { id, outcome, .. }
+        if id == retry && outcome == "Node pairing approved."));
+    assert_eq!(*decisions.lock().unwrap(), vec![json!("request-b"), json!("request-a"), json!("request-a")]);
+    assert!(notices.try_recv().is_err());
+    drop(hub);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn node_pairing_needs_a_private_chat_an_approval_and_the_binding_it_was_shown_to() {
+    use ragon_chat::bindings::{Binding, Bindings};
+
+    let dir = scratch("node-pair-binding");
+    std::fs::create_dir_all(&dir).unwrap();
+    let binding = |key: &str, chat: &str| Binding {
+        username: "fixture-admin".into(), key: key.into(), chat: chat.into(),
+    };
+    let bound = |entries: &[(&str, &str, &str)]| {
+        let mut bindings = Bindings::default();
+        for (identity, key, chat) in entries {
+            bindings.bind("discord", identity, binding(key, chat));
+        }
+        bindings.save(&dir).unwrap();
+    };
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = decisions.clone();
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+        .with_node_pairing(Box::new(move |key, body| {
+            let result = if body.get("id").is_some() {
+                recorded.lock().unwrap().push(key);
+                json!({ "status": "approved" })
+            } else {
+                json!({ "requests": [{"id": "request-a", "node_id": "node-a", "code": "123 456"}] })
+            };
+            Box::pin(async move { Ok(result) })
+        }));
+    let (output, mut notices) = mpsc::unbounded_channel();
+    hub.add_adapter("discord", output);
+
+    // Two people bound in one room: neither is asked there.
+    bound(&[("701", "key-1", "discord:room"), ("702", "key-2", "discord:room")]);
+    hub.push_node_pairs().await;
+    assert!(notices.try_recv().is_err());
+
+    bound(&[("701", "key-1", "discord:room")]);
+    hub.push_node_pairs().await;
+    let Outbound::NodePairApproval { id: nonce, .. } = notices.try_recv().expect("comparison prompt")
+    else { panic!("expected comparison prompt") };
+    let answer = |choice: usize| Inbound::NodePairAnswer {
+        chat: "discord:room".into(), identity: "701".into(), approval: nonce.clone(), choice,
+    };
+    hub.on_inbound(answer(1)).await;
+    assert!(decisions.lock().unwrap().is_empty(), "only the approval button approves");
+
+    // Unbound, or bound again with another key, after the prompt was shown.
+    bound(&[]);
+    hub.on_inbound(answer(0)).await;
+    bound(&[("701", "key-3", "discord:room")]);
+    hub.on_inbound(answer(0)).await;
+    assert!(decisions.lock().unwrap().is_empty(), "the prompt belongs to the earlier binding");
+
+    bound(&[("701", "key-1", "discord:room")]);
+    hub.on_inbound(answer(0)).await;
+    assert_eq!(*decisions.lock().unwrap(), vec!["key-1".to_string()]);
+    std::fs::remove_dir_all(dir).unwrap();
 }

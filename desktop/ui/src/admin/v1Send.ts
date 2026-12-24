@@ -10,8 +10,9 @@ export type Exchange = (request: RestRequest) => Promise<AdminAnswer>;
 
 type Fields = Record<string, unknown>;
 
-// The old route can confirm a fleet run and knows whether a pair code is for an admin (danger).
-const NOT_ON_V1 = new Set(["fleet.run", "signal.pair-code", "chat.pair-code"]);
+// The old route can confirm a fleet run and knows whether a pair code is for an admin (danger), and
+// only its reply to a placement save says what an upgrade set aside (v1's Outcome has no fields).
+const NOT_ON_V1 = new Set(["fleet.run", "signal.pair-code", "chat.pair-code", "placement.set"]);
 // v1 takes these only when the `node` input is the node in the path.
 const OWN_NODE = new Set(["diag.bundle", "energy.show", "backup.destinations", "services.restart",
   "storage.clean", "storage.usage", "quiet-hours.set"]);
@@ -149,11 +150,22 @@ export function stepUpRequest({ ask, ...inputs }: Fields): RestRequest {
   return restRequest({ operation: "stepUp", inputs, ...(typeof ask === "string" && { review: { ticket: ask } }) });
 }
 
+/** The two messages of the node pairing queue, or null for any other. */
+export function pairingRequest(type: string, { node, id }: Fields): RestRequest | null {
+  if (typeof node !== "string") return null;
+  if (type === "admin/v1/pairingRequests") return restRequest({ operation: "pairingRequests", node });
+  return type === "admin/v1/approvePairing" && typeof id === "string"
+    ? restRequest({ operation: "approvePairing", node, params: { id } })
+    : null;
+}
+
 /** The answer over v1, or null for a message that still goes to its old route. */
 export function sendOnV1(type: string, fields: Fields, exchange: Exchange): Promise<AdminAnswer> | null {
   if (type === "admin/pick" && typeof fields.node === "string" && typeof fields.list === "string") {
     return choices(fields.node, fields.list, exchange);
   }
+  const pairing = pairingRequest(type, fields);
+  if (pairing) return exchange(pairing);
   if (type === "admin/stepUp" && known(fields, STEP_UP_KEYS)) {
     return exchange(stepUpRequest(fields));
   }

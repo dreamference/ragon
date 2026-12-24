@@ -5,7 +5,9 @@ package ai.dreamference.ragon.ide
  * enough for the session tests. The policy itself is the Rust bridge's, tested in `ragon-rs/web`; this only
  * plays the bridge's side of the wire (answers, a refusal line, a diagnostic, an approval request).
  * `args[0]` picks a behaviour: `normal`, `die-first` (exits at once the first time, marked by the file in
- * `args[1]`) or `chatty` (a stderr line, a non-JSON line and a bridge diagnostic first).
+ * `args[1]`), `chatty` (a stderr line, a non-JSON line and a bridge diagnostic first), `waits` (says that it
+ * waits for the primary, and answers `initialize` a second later), `composer` (starts
+ * threads and echoes each turn) or `refuse-first-thread` (the same, but refuses the first thread).
  */
 object StandInServer {
     @JvmStatic
@@ -20,7 +22,18 @@ object StandInServer {
             println("not json at all")
             println(Json.stringify(obj(DIAGNOSTIC to "bridge says hello")))
         }
+        val composer = mode == "composer" || mode == "refuse-first-thread"
+        if (mode == "ide-features" || composer) {
+            val value = when (args.getOrNull(1)) {
+                "true" -> true
+                "false" -> false
+                else -> if (composer) true else "true"
+            }
+            println(Json.stringify(obj("__ragonIdeFeatures" to obj("jetbrains_plugin" to value))))
+            System.out.flush()
+        }
         val reader = System.`in`.bufferedReader()
+        var starts = 0
         while (true) {
             val line = reader.readLine() ?: break
             val message = Json.asObject(Json.parse(line)) ?: continue
@@ -28,13 +41,24 @@ object StandInServer {
             when {
                 message.containsKey(ACCOUNT) -> println(Json.stringify(obj(ACCOUNT to message[ACCOUNT])))
                 message["method"] == "initialize" -> {
+                    if (mode == "waits") {
+                        System.err.println("⏳ Waiting for the primary (spark-1), which does not answer")
+                        Thread.sleep(1_000)
+                    }
                     val info = Json.asObject(Json.asObject(message["params"])?.get("clientInfo"))
                     println(Json.stringify(obj("id" to id, "result" to obj("userAgent" to "stand-in", "echoedClient" to info?.get("name")))))
                 }
                 message["method"] == "initialized" -> println(Json.stringify(obj("method" to "stand-in/initialized-seen", "params" to obj())))
                 message["method"] == "feedback/upload" -> println(Json.stringify(obj(FAILED to "the Ragon UI does not send feedback/upload", "id" to id)))
                 message["method"] == "thread/read" -> println(Json.stringify(obj("id" to id, "error" to obj("code" to -32000L, "message" to "no"))))
+                composer && message["method"] == "thread/start" -> {
+                    starts++
+                    println(Json.stringify(obj("method" to "stand-in/thread", "params" to message["params"])))
+                    if (mode == "refuse-first-thread" && starts == 1) println(Json.stringify(obj("id" to id, FAILED to "refused")))
+                    else println(Json.stringify(obj("id" to id, "result" to obj("thread" to obj("id" to "thread-$starts")))))
+                }
                 message["method"] == "turn/start" -> {
+                    if (composer) println(Json.stringify(obj("method" to "stand-in/turn", "params" to message["params"])))
                     println(Json.stringify(obj("id" to id, "result" to obj("turn" to obj("id" to "turn-1")))))
                     println(Json.stringify(obj("id" to "approve-1", "method" to "item/commandExecution/requestApproval", "params" to obj("threadId" to "t1"))))
                 }

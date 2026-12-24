@@ -8,7 +8,7 @@ LONG_DESCRIPTION = (Path(__file__).parent / "README.md").read_text(encoding="utf
 setup(
     name="dreamference",
     version="0.9.0",
-    description="Ragon by Dreamference: Frontier AI on hardware you own. Fully compatible with Claude and OpenAI (the ragon-admin CLI)",
+    description="Ragon by Dreamference: A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC (the ragon-admin CLI)",
     long_description=LONG_DESCRIPTION,
     long_description_content_type="text/markdown",
     url="https://github.com/dreamference/ragon",
@@ -79,8 +79,9 @@ setup(
             "pexpect>=4.9; sys_platform != 'win32'",
             "pyte>=0.8.2; sys_platform != 'win32'",
         ],
-        # The vendor's Python SDK, unmodified: tests/test_gate_sdk_compat.py (AUTH §18). Never in the node venv.
-        "sdk": ["openai>=2.0"],
+        # The vendors' Python SDKs, unmodified: tests/test_gate_sdk_compat.py (AUTH §18) and
+        # tests/test_gate_vendor_sdks.py (CLAUDE_API CA1). Never in the node venv.
+        "sdk": ["openai>=2.0", "anthropic>=2.0"],
     },
     entry_points={
         "console_scripts": [

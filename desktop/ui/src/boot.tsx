@@ -9,12 +9,16 @@ import { QuickView } from "./QuickView";
 import { host } from "./bridge";
 import { STORAGE_KEY } from "./prefs";
 import { browserThemeHost, startTheme } from "./theme";
+import { installTitleTips } from "./titletips";
 
 // Styles that belong to one host (the desktop app's frameless title bar) key on this.
 document.documentElement.dataset.host = host();
 
 // The theme (theme.ts): set before the first render, then kept on the system's or the user's choice.
-startTheme(browserThemeHost(host() === "electron" ? "electron" : "web", STORAGE_KEY));
+startTheme(browserThemeHost(host(), STORAGE_KEY));
+
+// Every title shows as the app's own tooltip (titletips.ts).
+installTitleTips(document);
 
 const root = document.getElementById("root");
 const adminPreview = import.meta.env.DEV && new URLSearchParams(location.search).has("admin-preview");

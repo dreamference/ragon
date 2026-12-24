@@ -1,5 +1,6 @@
 """Extract case identifiers from the two public API references."""
 
+import hashlib
 import json
 import re
 import sys
@@ -13,9 +14,23 @@ PARTLY = "partly"
 UNSUPPORTED = "not supported"
 ALLOWED = {WORKS, PARTLY, UNSUPPORTED}
 CLAUDE_API = "https://platform.claude.com/docs/en/api/"
+CLAUDE_DOCS = "https://platform.claude.com/docs/en/"
+OPENAI_DOCS = "https://developers.openai.com/api/docs/guides/"
+OPENAI_COMMIT = "bcebb19ea6f419e0aa129b54b0ee1079017536e7"
+SOURCES = {
+    "claude-errors.md": CLAUDE_DOCS + "api/errors.md",
+    "claude-full.txt": "https://platform.claude.com/llms-full.txt",
+    "claude-limits.md": CLAUDE_DOCS + "api/rate-limits.md",
+    "claude-shared.md": CLAUDE_DOCS + "api/$shared.md",
+    "claude-stream.md": CLAUDE_DOCS + "build-with-claude/streaming.md",
+    "openai-errors.md": OPENAI_DOCS + "error-codes.md",
+    "openai-limits.md": OPENAI_DOCS + "rate-limits.md",
+    "openai.yaml": f"https://raw.githubusercontent.com/openai/openai-openapi/{OPENAI_COMMIT}/openapi.yaml",
+}
 CLAUDE_ROUTE = re.compile(r"^\*\*(GET|POST|DELETE|PATCH|PUT|HEAD|OPTIONS)\*\* `(/[^ `]+)`$")
 BULLET = re.compile(r"^( *)[-*] `([^\x60]+)`(?: \(HTTP status (\d{3})\))?\s*$")
 NAME = re.compile(r'^"?([\w.$@/-]+)"?:\s+(.+)$')
+ALIAS = re.compile(r'^ *- `([A-Z]\w+) = ("[^"]+"(?: or "[^"]+")*)`\s*$')
 OBJECT = re.compile(r"^([\w.]+) object$")
 TYPE = re.compile(r"\b[A-Z][A-Za-z0-9]+\b")
 HEADING = re.compile(r"^#+ (.+)$")
@@ -216,6 +231,41 @@ OPENAI_CORE_FIELDS = {
     "response_format",
     "voice",
 }
+# What the node does with a path the words in it do not tell; the first pattern that fits counts.
+# The betas' own types and the streamed copies of an answer's parts are read as the plain ones.
+MESSAGE = r"<Message>\.(<RawMessage(Start|Delta)Event>\.(message\.|delta\.)?)?"
+BLOCK = (
+    r"<Message>\.(<RawContentBlockStartEvent>\.content_block"
+    r"|(<RawMessageStartEvent>\.message\.)?content)"
+)
+STREAM_PARTS = (
+    r"\.(index|delta|content_block)"
+    r"(\.<(TextDelta|InputJSONDelta|TextBlock)>(\.partial_json)?)?"
+)
+CLAUDE_KNOWN = (
+    (r"thinking\.<ThinkingConfig\w+>\.display\.=omitted", PARTLY),
+    (
+        r"messages\.<\w+MessageParam>\.content\.<(ContainerUpload|Fallback)BlockParam>.*",
+        UNSUPPORTED,
+    ),
+    (r"400:(available_tools_limit_exceeded|image_dimensions_too_large)", UNSUPPORTED),
+    (rf"<Message>(\.<Raw\w+Event>({STREAM_PARTS})?)?", WORKS),
+    (r"<Message>\.<RawContentBlockDeltaEvent>\.delta\.<SignatureDelta>(\.signature)?", PARTLY),
+    (
+        r"<Message>\.<RawContentBlockDeltaEvent>\.delta\.<ThinkingDelta>\.estimated_tokens",
+        UNSUPPORTED,
+    ),
+    (
+        rf"{BLOCK}\.<(MCPTool\w+|AdvisorToolResultBlock|FallbackBlock|ContainerUploadBlock)>.*",
+        UNSUPPORTED,
+    ),
+    (rf"{BLOCK}\.<ToolUseBlock>\.(caller|toolset_name).*", UNSUPPORTED),
+    (rf"{MESSAGE}(input_transformations|usage\.fallback_credit)(\..*)?", UNSUPPORTED),
+    (rf"{MESSAGE}stop_reason\.=schema_enforcement_failed", UNSUPPORTED),
+    (r"<MessageTokensCount>", PARTLY),
+    (r"<ModelInfo>(\.lifecycle(\.=active)?)?", WORKS),
+    (r"data\.(allowed_fallback_models|line\.=.*|lifecycle\.=(deprecated|retired))", UNSUPPORTED),
+)
 # A vendor's untyped payload (tool input, schema, metadata) has a row for the map itself.
 # OpenAPI component references have their target rows in the same table.
 
@@ -223,6 +273,10 @@ OPENAI_CORE_FIELDS = {
 def claude_state(route, kind, path):
     if route.split("?")[0] not in CLAUDE_TARGETS:
         return UNSUPPORTED
+    plain = path.replace("<Beta", "<")
+    for pattern, target in CLAUDE_KNOWN:
+        if re.fullmatch(pattern, plain):
+            return target
     words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", path).lower()
     if any(re.search(rf"\b{re.escape(key)}\b", words) for key in CLAUDE_IGNORED):
         return UNSUPPORTED
@@ -282,8 +336,21 @@ def claude_field(label, status):
     return None
 
 
-def claude_types(fields):
-    """Index the page's written-out types.
+def claude_aliases(source):
+    """Index the types a resource page defines as a list of values.
+
+    An operation page can name such a type without its values.
+    """
+    aliases = {}
+    for line in source.splitlines():
+        if alias := ALIAS.fullmatch(line):
+            values = re.findall(r'"([^"]+)"', alias[2])
+            aliases.setdefault(alias[1], [Field(f"={value}") for value in values])
+    return aliases
+
+
+def claude_types(fields, aliases):
+    """Index the page's written-out types, after the types defined as a list of values.
 
     The reference writes out a type once per page. Later fields of the same type
     carry its name with no nested bullets.
@@ -295,7 +362,7 @@ def claude_types(fields):
         if field.children and len(field.types) == 1:
             types.setdefault(field.types[0], field.children)
         pending.extend(reversed(field.children))
-    return types
+    return aliases | types
 
 
 def claude_paths(field, types, prefix="", active=()):
@@ -314,8 +381,8 @@ def claude_paths(field, types, prefix="", active=()):
         yield from claude_paths(child, types, path, (*active, *field.types))
 
 
-def claude_page_rows(fields, rows, betas):
-    types = claude_types(fields)
+def claude_page_rows(fields, rows, betas, aliases):
+    types = claude_types(fields, aliases)
     for top in fields:
         for path, name in claude_paths(top, types):
             if path.startswith("anthropic-beta.="):
@@ -332,6 +399,7 @@ def claude_page_rows(fields, rows, betas):
 def claude_rows(source):
     rows = {}
     betas = set()
+    aliases = claude_aliases(source)
     page = ""
     route = ""
     kind = ""
@@ -340,7 +408,7 @@ def claude_rows(source):
     fields = []
     for line in source.splitlines():
         if line.startswith("url: "):
-            claude_page_rows(fields, rows, betas)
+            claude_page_rows(fields, rows, betas, aliases)
             fields = []
             page = line.removeprefix("url: ").split("?")[0]
             route = kind = ""
@@ -403,7 +471,7 @@ def claude_rows(source):
         field = Field(named[0], kind, route, named[1])
         (stack[-1][1].children if stack else fields).append(field)
         stack.append((depth, field))
-    claude_page_rows(fields, rows, betas)
+    claude_page_rows(fields, rows, betas, aliases)
     for beta in betas:
         rows["claude", "beta", "anthropic-beta", beta] = claude_beta_state(beta)
     return rows
@@ -421,6 +489,7 @@ def claude_beta_state(beta):
         "web-search-",
         "output-300k-",
         "effort-",
+        "mid-conversation-system-clear-at-",
     )
     return PARTLY if beta.startswith(mapped) else UNSUPPORTED
 
@@ -550,9 +619,7 @@ def openai_rows(source):
 
 
 CLAUDE_VALIDATION_CODES = {
-    "available_tools_limit_exceeded",
     "invalid_max_tokens",
-    "image_dimensions_too_large",
     "image_too_large",
     "prompt_too_long",
     "request_too_large",
@@ -569,6 +636,7 @@ CLAUDE_CORE_ERRORS = {
     "request_too_large",
     "api_error",
     "overloaded_error",
+    "rate_limit_error",
 }
 OPENAI_BILLING_CODES = {
     "credit_balance_exhausted",
@@ -626,7 +694,7 @@ def supplement(rows, folder):
             "response",
             "HTTP error",
             field,
-            PARTLY if field.startswith("error.details") else WORKS,
+            UNSUPPORTED if field.startswith("error.details") else WORKS,
         )
     for status, description in re.findall(
         r"^\| \[?(\d{3}) - ([^|]+)", read("openai-errors.md"), re.M
@@ -833,6 +901,15 @@ def write_table(rows, folder):
             file.write("\t".join((*key, ",".join(map(str, sorted(ids))))) + "\n")
 
 
+def write_sources(source, folder):
+    """Record which snapshots the tables come from."""
+    with (folder / "sources.tsv").open("w") as file:
+        file.write("source\turl\tbytes\tsha256\n")
+        for name, url in SOURCES.items():
+            data = (source / name).read_bytes()
+            file.write(f"{name}\t{url}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\n")
+
+
 def main():
     folder = Path(sys.argv[1])
     output = Path(sys.argv[2])
@@ -843,6 +920,7 @@ def main():
     supplement(rows, folder)
     capture_rows(rows, Path(sys.argv[3]))
     write_table(rows, output)
+    write_sources(folder, output)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,314 @@
+"""`ragon app-server daemon update` with the built `ragon` against a real gate (tracker #886).
+
+`RAGON_CONFORM_RAGON` names the binary (remote_conform.binary). The primary is a gate service with
+a mock model behind it, and the `ragon` its script runs is a stand-in on PATH that writes down that
+it was called: no test here reaches a release. The Windows workflow runs the tests that need no
+running daemon.
+"""
+
+import asyncio
+import contextlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from remote_conform import MockModel, Rpc, binary, environment, write_config
+
+from dreamference.vllm_server import model_gate_service
+from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
+
+pytestmark = pytest.mark.installed_binary
+WINDOWS = sys.platform == "win32"
+SCRIPT = f"/ragon/v1/install.{'ps1' if WINDOWS else 'sh'}"
+UNSUPPORTED = "This command requires a daemon package selected from its managed releases directory."
+
+
+class HeldModel(MockModel):
+    """Answers a turn only once it is let go, so its chat stays at work."""
+
+    def __init__(self):
+        super().__init__()
+        self.free = threading.Event()
+        self.free.set()
+
+    async def _serve(self, reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        if head.startswith(b"POST "):
+            while not self.free.is_set():
+                await asyncio.sleep(0.05)
+        again = asyncio.StreamReader()
+        again.feed_data(head)
+
+        async def rest():
+            while data := await reader.read(65536):
+                again.feed_data(data)
+            again.feed_eof()
+
+        feeding = asyncio.create_task(rest())
+        try:
+            await super()._serve(again, writer)
+        finally:
+            feeding.cancel()
+
+
+def client_environment(root, port, called):
+    """The client's environment, with a `ragon` on PATH that only writes down its words."""
+    env = environment(root, port)
+    shim = root / "bin" / ("ragon.cmd" if WINDOWS else "ragon")
+    shim.parent.mkdir()
+    shim.write_text(
+        f'@echo off\r\n>>"{called}" echo %*\r\n'
+        if WINDOWS
+        else f'#!/bin/sh\necho "$@" >> "{called}"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    env["PATH"] = f"{shim.parent}{os.pathsep}{env['PATH']}"
+    if WINDOWS:
+        env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
+        env["USERPROFILE"] = str(root)
+    return env
+
+
+@pytest.fixture
+def node(monkeypatch):
+    """A client's home and its primary, whose two switches are on."""
+    ragon = Path(binary("ragon")).resolve()
+    # Keep the Unix socket path below the AF_UNIX limit independently of pytest's base temp.
+    root = Path(tempfile.mkdtemp(prefix="r886-", dir=None if WINDOWS else "/tmp"))
+    model = HeldModel()
+    asyncio.run(model.start())
+    policy = {"enabled": True}
+    asked = []
+
+    async def fetch(self, path, bearer=None):
+        return 200, policy
+
+    answer = model_gate_service.ModelGateService.answer_node_route
+
+    async def recorded(self, writer, method, path):
+        asked.append(path)
+        return await answer(self, writer, method, path)
+
+    monkeypatch.setattr(model_gate_service.GateAuth, "fetch", fetch)
+    monkeypatch.setattr(model_gate_service.ModelGateService, "answer_node_route", recorded)
+    gate = root / "gate"
+    gate.mkdir()
+    (gate / FEATURE_FILE).write_text('{"remote_sessions": true}', encoding="utf-8")
+    loop = asyncio.new_event_loop()
+    service = model_gate_service.ModelGateService(
+        ("127.0.0.1", 0), ("127.0.0.1", model.port), str(gate)
+    )
+    port = loop.run_until_complete(service.start())
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+
+    home = root / "codex"
+    write_config(root, port)
+    called = root / "called"
+    env = client_environment(root, port, called)
+
+    def daemon(action):
+        return subprocess.run(
+            [ragon, "app-server", "daemon", action],
+            env=env,
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+            check=False,
+        )
+
+    def switch(on):
+        config = home / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        config.write_text(
+            text.replace("[features]\n", f"[features]\nremote_sessions = {str(on).lower()}\n"),
+            encoding="utf-8",
+        )
+
+    def primary(updates):
+        """Makes the gate a placed primary, whose accounts service holds the update policy."""
+        policy["enabled"] = updates
+        (gate / "placement.json").write_text('{"role":"primary","node_id":"P"}', encoding="utf-8")
+
+    try:
+        yield SimpleNamespace(
+            ragon=ragon, home=home, state=home / "app-server-daemon", gate=gate, asked=asked,
+            called=called, daemon=daemon, switch=switch, primary=primary, model=model,
+        )  # fmt: skip
+    finally:
+        model.free.set()
+        stopped = daemon("stop")
+        loop.call_soon_threadsafe(loop.stop)
+        asyncio.run(model.stop())
+        shutil.rmtree(root, ignore_errors=True)
+        assert stopped.returncode == 0, stopped.stderr
+
+
+def select(node, selection):
+    """Puts the built binary where an older installation left its daemon package."""
+    folder = "app-server-daemon" if selection == "pinned" else "standalone"
+    package = node.home / "packages" / folder
+    release = package / "releases" / "0.0.1-test"
+    name = "codex.exe" if WINDOWS else "codex"
+    daemon = release / "bin" / name
+    daemon.parent.mkdir(parents=True)
+    if WINDOWS:
+        import _winapi
+
+        try:
+            os.link(node.ragon, daemon)
+        except OSError:
+            shutil.copy2(node.ragon, daemon)
+        _winapi.CreateJunction(str(release), str(package / "current"))
+    else:
+        daemon.symlink_to(node.ragon)
+        (package / "current").symlink_to(release)
+    if selection == "legacy":
+        # A `daemon` command makes the folder, private to the user: Windows refuses any other.
+        reply(node.daemon("stop"))
+        # What a legacy daemon leaves behind is what makes Codex go on using its package.
+        (node.state / "app-server.stderr.log").touch()
+    return package / "current" / "bin" / name
+
+
+def reply(done):
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def record(node, name="daemon.pid"):
+    return json.loads((node.state / name).read_text(encoding="utf-8"))["pid"]
+
+
+def environment_digest(node):
+    return (node.state / "environment").read_text(encoding="utf-8").split()
+
+
+@pytest.mark.parametrize("selection", [None, "pinned", "legacy"])
+def test_an_update_hands_a_stopped_daemon_over_to_the_installed_ragon(node, selection):
+    node.switch(True)
+    if selection:
+        select(node, selection)
+    answer = reply(node.daemon("update"))
+    assert SCRIPT in node.asked
+    assert node.called.read_text(encoding="utf-8").strip() == "update"
+    assert answer["status"] == ("updated" if selection else "noUpdate")
+    assert Path(answer["managedCodexPath"]).samefile(node.ragon)
+    assert answer["runningVersion"] is None
+    if selection == "pinned":
+        assert not os.path.lexists(node.home / "packages/app-server-daemon/current")
+    assert not (node.state / "app-server.stderr.log").exists()
+    # The old package stays on disk.
+    if selection:
+        assert list(node.home.glob("packages/*/releases/0.0.1-test/bin/*"))
+
+
+@pytest.mark.parametrize("selection", ["pinned", "legacy"])
+@pytest.mark.parametrize("off", ["updates", "accounts-unknown"] + ["switch"] * WINDOWS)
+def test_a_primary_that_refuses_runs_and_changes_nothing(node, selection, off):
+    node.switch(True)
+    package = select(node, selection)
+    node.primary(updates="true" if off == "accounts-unknown" else off != "updates")
+    if off == "switch":
+        (node.gate / FEATURE_FILE).write_text('{"remote_sessions": false}', encoding="utf-8")
+    done = node.daemon("update")
+    assert SCRIPT in node.asked
+    assert done.returncode == 1 and done.stdout == ""
+    assert "hands out no updates" in done.stderr
+    assert not node.called.exists()
+    assert package.exists()
+    assert not list(node.state.glob("drop-selection"))
+
+
+@pytest.mark.parametrize("switch", [None, False])
+def test_with_the_switch_off_the_command_is_codexs_and_asks_nobody(node, switch):
+    if switch is not None:
+        node.switch(switch)
+    answer = reply(node.daemon("update"))
+    assert answer["status"] == "unsupported" and answer["message"] == UNSUPPORTED
+    assert SCRIPT not in node.asked
+    assert not node.called.exists()
+
+
+@pytest.mark.parametrize("selection", [None, "pinned", "legacy"])
+def test_an_idle_daemon_is_restarted_from_the_installed_ragon(node, selection):
+    node.switch(True)
+    package = select(node, selection) if selection else None
+    started = reply(node.daemon("start"))
+    assert Path(started["managedCodexPath"]) == (package or node.ragon)
+    before = record(node, "app-server.pid" if selection == "legacy" else "daemon.pid")
+    joined = environment_digest(node)
+
+    answer = reply(node.daemon("update"))
+
+    assert node.called.read_text(encoding="utf-8").strip() == "update"
+    running = reply(node.daemon("version"))
+    assert running["status"] == "running" and running["backend"] == "pid"
+    assert Path(running["managedCodexPath"]) == node.ragon
+    after = record(node)
+    if selection is None:
+        # It already runs what is installed.
+        assert answer["status"] == "noUpdate" and after == before
+        return
+    assert answer["status"] == "updated" and "was restarted" in answer["message"]
+    assert after != before
+    assert not (node.state / "app-server.pid").exists()
+    if not WINDOWS:  # there, signal 0 is Ctrl-C
+        with pytest.raises(ProcessLookupError):
+            os.kill(before, 0)
+    # The terminals that shared the old daemon share the new one.
+    assert environment_digest(node) == [str(after), joined[1]]
+
+
+@contextlib.asynccontextmanager
+async def chat_at_work(node):
+    node.model.free.clear()
+    rpc = await Rpc.attach_unix(node.home / "app-server-control/app-server-control.sock")
+    try:
+        await rpc.initialize()
+        started = await rpc.call("thread/start", {"cwd": str(node.home.parent)})
+        text = [{"type": "text", "text": "hi", "text_elements": []}]
+        await rpc.call("turn/start", {"threadId": started["result"]["thread"]["id"], "input": text})
+        yield rpc
+    finally:
+        await rpc.close()
+
+
+@pytest.mark.parametrize("selection", ["pinned", "legacy"])
+def test_a_chat_at_work_is_not_ended_and_the_next_start_changes_over(node, selection):
+    node.switch(True)
+    package = select(node, selection)
+    reply(node.daemon("start"))
+    name = "app-server.pid" if selection == "legacy" else "daemon.pid"
+    before = record(node, name)
+
+    async def scenario():
+        async with chat_at_work(node) as rpc:
+            answer = reply(await asyncio.to_thread(node.daemon, "update"))
+            assert answer["status"] == "updated"
+            assert "A chat is at work" in answer["message"]
+            assert "not restarted" in answer["message"]
+            assert record(node, name) == before and package.exists()
+            # Starting it again finds it running, and leaves it running.
+            again = reply(await asyncio.to_thread(node.daemon, "start"))
+            assert again["status"] == "alreadyRunning" and record(node, name) == before
+            node.model.free.set()
+            done = await rpc.until("turn/completed")
+            assert done["params"]["turn"]["status"] == "completed", done
+
+    asyncio.run(scenario())
+    reply(node.daemon("stop"))
+    started = reply(node.daemon("start"))
+    assert started["status"] == "started"
+    assert Path(started["managedCodexPath"]) == node.ragon
+    assert not (node.state / "drop-selection").exists()

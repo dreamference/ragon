@@ -1,7 +1,9 @@
+import { askCatalogueFormIsTarget } from "../../production";
 import { askAnchor } from "../../ask/anchors";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Confirmation, FieldFrame, Once, describedBy, fieldHint, fieldProblem, keepsDraft, numberInput, submit } from "../../ActionForm";
+import { Confirmation, FieldFrame, NodeCommand, Once, describedBy, fieldHint, fieldProblem, keepsDraft, numberInput, submit } from "../../ActionForm";
 import { Help } from "../../help/Help";
+import { nodeCommand } from "../../nodeCommands";
 import { catalogueText, en, type Area } from "../../english";
 import {
   inputRisk,
@@ -58,8 +60,9 @@ export function DeveloperSettings({ node, enabled, onChange }: {
   );
 }
 
-export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText, error, area, emptyChoices, choiceLabel }: {
+export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText, picks, update, updateRawText, error, area, emptyChoices, choiceLabel, registerAnchor = true }: {
   actionId: string;
+  registerAnchor?: boolean;
   area: Action["area"];
   error?: string;
   fieldKey: string;
@@ -76,6 +79,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
   const base = typeof kind === "string" ? kind.replace(/\?$/, "") : "";
   const required = !(typeof kind === "string" && kind.endsWith("?"));
   const id = `admin-dev-${actionId}-${fieldKey}`.replace(/[^A-Za-z0-9_-]/g, "-");
+  const anchor = registerAnchor ? askAnchor(area, `${actionId}.${fieldKey}`) : {};
   const hint = fieldHint(kind);
   const help = <Help action={{ id: actionId, area }} field={fieldKey} />;
   const aria = { "aria-invalid": error ? true : undefined, "aria-describedby": describedBy(id, hint, error), "aria-required": required || undefined };
@@ -89,7 +93,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
     return (
       <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>
         <select
-          {...askAnchor("developer", `${actionId}.${fieldKey}`)}
+          {...anchor}
           aria-label={label}
           required={required}
           {...aria}
@@ -107,7 +111,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
     return (
       <div className="admin-field" data-field={id}>
         <label>
-          <input {...askAnchor("developer", `${actionId}.${fieldKey}`)}
+          <input {...anchor}
             type="checkbox"
             checked={value === true}
             onChange={event => update(event.target.checked)}
@@ -126,7 +130,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
       : base.slice("list:one:".length).split("|");
     const selected = Array.isArray(value) ? value : [];
     return (
-      <fieldset {...askAnchor("developer", `${actionId}.${fieldKey}`)} className="admin-list-field" data-field={id} aria-describedby={describedBy(id, undefined, error)}>
+      <fieldset {...anchor} className="admin-list-field" data-field={id} aria-describedby={describedBy(id, undefined, error)}>
         <legend>{label}{required && <> <span className="admin-required" aria-hidden="true">{en.fieldRequired}</span></>}</legend>
         {choices.length === 0 ? (
           <p className="admin-help">{emptyChoices ?? text.noRuns}</p>
@@ -162,7 +166,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
     return (
       <FieldFrame id={id} label={label} required={required} help={help} error={error}>
         <input
-          {...askAnchor("developer", `${actionId}.${fieldKey}`)}
+          {...anchor}
           type="text"
           aria-label={label}
           {...aria}
@@ -177,7 +181,7 @@ export function DeveloperField({ actionId, fieldKey, label, kind, value, rawText
   const range = base.match(/^int:(-?\d+)\.\.(-?\d+)$/)?.slice(1);
   return (
     <FieldFrame id={id} label={label} required={required} hint={hint} help={help} error={error}>
-      <input {...askAnchor("developer", `${actionId}.${fieldKey}`)}
+      <input {...anchor}
         type={range ? "number" : base === "time" ? "time" : base === "secret" ? "password" : "text"}
         aria-label={label}
         min={range?.[0]}
@@ -224,7 +228,7 @@ export function TypedActionConfirmation(props: Parameters<typeof Confirmation>[0
   return <Confirmation {...props} verb={catalogueText.confirmTarget(action.label, target)} />;
 }
 
-export function TypedActionCard({ action, node, session, transport, picksOf, openJob, onCompleted, folded }: {
+interface TypedActionCardProps {
   action: Action;
   node: NodeInfo;
   session: Session;
@@ -233,7 +237,15 @@ export function TypedActionCard({ action, node, session, transport, picksOf, ope
   openJob(id: string): void;
   onCompleted?(): void;
   folded?: boolean;
-}) {
+}
+
+export function TypedActionCard(props: TypedActionCardProps) {
+  const command = nodeCommand(props.action);
+  return command === undefined ? <RunnableCard {...props} />
+    : <NodeCommand action={props.action} node={props.node} command={command} />;
+}
+
+function RunnableCard({ action, node, session, transport, picksOf, openJob, onCompleted, folded }: TypedActionCardProps) {
   const [inputs, setInputs] = useState<Inputs>({});
   const [rawLists, setRawLists] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<Request>();
@@ -347,10 +359,12 @@ export function TypedActionCard({ action, node, session, transport, picksOf, ope
     ? entries.filter(([key]) => !PRIMARY_RUN_FIELDS.has(key))
     : [];
 
+  const registerAnchor = !action.catalogueForm || askCatalogueFormIsTarget(action);
   const renderEntry = ([key, field]: [string, Action["inputs"][string]]) => (
     <DeveloperField
       key={key}
       actionId={action.id}
+      registerAnchor={registerAnchor}
       area={action.area}
       error={errors[key]}
       fieldKey={key}
@@ -412,7 +426,7 @@ export function TypedActionCard({ action, node, session, transport, picksOf, ope
             {advancedEntries.map(renderEntry)}
           </details>
         )}
-        <button {...askAnchor("developer", action.id)} data-admin-control={action.id} disabled={busy || greyed || !!unavailable}>{action.label}</button>
+        <button {...(registerAnchor ? askAnchor(action.area, action.id) : {})} data-admin-control={action.id} disabled={busy || greyed || !!unavailable}>{action.label}</button>
       </form>
       {unavailable && <p>{unavailable}</p>}
       {action.command(inputs) && <details>

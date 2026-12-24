@@ -7,21 +7,21 @@
 /* One 44px row as Codex has it (study F103, U204): the title gives way first, then the folder line and the optional chips are dropped, never a second row. */
 .bar { flex-wrap: nowrap; min-height: 44px; min-width: 0; }
 .bar .title { flex-shrink: 1; }
-.bar > :not(.title):not(.cwd):not(.spacer) { flex-shrink: 0; }
+.bar > :not(.title):not(.spacer) { flex-shrink: 0; }
 @container thread (max-width: 900px) {
-  .bar .cwd, .bar .chip.optional { display: none; }
+  .bar .chip.optional { display: none; }
   .bar .title { max-width: none; min-width: 0; flex: 1 1 120px; }
 }
-.composer-actions { flex-wrap: wrap; row-gap: 4px; min-width: 0; }
-/* Wrapped, the stop and send buttons keep to the right on their own line. */
-.composer-actions > .spacer + * { margin-left: auto; }
+/* The spacer fills the first line; whichever controls wrap below it, the send button alone too, are packed to the right. */
+.composer-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; min-width: 0; }
 .composer-actions .picker-anchor { min-width: 0; max-width: 100%; }
-.model-chip { min-width: 0; max-width: 100%; }
-.model-chip .chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* As wide as its name up to 240px; a longer name is cut, its effort is not. */
+.model-chip { min-width: 0; max-width: min(100%, 240px); }
+.model-chip .chip-label { display: flex; gap: 4px; min-width: 0; white-space: nowrap; }
+.model-chip .model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @container thread (max-width: 640px) {
-  .bar .cwd, .bar .chip.optional { display: none; }
+  .bar .chip.optional { display: none; }
   .bar .title { max-width: none; min-width: 0; flex: 1 1 120px; }
-  .model-chip .chip-label { max-width: 160px; }
 }
 
 /* Narrow windows and phones: the thread list becomes a drawer behind the menu button, and inputs
@@ -29,27 +29,27 @@
    (specs/DREAMFERENCE_RAGON_ASK.md §4.4; specs/DREAMFERENCE_RAGON_CHAT_REPOS.md §10 G5, G12). */
 .drawer-files { display: none; }
 @media (max-width: 720px) {
-  .work, .work.review-open, .work.tabs-full { grid-template-columns: 1fr; height: 100dvh; }
+  .work, .work.review-open, .work.tabs-full { grid-template-columns: 1fr; height: calc(100dvh - var(--title-row, 0px)); }
   .work.tabs-full .thread-pane { visibility: visible; }
-  .thread-pane { height: 100dvh; min-height: 0; }
-  .review-pane, .tab-area { position: fixed; inset: 0; width: 100vw; height: 100dvh; z-index: 25; border-left: none; display: flex; flex-direction: column; background: var(--canvas); }
+  .thread-pane { height: calc(100dvh - var(--title-row, 0px)); min-height: 0; }
+  .review-pane, .tab-area { position: fixed; inset: var(--title-row, 0px) 0 0; width: 100vw; height: calc(100dvh - var(--title-row, 0px)); z-index: 25; border-left: none; display: flex; flex-direction: column; background: var(--canvas); }
   .review-bar { padding-top: calc(6px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))); flex-wrap: wrap; }
   .review-bar .layout-switch button:not(:last-child) { display: none; }
   .review-bar .tab button.icon, .review-bar .layout-switch button { min-height: 32px; }
   .file-view { flex: 1; min-height: 0; width: 100%; height: 100%; }
   .file-tools { padding-top: calc(4px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))); flex-wrap: wrap; }
-  .sidebar { position: fixed; z-index: 20; top: 0; bottom: 0; left: 0; width: min(85vw, 320px); transform: translateX(-100%); box-shadow: var(--shadow-focus); padding-top: calc(10px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))); padding-bottom: calc(12px + max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px))); }
+  .sidebar { position: fixed; z-index: 20; top: var(--title-row, 0px); bottom: 0; left: 0; width: min(85vw, 320px); transform: translateX(-100%); box-shadow: var(--shadow-focus); padding-top: calc(10px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))); padding-bottom: calc(12px + max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px))); }
   .drawer-open .sidebar { transform: none; }
   .drawer-open .backdrop { display: block; position: fixed; inset: 0; z-index: 10; background: var(--scrim); }
   .drawer-files { display: block; }
   .drawer-files .file-tree { width: 100%; max-height: 40dvh; border-right: none; background: transparent; }
   .bar .menu-toggle { display: inline-flex; }
   .bar .sidebar-toggle, .bar .nav-button { display: none; }
-  .settings-view { grid-template-columns: 1fr; grid-template-rows: auto 1fr; left: 0; }
+  .settings-view { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .settings-view .settings-sidebar { max-height: 40dvh; }
   .bar { padding: calc(6px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))) 8px 6px; gap: 6px; }
   .bar .title { max-width: none; flex: 1; min-width: 0; }
-  .bar .cwd, .bar .spacer, .chip.optional { display: none; }
+  .bar .spacer, .chip.optional { display: none; }
   .git-bar { flex-wrap: wrap; padding: 6px 10px; gap: 6px; }
   .git-bar-actions { flex-wrap: wrap; width: 100%; gap: 6px; }
   .git-bar button, .git-bar-actions button, .git-confirm button { min-height: 40px; }
@@ -58,12 +58,11 @@
   .turns { padding: 12px 12px 4px; }
   .approval-host { position: sticky; bottom: 0; z-index: 4; background: var(--canvas); padding-bottom: 4px; }
   .composer { position: sticky; bottom: 0; z-index: 6; background: var(--canvas); padding: 4px 10px calc(10px + max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px))); }
-  .output-view { position: fixed; inset: 0; width: 100vw; height: 100dvh; z-index: 60; padding-bottom: max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px)); }
+  .output-view { position: fixed; inset: var(--title-row, 0px) 0 0; width: 100vw; height: calc(100dvh - var(--title-row, 0px)); z-index: 60; padding-bottom: max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px)); }
   .output-view-bar { padding-top: calc(8px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))); }
   .output-view-bar button { min-height: 40px; }
   .item.user { max-width: 92%; }
   .row-actions { display: flex; }
-  .age { display: none; }
   input, textarea, select, .composer textarea, .search input, .new-thread input { font-size: 16px; }
   .approval .buttons button { flex: 1 1 auto; min-height: 40px; }
   .startup { margin: 24px auto; }

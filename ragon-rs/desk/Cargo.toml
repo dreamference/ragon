@@ -19,6 +19,7 @@ ragon-safegit = { path = "../safegit" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+toml = "0.9.5"
 ragon-airgapped = { path = "../airgapped" }
 # Release assets: zstd bundles and wheels. reqwest (blocking, rustls) and tar/zip/zstd are
 # already in the workspace lock, so the export adds no second copy of any crate.

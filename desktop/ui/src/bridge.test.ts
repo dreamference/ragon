@@ -2,12 +2,12 @@
 // base64 over the one channel, since `app://` has no `/api/upload`; and the app's menu can switch
 // the view. No window: `window` is a stub for the length of each case.
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  account, alwaysOnTop, applyOpenTarget, base64, canRecord, consumeOpenTarget, docs, fileSize, forgeAvailable, git, host,
+  account, alwaysOnTop, applyOpenTarget, base64, bridgeTransport, canRecord, consumeOpenTarget, docs, fileSize, forgeAvailable, git, host,
   incognito, knowledge, listenBridge, mcpBundles, memoryFiles, night, nodes, openDocument, openTarget, openWebLink,
-  parseOpenTarget, pathForFile, popOut, preview, prs, quitApp, readBoards, recall, relaunchApp, telegram, terminals,
+  parseOpenTarget, pathForFile, popOut, preview, projectFolders, prs, quitApp, readBoards, recall, relaunchApp, startServer, telegram, terminals,
   toggleFullScreen, transcribe, upload, windowControl, windows, workAttach, worktrees,
 } from "./bridge";
 import { recordCheckout, resetChatRepos, setActiveChatRepoCwd, setChatReposFetcher } from "./repos";
@@ -38,6 +38,44 @@ afterEach(() => {
   delete (globalThis as { window?: unknown }).window;
 });
 
+describe("the time a turn was held", () => {
+  const turn = { id: 1, method: "turn/start", params: { threadId: "t" } };
+  const start = async (telemetry: object) => {
+    const { sent } = stubWindow("electron");
+    window.electronBridge!.sendMessageFromView = async (message) => {
+      sent.push(message);
+      return (message as { type: string }).type === "work/start" ? { served_model: null, started: true, ...telemetry } : null;
+    };
+    await startServer();
+    sent.length = 0;
+    return sent;
+  };
+
+  it("goes with a turn, and with nothing else, when the host traces turns", async () => {
+    const sent = await start({ telemetry: true });
+    await bridgeTransport.send(turn, 5);
+    await bridgeTransport.send({ id: 2, method: "thread/list" }, 6);
+    expect(sent).toEqual([{ type: "work/send", message: turn, waited_ms: 5 }, { type: "work/send", message: { id: 2, method: "thread/list" } }]);
+  });
+
+  it("is on no message when the host does not", async () => {
+    await start({ telemetry: true });
+    const sent = await start({});
+    await bridgeTransport.send(turn, 5);
+    expect(sent).toEqual([{ type: "work/send", message: turn }]);
+  });
+
+  it("counts from the request, over the load of a thread it waits for", async () => {
+    const sent: (number | undefined)[] = [];
+    const client = new RpcClient({ send: async (_message, waited) => void sent.push(waited) });
+    client.beforeRequest = () => new Promise((resolve) => setTimeout(resolve, 60));
+    void client.request("turn/start", {} as never);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toBeGreaterThanOrEqual(55);
+  });
+});
+
 describe("the app's host", () => {
   it("sends an Ask attachment to the main process, base64, never to /api/upload", async () => {
     const { sent } = stubWindow("electron");
@@ -46,6 +84,20 @@ describe("the app's host", () => {
     const landed = await upload("thread-1", file, "image", "shot.png");
     expect(landed.path).toMatch(/shot\.png$/);
     expect(sent).toEqual([{ type: "ask/upload", thread: "thread-1", name: "shot.png", kind: "image", data: "iVBO" }]);
+  });
+
+  it("says in the browser why an upload stopped: the node's sentence, or that the connection was lost", async () => {
+    stubWindow(undefined);
+    const file = new Blob([new Uint8Array([1])]);
+    const why = "The upload broke off: nothing arrived for 60 seconds.";
+    const slow = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(`${why}\n`, { status: 408 }));
+    await expect(upload("thread-1", file, "file", "a.bin")).rejects.toThrow(why);
+    await expect(projectFolders.write("/p", "a.bin", file)).rejects.toThrow(why);
+    slow.mockImplementation(async () => { throw new TypeError("Failed to fetch"); });
+    const lost = "The upload broke off: the connection to the page was lost.";
+    await expect(upload("thread-1", file, "file", "a.bin")).rejects.toThrow(lost);
+    await expect(projectFolders.write("/p", "a.bin", file)).rejects.toThrow(lost);
+    slow.mockRestore();
   });
 
   it("encodes large files whole", async () => {
@@ -157,6 +209,8 @@ describe("dictation", () => {
     (globalThis as { MediaRecorder?: unknown }).MediaRecorder = class {};
     try {
       expect(canRecord()).toBe(true);
+      (globalThis as { window?: { ragonWindowType?: string } }).window!.ragonWindowType = "ide";
+      expect(canRecord(), "the editor has no voice input").toBe(false);
     } finally {
       delete (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
       if (media) Object.defineProperty(globalThis, "navigator", media);
@@ -263,8 +317,8 @@ describe("RpcClient and window/IPC bridge routes", () => {
     await prs.create("/repo", { title: "t", body: "", base: null, draft: false }, "t1");
 
     expect(preview.available()).toBe(true);
-    await preview.open("p1", "http://127.0.0.1:3000", "t1");
-    await preview.navigate("p1", "http://127.0.0.1:3000/a", "t1");
+    await preview.open("p1", "http://127.0.0.1:3000", "t1", "/repo");
+    await preview.navigate("p1", "http://127.0.0.1:3000/a", "t1", "/repo");
     await preview.go("p1", "back");
     await preview.reload("p1", true);
     await preview.place("p1", { x: 0, y: 0, width: 100, height: 100 }, true);

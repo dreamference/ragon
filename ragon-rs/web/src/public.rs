@@ -21,7 +21,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use axum::serve::{IncomingStream, Listener};
+use axum::serve::Listener;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -114,24 +114,32 @@ pub fn proxy_client(family: u8, body: &[u8]) -> Result<SocketAddr, ProxyError> {
     Ok(addr)
 }
 
-/// The private route TLV on both public backend connections.
-pub const ROUTE_TLV: u8 = 0xe0;
+/// The route TLV on both public backend connections: the PROXY header's unique id, which HAProxy sends since 2.2.
+pub const ROUTE_TLV: u8 = 0x05;
+
+/// The custom TLV of a relay box set up before that; only HAProxy 2.9 and newer can send it.
+pub const ROUTE_TLV_BEFORE: u8 = 0xe0;
 
 /// Parse every TLV and accept exactly one route tag.
 pub fn proxy_route_tag(family: u8, body: &[u8]) -> Option<&[u8]> {
     let address_len = match family { 0x11 => 12, 0x21 => 36, _ => return None };
     let mut rest = body.get(address_len..)?;
-    let mut tag = None;
+    let (mut tag, mut before) = (None, None);
     while !rest.is_empty() {
         let (head, tail) = rest.split_at_checked(3)?;
         let len = usize::from(u16::from_be_bytes([head[1], head[2]]));
         let (value, tail) = tail.split_at_checked(len)?;
-        if head[0] == ROUTE_TLV && tag.replace(value).is_some() {
+        let held = match head[0] {
+            ROUTE_TLV => tag.replace(value),
+            ROUTE_TLV_BEFORE => before.replace(value),
+            _ => None,
+        };
+        if held.is_some() {
             return None;
         }
         rest = tail;
     }
-    tag
+    before.or(tag)
 }
 
 /// Equality of two byte strings without an early exit on the first difference.
@@ -314,12 +322,6 @@ impl Listener for PublicListener {
     }
 }
 
-impl axum::extract::connect_info::Connected<IncomingStream<'_, PublicListener>> for ClientAddr {
-    fn connect_info(stream: IncomingStream<'_, PublicListener>) -> Self {
-        ClientAddr(*stream.remote_addr())
-    }
-}
-
 /// Every path answers 401 with no body (PW-34): served when the sign-in cannot be built.
 pub fn deny_router() -> Router {
     Router::new().fallback(|| async { StatusCode::UNAUTHORIZED })
@@ -404,6 +406,48 @@ pub struct PublicSocket {
     /// interrupted. A socket closed with its session still live (the account's sixth socket, a
     /// primary that could not be asked) leaves its turns running.
     pub session_gone: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The account's running turns (§8: two at once), shared by all its sockets.
+    pub turns: Arc<dyn TurnSlots>,
+}
+
+/// The places of one internet account's running turns. A place belongs to one start: the pending
+/// request until its answer names the turn, then that turn of that thread. It is given back by its own
+/// name only. What counts is the threads that hold a place, since a thread runs one turn at a time; a
+/// detached review whose thread is not known yet counts as one more.
+pub trait TurnSlots: Send + Sync {
+    /// A place for a request that starts a turn in `thread` (`detached`: in a new thread forked from
+    /// it); None when the account runs as many turns as it may.
+    fn take(&self, thread: &str, detached: bool) -> Option<u64>;
+    fn give_back(&self, place: u64);
+    /// The answer named the turn, and the thread it runs in.
+    fn named(&self, place: u64, thread: &str, turn: &str);
+    /// The answer accepted the request into the thread's queue: its turn comes later, unannounced.
+    fn queued(&self, place: u64);
+    fn started(&self, thread: &str, turn: &str);
+    fn ended(&self, thread: &str, turn: &str);
+    /// The app-server let go of the thread.
+    fn closed(&self, thread: &str);
+    /// The connection that would bring the answer ended.
+    fn unanswered(&self, place: u64);
+    /// The places the app-server can be asked about by now.
+    fn askable(&self) -> Vec<Place>;
+    /// The app-server runs nothing for `place`: given back, unless it changed since `askable` told it.
+    fn idle(&self, place: &Place);
+    /// `thread` runs and may be the detached review of `place`, whose answer was lost: the place is
+    /// that thread's from now on. False when another place of the account holds the thread. A place
+    /// that changed since `askable` told it stays as it is, and the answer is true: it is taken.
+    fn found(&self, place: &Place, thread: &str) -> bool;
+}
+
+/// A place, for asking the app-server about it.
+pub struct Place {
+    pub id: u64,
+    pub thread: String,
+    /// The review runs in a thread forked from `thread`, whose name was never told.
+    pub detached: bool,
+    /// How often the place had changed when it was told. Asking takes a while, and another tab may
+    /// settle the place meanwhile.
+    pub changes: u64,
 }
 
 /// Carries the [`PublicSocket`] of an upgrade from `authorize` to the `/ws` handler, which takes it.
@@ -496,6 +540,9 @@ fn authorize<'a>(
         return Ok(None);
     }
     let session = auth.verified_session(request).ok_or(StatusCode::UNAUTHORIZED)?;
+    if let Some(connection) = request.extensions().get::<crate::public_serve::Connection>() {
+        connection.mark();
+    }
     let forwarded = sessions.begin(&session).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     // A WebSocket outlives this request: it is held to the session (and its account's socket
     // limit) for as long as it is open, or not opened at all. `/ws` refuses an upgrade from the
@@ -595,7 +642,29 @@ pub fn origin_ok(config: &PublicConfig, headers: &HeaderMap) -> bool {
     single(headers, header::ORIGIN).is_some_and(|origin| origin.eq_ignore_ascii_case(&format!("https://{}", config.name)))
 }
 
-const FORWARDING: [&str; 5] = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
+/// Headers in which a client could name its own address, path or method. Every `x-forwarded-*` and
+/// `x-original-*` header is dropped too (`is_forwarding`).
+const FORWARDING: [&str; 15] = [
+    "forwarded",
+    "via",
+    "x-real-ip",
+    "x-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+    "x-cluster-client-ip",
+    "x-originating-ip",
+    "x-remote-addr",
+    "x-remote-ip",
+    "x-envoy-external-address",
+    "x-http-method-override",
+    "x-method-override",
+    "x-rewrite-url",
+];
+
+fn is_forwarding(name: &str) -> bool {
+    FORWARDING.contains(&name) || name.starts_with("x-forwarded-") || name.starts_with("x-original-")
+}
 
 async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> Response {
     let mut response = if !host_ok(&config, request.headers()) {
@@ -604,7 +673,8 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
         refuse()
     } else {
         // The client's own forwarding headers are never believed: the address is the PROXY header's.
-        for name in FORWARDING {
+        let named: Vec<HeaderName> = request.headers().keys().filter(|name| is_forwarding(name.as_str())).cloned().collect();
+        for name in named {
             request.headers_mut().remove(name);
         }
         next.run(request).await
@@ -624,14 +694,15 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
     response
 }
 
-/// Serves `router` (from `public_router`) on `listener` until `shutdown` resolves.
+/// Serves `router` (from `public_router`) on `listener` until `shutdown` resolves, within
+/// `limits` (§8, `public_serve`).
 pub async fn serve_public(
     listener: PublicListener,
     router: Router,
+    limits: crate::public_limits::Config,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let app = router.into_make_service_with_connect_info::<ClientAddr>();
-    axum::serve(listener, app).with_graceful_shutdown(shutdown).await
+    crate::public_serve::serve(listener, router, limits.into(), shutdown).await
 }
 
 #[cfg(test)]
@@ -657,6 +728,21 @@ mod tests {
     fn session_request(cookie: &'static str) -> Request {
         Request::builder().uri("/api/repos/status").header(header::COOKIE, cookie)
             .header(header::AUTHORIZATION, "Bearer from-client").body(Body::empty()).unwrap()
+    }
+
+    #[test]
+    fn only_a_request_with_a_session_makes_its_connection_a_signed_in_one() {
+        let sessions = ForwardedSessions::default();
+        let (connection, counts) = crate::public_serve::stranger();
+        let strangers = || counts.lock().unwrap().unauthenticated_open();
+        let mut refused = session_request("__Host-session=unknown");
+        refused.extensions_mut().insert(connection.clone());
+        assert!(matches!(authorize(&CookieSessions, &sessions, &mut refused), Err(StatusCode::UNAUTHORIZED)));
+        assert_eq!(strangers(), 1);
+        let mut let_in = session_request("__Host-session=one");
+        let_in.extensions_mut().insert(connection);
+        let _guard = authorize(&CookieSessions, &sessions, &mut let_in).unwrap();
+        assert_eq!(strangers(), 0);
     }
 
     #[test]

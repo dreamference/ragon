@@ -29,6 +29,24 @@ export function StorageView({ usage, node, cleaning, clean }: {
   </section>;
 }
 
+const unfinished = ["queued", "running", "cancelling"];
+const JOB_READS = 600;
+const JOB_READ_MS = 500;
+
+/** Waits for a clean-up job and answers what it reports; a job that did not finish well throws. */
+export async function ended(transport: AdminTransport, id: string, started: string): Promise<string> {
+  if (!transport.readJob) return started;
+  for (let read = 0; read < JOB_READS; read += 1) {
+    const job = await transport.readJob(id);
+    if (job && !unfinished.includes(job.state)) {
+      if (job.state !== "done") throw new Error(text.cleanFailed);
+      return job.summary ?? "";
+    }
+    await new Promise(resolve => setTimeout(resolve, JOB_READ_MS));
+  }
+  return started;
+}
+
 type Props = { node: NodeInfo; session: Session; transport: AdminTransport };
 
 /** One page per node: a clean-up answer, an open dialog or a busy flag never carries over to the next node. */
@@ -62,7 +80,8 @@ function NodeStorage({ node, session, transport }: Props) {
         setPending(kind);
         return;
       }
-      setSummary(answer.summary);
+      // The node cleans in a job: the new figures exist only once it has ended.
+      setSummary(answer.job ? await ended(transport, answer.job, answer.summary) : answer.summary);
       // The clean-up already ran: a failed re-read keeps the old figures and the success message.
       await readUsage(transport, node.id).then(next => { if (next) setUsage(next); }, () => undefined);
     } catch { setSummary(text.cleanFailed); }

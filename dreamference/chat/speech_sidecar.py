@@ -14,12 +14,14 @@ named volume keeps the downloaded model either way. Transcription is local, so v
 Nothing here prints: a failure is kept in `SpeechSidecar.problem` for the CLI to say.
 """
 
+import json
 import subprocess
 import sys
 from typing import ClassVar, Final
 
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 
 STT_CONTAINER_NAME: Final[str] = "dreamference-stt"
 STT_IMAGE: Final[str] = "ghcr.io/speaches-ai/speaches:latest-cpu"
@@ -29,6 +31,11 @@ STT_MODEL: Final[str] = "Systran/faster-whisper-small"
 # The model downloads into this volume once (~500 MB), not on every boot.
 STT_CACHE_VOLUME: Final[str] = f"{STT_CONTAINER_NAME}-cache"
 RUNNING: Final[str] = "running"
+# The server's models, asked from inside its container.
+STT_MODELS_URL: Final[str] = "http://127.0.0.1:8000/v1/models"
+# `docker run` returns seconds before the server listens; a busy node takes longer.
+STT_LISTEN_LIMIT_S: Final[int] = 120
+STT_FETCH_LIMIT_S: Final[int] = 900
 
 
 class SpeechSidecar:
@@ -62,7 +69,7 @@ class SpeechSidecar:
         """
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("speech"), "--name", STT_CONTAINER_NAME,
-            "--restart", "unless-stopped", "--network", SIDECAR_NETWORK,
+            *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             "-p", f"127.0.0.1:{STT_HOST_PORT}:8000",
             "-v", f"{STT_CACHE_VOLUME}:/home/ubuntu/.cache/huggingface",
             STT_IMAGE,
@@ -76,11 +83,13 @@ class SpeechSidecar:
         default bridge) is replaced.
 
         Args:
-            wait_for_model (bool): Wait for the model download (~500 MB once); otherwise it runs
-                in the container's background (`server start`, which must not wait for it).
+            wait_for_model (bool): Wait until the server listens and has its model (~500 MB
+                once); otherwise both happen in the container's background (`server start`,
+                which must not wait for them, so a failure there is not seen here).
 
         Returns:
-            bool: True if the container is running once this returns.
+            bool: True if the server has its model once this returns; without `wait_for_model`,
+            if the container runs and its background fetch was started.
         """
         cls.problem = ""
         if not SidecarNetwork.ensure():
@@ -117,24 +126,119 @@ class SpeechSidecar:
                     f"Could not start {STT_CONTAINER_NAME}: {started.stderr.strip()[:200]}"
                 )
                 return False
-        # The model downloads on demand; fetching it now keeps the first dictation from timing out.
-        subprocess.run(
-            [
-                "docker",
-                "exec",
-                *([] if wait_for_model else ["-d"]),
-                STT_CONTAINER_NAME,
-                "curl",
-                "-s",
-                "-X",
-                "POST",
-                f"http://127.0.0.1:8000/v1/models/{STT_MODEL}",
-            ],
+        return cls._fetch_model() if wait_for_model else cls._fetch_model_in_background()
+
+    @classmethod
+    def _curl(cls, *arguments: str) -> list[str]:
+        """The `docker exec` argv of one request from inside the container.
+
+        Args:
+            *arguments (str): curl's arguments after the common ones.
+
+        Returns:
+            List[str]: The argv; an HTTP error is a failure (`-f`).
+        """
+        return ["docker", "exec", STT_CONTAINER_NAME, "curl", "-sSf", *arguments]
+
+    @classmethod
+    def _until_it_listens(cls) -> list[str]:
+        """The curl arguments that repeat a request each second until the server answers it.
+
+        Returns:
+            List[str]: The arguments; no attempt starts after `STT_LISTEN_LIMIT_S`.
+        """
+        limit = str(STT_LISTEN_LIMIT_S)
+        return [
+            *("--retry", limit, "--retry-delay", "1", "--retry-max-time", limit),
+            *("--retry-all-errors", "--max-time", "10"),
+        ]
+
+    @classmethod
+    def _fetch_model(cls) -> bool:
+        """Waits until the server listens, then fetches its model unless it is there.
+
+        The server asks the model hub even about a model it has, so a node without the internet
+        is not asked to fetch one that is on its disk.
+
+        Returns:
+            bool: True if the server has the model; otherwise `problem` says why not.
+        """
+        # Inside the container: the published port accepts connections before the server listens.
+        try:
+            listed = subprocess.run(
+                cls._curl(*cls._until_it_listens(), STT_MODELS_URL),
+                capture_output=True,
+                text=True,
+                timeout=STT_LISTEN_LIMIT_S + 30,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            cls.problem = f"The server did not answer within {STT_LISTEN_LIMIT_S} s."
+            return False
+        if listed.returncode != 0:
+            cls.problem = (
+                f"The server did not answer within {STT_LISTEN_LIMIT_S} s: {cls._reason(listed)}"
+            )
+            return False
+        if cls._lists_the_model(listed.stdout):
+            return True
+        try:
+            fetched = subprocess.run(
+                cls._curl("-X", "POST", f"{STT_MODELS_URL}/{STT_MODEL}"),
+                capture_output=True,
+                text=True,
+                timeout=STT_FETCH_LIMIT_S,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            cls.problem = f"Its model {STT_MODEL} was not there after {STT_FETCH_LIMIT_S} s."
+            return False
+        if fetched.returncode != 0:
+            cls.problem = f"Its model {STT_MODEL} could not be fetched: {cls._reason(fetched)}"
+            return False
+        return True
+
+    @classmethod
+    def _fetch_model_in_background(cls) -> bool:
+        """Leaves `_fetch_model`'s steps in the container, to run there by themselves.
+
+        Only the question which models are there is repeated. A model that is listed is not
+        fetched; another is asked for once, within `STT_FETCH_LIMIT_S`.
+
+        Returns:
+            bool: True once Docker started it; its own outcome is not known here.
+        """
+        wait = " ".join(cls._until_it_listens())
+        script = (
+            f"models=$(curl -sSf {wait} {STT_MODELS_URL}) || exit 1; "
+            f"case $models in *'\"{STT_MODEL}\"'*) exit 0;; esac; "
+            f"exec curl -sSf --max-time {STT_FETCH_LIMIT_S} -X POST {STT_MODELS_URL}/{STT_MODEL}"
+        )
+        started = subprocess.run(
+            ["docker", "exec", "-d", STT_CONTAINER_NAME, "sh", "-c", script],
             capture_output=True,
-            timeout=900,
+            text=True,
+            timeout=60,
             check=False,
         )
+        if started.returncode != 0:
+            cls.problem = f"Its model {STT_MODEL} could not be fetched: {cls._reason(started)}"
+            return False
         return True
+
+    @staticmethod
+    def _reason(result: subprocess.CompletedProcess) -> str:
+        """The last line a failed command printed, or its exit code when it printed nothing."""
+        lines = (result.stderr or "").strip().splitlines()
+        return lines[-1][:200] if lines else f"exit code {result.returncode}"
+
+    @staticmethod
+    def _lists_the_model(listing: str) -> bool:
+        """Whether the server's model listing (OpenAI's format) names the speech model."""
+        try:
+            return any(model["id"] == STT_MODEL for model in json.loads(listing)["data"])
+        except (ValueError, KeyError, TypeError):
+            return False
 
     @classmethod
     def ensure_on_node(cls) -> bool | None:

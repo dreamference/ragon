@@ -5,41 +5,29 @@ description: What is planned for Ragon?
 
 # What is planned for Ragon?
 
-Work that is planned or designed for upcoming releases. Nothing here is a commitment to a date beyond what is explicitly announced.
+Here is what is being worked on and not ready to use yet. Nothing here has a promised date.
 
-Available now: node platforms (Linux on AMD Ryzen AI Max alongside DGX Spark, and Apple silicon Mac on M5 Max and M5 Pro and Windows 11 on AMD Ryzen AI Max; see [Nodes](../nodes/overview.md)), paged KV and copy-on-write true fork in `ragon-serve`, [Admin mode](../apps/admin.md) in `ragon web` and the desktop app, the [VS Code extension](../ide.md) (`dreamference.ragon`), Scheduled Automations (`ragon automations`), offline Desk work for `.docx`/`.xlsx`/`.pptx`/PDF files (`ragon desk`), and controlled headless browser sessions (`ragon browser`).
+## Using Ragon from more places
 
-## Planned for Apple silicon and AMD nodes
+- **VS Code**: the [extension](../ide.md) in the Visual Studio Code Marketplace, Open VSX and release
+  downloads.
+- **JetBrains editors**: a [plugin](../ide-jetbrains.md), switched off by default.
+- **Other AI clients**: connecting client apps made for other AI services to your own node.
+- **Remote sessions**: following and controlling a session from another device.
+- **Easier pairing** of a new node.
 
-- **Image input on Apple silicon Macs**: the Mac node serves text requests and refuses image attachments with HTTP 400; vision support on Metal is planned.
-- **Faster Metal prompt reading and multi-stream decoding**: closing the remaining prompt-reading and four-stream decode gaps on M5 Max and M5 Pro.
-- **Image input on HIP nodes**: vision support for Windows 11 and Linux on AMD Ryzen AI Max (`gfx1151`).
+## More the agent can do
 
-## Code signing and editor marketplaces
+- **Browser use** for tasks that need a real web page.
+- **Office work** on your files, beyond what [documents](../extend/documents.md) offers today.
+- **Choosing a model** from the conversation window of the desktop app.
+- **Voice in the terminal**, using speech recognition on your own machine.
+- **Longer unattended runs**: keeping more of a long task within the model's context.
 
-- **Signed macOS and Windows desktop builds**: Apple Developer ID notarization for the macOS `.dmg` and Authenticode signing for the Windows 11 installer.
-- **VS Code Marketplace listing**: publishing `dreamference.ragon` on the stock VS Code Marketplace alongside Open VSX and the release `.vsix`.
+## Installing and platforms
 
-## The Work window, continued
+- **Signed installers** for macOS and Windows.
+- **Images on Mac and AMD nodes**: today a Mac node answers text requests only.
+- **Faster replies on Mac nodes.**
 
-*Status: Phases 1–3 built; Admin mode and Desk view are available.*
-
-The desktop app's **Work** window drives `ragon` sessions: chats, approvals, diffs, review, git
-worktrees, settings pages, Stop, steer and undo. Still to come: choosing a model directly from the conversation window.
-
-## Keeping long tasks inside the context window
-
-*Status: built, off by default; being measured.*
-
-Unattended runs (Night Shift, benchmarks) fill the context mostly with old command output. Hiding
-outputs older than the last few, and capping any single output, roughly halves how often a session
-has to summarise itself on recorded runs. It becomes the default once a benchmark shows it does not
-cost results.
-
-## Returning features, locally
-
-Features that Ragon hides because they depend on a vendor's cloud, kept in the build so they can
-come back on local infrastructure:
-
-- **Voice in the terminal agent:** local speech-to-text already serves the microphone in the app and
-  in `ragon web` (`ragon-admin voice start`).
+Have a request? [Open an issue](https://github.com/dreamference/ragon/issues).

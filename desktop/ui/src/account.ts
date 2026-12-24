@@ -24,6 +24,8 @@ export interface AccountState {
   role: string | null;
   apiKey: boolean;
   error: string | null;
+  /** Another authority at the remembered name (ragon-rs/src/auth/pin.rs); absent from an older launcher. */
+  replaced?: { name: string; certificate: string } | null;
 }
 
 /** What the window shows of the account. */
@@ -39,10 +41,13 @@ export type AccountView =
   | { kind: "signIn" }
   /** The node could not be asked (a changed certificate, say): its words, Try again or Not now. */
   | { kind: "unreachable"; error: string }
+  /** The primary was replaced: one question, whether to trust the new one. */
+  | { kind: "replaced"; name: string; certificate: string }
   | { kind: "signedIn"; user: string; role: string | null };
 
 export function accountView(state: AccountState | null): AccountView {
   if (!state) return { kind: "none" };
+  if (state.replaced) return { kind: "replaced", ...state.replaced };
   if (state.signedIn && state.user) return { kind: "signedIn", user: state.user, role: state.role };
   if (state.reachable && state.accounts) {
     if (state.apiKey) return { kind: "none" };
@@ -58,7 +63,7 @@ export function accountView(state: AccountState | null): AccountView {
 export const isGate = (view: AccountView) => view.kind !== "none" && view.kind !== "signedIn";
 
 /** The face that cannot be put away: the agent answers nobody until someone signs in. */
-export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable";
+export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable" || view.kind === "replaced";
 
 /** The English table, for a launcher too old to send its own and for a key it lacks. */
 export const ENGLISH: Record<string, string> = {
@@ -82,11 +87,15 @@ export const ENGLISH: Record<string, string> = {
   EmptyPasswordAsk: "Continue without a password?",
   FieldConfirmPassword: "Confirm password",
   FieldPassword: "Password",
+  FieldNewPassword: "New password",
   FieldUsername: "Username",
   FirstAccountElsewhere: "{0} has no accounts yet. Its first account is made on {0} itself: run ragon in a terminal there, or ragon-admin node user add <name>. Running without sign-in until then.",
   NameTaken: "That username is taken.",
   NotNowAction: "Not now",
+  PasswordChangeRequired: "Choose a new password to sign in.",
   PasswordMismatch: "The passwords do not match.",
+  ReplacedAsk: "{0} was replaced or set up again: its certificate is not the one this computer remembers. Trust the new one?",
+  ReplacedTitle: "{0} was replaced",
   RetryAction: "Try again",
   SignInAction: "Sign in",
   DeviceHint: "Sign in from another device with a one-time code",
@@ -97,6 +106,7 @@ export const ENGLISH: Record<string, string> = {
   SignedInAs: "Signed in as {0} ({1})",
   SignedInOnly: "Signed in to {0}",
   SigningIn: "Signing in…",
+  TrustAction: "Trust the new one",
   WrongCredentials: "Wrong username or password.",
 };
 
@@ -140,12 +150,22 @@ export function checkForm(mode: FormMode, fields: FormFields): FormCheck {
 export const WRONG_CREDENTIALS = -32001;
 export const NAME_TAKEN = -32002;
 export const UNREACHABLE = -32003;
+export const PASSWORD_CHANGE_REQUIRED = -32005;
 
 /** What `account/signIn` resolves with (login.ts `SignInResult`). */
 /** What the main process answers to the company sign-in's start (electron/src/company-login.ts). */
 export type CompanyStartAnswer =
   | { ok: true; loginId: string; userCode: string; timeoutMs: number }
   | { ok: false; message: string };
+
+/** Admin's own grant: given, or why not, and for how many seconds no other password is checked (electron admin-connection.ts). */
+export type AdminWants = "password" | "company" | "unknown" | null;
+/**
+ * What Admin lacks, and for which account on which node, all from one look of the main process. The
+ * window's own account view may be older. `binding` is opaque and goes back with the password.
+ */
+export type AdminState = { wants: null } | { wants: Exclude<AdminWants, null>; binding: string; account: string; node: string };
+export type AdminSignInAnswer = { ok: true } | { ok: false; reason: "changed" | "unreachable" } | { ok: false; reason: "password" | "limited"; seconds: number };
 
 export type SignInAnswer =
   | { ok: true; username: string; role: string | null; mustChangePassword: boolean }
@@ -154,6 +174,7 @@ export type SignInAnswer =
 /** A refusal in the user's words: a known code by the table, any other in the server's words. */
 export function refusalText(text: Record<string, string>, answer: { code: number | null; message: string }): string {
   if (answer.code === WRONG_CREDENTIALS) return say(text, "WrongCredentials");
+  if (answer.code === PASSWORD_CHANGE_REQUIRED) return say(text, "PasswordChangeRequired");
   if (answer.code === NAME_TAKEN) return say(text, "NameTaken");
   if (answer.code === UNREACHABLE) return `${say(text, "AccountsUnreachable")} ${answer.message}`.trim();
   return answer.message;

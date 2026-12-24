@@ -69,6 +69,11 @@ impl<Z: DnsZone> Service<Z> {
         Service { cfg, store, zone, counters: Counters::default(), last_sweep: 0 }
     }
 
+    /// Claims counted today for a source address (a test reads it).
+    pub fn claims_today(&self, peer: IpAddr, now: u64) -> usize {
+        self.counters.count(Kind::AddrClaim, &crate::limits::addr_key(peer), now, DAY)
+    }
+
     /// How many counters (one per kind and address or key) the abuse table holds now (a test reads it).
     pub fn counter_subjects(&self) -> usize {
         self.counters.subjects()
@@ -96,7 +101,7 @@ impl<Z: DnsZone> Service<Z> {
     /// and the next sweep tries again. Returns the names released.
     pub fn sweep(&mut self, now: u64) -> Vec<String> {
         self.last_sweep = now;
-        self.counters.gc(now);
+        self.counters.gc_if_due(now);
         let stale: Vec<String> = self
             .store
             .all()
@@ -116,7 +121,7 @@ impl<Z: DnsZone> Service<Z> {
         if now.saturating_sub(self.last_sweep) >= 60 {
             self.sweep(now);
         }
-        let peer = req.peer.to_string();
+        let peer = crate::limits::addr_key(req.peer);
         let lim = self.cfg.limits;
         if self.counters.count(Kind::AddrFailure, &peer, now, DAY) >= lim.addr_failures_per_day
             || self.counters.count(Kind::AddrRequest, &peer, now, HOUR) >= lim.addr_requests_per_hour
@@ -128,6 +133,12 @@ impl<Z: DnsZone> Service<Z> {
         }
         if req.method == "GET" && req.path == "/v1/health" {
             return Response { status: 200, body: serde_json::json!({"ok": true}).to_string() };
+        }
+        // Fail closed: a request whose refusal could not be counted against its address would let
+        // that address probe without ever reaching its failure budget, so with no room to account
+        // for it the request is not served (health, above, always is).
+        if !self.counters.admit(Kind::AddrFailure, &peer, now, lim.max_subjects) {
+            return fail(503, "busy", "the service is busy");
         }
         if req.method != "POST" {
             return self.refuse(&peer, now, 405, "method", "use POST");
@@ -217,6 +228,7 @@ impl<Z: DnsZone> Service<Z> {
         if self.store.count_key(&c.public_key) >= lim.max_names_per_key {
             return fail(429, "too_many_names", "this key already holds the most names it may");
         }
+        // A claim that cannot be counted is refused, never published free.
         if !self.counters.add(Kind::AddrClaim, peer, now, lim.max_subjects) {
             return fail(503, "busy", "the service is busy");
         }

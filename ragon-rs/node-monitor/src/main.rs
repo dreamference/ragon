@@ -1,7 +1,16 @@
 use ragon_node_monitor::fleet_alerts::{BROADCAST, Event, Notice};
 use ragon_node_monitor::{
-    Config, child_probe, collect, fleet::RealFleetHost, host::RealHost, metrics, sampler::Sampler,
-    status_json, status_text, store::Store,
+    Config, child_probe, collect,
+    fleet::RealFleetHost,
+    health::{Reporter, enabled_on},
+    health_pull,
+    host::RealHost,
+    instruments, metrics,
+    repair::{Ledger, ServiceKey},
+    repair_run,
+    sampler::Sampler,
+    status_json, status_text,
+    store::Store,
 };
 use std::ffi::OsStr;
 use std::io;
@@ -14,8 +23,11 @@ const USAGE: &str =
        ragon-node-monitor history [--db FILE] [--hours N]
        ragon-node-monitor history [--window 30m|6h|2d] [--item NAME] [--db FILE]
        ragon-node-monitor metrics [--days N] [--db FILE]
+       ragon-node-monitor instruments [--days N] [--db FILE]
        ragon-node-monitor notices [--after ID] [--db FILE]
        ragon-node-monitor notice-add --text TEXT [--component NAME] [--db FILE]
+       ragon-node-monitor repair-reset
+       ragon-node-monitor watchdog-repair web|index|reporter|chat [--hung] [--restart ID]
        ragon-node-monitor run [--db FILE] [--port N] [--engine-port N] [--root DIR]";
 
 fn main() {
@@ -35,8 +47,11 @@ fn run(args: Vec<String>) -> i32 {
         }
         Some("history") => return history(args),
         Some("metrics") => return metrics_history(args),
+        Some("instruments") => return instrument_charts(args),
         Some("notices") => return notices(args),
         Some("notice-add") => return notice_add(args),
+        Some("repair-reset") if args.len() == 1 => return repair_reset(),
+        Some("watchdog-repair") => return watchdog_repair(&args[1..]),
         _ => return usage(),
     }
     let mut config = Config::default();
@@ -69,7 +84,14 @@ fn run(args: Vec<String>) -> i32 {
     if !engine_given {
         config.engine_port = Config::engine_port_for(config.public_port);
     }
-    let items = collect(&RealHost::new(root), &config);
+    let host = RealHost::new(root);
+    let mut items = collect(&host, &config);
+    if host.root == std::path::Path::new("/")
+        && enabled_on(&host)
+        && let Some(ledger) = repair_ledger(&host)
+    {
+        items.extend(ledger.items(now()));
+    }
     if json {
         println!("{}", status_json(&items));
     } else {
@@ -140,6 +162,38 @@ fn metrics_history(args: Vec<String>) -> i32 {
         }
         Err(e) => {
             eprintln!("cannot read metrics: {e}");
+            1
+        }
+    }
+}
+
+/// `instruments`: the charts of `ragon_node_monitor::instruments` for the last days as JSON.
+/// No store yet is an empty document, not an error.
+fn instrument_charts(args: Vec<String>) -> i32 {
+    let mut db: Option<PathBuf> = None;
+    let mut days: i64 = 1;
+    let mut rest = args.into_iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match (arg.as_str(), rest.next()) {
+            ("--db", Some(v)) => db = Some(PathBuf::from(v)),
+            ("--days", Some(v)) => match v.parse::<i64>() {
+                Ok(n) if (1..=instruments::MAX_DAYS).contains(&n) => days = n,
+                _ => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    let Some(db) = db.or_else(default_db).filter(|p| p.exists()) else {
+        println!("{{}}");
+        return 0;
+    };
+    match Store::open(&db).and_then(|store| instruments::document(store.conn(), now(), days)) {
+        Ok(doc) => {
+            println!("{doc}");
+            0
+        }
+        Err(e) => {
+            eprintln!("cannot read instruments: {e}");
             1
         }
     }
@@ -351,12 +405,55 @@ fn run_sampler(args: Vec<String>) -> i32 {
             RealFleetHost::new(&fleet_host).run_db(&db)
         })
     });
+    let mut health_worker = (host.root == std::path::Path::new("/")).then(|| {
+        let db = db.clone();
+        std::thread::spawn(move || health_pull::run(&RealHost::new(PathBuf::from("/")), &db))
+    });
+    let mut repair_worker = health_worker
+        .is_some()
+        .then(|| std::thread::spawn(|| repair_run::run(&RealHost::new(PathBuf::from("/")))));
+    #[cfg(target_os = "linux")]
+    let mut container_worker = health_worker
+        .is_some()
+        .then(|| std::thread::spawn(ragon_node_monitor::containers::run));
+    #[cfg(not(target_os = "linux"))]
+    let mut container_worker = None;
+    let repairs = repair_ledger(&host).filter(|_| repair_worker.is_some());
+    let mut reporter = db
+        .parent()
+        .filter(|_| health_worker.is_some())
+        .map(|dir| Reporter::new(dir, format!("{}-{}", now(), std::process::id())));
     loop {
-        if let Some(code) = check_fleet_worker(&mut fleet_worker) {
-            return code;
+        for worker in [
+            &mut fleet_worker,
+            &mut health_worker,
+            &mut repair_worker,
+            &mut container_worker,
+        ] {
+            if let Some(code) = check_fleet_worker(worker) {
+                return code;
+            }
         }
-        if let Err(e) = sampler.tick(now(), &host, &config, &mut store) {
-            eprintln!("sample not stored: {e}");
+        match sampler.tick(now(), &host, &config, &mut store) {
+            Ok(mut items) => {
+                let enabled = !items.is_empty() && enabled_on(&host);
+                if let Some(ledger) = repairs.as_ref().filter(|_| enabled) {
+                    let open = ledger.items(now());
+                    if let Err(e) = store.record(now(), &open) {
+                        eprintln!("repair state not stored: {e}");
+                    }
+                    items.extend(open);
+                }
+                if let Some(reporter) = reporter.as_mut().filter(|_| !items.is_empty()) {
+                    if enabled {
+                        reporter.identify(now(), &host);
+                    }
+                    if let Err(e) = reporter.observe(now(), &items, enabled) {
+                        eprintln!("health snapshot not written: {e}");
+                    }
+                }
+            }
+            Err(e) => eprintln!("sample not stored: {e}"),
         }
         if let Some(socket) = &notifier {
             let _ = socket.send(b"WATCHDOG=1");
@@ -448,6 +545,91 @@ fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// The repair state of this installation, wherever the sampler keeps its store.
+fn repair_ledger(host: &RealHost) -> Option<Ledger> {
+    repair_run::home_store(host)?.parent().map(Ledger::new)
+}
+
+/// `watchdog-repair`: one word for the primary's watchdog about a service of this account, or its
+/// one restart, within the tries that all watchers share.
+fn watchdog_repair(args: &[String]) -> i32 {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (service, hung, restart) = match words[..] {
+        [service] => (service, false, None),
+        [service, "--hung"] => (service, true, None),
+        [service, "--restart", id] => (service, false, Some(id)),
+        [service, "--hung", "--restart", id] => (service, true, Some(id)),
+        _ => return usage(),
+    };
+    let plain = |id: &str| {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+        (1..=64).contains(&id.len()) && id.bytes().all(plain)
+    };
+    let service = match ServiceKey::parse(service) {
+        // Signal is a system service, which the watchdog restarts by itself.
+        Some(service) if service != ServiceKey::Signal && restart.is_none_or(plain) => service,
+        _ => return usage(),
+    };
+    if !cfg!(target_os = "linux") {
+        eprintln!("this system has no service manager that Ragon can ask");
+        return 1;
+    }
+    let host = RealHost::new(PathBuf::from("/"));
+    #[cfg(unix)]
+    // SAFETY: getuid only returns the caller's user id.
+    let uid = unsafe { libc::getuid() };
+    #[cfg(not(unix))]
+    let uid = 0;
+    let Some(dir) = repair_run::home_store(&host).and_then(|db| Some(db.parent()?.to_owned()))
+    else {
+        eprintln!("no home directory");
+        return 1;
+    };
+    let asked = repair_run::Asked {
+        service,
+        hung,
+        restart,
+    };
+    let answer = std::fs::create_dir_all(&dir)
+        .and_then(|()| repair_run::for_watchdog(&host, uid, &Ledger::new(&dir), &now, asked));
+    match answer {
+        Ok(word) => {
+            println!("{word}");
+            0
+        }
+        Err(e) => {
+            eprintln!("the repair ledger cannot be used: {e}");
+            1
+        }
+    }
+}
+
+/// `repair-reset`: an empty repair ledger in place of a damaged one.
+fn repair_reset() -> i32 {
+    let Some(ledger) = repair_ledger(&RealHost::new(PathBuf::from("/"))) else {
+        eprintln!("no home directory");
+        return 2;
+    };
+    // The monitor holds the ledger for as long as a start takes.
+    let mut left = 400;
+    loop {
+        match ledger.reset() {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && left > 0 => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Ok(()) => {
+                println!("The repair ledger is empty again; each service has three new tries.");
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("the repair ledger was not reset: {e}");
+                return 1;
+            }
+        }
+    }
 }
 
 /// `~/.local/share/dreamference/monitor/node/monitor.sqlite` (section 5.2).

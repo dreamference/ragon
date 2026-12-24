@@ -6,6 +6,10 @@ cfg=/etc/haproxy/haproxy.cfg
 drop=/etc/ssh/sshd_config.d/ragon-tunnel.conf
 keys=/etc/ssh/ragon-public-authorized_keys
 user=ragon-tunnel
+rsyslog=/etc/rsyslog.d/48-ragon-relay-haproxy.conf
+logrotate=/etc/logrotate.d/ragon-relay-haproxy
+logfolder=/var/lib/ragon-relay-log
+logfile=/var/log/ragon-relay-haproxy.log
 exec 9</opt
 flock -x 9
 [ ! -L "$state" ]
@@ -25,7 +29,20 @@ restore() {
 }
 
 if [ ! -d "$state/original" ] && grep -Fq "ragon-public-route" "$cfg" 2>/dev/null; then exit 1; fi
-if [ -d "$state/original" ]; then
+if [ -f "$state/original/fresh" ] && [ -f "$manifest" ]; then
+    # Remote access was set up on this box after the public route: haproxy, the tunnel account and
+    # port 443 are its own now. The node sends its configuration right after this.
+    if [ -f "$state/package" ]; then
+        sed -i 's/^haproxy=present$/haproxy=installed/' "$manifest"
+        rm "$state/package"
+    fi
+    sed -i "\|AuthorizedKeysFile $keys|d" "$drop"
+    sshd -t
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd
+    rm -f "$keys" "$state/ufw-443" "$state/firewalld-443"
+    rm -f "$state/original/new_user"
+    if grep -Fq "ragon-public-route" "$cfg.ragon-orig" 2>/dev/null; then rm "$cfg.ragon-orig"; fi
+elif [ -d "$state/original" ]; then
     restore cfg "$cfg"
     if [ -f "$state/original/active" ]; then
         haproxy -c -q -f "$cfg"
@@ -38,6 +55,8 @@ if [ -d "$state/original" ]; then
     sshd -t
     systemctl reload ssh 2>/dev/null || systemctl reload sshd
     restore keys "$keys"
+fi
+if [ -d "$state/original" ]; then
     for port in 80 443; do
         if [ -f "$state/ufw-$port" ]; then
             rules=$(LC_ALL=C ufw show added)
@@ -63,5 +82,20 @@ if [ -f "$state/package" ] && command -v haproxy >/dev/null; then
         dnf remove -y -q haproxy
     fi
 fi
+if [ -d "$state/original" ]; then
+    restore rsyslog "$rsyslog"
+    restore logrotate "$logrotate"
+fi
+if [ -f "$state/rsyslog-package" ] && command -v rsyslogd >/dev/null; then
+    systemctl disable --now rsyslog
+    if command -v apt-get >/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y -q rsyslog
+    else
+        dnf remove -y -q rsyslog
+    fi
+elif [ -d "$logfolder" ] && command -v rsyslogd >/dev/null; then
+    systemctl restart rsyslog
+fi
+rm -rf "$logfolder" "$logfile" "$logfile".*
 rm -rf "$state"
 echo ragon-public-route-removed

@@ -1,6 +1,7 @@
 //! The primary's model-port round (FLEET_MONITORING §5.9, FQ12).
 
-use crate::fleet_config::fleet_enabled;
+use crate::fleet_config::{fleet_enabled, node_health_enabled};
+use crate::health_pull::HealthInventory;
 use crate::host::{Host, ModelResponse, RealHost};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,13 @@ pub struct WatchedPairings {
     completeness: ScanCompleteness,
     pub active: Vec<String>,
     pub retained: Vec<String>,
+}
+
+impl WatchedPairings {
+    /// Whether the pairing folder could be read.
+    pub fn complete(&self) -> bool {
+        self.completeness == ScanCompleteness::Complete
+    }
 }
 
 /// Read-only I/O for the paired nodes the primary watches.
@@ -115,41 +123,57 @@ fn watched_pairings(host: &dyn Host) -> Vec<String> {
 }
 
 fn watched_inventory(host: &dyn Host) -> WatchedPairings {
-    let Some(home) = host.home() else {
+    let Some((config_dir, config)) = user_config(host) else {
         return WatchedPairings::default();
-    };
-    let config_dir = format!("{home}/.config/dreamference");
-    let config = match host.read_file(&format!("{config_dir}/config.toml")) {
-        Ok(config) => config,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return WatchedPairings::default(),
-        Err(_) => return WatchedPairings::default(),
     };
     if !fleet_enabled(&config) {
         return WatchedPairings::default();
     }
+    primary_pairings(host, &config_dir).unwrap_or_default()
+}
+
+/// The nodes the health pull asks: None when `[features] node_health` is off or this node is not
+/// the primary.
+pub(crate) fn health_inventory(host: &dyn Host) -> Option<HealthInventory> {
+    let (config_dir, config) = user_config(host)?;
+    if !node_health_enabled(&config) {
+        return None;
+    }
+    Some(HealthInventory {
+        pairings: primary_pairings(host, &config_dir)?,
+        fleet: fleet_enabled(&config),
+    })
+}
+
+/// The settings folder and the text of `config.toml` in it.
+fn user_config(host: &dyn Host) -> Option<(String, String)> {
+    let config_dir = format!("{}/.config/dreamference", host.home()?);
+    let config = host.read_file(&format!("{config_dir}/config.toml")).ok()?;
+    Some((config_dir, config))
+}
+
+/// The pairings of a primary, or None on a node that has one or cannot tell.
+fn primary_pairings(host: &dyn Host, config_dir: &str) -> Option<WatchedPairings> {
     match host.read_file(&format!("{config_dir}/node-advertise.json")) {
         Ok(advert) => {
-            let Ok(advert) = serde_json::from_str::<Value>(&advert) else {
-                return WatchedPairings::default();
-            };
+            let advert = serde_json::from_str::<Value>(&advert).ok()?;
             if advert
                 .get("primary")
                 .and_then(Value::as_str)
                 .is_some_and(|id| !id.is_empty())
             {
-                return WatchedPairings::default();
+                return None;
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return WatchedPairings::default(),
+        Err(_) => return None,
     }
     let local = match host.read_file(&format!("{config_dir}/node-id")) {
         Ok(local) => local,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(_) => return WatchedPairings::default(),
+        Err(_) => return None,
     };
-    let dir = format!("{config_dir}/nodes");
-    scan_pairings(host, &dir, local.trim())
+    Some(scan_pairings(host, &format!("{config_dir}/nodes"), local.trim()))
 }
 
 fn scan_pairings(host: &dyn Host, dir: &str, local: &str) -> WatchedPairings {
@@ -174,6 +198,9 @@ fn scan_pairings(host: &dyn Host, dir: &str, local: &str) -> WatchedPairings {
         }
         match host.read_regular_file(&format!("{dir}/{file}"), MAX_PAIRING_BYTES) {
             Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+                // The node did not answer through its key yet or gave it back, so it is no paired node
+                // (`KeyAccounts.own_state` in dreamference/node/key_accounts.py) and nothing of it is watched.
+                Ok(record) if ["unconfirmed", "unpair_confirmed", "wipe_confirmed"].iter().any(|key| record[*key] == true) => {}
                 Ok(record)
                     if record.get("node").and_then(Value::as_str) == Some(id)
                         && record
@@ -237,7 +264,7 @@ impl FleetHost for RealFleetHost<'_> {
 }
 
 /// Keep time across service restarts on the same boot, with a wall-clock fallback after reboot.
-struct LookupClock {
+pub(crate) struct LookupClock {
     boot: String,
     uptime: u64,
     wall: u64,
@@ -245,7 +272,7 @@ struct LookupClock {
 }
 
 impl LookupClock {
-    fn new(host: &RealHost, origin: Duration) -> Self {
+    pub(crate) fn new(host: &RealHost, origin: Duration) -> Self {
         let boot = host
             .read_file("/proc/sys/kernel/random/boot_id")
             .unwrap_or_default();
@@ -264,7 +291,7 @@ impl LookupClock {
         }
     }
 
-    fn stamp(&self, elapsed: Duration) -> LookupStamp {
+    pub(crate) fn stamp(&self, elapsed: Duration) -> LookupStamp {
         let elapsed = elapsed.saturating_sub(self.origin);
         LookupStamp {
             boot: self.boot.clone(),
@@ -282,7 +309,7 @@ pub struct LookupStamp {
 }
 
 impl LookupStamp {
-    fn allows_lookup(&self, last: &Self) -> bool {
+    pub(crate) fn allows_lookup(&self, last: &Self) -> bool {
         let elapsed = if !self.boot.is_empty() && self.boot == last.boot {
             self.uptime.saturating_sub(last.uptime)
         } else {
@@ -631,6 +658,30 @@ impl Fleet {
     }
 }
 
+/// The addresses the fleet round knows for each node, the one that last answered first.
+pub(crate) fn known_hosts(store: &Store) -> io::Result<BTreeMap<String, Vec<String>>> {
+    let Some(snapshot) = store.load_fleet_reach(MAX_CHECKPOINT_BYTES as i64)? else {
+        return Ok(BTreeMap::new());
+    };
+    let checkpoint: BTreeMap<String, ReachCheckpoint> = serde_json::from_str(&snapshot)?;
+    let host = |address: SocketAddr| match address {
+        SocketAddr::V6(v6) if v6.scope_id() != 0 => format!("{}%{}", v6.ip(), v6.scope_id()),
+        _ => address.ip().to_string(),
+    };
+    Ok(checkpoint
+        .into_iter()
+        .map(|(id, reach)| {
+            let mut hosts: Vec<String> = Vec::new();
+            for address in reach.targets().into_iter().flatten().map(host) {
+                if !hosts.contains(&address) {
+                    hosts.push(address);
+                }
+            }
+            (id, hosts)
+        })
+        .collect())
+}
+
 fn save_checkpoint(
     store: &mut Store,
     snapshot: &BTreeMap<String, ReachCheckpoint>,
@@ -883,6 +934,14 @@ fn probe_model(
             (false, response)
         }
     };
+    if serves_only_its_primary(&response) {
+        // Alive; its model answers on the link port alone.
+        return Some(if authenticated {
+            ModelAnswer::Verified(None)
+        } else {
+            ModelAnswer::IdentityUnknown
+        });
+    }
     if !(200..300).contains(&response.status) {
         return None;
     }
@@ -915,6 +974,14 @@ fn probe_model(
         context,
         load,
     })))
+}
+
+/// Whether a paired node refused this read because its public port serves its primary's link only
+/// (FRONTDOOR R36; `PRIMARY_ONLY_CODE` in `model_gate_service.py`).
+fn serves_only_its_primary(response: &crate::host::HttpResponse) -> bool {
+    response.status == 403
+        && serde_json::from_str::<Value>(&response.body)
+            .is_ok_and(|body| body["error"]["code"] == "primary_only")
 }
 
 fn request_load(metrics: &str) -> f64 {
@@ -959,11 +1026,17 @@ mod tests {
     const PAIR: &str = "node-a";
     const OTHER: &str = "node-b";
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     enum Peer {
         Verified,
         Legacy,
         Advisory(&'static str),
+        /// A node of the cluster that refuses everyone but its primary's link.
+        PrimaryOnly,
+        /// The same refusal from a peer that did not prove who it is.
+        UnprovenPrimaryOnly,
+        /// A proven node that refuses for another reason.
+        Forbidden,
     }
 
     struct SlowWave {
@@ -973,16 +1046,18 @@ mod tests {
     }
 
     impl SlowWave {
-        fn timeout(&self, clock: &AtomicU64, timeout: Duration) {
+        /// Every read of the wave starts before the clock moves. Only the silent peers wait for
+        /// it. The limit is real time for a slow machine; a passing test never waits that long.
+        fn read(&self, clock: &AtomicU64, timeout: Duration, answers: bool) {
             let mut arrived = self.arrived.lock().unwrap();
             *arrived += 1;
             if *arrived == self.peers {
                 clock.fetch_add(timeout.as_millis() as u64, Ordering::Relaxed);
                 self.ready.notify_all();
-            } else {
+            } else if !answers {
                 let (_arrived, result) = self
                     .ready
-                    .wait_timeout_while(arrived, Duration::from_secs(2), |count| {
+                    .wait_timeout_while(arrived, Duration::from_secs(60), |count| {
                         *count < self.peers
                     })
                     .unwrap();
@@ -1050,13 +1125,11 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((self.now().as_secs(), address, path.to_owned()));
-            if path == "/v1/models"
-                && !self.slow_waves.is_empty()
-                && !self.answering.contains_key(&address)
-            {
+            if path == "/v1/models" && !self.slow_waves.is_empty() {
                 let offset = usize::from(address.port() - 8100);
                 let wave = (offset / 100) * 4 + (offset % 100) / PROBE_WORKERS;
-                self.slow_waves[wave].timeout(&self.clock, timeout);
+                let answers = self.answering.contains_key(&address);
+                self.slow_waves[wave].read(&self.clock, timeout, answers);
             }
             let peer = self
                 .answering
@@ -1067,13 +1140,25 @@ mod tests {
                 "/metrics" => self.metrics.ok_or(io::ErrorKind::TimedOut)?,
                 _ => panic!("unexpected probe path: {path}"),
             };
+            let (status, body) = match peer {
+                Peer::PrimaryOnly | Peer::UnprovenPrimaryOnly => (
+                    403,
+                    r#"{"type":"error","error":{"message":"…","code":"primary_only"}}"#,
+                ),
+                Peer::Forbidden => (403, r#"{"error":{"message":"…","code":"other"}}"#),
+                _ => (200, body),
+            };
             let response = HttpResponse {
-                status: 200,
+                status,
                 body: body.into(),
                 elapsed: Duration::ZERO,
             };
             Ok(match peer {
-                Peer::Verified => ProbeReply::Authenticated(response),
+                Peer::UnprovenPrimaryOnly => ProbeReply::Advisory(ModelResponse {
+                    node_id: Some(PAIR.into()),
+                    response,
+                }),
+                Peer::Verified | Peer::PrimaryOnly | Peer::Forbidden => ProbeReply::Authenticated(response),
                 Peer::Legacy => ProbeReply::Advisory(ModelResponse {
                     node_id: None,
                     response,
@@ -1100,7 +1185,19 @@ mod tests {
         .file(&format!("{config}/node-id"), PAIR)
         .dir(
             &format!("{config}/nodes"),
-            &["node-a.json", "node-b.json", "unpaired.json"],
+            &["node-a.json", "node-b.json", "ended.json", "unpaired.json", "waiting.json", "wiped.json"],
+        )
+        .file(
+            &format!("{config}/nodes/waiting.json"),
+            r#"{"node":"waiting","name":"not confirmed","unconfirmed":true}"#,
+        )
+        .file(
+            &format!("{config}/nodes/ended.json"),
+            r#"{"node":"ended","name":"key given back","unpair_confirmed":true}"#,
+        )
+        .file(
+            &format!("{config}/nodes/wiped.json"),
+            r#"{"node":"wiped","name":"key wiped","wipe_confirmed":true}"#,
         )
         .file(
             &format!("{config}/nodes/node-a.json"),
@@ -1287,6 +1384,34 @@ mod tests {
         host.tick(&mut fleet, &mut store, 60, &[PAIR]);
         assert_eq!(fleet.node(PAIR).unwrap().last_good_address(), Some(address));
         assert_eq!(host.lookups.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_node_that_serves_only_its_primary_is_reachable_without_a_model_reading() {
+        for (peer, reachable, proven) in [
+            (Peer::PrimaryOnly, true, true),
+            (Peer::UnprovenPrimaryOnly, true, false),
+            (Peer::Forbidden, false, false),
+        ] {
+            let mut fleet = Fleet::default();
+            let mut store = Store::in_memory().unwrap();
+            let address = endpoint(8000);
+            let host = FakeHost {
+                discovered: [(PAIR.into(), vec![address])].into(),
+                answering: [(address, peer)].into(),
+                ..FakeHost::default()
+            };
+            for time in [0, 60, 120, 180] {
+                host.tick(&mut fleet, &mut store, time, &[PAIR]);
+            }
+            let reach = fleet.node(PAIR).unwrap();
+            assert_eq!(reach.unreachable(), !reachable, "{peer:?}");
+            assert_eq!(reach.last_good_address(), proven.then_some(address));
+            assert_eq!(reach.identity_unknown(), reachable && !proven);
+            assert!(reach.model().is_none());
+            let reads = host.reads.lock().unwrap();
+            assert!(reads.iter().all(|(_, _, path)| path == "/v1/models"));
+        }
     }
 
     #[test]
@@ -1718,7 +1843,7 @@ mod tests {
             })
             .collect();
         waves.push(SlowWave {
-            peers: PROBE_WORKERS - 1,
+            peers: PROBE_WORKERS,
             arrived: Mutex::new(0),
             ready: Condvar::new(),
         });

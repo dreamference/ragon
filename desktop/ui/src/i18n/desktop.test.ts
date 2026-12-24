@@ -2,6 +2,18 @@ import { describe, expect, it } from "vitest";
 import { adminLocales } from ".";
 import { desktopLabel, desktopLanguagesEnabled } from "./desktop";
 import { desktopMessages } from "./desktopMessages";
+import { placeholders } from "./placeholders";
+
+const sameWord: Partial<Record<string, string[]>> = {
+  de: ["status", "keyPlaceTerminal"],
+  es: ["groupGeneral", "keyPlaceTerminal", "pageHooks", "sizeMini", "sshAlias", "importPlugins", "fromPlugin"],
+  fr: ["questions", "appearance", "message", "documentation", "services", "keyPlaceTerminal", "pageConfiguration", "pageNotifications", "pageHooks", "pageAgents", "themeMode", "accent", "sizeMini", "sshAlias", "actions", "sshPort", "importInstructions", "importPlugins", "fromPlugin"],
+  id: ["status", "model", "folder", "keyPlaceTerminal", "keyPlaceFile", "editKey", "editThisKey", "themeMode", "sizeMini", "sshAlias", "sshPort", "nodeById", "dataCard", "fromPlugin"],
+  pt: ["keyPlaceTerminal", "pageHooks", "sizeMini", "sshAlias", "importPlugins", "fromPlugin"],
+  sw: ["dataCard"],
+  tr: ["model", "keyPlaceTerminal"],
+  vi: ["keyPlaceTerminal"],
+};
 
 describe("desktop languages", () => {
   it("needs the boolean desktop_languages switch to leave English", () => {
@@ -21,8 +33,9 @@ describe("desktop languages", () => {
       for (const [key, source] of english) {
         const translated = desktopLabel(key, locale);
         expect(translated, `${locale}:${key}`).toMatch(/\S/);
-        // French shares this word with English. Nigerian Pidgin is English-lexified.
-        if (locale === "pcm" || (locale === "fr" && ["questions", "appearance", "message"].includes(key))) continue;
+        expect(translated.match(placeholders)?.sort(), `${locale}:${key}`).toEqual(source.match(placeholders)?.sort());
+        // These words are the same in both languages, and Git is a name. Nigerian Pidgin is English-lexified.
+        if (locale === "pcm" || key === "pageGit" || sameWord[locale]?.includes(key)) continue;
         expect(translated.toLowerCase(), `${locale}:${key}`).not.toBe(source.toLowerCase());
       }
     }

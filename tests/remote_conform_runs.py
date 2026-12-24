@@ -6,10 +6,13 @@ JSON-like; `direct` runs it against an unmodified `codex app-server` on loopback
 token and `gated` runs it against the same app-server on a Unix socket behind the gate.
 """
 
+import json
 import socket
 
 from remote_conform import MockModel, Rpc, app_server, free_port, write_config
 from test_model_gate_session_ws import GOOD, with_gate
+
+from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 
 
 def listens(port: int) -> bool:
@@ -44,6 +47,7 @@ async def direct(codex, tmp_path, scenario, items=None, approval="never"):
         with app_server(
             codex, home, "--listen", f"ws://127.0.0.1:{port}", "--ws-auth", "capability-token",
             "--ws-token-file", str(token_file), wait_for=lambda: listens(port),
+            model_port=model.port,
         ):  # fmt: skip
             return await scenario(attach, home, model)
     finally:
@@ -52,10 +56,25 @@ async def direct(codex, tmp_path, scenario, items=None, approval="never"):
         await model.stop()
 
 
-async def gated(codex, tmp_path, scenario, items=None, approval="never", prefix=()):
+def set_remote_sessions(home, state, enabled: bool) -> None:
+    """`[features] remote_sessions` for the app-server in `home` and for a primary's gate in `state`."""
+    config = home / "codex" / "config.toml"
+    line = f"[features]\nremote_sessions = {json.dumps(enabled)}\n"
+    config.write_text(config.read_text().replace("[features]\n", line))
+    state.mkdir(parents=True, exist_ok=True)
+    (state / FEATURE_FILE).write_text(json.dumps({"remote_sessions": enabled}))
+    (state / "placement.json").write_text(json.dumps({"node_id": "primary", "role": "primary"}))
+
+
+async def gated(  # noqa: PLR0913 - one option for each thing a scenario can vary
+    codex, tmp_path, scenario, items=None, approval="never", prefix=(), remote_sessions=None
+):
+    """`remote_sessions` sets the switch on both sides; `attach.port` is the gate's own port."""
     home = tmp_path / "gated"
     model = await MockModel(items=items).start()
     prepare(home, model.port, approval)
+    if remote_sessions is not None:
+        set_remote_sessions(home, tmp_path / "gate" / "state", remote_sessions)
     # Ragon's app-server wants a private parent folder for its socket (0700), as Codex's daemon does.
     sock_dir = tmp_path / "s"
     sock_dir.mkdir(mode=0o700, exist_ok=True)
@@ -69,6 +88,7 @@ async def gated(codex, tmp_path, scenario, items=None, approval="never", prefix=
             clients.append(rpc)
             return rpc
 
+        attach.port = port
         return await scenario(attach, home, model)
 
     try:

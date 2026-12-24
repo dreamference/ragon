@@ -242,7 +242,7 @@ describe("a scripted session", () => {
   });
 
   it("a hook's warning reaches the notices, the same one once, and model-only entries do not", () => {
-    const warning = "Undo is unavailable for this change: Desk undo requires verified private storage permissions and handle-relative workspace access on this platform. Changes made by this tool call cannot be undone.";
+    const warning = "Undo is unavailable for this change: Undo is not available on Windows yet: Ragon keeps no earlier versions of your files there. Changes made by this tool call cannot be undone.";
     const hook = (entries: { kind: string; text: string }[]) => note("hook/completed", { threadId: "t1", turnId: "turn1", run: { id: "h1", eventName: "preToolUse", status: "completed", entries } });
     const told = run([hook([{ kind: "warning", text: warning }]), hook([{ kind: "warning", text: warning }])], opened);
     expect(told.notices).toEqual([warning]);
@@ -308,17 +308,22 @@ describe("the permission picker", () => {
     { id: ":danger-full-access", description: null, allowed: true },
   ];
 
-  it("lists Codex's three names in order, then Read only, and disables Full access at airgapped on, with the reason", () => {
+  it("lists Ask for approval, Full access, then Read only, and disables Full access at airgapped on, with the reason", () => {
     const at = (on: boolean) => permissionChoices(profiles, on).map((c) => [c.label, c.disabled]);
-    expect(at(false)).toEqual([["Ask for approval", false], ["Approve for me", true], ["Full access", false], ["Read only", false]]);
-    expect(at(true)).toEqual([["Ask for approval", false], ["Approve for me", true], ["Full access", true], ["Read only", false]]);
-    expect(permissionChoices(profiles, true)[2].reason).toContain("airgapped is on");
-    expect(permissionChoices(profiles, false)[2].warning).toBe(true);
+    expect(at(false)).toEqual([["Ask for approval", false], ["Full access", false], ["Read only", false]]);
+    expect(at(true)).toEqual([["Ask for approval", false], ["Full access", true], ["Read only", false]]);
+    expect(permissionChoices(profiles, true)[1].reason).toContain("airgapped is on");
+    expect(permissionChoices(profiles, false)[1].warning).toBe(true);
+  });
+
+  it("has Approve for me as a second row to choose where there is a local reviewer, and no row elsewhere", () => {
+    expect(permissionChoices(profiles, false, true)[1]).toMatchObject({ id: ":approve-for-me", label: "Approve for me", disabled: false, reason: null });
+    expect(permissionChoices(profiles, false).map((choice) => choice.id)).not.toContain(":approve-for-me");
   });
 
   it("keeps the server's own refusal", () => {
     const choices = permissionChoices([{ id: ":danger-full-access", description: null, allowed: false }], false);
-    expect(choices[2].disabled).toBe(true);
+    expect(choices[1]).toMatchObject({ id: ":danger-full-access", disabled: true });
   });
 });
 

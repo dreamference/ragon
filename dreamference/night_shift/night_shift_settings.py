@@ -6,11 +6,11 @@ It is read directly through the same file resolution as every other setting
 """
 
 import re
-import tomllib
 from datetime import time
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.night_shift.refine_prompt import VERSIONS as REFINE_VERSIONS
 from dreamference.night_shift.strategy_hints import StrategyHints
@@ -164,8 +164,8 @@ class NightShiftSettings:
         path = path or ConfigPathResolver.resolve_path()
         try:
             with Path(path).open("rb") as handle:
-                document = tomllib.load(handle)
-        except (OSError, tomllib.TOMLDecodeError):
+                document = toml_reader.load(handle)
+        except (OSError, toml_reader.TOMLDecodeError):
             return {}
         table = document.get(section, {})
         return table if isinstance(table, dict) else {}

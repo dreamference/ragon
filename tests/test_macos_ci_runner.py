@@ -245,17 +245,44 @@ def path_dependencies(crate: str) -> set[str]:
     return found
 
 
-def test_the_mac_job_runner_step_copies_every_crate_the_supervisor_needs():
-    """The step builds a copy outside the checkout, where a missing sibling crate stops cargo."""
-    steps = [s for job in workflow("build-clients.yml")["jobs"].values() for s in job["steps"]]
-    (step,) = [s for s in steps if s.get("name") == "Node job runner and its Seatbelt profile"]
-    copies = [
-        line.split() for line in step["run"].splitlines() if line.strip().startswith("cp -R ")
-    ]
-    copied = {
+def copied_crates(step: dict) -> set[str]:
+    """The ragon-rs folders a step copies out of the checkout."""
+    return {
         arg.removeprefix("ragon-rs/")
-        for line in copies
-        for arg in line
+        for line in step.get("run", "").splitlines()
+        if line.strip().startswith("cp -R ")
+        for arg in line.split()
         if arg.startswith("ragon-rs/")
     }
-    assert copied == {"supervisor"} | path_dependencies("supervisor")
+
+
+def test_every_mac_step_that_copies_the_supervisor_copies_the_crates_it_needs():
+    """Such a step builds outside the checkout, where a missing sibling crate stops cargo."""
+    steps = [s for job in workflow("build-clients.yml")["jobs"].values() for s in job["steps"]]
+    copies = {s.get("name"): copied_crates(s) for s in steps}
+    copies = {name: crates for name, crates in copies.items() if "supervisor" in crates}
+    assert {"Node job runner and its Seatbelt profile", "Native user LaunchAgent lifecycle"} <= set(
+        copies
+    )
+    # `log` reads the shared tables in `vectors` when it is compiled; they are no crate.
+    needed = {"supervisor", "vectors"} | path_dependencies("supervisor")
+    assert copies == dict.fromkeys(copies, needed)
+
+
+def test_the_mac_client_build_runs_the_automations_crates_and_the_launchd_smoke():
+    """The smoke registers a real LaunchAgent, so its absence from the log fails the step (#294)."""
+    steps = workflow("build-clients.yml")["jobs"]["build"]["steps"]
+    names = [step.get("name") for step in steps]
+    index = names.index("Automations crates and their launchd smoke")
+    step = steps[index]
+    assert "runner.os == 'macOS'" in step["if"] and "continue-on-error" not in step
+    run = step["run"]
+    assert "for crate in automations automations-runner automations-sched; do" in run
+    assert "set -o pipefail" in run and "|| true" not in run and "--skip" not in run
+    smoke = "macos_launchd_registration_records_one_run"
+    assert f"grep -q '^test {smoke} " in run
+    source = ROOT / "ragon-rs" / "automations-sched" / "tests" / "scheduler.rs"
+    head = source.read_text(encoding="utf-8").split(f"fn {smoke}()")[0].rsplit("\n\n", 1)[1]
+    assert '#[cfg(target_os = "macos")]' in head and "#[ignore" not in head
+    # The export's environment file is written by an earlier step.
+    assert any("launcher-test-env" in s.get("run", "") for s in steps[:index])

@@ -6,6 +6,11 @@ the derived key in a ``0600`` file in its state directory and never the passphra
 node that does not hold the key asks for the passphrase and keeps the derived key once the backup
 decrypts. Nothing in a file is readable without it.
 
+The primary's backup also holds what its nodes know it by, the users' folders and the certificate
+authority (FRONTDOOR R37, R38: ``backup_identity``, ``backup_folders``, ``backup_authority``), so it
+can be restored on another machine without pairing the nodes again. What had to be left out is
+said in the backup's result.
+
 A backup goes only to a place ``backup.destinations`` lists, and both that list and the mount's
 identity are checked again when each backup (a scheduled one included) starts, so a share that was
 unmounted or replaced is refused rather than written. The file name and ``createdAt`` are bound in
@@ -21,6 +26,7 @@ import base64
 import contextlib
 import errno
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -32,12 +38,12 @@ import sys
 import tempfile
 import threading
 import time
-import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
+from dreamference import toml_reader
 from dreamference.admin.backup_error import BackupError
 from dreamference.config.file_lock import FileLock
 from dreamference.config.unit_log_directives import UnitLogDirectives
@@ -49,6 +55,7 @@ FORMAT: Final[str] = "ragon-backup"
 VERSION: Final[int] = 1
 SALT_BYTES: Final[int] = 16
 NONCE_BYTES: Final[int] = 12
+KEY_BYTES: Final[int] = 32
 SCRYPT_N: Final[int] = 2**15
 SCRYPT_R: Final[int] = 8
 SCRYPT_P: Final[int] = 1
@@ -69,6 +76,9 @@ NONCE_HEX_BYTES: Final[int] = 16
 STDERR_TAIL_CHARS: Final[int] = 200
 FILE_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"^ragon-backup-(\d{8}T\d{6}Z)(?:-[0-9a-f]{8,32})?\.bak$"
+)
+FOLDERS_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"ragon-backup-\d{8}T\d{6}Z-[0-9a-f]{8,32}\.folders"
 )
 JOB_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{16}$")
 TIME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -100,7 +110,21 @@ MIN_MOUNTINFO_LEFT: Final[int] = 5
 MIN_MOUNTINFO_RIGHT: Final[int] = 2
 MAX_R: Final[int] = 16
 MAX_P: Final[int] = 4
-SECTIONS: Final[tuple[str, ...]] = ("accounts", "settings")
+NODE_SECTIONS: Final[tuple[str, ...]] = ("accounts", "settings")
+IDENTITY: Final[str] = "identity"
+FOLDERS: Final[str] = "folders"
+AUTHORITY: Final[str] = "authority"
+# The state's note of a primary whose restore on this machine has begun and is not complete: its
+# node id, the folders its own files were moved to, the identity's files it was to write, and
+# whether the authority's import had begun.
+RESTORE_DUE: Final[str] = "restore_due"
+RESTORE_FROM: Final[str] = "restore_from"
+SECTIONS: Final[tuple[str, ...]] = (*NODE_SECTIONS, IDENTITY, FOLDERS, AUTHORITY)
+SECTION_NAMES: Final[dict[str, str]] = {
+    IDENTITY: "the pairing with its nodes",
+    FOLDERS: "users' folders",
+    AUTHORITY: "certificate authority",
+}
 OWN_NAME: Final[str] = "this-node"
 UNIT_NAME: Final[str] = "ragon-admin-backup"
 TIMER_UNIT: Final[str] = f"{UNIT_NAME}.timer"
@@ -117,6 +141,11 @@ BACKUP_ACTIONS: Final[tuple[str, ...]] = (
 )
 MEMBER_BACKUP_ACTIONS: Final[frozenset[str]] = frozenset({"backup.destinations", "backup.now"})
 PLATFORM_NAMES: Final[dict[str, str]] = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}
+
+OTHER_HOMES_LEFT_OUT: Final[str] = (
+    "the folders of {count} users with a Linux account of their own, their sessions and Ask results"
+    " included; copy those homes yourself"
+)
 
 MESSAGES: Final[dict[str, str]] = {
     "backup.passphrase_short": "The backup passphrase must be at least 8 characters.",
@@ -142,6 +171,18 @@ MESSAGES: Final[dict[str, str]] = {
     "backup.too_large": "The backup is too large.",
     "backup.written": "Backed up to {destination}: {file}.",
     "backup.restored": "Restored accounts and settings from {file} (created {created_at}).",
+    "backup.restored_primary": "Restored {what} from {file} (created {created_at}).",
+    "backup.left_out": " Not in this backup: {why}.",
+    "backup.not_restored": " Not restored: {why}.",
+    "backup.folders_kept": " {count} files in the users' folders were there already and were kept.",
+    "backup.set_aside": " The identity files this machine had were moved to {folder}.",
+    "backup.later_certificates": (
+        " The old primary's certificate is revoked. Certificates that it or a node was given"
+        " after this backup was made are not known here: they cannot be revoked and stay valid"
+        " until they end, a node's also after it got a new one. Keep the old machine off and"
+        " erase it."
+    ),
+    "backup.nodes_missed": " These nodes have not got the new revocation list yet: {why}.",
     "backup.failed": "The backup failed: {why}",
 }
 
@@ -668,8 +709,8 @@ class AdminBackups:
 
     def _accounts_enabled(self) -> bool:
         try:
-            data = tomllib.loads(self.settings_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            data = toml_reader.loads(self.settings_path.read_text(encoding="utf-8"))
+        except (OSError, toml_reader.TOMLDecodeError):
             return True
         accounts = data.get("accounts")
         if isinstance(accounts, dict) and isinstance(accounts.get("enabled"), bool):
@@ -739,8 +780,8 @@ class AdminBackups:
     def roots(self) -> list[Path]:
         """The roots of mounted shares: ``[admin] backup_roots`` of the settings file."""
         try:
-            data = tomllib.loads(self.settings_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            data = toml_reader.loads(self.settings_path.read_text(encoding="utf-8"))
+        except (OSError, toml_reader.TOMLDecodeError):
             return []
         raw = data.get("admin", {}).get("backup_roots", [])
         if not isinstance(raw, list):
@@ -813,6 +854,9 @@ class AdminBackups:
             for child in children:
                 if child.name not in found and self._plain(child) and self.is_mount(child):
                     found[child.name] = child
+        begun = self._restore_from()
+        if begun is not None:
+            found.setdefault(*begun)
         return found
 
     def destinations(self) -> list[str]:
@@ -873,8 +917,11 @@ class AdminBackups:
         choice = state.get("destination")
         if not choice or not isinstance(choice, str):
             raise BackupError(MESSAGES["backup.no_destination"])
-        folder = self.check_destination(choice)
         expected = state.get("destination_mount")
+        begun = self._restore_from()
+        if begun is not None and begun[0] == choice and self._mount_info(begun[1]) == expected:
+            return begun[1]
+        folder = self.check_destination(choice)
         if choice == OWN_NAME:
             if isinstance(expected, dict) and expected.get("path") != str(folder.resolve()):
                 raise BackupError(MESSAGES["backup.replaced"])
@@ -996,6 +1043,11 @@ class AdminBackups:
             return {}
         return doc if isinstance(doc, dict) else {}
 
+    def last_run(self) -> dict[str, Any] | None:
+        """How the last backup of this node ended (`at`, `ok`, `message`), or None before the first."""
+        last = self._state().get("last")
+        return last if isinstance(last, dict) else None
+
     def _save_state(self, state: Mapping[str, Any]) -> None:
         self._write_private(self._state_path, json.dumps(dict(state), sort_keys=True).encode())
 
@@ -1026,10 +1078,15 @@ class AdminBackups:
             state["destination"] = choice
             state["destination_mount"] = mount
             self._save_state(state)
-        return {
-            "summary": f"{choice} · key {fp}",
-            "fields": {"destination": choice, "fingerprint": fp},
-        }
+        summary = f"{choice} · key {fp}"
+        if self._is_primary():
+            from dreamference.admin.backup_authority import BackupAuthority
+
+            sealed_with, problem = BackupAuthority.seal_with(passphrase)
+            self._note_authority(sealed_with, problem)
+            if problem:
+                summary += MESSAGES["backup.left_out"].format(why=problem)
+        return {"summary": summary, "fields": {"destination": choice, "fingerprint": fp}}
 
     @staticmethod
     def _unit_word(text: str) -> str:
@@ -1260,7 +1317,7 @@ class AdminBackups:
         state = self._state()
         nxt = self._next_from_state(state)
         key = self.held_key()
-        last = state.get("last") if isinstance(state.get("last"), dict) else None
+        last = self.last_run()
         return {
             "summary": (last or {}).get("message", "No backup has run yet."),
             "fields": {
@@ -1277,14 +1334,17 @@ class AdminBackups:
     def backups(self, *, destination: str | None = None) -> list[str]:
         """The backup file names in the destination, newest first (``backup.list``)."""
         try:
-            folder = (
+            return self._names_in(
                 self.check_destination(destination)
                 if destination is not None
                 else self.check_stored_destination()
             )
-            names = [p.name for p in folder.iterdir() if FILE_PATTERN.match(p.name)]
         except (BackupError, OSError):
             return []
+
+    @staticmethod
+    def _names_in(folder: Path) -> list[str]:
+        names = [path.name for path in folder.iterdir() if FILE_PATTERN.match(path.name)]
         return sorted(names, reverse=True)
 
     @classmethod
@@ -1448,6 +1508,108 @@ class AdminBackups:
         if self.settings_path.exists():
             sections["settings"] = self.settings_path.read_bytes()
         return sections
+
+    def _is_primary(self) -> bool:
+        from dreamference.node.node_certificate import NodeCertificate
+
+        return self.home == Path.home().resolve() and NodeCertificate.is_primary()
+
+    def _note_authority(self, name: str, problem: str) -> None:
+        """Keep which backup key the authority is sealed with, or why it is left out."""
+        with self._run_lock():
+            self._save_state({**self._state(), AUTHORITY: {"key": name, "problem": problem}})
+
+    def _due(self, node: str) -> dict[str, Any]:
+        """The note of a restore of this primary that was stopped before its end; else empty."""
+        due = self._state().get(RESTORE_DUE)
+        return due if isinstance(due, dict) and due.get("node") == node else {}
+
+    def _note_due(self, due: dict[str, Any] | None) -> None:
+        """Keep that a primary's restore has begun, until it is complete."""
+        self._note(RESTORE_DUE, due)
+
+    def _note(self, name: str, value: dict[str, Any] | None) -> None:
+        with self._run_lock():
+            state = {key: kept for key, kept in self._state().items() if key != name}
+            self._save_state({**state, name: value} if value else state)
+
+    def _restore_from(self, file: str | None = None) -> tuple[str, Path] | None:
+        """The place a stopped restore reads from, by its name; None when it is gone or replaced.
+
+        The settings it brought may name other backup roots, and a retry still has to find it.
+        With ``file``, only when that is the backup it restores.
+        """
+        begun = self._state().get(RESTORE_FROM)
+        if not isinstance(begun, dict) or file not in (None, begun.get("file")):
+            return None
+        try:
+            folder = Path(begun["mount"]["path"])
+            same = (
+                self._plain(folder)
+                and self.is_mount(folder)
+                and self._mount_info(folder) == begun["mount"]
+            )
+            return (str(begun["destination"]), folder) if same else None
+        except (KeyError, TypeError, OSError):
+            return None
+
+    def _restore_folder(self, name: str, destination: str | None) -> Path:
+        """The folder of the backup ``name``, also for the retry of a stopped restore."""
+        begun = self._restore_from(name)
+        if begun is not None and destination in (None, begun[0]):
+            folder = begun[1]
+        elif destination is not None:
+            folder = self.check_destination(destination)
+        else:
+            folder = self.check_stored_destination()
+        if name not in self._names_in(folder):
+            raise BackupError(MESSAGES["backup.unknown"])
+        return folder
+
+    def _collect_primary(self, folder: Path, stamped: datetime) -> tuple[dict[str, bytes], str]:
+        """Read what only a primary has; the users' folders go into a file of their own.
+
+        Returns:
+            The sections, and what had to be left out with the reason ("" when nothing).
+        """
+        from dreamference.admin.backup_authority import NOT_SET, OTHER_PASSPHRASE, BackupAuthority
+        from dreamference.admin.backup_folders import SUFFIX, BackupFolders
+        from dreamference.admin.backup_identity import BackupIdentity
+        from dreamference.node.old_way_nodes import OldWayNodes
+
+        # The records say it themselves: what else tells it is not in the backup.
+        OldWayNodes.mark()
+        sections = {IDENTITY: BackupIdentity(self.home, self._write_private).collect()}
+        noted = self._state().get(AUTHORITY) or {}
+        authority, missing = BackupAuthority.sealed(str(noted.get("key") or ""))
+        if missing == NOT_SET and noted.get("problem") == OTHER_PASSPHRASE:
+            missing = OTHER_PASSPHRASE
+        left_out = [missing] if missing else []
+        others = BackupFolders.others()
+        if others:
+            left_out.append(OTHER_HOMES_LEFT_OUT.format(count=others))
+        if authority:
+            sections[AUTHORITY] = authority
+        name = Path(self.file_name_for(stamped, self._new_file_suffix())).stem + SUFFIX
+        key = os.urandom(KEY_BYTES)
+        missing = BackupFolders(self.home).write(folder, name, key)
+        if missing:
+            left_out.append(missing)
+        else:
+            entry = {"file": name, "key": base64.b64encode(key).decode("ascii")}
+            sections[FOLDERS] = json.dumps(entry).encode("ascii")
+        return sections, "; ".join(left_out)
+
+    @staticmethod
+    def _folders_entry(data: bytes) -> tuple[str, bytes]:
+        try:
+            entry = json.loads(data)
+            name, key = entry["file"], base64.b64decode(entry["key"], validate=True)
+            if not FOLDERS_PATTERN.fullmatch(name) or len(key) != KEY_BYTES:
+                raise ValueError("folders")
+        except (ValueError, KeyError, TypeError) as error:
+            raise BackupError(MESSAGES["backup.not_a_backup"]) from error
+        return name, key
 
     def seal(
         self,
@@ -1649,21 +1811,33 @@ class AdminBackups:
             return self._run_locked(scheduled)
 
     def _run_locked(self, scheduled: bool) -> dict[str, Any]:
+        left_out = ""
+        beside: Path | None = None
         try:
             choice = self._state().get("destination")
             if not choice:
                 raise BackupError(MESSAGES["backup.no_destination"])
             folder = self.check_stored_destination()
             stamped = self.clock().astimezone(UTC).replace(microsecond=0)
-            name, blob = self._seal_and_publish(folder, self.collect(), stamped)
+            sections = self.collect()
+            if self._is_primary():
+                own, left_out = self._collect_primary(folder, stamped)
+                sections.update(own)
+                if FOLDERS in own:
+                    beside = folder / self._folders_entry(own[FOLDERS])[0]
+            name, blob = self._seal_and_publish(folder, sections, stamped)
         except (BackupError, OSError, sqlite3.Error) as error:
             why = (
                 str(error) if isinstance(error, BackupError) else "the folder could not be written"
             )
             message = MESSAGES["backup.failed"].format(why=why)
+            if beside is not None:  # without the backup that holds its key nothing opens it
+                beside.unlink(missing_ok=True)
             self._record(False, message, scheduled=scheduled)
             return {"ok": False, "summary": message, "fields": {}}
         message = MESSAGES["backup.written"].format(destination=choice, file=name)
+        if left_out:
+            message += MESSAGES["backup.left_out"].format(why=left_out)
         self._record(True, message, scheduled=scheduled, file=name, bytes=len(blob))
         return {"ok": True, "summary": message, "fields": {"file": name, "bytes": len(blob)}}
 
@@ -1795,8 +1969,13 @@ class AdminBackups:
         appliers: Mapping[str, Applier] | None = None,
         *,
         destination: str | None = None,
+        only: Sequence[str] = SECTIONS,
     ) -> dict[str, Any]:
-        """Restore accounts and settings from a backup (``backup.restore``).
+        """Restore a backup (``backup.restore``): accounts and settings, and a primary's own parts.
+
+        On a machine with no part in a cluster, a primary's backup makes it that primary. One that
+        follows another primary or has paired nodes of its own gets no identity and no authority,
+        and the summary says so. Every part is checked before the first one is written.
 
         The file size is checked before reading, and the file is authenticated and decrypted whole
         (with its file name bound to ``createdAt``) before anything is written. When restoring with
@@ -1807,22 +1986,33 @@ class AdminBackups:
             passphrase: The backup passphrase, or None when this node holds the key.
             appliers: Section name to a writer; the account store and the settings file by default.
             destination: Optional destination name when restoring onto a fresh node (RQ-25.1).
+            only: The sections to restore, of those the backup holds.
 
         Raises:
             BackupError: Unlisted or oversized backup, mismatched name, wrong/missing passphrase.
         """
-        listed = self.backups(destination=destination)
-        if name not in listed:
-            raise BackupError(MESSAGES["backup.unknown"])
-        folder = (
-            self.check_destination(destination)
-            if destination is not None
-            else self.check_stored_destination()
-        )
+        try:
+            folder = self._restore_folder(name, destination)
+        except (BackupError, OSError) as error:
+            raise BackupError(MESSAGES["backup.unknown"]) from error
         blob = self._read_bounded(folder / name, MAX_BYTES)
         sections, created_at, key, salt = self._open_verified(blob, passphrase, expected_name=name)
-        writers = dict(appliers) if appliers is not None else self._default_appliers()
-        done = [section for section in SECTIONS if section in sections]
+        sections = {name: data for name, data in sections.items() if name in only}
+        notes: list[str] = []
+        writers = (
+            dict(appliers)
+            if appliers is not None
+            else {
+                **self._default_appliers(),
+                **self._primary_appliers(sections, folder, passphrase, notes),
+            }
+        )
+        # The authority last: its first new certificate goes to the nodes the identity names.
+        done = [section for section in SECTIONS if section in sections and section in writers]
+        if folder != self.own_folder:  # before the settings: theirs may not list this place
+            place = destination or str(self._state().get("destination"))
+            mount = self._mount_info(folder)
+            self._note(RESTORE_FROM, {"file": name, "destination": place, "mount": mount})
         for section in done:
             writers[section](sections[section])
         with self._run_lock():
@@ -1835,8 +2025,20 @@ class AdminBackups:
                 state["destination"] = destination
                 state["destination_mount"] = self._mount_info(folder)
                 self._save_state(state)
+        if AUTHORITY in done and passphrase:
+            self._note_restored_authority(passphrase)
+        if IDENTITY in done:
+            self._note_due(None)  # the last step: until here a retry does each one again
+        self._note(RESTORE_FROM, None)
+        summary = MESSAGES["backup.restored"].format(file=name, created_at=created_at)
+        own = [SECTION_NAMES[section] for section in done if section in SECTION_NAMES]
+        if own:
+            what = [*(section for section in done if section in NODE_SECTIONS), *own]
+            summary = MESSAGES["backup.restored_primary"].format(
+                what=", ".join(what), file=name, created_at=created_at
+            )
         return {
-            "summary": MESSAGES["backup.restored"].format(file=name, created_at=created_at),
+            "summary": summary + "".join(notes),
             "fields": {
                 "restored": done,
                 "file": name,
@@ -1844,6 +2046,104 @@ class AdminBackups:
                 "keyKept": key_kept,
             },
         }
+
+    def _note_restored_authority(self, passphrase: str) -> None:
+        """The next backups hold the authority only when their passphrase is the one it has."""
+        from dreamference.admin.backup_authority import OTHER_PASSPHRASE, BackupAuthority
+
+        held = self.held_key()
+        same = held is not None and hmac.compare_digest(
+            held[0], self._derive(passphrase, held[1], SCRYPT_N, SCRYPT_R, SCRYPT_P)
+        )
+        self._note_authority(
+            *(BackupAuthority.seal_with(passphrase) if same else ("", OTHER_PASSPHRASE))
+        )
+
+    def _primary_appliers(
+        self,
+        sections: Mapping[str, bytes],
+        folder: Path,
+        passphrase: str | None,
+        notes: list[str],
+    ) -> dict[str, Applier]:
+        """Check a primary's own sections and return a writer for each one that may go here."""
+        if not any(section in sections for section in SECTION_NAMES):
+            return {}
+        writers: dict[str, Applier] = {}
+        if FOLDERS in sections:
+            writers[FOLDERS] = self._folders_applier(sections[FOLDERS], folder, notes)
+        if IDENTITY not in sections:
+            return writers
+        from dreamference.admin.backup_identity import NODE_ID, BackupIdentity
+
+        identity = BackupIdentity(self.home, self._write_private)
+        found = identity.read(sections[IDENTITY])
+        node = found[NODE_ID].decode("utf-8", "replace").strip()
+        foreign = identity.foreign(found)
+        if foreign:
+            why = f"{SECTION_NAMES[IDENTITY]} and the {SECTION_NAMES[AUTHORITY]}: {foreign}"
+            notes.append(MESSAGES["backup.not_restored"].format(why=why))
+            return writers
+
+        def put_identity(_data: bytes) -> None:
+            stamp = self.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+            aside = self.state_dir.parent.parent / "replaced" / f"{stamp}-{secrets.token_hex(4)}"
+            begun = self._due(node)
+            asides = [*begun.get("aside", []), str(aside)]
+            names = identity.plan(found, begun.get("files", []))
+            if names:  # before the first write: afterwards nothing tells which ones are missing
+                self._note_due({**begun, "node": node, "aside": asides, "files": names})
+            identity.restore(found, aside, names)
+            moved = [folder for folder in asides if Path(folder).is_dir()]
+            if moved:
+                notes.append(MESSAGES["backup.set_aside"].format(folder=" and ".join(moved)))
+
+        writers[IDENTITY] = put_identity
+        authority = self._authority_applier(sections.get(AUTHORITY), passphrase, notes, node)
+        if authority is not None:
+            writers[AUTHORITY] = authority
+        return writers
+
+    def _folders_applier(self, data: bytes, folder: Path, notes: list[str]) -> Applier:
+        from dreamference.admin.backup_folders import BackupFolders
+
+        file, key = self._folders_entry(data)
+        folders = BackupFolders(self.home)
+        folders.check(folder, file, key)
+
+        def apply(_data: bytes) -> None:
+            kept = folders.restore(folder, file, key)
+            if kept:
+                notes.append(MESSAGES["backup.folders_kept"].format(count=kept))
+
+        return apply
+
+    def _authority_applier(
+        self, sealed: bytes | None, passphrase: str | None, notes: list[str], node: str
+    ) -> Applier | None:
+        from dreamference.admin.backup_authority import BackupAuthority
+
+        if sealed is None:
+            why = f"the {SECTION_NAMES[AUTHORITY]}, which this backup does not hold"
+            notes.append(MESSAGES["backup.not_restored"].format(why=why))
+            return None
+        # Here already, unless a restore of it stopped before all that follows the import was done.
+        if BackupAuthority.is_here(sealed) and not self._due(node).get("authority"):
+            return None
+        if not passphrase:
+            raise BackupError(MESSAGES["backup.need_passphrase"])
+        opener = BackupAuthority.check(sealed, passphrase)
+
+        def apply(data: bytes) -> None:
+            # The identity is complete by now: what goes missing later is not its to write.
+            due = {"aside": [], **self._due(node), "node": node, "files": [], "authority": True}
+            self._note_due(due)
+            missed = BackupAuthority.restore(data, opener)
+            notes.append(MESSAGES["backup.later_certificates"])
+            if missed:
+                notes.append(MESSAGES["backup.nodes_missed"].format(why="; ".join(missed)))
+
+        return apply
 
     def _default_appliers(self) -> dict[str, Applier]:
         return {

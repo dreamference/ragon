@@ -3,14 +3,18 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Session files older than this are removed when the advisor next saves (retention: 30 days; the
 /// call record, which holds no content, stays).
 pub const RETENTION: Duration = Duration::from_secs(30 * 86_400);
 const TRANSCRIPT_LIMIT_MARKER: &str = ".transcript-limit";
+const LOCK: &str = ".state.lock";
+/// How long a hook waits for its turn to change the session's state. A change takes some milliseconds;
+/// a hook that waits longer goes on without saving, because it holds up a tool call.
+pub const LOCK_LIMIT: Duration = Duration::from_secs(2);
 
 /// The name a failing command goes by in the saved state: a hash, never the command text, which may
 /// carry a secret (AD1 F4). The text is kept in memory only, for the question to the advisor.
@@ -23,7 +27,7 @@ pub fn slot(command: &str) -> String {
 }
 
 /// Creates the folder 0700 and makes an existing one 0700 (the advisor's records are the user's own).
-fn private_dir(dir: &Path) {
+pub(crate) fn private_dir(dir: &Path) {
     let _ = fs::create_dir_all(dir);
     set_mode(dir, 0o700);
 }
@@ -37,10 +41,14 @@ fn set_mode(path: &Path, mode: u32) {
 fn set_mode(_path: &Path, _mode: u32) {}
 
 /// Opens `path` for writing as a 0600 file, whatever the umask and whatever mode an older file had.
-fn private_file(path: &Path, append: bool) -> Option<fs::File> {
+pub(crate) fn private_file(path: &Path, append: bool) -> Option<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.create(true).write(true);
     if append { options.append(true); } else { options.truncate(true); }
+    open_private(path, &mut options)
+}
+
+fn open_private(path: &Path, options: &mut fs::OpenOptions) -> Option<fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -56,9 +64,16 @@ pub struct CommandState {
     pub rounds: u32,
     /// Item count when the last consult about this command ran.
     pub at: usize,
+    /// When that consult was over, in milliseconds since 1970. Only the next consult changes it: a pass
+    /// starts the rounds afresh and leaves this as it is (see [`State::answered_ms`]).
+    pub at_ms: u64,
     pub advice: String,
     pub told: bool,
 }
+
+/// A stuck consult that waits to see whether its command passes: the call that asked, the [`slot`] of the
+/// command, and the item count when it asked. The call makes it unlike every other watch of the session.
+pub type Watch = (String, String, usize);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
@@ -68,26 +83,55 @@ pub struct State {
     pub commands: BTreeMap<String, CommandState>,
     pub blocked_turns: Vec<usize>,
     /// The last stuck consult, waiting to see whether the command passed afterwards.
-    pub pending: Option<(String, String, usize)>,
+    pub pending: Option<Watch>,
+    /// Every watch whose pass was recorded; [`State::take`] keeps it.
+    pub passed: Vec<Watch>,
+    /// An earlier build saved no time of a consult and forgot a command once it had passed. Every consult
+    /// it may have left out was over by this moment, in milliseconds since 1970; 0 when there was none.
+    pub untimed_until_ms: u64,
 }
 
 impl State {
+    /// When the last answer about a command was over; 0 without one. A run that was started before this
+    /// moment never counts for a later round, whatever happened in between ([`crate::rollout::Rollout::follows`]).
+    pub fn answered_ms(&self, slot: &str) -> u64 {
+        self.commands.get(slot).map_or(0, |command| command.at_ms).max(self.untimed_until_ms)
+    }
+
+    /// Whether the hook that saw the command of `watch` pass is the one that records it. A watch counts
+    /// once, also when a newer answer has taken its place meanwhile; that answer's own watch stays.
+    pub fn take(&mut self, watch: &Watch) -> bool {
+        let marked = self.passed.contains(watch);
+        // An earlier build took a watch it had recorded away and left no mark.
+        let unmarked = self.pending.is_none() && self.passed.is_empty();
+        if !marked {
+            self.passed.push(watch.clone());
+        }
+        if self.pending.as_ref() == Some(watch) {
+            self.pending = None;
+        }
+        !marked && !unmarked
+    }
+
     fn to_json(&self) -> Value {
+        let watch = |(call, key, at): &Watch| json!({"call": call, "key": key, "at": at});
         let commands: serde_json::Map<String, Value> = self
             .commands
             .iter()
-            .map(|(k, c)| (k.clone(), json!({"rounds": c.rounds, "at": c.at, "advice": c.advice, "told": c.told})))
+            .map(|(k, c)| (k.clone(), json!({"rounds": c.rounds, "at": c.at, "at_ms": c.at_ms, "advice": c.advice, "told": c.told})))
             .collect();
         json!({"head": self.head, "consult_at": self.consult_at, "diff_hash": self.diff_hash,
-            "commands": commands, "blocked_turns": self.blocked_turns,
-            "pending": self.pending.as_ref().map(|(id, key, at)| json!({"call": id, "key": key, "at": at}))})
+            "commands": commands, "blocked_turns": self.blocked_turns, "untimed_until_ms": self.untimed_until_ms,
+            "pending": self.pending.as_ref().map(watch), "passed": self.passed.iter().map(watch).collect::<Vec<_>>()})
     }
 
-    fn from_json(value: &Value) -> State {
+    /// `written_ms` is when the record was last written: no answer it holds can be later.
+    fn from_json(value: &Value, written_ms: u64) -> State {
         let mut state = State {
             head: value["head"].as_str().unwrap_or_default().into(),
             consult_at: value["consult_at"].as_u64().unwrap_or(0) as usize,
             diff_hash: value["diff_hash"].as_str().unwrap_or_default().into(),
+            untimed_until_ms: value["untimed_until_ms"].as_u64().unwrap_or(written_ms),
             ..State::default()
         };
         if let Some(map) = value["commands"].as_object() {
@@ -97,6 +141,7 @@ impl State {
                     CommandState {
                         rounds: c["rounds"].as_u64().unwrap_or(0) as u32,
                         at: c["at"].as_u64().unwrap_or(0) as usize,
+                        at_ms: c["at_ms"].as_u64().unwrap_or(0),
                         advice: c["advice"].as_str().unwrap_or_default().into(),
                         told: c["told"].as_bool().unwrap_or(false),
                     },
@@ -105,10 +150,9 @@ impl State {
         }
         state.blocked_turns =
             value["blocked_turns"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect()).unwrap_or_default();
-        let p = &value["pending"];
-        if let (Some(call), Some(key)) = (p["call"].as_str(), p["key"].as_str()) {
-            state.pending = Some((call.into(), key.into(), p["at"].as_u64().unwrap_or(0) as usize));
-        }
+        let watch = |v: &Value| Some((v["call"].as_str()?.into(), v["key"].as_str()?.into(), v["at"].as_u64().unwrap_or(0) as usize));
+        state.pending = watch(&value["pending"]);
+        state.passed = value["passed"].as_array().map(|a| a.iter().filter_map(watch).collect()).unwrap_or_default();
         state
     }
 }
@@ -127,25 +171,78 @@ impl Store {
         Store { root: root.to_path_buf() }
     }
 
-    pub fn load(&self, session: &str) -> Option<State> {
-        let text = fs::read_to_string(self.root.join(format!("{}.state.json", safe(session)))).ok()?;
-        Some(State::from_json(&serde_json::from_str(&text).ok()?))
+    /// The saved state, or why there is none: `NotFound` without a file, `InvalidData` for a file that can be
+    /// read and holds no state, and any other error for a file that is there and cannot be read.
+    pub fn load(&self, session: &str) -> io::Result<State> {
+        let mut file = fs::File::open(self.root.join(format!("{}.state.json", safe(session))))?;
+        let written = file.metadata().and_then(|metadata| metadata.modified()).map_or_else(|_| now_ms(), since_1970);
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        let value = serde_json::from_str(&text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        Ok(State::from_json(&value, written))
     }
 
-    pub fn save(&self, session: &str, state: &State) {
+    /// The saved state, or a new one that starts at `head` when nothing usable is saved. A file that cannot be
+    /// read may hold answers, so it stays an error: a new state in its place would ask about them again.
+    pub(crate) fn resume(&self, session: &str, head: impl FnOnce() -> String) -> io::Result<State> {
+        match self.load(session) {
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => Ok(State { head: head(), ..State::default() }),
+            Err(error) => Err(io::Error::other(format!("the state file cannot be read: {error}"))),
+            saved => saved,
+        }
+    }
+
+    /// The one way to change a session's state: load, change, save under the session's exclusive lock, so of
+    /// two hooks that save at the same moment each keeps what the other one saved. `change` gets the state as
+    /// it is now (see [`Store::resume`]) and changes only what its event knows; it must not wait for anything.
+    /// `None` when nothing was saved, which the session's log then says with the reason.
+    pub fn update<T>(&self, session: &str, head: &str, change: impl FnOnce(&mut State) -> T) -> Option<T> {
+        let saved = self.lock(session).and_then(|_held| {
+            let mut state = self.resume(session, || head.into())?;
+            let result = change(&mut state);
+            self.save(session, &state).map(|()| result)
+        });
+        if let Err(why) = &saved {
+            self.log(session, "state", "not-saved", &why.to_string());
+        }
+        self.prune(RETENTION);
+        saved.ok()
+    }
+
+    /// The session's lock, held until the file is closed; the system closes it for a hook that is killed. It is
+    /// a file of its own, because a save replaces the state file. Taking it renews its age, so [`Store::prune`]
+    /// leaves the lock of a session in use alone.
+    fn lock(&self, session: &str) -> io::Result<fs::File> {
         private_dir(&self.root);
+        // Neither appending (Windows locks no such file) nor cutting it (another hook may hold it).
+        let path = self.root.join(format!("{}{LOCK}", safe(session)));
+        let file = open_private(&path, fs::OpenOptions::new().create(true).write(true).truncate(false)).ok_or_else(|| io::Error::other("the lock file cannot be opened"))?;
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+                Err(fs::TryLockError::WouldBlock) if started.elapsed() >= LOCK_LIMIT => {
+                    return Err(io::Error::other(format!("another hook held the session's state for {} s", LOCK_LIMIT.as_secs())));
+                }
+                Err(fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        file.set_modified(SystemTime::now())?;
+        Ok(file)
+    }
+
+    /// Only under the session's lock ([`Store::update`]).
+    fn save(&self, session: &str, state: &State) -> io::Result<()> {
         let path = self.root.join(format!("{}.state.json", safe(session)));
         // Written beside it and renamed over it, so a hook that reads at the same moment (the next tool
         // call's) sees the old state or the new one, never a cut-off file that resets the session.
-        static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let staging = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        let written = private_file(&staging, false).ok_or(()).and_then(|mut file| {
-            file.write_all(state.to_json().to_string().as_bytes()).and_then(|()| file.sync_all()).map_err(|_| ())
+        let staging = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        let written = private_file(&staging, false).ok_or_else(|| io::Error::other("the state file cannot be written")).and_then(|mut file| {
+            file.write_all(state.to_json().to_string().as_bytes())?;
+            file.sync_all()
         });
-        if written.and_then(|()| fs::rename(&staging, &path).map_err(|_| ())).is_err() {
-            let _ = fs::remove_file(&staging);
-        }
-        self.prune(RETENTION);
+        written.and_then(|()| fs::rename(&staging, &path)).inspect_err(|_| drop(fs::remove_file(&staging)))
     }
 
     /// Removes session records not touched for `age` (never `calls.jsonl`).
@@ -153,7 +250,7 @@ impl Store {
         let Ok(entries) = fs::read_dir(&self.root) else { return };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if !(name.ends_with(".state.json") || name.ends_with(".log") || name.ends_with(TRANSCRIPT_LIMIT_MARKER)) {
+            if !(name.ends_with(".state.json") || name.ends_with(LOCK) || name.ends_with(".log") || name.ends_with(TRANSCRIPT_LIMIT_MARKER)) {
                 continue;
             }
             let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e > age);
@@ -163,10 +260,12 @@ impl Store {
         }
     }
 
+    /// One write for the whole line with its end: the system appends each write as one piece, so records
+    /// that hooks write at the same moment never share a line.
     fn append(&self, name: &str, line: &str) {
         private_dir(&self.root);
         if let Some(mut file) = private_file(&self.root.join(name), true) {
-            let _ = writeln!(file, "{line}");
+            let _ = file.write_all(format!("{line}\n").as_bytes());
         }
     }
 
@@ -207,7 +306,15 @@ impl Store {
 }
 
 pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    now_ms() / 1000
+}
+
+pub(crate) fn now_ms() -> u64 {
+    since_1970(SystemTime::now())
+}
+
+fn since_1970(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// `2026-12-19T12:00:00Z` from epoch seconds (civil-from-days, no calendar dependency).
@@ -235,24 +342,25 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-advise-store-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let store = std::sync::Arc::new(Store::new(&dir));
+        private_dir(&dir);
         let mut state = State::default();
         for n in 0..400 {
-            state.commands.insert(format!("pytest tests/test_{n}.py"), CommandState { rounds: 1, at: n, advice: "x".repeat(300), told: false });
+            state.commands.insert(format!("pytest tests/test_{n}.py"), CommandState { rounds: 1, at: n, at_ms: n as u64, advice: "x".repeat(300), told: false });
         }
-        store.save("s", &state);
+        store.save("s", &state).unwrap();
         let writer = {
             let (store, state) = (store.clone(), state.clone());
-            std::thread::spawn(move || (0..300).for_each(|_| store.save("s", &state)))
+            std::thread::spawn(move || (0..300).for_each(|_| store.save("s", &state).unwrap()))
         };
         let mut torn = 0;
         while !writer.is_finished() {
-            if store.load("s").is_none() {
+            if store.load("s").is_err() {
                 torn += 1;
             }
         }
         writer.join().unwrap();
         assert_eq!(torn, 0, "a concurrent load saw a cut-off state file");
-        assert_eq!(store.load("s"), Some(state));
+        assert_eq!(store.load("s").unwrap(), state);
         let leftovers = fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp")).count();
         assert_eq!(leftovers, 0);
     }

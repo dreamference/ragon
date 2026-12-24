@@ -43,11 +43,10 @@ and kept to ASCII so 5.1 reads it the same whatever the code page
 names (SHA256SUMS and SHA256SUMS.sig among them), checked exactly as a download is; -Version names
 the release when the folder does not (a node's engine zip carries it).
 
-Windows node installs use native components by default. Set RAGON_ENABLE_WSL=1 to opt in
-to the WSL distribution on releases that provide it (also for -WhatIf and after a restart).
+Windows node installs use native components, without WSL.
 
-With [features] node_pairing_v2 = true in the user's .config\dreamference\config.toml,
-an interactive node install offers to configure and start an already installed, initialized
+After "Add to my cluster", or with [features] node_pairing_v2 = true in the user's
+.config\dreamference\config.toml, an interactive node install offers to configure and start an already installed, initialized
 Windows OpenSSH Server. Run -Role node -UndoSsh from an elevated local console to undo
 that choice. -NoSshd skips the offer.
 
@@ -72,7 +71,6 @@ param(
     [string]$WebPrimary = "",
     [string]$WebPrimaryUrl = "",
     [switch]$WhatIf,
-    [int]$WslMemoryGb = 0,
     [switch]$UndoSsh
 )
 
@@ -112,6 +110,8 @@ function Get-NodePaths([string]$ProgramFiles, [string]$ProgramData, [string]$Lin
         Engine = (Join-Path $Root "current\engine"); Record = (Join-Path $Root "node-install")
         State = $State; NodeState = (Join-Path $State "node"); Models = (Join-Path $State "models")
         Advert = (Join-Path $State "advert"); Jobs = (Join-Path $State "jobs"); NodeId = (Join-Path $State "node-id")
+        Rescue = (Join-Path $ProgramFiles "Ragon-Generations\ragon-rescue.exe")
+        UpdateRecord = (Join-Path $ProgramData "Ragon-Update\record.json")
         LinkRoot = $LinkRoot; LinkBin = $(if ($LinkRoot) { Join-Path $LinkRoot "bin" } else { "" })
     }
 }
@@ -290,292 +290,13 @@ function Invoke-NodeTool([string]$Tool, [string[]]$Arguments) {
     return $script:NodeNativeOutput
 }
 
-# -- WSL: the Ragon distribution (specs/DREAMFERENCE_RAGON_NODE_SIDECARS.md W1 to W3, row SC3) -----
-#
-# Two phases, so that the one reboot comes before anything large is downloaded. Phase 1 enables
-# the two Windows features and stops when a restart is needed; the installer never restarts the PC
-# and resumes by itself on its next run, because the state it reads (features enabled, no restart
-# pending, distribution present) is the whole of the progress. Phase 2 writes .wslconfig and
-# imports the distribution from the release's tarball. An existing distribution is never imported
-# over: it holds the images and the forge's data. Every function takes its hooks and tools, so
-# tests/windows/install-wsl.tests.ps1 drives them with recorders; -WhatIf goes through the same
-# plan and runs no hook that changes anything.
-
-$WslDistro = "Ragon"
-$WslFeatures = @("Microsoft-Windows-Subsystem-Linux", "VirtualMachinePlatform")
-# The sum of the sidecar caps (C3) is read from the model registry's platform entry once it carries
-# them; until then this is the stand-in, and -WslMemoryGb overrides it. The distribution's own
-# need (the engine, Docker, the timers) comes on top.
-$WslDefaultCapsMb = 6144
-$WslOwnNeedMb = 2048
-$WslMaxTarBytes = 2GB
-# What the rest of a node install does, for the dry run (Install-RagonNode, in its order).
+# What a node install does, for the dry run (Install-RagonNode, in its order).
 $NodeInstallStepTexts = @(
     "check the release signature, the fit check and the node's folders",
     "place the client's programs and the engine, closed to users, and add the node's folder to the machine PATH",
     "create the job account and the ragon-node service, apply the state folder's access table",
     "add the job account's block to sshd's configuration, start the service, wait for it to be healthy"
 )
-
-# The memory .wslconfig grants the distribution, in whole GB: the caps plus its own need, never
-# more than three quarters of the PC's memory (the engine and Windows keep the rest), never under 2.
-function Get-WslMemoryGb([int]$CapsMb, [int]$PhysicalGb, [int]$Override) {
-    $Want = if ($Override -gt 0) { $Override } else { [int][Math]::Ceiling(($CapsMb + $WslOwnNeedMb) / 1024.0) }
-    if ($PhysicalGb -gt 0) {
-        $Limit = [int][Math]::Floor($PhysicalGb * 3 / 4)
-        if ($Want -gt $Limit) { $Want = $Limit }
-    }
-    if ($Want -lt 2) { $Want = 2 }
-    return $Want
-}
-
-# .wslconfig with memory and networkingMode = mirrored (the containers' loopback ports are then
-# the host's) set in [wsl2]; every other line and key of the existing text is kept. Idempotent.
-function Set-WslConfigText([string]$Existing, [int]$MemoryGb) {
-    $Keys = @(@("memory", "${MemoryGb}GB"), @("networkingMode", "mirrored"))
-    $Lines = New-Object Collections.Generic.List[string]
-    if ($Existing) { foreach ($Text in ($Existing -split "\r?\n")) { $Lines.Add($Text) } }
-    while ($Lines.Count -gt 0 -and -not $Lines[$Lines.Count - 1].Trim()) { $Lines.RemoveAt($Lines.Count - 1) }
-    $Out = New-Object Collections.Generic.List[string]
-    $In = $false
-    $Seen = $false
-    $Done = @()
-    foreach ($Line in $Lines) {
-        if ($Line -match '^\s*\[(.+?)\]\s*$') {
-            if ($In) { foreach ($Pair in $Keys) { if ($Done -notcontains $Pair[0]) { $Out.Add("$($Pair[0])=$($Pair[1])"); $Done += $Pair[0] } } }
-            $In = ($Matches[1].Trim() -ieq "wsl2")
-            if ($In) { $Seen = $true }
-            $Out.Add($Line)
-            continue
-        }
-        if ($In -and $Line -match '^\s*([A-Za-z0-9_.]+)\s*=') {
-            $Name = $Matches[1]
-            $Pair = @($Keys | Where-Object { $_[0] -ieq $Name }) | Select-Object -First 1
-            if ($Pair) {
-                if ($Done -notcontains $Pair[0]) { $Out.Add("$($Pair[0])=$($Pair[1])"); $Done += $Pair[0] }
-                continue
-            }
-        }
-        $Out.Add($Line)
-    }
-    if ($In) { foreach ($Pair in $Keys) { if ($Done -notcontains $Pair[0]) { $Out.Add("$($Pair[0])=$($Pair[1])") } } }
-    if (-not $Seen) {
-        if ($Out.Count -gt 0) { $Out.Add("") }
-        $Out.Add("[wsl2]")
-        foreach ($Pair in $Keys) { $Out.Add("$($Pair[0])=$($Pair[1])") }
-    }
-    return (($Out -join "`r`n") + "`r`n")
-}
-
-# What is true now, read only: the features, a pending restart, the distribution.
-function Get-WslState($Hooks) {
-    $Enabled = [bool](& $Hooks.WslEnabled)
-    return @{
-        Enabled = $Enabled
-        Reboot = [bool](& $Hooks.RebootPending)
-        Present = ($Enabled -and [bool](& $Hooks.DistroPresent $WslDistro))
-    }
-}
-
-function Get-WslReleaseEnabled([string]$Tag) {
-    if ($env:RAGON_ENABLE_WSL -ne "1") { return $false }
-    if (-not $Tag) { return $true } # Preview without a pinned release.
-    if ($Tag -notmatch '^v?(\d+\.\d+\.\d+)(?:[-+].+)?$') { throw "unrecognized release version" }
-    return ([version]$Matches[1] -ge [version]"0.9.11")
-}
-
-function Get-WslContext([string]$StateDir) {
-    $WslHooks = @{
-        StageRoot = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
-        WslEnabled = {
-            foreach ($Feature in $WslFeatures) {
-                if ((Get-WindowsOptionalFeature -Online -FeatureName $Feature).State -ne "Enabled") { return $false }
-            }
-            return $true
-        }
-        RebootPending = {
-            (Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending") -or
-                (Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
-        }
-        DistroPresent = {
-            param($Name)
-            $Names = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss" -ErrorAction SilentlyContinue |
-                ForEach-Object { (Get-ItemProperty -Path $_.PSPath).DistributionName })
-            return ($Names -contains $Name)
-        }
-        WslEnable = {
-            param($Features)
-            foreach ($Feature in $Features) { Enable-WindowsOptionalFeature -Online -FeatureName $Feature -NoRestart | Out-Null }
-        }
-    }
-    $WslTools = @{ Wsl = (Join-Path $env:SystemRoot "System32\wsl.exe") }
-    $WslUserHome = if ($env:RAGON_WSLCONFIG_HOME) { $env:RAGON_WSLCONFIG_HOME } else { $env:USERPROFILE }
-    $WslConfigPath = Join-Path $WslUserHome ".wslconfig"
-    $WslImportDir = Join-Path $StateDir "wsl\$WslDistro"
-    $WslArch = if ($Arch -eq "aarch64") { "arm64" } else { "amd64" }
-    $WslTarballName = "ragon-wsl-$WslArch.tar.gz"
-    $WslPhysicalGb = [int][Math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-    $WslGb = Get-WslMemoryGb $WslDefaultCapsMb $WslPhysicalGb $WslMemoryGb
-    $WslState = Get-WslState $WslHooks
-    return @{ Hooks = $WslHooks; State = $WslState; Tools = $WslTools; Tarball = $WslTarballName
-              ImportDir = $WslImportDir; Config = $WslConfigPath; Gb = $WslGb }
-}
-
-# Every step the WSL part takes, in order, as {Id, Text, After}. After is "restart" for steps that
-# only run on the next run, once the one restart has happened.
-function Get-WslPlan($State, [string]$Tarball, [string]$ImportDir, [string]$ConfigPath, [int]$MemoryGb) {
-    $Steps = @()
-    $After = ""
-    if (-not $State.Enabled) {
-        $Steps += @{ Id = "enable"; After = ""; Text = "enable the Windows features $($WslFeatures -join ' and ') (no restart is forced)" }
-        $Steps += @{ Id = "restart"; After = ""; Text = "stop and ask for ONE restart of this PC; this installer never restarts it, run it again afterwards and it resumes here" }
-        $After = "restart"
-    } elseif ($State.Reboot) {
-        $Steps += @{ Id = "restart"; After = ""; Text = "stop: a restart is already pending; restart this PC, then run this installer again" }
-        $After = "restart"
-    }
-    $Steps += @{ Id = "wslconfig"; After = $After; Text = "write $ConfigPath with [wsl2] memory=${MemoryGb}GB and networkingMode=mirrored (other settings kept)" }
-    if ($State.Present) {
-        $Steps += @{ Id = "keep"; After = $After; Text = "keep the existing distribution $WslDistro (its images and data are not touched)" }
-    } else {
-        $Steps += @{ Id = "import"; After = $After; Text = "wsl --import $WslDistro $ImportDir $Tarball --version 2" }
-    }
-    $Steps += @{ Id = "verify"; After = $After; Text = "wsl -d $WslDistro --exec /bin/true" }
-    return $Steps
-}
-
-# Phase 1. Returns "restart" when the PC must be restarted before phase 2, else "ready". With
-# $DryRun nothing is changed and the answer is the one the real run would reach.
-function Invoke-WslEnable($State, $Hooks, [bool]$DryRun) {
-    if (-not $State.Enabled) {
-        if (-not $DryRun) { & $Hooks.WslEnable $WslFeatures }
-        return "restart"
-    }
-    if ($State.Reboot) { return "restart" }
-    return "ready"
-}
-
-# Make the verified input in the protected Program Files directory. Hold a read-only handle
-# denying writes and deletes from hashing until wsl.exe has finished opening and reading it.
-function Get-WslVerifiedTarball([string]$Tarball, [string]$ExpectedSha256, [string]$StageRoot) {
-    if ($ExpectedSha256 -notmatch '^[0-9a-f]{64}$') { throw "the WSL tarball has no signed checksum to check; nothing was imported." }
-    if (-not [IO.Path]::IsPathRooted($StageRoot) -or -not [IO.Directory]::Exists($StageRoot) -or
-        ([IO.File]::GetAttributes($StageRoot) -band [IO.FileAttributes]::ReparsePoint)) {
-        throw "the protected WSL staging directory is unavailable; nothing was imported."
-    }
-    if (-not [IO.File]::Exists($Tarball) -or ([IO.File]::GetAttributes($Tarball) -band [IO.FileAttributes]::ReparsePoint)) {
-        throw "the WSL tarball is missing or is a link; nothing was imported."
-    }
-    $Path = Join-Path $StageRoot ("ragon-wsl-" + [Guid]::NewGuid().ToString("N") + ".tar.gz")
-    $Created = $false
-    $Verified = $null
-    try {
-        $Source = [IO.File]::Open($Tarball, "Open", "Read", "Read")
-        try {
-            $Remaining = $Source.Length
-            if ($Remaining -gt $WslMaxTarBytes) { throw "the WSL tarball exceeds the size limit; nothing was imported." }
-            $Writer = [IO.File]::Open($Path, "CreateNew", "Write", "None")
-            $Created = $true
-            try {
-                $Buffer = New-Object byte[] 65536
-                while ($Remaining -gt 0) {
-                    $Count = $Source.Read($Buffer, 0, [int][Math]::Min([long]$Buffer.Length, $Remaining))
-                    if ($Count -eq 0) { throw "the WSL tarball ended early; nothing was imported." }
-                    $Writer.Write($Buffer, 0, $Count)
-                    $Remaining -= $Count
-                }
-            } finally { $Writer.Dispose() }
-        } finally { $Source.Dispose() }
-        $Verified = [IO.File]::Open($Path, "Open", "Read", "Read")
-        if ((Get-FileHash -Algorithm SHA256 -InputStream $Verified).Hash -ne $ExpectedSha256) {
-            throw "the WSL tarball changed after it was checked; nothing was imported."
-        }
-        return $Verified
-    } catch {
-        if ($Verified) { $Verified.Dispose() }
-        if ($Created) { [IO.File]::Delete($Path) }
-        throw
-    }
-}
-
-function Set-WslAtomicText([string]$Path, [string]$Text, [bool]$Replace) {
-    $Temp = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([Guid]::NewGuid().ToString("N"))
-    $File = [IO.File]::Open($Temp, "CreateNew", "Write", "None")
-    try {
-        try {
-            $Bytes = [Text.UTF8Encoding]::new($false).GetBytes($Text)
-            $File.Write($Bytes, 0, $Bytes.Length)
-        } finally { $File.Dispose() }
-        if ($Replace) { [IO.File]::Replace($Temp, $Path, [NullString]::Value) }
-        else { [IO.File]::Move($Temp, $Path) }
-    } finally { [IO.File]::Delete($Temp) }
-}
-
-function Set-WslUserConfig([string]$ConfigPath, [int]$MemoryGb) {
-    $Backup = "$ConfigPath.ragon-old"
-    foreach ($Path in @($Backup, $ConfigPath)) {
-        $Item = [IO.FileInfo]::new($Path)
-        while ($null -ne $Item) {
-            if ($Item.Attributes -ne -1 -and ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                throw "a WSL configuration path is a link; nothing was written"
-            }
-            if ($Item -is [IO.FileInfo]) { $Item = $Item.Directory } else { $Item = $Item.Parent }
-        }
-    }
-    $Old = ""
-    $Exists = [IO.File]::Exists($ConfigPath)
-    if ($Exists) {
-        $File = [IO.File]::Open($ConfigPath, "Open", "Read", "Read")
-        try {
-            if ($File.Length -gt 65536) { throw "WSL configuration exceeds the size limit" }
-            $Reader = [IO.StreamReader]::new($File, [Text.Encoding]::UTF8, $true)
-            try {
-                $Chars = New-Object char[] 65537
-                $Count = $Reader.ReadBlock($Chars, 0, $Chars.Length)
-                if ($Count -eq $Chars.Length) { throw "WSL configuration exceeds the size limit" }
-                $Old = [string]::new($Chars, 0, $Count)
-            } finally { $Reader.Dispose() }
-        } finally { $File.Dispose() }
-    }
-    $New = Set-WslConfigText $Old $MemoryGb
-    if ($New -ne $Old) {
-        if ($Old -and -not [IO.File]::Exists($Backup)) { Set-WslAtomicText $Backup $Old $false }
-        Set-WslAtomicText $ConfigPath $New $Exists
-    }
-}
-
-# Phase 2 keeps existing distributions. For a fresh import, verify the copy before changing
-# configuration or invoking any WSL command, and remove it on every exit.
-function Invoke-WslImport([string]$Tarball, [string]$ImportDir, [string]$ConfigPath, [int]$MemoryGb, $Tools, $Hooks, [string]$ExpectedSha256) {
-    $Lock = [Threading.Mutex]::new($false, "Global\Ragon.Wsl.Install")
-    $Held = $false
-    $Verified = $null
-    try {
-        try { $Held = $Lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $Held = $true }
-        if (-not $Held) { throw "another WSL install is active; retry when it finishes" }
-        $Existed = [bool](& $Hooks.DistroPresent $WslDistro)
-        if (-not $Existed) { $Verified = Get-WslVerifiedTarball $Tarball $ExpectedSha256 $Hooks.StageRoot }
-        Set-WslUserConfig $ConfigPath $MemoryGb
-        if (-not $Existed) {
-            [void][IO.Directory]::CreateDirectory($ImportDir)
-            # A failed import gives no proof of ownership of a registration by name.
-            Invoke-NodeTool $Tools.Wsl @("--import", $WslDistro, $ImportDir, $Verified.Name, "--version", "2") | Out-Null
-        }
-        Invoke-NodeTool $Tools.Wsl @("-d", $WslDistro, "--exec", "/bin/true") | Out-Null
-        return (-not $Existed)
-    } finally {
-        try {
-            if ($Verified) {
-                $Path = $Verified.Name
-                $Verified.Dispose()
-                [IO.File]::Delete($Path)
-            }
-        } finally {
-            if ($Held) { $Lock.ReleaseMutex() }
-            $Lock.Dispose()
-        }
-    }
-}
 
 # The ssh daemon's block for the job account (the text nw-pairing hands over): its own key file,
 # no forwarding of any kind (DisableForwarding also covers kinds added later; an sshd older than
@@ -586,16 +307,20 @@ function Invoke-WslImport([string]$Tarball, [string]$ImportDir, [string]$ConfigP
 # The edited file is checked with `sshd -t -f` ($Sshd, the daemon's executable) and the original
 # bytes are put back when the check fails or sshd cannot be found, so a bad edit never reaches a
 # restart.
+function Get-NodeSshdBlockText([string]$User, [bool]$Disable) {
+    $Lines = @($NodeSshdBegin, "Match User $User", "    AuthorizedKeysFile .ssh/authorized_keys")
+    if ($Disable) { $Lines += "    DisableForwarding yes" }
+    $Lines += @("    AllowTcpForwarding no", "    AllowStreamLocalForwarding no", "    GatewayPorts no", "    PermitTunnel no",
+        "    X11Forwarding no", "    AllowAgentForwarding no", "    PermitTTY no", $NodeSshdEnd)
+    return ($Lines -join "`r`n") + "`r`n"
+}
+
 function Set-NodeSshdBlock([string]$Config, [string]$User, [string]$Sshd) {
     if (-not (Test-Path $Config)) { return $false }
     $Original = [IO.File]::ReadAllBytes($Config)
     $Clean = Remove-NodeSshdText ([IO.File]::ReadAllText($Config))
     foreach ($Disable in @($true, $false)) {
-        $Lines = @($NodeSshdBegin, "Match User $User", "    AuthorizedKeysFile .ssh/authorized_keys")
-        if ($Disable) { $Lines += "    DisableForwarding yes" }
-        $Lines += @("    AllowTcpForwarding no", "    AllowStreamLocalForwarding no", "    GatewayPorts no", "    PermitTunnel no",
-            "    X11Forwarding no", "    AllowAgentForwarding no", "    PermitTTY no", $NodeSshdEnd)
-        $Block = ($Lines -join "`r`n") + "`r`n"
+        $Block = Get-NodeSshdBlockText $User $Disable
         # Above the first Match block, that is after every global directive (a Match block runs to
         # the next Match or to the end of the file), or at the end when there is none.
         $Text = $Clean
@@ -630,6 +355,24 @@ function Remove-NodeSshdBlock([string]$Config) {
     if ($Text.Contains($NodeSshdBegin)) { [IO.File]::WriteAllText($Config, (Remove-NodeSshdText $Text)) }
 }
 
+# The text without the block $Installed, where it still reads as the installer wrote it (line ends do
+# not count). A block an administrator changed since is theirs and stays, also when the change is text
+# behind a marker: a marker is a whole line. $AddedNewline: the installer also ended the file's last
+# line, which goes with the block when nothing follows it.
+function Remove-NodeSshdInstalledText([string]$Text, [string]$Installed, [bool]$AddedNewline) {
+    $Plain = $Installed.Replace("`r`n", "`n").TrimEnd("`n")
+    $Pattern = "(?ms)^" + [regex]::Escape($NodeSshdBegin) + "\r?\n.*?^" + [regex]::Escape($NodeSshdEnd) + "(?:\r?\n|\z)"
+    $Found = @([regex]::Matches($Text, $Pattern))
+    [Array]::Reverse($Found)
+    foreach ($Block in $Found) {
+        if ($Plain -cne $Block.Value.Replace("`r`n", "`n").TrimEnd("`n")) { continue }
+        $Last = ($Block.Index + $Block.Length) -eq $Text.Length
+        $Text = $Text.Remove($Block.Index, $Block.Length)
+        if ($Last -and $AddedNewline) { $Text = [regex]::Replace($Text, "\r?\n\z", "") }
+    }
+    return $Text
+}
+
 # The standalone installer has no TOML runtime. Recognize the literal boolean in the
 # user-level [features] table only. Strip strings and comments before looking for the table,
 # so a multiline prompt or a commented example cannot opt the installer in.
@@ -662,12 +405,13 @@ function Test-NodeSshConsentEnabled([string]$Config) {
 
 # The consent record is separate from the update record, in the administrator-owned install
 # directory. It records only the dimensions of SSH state that this installer may change.
-function New-NodeSshConsentRecord([string]$Path, $State) {
+function New-NodeSshConsentRecord([string]$Path, $State, [bool]$Replace = $false) {
     $Temp = "$Path.$([Guid]::NewGuid().ToString('N')).tmp"
     try {
         [IO.File]::WriteAllText($Temp, ($State | ConvertTo-Json -Compress))
         # Move on the same volume publishes a complete receipt and fails if one already exists.
-        [IO.File]::Move($Temp, $Path)
+        if ($Replace) { [IO.File]::Replace($Temp, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($Temp, $Path) }
     } finally {
         if (Test-Path -LiteralPath $Temp) { Remove-Item -LiteralPath $Temp }
     }
@@ -683,11 +427,19 @@ function Remove-NodeSshConsent([string]$Record, $Control) {
     if ($Current -and $Prior.Startup -in @("Manual", "Disabled") -and $Current.Startup -eq "Automatic") {
         & $Control.Startup $Prior.Startup
     }
-    if ($Prior.AddedBlock -and (Test-Path -LiteralPath $Prior.Config) -and
-        [IO.File]::ReadAllText($Prior.Config).Contains($NodeSshdBegin)) {
+    $Kept = ""
+    if ($Prior.AddedBlock -and (Test-Path -LiteralPath $Prior.Config)) {
         $Before = [IO.File]::ReadAllBytes($Prior.Config)
-        Remove-NodeSshdBlock $Prior.Config
-        if ($Current -and -not $Prior.Started -and $Current.Status -eq "Running") {
+        $Text = [IO.File]::ReadAllText($Prior.Config)
+        # Only the one block the receipt names is removed. A receipt that names none or both is from
+        # an install cut short: whose text is in the file is then unclear, so it stays.
+        $Installed = @($Prior.Blocks | Where-Object { $_ })
+        $Left = if ($Installed.Count -eq 1) { Remove-NodeSshdInstalledText $Text $Installed[0] ([bool]$Prior.AddedNewline) } else { $Text }
+        if ($Left.Contains($NodeSshdBegin) -or $Left.Contains($NodeSshdEnd)) {
+            $Kept = if ($Installed.Count -eq 1) { "was changed after the installer wrote it" } else { "may have been changed: the install was cut short before it was recorded" }
+        }
+        if ($Left -cne $Text) { [IO.File]::WriteAllText($Prior.Config, $Left) }
+        if ($Left -cne $Text -and $Current -and -not $Prior.Started -and $Current.Status -eq "Running") {
             try { & $Control.Restart }
             catch {
                 # Keep the marked block and receipt so a failed reload can be retried.
@@ -697,6 +449,9 @@ function Remove-NodeSshConsent([string]$Record, $Control) {
         }
     }
     Remove-Item -LiteralPath $Record
+    if ($Kept) {
+        & $Control.Tell "The Ragon block in $($Prior.Config) $Kept, so it was left as it is. If you do not need it, delete the lines from '$NodeSshdBegin' to '$NodeSshdEnd' and restart sshd."
+    }
 }
 
 function Get-NodeSshConsent([bool]$Enabled, [string]$Config, [string]$Sshd, $Control) {
@@ -727,7 +482,8 @@ function Invoke-NodeSshConsent($Prior, [string]$Config, [string]$Sshd, [string]$
     if (-not $Current -or $Current.Status -ne $Prior.Status -or $Current.Startup -ne $Prior.Startup) {
         throw "OpenSSH Server (sshd) changed while waiting for consent. Run the installer again."
     }
-    $AddedBlock = -not [IO.File]::ReadAllText($Config).Contains($NodeSshdBegin)
+    $Text = [IO.File]::ReadAllText($Config)
+    $AddedBlock = -not $Text.Contains($NodeSshdBegin)
     $CreatedUserSid = if ($CreatedUser) { & $Control.AccountSid $NodeJobAccount } else { "" }
     if ($CreatedUser -and -not $CreatedUserSid) { throw "The new Ragon job account could not be identified." }
     $State = @{
@@ -735,16 +491,173 @@ function Invoke-NodeSshConsent($Prior, [string]$Config, [string]$Sshd, [string]$
         Started = ($Prior.Status -eq "Stopped")
         Startup = $Prior.Startup
         AddedBlock = $AddedBlock
+        # What undo may remove: the block that gets installed (both forms until that is known), and the
+        # line end the file did not have.
+        Blocks = @((Get-NodeSshdBlockText $NodeJobAccount $true), (Get-NodeSshdBlockText $NodeJobAccount $false))
+        AddedNewline = (-not $Text.EndsWith("`n") -and $Text -notmatch "(?im)^\s*Match\s")
         CreatedUserSid = $CreatedUserSid
     }
     New-NodeSshConsentRecord $Record $State
     if ($AddedBlock -and -not (Set-NodeSshdBlock $Config $NodeJobAccount $Sshd)) {
         throw "OpenSSH Server (sshd) configuration disappeared during install."
     }
+    if ($AddedBlock) {
+        $Text = [IO.File]::ReadAllText($Config)
+        $State.Blocks = @($State.Blocks | Where-Object { $Text.Contains($_) })
+        New-NodeSshConsentRecord $Record $State $true
+    }
     if ($State.Startup -in @("Manual", "Disabled")) { & $Control.Startup "Automatic" }
     if ($State.Started) { & $Control.Start }
     elseif ($AddedBlock) { & $Control.Restart }
     if ($CreatedUser) { & $Control.EnableAccount $NodeJobAccount }
+}
+
+# The offer of `ragon node request` (ragon-rs/src/node_request.rs) at the end of an install that had
+# consent for SSH. The primary logs in as the job account, so the request is made as that account:
+# in a window of its own while this run knows the password, else with the command the person can run.
+function Invoke-NodePairingRequest([bool]$Enabled, [string]$Record, [string]$Ragon, [string]$Secret, $Control) {
+    if (-not $Enabled -or -not (Test-Path -LiteralPath $Record) -or -not (& $Control.CanAsk)) { return }
+    $ByHand = "To ask a primary to pair with this PC: runas /user:$NodeJobAccount `"cmd /k ragon node request --switched-on`""
+    if (-not $Secret) { & $Control.Tell $ByHand; return }
+    try { $Answer = & $Control.Ask "Ask an existing primary to pair with this PC now? Type yes to ask [default: no]" }
+    catch { $Answer = "" }
+    if ($Answer -eq "yes") {
+        try { & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request --switched-on" | Out-Null; return }
+        catch { & $Control.Tell "The pairing request did not start: $($_.Exception.Message)" }
+    }
+    & $Control.Tell $ByHand
+}
+
+# -- first machine, or one more (specs/DREAMFERENCE_FRONTDOOR.md R2, OP25) --------------------
+
+# The words of contracts/install-question.json, which the other installers show too (a test compares them).
+function Get-NodeKindWords {
+    return @{
+        question = 'Is this the first Ragon machine here?'
+        first = 'First machine'
+        alone_note = 'It works alone for now: it can be added to a cluster, but it cannot have nodes yet.'
+        join = 'Add to my cluster'
+        join_note = 'it works for a primary you already have'
+        choose = 'Choose 1 or 2 [1]: '
+    }
+}
+
+# "first" or "join", as somebody at this console answers, or "join" as answered in a run that was
+# stopped ($Joining). Nothing when the node was set up before or nobody can be asked. "Add to my
+# cluster" is kept in $Joining until this PC is paired, or is the first machine after all.
+function Get-NodeInstallKind($Control, [string]$Joining, [bool]$SetUp) {
+    $Words = Get-NodeKindWords
+    # Paired since then, by the command that a stopped install names.
+    if ((Test-Path -LiteralPath $Joining) -and (& $Control.Paired)) { Remove-Item -Force -LiteralPath $Joining }
+    if (Test-Path -LiteralPath $Joining) {
+        & $Control.Tell "Going on with `"$($Words.join)`", as answered before (to leave it a machine that works alone: Remove-Item '$Joining')."
+        return "join"
+    }
+    if ($SetUp -or -not (& $Control.CanAsk)) { return }
+    & $Control.Tell $Words.question
+    & $Control.Tell "  1. $($Words.first): $($Words.alone_note)"
+    & $Control.Tell "  2. $($Words.join): $($Words.join_note)"
+    while ($true) {
+        try { $Answer = & $Control.Ask ($Words.choose -replace ':\s*$', '') } catch { return }
+        if ($null -eq $Answer) { return }
+        $Answer = "$Answer".Trim()
+        if ($Answer -eq "" -or $Answer -eq "1") { return "first" }
+        if ($Answer -eq "2") {
+            try { Save-NodeInstallKind $Joining "join" }
+            catch { & $Control.Tell "Could not save the answer in ${Joining}: a stopped install asks again." }
+            return "join"
+        }
+    }
+}
+
+# The arguments of the cmd.exe that shows a request in a window: it waits for a key, so the result can
+# be read, and ends with the program's own exit code.
+function Get-NodeWindowWords([string]$Program, [string]$Words) {
+    return "/v:on /c `"`"$Program`" $Words & set `"code=!errorlevel!`" & pause & exit !code!`""
+}
+
+# Runs a program in this console and returns its exit code. Not captured and not piped: the question
+# it may ask needs a terminal at both ends.
+function Invoke-NodeLook([string]$Program, [string]$Words) {
+    return (Start-Process -FilePath $Program -ArgumentList $Words -NoNewWindow -Wait -PassThru).ExitCode
+}
+
+# Shows a request in a window of its own and returns its exit code once it has ended: a request that
+# waits for the admin is not paired yet, and whoever asks right after its start would hear "no".
+function Invoke-NodeWindow([string]$Program, [string]$Words, $Login) {
+    $Options = @{ FilePath = "$env:SystemRoot\System32\cmd.exe"; ArgumentList = (Get-NodeWindowWords $Program $Words)
+                  WorkingDirectory = (Split-Path -Parent $Program) }
+    if ($Login) { $Options.Credential = $Login; $Options.LoadUserProfile = $true }
+    return (Start-Process @Options -Wait -PassThru).ExitCode
+}
+
+# "Add to my cluster", at the end of the install. First the look for a primary (ragon-rs/src/
+# node_request.rs), as the person here: with none on the network it offers a first machine instead,
+# which needs neither SSH nor the job account. Then the request itself, which lists the primaries and
+# waits for the admin, as the job account the primary logs in to. Returns what the machine is in the
+# end; $Joining stays until it is paired or a first machine.
+function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Control, [string]$Joining) {
+    $Look = $null
+    if (& $Control.CanAsk) {
+        try { $Look = & $Control.Look $Ragon "node request --join --switched-on" }
+        catch { & $Control.Tell "The search for a primary did not start: $($_.Exception.Message)" }
+    }
+    if ("$Look" -eq "4") {
+        Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
+        return "first"
+    }
+    if (-not (Test-Path -LiteralPath $Record)) {
+        & $Control.Tell "Not paired yet: the primary reaches this PC over SSH (Windows OpenSSH Server), which was not set up. To go on, run this install again at this PC and allow the SSH change."
+        return "join"
+    }
+    $Line = "cmd /k ragon node request --switched-on"
+    $Code = $null
+    if (& $Control.CanAsk) {
+        try {
+            # Somebody who just said no to a first machine is not offered it again.
+            $Join = if ("$Look" -in @("", "0")) { "--join " } else { "" }
+            if (-not $Secret) {
+                & $Control.Tell "Type the password of $NodeJobAccount to ask a primary (it was shown at the end of the install; to set a new one: net user $NodeJobAccount * in an elevated shell)."
+                $Secret = & $Control.AskSecret "Password of $NodeJobAccount"
+            }
+            # Not runas.exe, which returns as soon as the window is open.
+            if ($Secret) { $Code = & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request $Join--switched-on" }
+        } catch { & $Control.Tell "The pairing request did not start: $($_.Exception.Message)" }
+    }
+    if ("$Code" -eq "4") {
+        Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
+        return "first"
+    }
+    if (& $Control.Paired) {
+        Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
+        & $Control.Tell "This PC was added to the cluster."
+        if ("$Code" -notin @("", "0")) {
+            & $Control.Tell "The pairing is not complete yet: the primary sends the certificate within a day, or at once with ``ragon-admin node certificates --renew`` there."
+        }
+        return "join"
+    }
+    & $Control.Tell "Until a primary's admin has approved this PC, it is not paired. To ask again: runas /user:$NodeJobAccount `"$Line`""
+    & $Control.Tell "The primary needs node_pairing_v2 = true under [features] in its config.toml."
+    return "join"
+}
+
+# Whether this PC follows a primary: whether one of these homes holds the key of the primary it was
+# paired with (ragon-rs/remote-node/src/primary_pin.rs). A key that may not be looked at is there all
+# the same: Windows says of a missing file that it is missing, also in a closed folder.
+function Test-NodePaired([string[]]$Homes) {
+    foreach ($Folder in $Homes) {
+        if (-not $Folder) { continue }
+        try { [IO.File]::GetAttributes((Join-Path $Folder ".config\dreamference\primary-jwt.pub.pem")) | Out-Null; return $true }
+        catch [UnauthorizedAccessException] { return $true }
+        catch { } # Missing, or no answer: then the join goes on, and a request made twice is refused.
+    }
+    return $false
+}
+
+# The answer, where the desktop app looks before it asks the same question at its first start.
+function Save-NodeInstallKind([string]$Path, [string]$Kind) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    [IO.File]::WriteAllText($Path, "$Kind`n")
 }
 
 # The machine PATH, edited as the registry value itself, unexpanded and of the kind it was (the .NET
@@ -797,13 +710,29 @@ function Get-NodeAclShape([string]$Path) {
 # The processes that run as the job account or a sandbox account (the desktop clients share the
 # sandbox accounts): while one is alive it can write in the job folder and plant a link in it.
 function Get-NodeBusyProcesses {
-    $Names = @($NodeJobAccount) + $NodeSandboxAccounts
+    $Names = @($NodeJobAccount, "$NodeServiceName-jobs") + $NodeSandboxAccounts
     $Found = @()
     foreach ($Process in @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)) {
         $User = [string]$Process.UserName
         if ($User -and @($Names | Where-Object { $User -like "*\$_" }).Count) { $Found += "$($Process.ProcessName) ($User)" }
     }
     return $Found
+}
+
+# Whether a registered service is the one that runs the jobs of the node whose program is $Program:
+# the supervisor's own command line, with that program or one of its name below the same install
+# folder (never the root of a drive or share), and the virtual account. The rule of job_service.rs
+# (is_ours); ragon-rs/supervisor/tests/job-service-cases.json holds the cases of both.
+function Test-NodeJobService([string]$Service, [string]$Program, [string]$Line, [string]$Account) {
+    if ($Account -ne "NT SERVICE\$Service-jobs") { return $false }
+    $Fixed = @("server", "job", "runner", "--service", "$Service-jobs", "--jobs-dir") | ForEach-Object { '\s+(?:"{0}"|{0})' -f [regex]::Escape($_) }
+    $Words = '^\s*(?:"([^"]+)"|([^\s"]+))' + (-join $Fixed) + '\s+(?:"[^"]*"|[^\s"]+)\s*$'
+    if ($Line -notmatch $Words) { return $false }
+    $Exe = "$($Matches[1])$($Matches[2])"
+    if (@($Exe -split '[\\/]') -contains "..") { return $false }
+    if ($Exe -eq $Program) { return $true }
+    if ($Program -notmatch '^((?:\\\\[^\\]+\\[^\\]+|[^\\]+)\\.+)\\current\\bin\\([^\\]+)$') { return $false }
+    return $Exe.StartsWith("$($Matches[1])\", [StringComparison]::OrdinalIgnoreCase) -and ($Exe -split '\\')[-1] -eq $Matches[2]
 }
 
 # Why a folder that exists already may not be adopted, judged on its access list, because an owner
@@ -994,7 +923,8 @@ function Get-NodeId($Paths) {
 
 # The placed ragon's server usage: --advertise (the node that advertises on the LAN also gets its
 # firewall rules from `server install`: Ragon-Node-<service>-TCP for the engine's port and
-# Ragon-Node-<service>-Web for the web UI's port 3100, Ragon-Node-<service>-mDNS for UDP 5353,
+# Ragon-Node-<service>-Web for the web UI's port 3100, Ragon-Node-<service>-mDNS for UDP 5353, and
+# Ragon-Node-<service>-Front and -Link for the ports ragon.exe holds once the node is paired,
 # program-scoped, Private and Domain only) and --jobs-dir (the service runs node jobs from that
 # queue; `ragon update` lists it before it moves the node on) are passed only when it names them.
 function Get-NodeServerUsage($Tools) {
@@ -1082,7 +1012,7 @@ function Remove-NodeNightTimer($Paths, $Tools, $Hooks) {
 }
 
 # Installs the node. $Tools: Ragon (the placed ragon.exe), Sc, Icacls, Sshd (paths of executables).
-# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters,
+# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters, JobService,
 # RemoveNightTask, RemoveFirewall (scriptblocks).
 # Called only after every download has been checked. $ClientBinaries are the unpacked executables
 # to place next to ragon.exe; $Expect holds the SHA-256 each was checked with (Binaries, by file
@@ -1178,6 +1108,12 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             }
             Expand-NodeZip $Zip $Paths.Engine
         } finally { Remove-Item -Force -LiteralPath $Zip -ErrorAction SilentlyContinue }
+        if ($Expect.PluginMirror) {
+            $NodeMirrorStage = Join-Path $Paths.Root ".plugins-mirror.tar.zst.new"
+            $NodeMirrorDest = Join-Path $Paths.Root "plugins-mirror.tar.zst"
+            Copy-Item -Force -LiteralPath $Expect.PluginMirror -Destination $NodeMirrorStage
+            Move-Item -Force -LiteralPath $NodeMirrorStage -Destination $NodeMirrorDest
+        }
         if ($Expect.SidecarZip) {
             Invoke-NodeSidecars $Paths $Tools $Expect
             $ModelsPending = $true
@@ -1254,6 +1190,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             Invoke-NodeTool $Tools.Ragon @("sidecars", "commit-models", "--models", $Paths.Models) | Out-Null
             $ModelsPending = $false
         }
+        # The last step: every failure above leaves SSH as it was, and one in here is undone below.
         if ($SshPrior) {
             Invoke-NodeSshConsent $SshPrior $SshdConfig $Tools.Sshd $Paths.SshConsent $Hooks.SshControl $CreatedJobUser
         }
@@ -1291,7 +1228,25 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
 # Removes what Install-RagonNode made: the service (and its firewall rules, through the supervisor),
 # the distribution, the sshd block, the job account if this installer made it. Weights and the
 # forge's data stay unless $RemoveData.
+# Where update rollback is set up (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md), the program folder is closed
+# to every writer and the service runs from a kept version: that is taken back before anything is removed.
+# A record without ragon-rescue is no set-up of ours: any account may write one there.
+function Remove-NodeRollback($Paths, $Tools) {
+    if (-not ((Test-Path -LiteralPath $Paths.Rescue) -and (Test-Path -LiteralPath $Paths.UpdateRecord))) { return }
+    # A program that runs cannot be deleted.
+    Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
+    for ($Try = 1; $Try -le 8; $Try++) {
+        if ((Invoke-NodeNative $Paths.Rescue @("--undo", "--yes")) -eq 0) { return }
+        $Said = $script:NodeNativeOutput -join " "
+        if (-not (Test-Path -LiteralPath $Paths.UpdateRecord)) { return }
+        Start-Sleep -Seconds 2
+    }
+    Invoke-NodeNative $Tools.Sc @("start", $NodeServiceName) | Out-Null
+    throw "update rollback is set up on this machine and could not be taken back ($Said). Nothing was removed."
+}
+
 function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData) {
+    Remove-NodeRollback $Paths $Tools
     $Created = ""
     $Choice = ""
     $UsedConsent = $false
@@ -1320,10 +1275,20 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
         Start-Sleep -Seconds 2
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
-        # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules).
-        & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP")
         & $Hooks.RevokeCounters $NodeServiceName
     }
+    # The service that runs the jobs (ragon-rs/supervisor/src/job_service.rs), after the one that starts
+    # it, and only when it is that one: another program's service of the name stays. Also after the
+    # supervisor's own uninstall: the ragon.exe of a rolled back node does not know it.
+    $JobService = & $Hooks.JobService "$NodeServiceName-jobs"
+    if ($JobService -and (Test-NodeJobService $NodeServiceName $Ragon $JobService.Line $JobService.Account)) {
+        Invoke-NodeNative $Tools.Sc @("stop", "$NodeServiceName-jobs") | Out-Null
+        Invoke-NodeNative $Tools.Sc @("delete", "$NodeServiceName-jobs") | Out-Null
+    }
+    # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules), also
+    # after its own uninstall: the ragon.exe of a rolled back node knows only the rules of its version.
+    & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP",
+        "Ragon-Node-$NodeServiceName-Front", "Ragon-Node-$NodeServiceName-Link")
     $Removed += "service"
     Remove-NodeChoice $Choice
     if (-not $UsedConsent -and $SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
@@ -1458,19 +1423,12 @@ if ($WhatIf -and ($Role -ne "node" -or $Uninstall)) {
     Fail "-WhatIf previews a node install: use it with -Role node, without -Uninstall."
 }
 
+if ($env:RAGON_ENABLE_WSL -eq "1" -and $Role -eq "node" -and -not ($Uninstall -or $UndoSsh)) {
+    Fail "Ragon does not install a node in WSL, so RAGON_ENABLE_WSL=1 cannot be used and nothing was changed. The node's parts are Windows programs: run Remove-Item Env:RAGON_ENABLE_WSL, then the same command again."
+}
+
 if ($WhatIf) {
     Say "Dry run (-WhatIf): nothing below is done, downloaded or changed."
-    if (Get-WslReleaseEnabled $Version) {
-        $DataDir = if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }
-        $Wsl = Get-WslContext (Join-Path $DataDir "Ragon")
-        Say "WSL, in order:"
-        $Number = 0
-        foreach ($Step in (Get-WslPlan $Wsl.State $Wsl.Tarball $Wsl.ImportDir $Wsl.Config $Wsl.Gb)) {
-            $Number++
-            $Later = if ($Step.After) { " (on the run after the restart)" } else { "" }
-            Say "  $Number. $($Step.Text)$Later"
-        }
-    }
     Say "The node, in order:"
     $Number = 0
     foreach ($Text in $NodeInstallStepTexts) { $Number++; Say "  $Number. $Text" }
@@ -1688,11 +1646,12 @@ try {
     # -- the node role: where it goes, who does it, and uninstall ---------------------------------
 
     $NodeEngineZip = ""
-    $WslTarballFile = ""
     if ($Role -eq "node") {
         $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
             $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
             $(if ($env:RAGON_NODE_LINK_ROOT) { $env:RAGON_NODE_LINK_ROOT } else { Join-Path $env:SystemDrive "Ragon" })
+        $NodeKindFile = Join-Path $env:USERPROFILE ".config\dreamference\install-kind"
+        $NodeJoinFile = Join-Path $env:USERPROFILE ".config\dreamference\joins-cluster"
         $NodePaths.Choice = Join-Path $env:USERPROFILE ".config\dreamference\node-advertise.json"
         $NodeSshdConfig = if ($NoSshd) { "" } elseif ($env:RAGON_NODE_SSHD_CONFIG) { $env:RAGON_NODE_SSHD_CONFIG } else { Join-Path $env:ProgramData "ssh\sshd_config" }
         # The web UI the service serves (on unless -NoWeb) and the primary its sign-in goes through.
@@ -1749,6 +1708,11 @@ try {
             # so over ssh the script says so instead.
             OwnerSid = { param($Path) (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value }
             RevokeCounters = { param($Service) Remove-NodeCounterGrant $Service }
+            JobService = {
+                param($Name)
+                $Found = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -ErrorAction SilentlyContinue
+                if ($Found) { @{ Line = [string]$Found.ImagePath; Account = [string]$Found.ObjectName } }
+            }
             # Only when ragon.exe cannot remove it (night_timer.rs): the same ownership check.
             RemoveNightTask = {
                 $Task = Get-ScheduledTask -TaskPath "\" -TaskName "Ragon-Night-Shift" -ErrorAction SilentlyContinue
@@ -1766,7 +1730,27 @@ try {
                     if ($Service) { @{ Status = [string]$Service.Status; Startup = [string]$Service.StartType } }
                 }
                 Ask = { param($Question) Read-Host $Question }
+                AskSecret = { param($Question) (New-Object Net.NetworkCredential "", (Read-Host $Question -AsSecureString)).Password }
                 Tell = { param($Text) Say $Text }
+                Look = { param($Program, $Words) Invoke-NodeLook $Program $Words }
+                # The first login makes the account's profile, where its pairing key is kept. The window
+                # waits for a key at the end, so the result can be read.
+                RunAs = {
+                    param($Name, $Password, $Program, $Words)
+                    $Login = New-Object Management.Automation.PSCredential ".\$Name", (ConvertTo-SecureString $Password -AsPlainText -Force)
+                    Invoke-NodeWindow $Program $Words $Login
+                }
+                # The service keeps the key of the primary in its state folder (ragon-rs/remote-node/src/
+                # node_account.rs). A node paired before it did has the key with the job account.
+                Paired = {
+                    $Homes = @($NodePaths.NodeState)
+                    $User = Get-LocalUser -Name $NodeJobAccount -ErrorAction SilentlyContinue
+                    if ($User) {
+                        $Key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($User.SID.Value)"
+                        $Homes += (Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue).ProfileImagePath
+                    }
+                    Test-NodePaired $Homes
+                }
                 Start = { Start-Service -Name sshd }
                 Stop = { Stop-Service -Name sshd }
                 Restart = { Restart-Service -Name sshd }
@@ -1800,6 +1784,7 @@ try {
         }
         if ($Uninstall) {
             $Gone = Uninstall-RagonNode $NodePaths $NodeTools $NodeHooks $NodeSshdConfig ([bool]$RemoveData)
+            Remove-Item -Force -LiteralPath $NodeKindFile, $NodeJoinFile -ErrorAction SilentlyContinue
             Say "Removed the node: $($Gone -join ', ')."
             if (-not $RemoveData) { Say "Weights and the forge's data under $($NodePaths.State) were kept; -RemoveData removes them too." }
             return
@@ -1814,23 +1799,18 @@ try {
         $Problems = @(Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso)
         if ($Problems.Count -gt 0) { Fail ("the node cannot be installed: " + ($Problems -join " ") + " Nothing was changed.") }
 
-        $UseWsl = Get-WslReleaseEnabled $Tag
-        if ($UseWsl) {
-            $Wsl = Get-WslContext $NodePaths.State
-            $WslTarballName = $Wsl.Tarball
-            $WslState = $Wsl.State
-            $WslHooks = $Wsl.Hooks
-            if ((Invoke-WslEnable $WslState $WslHooks $false) -eq "restart") {
-                Say ""
-                if (-not $WslState.Enabled) { Say "WSL was enabled for the node's distribution." }
-                Say "Restart this PC once to finish enabling WSL (this installer does not restart it), then set RAGON_ENABLE_WSL=1 again and rerun the same install.ps1 -Role node command. Nothing else was installed."
-                return
-            }
+        # An install that was stopped after "Add to my cluster" goes on with it. With the SSH consent
+        # recorded the node itself is complete, and only the pairing is missing.
+        $NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile (Test-Path -LiteralPath $NodePaths.Record)
+        if ($NodeKind -eq "join" -and (Test-Path -LiteralPath $NodePaths.SshConsent)) {
+            Save-NodeInstallKind $NodeKindFile (Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl $NodeJoinFile)
+            Say "The node was installed before and stays as it is."
+            return
         }
     }
 
     $Required = @("ragon", "codex-code-mode-host")
-    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "codex-windows-sandbox-setup", "codex-command-runner")
+    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog", "codex-windows-sandbox-setup", "codex-command-runner")
     $SumsName = "ragon-$Target.sha256sums"
     foreach ($Name in $Required) {
         if (-not $Assets.ContainsKey("$Name-$Target.gz")) { Fail "release $Tag carries no $Name for $Target." }
@@ -1884,18 +1864,6 @@ try {
         if (-not (Test-ZipEntriesSafe $ZipFile (Join-Path $Work "zip-check"))) { Fail "$ZipName has an entry outside its folder; nothing was installed." }
         if (-not (Test-ZipHasEngine $ZipFile)) { Fail "$ZipName has no ragon-serve.exe; nothing was installed." }
         $NodeExpect.Engine = $Signed[$ZipName]
-        if ($UseWsl) {
-            # The distribution's tarball, named in the signed sums and checked before it is imported.
-            if (-not $Assets.ContainsKey($WslTarballName)) { Fail "release $Tag carries no $WslTarballName; nothing was installed." }
-            if (-not $Signed.ContainsKey($WslTarballName)) { Fail "SHA256SUMS has no checksum for $WslTarballName; nothing was installed." }
-            $WslTarballFile = Get-Asset $WslTarballName
-            if ((Get-FileHash -Algorithm SHA256 -Path $WslTarballFile).Hash.ToLower() -ne $Signed[$WslTarballName]) {
-                Fail "$WslTarballName does not match its checksum in SHA256SUMS; nothing was installed."
-            }
-            $WslKept = Join-Path ([IO.Path]::GetTempPath()) ("ragon-wsl-" + [Guid]::NewGuid().ToString("N") + ".tar.gz")
-            [IO.File]::Move($WslTarballFile, $WslKept)
-            $WslTarballFile = $WslKept
-        }
         # Kept past the clean-up of $Work below: the node is placed after the sandbox step.
         $NodeEngineZip = Join-Path ([IO.Path]::GetTempPath()) ("ragon-engine-" + [Guid]::NewGuid().ToString("N") + ".zip")
         Move-Item -Force -Path $ZipFile -Destination $NodeEngineZip
@@ -2230,25 +2198,15 @@ if ($Role -eq "node") {
     Say ""
     Say "Installing the node under $($NodePaths.Root) (state under $($NodePaths.State))"
     try {
-        if ($UseWsl) {
-            $Imported = Invoke-WslImport $WslTarballFile $Wsl.ImportDir $Wsl.Config $Wsl.Gb $Wsl.Tools $WslHooks $Signed[$WslTarballName]
-            if ($Imported) { Say "WSL: the $WslDistro distribution is imported and answers." }
-            else { Say "WSL: the existing $WslDistro distribution was kept and answers." }
-        }
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
         if ($EngineArgs.Count -eq 0) { $EngineArgs = Get-DefaultEngineArgs $NodePaths.Models $Port }
-        $PairingV2 = Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml")
+        # "Add to my cluster" stands for the switch: the SSH setup is offered, and no setting is written.
+        $PairingV2 = $NodeKind -eq "join" -or (Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml"))
+        $NodeExpect.PluginMirror = $PluginMirrorInstalled
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $NodeWeb $PairingV2
-        if ($PluginMirrorInstalled -and (Test-Path -LiteralPath $NodePaths.Root)) {
-            $NodeMirrorStage = Join-Path $NodePaths.Root ".plugins-mirror.tar.zst.new"
-            $NodeMirrorDest = Join-Path $NodePaths.Root "plugins-mirror.tar.zst"
-            Copy-Item -Force -LiteralPath $PluginMirrorInstalled -Destination $NodeMirrorStage
-            Move-Item -Force -LiteralPath $NodeMirrorStage -Destination $NodeMirrorDest
-        }
     } finally {
         if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
         if ($NodeExpect.SidecarZip) { Remove-Item -Force -Path $NodeExpect.SidecarZip -ErrorAction SilentlyContinue }
-        if ($WslTarballFile) { Remove-Item -Force -Path $WslTarballFile -ErrorAction SilentlyContinue }
     }
     # The node's own copy: the firewall opens TCP 3100 for it alone, and the ragon on this shell's
     # PATH is the per-user client copy (the machine PATH reaches only new shells, never with -NoPath).
@@ -2267,9 +2225,19 @@ if ($Role -eq "node") {
         Say "Pairing: on the primary, ragon node add asks once for the password of $NodeJobAccount on this PC:"
         Say "  $script:NodeJobPassword"
         Say "  It is shown only now and stored nowhere. A new one: net user $NodeJobAccount * (elevated)."
-        $script:NodeJobPassword = ""
     } elseif (& $NodeHooks.UserExists $NodeJobAccount) {
         Say "Pairing: the account $NodeJobAccount was kept with its password; set a new one with net user $NodeJobAccount * (elevated) if you do not know it."
+    }
+    if ($NodeKind -eq "join") {
+        Say ""
+        $NodeKind = Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword $NodeHooks.SshControl $NodeJoinFile
+    } elseif (-not $NodeKind) {
+        Invoke-NodePairingRequest $PairingV2 $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword $NodeHooks.SshControl
+    }
+    $script:NodeJobPassword = ""
+    if ($NodeKind) {
+        try { Save-NodeInstallKind $NodeKindFile $NodeKind }
+        catch { Say "Could not save the answer in $NodeKindFile; the desktop app asks again." }
     }
     # C:\Ragon\bin stays on the machine PATH: the job account has no profile and its first pairing
     # login runs plain `ragon`. The machine PATH comes before the user's, so new shells here find

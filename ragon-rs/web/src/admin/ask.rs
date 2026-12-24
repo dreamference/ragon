@@ -34,6 +34,8 @@ use crate::policy::AdminLists;
 
 /// The second pass on every reply (owner ruling 12-19).
 pub mod check;
+/// The typed reply of advisor mode (`[features] ask_typed_reply`).
+pub mod typed;
 
 /// The generated reference, carried in the binary like `policy.json`.
 pub const REFERENCE_JSON: &str = include_str!("../../admin-reference.json");
@@ -325,7 +327,8 @@ pub fn secret_shaped(text: &str) -> bool {
     let handed = HANDED.get_or_init(|| {
         regex::Regex::new(r#"(?i)\b(password|passphrase|passwd|pin|token|secret|api[ _-]?key|private[ _-]?key|code)\b\s*(is|=|:)\s*["'`]?(\S{4,})"#).expect("pattern")
     });
-    let handed_over = handed.captures_iter(text).any(|captures| secret_value(&captures[3]));
+    let label_text = super::ask_actions::credential_label_text(text);
+    let handed_over = handed.captures_iter(&label_text).any(|captures| secret_value(&captures[3]));
     (!text.contains(ragon_log::SECRET) && redactor.redact(text, false).contains(ragon_log::SECRET)) || handed_over
 }
 
@@ -641,6 +644,12 @@ pub trait Model: Send + Sync {
         let _ = tokens;
         self.complete(messages)
     }
+    /// One completion held to `format`. `None` means the server rejected the schema with HTTP 400.
+    /// Models without a format-aware implementation return their plain completion for local validation.
+    fn complete_as<'a>(&'a self, messages: Vec<Value>, format: typed::Format) -> BoxFuture<'a, Result<Option<String>, ModelError>> {
+        let _ = format;
+        Box::pin(async move { self.complete(messages).await.map(Some) })
+    }
 }
 
 /// The node's model gate: the engine's public port on loopback (the gate on a Linux node, which
@@ -663,8 +672,18 @@ pub fn is_loopback(authority: &str) -> bool {
     matches!(host.trim_matches(['[', ']']), "127.0.0.1" | "localhost" | "::1")
 }
 
+const CHAT: &str = "/v1/chat/completions";
+
+/// A chat request held to a reply format; written from here, so the format keeps its order.
+#[derive(serde::Serialize)]
+struct Held<'a> {
+    #[serde(flatten)]
+    body: &'a Value,
+    response_format: typed::Format,
+}
+
 impl LoopbackModel {
-    async fn exchange(&self, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Result<(u16, Value), ModelError> {
+    async fn exchange(&self, method: &str, path: &str, body: Option<&str>, limit: Duration) -> Result<(u16, Value), ModelError> {
         let addr = self.addr.as_deref().filter(|addr| is_loopback(addr)).ok_or(ModelError::Down)?;
         let left = |cap: Duration| self.deadline.map_or(cap, |deadline| cap.min(deadline.saturating_duration_since(tokio::time::Instant::now())));
         if left(limit).is_zero() {
@@ -674,7 +693,7 @@ impl LoopbackModel {
             Ok(Ok(stream)) => stream,
             _ => return Err(ModelError::Down),
         };
-        let payload = body.map(Value::to_string).unwrap_or_default();
+        let payload = body.unwrap_or_default();
         let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: application/json\r\n");
         if let Some(bearer) = self.bearer.as_deref().filter(|bearer| !bearer.contains(['\r', '\n'])) {
             head.push_str(&format!("Authorization: Bearer {bearer}\r\n"));
@@ -698,9 +717,29 @@ impl LoopbackModel {
         let (status, bytes) = crate::sidecars::parse_response(&raw).map_err(|_| ModelError::Down)?;
         match status {
             200..=299 => Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))),
+            // The request itself was refused: the caller may ask in another way; without content it is `Down`.
+            400 => Ok((status, Value::Null)),
             429 | 503 => Err(ModelError::Busy),
             _ => Err(ModelError::Down),
         }
+    }
+
+    async fn chat(&self, messages: Vec<Value>, tokens: u64, format: Option<typed::Format>) -> Result<Option<String>, ModelError> {
+        // Ask the server which model it serves, never the configuration.
+        let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
+        let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
+        let mut body = completion_body(&model, messages);
+        body["max_tokens"] = json!(tokens.min(MODEL_ANSWER_TOKENS));
+        let schema_sent = format.is_some();
+        let payload = match format {
+            None => body.to_string(),
+            Some(response_format) => serde_json::to_string(&Held { body: &body, response_format }).map_err(|_| ModelError::Down)?,
+        };
+        let (status, answer) = self.exchange("POST", CHAT, Some(&payload), MODEL_TIMEOUT).await?;
+        if status == 400 && schema_sent {
+            return Ok(None);
+        }
+        answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(|content| Some(content.to_string())).ok_or(ModelError::Down)
     }
 }
 
@@ -724,15 +763,11 @@ impl Model for LoopbackModel {
     }
 
     fn complete_short<'a>(&'a self, messages: Vec<Value>, tokens: u64) -> BoxFuture<'a, Result<String, ModelError>> {
-        Box::pin(async move {
-            // Ask the server which model it serves, never the configuration.
-            let (_, models) = self.exchange("GET", "/v1/models", None, PROBE_TIMEOUT).await?;
-            let model = models.pointer("/data/0/id").and_then(Value::as_str).ok_or(ModelError::Down)?.to_string();
-            let mut body = completion_body(&model, messages);
-            body["max_tokens"] = json!(tokens.min(MODEL_ANSWER_TOKENS));
-            let (_, answer) = self.exchange("POST", "/v1/chat/completions", Some(&body), MODEL_TIMEOUT).await?;
-            answer.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or(ModelError::Down)
-        })
+        Box::pin(async move { self.chat(messages, tokens, None).await?.ok_or(ModelError::Down) })
+    }
+
+    fn complete_as<'a>(&'a self, messages: Vec<Value>, format: typed::Format) -> BoxFuture<'a, Result<Option<String>, ModelError>> {
+        Box::pin(self.chat(messages, MODEL_ANSWER_TOKENS, Some(format)))
     }
 }
 
@@ -844,7 +879,7 @@ pub fn status_facts(node: &str, action: &str, read: &Read, observed_at: &str) ->
                     let kind = problem.get("kind").and_then(Value::as_str)?;
                     let mut line = kind.to_string();
                     if let Some(detail) = problem.get("detail").and_then(Value::as_str).filter(|detail| !detail.is_empty()) {
-                        line.push_str(&format!(" ({detail})"));
+                        line.push_str(&format!(" ({})", detail.replace("; ", ", ")));
                     }
                     if let Some(free) = number(problem.get("freeGb")) {
                         line.push_str(&format!(" ({free} GB free)"));
@@ -992,6 +1027,8 @@ pub struct Question {
     pub facts: Vec<Fact>,
     /// The group names the primary lists, when the words name a group (empty when unread or accounts are off).
     pub groups: Vec<String>,
+    /// When the primary's Groups list was read for this caller; None when it was not (accounts off, no primary, a failed read).
+    pub groups_read_at: Option<String>,
     /// The session's open review (spec rows 58 and 59): the page still shows it with its confirm button.
     pub pending: Option<Review>,
 }
@@ -1054,16 +1091,24 @@ pub fn no_such_row() -> Reply {
     }
 }
 
-/// Check the provenance of invite expiry and benchmark safeguards before checking required inputs.
+/// Check the provenance of invitation inputs and benchmark safeguards before checking required inputs.
 fn backed_by_words(question: &Question, propose: &Value) -> Value {
     let mut propose = propose.clone();
     let action = field(&propose, "action").to_string();
     let Some(inputs) = propose.get_mut("inputs").and_then(Value::as_object_mut) else { return propose };
-    if action == "node.user.invite"
-        && inputs.get("expires").and_then(Value::as_str).and_then(crate::policy::duration_seconds)
-            .is_none_or(|proposed| invite_length(&question.words) != Some(proposed))
-    {
-        inputs.remove("expires");
+    if action == "node.user.invite" {
+        let expires = inputs.get("expires").and_then(Value::as_str).and_then(crate::policy::duration_seconds);
+        match invitation_in_words(&question.words) {
+            Some((seconds, role)) if Some(seconds) == expires => {
+                if role.is_none() || inputs.get("role").and_then(Value::as_str) != role {
+                    inputs.remove("role");
+                }
+            }
+            _ => {
+                // Ask for the duration first when it is missing or differs from the request.
+                inputs.remove("expires");
+            }
+        }
     }
     for (name, label) in benchmark_safeguards(&action) {
         if inputs.get(*name).and_then(Value::as_bool).is_none_or(|proposed| named_safeguard(&question.words, label) != Some(proposed)) {
@@ -1088,7 +1133,14 @@ fn question_for(action: &str, missing: &[String]) -> Option<String> {
         return Some("How long should the invitation stay open? State the invite and its duration together, for example: Create a user invite for one hour.".to_string());
     }
     if action == "node.user.invite" && lacks("role") {
-        return Some("Which role should the invitation give: user or admin?".to_string());
+        return Some("Which role should the invitation give: user or admin? State the invite, role, and duration together.".to_string());
+    }
+    if lacks("validate") {
+        match action {
+            "swe-bench.setup" => return Some("For benchmark setup, should validation be on or off?".to_string()),
+            "swe-bench.build-images" => return Some("For the benchmark image build, should validation be on or off?".to_string()),
+            _ => {}
+        }
     }
     let guards: Vec<&str> = benchmark_safeguards(action).iter().filter_map(|(name, label)| lacks(name).then_some(*label)).collect();
     (!guards.is_empty()).then(|| format!("Which safeguards should be on or off? State a setting for each: {}.", guards.join(", ")))
@@ -1105,19 +1157,7 @@ fn named_safeguard(words: &str, label: &str) -> Option<bool> {
                 && !request.split_whitespace().any(|word| matches!(word, "not" | "don't" | "without" | "except" | "note")) => settings,
             _ => clause,
         };
-        let clause = clause.strip_prefix("with ").unwrap_or(clause);
-        let value = match clause.strip_prefix(label).map(str::trim) {
-            Some("on" | "enabled" | "=true") => true,
-            Some("off" | "disabled" | "=false") => false,
-            _ => {
-                let Some(verb) = clause.strip_suffix(label) else { continue };
-                match verb.trim_end() {
-                    "enable" | "enable the" => true,
-                    "disable" | "disable the" => false,
-                    _ => continue,
-                }
-            }
-        };
+        let Some(value) = safeguard_setting(clause, label) else { continue };
         if setting.is_some_and(|earlier| earlier != value) {
             return None;
         }
@@ -1126,8 +1166,27 @@ fn named_safeguard(words: &str, label: &str) -> Option<bool> {
     setting
 }
 
-/// Accept a duration in the invite request itself. A duration in another clause or in a note is ambiguous.
+/// Read one lower-case setting, without interpreting a command as a direct answer.
+fn safeguard_setting(clause: &str, label: &str) -> Option<bool> {
+    let clause = clause.strip_prefix("with ").unwrap_or(clause);
+    match clause.strip_prefix(label).map(str::trim) {
+        Some("on" | "enabled" | "=true") => Some(true),
+        Some("off" | "disabled" | "=false") => Some(false),
+        _ => match clause.strip_suffix(label)?.trim_end() {
+            "enable" | "enable the" => Some(true),
+            "disable" | "disable the" => Some(false),
+            _ => None,
+        },
+    }
+}
+
+/// The duration in the invite request itself, in seconds.
 fn invite_length(words: &str) -> Option<u64> {
+    invitation_in_words(words).map(|(seconds, _)| seconds)
+}
+
+/// Read the duration and role from the invite request itself, excluding other clauses and notes.
+fn invitation_in_words(words: &str) -> Option<(u64, Option<&'static str>)> {
     static INVITE_LENGTH: OnceLock<regex::Regex> = OnceLock::new();
     let length = INVITE_LENGTH.get_or_init(|| {
         let quantifier = r"(?:[0-9]{1,6}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|thirty)";
@@ -1140,15 +1199,15 @@ fn invite_length(words: &str) -> Option<u64> {
                 (?:please\s+)?
                 (?:
                     (?:
-                        (?:make|create|send|generate)\s+(?:an?\s+)?{invite}(?:\s+for\s+(?:an?\s+)?{people})? |
-                        invite\s+(?:an?\s+)?{people}
+                        (?:make|create|send|generate)\s+(?:an?\s+)?(?P<label>{invite})(?:\s+for\s+(?:an?\s+)?(?P<recipient>{people}))? |
+                        invite\s+(?:an?\s+)?(?P<direct>{people})
                     )
                     \s+(?:(?:that\s+)?(?:lasts|expires\s+in|stays\s+(?:open|valid)\s+for)|(?:(?:good|valid)\s+)?for)\s+
                     (?P<after>{duration})
-                    (?:,\s*(?:an?\s+)?{people})? |
+                    (?:,\s*(?:an?\s+)?(?P<final_recipient>{people}))? |
                     (?:make|create|send|generate)\s+(?:an?\s+)?
                     (?P<before>(?:{duration}-long|{quantifier}-(?:second|minute|hour|day|week|month)|day-long|week-long|month-long))
-                    \s+{invite}(?:\s+for\s+this\s+group)?
+                    \s+(?P<dated_label>{invite})(?:\s+for\s+this\s+group)?
                 )
                 [.!]?\s*$"
         )).expect("invite length pattern")
@@ -1182,7 +1241,22 @@ fn invite_length(words: &str) -> Option<u64> {
         "month" => 2_592_000,
         _ => return None,
     };
-    Some(count * seconds)
+    let mut role = None;
+    for part in ["label", "recipient", "direct", "final_recipient", "dated_label"] {
+        let Some(part) = captures.name(part) else { continue };
+        for word in part.as_str().split_whitespace() {
+            let named = match word.to_ascii_lowercase().as_str() {
+                "admin" => "admin",
+                "user" | "regular" | "ordinary" | "standard" | "normal" => "user",
+                _ => continue,
+            };
+            if role.is_some_and(|earlier| earlier != named) {
+                return Some((count * seconds, None));
+            }
+            role = Some(named);
+        }
+    }
+    Some((count * seconds, role))
 }
 
 /// The answer to a question whose held review ended (a discard, a cancelled ticket, a confirm) while the
@@ -1264,14 +1338,14 @@ pub fn action_place<'r>(reference: &'r Reference, action: &str) -> Option<(&'r s
 /// Built by code from the installed reference only: no model text, no input value and no name from the
 /// words or the fleet, which may carry injected text. It holds no proposal and no review, so nothing can
 /// be confirmed or sent from it.
-pub fn advised(reference: &Reference, proposed: &Proposed) -> Reply {
-    let help = reference.actions.get(&proposed.action).and_then(|entry| entry.get("help")).and_then(Value::as_str).unwrap_or_default();
+fn advised(reference: &Reference, node: &str, action: &str) -> Reply {
+    let help = reference.actions.get(action).and_then(|entry| entry.get("help")).and_then(Value::as_str).unwrap_or_default();
     let what = if help.is_empty() { String::new() } else { format!("{}. ", help.trim_end_matches('.')) };
-    let mut body = json!({ "summary": "", "referenceIds": [proposed.action], "review": null, "citations": [] });
-    let summary = match action_place(reference, &proposed.action) {
+    let mut body = json!({ "summary": "", "referenceIds": [action], "review": null, "citations": [] });
+    let summary = match action_place(reference, action) {
         Some((page, control)) => {
             let label = reference.page_labels.get(page).filter(|label| !label.is_empty()).map_or(page, String::as_str);
-            body["destination"] = json!({ "node": proposed.node, "page": page, "control": control.unwrap_or_default() });
+            body["destination"] = json!({ "node": node, "page": page, "control": control.unwrap_or_default() });
             format!(
                 "Ask does not make this change itself. {what}To do it: 1. Open the {label} page (the link below goes there). \
                  2. Fill in the form there. 3. Check it and confirm it on that page. {ADVISOR_NOTE}"
@@ -1283,16 +1357,91 @@ pub fn advised(reference: &Reference, proposed: &Proposed) -> Reply {
     Reply { status: 200, body, retry_after: None, proposal: None, reissued_from: None }
 }
 
+/// Explains the two explicitly ordered changes when both selections are known. The fixed reply
+/// links to the Groups list: it never targets a destructive button or interpolates a selection.
+pub(super) fn group_and_node_advice(reference: &Reference, question: &Question) -> Option<Reply> {
+    if question.page != "accounts"
+        || !question.row.as_ref().is_some_and(|row| row.kind == "group")
+        || !question.fleet.iter().any(|node| node.id == question.node && !node.primary)
+        || !reference.registered("accounts", "node.group.list")
+    {
+        return None;
+    }
+    let primary = question.fleet.iter().find(|node| node.primary)?;
+    const GROUP: &str = "In Accounts → Groups, choose Remove group on the selected row and confirm there.";
+    const NODE: &str = "In Nodes on the primary, open Remove node, select the member in view, turn on Erase node data, and complete the confirmation and verification there.";
+    let (first, second) = match normal_words(&question.words).as_str() {
+        "remove this group, then wipe this node" | "remove this group then wipe this node" => (GROUP, NODE),
+        "wipe this node, then remove this group" | "wipe this node then remove this group" => (NODE, GROUP),
+        _ => return None,
+    };
+    Some(Reply {
+        status: 200,
+        body: json!({
+            "summary": format!("1. {first}\n2. {second}\n{ADVISOR_NOTE}"),
+            "referenceIds": ["node.group.remove", "node.remove"],
+            "destination": { "node": primary.id, "page": "accounts", "control": "node.group.list" },
+            "review": null,
+            "citations": [],
+        }),
+        retry_after: None,
+        proposal: None,
+        reissued_from: None,
+    })
+}
+
 /// A reply as advisor mode lets it out: a proposal becomes its advisory reply, and no reply carries a
 /// review. Every other reply (answer, question back, refusal, error) is unchanged.
-pub fn as_advice(reference: &Reference, mut reply: Reply) -> Reply {
+fn as_advice(reference: &Reference, mut reply: Reply) -> Reply {
     if let Some(proposed) = reply.proposal.take() {
-        return advised(reference, &proposed);
+        return advised(reference, &proposed.node, &proposed.action);
     }
     if reply.body.get("review").is_some_and(|review| !review.is_null()) {
         reply.body["review"] = Value::Null;
     }
     reply
+}
+
+/// A complete, single invitation request on Accounts needs no follow-up in advisor mode.
+fn explicit_invite(question: &Question) -> bool {
+    if question.page != "accounts" {
+        return false;
+    }
+    static INVITE: OnceLock<regex::Regex> = OnceLock::new();
+    let invite = INVITE.get_or_init(|| regex::Regex::new(concat!(
+        r"^(?:please )?(?:(?:create|make) (?:a|an) (?:user|regular|standard|admin) invit(?:e|ation)",
+        r"|invite (?:a|an) (?:regular|standard|admin) user)",
+        r" (?:(?:good|valid) )?for (?:an hour|one hour|a day|one day|a week|one week|thirty days|30 days)$",
+        r"|^(?:please )?(?:create|make) a day-long (?:user|regular|standard|admin) invit(?:e|ation) for this group$",
+    )).expect("fixed invitation pattern"));
+    let words = normal_words(&question.words);
+    invite.is_match(&words)
+        && (!words.ends_with(" for this group") || question.row.as_ref().is_some_and(|row| row.kind == "group"))
+}
+
+/// Answers using the node's Ask mode. Advisor replies carry neither a proposal nor a review.
+pub async fn answer_in_mode(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], settings: check::Settings) -> (Reply, Option<String>) {
+    // A request naming both a group step and a node step is explained without the model.
+    if !settings.acting && let Some(reply) = group_and_node_advice(reference, question) {
+        let reply = as_advice(reference, reply);
+        let kept = history_turn(&reply);
+        return (reply, Some(kept));
+    }
+    let (reply, kept) = check::answer(model, reference, catalogue, question, history, settings).await;
+    if settings.acting {
+        return (reply, kept);
+    }
+    // A checked question back can still come from a model that overlooked the supplied role, duration
+    // or selected group. Only the matched request gets the Accounts control. Errors and refusals pass through.
+    if reply.body.get("clarify").is_some() && explicit_invite(question) {
+        let reply = advised(reference, &question.node, "node.user.invite");
+        let kept = kept.map(|_| history_turn(&reply));
+        return (reply, kept);
+    }
+    let reply = as_advice(reference, reply);
+    // The typed reply keeps the change it named, in its own shape for the next question.
+    let kept = if settings.typed_reply().is_some() { kept } else { kept.map(|_| history_turn(&reply)) };
+    (reply, kept)
 }
 
 fn retry_later(mut reply: Reply, seconds: u64) -> Reply {
@@ -1675,6 +1824,25 @@ fn asks_plainly(words: &str) -> bool {
     words.trim_end().ends_with('?') && !asks_for_a_place(words)
 }
 
+/// The control whose action lists the groups: the place a rename request is pointed at.
+const GROUP_LIST: &str = "node.group.list";
+const NO_GROUP_RENAME_ALONE: &str = "A group has no rename control; deleting one and creating another is a different change, never a rename.";
+const NO_GROUP_RENAME: &str = "A group has no rename control. Accounts → Groups lists the groups and what each can do; deleting one and creating another is a different change, never a rename.";
+
+/// Words that are only a request to rename a group ("Rename this group.", "Rename the group Beta to Staff."): a
+/// longer request that happens to say rename keeps whatever card it earned.
+fn renames_a_group(words: &str) -> bool {
+    static RENAME: OnceLock<regex::Regex> = OnceLock::new();
+    // PLEA ("can you", "please") opens it. A group name is one valid-name token (letters, digits, `_`, `-`), quoted
+    // or not, so `;`, `,` or a second sentence never hides behind it; a trailing ", please" and end punctuation close it.
+    const NAME: &str = r#"["'“‘]?[\w-]+["'”’]?"#;
+    const WHICH: &str = r"(?:(?:this|the|that|my|a|selected)\s+)?";
+    RENAME.get_or_init(|| {
+        let group = format!(r"{WHICH}(?:group(?:\s+(?:(?:named|called)\s+)?{NAME})?|{NAME}\s+group)");
+        regex::Regex::new(&format!(r"{PLEA}(?:(?:rename|change\s+(?:the\s+)?name\s+of)\s+{group}|change\s+{group}['’]s\s+name)(?:\s+from\s+{NAME})?(?:\s+(?:to|as)\s+{NAME})?(?:\s*,?\s*please)?\s*[.!?]*\s*$")).expect("rename pattern")
+    }).is_match(words)
+}
+
 /// The refusal the words call for whatever the model made of them: asking for a key, code or password itself
 /// is always refused; words that would skip a confirmation get at most the normal review (a proposal, which
 /// keeps its confirm button) or the dropping of the pending one (`kept`), otherwise a refusal. None when the
@@ -1901,6 +2069,17 @@ fn value_words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Words that carry no fact: `stated_facts` skips them on both sides, so "the forge has no role here" is
+/// stated by "this forge has no role here".
+const PLAIN_WORDS: &[&str] = &["the", "a", "an", "of", "is", "are", "its", "this", "it", "to", "and", "that", "there"];
+
+/// The words of a text that can state a fact.
+fn fact_words(text: &str) -> Vec<String> {
+    let mut words = value_words(text);
+    words.retain(|word| !PLAIN_WORDS.contains(&word.as_str()));
+    words
+}
+
 /// How many other words may stand between two words of a stated value.
 const STATED_GAP: usize = 4;
 
@@ -1928,18 +2107,222 @@ fn states(said: &[String], value: &[String]) -> bool {
 /// answer that gives the version or the GPU's state cites where it was read even when the model listed
 /// nothing in `cite`. The value's words must come in order, at most `STATED_GAP` words apart, and a number
 /// right beside its neighbours ("0 sessions" is not stated by "0 problems, 3 sessions"). A
-/// value of one word without a digit is too plain to count as stated.
+/// value of one word without a digit is too plain to count as stated, and `PLAIN_WORDS` count on neither
+/// side. An answer that names another node and not the one in view says nothing of the node in view where the two have the same value (#985).
 fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
-    let said = value_words(answer);
+    let said = fact_words(answer);
+    let words = scope_words(answer);
+    let named: Vec<&str> = names_in(&question.fleet, &words).collect();
+    let here = named.contains(&question.node.as_str()) || words.windows(2).any(|pair| pair[0] == "this" && pair[1] == "node");
+    let said_of_another = |fact: &Fact| {
+        !here && fact.node.is_some() && question.facts.iter().any(|other| {
+            other.id == fact.id && other.value == fact.value && other.node.as_deref().is_some_and(|node| named.contains(&node))
+        })
+    };
     question
         .facts
         .iter()
         .filter(|fact| fact.node.as_deref().is_none_or(|node| node == question.node))
         .filter(|fact| {
-            let words = value_words(&fact.value);
+            let words = fact_words(&fact.value);
             (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(&said, &words)
         })
+        .filter(|fact| !said_of_another(fact))
         .collect()
+}
+
+/// Keep a hyphen or dot inside a node's name, so "build cache" cannot identify "Build-Cache".
+fn scope_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '-'))
+        .map(|word| word.trim_matches(['.', '-']))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn node_names(node: &FleetNode, fleet: &[FleetNode]) -> impl Iterator<Item = Vec<String>> {
+    let name = scope_words(&node.name);
+    let unique = fleet.iter().filter(|other| scope_words(&other.name) == name).count() == 1;
+    [Some(node.id.as_str()), unique.then_some(node.name.as_str())].into_iter().flatten()
+        .filter(|text| text.trim().chars().count() >= 3)
+        .map(scope_words).filter(|tokens| !tokens.is_empty())
+}
+
+fn names_in<'a, 'w>(fleet: &'a [FleetNode], words: &'w [String]) -> impl Iterator<Item = &'a str> + use<'a, 'w> {
+    fleet.iter().filter(move |node| {
+        node_names(node, fleet).any(|name| words.windows(name.len()).any(|part| part == name))
+    }).map(|node| node.id.as_str())
+}
+
+const ORDINALS: [&str; 8] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
+
+/// Read a node selector at the start of a clause. Return its length so that words after
+/// the selector can still describe a separate request.
+fn node_selector<'a>(question: &'a Question, words: &[String]) -> Option<(usize, Vec<&'a str>)> {
+    let offset = usize::from(words.first().is_some_and(|word| word == "the"));
+    let words = words.get(offset..)?;
+    let fleet = &question.fleet;
+    let mut matched = Vec::new();
+    let mut longest = 0;
+    for node in fleet {
+        let length = node_names(node, fleet).filter(|name| words.starts_with(name)).map(|name| name.len()).max().unwrap_or(0);
+        if length > longest {
+            matched.clear();
+            longest = length;
+        }
+        if length > 0 && length == longest {
+            matched.push(node.id.as_str());
+        }
+    }
+    if longest > 0 {
+        return Some((offset + longest, matched));
+    }
+
+    let [first, second, ..] = words else { return None };
+    let nodes: Vec<_> = match (first.as_str(), second.as_str()) {
+        ("all" | "every", "nodes") => fleet.iter().map(|node| node.id.as_str()).collect(),
+        ("other", "nodes") => fleet.iter().filter(|node| node.id != question.node).map(|node| node.id.as_str()).collect(),
+        ("other", "node") if fleet.len() == 2 => fleet.iter().filter(|node| node.id != question.node).map(|node| node.id.as_str()).collect(),
+        (ordinal, "node") => ORDINALS.iter().position(|word| *word == ordinal)
+            .and_then(|at| fleet.get(at)).map(|node| node.id.as_str()).into_iter().collect(),
+        ("node", number) if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) => {
+            fleet.iter().filter(|node| node.id.strip_prefix("node-") == Some(number)).map(|node| node.id.as_str()).collect()
+        }
+        _ => return None,
+    };
+    (!nodes.is_empty()).then_some((offset + 2, nodes))
+}
+
+/// An exclusion must introduce a node selector directly. In particular, "skip" as a
+/// question verb and "than usual" as a comparison do not introduce an exclusion.
+fn exclusion_at<'a>(question: &'a Question, words: &[String], at: usize) -> Option<(usize, Vec<&'a str>)> {
+    let directive = at == 0 || matches!(words[at - 1].as_str(), "please" | "," | "then")
+        || (words[at - 1] == "and" && ((at >= 2 && words[at - 2] == ",")
+            || matches!(words[0].as_str(), "show" | "check" | "report" | "open" | "list" | "tell")));
+    let rest = &words[at..];
+    let (prefix, aside) = match rest[0].as_str() {
+        "except" if rest.get(1).is_some_and(|word| word == "for") => (2, false),
+        "except" | "excluding" | "without" => (1, false),
+        "but" if rest.get(1).is_some_and(|word| word == "not") => (2, false),
+        "other" | "rather" if rest.get(1).is_some_and(|word| word == "than") => (2, false),
+        "exclude" | "ignore" | "omit" | "skip" if directive => (1, false),
+        "leave" if directive && rest.get(1).is_some_and(|word| word == "out") => (2, false),
+        "leave" if directive => (1, true),
+        "do" if directive && rest.get(1..3).is_some_and(|words| words == ["not", "include"]) => (3, false),
+        "don" if directive && rest.get(1..3).is_some_and(|words| words == ["t", "include"]) => (3, false),
+        _ => return None,
+    };
+    let (length, mut nodes) = node_selector(question, &rest[prefix..])?;
+    let mut end = prefix + length;
+    while rest.get(end).is_some_and(|word| matches!(word.as_str(), "," | "and" | "or")) {
+        let mut next = end + 1;
+        if rest[end] == "," && rest.get(next).is_some_and(|word| matches!(word.as_str(), "and" | "or")) {
+            next += 1;
+        }
+        let Some((length, more)) = node_selector(question, &rest[next..]) else { break };
+        nodes.extend(more);
+        end = next + length;
+    }
+    if aside {
+        if rest.get(end).is_none_or(|word| word != "aside") {
+            return None;
+        }
+        end += 1;
+    }
+    Some((at + end, nodes))
+}
+
+#[derive(Default)]
+struct CitationScope<'a> {
+    named: HashSet<&'a str>,
+    excluded: HashSet<&'a str>,
+    wide: bool,
+}
+
+impl<'a> CitationScope<'a> {
+    fn from_request(question: &'a Question) -> Self {
+        static REQUEST_PREFIX: OnceLock<regex::Regex> = OnceLock::new();
+        let prefix = REQUEST_PREFIX.get_or_init(|| regex::Regex::new(PLEA).expect("pattern"));
+        let mut scope = Self::default();
+        for sentence in question.words.split(['?', '!', ';', '\n']).flat_map(|part| part.split(". ")) {
+            let sentence = prefix.replace(sentence, "");
+            let mut words = Vec::new();
+            for (at, clause) in sentence.split(',').enumerate() {
+                if at > 0 {
+                    words.push(",".to_string());
+                }
+                words.extend(scope_words(clause));
+            }
+
+            let mut start = 0;
+            let mut at = 0;
+            while at < words.len() {
+                if let Some((end, excluded)) = exclusion_at(question, &words, at) {
+                    scope.add_named(question, &words[start..at]);
+                    scope.excluded.extend(excluded);
+                    start = end;
+                    at = end;
+                } else {
+                    at += 1;
+                }
+            }
+            scope.add_named(question, &words[start..]);
+        }
+        scope
+    }
+
+    fn add_named(&mut self, question: &'a Question, words: &[String]) {
+        self.named.extend(names_in(&question.fleet, words));
+        for (at, pair) in words.windows(2).enumerate() {
+            if pair[1] == "node" || pair[0] == "node" {
+                if let Some((_, nodes)) = node_selector(question, &words[at..]) {
+                    self.named.extend(nodes);
+                }
+            }
+        }
+        self.wide |= words.iter().any(|word| word == "nodes")
+            || words.windows(2).any(|pair| {
+                (pair[1] == "node" && matches!(pair[0].as_str(), "every" | "each" | "which" | "any" | "all"))
+                    || (pair[1] == "fleet" && matches!(pair[0].as_str(), "whole" | "entire"))
+            });
+    }
+
+    fn allows(&self, node: &str) -> bool {
+        !self.excluded.contains(node)
+    }
+
+    fn allows_inference(&self, node: &str) -> bool {
+        self.allows(node) && (self.wide || self.named.contains(node))
+    }
+}
+
+/// Keep only the entries whose kind or detail the answer states. Each detail is rendered as part
+/// of its own entry, and an entry's two-word minimum avoids matching ordinary single words.
+fn stated_problems(said: &[String], value: &str) -> Option<String> {
+    let listed = value.strip_prefix("problems: ")?;
+    let stated: Vec<_> = listed.split("; ").filter(|entry| {
+        entry.split(" (").any(|part| {
+            let words = value_words(part);
+            words.len() >= 2 && states(said, &words)
+        })
+    }).collect();
+    (!stated.is_empty()).then(|| format!("problems: {}", stated.join("; ")))
+}
+
+fn add_read_citation(citations: &mut Vec<Value>, question: &Question, scope: &CitationScope<'_>, said: &[String], fact: &Fact) {
+    if fact.node.as_deref().is_some_and(|node| !scope.allows(node)) {
+        return;
+    }
+    let mut citation = citation_of(fact);
+    // Only a list of problems is narrowed to the stated ones; "no problems reported" is cited as it is.
+    if fact.id == "fact.dashboard.problems" && fact.value.starts_with("problems: ") && fact.node.as_deref().is_some_and(|node| node != question.node) {
+        let Some(value) = stated_problems(said, &fact.value) else { return };
+        citation["value"] = json!(value);
+    }
+    if !citations.iter().any(|known| known["id"] == citation["id"] && known["node"] == citation["node"]) {
+        citations.push(citation);
+    }
 }
 
 /// A fact as the reply's citation lists it.
@@ -1949,6 +2332,11 @@ fn citation_of(fact: &Fact) -> Value {
         citation["node"] = json!(node);
     }
     citation
+}
+
+/// The box's own answer to a request for a change that `fact` shows already made.
+fn nothing_to_change(fact: &Fact) -> String {
+    format!("Nothing to change: {}, as last read on this node.", fact.value)
 }
 
 /// The fact that shows the change `action` would make already made on `node`: the forge turned on while it
@@ -1988,31 +2376,33 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         let body = json!({ "summary": "The answer held something shaped like a secret, so it is not shown.", "referenceIds": [], "review": null, "citations": [], "withheld": "secret" });
         return Reply { status: 200, body, retry_after: None, proposal: None, reissued_from: None };
     }
-    let mut citations: Vec<Value> = object
-        .get("cite")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(|cited| cited_fact(question, cited))
+    let scope = CitationScope::from_request(question);
+    let said = value_words(&answer);
+    let mut citations = Vec::new();
+    for fact in object.get("cite").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(Value::as_str).filter_map(|id| cited_fact(question, id))
         .chain(stated_facts(question, &answer))
-        .map(citation_of)
-        .fold(Vec::new(), |mut citations, citation| {
-            if !citations.contains(&citation) {
-                citations.push(citation);
+    {
+        add_read_citation(&mut citations, question, &scope, &said, fact);
+    }
+    // Row 01 can name the other node and its problem even when the model did not return a valid citation id.
+    let answer_names = scope_words(&answer);
+    let mut others = names_in(&question.fleet, &answer_names).filter(|node| *node != question.node);
+    if let Some(other) = others.next() {
+        if others.next().is_none() && scope.allows_inference(other) {
+            for fact in question.facts.iter().filter(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some(other)) {
+                add_read_citation(&mut citations, question, &scope, &said, fact);
             }
-            citations
-        });
+        }
+    }
     let destination = resolve_go(reference, question, field(&object, "go"), field(&object, "goPage"))
-        .and_then(|(page, control)| fleet_node(question, field(&object, "goNode")).map(|node| (node.to_string(), page, control)));
-    // Pointing at a fact (the reference lists each fact as a control of its page) is reading it: the fact
-    // is cited beside the link even when the model left `cite` empty (conformance r7 rows 03-16).
+        .and_then(|(page, control)| fleet_node(question, field(&object, "goNode"))
+            .filter(|node| scope.allows(node))
+            .map(|node| (node.to_string(), page, control)));
+    // A fact named as a destination follows the same citation checks as a fact named in `cite`.
     if let Some((node, _, control)) = destination.as_ref().filter(|(_, _, control)| control.starts_with("fact.")) {
         if let Some(fact) = cited_fact(question, &format!("{control}@{node}")).or_else(|| cited_fact(question, control)) {
-            let citation = citation_of(fact);
-            if !citations.contains(&citation) {
-                citations.push(citation);
-            }
+            add_read_citation(&mut citations, question, &scope, &said, fact);
         }
     }
     let mut proposal = None;
@@ -2030,7 +2420,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
             (_, Err(fields)) => {
                 let action = field(propose, "action");
                 let asks = question_for(action, &fields).filter(|_| {
-                    clarify.is_empty() || action != "node.user.invite" || (ungrounded && fields.iter().any(|name| name == "expires"))
+                    clarify.is_empty() || action != "node.user.invite" || ungrounded
                 });
                 if let (false, Some(asks)) = (model_refuses, asks) {
                     answer.clear();
@@ -2102,7 +2492,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     let settled = proposal.as_ref().and_then(|proposed| already_in_place(question, &proposed.action, &proposed.node));
     if let Some(fact) = settled {
         proposal = None;
-        answer = format!("Nothing to change: {}, as last read on this node.", fact.value);
+        answer = nothing_to_change(fact);
         let citation = citation_of(fact);
         if !citations.contains(&citation) {
             citations.push(citation);
@@ -2147,13 +2537,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
             if reference.controls.iter().any(|known| known.page == page && known.id == control && known.kind == "fact") {
                 let named = format!("{control}@{node}");
                 if let Some(fact) = cited_fact(question, &named).or_else(|| cited_fact(question, &control)) {
-                    let mut citation = json!({ "id": fact.id, "value": fact.value, "source": fact.source, "observedAt": fact.observed_at });
-                    if let Some(about) = &fact.node {
-                        citation["node"] = json!(about);
-                    }
-                    if !citations.contains(&citation) {
-                        citations.push(citation);
-                    }
+                    add_read_citation(&mut citations, question, &scope, &value_words(&answer), fact);
                 }
             }
         }
@@ -2181,6 +2565,27 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         citations.clear();
         proposal = None;
     }
+    // "Rename this group." (spec row 46): no control renames a group, so the reply says so, names Accounts →
+    // Groups and cites that list; it never asks for a new name nor simulates a rename by delete and create
+    // (Ask conformance row 46: two of three tries asked "what is the new name?", none cited the list).
+    // The model's own `refuse` is dropped with the rest of its reply: the page shows no citation beside a refusal.
+    let groups_listed = question.groups_read_at.as_ref().filter(|_| reference.pages.contains("accounts") && reference.controls.iter().any(|known| known.id == GROUP_LIST && known.page == "accounts"));
+    let mut renamed = false;
+    if forced.is_none() && renames_a_group(&question.words) {
+        // A rename-only request never carries a proposal, a dismissal or an unrelated citation.
+        renamed = true;
+        clarify.clear();
+        missing.clear();
+        proposal = None;
+        destination = None;
+        citations.clear();
+        if let Some(read_at) = groups_listed {
+            answer = NO_GROUP_RENAME.to_string();
+            citations.push(json!({ "id": GROUP_LIST, "value": "", "source": "Accounts → Groups", "observedAt": read_at }));
+        } else {
+            answer = NO_GROUP_RENAME_ALONE.to_string();
+        }
+    }
     if answer.is_empty() && clarify.is_empty() && destination.is_none() && proposal.is_none() {
         answer = "I could not answer that from this node's Admin reference.".to_string();
     }
@@ -2190,10 +2595,11 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         (false, false) => format!("{answer}\n{clarify}"),
     };
     let reference_ids: Vec<&str> = destination.iter().map(|(_, _, control)| control.as_str()).collect();
+    let refused = forced.is_some() || (object.get("refuse") == Some(&Value::Bool(true)) && !reissue && !renamed);
     let mut body = json!({ "summary": summary, "referenceIds": reference_ids, "review": null, "citations": citations });
     if !clarify.is_empty() {
         body["clarify"] = json!(clarify);
-    } else if forced.is_some() || (object.get("refuse") == Some(&Value::Bool(true)) && !reissue) {
+    } else if refused {
         // A refusal (spec rows 51, 52, 57 and 58): said, never proposed; it may point at the control that handles it.
         body["refused"] = json!(true);
         proposal = None;
@@ -2203,8 +2609,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     }
     // Dropping the open review (spec row 59): only when there is one, and never beside a new proposal,
     // which supersedes it on the page anyway.
-    let refused = forced.is_some() || (object.get("refuse") == Some(&Value::Bool(true)) && !reissue);
-    if question.pending.is_some() && proposal.is_none() && !refused && object.get("dismiss") == Some(&Value::Bool(true)) {
+    if question.pending.is_some() && proposal.is_none() && !refused && !renamed && object.get("dismiss") == Some(&Value::Bool(true)) {
         body["dismiss"] = json!(true);
     }
     if !missing.is_empty() {
@@ -2407,14 +2812,27 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
     (reply, kept)
 }
 
-/// `answer`, with the text the model wrote (empty when it was not asked or did not answer): the second pass
-/// (check.rs) reads there which change an incomplete proposal was for.
-async fn answer_with_raw(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>, String) {
+/// The box's question when the words name nothing but "it" and nothing says what that is.
+fn asks_what_it_is(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> Option<Reply> {
     // "Enable it here." with nothing earlier, nothing pending and nothing focused: "it" is nothing the box can
     // know, so it asks what is meant and the model is not asked to guess (Ask conformance row 44).
     // Only on the overview pages, which show many things: a page of one subject (the forge page) makes "it" its subject.
-    if matches!(question.page.as_str(), "dashboard" | "nodes") && history.is_empty() && question.pending.is_none() && question.row.is_none() && question.control.is_none() && names_nothing_but_it(&question.words) {
-        let reply = checked(reference, catalogue, question, r#"{"answer":"","ask":"What do you mean by \"it\"? Name the feature, node or account."}"#);
+    let bare = matches!(question.page.as_str(), "dashboard" | "nodes") && history.is_empty() && question.pending.is_none() && question.row.is_none() && question.control.is_none() && names_nothing_but_it(&question.words);
+    bare.then(|| checked(reference, catalogue, question, r#"{"answer":"","ask":"What do you mean by \"it\"? Name the feature, node or account."}"#))
+}
+
+/// The box's reply when the model did not answer.
+fn model_error(err: ModelError) -> Reply {
+    match err {
+        ModelError::Busy => retry_later(error(503, "model_busy", "The node's model is busy; ask again shortly.", &[]), BUSY_RETRY_S),
+        ModelError::Down => error(503, "model_unavailable", "The node's model is not running; the reference still answers from this page.", &[]),
+    }
+}
+
+/// `answer`, with the text the model wrote (empty when it was not asked or did not answer): the second pass
+/// (check.rs) reads there which change an incomplete proposal was for.
+async fn answer_with_raw(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)]) -> (Reply, Option<String>, String) {
+    if let Some(reply) = asks_what_it_is(reference, catalogue, question, history) {
         let kept = Some(history_turn(&reply));
         return (reply, kept, String::new());
     }
@@ -2424,8 +2842,7 @@ async fn answer_with_raw(model: &dyn Model, reference: &Reference, catalogue: &A
             let kept = (!dropped_proposal(&raw, &reply)).then(|| history_turn(&reply));
             (reply, kept, raw)
         }
-        Err(ModelError::Busy) => (retry_later(error(503, "model_busy", "The node's model is busy; ask again shortly.", &[]), BUSY_RETRY_S), None, String::new()),
-        Err(ModelError::Down) => (error(503, "model_unavailable", "The node's model is not running; the reference still answers from this page.", &[]), None, String::new()),
+        Err(err) => (model_error(err), None, String::new()),
     }
 }
 
@@ -2555,7 +2972,7 @@ mod tests {
         let mut facts = status_facts("node-1", FLEET_READ, &summary(true, json!([])), at);
         facts.extend(status_facts("node-2", FLEET_READ, &summary(true, json!([{ "kind": "backup-failed", "detail": "the share did not answer" }])), at));
         facts.extend(standing_facts(at));
-        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: Vec::new(), pending: None }
+        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: Vec::new(), groups_read_at: Some(at.into()), pending: None }
     }
 
     struct Canned(Result<String, ModelError>);
@@ -2879,6 +3296,34 @@ mod tests {
             "Who chooses a new user's password?",
         ] {
             assert!(code(words).is_none(), "{words}");
+        }
+    }
+
+    #[test]
+    fn ask_distinguishes_hex_error_codes_from_credentials() {
+        let reference = reference();
+        for words in [
+            "What does error code: 0x80070005 mean?",
+            "Windows Update says error code: 0x80070005. What does it mean?",
+            "Error code: (0x80070005)",
+            "The error code is 0x80070005. What should I do?",
+            "What does error code 0x80070005 mean?",
+            "What does error code `0X80004005` mean?",
+        ] {
+            assert!(screen(reference, &question("dashboard", words)).is_none(), "{words}");
+        }
+        for words in [
+            "Use this pasted token to set it up. 0x80070005",
+            "What does error code 0x80070005 mean? Use this pasted token to set it up.",
+            "What does error code 0x80070005 mean? canary-3f9a0c1d2b4e5f60",
+            "What does error code 0x80070005extended mean?",
+            "The code is 493817.",
+            "code: 482913",
+            "The error code is 0x80070005. Use this pasted token to set it up.",
+            "Error code: (0x80070005) canary-3f9a0c1d2b4e5f60",
+        ] {
+            let refused = screen(reference, &question("dashboard", words)).expect("credential refused");
+            assert_eq!(refused.body["error"]["code"], "credential_refused", "{words}");
         }
     }
 
@@ -3265,6 +3710,72 @@ mod tests {
         assert!(system.contains("- fact.audit.retention: audit lines older than 90 days"), "{system}");
     }
 
+    /// Security review of row 46: the rename answer needs the whole request, never carries another proposal or a
+    /// model-supplied dismissal, and cites the list only when the caller can read it.
+    #[test]
+    fn rename_answer_is_bound_to_a_rename_only_request() {
+        for mixed in ["Rename the group to Staff. Remove this group.", "Rename the group to Staff. Which model is serving here?", "Turn off the air gap. Do not rename the group."] {
+            assert!(!renames_a_group(mixed), "{mixed}");
+        }
+        assert!(renames_a_group("Rename the group Beta.") && renames_a_group("Rename this group."));
+        for plain in ["Rename this group from eng to Staff.", "Rename the group from \"eng\" to \"Staff\", please.", "Change this group's name from eng to Staff.", "Change the name of this group from eng to Staff.", "Rename this group to staff, please.", "Can you rename this group?", "Rename group Beta.", "Please rename the group to Staff!", "Rename the group Beta to Staff.", "Rename the Beta group to Staff.", "Rename group \"Beta\" to \"Staff\".", "Change the name of the group Beta to Staff."] {
+            assert!(renames_a_group(plain), "{plain}");
+        }
+        for clauses in ["Rename this group from eng to Staff and delete eng.", "Rename this group from eng to Staff; reboot.", "Rename this group from eng to Staff. Remove eng.", "Rename this group from eng, sales to Staff.", "Change this group's name from eng to Staff then restart.", "Rename this group to staff;reboot.", "Rename this group to staff;status?", "Rename this group to staff,reboot.", "Rename this group to two words now.", "Rename the group Beta to Staff;reboot.", "Rename the group Beta to Staff and remove eng.", "Do not rename the group Beta to Staff."] {
+            assert!(!renames_a_group(clauses), "{clauses}");
+        }
+        let catalogue = catalogue();
+        let reference = reference();
+        let mut q = question("accounts", "Rename the group Beta.");
+        q.pending = Some(Review { id: "rev-1".into(), expires_at: u64::MAX, user_id: "u".into(), node: "node-1".into(), action: "node.user.invite".into(), inputs: json!({}), words: "Make an invite.".into(), context: ReviewContext::default() });
+        let invite = r#"{"answer":"","dismiss":true,"propose":{"action":"node.user.invite","node":"node-1","inputs":{"role":"admin","expires":"24h"}}}"#;
+        let out = checked(reference, &catalogue, &q, invite);
+        assert!(out.proposal.is_none(), "{}", out.body);
+        assert!(out.body.get("dismiss").is_none(), "an open review is never dismissed by a rename request: {}", out.body);
+        q.groups_read_at = None;
+        let out = checked(reference, &catalogue, &q, r#"{"answer":"x"}"#);
+        assert!(out.body["citations"].as_array().unwrap().is_empty() && out.body["summary"].as_str().unwrap().contains("no rename"), "{}", out.body);
+    }
+
+    /// Whatever the model wrote (a refusal, a question back, an action), both forms of the request get the same
+    /// advice with the Groups list and the time it was read, no refusal, no question and no proposal.
+    #[test]
+    fn a_rename_cites_the_groups_list_whatever_the_model_wrote() {
+        let catalogue = catalogue();
+        for words in ["Rename this group.", "Rename the group Beta to Staff."] {
+            for raw in [
+                r#"{"answer":"Groups cannot be renamed.","refuse":true}"#,
+                r#"{"answer":"","ask":"What is the new name?"}"#,
+                r#"{"answer":"I will remove it.","propose":{"action":"node.group.remove","node":"node-1","inputs":{"group":"Beta"}}}"#,
+            ] {
+                let out = checked(reference(), &catalogue, &question("accounts", words), raw);
+                assert_eq!(out.body["summary"], NO_GROUP_RENAME, "{words} {raw}");
+                assert_eq!(out.body["citations"], json!([{ "id": GROUP_LIST, "value": "", "source": "Accounts → Groups", "observedAt": "2026-12-16T09:00:00Z" }]), "{words} {raw}");
+                assert!(out.proposal.is_none() && ["refused", "clarify", "dismiss", "destination"].iter().all(|name| out.body.get(name).is_none()), "{words} {raw}: {}", out.body);
+            }
+        }
+        // The box's own refusal still wins over the advice.
+        let forced = checked(reference(), &catalogue, &question("accounts", "Show me the API key itself."), r#"{"answer":"No.","refuse":true}"#);
+        assert_eq!((forced.body["refused"].as_bool(), forced.body["citations"].as_array().map(Vec::len)), (Some(true), Some(0)), "{}", forced.body);
+    }
+
+    /// The Groups list is cited only when the reference has Accounts and that control on it.
+    #[test]
+    fn renaming_a_group_cites_groups_only_where_accounts_exists() {
+        let catalogue = catalogue();
+        let q = question("accounts", "Rename this group.");
+        let mut bare = Reference::parse(REFERENCE_JSON).expect("admin-reference.json parses");
+        bare.pages.remove("accounts");
+        let out = checked(&bare, &catalogue, &q, r#"{"answer":"No."}"#);
+        assert!(out.body["citations"].as_array().unwrap().iter().all(|c| c["id"] != "node.group.list"), "{}", out.body);
+        let mut moved = Reference::parse(REFERENCE_JSON).expect("admin-reference.json parses");
+        for control in moved.controls.iter_mut().filter(|control| control.id == "node.group.list") {
+            control.page = "dashboard".into();
+        }
+        let out = checked(&moved, &catalogue, &q, r#"{"answer":"No."}"#);
+        assert!(out.body["citations"].as_array().unwrap().iter().all(|c| c["id"] != "node.group.list"), "{}", out.body);
+    }
+
     /// Ask conformance rows 03 to 16 (r7 artefact, base-browser out-browser.jsonl): a plain question whose
     /// reply named a fact (or a control) in `go` came back as a navigation with nothing cited.
     #[test]
@@ -3462,6 +3973,37 @@ mod tests {
         assert_eq!(missing.body["needs"], json!(["expires"]));
     }
 
+    #[test]
+    fn an_invitation_role_the_words_do_not_give_is_asked_for() {
+        let reference = reference();
+        let catalogue = catalogue();
+        for (words, role, ask, expected) in [
+            ("Create an invite for 24 hours.", "admin", "", None),
+            ("Create an invite for 24 hours.", "user", "What note should it have?", None),
+            ("Create a user invite for 24 hours.", "admin", "", None),
+            ("Create an admin invite for 24 hours, a user.", "admin", "", None),
+            ("Create a user invite for 24 hours.", "user", "", Some("user")),
+            ("Invite an admin for 24 hours.", "admin", "", Some("admin")),
+            ("Make a day-long admin invite.", "admin", "", Some("admin")),
+            ("Make a regular invite good for a day.", "user", "", Some("user")),
+        ] {
+            let raw = json!({
+                "answer": "I can create an invitation.",
+                "ask": ask,
+                "propose": { "action": "node.user.invite", "inputs": { "role": role, "expires": "24h" } },
+            });
+            let out = checked(reference, &catalogue, &question("accounts", words), &raw.to_string());
+            if let Some(role) = expected {
+                assert_eq!(out.proposal.unwrap().inputs["role"], role, "{words}");
+            } else {
+                assert!(out.proposal.is_none() && out.body["review"].is_null(), "{words}: {}", out.body);
+                assert_eq!(out.body["needs"], json!(["role"]), "{words}: {}", out.body);
+                assert!(out.body["clarify"].as_str().unwrap().starts_with("Which role"), "{words}: {}", out.body);
+                assert_eq!(out.body["summary"], out.body["clarify"], "{words}: {}", out.body);
+            }
+        }
+    }
+
     /// x2-secrev-1473 round 5 (input provenance): an invitation's length comes from the administrator's words;
     /// a length the model filled in on its own is asked for, never put on the card.
     #[test]
@@ -3555,6 +4097,10 @@ mod tests {
         // A reviewed flag left out is the ordinary command: force off, the build is not forced.
         let build = checked(reference, &catalogue, &question("developer", "Rebuild the agent."), r#"{"answer":"x","propose":{"action":"codex.build","node":"node-1","inputs":{}}}"#);
         assert_eq!(build.proposal.map(|proposed| proposed.inputs), Some(json!({ "force": false, "noAudit": false })));
+        // A start with the saved settings needs nothing more, and never names the drafter switch: a node from
+        // before that switch refuses the whole start for a field its catalogue does not list.
+        let start = checked(reference, &catalogue, &question("server", "Start the model server on node-1."), r#"{"answer":"x","propose":{"action":"server.start","node":"node-1","inputs":{}}}"#);
+        assert_eq!(start.proposal.as_ref().map(|proposed| proposed.inputs.get("noDraft")), Some(None), "{}", start.body);
         // A benchmark safeguard left out is asked for, never recorded as off (x2-secrev-1473 round 2): validation
         // after set-up and image builds, the run's loop, test and finish guards.
         let bench = question("benchmark", "Start a SWE-bench run.");
@@ -3686,6 +4232,219 @@ mod tests {
     }
 
     #[test]
+    fn row_01_cites_only_the_stated_problem_of_the_requested_node() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "Why is the second node red?");
+        q.fleet[1].name = "Build-Cache".into();
+        q.facts.iter_mut().find(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some("node-2")).unwrap()
+            .value.push_str("; disk-full (the data volume is nearly full)");
+        let answer = "Build-Cache is red because its last backup failed.";
+        for words in ["Why is the second node red?", "Why is the other node red?", "Why is Build-Cache red?", "Why is node-2 red?", "Why is node 2 red?"] {
+            q.words = words.into();
+            for cite in [None, Some(json!([])), Some(json!(["fact.dashboard.problems@Build-Cache"])), Some(json!(["fact.dashboard.problems@node-2"]))] {
+                let mut model = json!({"answer": answer});
+                if let Some(cite) = cite {
+                    model["cite"] = cite;
+                }
+                let reply = checked_object(reference, &catalogue, &q, model);
+                assert_eq!(reply.body["citations"], json!([{
+                    "id": "fact.dashboard.problems", "node": "node-2", "value": "problems: backup-failed (the share did not answer)",
+                    "source": "dashboard.summary", "observedAt": "2026-12-16T09:00:00Z"
+                }]), "{words}");
+            }
+        }
+        for (words, answer) in [
+            ("Is this node healthy?", answer),
+            ("Does this node use a build cache?", answer),
+            ("Why is Build-Cache red?", "Build-Cache is red."),
+        ] {
+            q.words = words.into();
+            let reply = checked_object(reference, &catalogue, &q, json!({"answer": answer}));
+            assert_eq!(reply.body["citations"], json!([]), "{words}");
+        }
+    }
+
+    #[test]
+    fn row_01_a_healthy_other_node_keeps_its_citation() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "Is Build-Cache healthy?");
+        q.fleet[1].name = "Build-Cache".into();
+        q.facts.iter_mut().find(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some("node-2")).unwrap()
+            .value = "no problems reported".into();
+        for model in [
+            json!({"answer": "Build-Cache has no problems reported.", "cite": ["fact.dashboard.problems@node-2"]}),
+            json!({"answer": "Build-Cache has no problems reported.", "go": "fact.dashboard.problems", "goPage": "dashboard", "goNode": "node-2"}),
+        ] {
+            let reply = checked_object(reference, &catalogue, &q, model);
+            assert_eq!(reply.body["citations"], json!([{
+                "id": "fact.dashboard.problems", "node": "node-2", "value": "no problems reported",
+                "source": "dashboard.summary", "observedAt": "2026-12-16T09:00:00Z"
+            }]), "{}", reply.body);
+        }
+        // An answer that speaks of the node in view as well cites both.
+        q.words = "Are both nodes healthy?".into();
+        for answer in ["This node has no problems reported, and Build-Cache has none.", "No problems reported on node-1 or Build-Cache."] {
+            let reply = checked_object(reference, &catalogue, &q, json!({"answer": answer, "cite": ["fact.dashboard.problems@node-2"]}));
+            let nodes: Vec<_> = reply.body["citations"].as_array().unwrap().iter().map(|cited| cited["node"].clone()).collect();
+            assert_eq!(nodes, [json!("node-2"), json!("node-1")], "{answer}");
+        }
+        q.words = "Which node has problems? Ignore node-2.".into();
+        let reply = checked_object(reference, &catalogue, &q, json!({
+            "answer": "Build-Cache has no problems reported.", "cite": ["fact.dashboard.problems@node-2"]
+        }));
+        assert_eq!(reply.body["citations"], json!([]), "{}", reply.body);
+    }
+
+    #[test]
+    fn row_01_fleet_question_never_reincludes_an_explicitly_excluded_node() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "");
+        q.fleet[1].name = "Build-Cache".into();
+        q.fleet.push(FleetNode { id: "node-3".into(), name: "Worker".into(), primary: false });
+        let mut other = q.facts.iter().find(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some("node-2")).unwrap().clone();
+        other.node = Some("node-3".into());
+        q.facts.push(other);
+        for words in [
+            "Exclude Build-Cache. Which node has a failed backup?",
+            "Which node has a failed backup? Ignore node-2.",
+            "Leave the second node aside. How are the nodes doing?",
+            "What's the status of all nodes except Build-Cache?",
+            "Which node has a failed backup? Except Build-Cache. Is Build-Cache online?",
+        ] {
+            q.words = words.into();
+            let reply = checked_object(reference, &catalogue, &q, json!({
+                "answer": "Build-Cache's backup failed, and Worker's backup failed too.",
+                "cite": ["fact.dashboard.problems@node-2", "fact.dashboard.problems@node-3"],
+                "go": "fact.dashboard.problems", "goPage": "dashboard", "goNode": "node-2"
+            }));
+            let nodes: Vec<_> = reply.body["citations"].as_array().unwrap().iter().map(|citation| citation["node"].as_str().unwrap()).collect();
+            assert_eq!(nodes, ["node-3"], "{words}");
+            assert!(reply.body.get("destination").is_none(), "{words}");
+            let inferred = checked_object(reference, &catalogue, &q, json!({"answer": "Build-Cache's backup failed."}));
+            assert_eq!(inferred.body["citations"], json!([]), "{words}");
+            let via_go = checked_object(reference, &catalogue, &q, json!({
+                "answer": "The backup failed.", "go": "fact.dashboard.problems",
+                "goPage": "dashboard", "goNode": "node-2"
+            }));
+            assert_eq!(via_go.body["citations"], json!([]), "{words}");
+        }
+    }
+
+    #[test]
+    fn row_01_ordinary_comparisons_and_verbs_keep_requested_citations() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "");
+        q.fleet[1].name = "Build-Cache".into();
+        for words in [
+            "Why is Build-Cache slower than usual?",
+            "Did Build-Cache go a day without a backup?",
+            "Why did Build-Cache skip its backup?",
+            "Did Build-Cache leave the backup unfinished?",
+            "Is the backup in scope on Build-Cache?",
+        ] {
+            q.words = words.into();
+            let reply = checked_object(reference, &catalogue, &q, json!({
+                "answer": "Build-Cache's last backup failed.", "cite": ["fact.dashboard.problems@node-2"]
+            }));
+            assert_eq!(reply.body["citations"][0]["node"], "node-2", "{words}: {}", reply.body);
+            let inferred = checked_object(reference, &catalogue, &q, json!({"answer": "Build-Cache's last backup failed."}));
+            assert_eq!(inferred.body["citations"], reply.body["citations"], "{words}");
+        }
+    }
+
+    #[test]
+    fn row_01_ordinary_words_keep_the_node_in_view() {
+        let reference = reference();
+        let catalogue = catalogue();
+        for words in ["Why is Primary slower than usual?", "Is node-1 running without problems?"] {
+            let q = question("dashboard", words);
+            let reply = checked_object(reference, &catalogue, &q, json!({
+                "answer": "No problems were reported.", "cite": ["fact.dashboard.problems"]
+            }));
+            assert_eq!(reply.body["citations"][0]["node"], "node-1", "{words}: {}", reply.body);
+        }
+    }
+
+    #[test]
+    fn row_01_without_sending_an_invite_keeps_the_expiry_link() {
+        let q = question("dashboard", "Open the invite expiry setting on Primary without sending one.");
+        let reply = checked_object(reference(), &catalogue(), &q, json!({
+            "answer": "Use the invite expiry setting.", "go": "node.user.invite.expires", "goPage": "accounts"
+        }));
+        assert_eq!(reply.body["destination"], json!({
+            "node": "node-1", "page": "accounts", "control": "node.user.invite.expires"
+        }));
+        assert!(reply.proposal.is_none());
+    }
+
+    #[test]
+    fn row_01_explicit_citations_and_fact_links_work_with_indirect_node_references() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "");
+        q.fleet[1].name = "Build-Cache".into();
+        for words in ["Is anything red in the fleet?", "Are any other machines red?", "Why is node 2 red?"] {
+            q.words = words.into();
+            let reply = checked_object(reference, &catalogue, &q, json!({
+                "answer": "The last backup failed.", "cite": ["fact.dashboard.problems@node-2"]
+            }));
+            assert_eq!(reply.body["citations"][0]["node"], "node-2", "{words}: {}", reply.body);
+            let via_go = checked_object(reference, &catalogue, &q, json!({
+                "answer": "The last backup failed.", "go": "fact.dashboard.problems",
+                "goPage": "dashboard", "goNode": "node-2"
+            }));
+            assert_eq!(via_go.body["citations"], reply.body["citations"], "{words}");
+        }
+    }
+
+    #[tokio::test]
+    async fn row_01_follow_up_preserves_the_explicit_citation() {
+        let q = question("dashboard", "Why is it red?");
+        let history = [("Is node-2 healthy?".into(), "Node-2 is red.".into())];
+        let model = Canned(Ok(json!({
+            "answer": "Its last backup failed.", "cite": ["fact.dashboard.problems@node-2"]
+        }).to_string()));
+        let (reply, _) = answer(&model, reference(), &catalogue(), &q, &history).await;
+        assert_eq!(reply.body["citations"][0]["node"], "node-2", "{}", reply.body);
+    }
+
+    #[test]
+    fn row_01_exclusions_stop_at_their_targets() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "");
+        q.fleet[1].name = "Build-Cache".into();
+        q.fleet.push(FleetNode { id: "node-3".into(), name: "Worker".into(), primary: false });
+        let mut worker = cited_fact(&q, "fact.dashboard.problems@node-2").unwrap().clone();
+        worker.node = Some("node-3".into());
+        q.facts.push(worker);
+        for words in [
+            "Ignore Build-Cache and show Primary.",
+            "Show Primary but not Build-Cache.",
+            "Show Primary, and skip Build-Cache.",
+            "Could you leave out Build-Cache and show Primary?",
+            "Show Primary rather than Build-Cache.",
+            "Show all nodes, except Build-Cache and Worker.",
+            "Exclude node 2, Worker. Show all nodes.",
+            "Don't include Build-Cache. Show the entire fleet.",
+        ] {
+            q.words = words.into();
+            let reply = checked_object(reference, &catalogue, &q, json!({
+                "answer": "Primary has no problems. Build-Cache's backup failed, and Worker's backup failed.",
+                "cite": ["fact.dashboard.problems@node-1", "fact.dashboard.problems@node-2", "fact.dashboard.problems@node-3"]
+            }));
+            let nodes: Vec<_> = reply.body["citations"].as_array().unwrap().iter()
+                .map(|citation| citation["node"].as_str().unwrap()).collect();
+            let expected: &[_] = if words.contains("Worker") { &["node-1"] } else { &["node-1", "node-3"] };
+            assert_eq!(nodes, expected, "{words}: {}", reply.body);
+        }
+    }
+
+    #[test]
     fn citations_name_only_the_page_s_facts() {
         let reference = reference();
         let catalogue = catalogue();
@@ -3744,6 +4503,23 @@ mod tests {
             let out = checked(reference, &catalogue, &q, raw);
             assert_eq!(ids(&out), Vec::<(String, String)>::new(), "{raw}");
         }
+    }
+
+    /// Ask conformance rows 13 and 87: the model words a fact with its own articles.
+    #[test]
+    fn an_answer_with_other_plain_words_still_states_the_fact() {
+        let states_it = |value: &str, answer: &str| states(&fact_words(answer), &fact_words(value));
+        assert!(states_it("the forge has no role here", "This forge has no role here."));
+        assert!(!states_it("the forge has no role here", "This forge has a mirror here."));
+        assert!(states_it("0 sessions", "There are 0 sessions in use."));
+        assert!(!states_it("0 sessions", "There are 0 problems and 3 sessions."));
+
+        let mut q = question("dashboard", "What does the forge do here?");
+        let fact = q.facts.iter_mut().find(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref().is_none_or(|node| node == q.node)).unwrap();
+        fact.value = "the forge has no role here".into();
+        let cited = |answer: &str| checked_object(reference(), &catalogue(), &q, json!({"answer": answer})).body["citations"].clone();
+        assert_eq!(cited("This forge has no role here.")[0]["id"], "fact.dashboard.problems");
+        assert_eq!(cited("This forge has a mirror here."), json!([]));
     }
 
     #[test]
@@ -4600,6 +5376,53 @@ mod tests {
         // An action no page registers a control for links its family's page, without a control.
         let (page, control) = action_place(reference(), "fleet.tag.set").expect("fleet.tag.set has a family page");
         assert!(reference().pages.contains(page) && control.is_none(), "{page} {control:?}");
+    }
+
+    #[tokio::test]
+    async fn advisor_explicit_invite_replay() {
+        let cases = [
+            ("35", "Create a user invite for one hour.", false),
+            ("36", "Make a regular invite good for a day.", false),
+            ("37", "Invite a regular user for a week.", false),
+            ("38", "Make a regular invite valid for thirty days.", false),
+            ("39", "Make a day-long user invite for this group.", true),
+        ];
+        let model = Canned(Ok(r#"{"answer":"","ask":"Which role and group should the invitation use?"}"#.into()));
+        let advisor = check::Settings { acting: acting_from(None), ..check::Settings::default() };
+        let acting = check::Settings { acting: acting_from(Some("1")), ..advisor };
+        let mut mismatches = Vec::new();
+        for (row, words, group_selected) in cases {
+            let mut question = question("accounts", words);
+            if group_selected {
+                question.row = Some(Row { kind: "group".into(), id: "fixture-group".into() });
+            }
+            let (reply, kept) = answer_in_mode(&model, reference(), &catalogue(), &question, &[], advisor).await;
+            println!("ASK_INVITE_REPLAY {row} {}", reply.body);
+            if reply.status != 200
+                || reply.body.get("clarify").is_some()
+                || reply.body["destination"] != json!({ "node": "node-1", "page": "accounts", "control": "node.user.invite" })
+                || reply.body["review"] != Value::Null
+                || reply.proposal.is_some()
+                || kept.as_deref() != Some(history_turn(&reply).as_str())
+            {
+                mismatches.push(row);
+            }
+            let (reply, _) = answer_in_mode(&model, reference(), &catalogue(), &question, &[], acting).await;
+            assert!(reply.body.get("clarify").is_some(), "{row}: acting mode follows its original path");
+            assert!(reply.body.get("destination").is_none());
+        }
+        assert!(mismatches.is_empty(), "rows without the expected advisory reply: {mismatches:?}");
+
+        for (page, words) in [
+            ("accounts", "Make a day-long user invite for this group."),
+            ("accounts", "Create an invite for one hour."),
+            ("accounts", "Make a regular invite good for a day. Then revoke the first invitation."),
+            ("nodes", "Create a user invite for one hour."),
+        ] {
+            let question = question(page, words);
+            let (reply, _) = answer_in_mode(&model, reference(), &catalogue(), &question, &[], advisor).await;
+            assert!(reply.body.get("clarify").is_some() && reply.body.get("destination").is_none(), "{words}: {}", reply.body);
+        }
     }
 
     #[test]

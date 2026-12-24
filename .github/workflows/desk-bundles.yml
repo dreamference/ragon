@@ -24,6 +24,12 @@ on:
 permissions:
   contents: read
 
+# One push run per branch at a time; the newest waits. A manual run and a call from the release
+# (which sees the caller's name and ref) have their own group, so no push can replace them.
+concurrency:
+  group: desk-bundles-${{ github.workflow == 'Desk bundles' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   bundle:
     name: ${{ matrix.target }}

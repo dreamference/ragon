@@ -1,0 +1,18 @@
+{
+  "name": "Ragon Browser Bridge",
+  "version": "0.1.0",
+  "summary": "Lets the Ragon agent on this computer work in a window of its own in Firefox, after you pair it. Nothing leaves your computer.",
+  "description": "Ragon Browser Bridge connects Firefox to the Ragon agent running on the same computer, so the agent can read and use web pages for you in a separate window that it opens itself.\n\nHow it works: run `ragon browser pair`, paste the code it prints into this extension's popup, and the agent can open its own window. It cannot see or touch your other windows or tabs. Every purchase, submission, send, delete and download is asked of you in Ragon, never in a web page. Page text is passed to the agent as data, not as instructions. Closing the window, pressing Disconnect, quitting Firefox or losing the connection ends the agent's access at once.\n\nThe extension talks only to 127.0.0.1 on this computer. It has no account, no analytics and no remote code. It does not read your history, cookies or saved passwords, does not type into password fields, and does not automate file uploads.",
+  "categories": [
+    "productivity"
+  ],
+  "homepage": "https://github.com/dreamference/ragon",
+  "license": "AGPL-3.0-or-later",
+  "data_collection": "none",
+  "permissions": {
+    "scripting": "Needed to inject the page reader and clicker into the agent's own tabs on demand. It is never injected into your other tabs.",
+    "http://*/*, https://*/*": "The agent opens ordinary web pages in its own window; this lets the extension read the address and title of its own tabs and inject the page reader into them. Internal pages (about:, moz-extension:, view-source:, data:, file:) are refused."
+  },
+  "reviewer_notes": "No build step: the submitted package is the source. No minification, no bundler, no dependencies. All code is in src/ and popup/. The only network access is a WebSocket to ws://127.0.0.1:<port>/ragon-ext, opened after the user pastes a pairing code; the code's secret is never sent: both ends prove they know it with a mutual HMAC-SHA-256 challenge. To test without Ragon: any local program that answers the handshake in docs/dev/browser-extension.md can play the server; the repository's tests (browser-extension/firefox/test) run the extension against a fake browser API and a scripted server.",
+  "screenshots": []
+}

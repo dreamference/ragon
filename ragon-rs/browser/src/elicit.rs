@@ -926,6 +926,8 @@ pub struct Elicitor {
     reviewer_is_user: bool,
     /// Set in an unattended run: every approval is denied without asking, and logged.
     unattended: Option<Arc<crate::unattended::Denials>>,
+    /// Set for a phone bridge's thread: an approval counts only with the bridge's proof.
+    phone: Option<crate::phone::Phone>,
 }
 
 impl Default for Elicitor {
@@ -941,6 +943,7 @@ impl Elicitor {
             timeout,
             reviewer_is_user: true,
             unattended: None,
+            phone: None,
         }
     }
 
@@ -949,6 +952,12 @@ impl Elicitor {
     #[cfg(unix)]
     pub(crate) fn with_unattended(mut self, log: Arc<crate::unattended::Denials>) -> Self {
         self.unattended = Some(log);
+        self
+    }
+
+    /// A phone bridge's thread (BR-8): approvals need the proof `phone` reads from the thread's mark.
+    pub fn with_phone(mut self, phone: Option<crate::phone::Phone>) -> Self {
+        self.phone = phone;
         self
     }
 
@@ -1260,6 +1269,16 @@ impl Elicitor {
             id
         };
 
+        let mut params = params;
+        if self.phone.is_some() {
+            // The bridge runs on this node. Give it the same expiry, including time spent
+            // getting the question to the phone.
+            let expires_at = std::time::SystemTime::now() + self.timeout;
+            if let Ok(since_epoch) = expires_at.duration_since(std::time::UNIX_EPOCH) {
+                params["_meta"] = json!({ "ragonApprovalExpiresAtMs": since_epoch.as_millis() as u64 });
+            }
+        }
+        let deadline = Instant::now() + self.timeout;
         let request = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -1271,7 +1290,6 @@ impl Elicitor {
             return Err(DenyReason::Cancelled);
         }
 
-        let deadline = Instant::now() + self.timeout;
         let outcome = {
             let mut state = self.inner.0.lock().unwrap();
             loop {
@@ -1329,7 +1347,10 @@ impl Elicitor {
         };
 
         match outcome {
-            Ok(response) => Ok(response),
+            Ok(response) => match &self.phone {
+                Some(phone) => phone.verified(call.scope.thread_id.as_deref(), response).ok_or(DenyReason::Unparseable),
+                None => Ok(response),
+            },
             Err((reason, notify_client)) => {
                 if notify_client {
                     let _ = send(&cancelled_notification(&id, reason));

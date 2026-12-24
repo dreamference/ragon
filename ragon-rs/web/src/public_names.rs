@@ -194,8 +194,13 @@ impl LiveNames {
             if let Some(store) = old.get(&name) {
                 store.reload();
                 stores.insert(name, store.clone());
-            } else if let Ok(store) = CertStore::open(self.root.join(authority).join(&name).join(crate::public_cert::SERVING)) {
-                stores.insert(name, store);
+            } else {
+                match CertStore::open(self.root.join(authority).join(&name).join(crate::public_cert::SERVING)) {
+                    Ok(store) => { stores.insert(name, store); }
+                    // Not there yet: the first certificate of this name is still being issued.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => eprintln!("the public page does not serve {name}: its certificate is refused: {error}"),
+                }
             }
         }
         let names: Vec<String> = stores.keys().cloned().collect();
@@ -256,5 +261,38 @@ mod host_of_tests {
         let mut req = request(&[]);
         req.headers_mut().insert(header::HOST, axum::http::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
         assert_eq!(host_of(&req), None);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The line goes to standard error, so the refresh runs in a second copy of this test program.
+    #[test]
+    fn a_refused_certificate_is_named_with_the_reason() {
+        const NAME: &str = "alice.example.org";
+        if let Some(root) = std::env::var_os("RAGON_TEST_REFUSED_ROOT") {
+            LiveNames::open(root.into(), NAME, false, Router::new());
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("pw-refused-{}", rand::random::<u128>()));
+        let folder = root.join("production").join(NAME);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(crate::public_cert::SERVING);
+        std::fs::write(&file, "not for others to read").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let reason = CertStore::open(&file).unwrap_err().to_string();
+
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "public_names::tests::a_refused_certificate_is_named_with_the_reason", "--nocapture"])
+            .env("RAGON_TEST_REFUSED_ROOT", &root)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{said}");
+        assert!(said.contains(NAME) && said.contains(&reason), "{said}");
     }
 }

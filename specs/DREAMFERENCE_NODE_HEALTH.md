@@ -52,6 +52,11 @@ The authority holds protected incident state and checks peer, purpose, scope and
 
 ## 4. Open design details
 
-- N-B will freeze the versioned release floor table, minimum active token/sample window and sensor thresholds from measured release rows and native sensor behavior. Unsupported sensors or hardware rows remain unavailable. Set those parameters before enabling the associated rule.
+- N-B (built; `ragon-rs/node-monitor/src/health_rules.rs`, `health_state.rs`, `health_history.rs`):
+  - **Floors.** Half of the measured write speed of one conversation in `release/fit-table.json`, the lowest row of a kind of machine: GB10, M5 Max, M5 Pro, Ryzen AI Max+ 395. A test keeps the two equal. The snapshot's optional `product` and `hardware` say what a node is.
+  - **Qualifying sample.** At least 256 tokens and 2 s of decoding between two reports, with at most one request running at both. The engine does not export `decode_seconds_total` yet, so until it does every node's speed reads "not evaluated".
+  - **Thresholds.** Pressure, memory and disks keep the thresholds of the node's own sampler; the primary does not judge the raw values again. No release has measured thresholds for temperature or GPU power, so those are not evaluated. A disk's trend is not either.
+  - **Incident.** One per node. It ends after ten healthy minutes, and a relapse before that belongs to it. In quiet hours only a dead model server, a failed repair and a node that cannot be reached are told; a node that answers without a usable report counts as not reached. A node that does not report (switched off or too old), or whose report leaves out its model server, is unknown and no incident. One that cannot be reached is an incident after two missed rounds.
+  - **History.** Its own database: 400 MB with its log, 600 MB of the folder's 1,000,000,000 bytes left for the monitor's database and outbox. It does not grow while the disk has less than 15 GiB free. The primary's own health (N6) is not in it.
 - N-C will choose the per-admin local delivery time for the single morning summary, using the recipient's time zone. Alert timing and deduplication must cover clock changes and restarts.
 - N-D owns the split-unit packaging, protected identity provisioning and native authorization fixtures. Keep a service report-only until its independent restart is proven on that platform.

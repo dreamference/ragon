@@ -10,11 +10,12 @@ export interface Stub {
   url: string;
   /** The JSON body of each `/v1/responses` request, in order. */
   requests: Record<string, unknown>[];
+  versionRequests: string[];
   close(): Promise<void>;
 }
 
-/** What the model answers a request with: a message's text, or a whole output item (a tool call). */
-export type StubResponder = (request: Record<string, unknown>, index: number) => string | Record<string, unknown>;
+/** What the model answers a request with: a message's text, or a whole output item (a tool call). A promise keeps the turn running until it resolves. */
+export type StubResponder = (request: Record<string, unknown>, index: number) => string | Record<string, unknown> | Promise<string | Record<string, unknown>>;
 
 export interface ShellCallOption {
   command: string;
@@ -78,18 +79,43 @@ export function shellCallItem(request: Record<string, unknown>, option: ShellCal
 
 const sse = (events: { type: string }[]): string => events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-export async function startStub(answer: string | StubResponder): Promise<Stub> {
+/** The text of every user message in a request, oldest first. */
+export function userTexts(request: Record<string, unknown>): string[] {
+  const input = (request.input ?? []) as { role?: string; content?: { text?: string }[] }[];
+  return input.filter((item) => item.role === "user").map((item) => (item.content ?? []).map((part) => part.text ?? "").join(""));
+}
+
+/** The last output a tool call of this turn gave back, as text ("" before one did). */
+export function lastCallOutput(request: Record<string, unknown>): string {
+  if (!hasCallOutput(request)) return "";
+  const { output } = (request.input as { type?: string; output?: unknown }[]).filter((item) => item.type?.endsWith("call_output")).at(-1)!;
+  return typeof output === "string" ? output : ((output as { text?: string }[] | null) ?? []).map((part) => part.text ?? "").join("");
+}
+
+/** An `apply_patch` call; `ragon` offers the tool to a server that says `owned_by: "ragon-engine"` (`startStub`). */
+export function patchItem(callId: string, body: string[]): Record<string, unknown> {
+  return { type: "custom_tool_call", call_id: callId, name: "apply_patch", input: ["*** Begin Patch", ...body, "*** End Patch", ""].join("\n") };
+}
+
+/** `endsAfterMs` holds each turn open that long after its answer is out. */
+export async function startStub(answer: string | StubResponder, ownedBy = "ci", version?: string, model = "stub-model", endsAfterMs = 0): Promise<Stub> {
   const requests: Record<string, unknown>[] = [];
   const responder: StubResponder = typeof answer === "function" ? answer : () => answer;
+  const versionRequests: string[] = [];
   let callCount = 0;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => {
+    req.on("end", async () => {
       const path = (req.url ?? "").split("?")[0].replace(/\/$/, "");
-      if (req.method === "GET" && path === "/v1/models") {
+      if (req.method === "GET" && path === "/ragon/v1/version") {
+        versionRequests.push(path);
+        const body = JSON.stringify({ version: version ?? null });
+        res.writeHead(200, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
+        res.end(body);
+      } else if (req.method === "GET" && path === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ object: "list", data: [{ id: "stub-model", object: "model", owned_by: "ci", max_model_len: 32768 }] }));
+        res.end(JSON.stringify({ object: "list", data: [{ id: model, object: "model", owned_by: ownedBy, max_model_len: 32768 }] }));
       } else if (req.method === "POST" && path === "/v1/responses") {
         let request: Record<string, unknown> = {};
         try {
@@ -99,7 +125,7 @@ export async function startStub(answer: string | StubResponder): Promise<Stub> {
         }
         const index = requests.length;
         requests.push(request);
-        const reply = responder(request, index);
+        const reply = await responder(request, index);
         const rawItem = typeof reply === "string" ? messageItem(reply) : reply;
         const item =
           rawItem.type === "function_call"
@@ -109,13 +135,14 @@ export async function startStub(answer: string | StubResponder): Promise<Stub> {
               : rawItem;
         const usage = { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 };
         res.writeHead(200, { "Content-Type": "text/event-stream" });
-        res.end(
+        res.write(
           sse([
             { type: "response.created", response: { id: `resp-${index + 1}` } } as never,
             { type: "response.output_item.done", item } as never,
-            { type: "response.completed", response: { id: `resp-${index + 1}`, usage } } as never,
           ]),
         );
+        if (endsAfterMs) await new Promise((resolve) => setTimeout(resolve, endsAfterMs));
+        res.end(sse([{ type: "response.completed", response: { id: `resp-${index + 1}`, usage } } as never]));
       } else {
         res.writeHead(404, { "Content-Type": "application/json" });
         res.end("{}");
@@ -124,5 +151,5 @@ export async function startStub(answer: string | StubResponder): Promise<Stub> {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
-  return { url: `http://127.0.0.1:${port}`, requests, close: () => new Promise((resolve) => server.close(() => resolve())) };
+  return { url: `http://127.0.0.1:${port}`, requests, versionRequests, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }

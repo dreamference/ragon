@@ -42,6 +42,8 @@ pub enum RunAnswer {
     Done { result: Value },
     /// The action failed: a line for people, with no input values.
     Failed { reason: String },
+    /// Every place for requests to that member stayed taken: nothing was sent, try again.
+    Busy,
     /// Nothing is connected to run actions yet.
     Unavailable,
 }

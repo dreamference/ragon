@@ -1,6 +1,6 @@
 # How to contribute
 
-Contributions to Ragon go through pull requests on [GitHub](https://github.com/dreamference/ragon).
+Improve Ragon by opening a pull request on [GitHub](https://github.com/dreamference/ragon).
 
 ## Before your first pull request
 

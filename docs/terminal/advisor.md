@@ -1,0 +1,71 @@
+# Advisor (preview)
+
+!!! warning "This release cannot set the advisor up yet"
+    Setup needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing. There are no setup steps to follow until a release includes the program.
+
+The advisor is a second, larger model that you can ask for advice when a task is stuck. It is planned to run on two nodes of your own, with one half of the model on each. It is a preview, and nothing about your sessions changes while no advisor exists.
+
+## What it will need
+
+- Two DGX Spark-class nodes on the same network, [paired with each other](../nodes/connect.md).
+- About 204 GB of free disk space on each node. Each node keeps all of the model's files, because every file holds parts of both halves.
+- A fast network link between the two nodes.
+
+A native Windows node cannot be one of the two yet. Its node program does not answer the requests that the halves send each other, so setup refuses on either node and changes nothing.
+
+While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only.
+
+## Ask for advice
+
+Without an advisor set up, `ragon advise` has nobody to ask. When there is one, you ask one question about the project in the current folder:
+
+```bash
+ragon advise "Why does this test still fail?"
+```
+
+To see which advisor node is found and at what level, run `ragon advise --status`.
+
+## When a session asks on its own
+
+Sessions ask the advisor on their own only after it is set up on the machine they run on. This release cannot set it up yet, so for now a consultation happens only when you ask for it.
+
+Once it is set up, a line at the start of each new session on that machine names the advisor. A session never waits for a search of the network when it starts. An advisor that you set up while a session is open is asked from the next session on. A session asks it at two moments:
+
+- The same command has failed three times. If it still fails after the advice, the session asks once more and then tells you what was tried.
+- The session is about to stop, files have changed, and a test ran or the last message reads as finished. The advisor can send the session back to work once.
+
+To change this for every session, set the level in `~/.config/dreamference/config.toml`. `node` names the paired node that `ragon advise --status` looks for first; a session still asks only the advisor that was set up on its machine. Give each advisor node its own name: when two of them share the name you set, neither is asked.
+
+```toml
+[advisor]
+level = "verdict"
+node = "spark-2"
+```
+
+A `dreamference.toml` in a project can lower the level for that project, but cannot raise it above yours.
+
+For one session, set the environment variable `RAGON_ADVISOR_LEVEL` before you start `ragon`; it wins over the files, and an empty value counts as not set. The levels are:
+
+| Value | What the session does |
+| --- | --- |
+| `auto` | Asks at both moments. This is the default. |
+| `verdict` | Asks only before it stops. |
+| `off` | Never asks on its own. `ragon advise` still works. |
+
+A node that only announces an advisor on the network is never asked by a session, also when you have paired it. Of the two nodes, only the one that runs the first half (`--half 0`) has an address to ask, so only sessions on that node do so. A session also does not ask on its own when you keep [hooks](hooks.md) in `~/.ragon/hooks.json`.
+
+## What a consultation sends
+
+A consultation you ask for sends your question and the folder's uncommitted changes (`git diff HEAD`, cut short when it is very long) to the advisor node.
+
+A consultation the session starts sends more: your messages in the session, its steps with the output of its commands, a summary of the session, and the changes in the folder since the session's first steps, commits included. Long parts are cut short.
+
+The changes are the file contents as they stand in the diff, so anything secret in them is sent too, and so is anything secret in a message or a command's output. Commit, stash or remove what the advisor should not see before you ask, and set the level to `off`, or `RAGON_ADVISOR_LEVEL` to `off` for one session, when nothing should be sent on its own.
+
+The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached, you get the reason and no advice.
+
+## Limits
+
+The advisor reads text only; it does not read images. It answers one request at a time, so a request can wait behind another. It does not replace your own review: read the changes and run the tests before you keep them.
+
+The administrator commands are listed in the [administration reference](../reference/admin.md#ragon-admin-advisor).

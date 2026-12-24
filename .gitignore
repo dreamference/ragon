@@ -43,6 +43,7 @@ ENV/
 
 # The Electron app: npm's install, Vite's and Forge's output, the binaries copied in for bundling
 desktop/electron/node_modules
+tests/vendor_sdks/node_modules
 desktop/electron/.vite/
 desktop/electron/out/
 desktop/electron/resources/

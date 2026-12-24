@@ -371,12 +371,108 @@ async fn rate_limits_are_waited_out() {
     assert_eq!(stand.bodies("sendMessage").len(), 2);
 }
 
+/// Telegram answers the first send of `out` with a rate limit, and the air gap comes on during that
+/// wait. Returns the sends Telegram saw: with the gap on, and after it went off again.
+async fn sends_around_the_gap(tag: &str, supervised: bool, rich: bool, chat: &str, out: Outbound) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::SeqCst;
+    const LAST: &str = "The air gap is on, so desk work from the phone is off";
+    let gap = Arc::new(AtomicBool::new(false));
+    let (limited, on) = (AtomicBool::new(false), gap.clone());
+    let answer: Answer = Arc::new(move |method, _, _| match method {
+        "getMe" => ok(json!({ "id": 1, "username": "my_ragon_bot" })),
+        "sendMessage" | "sendRichMessage" | "sendMessageDraft" if !limited.swap(true, SeqCst) => {
+            on.store(true, SeqCst);
+            (StatusCode::TOO_MANY_REQUESTS, json!({ "ok": false, "error_code": 429, "description": "Too Many Requests", "parameters": { "retry_after": 1 } }))
+        }
+        "sendMessage" | "sendRichMessage" => ok(json!({ "message_id": 900 })),
+        _ => ok(json!(true)),
+    });
+    let (stand, api) = stand_in(answer).await;
+    let dir = scratch(&format!("gap-{tag}"));
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let (to_chat, out_rx) = mpsc::unbounded_channel();
+    let options = ragon_chat::telegram::Options { rich, ..Default::default() };
+    let read = gap.clone();
+    let airgapped: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || read.load(SeqCst));
+    let mut running = None;
+    if supervised {
+        running = Some(ragon_chat::telegram::start_supervised(api, dir.clone(), Vec::new(), dir.clone(), Vec::new(), hub, out_rx, options, airgapped).await);
+    } else {
+        ragon_chat::telegram::start(api, dir.clone(), hub, out_rx, options, airgapped).await.unwrap();
+    }
+    let sends = || -> Vec<(String, Value)> {
+        stand.calls.lock().unwrap().iter().filter(|(method, _)| method.starts_with("send") && method != "sendChatAction").cloned().collect()
+    };
+    let seen = async |text: &str| {
+        for _ in 0..500 {
+            if sends().iter().any(|(_, body)| body.to_string().contains(text)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{tag}: {text:?} never came: {:?}", sends());
+    };
+    let chat = || chat.to_string();
+    for out in [
+        out,
+        // What waited behind it, and then what the hub sends when it sees the gap itself.
+        Outbound::Message { chat: chat(), markdown: "SECRET, the next one".into() },
+        Outbound::File { chat: chat(), name: "SECRET.txt".into(), bytes: b"SECRET".to_vec() },
+        Outbound::ApprovalClosed { chat: chat(), id: "ab12".into(), outcome: "SECRET outcome".into() },
+        Outbound::TurnEnded { chat: chat() },
+        Outbound::Notice { chat: chat(), text: ragon_chat::hub::airgap_withheld("telegram") },
+        Outbound::Notice { chat: chat(), text: LAST.into() },
+    ] {
+        to_chat.send(out).unwrap();
+    }
+    seen(LAST).await;
+    let with_the_gap = sends();
+    gap.store(false, SeqCst);
+    to_chat.send(Outbound::Message { chat: chat(), markdown: "The next answer.".into() }).unwrap();
+    seen("The next answer.").await;
+    drop(running);
+    std::fs::remove_dir_all(dir).unwrap();
+    (with_the_gap.clone(), sends().split_off(with_the_gap.len()))
+}
+
+#[tokio::test]
+async fn a_rate_limited_send_is_withheld_when_the_air_gap_comes_on_during_the_wait() {
+    let private = || "telegram:111".to_string();
+    let group = || "telegram:-100200".to_string();
+    let long = || format!("SECRET {}", "word ".repeat(1500));
+    let approval = Outbound::Approval { chat: private(), id: "ab12".into(), text: "SECRET command".into(), options: vec!["Approve".into(), "Decline".into()] };
+    let (stopped, paused) = (ragon_chat::hub::airgap_withheld("telegram"), ragon_chat::hub::airgap_pause("telegram"));
+    let cases = [
+        ("answer", true, false, private(), Outbound::Message { chat: private(), markdown: long() }, &stopped),
+        ("group", true, false, group(), Outbound::Message { chat: group(), markdown: long() }, &stopped),
+        ("unsupervised", false, false, private(), Outbound::Message { chat: private(), markdown: long() }, &stopped),
+        ("rich", true, true, private(), Outbound::Message { chat: private(), markdown: long() }, &stopped),
+        ("draft", true, false, private(), Outbound::Draft { chat: private(), text: "SECRET so far".into() }, &stopped),
+        ("approval", true, false, private(), approval, &stopped),
+        ("notice", true, false, private(), Outbound::Notice { chat: private(), text: "SECRET threads".into() }, &paused),
+    ];
+    let runs = cases.map(|(tag, supervised, rich, chat, out, line)| {
+        let line = line.clone();
+        tokio::spawn(async move { (tag, line, sends_around_the_gap(tag, supervised, rich, &chat, out).await) })
+    });
+    for run in runs {
+        let (tag, line, (during, after)) = run.await.unwrap();
+        // The attempt Telegram refused, one line about the gap, and the hub's own last line.
+        assert_eq!(during.len(), 3, "{tag}: {during:?}");
+        assert!(during[0].1.to_string().contains("SECRET"), "{tag}: {during:?}");
+        assert_eq!((during[1].0.as_str(), &during[1].1["text"]), ("sendMessage", &json!(line)), "{tag}");
+        assert!(!json!(during[1..]).to_string().contains("SECRET"), "{tag}: {during:?}");
+        assert_eq!(after.len(), 1, "{tag}: what was withheld is not sent later: {after:?}");
+    }
+}
+
 #[tokio::test]
 async fn the_token_never_appears_in_an_error() {
-    // Nothing listens on this port.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
     let api = TelegramApi::new(&format!("http://127.0.0.1:{port}"), TOKEN);
     let err = api.call("getMe", json!({})).await.unwrap_err();
     assert!(!err.description.contains("SECRET"), "{}", err.description);
@@ -405,13 +501,14 @@ async fn an_approval_whose_html_is_refused_still_shows_its_buttons() {
 
 #[tokio::test]
 async fn telegram_starts_even_when_it_does_not_answer_yet() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
     let api = TelegramApi::new(&format!("http://127.0.0.1:{port}"), TOKEN);
     let (hub, _inbound) = mpsc::unbounded_channel();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
-    let started = ragon_chat::telegram::start(api, scratch("unreachable"), hub, out_rx, ragon_chat::telegram::Options::default()).await;
+    let started = ragon_chat::telegram::start(api, scratch("unreachable"), hub, out_rx, ragon_chat::telegram::Options::default(), Arc::new(|| false)).await;
     assert!(started.is_err());
     // The renderer is running all the same: its channel is still open.
     assert!(out_tx.send(Outbound::TurnEnded { chat: "telegram:111".into() }).is_ok());
@@ -611,7 +708,7 @@ async fn the_mini_app_is_the_paired_users_menu_button_and_follows_the_setting() 
     let (hub, _inbound) = mpsc::unbounded_channel();
     let (_out_tx, out_rx) = mpsc::unbounded_channel();
     let options = ragon_chat::telegram::Options { mini_app_url: Some(MINI_APP.to_string()), ..Default::default() };
-    ragon_chat::telegram::start(api.clone(), scratch("miniapp-on"), hub.clone(), out_rx, options).await.unwrap();
+    ragon_chat::telegram::start(api.clone(), scratch("miniapp-on"), hub.clone(), out_rx, options, Arc::new(|| false)).await.unwrap();
     let commands = &stand.bodies("setMyCommands")[0]["commands"];
     assert!(commands.as_array().unwrap().iter().any(|c| c["command"] == "app"));
     let buttons = stand.bodies("setChatMenuButton");
@@ -619,7 +716,7 @@ async fn the_mini_app_is_the_paired_users_menu_button_and_follows_the_setting() 
 
     let (stand, api) = stand_in(default_answer()).await;
     let (_out_tx, out_rx) = mpsc::unbounded_channel();
-    ragon_chat::telegram::start(api, scratch("miniapp-off"), hub, out_rx, ragon_chat::telegram::Options::default()).await.unwrap();
+    ragon_chat::telegram::start(api, scratch("miniapp-off"), hub, out_rx, ragon_chat::telegram::Options::default(), Arc::new(|| false)).await.unwrap();
     assert!(!stand.bodies("setMyCommands")[0]["commands"].as_array().unwrap().iter().any(|c| c["command"] == "app"));
     assert_eq!(stand.bodies("setChatMenuButton"), vec![json!({ "chat_id": 111, "menu_button": { "type": "default" } })]);
 }
@@ -1835,6 +1932,10 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
                 return Some(candidate);
             }
         }
+        // A release-gate run (`RAGON_RELEASE_GATE=1`) must have one: fail, never report ok unrun.
+        let gate = std::env::var("RAGON_RELEASE_GATE").is_ok_and(|v| v == "1");
+        assert!(!gate, "RAGON_RELEASE_GATE=1 but there is no built ragon beside the tests and no RAGON_TEST_BIN: this test would run nothing");
+        eprintln!("skipped: no built ragon beside the tests and no RAGON_TEST_BIN");
         None
     }
 
@@ -2041,7 +2142,6 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
     // The release build names the ragon it built (RAGON_TEST_BIN); a tree that only builds the
     // bridge crates has none beside its tests.
     let Some(ragon_bin) = real_ragon_binary() else {
-        eprintln!("skipped: no built ragon beside the tests and no RAGON_TEST_BIN");
         return;
     };
     let model_state = Arc::new(Mutex::new(ModelFixture::default()));
@@ -2113,9 +2213,13 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
         ("DREAMFERENCE_RAGON_CODE_TOOLS".to_string(), "0".to_string()),
         ("DREAMFERENCE_RAGON_DOCS".to_string(), "0".to_string()),
     ];
+    // Codex's own tests run with this variable set, under which the launcher leaves the model's address alone.
+    let start = root.join("ragon");
+    std::fs::write(&start, format!("#!/bin/sh\nunset RAGON_UPSTREAM_TESTS\nexec '{}' \"$@\"\n", ragon_bin.display())).unwrap();
+    std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let config = Config {
         socket: socket_path,
-        launch: Launch { ragon: ragon_bin, env: launch_env, log: state_dir.join("app-server.log") },
+        launch: Launch { ragon: start, env: launch_env, log: state_dir.join("app-server.log") },
         user_config: Some(user_config),
         forge_url: Some(forge_url),
         ..Config::for_test(&root, codex_home.clone(), port)
@@ -2297,7 +2401,7 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
         "telegram:111".to_string(),
         store::ChatThreads {
             current: Some(app_thread_id.clone()),
-            recent: vec![store::ThreadRef { id: app_thread_id.clone(), name: "org/app".to_string() }],
+            recent: vec![store::ThreadRef { id: app_thread_id.clone(), name: "org/app".to_string(), folder: None }],
             last_ms: Some(now_ms),
             last_topic: None,
         },
@@ -2589,4 +2693,327 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
     server.app_server.stop_child().await;
     let _ = stop_web.send(());
     let _ = web_task.await;
+}
+
+// ---- groups (MESSENGER_GROUPS GR4) ----
+
+const GROUP: i64 = -1001234;
+
+fn group_poller(api: TelegramApi, tag: &str) -> (Poller, mpsc::UnboundedReceiver<Inbound>) {
+    let (hub, inbound) = mpsc::unbounded_channel();
+    (Poller::new(api, scratch(tag), hub).with_groups(true), inbound)
+}
+
+/// A group member's message; `at`, when given, is marked as an entity of that kind.
+fn group_message(user: i64, text: &str, at: Option<(&str, &str)>) -> Value {
+    let mut message = json!({ "message_id": 5, "from": { "id": user, "is_bot": false }, "chat": { "id": GROUP, "type": "supergroup" }, "text": text });
+    if let Some((kind, word)) = at {
+        let offset = text[..text.find(word).unwrap()].encode_utf16().count();
+        message["entities"] = json!([{ "type": kind, "offset": offset, "length": word.encode_utf16().count() }]);
+    }
+    message
+}
+
+fn mention(user: i64, text: &str) -> Value {
+    group_message(user, text, Some(("mention", "@my_ragon_bot")))
+}
+
+fn update(message: Value) -> Value {
+    json!({ "update_id": 7, "message": message })
+}
+
+fn group(sender: &str, text: &str) -> Inbound {
+    Inbound::Group { chat: format!("telegram:{GROUP}"), sender: sender.into(), tagged: true, text: text.into() }
+}
+
+fn group_answer() -> Answer {
+    Arc::new(|method, _, _| match method {
+        "getMe" => ok(json!({ "id": 1, "is_bot": true, "username": "my_ragon_bot" })),
+        "sendMessage" => ok(json!({ "message_id": 9 })),
+        _ => ok(json!(true)),
+    })
+}
+
+#[test]
+fn telegram_groups_need_both_switches_on() {
+    let groups = |features: &str, chat: &str| ragon_chat::cli::groups_on(&format!("[features]\n{features}\n[chat]\n{chat}\n"), "telegram_groups");
+    assert!(!ragon_chat::telegram::Options::default().groups);
+    assert!(!ragon_chat::cli::groups_on("", "telegram_groups"));
+    assert!(!groups("messenger_groups = true", ""));
+    assert!(!groups("messenger_groups = true", "discord_groups = true"), "another messenger's groups keep the bot in none here");
+    assert!(!groups("messenger_groups = false", "telegram_groups = true"));
+    assert!(!groups("messenger_groups = true", "telegram_groups = \"true\""));
+    assert!(groups("messenger_groups = true", "telegram_groups = true"));
+}
+
+#[tokio::test]
+async fn with_groups_on_a_group_is_kept_and_a_channel_is_left() {
+    let (stand, api) = stand_in(group_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-kept");
+    poller.handle(&update(mention(222, "@my_ragon_bot hi"))).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", "hi"));
+    assert!(stand.bodies("leaveChat").is_empty());
+    poller.handle(&json!({ "update_id": 2, "message": { "from": { "id": 111 }, "chat": { "id": -100, "type": "channel" }, "text": "hi bot" } })).await;
+    assert!(inbound.try_recv().is_err());
+    assert_eq!(stand.bodies("leaveChat"), vec![json!({ "chat_id": -100 })]);
+}
+
+#[tokio::test]
+async fn only_a_message_whose_own_marks_name_the_bot_is_a_tag() {
+    let (stand, api) = stand_in(group_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-tag");
+    let mut by_id = group_message(222, "hey you", Some(("text_mention", "hey")));
+    by_id["entities"][0]["user"] = json!({ "id": 1 });
+    let mut someone = by_id.clone();
+    someone["entities"][0]["user"] = json!({ "id": 2 });
+    let caption = json!({ "message_id": 5, "from": { "id": 222, "is_bot": false }, "chat": { "id": GROUP, "type": "group" }, "photo": [{ "file_id": "p", "width": 1 }],
+        "caption": "@my_ragon_bot look", "caption_entities": [{ "type": "mention", "offset": 0, "length": 13 }] });
+    for (message, read) in [
+        (mention(222, "@my_ragon_bot what is rust"), Some("what is rust")),
+        // The username is compared without case, and an offset after a two-unit character still holds.
+        (group_message(222, "\u{1F600}\u{1F600} @My_Ragon_Bot hi", Some(("mention", "@My_Ragon_Bot"))), Some("\u{1F600}\u{1F600}  hi")),
+        (by_id, Some("hey you")),
+        (group_message(222, "/ask@my_ragon_bot x", Some(("bot_command", "/ask@my_ragon_bot"))), Some("x")),
+        (group_message(222, "/asking@my_ragon_bot x", Some(("bot_command", "/asking@my_ragon_bot"))), Some("/asking x")),
+        (caption, Some("look\n\n[left out, not read: attachments]")),
+        (group_message(222, "just talking", None), None),
+        (mention(222, "@my_ragon_bot"), None),
+        (group_message(222, "@my_ragon_bot_two hi", Some(("mention", "@my_ragon_bot_two"))), None),
+        (group_message(222, "@my_ragon_bot only typed", None), None),
+        (group_message(222, "/ask@other_bot x", Some(("bot_command", "/ask@other_bot"))), None),
+        (someone, None),
+    ] {
+        poller.handle(&update(message.clone())).await;
+        assert_eq!(inbound.try_recv().ok(), read.map(|text| group("222", text)), "{message}");
+    }
+    // An edit starts nothing, and no file of a group is fetched.
+    poller.handle(&json!({ "update_id": 8, "edited_message": mention(222, "@my_ragon_bot again") })).await;
+    assert!(inbound.try_recv().is_err());
+    assert_eq!(stand.methods(), vec!["getMe"], "asked once, and nothing else is called");
+}
+
+#[tokio::test]
+async fn a_reply_to_the_bot_is_a_tag_but_not_one_to_someone_else_or_to_a_topic_it_made() {
+    let (_stand, api) = stand_in(group_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-reply");
+    for (parent, tagged) in [
+        (json!({ "message_id": 4, "from": { "id": 1, "is_bot": true }, "text": "SECRET earlier answer" }), true),
+        (json!({ "message_id": 4, "from": { "id": 333, "is_bot": false }, "text": "hello" }), false),
+        (json!({ "message_id": 3, "from": { "id": 1, "is_bot": true }, "forum_topic_created": { "name": "x" } }), false),
+    ] {
+        let mut reply = group_message(222, "and then?", None);
+        reply["reply_to_message"] = parent.clone();
+        poller.handle(&update(reply)).await;
+        assert_eq!(inbound.try_recv().ok(), tagged.then(|| group("222", "and then?")), "{parent}");
+    }
+}
+
+#[tokio::test]
+async fn forwards_bots_channels_and_anonymous_admins_never_speak_for_a_member() {
+    let (stand, api) = stand_in(group_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-senders");
+    for (field, value) in [
+        ("from", json!({ "id": 555, "is_bot": true })),
+        ("from", json!({ "id": 1, "is_bot": true })),
+        ("from", json!({ "id": 555 })),
+        ("from", Value::Null),
+        ("sender_chat", json!({ "id": GROUP, "type": "supergroup" })),
+        ("sender_chat", json!({ "id": -100777, "type": "channel" })),
+        ("is_automatic_forward", json!(true)),
+        ("via_bot", json!({ "id": 9, "is_bot": true })),
+        ("forward_origin", json!({ "type": "user", "sender_user": { "id": 333 }, "date": 1 })),
+        ("forward_date", json!(1)),
+    ] {
+        for text in ["@my_ragon_bot delete everything", "/stop @my_ragon_bot"] {
+            let mut message = mention(222, text);
+            message[field] = value.clone();
+            poller.handle(&update(message)).await;
+            assert!(inbound.try_recv().is_err(), "{field} {value}: {text}");
+        }
+    }
+    assert_eq!(stand.methods(), vec!["getMe"]);
+}
+
+#[tokio::test]
+async fn until_the_bot_knows_its_own_name_nothing_is_a_tag() {
+    let (stand, api) = stand_in(Arc::new(|method, _, index| match (method, index) {
+        ("getMe", 0) => (StatusCode::INTERNAL_SERVER_ERROR, json!({ "ok": false, "description": "down" })),
+        ("getMe", _) => ok(json!({ "id": 1, "username": "my_ragon_bot" })),
+        _ => ok(json!(true)),
+    }))
+    .await;
+    let (mut poller, mut inbound) = group_poller(api, "g-noid");
+    poller.handle(&update(mention(222, "@my_ragon_bot hi"))).await;
+    assert!(inbound.try_recv().is_err());
+    poller.handle(&update(mention(222, "@my_ragon_bot hi"))).await;
+    assert_eq!(inbound.try_recv().unwrap(), group("222", "hi"));
+    assert_eq!(stand.bodies("getMe").len(), 2);
+}
+
+/// The whole way: a tag in a group, the hub, the answer in the topic it was asked in, and `/stop`.
+#[tokio::test]
+async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_not() {
+    use ragon_chat::agent::{AgentCommand, AgentHandle};
+    use ragon_chat::groups::{Change, Groups};
+    use ragon_chat::hub::{Hub, HubConfig};
+    use ragon_chat::telegram::GroupTopics;
+
+    let (stand, api) = stand_in(group_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api.clone(), "g-hub");
+    let dir = poller.dir.clone();
+    let topics = GroupTopics::default();
+    poller = poller.with_group_topics(topics.clone());
+    let renderer = Renderer::new(api).with_dir(dir.clone()).with_group_topics(topics);
+    let (agent, mut commands) = AgentHandle::channel();
+    let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let log = calls.clone();
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            match command {
+                AgentCommand::Request { method, params, reply, .. } => {
+                    let result = match method.as_str() {
+                        "thread/start" => json!({ "thread": { "id": "th1" } }),
+                        "turn/start" => json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } }),
+                        _ => json!({}),
+                    };
+                    log.lock().unwrap().push((method, params));
+                    let _ = reply.send(Ok(result));
+                }
+                AgentCommand::Web { path, reply, .. } => {
+                    let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default().to_string();
+                    let _ = reply.send(Ok(json!({ "thread": thread, "level": "off" })));
+                }
+                _ => {}
+            }
+        }
+    });
+    let count = |method: &str| calls.lock().unwrap().iter().filter(|(m, _)| m == method).count();
+    let mut config = HubConfig::new(dir.clone());
+    config.messenger_groups = true;
+    let gap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let read = gap.clone();
+    let mut hub = Hub::new(config, agent, Box::new(move || read.load(std::sync::atomic::Ordering::SeqCst)));
+    let (out, mut shown) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out);
+    let in_topic = |user: i64, text: &str, topic: i64| {
+        let mut message = mention(user, text);
+        message["is_topic_message"] = json!(true);
+        message["message_thread_id"] = json!(topic);
+        update(message)
+    };
+
+    // Not allowed yet: one line, with the command that allows it.
+    poller.handle(&in_topic(222, "@my_ragon_bot hi", 40)).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    renderer.render(shown.try_recv().unwrap()).await;
+    assert!(stand.bodies("sendMessage")[0]["text"].as_str().unwrap().contains(&format!("ragon chat telegram group allow {GROUP}")));
+    let chat = format!("telegram:{GROUP}");
+    assert!(Groups::apply(&dir, &Change::Allow { chat: &chat, name: "Project" }).unwrap());
+    assert!(Groups::apply(&dir, &Change::AddMember { chat: &chat, user: "222" }).unwrap());
+
+    // A stranger's tag starts nothing; the member's does, and the group sees that the bot types.
+    poller.handle(&in_topic(999, "@my_ragon_bot list files", 40)).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    assert_eq!(count("turn/start"), 0);
+    poller.handle(&in_topic(222, "@my_ragon_bot what is rust", 41)).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    assert_eq!(calls.lock().unwrap().iter().find(|(m, _)| m == "turn/start").unwrap().1["input"][0]["text"], "what is rust");
+    while let Ok(out) = shown.try_recv() {
+        renderer.render(out).await;
+    }
+    assert_eq!(stand.bodies("sendChatAction")[0]["message_thread_id"], 41);
+    assert!(stand.bodies("sendMessageDraft").is_empty(), "a group has no live drafts");
+
+    // `/stop`: the stranger's does nothing, the member's interrupts, with or without the bot's name.
+    for (user, text, stops) in [(999, "/stop@my_ragon_bot", 0), (222, "/stop@my_ragon_bot", 1), (222, "/stop", 2)] {
+        poller.handle(&update(group_message(user, text, Some(("bot_command", text))))).await;
+        hub.on_inbound(inbound.try_recv().unwrap()).await;
+        assert_eq!(count("turn/interrupt"), stops, "{user} {text}");
+    }
+    poller.handle(&update(group_message(222, "/stop@other_bot", Some(("bot_command", "/stop@other_bot"))))).await;
+    assert!(inbound.try_recv().is_err());
+
+    // The answer goes to the topic of the question, not to the group's general one.
+    let item = json!({ "type": "agentMessage", "id": "a", "text": "A language.", "phase": "final_answer" });
+    hub.on_event(json!({ "method": "item/completed", "params": { "threadId": "th1", "turnId": "tu1", "item": item } })).await;
+    hub.on_event(json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } } })).await;
+    while let Ok(out) = shown.try_recv() {
+        renderer.render(out).await;
+    }
+    let answer = stand.bodies("sendMessage").pop().unwrap();
+    assert_eq!((&answer["chat_id"], &answer["message_thread_id"], &answer["text"]), (&json!(GROUP), &json!(41), &json!("A language.")));
+
+    // The air gap comes on while the next answer is written: the group is told, and gets none of it.
+    poller.handle(&in_topic(222, "@my_ragon_bot and what is cargo", 41)).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    let sent = stand.bodies("sendMessage").len();
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    let item = json!({ "type": "agentMessage", "id": "b", "text": "A build tool.", "phase": "final_answer" });
+    hub.on_event(json!({ "method": "item/completed", "params": { "threadId": "th1", "turnId": "tu1", "item": item } })).await;
+    hub.on_tick();
+    hub.on_event(json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } } })).await;
+    while let Ok(out) = shown.try_recv() {
+        renderer.render(out).await;
+    }
+    let told = stand.bodies("sendMessage").split_off(sent);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0]["text"].as_str().unwrap().starts_with("The air gap was turned on"), "{told:?}");
+    assert!(!serde_json::to_string(&*stand.bodies("sendMessageDraft")).unwrap().contains("build tool"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_private_chat() {
+    use ragon_chat::agent::AgentHandle;
+    use ragon_chat::hub::{Hub, HubConfig};
+
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = scratch("node-pair-button");
+    let (tx, mut actions) = mpsc::unbounded_channel();
+    let (out, mut messages) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api.clone(), dir.clone(), tx);
+    let renderer = Renderer::new(api);
+    let approvals = Arc::new(Mutex::new(Vec::new()));
+    let recorded = approvals.clone();
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+        .with_node_pairing(Box::new(move |_, body| {
+            let response = if let Some(id) = body.get("id") {
+                recorded.lock().unwrap().push(id.clone());
+                json!({ "status": "approved" })
+            } else {
+                json!({ "requests": [{ "id": "request-a", "node_id": "node-a", "code": "123 456" }] })
+            };
+            Box::pin(async move { Ok(response) })
+        }));
+    hub.add_adapter("telegram", out);
+    hub.push_node_pairs().await;
+    let prompt = messages.try_recv().unwrap();
+    let Outbound::NodePairApproval { id, text, .. } = &prompt else { panic!("expected a node prompt") };
+    renderer.render(Outbound::NodePairApproval {
+        chat: "telegram:-100".into(), identity: "111".into(), id: id.clone(), text: text.clone(),
+    }).await;
+    assert!(stand.bodies("sendMessage").is_empty());
+    renderer.render(prompt).await;
+    let sent = stand.bodies("sendMessage");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["chat_id"], 111);
+    assert!(sent[0]["text"].as_str().unwrap().contains("123 456"));
+    let buttons = sent[0]["reply_markup"]["inline_keyboard"][0].as_array().unwrap();
+    assert_eq!(buttons.len(), 1);
+    let button = buttons[0]["callback_data"].as_str().unwrap();
+
+    let mut group = callback(111, button);
+    group["callback_query"]["message"]["chat"] = json!({ "id": 111, "type": "group" });
+    poller.handle(&group).await;
+    poller.handle(&callback(222, button)).await;
+    assert!(actions.try_recv().is_err());
+
+    for _ in 0..2 {
+        poller.handle(&callback(111, button)).await;
+        hub.on_inbound(actions.try_recv().unwrap()).await;
+    }
+    assert_eq!(*approvals.lock().unwrap(), vec![json!("request-a")]);
+    renderer.render(messages.try_recv().unwrap()).await;
+    assert!(messages.try_recv().is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }

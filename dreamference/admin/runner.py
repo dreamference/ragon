@@ -40,9 +40,9 @@ from dreamference.admin.enterprise import AdminEnterprise
 from dreamference.admin.jobs import (
     FINAL_STATES,
     JOB_ID,
-    NO_CANCEL_ACTIONS,
     NODE_ID,
     OPEN_STATES,
+    ROLLBACK,
     STATE_CANCELLED,
     STATE_RUNNING,
     AdminJobs,
@@ -116,6 +116,8 @@ PURE_INSTRUCTION_READS: Final[frozenset[str]] = frozenset(
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 ADMIN_FIELD: Final[str] = "admin"
+SERVER_START_ACTION: Final[str] = "server.start"
+MAX_TCP_PORT: Final[int] = 65535
 DASHBOARD: Final[str] = "dashboard.summary"
 METRICS_HISTORY: Final[str] = "metrics.history"
 FLEET_TAG_SET: Final[str] = "fleet.tag.set"
@@ -142,6 +144,7 @@ BEFORE_THE_ACTION: Final = ("busy", "busy_now", "busy_unreadable")
 WINDOWS: Final[str] = "win32"
 NO_ROOT: Final[str] = "none"
 READ_RISK: Final[str] = "read"
+DANGER_RISK: Final[str] = "danger"
 OP_SHOW: Final[str] = "show"
 OP_AVAILABILITY: Final[str] = "availability"
 OP_CHOICES: Final[str] = "choices"
@@ -188,7 +191,6 @@ HISTORY_BUCKETS: Final[int] = 120
 MONITOR_DB_REL: Final[str] = ".local/share/dreamference/monitor/node/monitor.sqlite"
 THERMAL_ZONE_PATH: Final[str] = "/sys/class/thermal/thermal_zone0/temp"
 ADMIN_STATE_REL: Final[str] = ".local/share/dreamference/admin"
-BACKUP_STATUS_FILE: Final[str] = "backup-status.json"
 UPDATE_STATUS_FILE: Final[str] = "update-status.json"
 TAGS_STATE_FILE: Final[str] = "admin-fleet-tags.json"
 # Where `Fleet.tags_path()` keeps it (AdminJobs.state_dir()); a test pins the two together.
@@ -199,7 +201,6 @@ STATE_OK: Final[str] = "ok"
 STATE_DOWN: Final[str] = "down"
 STATE_FAILED: Final[str] = "failed"
 BAD_PROBE_STATES: Final[frozenset[str]] = frozenset({"degraded", "down"})
-BACKUP_STATES: Final[frozenset[str]] = frozenset({"ok", "failed", "none"})
 DAY_SECONDS: Final[int] = 86400
 RAW_SAMPLE_SECONDS: Final[int] = 2 * DAY_SECONDS  # node-monitor retains 48 hours of raw samples.
 METRIC_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
@@ -241,6 +242,11 @@ LINUX_ONLY_PREFIXES: Final[tuple[str, ...]] = (
 )
 LINUX_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"backup.set", "audit.egress"})
 AUDIT_EGRESS: Final[str] = "audit.egress"
+# Switches an action always sets: a readable report, and no second question after the password.
+ALWAYS_ON: Final[dict[str, tuple[str, ...]]] = {
+    AUDIT_EGRESS: ("json",),
+    "node.remove": ("yes",),
+}
 AUDIT_SURFACE_FIELD: Final[str] = "surface"
 COMPAT_FIELD: Final[str] = "compat"
 CLAUDE_MODE: Final[str] = "claude"
@@ -261,11 +267,13 @@ _PICK_FORBIDDEN_CHARS: Final[tuple[str, str]] = ("/", "\\")
 _IMAGE_REF_SEPARATORS: Final[tuple[str, str]] = (":", "/")
 # The marker of an input chosen from a list: `pick:<list>` or `list:pick:<list>`.
 PICK: Final[str] = "pick:"
+# Handlers that print no secret: their jobs keep a log, scrubbed as every other one is. The output of
+# any other handler is thrown away, except a backup's.
+KEPT_OUTPUT: Final[frozenset[str]] = frozenset({HOST_SETUP})
 # Actions whose output is a secret shown once: greyed until a result function of their own hands
 # the secret over through `emit_once` (a printed line would reach `log` and `summary`).
 SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
     {
-        "node.join-code",
         "node.user.invite",
         "node.user.key",
         "node.user.reset",
@@ -709,6 +717,11 @@ class AdminRunner:
         return dict(current) if current is not None else None
 
     @classmethod
+    def current_job(cls) -> str | None:
+        """The id of the Admin job that runs in this process, if any."""
+        return cls._job_id.get()
+
+    @classmethod
     def current_step_up(cls) -> bool:
         """Whether the active runner request proved the admin's password via step-up."""
         return cls._step_up.get()
@@ -851,7 +864,7 @@ class AdminRunner:
                 namespace.compat = CLAUDE_MODE
             else:
                 setattr(namespace, surface, True)
-            namespace.json = True
+        vars(namespace).update(dict.fromkeys(ALWAYS_ON.get(action, ()), True))
         for field, value in inputs.items():
             if action == AUDIT_EGRESS and field == AUDIT_SURFACE_FIELD:
                 continue
@@ -989,8 +1002,7 @@ class AdminRunner:
             shown = SECRET_PLACEHOLDER if kind in ("secret", "secret?") else value
             tokens = cls._tokens(option, shown)
             (words if option.option_strings else positional).extend(tokens)
-        if action == AUDIT_EGRESS:
-            words.append("--json")
+        words.extend(f"--{switch}" for switch in ALWAYS_ON.get(action, ()))
         return shlex.join([*words, *positional])
 
     @classmethod
@@ -1293,6 +1305,8 @@ class AdminRunner:
         )
         if not changing:
             return cls._execute(action, inputs, spec)
+        if catalogue.forced_power(action, inputs):
+            return cls._execute(action, inputs, spec)
         with cls._node_exclusive() as busy:
             return busy or cls._execute(action, inputs, spec)
 
@@ -1319,7 +1333,13 @@ class AdminRunner:
             node_id = NodeIdentity.read()
             resolved["node.list"] = [node_id] if node_id else []
         cls._apply_update_power_lists(action, lists, resolved)
-        if lists is None and action in (AUDIT_SEARCH, PLACEMENT_SET):
+        if lists is None and action in (
+            AUDIT_SEARCH,
+            PLACEMENT_SET,
+            METRICS_HISTORY,
+            FLEET_TAG_SET,
+            FLEET_TAG_REMOVE,
+        ):
             resolved["node.list"] = AdminLocalReads.known_node_ids()
             if action == PLACEMENT_SET:
                 resolved.setdefault(
@@ -1547,6 +1567,8 @@ class AdminRunner:
             )
         finally:
             cls._admin.reset(admin_token)
+        # Asked here too, so that the request itself is refused and no job starts.
+        refusal = refusal or cls._rollback_refusal(action, inputs, request.get("stepUp"))
         if refusal is not None:
             return refusal
         changing = catalogue.effective(action, inputs, section)["risk"] != READ_RISK
@@ -1558,12 +1580,27 @@ class AdminRunner:
             "secret_fields": [
                 name for name, kind in entry["inputs"].items() if str(kind).startswith("secret")
             ],
-            "cancellable": action not in NO_CANCEL_ACTIONS,
+            "cancellable": AdminJobs.may_cancel(action, inputs),
         }
         try:
             return cls._start_bound(job_request, request.get("requestKey"), changing)
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+
+    @classmethod
+    def _rollback_refusal(
+        cls, action: str, inputs: Mapping[str, Any], raw_step: object
+    ) -> dict[str, Any] | None:
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+
+        if action != ROLLBACK:
+            return None
+        # A named version is changed as root: only after an administrator confirmed it with the password.
+        if catalogue.effective(action, inputs)["risk"] == DANGER_RISK and raw_step is not True:
+            return cls._refused(
+                "This action needs the admin's password (step-up).", refused="step_up"
+            )
+        return AdminUpdatePowerActions.rollback_refusal(inputs)
 
     @classmethod
     def _accounts_job_gate(
@@ -1894,6 +1931,8 @@ class AdminRunner:
             else None
         )
 
+        facts: dict[str, Any] = {}
+
         def work(
             inputs: Mapping[str, Any],
             *,
@@ -1915,19 +1954,55 @@ class AdminRunner:
             )
             job_token = cls._job_id.set(job_id)
             try:
-                return cls._run_queued_action(action, inputs)
+                with cls._context_told(action, facts):
+                    return cls._run_queued_action(action, inputs)
             finally:
                 cls._job_id.reset(job_token)
                 cls._step_up.reset(step_token)
                 cls._admin.reset(admin_token)
 
-        private_output = isinstance(action, str) and (
-            action in SECRET_OUTPUT
-            or action in cls.HANDLERS
-            or (cls.handler(action) is not None and not action.startswith(BACKUP_PREFIX))
+        private_output = (
+            isinstance(action, str)
+            and action not in KEPT_OUTPUT
+            and (
+                action in SECRET_OUTPUT
+                or action in cls.HANDLERS
+                or (cls.handler(action) is not None and not action.startswith(BACKUP_PREFIX))
+            )
         )
-        status = cls.run_job(job_id, work, private_output=private_output)
+        status = cls.run_job(
+            job_id,
+            work,
+            private_output=private_output,
+            facts=facts,
+        )
         return cls._finish_executed_job(job_id, status)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _context_told(action: str, facts: dict[str, Any]) -> Iterator[None]:
+        """While a `server.start` runs, keeps the context it was last told in `facts`, or none.
+
+        The record gets it in the one write that ends the job. Written while the start ran, a later
+        write that failed left the recipe's 196,608 in place of the 65,536 the engine had planned.
+        """
+        if action != SERVER_START_ACTION:
+            yield
+            return
+        from dreamference.admin.jobs import CONTEXT_FIELD
+        from dreamference.vllm_server.vllm_server_manager import CONTEXT_SINK
+
+        def keep(tokens: int | None) -> None:
+            if tokens is None:
+                facts.pop(CONTEXT_FIELD, None)
+            else:
+                facts[CONTEXT_FIELD] = tokens
+
+        token = CONTEXT_SINK.set(keep)
+        try:
+            yield
+        finally:
+            CONTEXT_SINK.reset(token)
 
     @classmethod
     def _finish_executed_job(cls, job_id: str, status: int) -> int:
@@ -1984,6 +2059,7 @@ class AdminRunner:
         function: Callable[..., Mapping[str, Any]],
         *,
         private_output: bool = False,
+        facts: Mapping[str, Any] | None = None,
     ) -> int:
         """Runs a queued action inside the job store's streaming stdout and stderr capture.
 
@@ -1991,6 +2067,7 @@ class AdminRunner:
             job_id: The queued job's id.
             private_output: Keep raw output and exception details out of the job history.
             function: The selected action, called with restored inputs and the progress and log hooks.
+            facts: Record fields the action fills in, written together with the job's end.
 
         Returns:
             The job's exit status.
@@ -2011,7 +2088,7 @@ class AdminRunner:
                     return {"ok": False, "summary": cls._text("exited", code=str(stop.code))}
                 raise RuntimeError(str(stop.code)) from None
 
-        return AdminJobs.execute(job_id, invoke, private_output=private_output)
+        return AdminJobs.execute(job_id, invoke, private_output=private_output, facts=facts)
 
     @classmethod
     def _unsafe_inputs(
@@ -2394,14 +2471,14 @@ class AdminRunner:
 
     @classmethod
     def _read_backup_summary(cls) -> dict[str, Any]:
-        recorded = cls._read_state_json(BACKUP_STATUS_FILE)
-        state = str(recorded.get("state", ""))
-        if state in BACKUP_STATES:
-            when = recorded.get("when")
+        """The outcome of this node's last backup; without one, the newest archive it keeps."""
+        last = AdminBackups().last_run()
+        if last is not None:
+            when = last.get("at")
             return {
-                "state": state,
-                "when": str(when) if isinstance(when, str) else None,
-                "detail": str(recorded.get("detail", "")),
+                "state": STATE_OK if last.get("ok") is True else STATE_FAILED,
+                "when": when if isinstance(when, str) else None,
+                "detail": str(last.get("message", "")),
             }
         backups_dir = Path.home() / ".local/share/dreamference/backups"
         files: list[Path] = []
@@ -2460,7 +2537,9 @@ class AdminRunner:
                 for name in EgressAudit._signal_instances()
             )
             if EgressAudit._unit_enabled(CHAT_UNIT, user=True):
-                bridges["telegram"] = bridges["telegram"] or EgressAudit.telegram_configured()
+                bridges["telegram"] = bridges["telegram"] or EgressAudit.telegram_configured(
+                    include_node=False
+                )
                 bridges["discord"] = bool(EgressAudit._chat_file("discord.json").get("token"))
             if EgressAudit._unit_enabled(MATRIX_PROXY_UNIT, user=True):
                 matrix = EgressAudit._chat_file("matrix.json")
@@ -2555,7 +2634,7 @@ class AdminRunner:
             active problems.
         """
         del inputs
-        from dreamference import __version__
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
         from dreamference.node.node_identity import NodeIdentity
 
         node_id = NodeIdentity.read()
@@ -2611,7 +2690,7 @@ class AdminRunner:
         fields = {
             "nodeId": node_id,
             "up": up,
-            "version": __version__,
+            "version": AdminUpdatePowerActions._installed_version(),
             "platform": cls.platform_name(),
             "hasSource": sources["hasSource"],
             "sources": {"codex": sources["codex"], "desktop": sources["desktop"]},
@@ -2796,14 +2875,17 @@ class AdminRunner:
     @classmethod
     def server_logs(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Tails bounded Docker lifecycle events, with no request logs or container attributes."""
+        from dreamference.admin import start_failure
         from dreamference.node.node_advertiser import NodeAdvertiser
 
-        port = inputs.get("port") or NodeAdvertiser.model_port()
-        container = f"dreamference-vllm-{port}"
         events = ("start", "stop", "restart", "oom", SERVER_EXIT)
         now = int(time.time())
+        container = ""
         try:
-            result = subprocess.run(
+            # Inside: a configured port nobody can read costs the events, never the known failure.
+            port = inputs.get("port") or NodeAdvertiser.model_port()
+            container = f"dreamference-vllm-{port}"
+            output = start_failure.docker_events(
                 [
                     "docker",
                     "events",
@@ -2819,15 +2901,12 @@ class AdminRunner:
                     "--format",
                     '{{index .Actor.Attributes "name"}} {{.Action}} {{index .Actor.Attributes "exitCode"}}',
                 ],
-                capture_output=True,
-                text=True,
-                check=True,
                 timeout=5,
             )
-        except (OSError, subprocess.SubprocessError):
-            return {"summary": "Server events unavailable", "fields": {}}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            output = None
         tail = []
-        for line in result.stdout.splitlines():
+        for line in (output or "").splitlines():
             name, _, entry = line.partition(" ")
             event, _, exit_code = entry.partition(" ")
             if (
@@ -2836,9 +2915,59 @@ class AdminRunner:
                 and (event != SERVER_EXIT or exit_code.strip() != SUCCESS_EXIT)
             ):
                 tail.append(event)
+        fields = cls._last_start_failure() if start_failure.recovery_enabled() else {}
+        if output is not None:
+            fields["events"] = tail[-min(inputs["lines"], 100) :]
         return {
-            "summary": "Server events",
-            "fields": {"events": tail[-min(inputs["lines"], 100) :]},
+            "summary": "Server events" if output is not None else "Server events unavailable",
+            "fields": fields,
+        }
+
+    @classmethod
+    def _last_start_failure(cls) -> dict[str, Any]:
+        """Classify the latest failed start from its own bounded log and recorded inputs.
+
+        A container event cannot be tied to one start attempt, so only the attempt's own log names
+        a cause. A recorded port that is no port gives no failure; an omitted one is the CLI's
+        default. Only the cause, the port, the context, the platform's smallest context and the
+        settings a retry repeats leave here; an attempt those cannot describe gets no settings, and
+        a platform that cannot be read gives no smallest context.
+        """
+        from dreamference.admin import start_failure
+        from dreamference.admin.jobs import CONTEXT_FIELD, STATE_FAILED, AdminJobs
+        from dreamference.config.ports import DEFAULT_MODEL_PORT
+        from dreamference.hardware import gpu_platform
+
+        starts = [
+            record for record in AdminJobs.records() if record.get("action") == SERVER_START_ACTION
+        ]
+        # Two starts nothing puts in order (records from before `created_ns`) have no newest one.
+        tied = len({AdminJobs.creation_order(start) for start in starts[:2]}) < len(starts[:2])
+        if not starts or tied or starts[0].get("state") != STATE_FAILED:
+            return {}
+        record = starts[0]
+        try:
+            text = AdminJobs.read_log_tail(record["id"], start_failure.TAIL_BYTES)
+        except (OSError, KeyError, ValueError):
+            text = ""
+        inputs = record.get("inputs", {})
+        if not isinstance(inputs, Mapping):
+            return {}
+        attempted = inputs.get("port", DEFAULT_MODEL_PORT)
+        cause = start_failure.classify(text)
+        if not cause or type(attempted) is not int or not 1 <= attempted <= MAX_TCP_PORT:
+            return {}
+        context = start_failure.attempted_context(record.get(CONTEXT_FIELD))
+        settings = start_failure.retry_settings(inputs)
+        smallest = None
+        with contextlib.suppress(OSError, ValueError):
+            smallest = gpu_platform.smallest_context()
+        return {
+            "failure": cause,
+            "failed_port": attempted,
+            **({"failed_context": context} if context is not None else {}),
+            **({"min_context": smallest} if smallest is not None else {}),
+            **({"failed_settings": settings} if settings is not None else {}),
         }
 
     @classmethod
@@ -3830,10 +3959,13 @@ class AdminRunner:
     def host_check(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`host.check`: structured ok/warn/fail checks, plain explanations, and fixes (RQ-22.1)."""
         del inputs
+        from dreamference.admin.update_generations import UpdateGenerations
         from dreamference.node.node_identity import NodeIdentity
         from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 
         report = HostSafetySetup.checks()
+        helper = report.get("rootHelper")
+        rollback = UpdateGenerations.for_page(helper if isinstance(helper, Mapping) else {})
         raw_checks = report.get("checks")
         checks = raw_checks if isinstance(raw_checks, list) else []
         attention = sum(
@@ -3853,6 +3985,7 @@ class AdminRunner:
                 "ok": bool(report.get("ok")),
                 "checks": checks,
                 "rootHelper": report.get("rootHelper", {}),
+                **({"rollback": rollback} if rollback is not None else {}),
             },
         }
 
@@ -4935,9 +5068,9 @@ class AdminRunner:
             return ON, False
         try:
             if user_path.suffix == TOML_SUFFIX:
-                import tomllib
+                from dreamference import toml_reader
 
-                tomllib.loads(user_path.read_text(encoding="utf-8-sig"))
+                toml_reader.loads(user_path.read_text(encoding="utf-8-sig"))
             parsed = ConfigFileStorageManager.parse_config_file(user_path)
             stored = cls._normalize_airgap_value(parsed.get("ragon_airgapped"))
             return (stored if stored is not None else OFF), True
@@ -5008,7 +5141,7 @@ class AdminRunner:
     @classmethod
     def _splice_top_level_airgap(cls, existing: str, level: str) -> str:
         """Updates or inserts top-level `ragon_airgapped` before the first TOML table header."""
-        import tomllib
+        from dreamference import toml_reader
 
         stripped = existing.lstrip("\ufeff")
         lines = stripped.splitlines(keepends=True)
@@ -5033,7 +5166,7 @@ class AdminRunner:
                 new_head[-1] += "\n"
             new_head.insert(0, f'ragon_airgapped = "{level}"\n')
         rendered = "".join([*new_head, *tail])
-        loaded = tomllib.loads(rendered)
+        loaded = toml_reader.loads(rendered)
         if loaded.get("ragon_airgapped") != level:
             raise ValueError("top-level ragon_airgapped verification failed")
         return rendered
@@ -5076,9 +5209,9 @@ class AdminRunner:
             raise OSError("missing writable user config path")
         if user_path.exists():
             if user_path.suffix == TOML_SUFFIX:
-                import tomllib
+                from dreamference import toml_reader
 
-                tomllib.loads(user_path.read_text(encoding="utf-8-sig"))
+                toml_reader.loads(user_path.read_text(encoding="utf-8-sig"))
             ConfigFileStorageManager.parse_config_file(user_path)
         if user_path.suffix == TOML_SUFFIX and optional_module("toml") is not None:
             ConfigFileStorageManager.save_config_dict(
@@ -5900,11 +6033,10 @@ class AdminRunner:
     def _is_read_worker_request(cls, request: Mapping[str, Any]) -> bool:
         """Whether `request` is permitted on the persistent read-only worker."""
         op = request.get("op")
-        if op in (OP_JOB_RECEIPT, OP_AVAILABILITY):
-            inline_read = request.get("inline") is True and request.get("claim") is not True
-            return op == OP_AVAILABILITY or inline_read
+        if op == OP_JOB_RECEIPT:
+            return request.get("inline") is True and request.get("claim") is not True
         if op is not None and op != OP_SHOW:
-            return False
+            return op in (OP_AVAILABILITY, OP_CHOICES)
         action = request.get("action")
         inputs = request.get("inputs", {})
         if (

@@ -52,6 +52,8 @@ METHODS_PATH: Final[str] = "/ragon/v1/users/me/sign-in-methods"
 FIRST_RETURN: Final[str] = "/signin?company=new"
 LINK_RETURN: Final[str] = "/signin?company=1"
 UNLINKED: Final[str] = "no-link"
+WRONG_ACCOUNT: Final[str] = "wrong-account"
+WRONG_ACCOUNT_TEXT: Final[str] = "That company account is not the one this home serves."
 NAME_TAKEN: Final[str] = "name-taken"
 READ: Final[str] = "GET"
 
@@ -156,6 +158,7 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
     def finish_signin(
         self,
         transaction: dict[str, Any],
+        config: Mapping[str, Any],
         claims: dict[str, Any],
         refresh: str,
         handle: str,
@@ -163,13 +166,13 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         """Signs a linked identity in, links it, or holds its first sign-in."""
         if transaction["purpose"] == PURPOSE_LINK:
             return self.finish_link(transaction, claims, refresh)
-        answer = super().finish_signin(transaction, claims, refresh, handle)
+        answer = super().finish_signin(transaction, config, claims, refresh, handle)
         if answer["ok"] or answer["reason"] != UNLINKED:
             return answer
         self.links.check_key()
         self.links.refuse_new(claims["iss"], claims["sub"])
-        config = self.usable(SLOT_ACTIVE, transaction["revision"])
-        self.links.keep_pending(handle, claims, refresh, config["label"], transaction["return_to"])
+        self.usable(SLOT_ACTIVE, transaction["revision"])
+        self.links.keep_pending(handle, claims, refresh, config, transaction["return_to"])
         return {
             "ok": True,
             "reason": "first-sign-in",
@@ -210,8 +213,34 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
             self.links.note_session(session["session_id"], user["user_id"])
         return tokens
 
+    def web_session(self, user: dict[str, Any], home: str, *, company: bool) -> tuple[int, dict]:
+        """Opens the session of a finished sign-in, for the web page of account `home` when named.
+
+        Args:
+            user: The person who signed in.
+            home: The user id a `ragon web` serves, when its page asks to be opened too; else empty.
+            company: Whether the company account opened the session.
+
+        Returns:
+            tuple[int, dict]: 200 with the token set, and with `home` its `browser_cookie`; 403
+                without any session when the person is not the one `home` names.
+        """
+        if home and home != user["user_id"]:
+            self.event("oidc-signin", user["username"], WRONG_ACCOUNT)
+            return 403, {"error": WRONG_ACCOUNT, "error_description": WRONG_ACCOUNT_TEXT}
+        tokens = self.company_session(user) if company else self.open_session(user)
+        if home:
+            accounts = self.state.accounts
+            session = accounts.session_for_refresh(tokens["refresh_token"])
+            if session is None:  # ended between the two calls: nothing to remember
+                return 400, {"error": "invalid_grant", "error_description": "Sign in again."}
+            tokens["browser_cookie"] = accounts.remember_browser(
+                session["session_id"], user["user_id"]
+            )
+        return 200, tokens
+
     def handoff_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
-        """`POST /internal/enterprise/handoff`: the finished sign-in's session, once."""
+        """`POST /internal/enterprise/handoff {handle, browser_home?}`: the sign-in's session, once."""
         del headers
         user_id = self.state.take_handoff(self.text(fields, "handle"))
         user = None if user_id is None else self.state.accounts.user_by_id(user_id)
@@ -220,7 +249,7 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         if user["must_change"] and user["role"] == ROLE_ADMIN:
             # An admin owes a new local password before Admin opens (spec §6.3), company link or not.
             return 400, {"error": "password_change_required", "error_description": CHANGE_TEXT}
-        return 200, self.company_session(user)
+        return self.web_session(user, self.text(fields, "browser_home"), company=True)
 
     def company_on(self) -> bool:
         """Whether a person may start a company sign-in now: the mode is on and the provider set up."""

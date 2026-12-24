@@ -1,10 +1,19 @@
 # Your documents
 
-Ragon indexes **your own files** on the machine that holds them, so the agent (in the terminal,
-in Ask chats and in Work) can search them and cite what it uses. Nothing is sent anywhere: the
-index works at `/airgapped on`, and `ragon-admin audit egress --docs` proves it opens no connection.
-The index is `ragon-docs`, on Linux; a node gets its run-time files at install, or from
-`ragon-admin docs setup`.
+Ask about your own files and get answers that cite the page they came from. The index is built and
+kept on your machine (Linux).
+
+## Start
+
+```bash
+ragon docs add ~/Documents/contracts --name contracts
+ragon docs status
+ragon docs search "notice period acme"
+```
+
+Then ask in the terminal, in Ask or in Work. The agent searches your folders when the question needs it.
+Indexing and search open no connection: `ragon-admin audit egress --docs` shows that, and both work at
+`/airgapped on`. If a node is missing the indexer, run `ragon-admin docs setup` once.
 
 ## Collections
 
@@ -12,7 +21,6 @@ A collection is a folder you name. `~/Documents` and `~/Downloads` are collectio
 they exist; removing one is remembered.
 
 ```bash
-ragon docs add ~/Documents/contracts --name contracts
 ragon docs list
 ragon docs status                 # documents, chunks, failures, pages that need OCR, last run, disk
 ragon docs reindex contracts      # rebuild from the files
@@ -85,10 +93,15 @@ the system's file-watch limit allows, and a full scan every 10 minutes catches t
 runs in the background under a memory cap shared with the code index, never during a Night Shift or
 benchmark run, and stops for a model load.
 
-## Creating and editing office files (Desk work)
+## Create and edit office files
 
-Alongside read-only indexing with `ragon-docs`, Ragon includes offline **Desk work** (`ragon desk`) for creating and editing Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and PDF files inside a workspace folder:
+Ask the agent for a Word, Excel, PowerPoint or PDF file, or for changes to one, and it works on the
+files in your folder. This needs no internet once its tools are installed: they are fetched the first
+time they are needed, or ahead of time with `ragon desk setup`.
 
-- **Visual verification (`ragon desk check`)**: renders generated or edited pages offline so the agent inspects layout, page breaks and tables before finishing.
-- **Snapshot undo (`ragon desk undo`)**: keeps automatic workspace snapshots before mutations so changes to binary office files can be rolled back cleanly.
-- **Plain-language Work view**: opening a folder without a git repository in the [desktop app](../apps/desktop/use.md) presents files and previews directly without git or terminal clutter.
+- `ragon desk check <file>` renders the pages so layout problems show before you send the file.
+- `ragon desk undo` rolls the folder back to the snapshot taken before a change.
+  It does not work on Windows yet.
+
+In the [desktop app](../apps/desktop/use.md), a folder that is not a git repository opens as a plain
+file view with previews.

@@ -1,0 +1,163 @@
+{
+  "valid": [
+    {
+      "name": "comma after the last key",
+      "toml": "[features]\nweb = { enabled = true, port = 8443, }\n",
+      "values": {
+        "features": {
+          "web": {
+            "enabled": true,
+            "port": 8443
+          }
+        }
+      }
+    },
+    {
+      "name": "line breaks and a comment in an inline table",
+      "toml": "web = {\n  enabled = true, # on\n  port = 8443,\n}\nafter = 1\n",
+      "values": {
+        "web": {
+          "enabled": true,
+          "port": 8443
+        },
+        "after": 1
+      }
+    },
+    {
+      "name": "nested tables and arrays",
+      "toml": "a = { b = [ { c = 1, }, { d = 2 }, ], e = { f = \"x\", }, }\n",
+      "values": {
+        "a": {
+          "b": [
+            {
+              "c": 1
+            },
+            {
+              "d": 2
+            }
+          ],
+          "e": {
+            "f": "x"
+          }
+        }
+      }
+    },
+    {
+      "name": "escape and hex escapes",
+      "toml": "a = \"\\e[0m \\x41\\xe9\"\n",
+      "values": {
+        "a": "\u001b[0m A\u00e9"
+      }
+    },
+    {
+      "name": "an escaped backslash is not an escape",
+      "toml": "a = \"\\\\e \\\\x41\"\n",
+      "values": {
+        "a": "\\e \\x41"
+      }
+    },
+    {
+      "name": "a literal string keeps its text",
+      "toml": "a = '\\e, }'\nb = { c = '{ x = 1, }', }\n",
+      "values": {
+        "a": "\\e, }",
+        "b": {
+          "c": "{ x = 1, }"
+        }
+      }
+    },
+    {
+      "name": "times without seconds",
+      "toml": "a = 07:32\nb = 1979-05-27T07:32\n",
+      "values": {
+        "a": "07:32:00",
+        "b": "1979-05-27T07:32:00"
+      }
+    },
+    {
+      "name": "TOML 1.0 as before",
+      "toml": "a = { b = 1 }\nc = [1, 2,]\nd = 07:32:10\n",
+      "values": {
+        "a": {
+          "b": 1
+        },
+        "c": [
+          1,
+          2
+        ],
+        "d": "07:32:10"
+      }
+    },
+    {
+      "name": "line breaks beside the equals sign, which the Rust parser reads",
+      "toml": "a = { b =\n 1, c\n = 2 }\n",
+      "values": {
+        "a": {
+          "b": 1,
+          "c": 2
+        }
+      }
+    },
+    {
+      "name": "byte order mark at the start",
+      "toml": "\ufeffa = 1\n",
+      "values": {
+        "a": 1
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "only a comma",
+      "toml": "a = { , }\n"
+    },
+    {
+      "name": "two commas",
+      "toml": "a = { b = 1,, }\n"
+    },
+    {
+      "name": "comma before the first key",
+      "toml": "a = { , b = 1 }\n"
+    },
+    {
+      "name": "no comma between keys",
+      "toml": "a = { b = 1\n c = 2 }\n"
+    },
+    {
+      "name": "inline table never closed",
+      "toml": "a = { b = 1,\n"
+    },
+    {
+      "name": "header never closed",
+      "toml": "[features]\nweb = true\n["
+    },
+    {
+      "name": "same key twice",
+      "toml": "a = { b = 1, b = 2, }\n"
+    },
+    {
+      "name": "unknown escape",
+      "toml": "a = \"\\q\"\n"
+    },
+    {
+      "name": "one hex digit",
+      "toml": "a = \"\\x4\"\n"
+    },
+    {
+      "name": "hour out of range",
+      "toml": "a = 25:10\n"
+    },
+    {
+      "name": "line break inside a date and time",
+      "toml": "a = { b = 1979-05-27\n 07:32:00 }\n"
+    },
+    {
+      "name": "line break inside a dotted key",
+      "toml": "a = { b.\n c = 1 }\n"
+    },
+    {
+      "name": "byte order mark later on",
+      "toml": "a = 1\n\ufeffb = 2\n"
+    }
+  ]
+}

@@ -23,7 +23,9 @@ interface Case {
   repoThreads?: Record<string, string>;
   repoFullAccess?: string[];
   bridge?: boolean;
+  profile?: "answers";
   automations?: "on" | "off";
+  browserSwitchable?: boolean;
   workspaceSandbox?: Partial<WorkspaceSandbox>;
 }
 
@@ -68,17 +70,25 @@ describe("the policy", () => {
     let repoThreads = new Map<string, string>();
     let repoFullAccess = new Set<string>();
     let bridge = false;
+    let answersOnly = false;
     let automationsOn = true;
+    let browserSwitchable = false;
     let workspace: WorkspaceSandbox = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
     const stub: PromptSource = {
       composed: (name) => `PROMPT:${name}`,
-      newScratchFolder: () => `SCRATCH/${++made}`,
-      scratchFolderOf: (thread) => (thread.startsWith("ask-") || thread.startsWith("chat-") ? `ASK/${thread}` : null),
+      newScratchFolder: (prefix) => {
+        expect(prefix).toBe(answersOnly ? POLICY.answersOnly.folder : undefined);
+        return `SCRATCH/${++made}`;
+      },
+      scratchFolderOf: (thread) => (thread.startsWith("ask-") || thread.startsWith("chat-") || thread.startsWith("answers-") ? `ASK/${thread}` : null),
       airgappedOn: () => on,
       repoCheckout: (cwd) => repoCheckouts.get(cwd) ?? null,
       repoThreadCwd: (threadId) => repoThreads.get(threadId) ?? null,
       repoThreadFullAccess: (threadId) => repoFullAccess.has(threadId),
       isBridge: () => bridge,
+      isAnswersOnly: () => answersOnly,
+      ownsAnswersThread: thread => thread === "answers-1",
+      browserSwitchable: () => browserSwitchable,
       workspaceSandbox: () => workspace,
       workFolder: (cwd) => cwd.startsWith("WORK/"),
       automationsEnabled: () => automationsOn,
@@ -92,6 +102,8 @@ describe("the policy", () => {
       repoThreads = new Map(Object.entries(testCase.repoThreads ?? {}));
       repoFullAccess = new Set(testCase.repoFullAccess ?? []);
       bridge = Boolean(testCase.bridge);
+      answersOnly = testCase.profile === "answers";
+      browserSwitchable = Boolean(testCase.browserSwitchable);
       // The user's workspace sandbox (`workspaceSandbox`), no network and no extra roots when absent.
       workspace = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false, ...testCase.workspaceSandbox };
       const pending = new Set(testCase.pending ?? []);
@@ -235,6 +247,26 @@ describe("the policy", () => {
   });
 });
 
+describe("the answers-only profile (answersOnly, GR-9)", () => {
+  const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
+  it.each(["ASK/answers-1", String.raw`C:\Ask\answers-1`])("recognizes an owned answers-only folder at %s", (folder) => {
+    const prompts = { ...PLAIN, isAnswersOnly: () => true, ownsAnswersThread: () => true, scratchFolderOf: () => folder };
+    const message = { id: 1, method: "thread/name/set", params: { threadId: "thread-1", name: "question" } };
+    expect(vetOutgoing(message, new Set(), prompts)).toEqual(message);
+  });
+
+  it("is required, and narrower than a phone bridge", () => {
+    expect(() => parsePolicy({ ...file, answersOnly: undefined })).toThrow(/answersOnly/);
+    for (const tool of ["shell_tool", "unified_exec", "js_repl", "code_mode", "view_image", "apply_patch_freeform", "plugins", "memories", "apps"]) {
+      expect(POLICY.answersOnly.threadConfig[`features.${tool}`], tool).toBe(false);
+    }
+    for (const never of ["thread/resume", "thread/turns/list", "turn/steer", "thread/shellCommand", "command/exec", "fs/readFile"]) {
+      expect(POLICY.answersOnly.allowedRequests.has(never), never).toBe(false);
+    }
+    expect(() => parsePolicy({ ...file, answersOnly: { ...file.answersOnly, allowedRequests: [...file.answersOnly.allowedRequests, "command/exec"] } })).toThrow(/answers-only/);
+  });
+});
+
 describe("the desktop window's account messages (desktopAccount)", () => {
   it("holds every case of vectors/account.json, and no refusal repeats what the message carried", () => {
     const vectors = JSON.parse(fs.readFileSync(path.join(WEB, "vectors", "account.json"), "utf8")) as { cases: { name: string; message: unknown; accept: boolean }[] };
@@ -254,15 +286,15 @@ describe("the desktop window's account messages (desktopAccount)", () => {
         }
       }, testCase.name).toThrow();
       const carried = testCase.message && typeof testCase.message === "object" && !Array.isArray(testCase.message) ? (testCase.message as Record<string, unknown>) : {};
-      for (const key of ["username", "password", "confirm"]) {
+      for (const key of ["username", "password", "confirm", "newPassword", "binding"]) {
         const value = carried[key];
         if (typeof value === "string" && value.length > 0) expect(refusal.includes(value), `${testCase.name}: the refusal names ${key}'s value`).toBe(false);
       }
     }
   });
 
-  it("names the five messages and loads no field kind it does not know", () => {
-    expect([...POLICY.desktopAccount.keys()].sort()).toEqual(["account/companyCancel", "account/companyStart", "account/signIn", "account/signOut", "account/state"]);
+  it("names the account messages and loads no field kind it does not know", () => {
+    expect([...POLICY.desktopAccount.keys()].sort()).toEqual(["account/adminSignIn", "account/adminState", "account/companyCancel", "account/companyStart", "account/replacePassword", "account/signIn", "account/signOut", "account/state", "account/trustPrimary"]);
     expect([...(POLICY.desktopAccount.get("account/signIn")?.keys() ?? [])].sort()).toEqual(["mode", "password", "username"]);
     const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
     const withFields = (fields: unknown) => ({ ...file, desktopAccount: { messages: { "account/x": fields } } });
@@ -346,7 +378,7 @@ describe("Admin mode's action catalogue (adminActions)", () => {
 
   it("offers an admin key only the actions no rule, inherit or noKey touches", () => {
     const mint = (name: string) => () => vetAdminInputs("admin.key.mint", { name: "monitor", actions: [name], expires: "1d" });
-    for (const name of ["fleet.run", "node.user.invite", "node.user.key", "node.join-code", "remote.code", "signal.pair-code", "chat.pair-code", "chat.telegram.pair", "admin.key.list", "backup.destination", "host.root-helper.install", "node.power-cycle", "fleet.export"]) {
+    for (const name of ["fleet.run", "node.user.invite", "node.user.key", "remote.code", "signal.pair-code", "chat.pair-code", "chat.telegram.pair", "admin.key.list", "backup.destination", "host.root-helper.install", "node.power-cycle", "fleet.export"]) {
       expect(mint(name), name).toThrow(AdminRefusal);
     }
     expect(mint("node.list")).not.toThrow();

@@ -3,6 +3,8 @@
 # cargo inside codex/ (AGENTS.md). The three main crates pin 1.95.0 in their rust-toolchain.toml;
 # the same version is installed here so the eval crate (no toolchain file) is linted by it too.
 name: Rust lint
+# The landing check counts a run by this title (`landing_title` in scripts/required_ci_jobs.py).
+run-name: ${{ github.event_name }} ${{ github.event.pull_request.number || 'none' }} ${{ github.sha }}
 
 on:
   workflow_dispatch:
@@ -12,6 +14,9 @@ on:
         type: boolean
         default: true
   pull_request:
+  merge_group:
+    branches: ["next/0.9.12"]
+    types: [checks_requested]
   push:
     branches: [main]
 

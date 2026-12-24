@@ -20,10 +20,10 @@ const rows = import.meta.glob<Record<string, unknown>>("../../i18n/*.json", {
   import: "default",
 });
 
-// These five Ask strings use English until the remaining translation rows land.
+// These four Ask strings use English until the remaining translation rows land.
 function checkShippedRow(locale: AdminLocale, row: Record<string, unknown>, keep: AdminMessage[]) {
   return checkTranslationRow(locale, row, keep).filter(({ key, issue }) =>
-    locale === "en" || issue !== "missing" || !["admin.ask.firstUse", "admin.ask.testedEnglish", "admin.ask.actingNotice", "admin.ask.cardDropped", "admin.ask.review.modeUnknown"].includes(key));
+    locale === "en" || issue !== "missing" || !["admin.ask.firstUse", "admin.ask.actingNotice", "admin.ask.cardDropped", "admin.ask.review.modeUnknown"].includes(key));
 }
 
 beforeAll(() => Promise.all(adminLocales.map(loadAdminLocale)).then(() => undefined));
@@ -68,14 +68,18 @@ describe("Admin translation rows (T18)", () => {
     }
   });
 
-  // The window has no Node types: the child process module is taken at run time, by name.
+  // The window has no Node types: these Node modules are taken at run time, by name.
   it("keeps en.json in step with the text modules (extract.mjs --check)", async () => {
     const childName = "node:child_process";
     const child = (await import(/* @vite-ignore */ childName)) as {
       spawnSync(command: string, args: string[], options: { encoding: "utf8" }): { status: number | null; stderr: string };
     };
+    const urlName = "node:url";
+    const { fileURLToPath } = (await import(/* @vite-ignore */ urlName)) as {
+      fileURLToPath(url: URL): string;
+    };
     const node = (globalThis as unknown as { process: { execPath: string } }).process.execPath;
-    const script = decodeURIComponent(new URL("../../i18n/extract.mjs", import.meta.url).pathname);
+    const script = fileURLToPath(new URL("../../i18n/extract.mjs", import.meta.url));
     const run = child.spawnSync(node, [script, "--check"], { encoding: "utf8" });
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);

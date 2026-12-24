@@ -4,10 +4,13 @@
 //!   the engine dies with it;
 //! - the supervisor sent SIGTERM (Unix, how launchd stops the daemon): it stops the engine and exits 0;
 //! - `server start|status|stop` without a service: a detached supervisor, stable status output;
+//! - `server start`, the engine killed twice: back each time, `server status` 0, then 3, then 0; on
+//!   Windows also as the installed service and as a scheduled task (ignored: an administrator's);
 //! - an engine that refuses (exit 3) is not restarted;
 //! - the node's hooks (Unix, in process): each state reported once, a killed sidecar restarted
 //!   without touching the engine, both stopped with the supervisor;
 //! - the tool-call canary passes against the stand-in's streamed call.
+//! - what the engine prints is in no file while telemetry is on, and in engine.log while it is off;
 //! - a panic in the loop of a node that runs jobs ends it (the job runner told to stop), the engine
 //!   stopped and the panic's place written to supervisor.log.
 //!
@@ -21,8 +24,19 @@ use std::time::{Duration, Instant};
 const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
 const STANDIN: &str = env!("CARGO_BIN_EXE_ragon-standin-engine");
 
+/// A free port that nobody else is given. The ports the kernel hands out by itself start at 32768
+/// (Linux) or 49152 (macOS, Windows): one of those can go to any other program in the moment before
+/// the drill listens there, and then answers for the drill's engine. So it is taken from below, and
+/// two runs of the drills beside each other start at different places.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static GIVEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let next = std::process::id() % 200 * 64 + GIVEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let port = 20_000 + (next % 12_768) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn state_dir(name: &str) -> PathBuf {
@@ -109,6 +123,12 @@ fn a_killed_stand_in_is_restarted_with_backoff() {
         assert_ne!(field(&dir, "last_exit").as_deref(), Some("none"));
         pid = healthy_pid(&dir).unwrap();
     }
+    // What the user sees after both kills: the command answers for the running engine, not the dead ones.
+    let out = server(&dir, port, &["status"], false);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains(&format!("\nstate: healthy\nsupervisor_pid: {}\nengine_pid: {pid}\n", sup.id())), "{text}");
+    assert!(text.contains("\nprobe: ok\nrestarts: 2\n"), "{text}");
     std::fs::write(dir.join("stop"), "stop\n").unwrap();
     let status = sup.wait().unwrap();
     assert!(status.success());
@@ -151,6 +171,403 @@ fn start_status_stop_without_a_service() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Kills the engine twice and waits for the supervisor to bring it back each time. `server status`
+/// must answer 0 while it runs and 3 while it is gone, and 0 again for the new process.
+/// The second kill is the one checked for 3: its restart waits 2 s, and on Windows a connection to a
+/// closed port is tried again for that long, so the first gap (1 s) can be over before it is seen.
+fn killed_engine_comes_back(dir: &Path, status: impl Fn() -> Output) {
+    let code = || status().status.code();
+    wait_until(30, "server status exit 0", || code() == Some(0));
+    for round in 1..=2 {
+        let pid = healthy_pid(dir).expect("a healthy engine's pid");
+        kill_pid(pid);
+        if round == 2 {
+            wait_until(5, "server status exit 3 after the kill", || code() == Some(3));
+        }
+        wait_until(30, "the engine back after the kill", || healthy_pid(dir).is_some_and(|p| p != pid));
+        let out = status();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        assert!(text.contains(&format!("\nprobe: ok\nrestarts: {round}\n")), "{text}");
+    }
+}
+
+/// Tracker #285: `server start`, not a supervisor the test spawned itself.
+#[test]
+fn a_started_server_comes_back_after_a_kill_and_answers() {
+    let dir = state_dir("startkill");
+    let port = free_port();
+    // Dropped on a failure too: the detached supervisor and its engine must not outlive the test.
+    struct Stop<'a>(&'a Path, u16);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = server(self.0, self.1, &["stop"], false);
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    let _stop = Stop(&dir, port);
+    let out = server(&dir, port, &["start", "--wait", "20"], true);
+    assert!(out.status.success(), "start: {}", String::from_utf8_lossy(&out.stderr));
+    killed_engine_comes_back(&dir, || server(&dir, port, &["status"], false));
+    assert!(server(&dir, port, &["stop"], false).status.success());
+    assert_eq!(server(&dir, port, &["status"], false).status.code(), Some(3));
+}
+
+/// The two ways Windows keeps the supervisor running, with the real binaries. They need an
+/// administrator, so they are ignored here and run by job `supervisor-drills` of windows.yml.
+#[cfg(windows)]
+mod registered {
+    use super::*;
+
+    /// The binaries and the state in a folder of their own under ProgramData, which the service's
+    /// account can read (a build folder in a user's profile it cannot), removed with what `undo` undoes.
+    struct Setup {
+        root: PathBuf,
+        name: String,
+        port: u16,
+        undo: fn(&Setup),
+    }
+
+    impl Setup {
+        fn new(kind: &str, undo: fn(&Setup)) -> Self {
+            let base = PathBuf::from(std::env::var_os("ProgramData").expect("ProgramData"));
+            let root = base.join(format!("ragon-drill-{kind}-{}", std::process::id()));
+            let setup = Self { name: drill_service_name(&root), root, port: free_port(), undo };
+            std::fs::create_dir_all(setup.state()).unwrap();
+            for (from, to) in [(SUPERVISOR, setup.supervisor()), (STANDIN, setup.engine())] {
+                std::fs::copy(from, to).unwrap();
+            }
+            setup
+        }
+        fn state(&self) -> PathBuf {
+            self.root.join("state")
+        }
+        fn supervisor(&self) -> PathBuf {
+            self.root.join("ragon-supervisor.exe")
+        }
+        fn engine(&self) -> PathBuf {
+            self.root.join("ragon-standin-engine.exe")
+        }
+        fn words(&self, command: &str, engine: bool) -> Vec<String> {
+            let state = self.state().display().to_string();
+            let port = self.port.to_string();
+            let mut words: Vec<String> =
+                ["server", command, "--name", &self.name, "--state-dir", &state, "--port", &port].map(String::from).to_vec();
+            if command == "start" {
+                words.extend(["--wait".into(), "30".into()]);
+            }
+            if engine {
+                words.extend(["--".into(), self.engine().display().to_string(), "--port".into(), port]);
+            }
+            words
+        }
+        fn run(&self, command: &str, engine: bool) -> Output {
+            Command::new(self.supervisor()).args(self.words(command, engine)).output().unwrap()
+        }
+        fn ok(&self, command: &str, engine: bool) -> String {
+            let out = self.run(command, engine);
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "server {command}: {text}");
+            text
+        }
+        fn gone(&self) {
+            wait_until(30, "nothing answering on the port", || {
+                ragon_supervisor::probe::HttpProbe::models("127.0.0.1", self.port).status_code().is_none()
+            });
+            assert_eq!(self.run("status", false).status.code(), Some(3));
+        }
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                for log in ["supervisor.log", "engine.log", "status.txt"] {
+                    eprintln!("--- {log}\n{}", std::fs::read_to_string(self.state().join(log)).unwrap_or_default());
+                }
+            }
+            (self.undo)(self);
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// PowerShell with the drill's names in the environment, so nothing is quoted twice.
+    fn powershell(setup: &Setup, script: &str) -> Output {
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &format!("$ErrorActionPreference = 'Stop'; {script}")])
+            .env("DRILL_NAME", &setup.name)
+            .env("DRILL_EXE", setup.supervisor())
+            .env("DRILL_ARGS", setup.words("run", true).iter().map(|w| ragon_supervisor::cli::quote_windows_arg(w)).collect::<Vec<_>>().join(" "))
+            .output()
+            .unwrap()
+    }
+
+    fn powershell_ok(setup: &Setup, script: &str) -> String {
+        let out = powershell(setup, script);
+        assert!(out.status.success(), "{script}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// What `ragon server install` makes, and so what a Windows node runs as.
+    #[test]
+    #[ignore = "makes and removes a Windows service: needs an administrator"]
+    fn a_service_brings_a_killed_engine_back_and_status_says_so() {
+        let setup = Setup::new("service", |s| {
+            let _ = s.run("uninstall", false);
+        });
+        setup.ok("install", true);
+        let text = setup.ok("start", false);
+        assert!(text.contains("\nservice_state: running\n"), "{text}");
+        killed_engine_comes_back(&setup.state(), || setup.run("status", false));
+        setup.ok("stop", false);
+        setup.gone();
+        setup.ok("uninstall", false);
+        let query = Command::new("sc.exe").args(["query", &setup.name]).output().unwrap();
+        assert_eq!(query.status.code(), Some(1060), "the service is still registered");
+    }
+
+    /// Tracker #1520. The pin in the state folder says which primary the node follows. Below
+    /// ProgramData, where these drills are, every user may add files to a new folder.
+    #[test]
+    #[ignore = "makes and removes a Windows service: needs an administrator"]
+    fn an_install_closes_its_state_folder_and_refuses_what_another_account_put_there() {
+        let setup = Setup::new("closed", |s| {
+            let _ = s.run("uninstall", false);
+        });
+        let state = setup.state().display().to_string();
+        let icacls = |args: &[&str]| -> String {
+            let out = Command::new("icacls").args(args).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.status.success(), "icacls {args:?}: {text}");
+            text
+        };
+        let users = powershell_ok(&setup, "(New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value");
+        assert!(icacls(&[&state]).contains(&users), "users come in from ProgramData before");
+        setup.ok("install", true);
+        let after = icacls(&[&state]);
+        assert!(!after.contains(&users) && !after.contains("(I)") && after.contains(&setup.name), "{after}");
+        setup.ok("start", false);
+        setup.ok("status", false);
+        setup.ok("stop", false);
+
+        // The service's own pin admits the service alone (src/private_file.rs): it stays.
+        let settings = setup.state().join(".config").join("dreamference");
+        std::fs::create_dir_all(&settings).unwrap();
+        let pin = settings.join("primary-jwt.pub.pem").display().to_string();
+        std::fs::write(&pin, "Primary-Node: drill").unwrap();
+        let service = format!("NT SERVICE\\{}", setup.name);
+        icacls(&[&pin, "/setowner", &service]);
+        icacls(&[&pin, "/inheritance:r", "/grant:r", &format!("{service}:F")]);
+        setup.ok("uninstall", false);
+        setup.ok("install", true);
+        setup.ok("uninstall", false);
+        let refused = |by: &str, at: &str| {
+            let out = setup.run("install", true);
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(!out.status.success() && said.contains(at) && said.contains(by), "{said}");
+            let query = Command::new("sc.exe").args(["query", &setup.name]).output().unwrap();
+            assert_eq!(query.status.code(), Some(1060), "no service is left of a refused install");
+        };
+
+        // A pin that a user may change, then one that a user owns: the built-in Guest stands for them.
+        let guest = powershell_ok(&setup, "(Get-LocalUser | Where-Object { $_.SID.Value.EndsWith('-501') }).SID.Value");
+        std::fs::remove_file(&pin).unwrap();
+        std::fs::write(&pin, "Primary-Node: planted").unwrap();
+        icacls(&[&pin, "/grant", &format!("*{guest}:M")]);
+        refused(&guest, &pin);
+        icacls(&[&pin, "/remove", &format!("*{guest}")]);
+        // The same from the folder above: refused, though closing the folder would take it away.
+        icacls(&[&state, "/grant", &format!("*{guest}:(OI)(CI)M")]);
+        refused(&guest, &pin);
+        icacls(&[&state, "/remove", &format!("*{guest}")]);
+        icacls(&[&pin, "/setowner", &format!("*{guest}")]);
+        refused(&guest, &pin);
+
+        // A state folder that is a link: refused, and the list of the folder behind it stays.
+        std::fs::remove_dir_all(setup.state()).unwrap();
+        let behind = setup.root.join("behind");
+        std::fs::create_dir_all(&behind).unwrap();
+        let before = icacls(&[&behind.display().to_string()]);
+        let made = Command::new("cmd").args(["/c", "mklink", "/J", &state, &behind.display().to_string()]).output().unwrap();
+        assert!(made.status.success(), "mklink: {made:?}");
+        refused("link", &state);
+        assert_eq!(icacls(&[&behind.display().to_string()]), before);
+    }
+
+    /// Tracker #1390. The node's service keeps keys that only its own account may read; what a job
+    /// starts is refused them, and still works in its folder and reaches the model. No sandbox here
+    /// (the drill binary has none), so it is the account alone that Windows refuses.
+    #[test]
+    #[ignore = "makes and removes two Windows services: needs an administrator"]
+    fn a_job_of_the_service_reads_none_of_its_keys() {
+        use ragon_supervisor::jobs::{self, Store};
+        use ragon_supervisor::json::Value;
+        use ragon_supervisor::{job_service, named_pipe};
+
+        fn tool(program: &str, args: &[&str]) -> Output {
+            Command::new(program).args(args).output().unwrap()
+        }
+        fn ok(program: &str, args: &[&str]) -> String {
+            let out = tool(program, args);
+            assert!(out.status.success(), "{program} {args:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+
+        let setup = Setup::new("jobkeys", |s| {
+            let _ = s.run("uninstall", false);
+        });
+        let path = |name: &str| setup.root.join(name).display().to_string();
+        let (standin, jobs_dir, key, web, web_key) = (path("standin.exe"), path("jobs"), path("node.key"), path("web"), path(r"web\server.key"));
+        std::fs::copy(env!("CARGO_BIN_EXE_ragon-job-standin"), &standin).unwrap();
+        for dir in ["web", "jobs", r"jobs\repos", "work"] {
+            std::fs::create_dir_all(setup.root.join(dir)).unwrap();
+        }
+        for file in [&key, &web_key] {
+            std::fs::write(file, "secret").unwrap();
+        }
+        let node_id = path("node-id");
+        std::fs::write(&node_id, "node-1a2b3c4d").unwrap();
+        ok("icacls", &[&node_id, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(F)"]);
+        let work = path("work");
+        ok("git", &["init", "-q", &work]);
+        ok("git", &["-C", &work, "-c", "user.name=Drill", "-c", "user.email=drill@localhost", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let commit = ok("git", &["-C", &work, "rev-parse", "HEAD"]);
+        ok("git", &["clone", "-q", "--bare", &work, &path(r"jobs\repos\demo.git")]);
+
+        // As install.ps1 has them installed: the jobs folder named, the model server's words last.
+        let mut words = setup.words("install", true);
+        let engine_at = words.iter().position(|w| w == "--").unwrap();
+        words.splice(engine_at..engine_at, ["--jobs-dir".to_string(), jobs_dir.clone()]);
+        words.extend(["--read".into(), key.clone(), "--read".into(), web_key.clone()]);
+        let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        assert!(install.status.success(), "{}{}", String::from_utf8_lossy(&install.stdout), String::from_utf8_lossy(&install.stderr));
+        let node = ragon_supervisor::model_inbox::service_sid(&setup.name);
+        ok("icacls", &[&jobs_dir, "/grant", &format!("*{node}:(OI)(CI)M")]);
+        // The access lists of private_file.rs and of install.ps1's web folder.
+        ok("icacls", &[&key, "/inheritance:r", "/grant:r", &format!("*{node}:(F)")]);
+        ok("icacls", &[&web, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)(F)", "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)", "/grant:r", &format!("*{node}:(OI)(CI)(F)")]);
+        let pipe = named_pipe::name(&setup.name);
+        let _listener = named_pipe::Listener::open(&pipe, &named_pipe::access_list(&[node]).unwrap()).unwrap();
+
+        let store = Store::new(&jobs_dir);
+        let mut next = 0;
+        // One job at a time: its record, once it ended, and what it printed.
+        let mut job = |command: &[&str]| -> (Value, String) {
+            next += 1;
+            let id = format!("20261223-2000-{next:03x}");
+            let words = command.iter().map(|w| Value::str(*w)).collect();
+            let request = Value::Object(vec![
+                ("id".into(), Value::str(id.as_str())),
+                ("repo".into(), Value::str("demo")),
+                ("commit".into(), Value::str(commit.as_str())),
+                ("command".into(), Value::Array(words)),
+                ("memory".into(), Value::str("1G")),
+            ]);
+            store.submit(&request, &Default::default(), &ragon_supervisor::job_exec::now()).unwrap();
+            wait_until(60, &format!("the end of the job {command:?}"), || store.read(&id).is_some_and(|r| jobs::is_final(jobs::status_of(&r))));
+            let said = std::fs::read_to_string(store.job_dir(&id).unwrap().join(jobs::OUTPUT_LOG)).unwrap_or_default();
+            (store.read(&id).unwrap(), said)
+        };
+
+        setup.ok("start", false);
+        wait_until(30, "the service reading its own keys", || {
+            let log = std::fs::read_to_string(setup.state().join("engine.log")).unwrap_or_default();
+            log.contains(&format!("allowed: read {key}")) && log.contains(&format!("allowed: read {web_key}"))
+        });
+        for secret in [&key, &web_key, &pipe] {
+            let (_, said) = job(&[&standin, "read", secret]);
+            assert!(said.contains(&format!("denied: read {secret}")) && said.contains("os error 5"), "{said}");
+        }
+        let (_, said) = job(&[&standin, "read", &node_id]);
+        assert!(said.contains("allowed: read"), "{said}");
+        let (_, said) = job(&["whoami"]);
+        assert!(said.to_lowercase().contains(&format!(r"nt service\{}", job_service::name(&setup.name)).to_lowercase()), "{said}");
+        let (_, said) = job(&[&standin, "connect", &format!("127.0.0.1:{}", setup.port)]);
+        assert!(said.contains("allowed: connect"), "{said}");
+        let (record, said) = job(&["cmd.exe", "/d", "/c", "echo made> made.txt && type made.txt"]);
+        assert!(said.contains("made"), "{said}");
+        assert_eq!((jobs::status_of(&record), record.get("branch").and_then(Value::as_str).is_some()), ("done", true), "{}", record.to_json());
+
+        // A node from before the job service, started by the service manager: no job runs.
+        let job_service = job_service::name(&setup.name);
+        setup.ok("stop", false);
+        assert!(ok("sc.exe", &["query", &job_service]).contains("STOPPED"), "the job service outlived the node's");
+        ok("sc.exe", &["delete", &job_service]);
+        ok("sc.exe", &["start", &setup.name]);
+        let (record, _) = job(&["whoami"]);
+        assert_eq!(jobs::status_of(&record), "refused", "{}", record.to_json());
+        // The start that ends every update makes it.
+        setup.ok("stop", false);
+        setup.ok("start", false);
+        let (_, said) = job(&[&standin, "read", &key]);
+        assert!(said.contains(&format!("denied: read {key}")), "{said}");
+
+        // Tracker #1480: Windows takes a service's name in any capitals, and both services go.
+        let mut words = setup.words("uninstall", false);
+        words.iter_mut().filter(|w| **w == setup.name).for_each(|w| *w = w.to_uppercase());
+        let out = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        for name in [&setup.name, &job_service] {
+            assert_eq!(tool("sc.exe", &["query", name]).status.code(), Some(1060), "{name} is still registered");
+        }
+    }
+
+    /// Tracker #1463: a service that another program made under the job service's name is neither
+    /// replaced by an install nor removed by an uninstall, also when it is started with our words.
+    #[test]
+    #[ignore = "makes and removes two Windows services: needs an administrator"]
+    fn a_service_of_another_program_with_the_job_services_name_is_left_alone() {
+        let setup = Setup::new("jobname", |s| {
+            let _ = s.run("uninstall", false);
+            let _ = Command::new("sc.exe").args(["delete", &ragon_supervisor::job_service::name(&s.name)]).output();
+        });
+        let other = ragon_supervisor::job_service::name(&setup.name);
+        let sc = |args: &[&str]| Command::new("sc.exe").args(args).output().unwrap();
+        assert!(sc(&["create", &other, "binPath=", &format!(r"C:\Windows\System32\cmd.exe server job runner --service {other} --jobs-dir other"), "start=", "demand"]).status.success());
+        let there = || String::from_utf8_lossy(&sc(&["qc", &other]).stdout).contains("--jobs-dir other");
+
+        // With jobs the install needs the name: it says so and is undone.
+        let mut words = setup.words("install", true);
+        let engine_at = words.iter().position(|w| w == "--").unwrap();
+        words.splice(engine_at..engine_at, ["--jobs-dir".to_string(), setup.root.join("jobs").display().to_string()]);
+        let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        let said = String::from_utf8_lossy(&install.stderr).to_string();
+        assert!(!install.status.success() && said.contains(&format!("{other} was not made by this node")), "{said}");
+        assert_eq!(sc(&["query", &setup.name]).status.code(), Some(1060), "the node's service stayed");
+        assert!(there(), "the install took the other program's service");
+
+        // A node without jobs beside it: its uninstall leaves the other service.
+        setup.ok("install", true);
+        let said = setup.ok("uninstall", false);
+        assert!(said.contains(&format!("{other} was not made by this node")), "{said}");
+        assert_eq!(sc(&["query", &setup.name]).status.code(), Some(1060), "the node's service stayed");
+        assert!(there(), "the uninstall took the other program's service");
+        assert!(sc(&["delete", &other]).status.success());
+    }
+
+    /// Tracker #287: the supervisor started by the Task Scheduler.
+    #[test]
+    #[ignore = "makes and removes a scheduled task: needs an administrator"]
+    fn a_scheduled_task_brings_a_killed_engine_back_and_status_says_so() {
+        let setup = Setup::new("task", |s| {
+            let _ = powershell(s, "Stop-ScheduledTask -TaskName $env:DRILL_NAME; Unregister-ScheduledTask -TaskName $env:DRILL_NAME -Confirm:$false");
+        });
+        powershell_ok(
+            &setup,
+            "$action = New-ScheduledTaskAction -Execute $env:DRILL_EXE -Argument $env:DRILL_ARGS; \
+             Register-ScheduledTask -TaskName $env:DRILL_NAME -Action $action -User 'SYSTEM' | Out-Null; \
+             Start-ScheduledTask -TaskName $env:DRILL_NAME",
+        );
+        killed_engine_comes_back(&setup.state(), || setup.run("status", false));
+        let state = powershell_ok(&setup, "(Get-ScheduledTask -TaskName $env:DRILL_NAME).State");
+        assert_eq!(state, "Running", "the supervisor did not run as the task");
+        // Ending the task ends the supervisor, and the engine with it (its Job Object).
+        powershell_ok(&setup, "Stop-ScheduledTask -TaskName $env:DRILL_NAME");
+        setup.gone();
+        powershell_ok(&setup, "Unregister-ScheduledTask -TaskName $env:DRILL_NAME -Confirm:$false");
+        assert!(!powershell(&setup, "Get-ScheduledTask -TaskName $env:DRILL_NAME").status.success(), "the task is still registered");
+    }
+}
+
 #[test]
 fn a_refusing_engine_is_not_restarted() {
     let dir = state_dir("refuse");
@@ -168,6 +585,61 @@ fn a_refusing_engine_is_not_restarted() {
 
 /// Windows: the supervisor is killed outright (TerminateProcess, no stop request) and the engine,
 /// in the supervisor's Job Object, dies with it.
+/// Tracker #181: an engine without a container that prints the prompt, the code and the file of the
+/// shared vectors. With telemetry on no file of the node has a word of them, across a restart of the
+/// engine, and engine.log has the size of each line; off, the default, engine.log is the text.
+#[test]
+fn what_the_engine_prints_is_kept_as_sizes_while_telemetry_is_on() {
+    const TEXT: &str = "O-A1 synthetic prompt marigold O-A1 synthetic code maple O-A1 synthetic file sequoia";
+    fn files(dir: &Path) -> Vec<(PathBuf, String)> {
+        let entries = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path());
+        entries
+            .flat_map(|path| match path.is_dir() {
+                true => files(&path),
+                false => vec![(path.clone(), String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned())],
+            })
+            .collect()
+    }
+    for on in [true, false] {
+        // Short: the writer's sockets are below it, and a socket's path has a limit.
+        let root = std::env::temp_dir().join(format!("rse-{on}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("node");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(root.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+        let port = free_port();
+        let mut sup = Command::new(SUPERVISOR)
+            .args(["server", "run", "--state-dir"])
+            .arg(&dir)
+            .args(["--port", &port.to_string()])
+            .args(engine_args(port, &["--print", TEXT]))
+            .env("CODEX_HOME", &root)
+            .env("XDG_STATE_HOME", root.join("s"))
+            .env("LOCALAPPDATA", root.join("s"))
+            .spawn()
+            .unwrap();
+        wait_until(30, "healthy", || healthy_pid(&dir).is_some());
+        let first = healthy_pid(&dir).unwrap();
+        kill_pid(first);
+        wait_until(30, "a second engine", || healthy_pid(&dir).is_some_and(|pid| pid != first));
+        let log = || std::fs::read_to_string(dir.join("engine.log")).unwrap_or_default();
+        let line = format!("child output bytes={}", "out ".len() + TEXT.len());
+        // Two streams of two engines.
+        let kept = if on { line.as_str() } else { TEXT };
+        wait_until(10, "both engines' lines", || log().matches(kept).count() == 4);
+        std::fs::write(dir.join("stop"), b"").unwrap();
+        wait_until(15, "the supervisor's end", || sup.try_wait().unwrap().is_some());
+        for (path, text) in files(&root) {
+            for word in ["marigold", "maple", "sequoia"] {
+                let own = !on && path.ends_with("engine.log");
+                assert_eq!(text.contains(word), own, "{word} in {}: {text}", path.display());
+            }
+        }
+        assert_eq!(log().contains("child output bytes="), on, "{}", log());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn a_killed_supervisor_takes_the_engine_with_it() {
@@ -218,6 +690,106 @@ fn a_killed_supervisor_takes_the_engine_with_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Real launchd drill, opt-in on a Mac with a login session for the test user.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "registers a temporary job in the current user's launchd domain"]
+fn user_launchagent_starts_and_removes_the_stand_in() {
+    use ragon_supervisor::macos_launchd::{Daemon, Kind, domain, parse_print_pid, plist, service_target};
+
+    fn launchctl(args: &[&str]) -> Output {
+        Command::new("/bin/launchctl").args(args).output().unwrap()
+    }
+
+    struct Job {
+        home: PathBuf,
+        target: String,
+        registered: bool,
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            if self.registered {
+                let _ = launchctl(&["bootout", &self.target]);
+            }
+            if std::thread::panicking() {
+                eprintln!("{}", std::fs::read_to_string(self.home.join("launchd.log")).unwrap_or_default());
+            }
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
+    let uid = Command::new("/usr/bin/id").arg("-u").output().unwrap();
+    assert!(uid.status.success());
+    let uid: u32 = String::from_utf8_lossy(&uid.stdout).trim().parse().unwrap();
+    assert_ne!(uid, 0, "run the LaunchAgent drill as a regular user");
+    let kind = Kind::Agent(uid);
+    let domain = domain(kind);
+    let session = launchctl(&["print", &domain]);
+    assert!(session.status.success(), "the test user needs its own Aqua session: {session:?}");
+
+    let temp = Command::new("/usr/bin/mktemp")
+        .args(["-d", "/private/tmp/ragon-launchagent-XXXXXXXX"])
+        .output()
+        .unwrap();
+    assert!(temp.status.success(), "mktemp: {}", String::from_utf8_lossy(&temp.stderr));
+    let home = PathBuf::from(String::from_utf8_lossy(&temp.stdout).trim());
+    let name = drill_service_name(&home);
+    let launcher = std::env::var("RAGON_LAUNCHAGENT_TEST_LAUNCHER").expect("absolute path to the freshly built ragon launcher");
+    assert!(Path::new(&launcher).is_absolute());
+    let mut job = Job {
+        home,
+        target: service_target(kind, &name),
+        registered: false,
+    };
+    assert_eq!(launchctl(&["print", &job.target]).status.code(), Some(113), "test label must be absent");
+    let home = job.home.to_str().unwrap();
+    let port = free_port();
+    let port_text = port.to_string();
+    let common = ["--name", &name, "--state-dir", home, "--host", "127.0.0.1", "--port", &port_text];
+    let status = || Command::new(&launcher).env("HOME", home).args(["server", "status"]).args(common).output().unwrap();
+    let mut args = vec![launcher.clone(), "server".into(), "run".into()];
+    args.extend(common.map(String::from));
+    args.extend(engine_args(port, &[]));
+
+    let mut agent = Daemon::agent(&name, args, home);
+    agent.home = Some(home.to_string());
+    let path = job.home.join(format!("{}.plist", agent.label));
+    std::fs::write(&path, plist(&agent)).unwrap();
+    job.registered = true;
+    eprintln!("LaunchAgent test target: {}", job.target);
+    let loaded = launchctl(&["bootstrap", &domain, path.to_str().unwrap()]);
+    assert!(loaded.status.success(), "{loaded:?}");
+
+    wait_until(30, "stand-in health through server status", || status().status.code() == Some(0));
+    let healthy = status();
+    let healthy_text = String::from_utf8_lossy(&healthy.stdout);
+    assert!(healthy_text.lines().any(|line| line == "probe: ok"), "{healthy_text}");
+    let supervisor: u32 = field(&job.home, "supervisor_pid").unwrap().parse().unwrap();
+    let registration = launchctl(&["print", &job.target]);
+    assert!(registration.status.success(), "{registration:?}");
+    assert_eq!(parse_print_pid(&String::from_utf8_lossy(&registration.stdout)), Some(supervisor));
+    let first = healthy_pid(&job.home).expect("first healthy stand-in pid");
+    kill_pid(first);
+    wait_until(5, "server status exit 3 after killing the stand-in", || status().status.code() == Some(3));
+    wait_until(30, "healthy replacement stand-in", || {
+        healthy_pid(&job.home).is_some_and(|pid| pid != first) && status().status.code() == Some(0)
+    });
+    let replacement = healthy_pid(&job.home).unwrap();
+
+    let removed = launchctl(&["bootout", &job.target]);
+    assert!(removed.status.success(), "{removed:?}");
+    wait_until(15, "registration, supervisor and replacement stand-in to disappear", || {
+        launchctl(&["print", &job.target]).status.code() == Some(113)
+            && !alive(supervisor)
+            && !alive(first)
+            && !alive(replacement)
+    });
+    job.registered = false;
+    assert_eq!(status().status.code(), Some(3));
+    eprintln!("LaunchAgent registered, status 0 -> 3 -> 0; bootout removed registration and child, status 3");
+}
+
 /// Unix: SIGTERM (launchd's stop) is a clean stop: the engine first, then exit 0.
 #[cfg(unix)]
 #[test]
@@ -237,6 +809,53 @@ fn a_terminated_supervisor_stops_the_engine_and_exits_cleanly() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The local telemetry writer runs in the supervisor exactly while the switch is on: a producer's
+/// record is stored, a clean stop takes the endpoints away, and off makes nothing.
+#[cfg(unix)]
+#[test]
+fn the_supervisor_runs_the_telemetry_writer_only_while_it_is_switched_on() {
+    use ragon_log::telemetry::{Operation, Producer, Record, Severity};
+    for on in [true, false] {
+        // Not state_dir: a macOS temporary folder (/var/folders/...) makes the sockets' paths longer
+        // than a Unix socket's name may be (104 bytes there), and the writer rightly does not start.
+        let dir = PathBuf::from(format!("/tmp/ragon-tel-{on}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let port = free_port();
+        std::fs::write(dir.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+        let mut sup = Command::new(SUPERVISOR)
+            .args(["server", "run", "--state-dir"])
+            .arg(&dir)
+            .args(["--port", &port.to_string()])
+            .args(engine_args(port, &[]))
+            .env("CODEX_HOME", &dir)
+            .env("XDG_STATE_HOME", &dir)
+            .spawn()
+            .unwrap();
+        wait_until(30, "healthy engine", || healthy_pid(&dir).is_some());
+        let place = dir.join("dreamference/logs/telemetry");
+        assert_eq!(place.join("engine.sock").exists(), on);
+        // The stand-in runs without --telemetry, like the engines of the Mac and Windows nodes.
+        let log = std::fs::read_to_string(dir.join("supervisor.log")).unwrap_or_default();
+        let said = log.matches("telemetry: the engine runs without --telemetry").count();
+        assert_eq!(said, usize::from(on), "{log}");
+        let producer = Producer::start(on, "engine", &place).unwrap();
+        let event = Record::event(Operation::registered("engine", "engine.request").unwrap(), Severity::Info, 1);
+        assert_eq!(producer.emit(&event), on);
+        assert!(producer.flush(Duration::from_secs(10)));
+        assert!(Command::new("kill").args(["-TERM", &sup.id().to_string()]).status().unwrap().success());
+        assert!(sup.wait().unwrap().success());
+        if on {
+            assert!(!place.join("engine.sock").exists());
+            let counters = std::fs::read_to_string(place.join("counters.json")).unwrap();
+            assert!(counters.contains("\"written\":1"), "{counters}");
+        } else {
+            assert!(!dir.join("dreamference").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// The node's hooks, recorded: one sidecar (a second stand-in, as `ragon web --lan` on a Mac) and
 /// every state the supervisor reports.
 #[cfg(unix)]
@@ -253,6 +872,57 @@ impl ragon_supervisor::cli::NodeHooks for Recorder {
     fn on_state(&mut self, state: &str, admitting: bool) {
         self.states.lock().unwrap().push((state.to_string(), admitting));
     }
+}
+
+/// Hooks that ask for the engine at the port in `port` (0: where its command line says).
+struct Moves {
+    port: std::sync::Arc<std::sync::atomic::AtomicU16>,
+    followed: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+impl ragon_supervisor::cli::NodeHooks for Moves {
+    fn engine_port(&mut self) -> Option<u16> {
+        Some(self.port.load(std::sync::atomic::Ordering::SeqCst)).filter(|port| *port != 0)
+    }
+    fn follow_ports(&mut self, moved: bool) {
+        let mut followed = self.followed.lock().unwrap();
+        if followed.last() != Some(&moved) {
+            followed.push(moved);
+        }
+    }
+}
+
+/// A node that becomes a member of a cluster: its engine starts again on a port of this machine
+/// alone, and goes back to its public one when the node leaves.
+#[test]
+fn the_engine_moves_to_the_port_its_hooks_name_and_back() {
+    use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+    use std::sync::{Arc, Mutex};
+    let dir = state_dir("moves");
+    let (public, private) = (free_port(), free_port());
+    let mut args: Vec<String> = ["run", "--state-dir", &dir.display().to_string(), "--port", &public.to_string()].map(String::from).to_vec();
+    args.extend(engine_args(public, &["--host", "0.0.0.0"]));
+    let opts = ragon_supervisor::cli::parse(&args).unwrap();
+    let (port, followed, stop) = (Arc::new(AtomicU16::new(0)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+    let mut hooks = Moves { port: port.clone(), followed: followed.clone() };
+    let thread_stop = stop.clone();
+    let runner = std::thread::spawn(move || ragon_supervisor::cli::supervise_with(&opts, &thread_stop, &mut hooks));
+    let open = |port: u16| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+
+    let told = |states: &[bool]| *followed.lock().unwrap() == states;
+    wait_until(30, "the engine at its public port", || open(public) && told(&[false]));
+    assert!(!open(private));
+    port.store(private, Ordering::SeqCst);
+    wait_until(30, "the engine at the private port", || open(private) && !open(public) && told(&[false, true]));
+    port.store(0, Ordering::SeqCst);
+    wait_until(30, "the engine back at its public port", || open(public) && !open(private) && told(&[false, true, false]));
+
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(runner.join().unwrap(), 0);
+    assert_eq!(*followed.lock().unwrap(), [false, true, false]);
+    let log = std::fs::read_to_string(dir.join("supervisor.log")).unwrap();
+    assert!(log.contains("follows a primary now") && log.contains("follows no primary any more"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Hooks that panic once the engine is healthy: a panic in the supervision loop, as the W16 soak's
@@ -371,7 +1041,8 @@ fn the_canary_passes_against_the_stand_in_and_fails_where_nothing_answers() {
     let _ = standin.kill();
     let _ = standin.wait();
     assert!(verdict.is_ok(), "{verdict:?}");
-    assert!(canary::run("127.0.0.1", free_port(), Duration::from_secs(5)).is_err());
+    // Port 1: no drill beside this one can be given it, so nothing answers.
+    assert!(canary::run("127.0.0.1", 1, Duration::from_secs(5)).is_err());
 }
 
 /// A model copy received by the forced command's code is taken in by the supervising service:

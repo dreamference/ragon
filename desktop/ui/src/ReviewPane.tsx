@@ -441,7 +441,7 @@ export function ReviewPane(props: ReviewPaneProps) {
           <button className="icon" aria-label={isCollapsed ? "Expand" : "Collapse"} onClick={toggle}><Icon name={isCollapsed ? "chevronRight" : "chevronDown"} size={14} /></button>
           <button className="file-name" title={windowGit ? "Open in the editor" : file.path} onClick={() => open(file, null)} data-path={pathBase ? `${pathBase.replace(/\/+$/, "")}/${file.path}` : undefined}>{file.path}</button>
           {props.onOpenFile && pathBase && file.status !== "deleted" ? (
-            <button className="icon" title="Open in a tab" aria-label={`Open ${file.path} in a tab`} onClick={() => props.onOpenFile?.(`${pathBase.replace(/\/+$/, "")}/${file.path}`, null)}><Icon name="file" size={13} /></button>
+            <button className="icon" title="Open in a tab" aria-label={`Open ${file.path} in a tab`} onClick={() => props.onOpenFile?.(`${pathBase.replace(/\/+$/, "")}/${file.path}`, null)}><Icon name="file" size={14} /></button>
           ) : null}
           {file.status !== "modified" ? <span className={`file-status ${file.status}`}>{file.status}</span> : null}
           <span className="diffstat"><span className="plus">+{file.added}</span> <span className="minus">−{file.removed}</span></span>
@@ -593,7 +593,17 @@ export function ReviewPane(props: ReviewPaneProps) {
         </section>
       ) : null}
       <div className="review-files">
-        {files.length === 0 ? (scope === "turn" || ready ? <p className="empty small">{scope === "turn" ? (turnFiles.length > 0 && turnRepo ? `The last turn changed nothing in ${repoName(turnRepo)}.` : "The last turn changed no files.") : "No changes."}</p> : null) : files.map(fileBlock)}
+        {files.length === 0 ? (scope === "turn" || (ready && !error && !gitMissing) ? (
+          <div className="review-empty">
+            <span className="review-empty-icon" aria-hidden="true"><Icon name="fileDiff" size={20} /></span>
+            <h3>Nothing to review</h3>
+            <p>{scope === "turn" ? (turnFiles.length > 0 && turnRepo ? `The last turn changed nothing in ${repoName(turnRepo)}.` : "The last turn changed no files.") : root ? "No changes." : "There is no repository here to compare."}</p>
+            <div className="review-empty-actions">
+              {scope === "turn" || !root ? null : <button onClick={() => { setLinesTick((tick) => tick + 1); void load(); }}>Read again</button>}
+              {shownScopes.filter((entry) => entry.id !== scope && ((entry.id === "branch" && root) || entry.id === "turn")).map((entry) => <button key={entry.id} onClick={() => setScope(entry.id)}>{entry.id === "branch" ? "Show the branch" : "Show the last turn"}</button>)}
+            </div>
+          </div>
+        ) : null) : files.map(fileBlock)}
       </div>
       {comments.length > 0 ? (
         <div className="review-send">

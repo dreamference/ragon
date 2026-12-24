@@ -8,7 +8,7 @@ import { Refusal, accountSegment, createFolder, ownFolder, relativeParts, remove
 let scratch: string;
 let home: string;
 beforeEach(() => {
-  scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "projfold-")));
+  scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "projfold-")));
   home = path.join(scratch, ".ragon");
   fs.mkdirSync(home);
 });

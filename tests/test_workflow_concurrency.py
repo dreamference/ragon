@@ -1,0 +1,173 @@
+"""Landings queue at most one waiting run per workflow and branch, and never cancel a release job."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
+LANDING = ("amd-linux-platform-push", "engine-ctest", "engine-flags", "google-service-container",
+           "matrix-homeserver")  # fmt: skip
+# Their push runs only on main or a hand-pushed branch, and each run keeps its own group on purpose.
+PER_RUN = {"desk-macos", "launcher-macos", "rust-lint", "search-service-conformance"}
+
+
+def load(name: str) -> dict:
+    return yaml.safe_load((WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8"))
+
+
+def triggers(name: str) -> dict:
+    data = load(name)
+    on = data.get("on", data.get(True))
+    if isinstance(on, str):
+        on = [on]
+    return on if isinstance(on, dict) else dict.fromkeys(on)
+
+
+# Called by the release only, never by a dry run; its uploads of one version take turns on purpose.
+PER_VERSION = {"jetbrains-plugin"}
+
+
+PUSHED = sorted(p.stem for p in WORKFLOWS.glob("*.yml") if "push" in triggers(p.stem))
+CALLED = sorted(p.stem for p in WORKFLOWS.glob("*.yml")
+                if "workflow_call" in triggers(p.stem) and load(p.stem).get("concurrency"))  # fmt: skip
+
+
+class Github(dict):
+    """The `github` context: a name GitHub does not set reads as empty."""
+
+    def __getattr__(self, name: str) -> object:
+        value = self.get(name, "")
+        return Github(value) if isinstance(value, dict) else value
+
+
+def evaluate(text: object, github: Github) -> object:
+    """The value of a workflow setting; only the operators the groups here use."""
+    if not isinstance(text, str):
+        return text
+
+    def value(match: re.Match[str]) -> str:
+        code = match[1].replace("&&", " and ").replace("||", " or ").strip()
+        names = {"github": github, "format": lambda form, *args: form.format(*args)}
+        return str(eval(code, {"__builtins__": {}}, names))
+
+    result = re.sub(r"\$\{\{(.*?)\}\}", value, text)
+    return {"True": True, "False": False}.get(result, result)
+
+
+def run(
+    name: str, event: str, ref: str, run_id: int, caller: str = "", pull: int = 0
+) -> tuple[object, object]:
+    """The group and the cancel setting of one run of the workflow."""
+    concurrency = load(name)["concurrency"]
+    number = {"pull_request": {"number": pull or run_id}} if event == "pull_request" else {}
+    github = Github(workflow=caller or load(name)["name"], event_name=event, ref=ref, run_id=run_id,
+                    event=number)  # fmt: skip
+    return (
+        evaluate(concurrency["group"], github),
+        evaluate(concurrency.get("cancel-in-progress", False), github),
+    )
+
+
+@pytest.mark.parametrize("name", PUSHED)
+def test_every_push_workflow_has_a_group_and_pushes_of_a_branch_share_it(name: str) -> None:
+    assert load(name).get("concurrency"), f"{name}.yml runs on a push and has no concurrency group"
+    first, _ = run(name, "push", "refs/heads/next/1", 1)
+    second, _ = run(name, "push", "refs/heads/next/1", 2)
+    assert (first == second) is (name not in PER_RUN)
+
+
+@pytest.mark.parametrize("name", LANDING)
+def test_a_landing_waits_for_the_running_one_and_another_branch_does_not(name: str) -> None:
+    group, cancel = run(name, "push", "refs/heads/next/1", 1)
+    assert cancel is False
+    assert group != run(name, "push", "refs/heads/next/2", 2)[0]
+    if "pull_request" in triggers(name):
+        pull, cancel = run(name, "pull_request", "refs/pull/7/merge", 3)
+        assert cancel is True and pull != group
+    if "workflow_dispatch" in triggers(name):
+        assert run(name, "workflow_dispatch", "refs/heads/next/1", 4)[0] != group
+
+
+def test_the_landing_groups_differ_from_each_other() -> None:
+    assert len({run(name, "push", "refs/heads/next/1", 1)[0] for name in PUSHED}) == len(PUSHED)
+
+
+@pytest.mark.parametrize("name", [n for n in PUSHED if "workflow_call" in triggers(n)])
+def test_a_release_that_calls_the_workflow_is_never_replaced_by_a_push(name: str) -> None:
+    ref = "refs/heads/next/1"
+    for event in ("push", "workflow_dispatch"):
+        called, cancel = run(name, event, ref, 9, caller="Release dry run")
+        assert cancel is False
+        assert called != run(name, "push", ref, 1)[0]
+        assert called != run(name, event, ref, 10, caller="Release dry run")[0]
+
+
+@pytest.mark.parametrize("name", [n for n in CALLED if n not in PER_VERSION])
+def test_a_release_and_a_dry_run_on_one_branch_never_cancel_each_other(name: str) -> None:
+    calls = [("push", 1, "Release"), ("workflow_dispatch", 2, "Release"),
+             ("schedule", 3, "Release dry run"), ("workflow_dispatch", 4, "Release dry run")]  # fmt: skip
+    runs = [run(name, event, "refs/heads/main", number, caller) for event, number, caller in calls]
+    assert [cancel for _, cancel in runs] == [False] * len(calls)
+    assert len({group for group, _ in runs}) == len(calls)
+
+
+def test_a_newer_push_to_a_pull_request_replaces_its_messengers_run_only() -> None:
+    older, _ = run("messengers-e2e", "pull_request", "refs/pull/7/merge", 1, pull=7)
+    newer, cancel = run("messengers-e2e", "pull_request", "refs/pull/7/merge", 2, pull=7)
+    other, _ = run("messengers-e2e", "pull_request", "refs/pull/8/merge", 3, pull=8)
+    assert cancel is True and older == newer != other
+
+
+def test_the_shared_selector_has_no_group_because_one_run_calls_it_several_times() -> None:
+    selector = load("amd-linux-platform")
+    assert "concurrency" not in selector
+    assert all("concurrency" not in job for job in selector["jobs"].values())
+    assert set(triggers("amd-linux-platform")) == {"workflow_call"}
+
+
+def test_a_push_that_replaced_a_waiting_run_does_not_choose_by_its_own_files() -> None:
+    assert load("amd-linux-platform-push")["jobs"]["platform"]["with"] == {"full": True}
+    assert load("rel11-windows-sidecars")["jobs"]["select"]["with"]["full"] is True
+    for path in WORKFLOWS.glob("*.yml"):
+        if path.stem in LANDING:
+            assert "github.event.before" not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs in bash on a Linux runner")
+@pytest.mark.parametrize(
+    ("answer", "status", "expected"), [("abc123", 0, "abc123"), ("oops", 1, "")]
+)
+def test_the_engine_tests_compare_with_the_last_green_push(
+    tmp_path: Path, answer: str, status: int, expected: str
+) -> None:
+    steps = {step.get("id"): step for step in load("engine-ctest")["jobs"]["select"]["steps"]}
+    assert "steps.green.outputs.sha" in steps["paths"]["env"]["BASE_SHA"]
+    gh = tmp_path / "gh"
+    gh.write_text(f'#!/bin/sh\necho "$@" > "{tmp_path}/args"\necho {answer}\nexit {status}\n')
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", steps["green"]["run"]],
+        check=True,
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
+             "GITHUB_REPOSITORY": "example/project", "GITHUB_REF_NAME": "next/1"},
+    )  # fmt: skip
+    assert output.read_text() == f"sha={expected}\n"
+    args = (tmp_path / "args").read_text()
+    assert "branch=next/1" in args and "event=push" in args and "status=success" in args
+
+
+def test_a_scratch_signing_and_a_catalogue_signing_do_not_wait_for_each_other() -> None:
+    def group(event: str, scratch: str = "") -> object:
+        github = Github(event_name=event, event={"inputs": {"scratch_repo": scratch}})
+        return evaluate(load("adapter-sign")["concurrency"]["group"], github)
+
+    assert group("workflow_dispatch", "dreamference/adapter-sign-scratch") == "adapter-sign-scratch"
+    assert {group("push"), group("workflow_dispatch")} == {"adapter-sign"}

@@ -27,7 +27,7 @@ DGX Spark and Linux AMD nodes already work this way, and so do the first three o
 
 ## What holds on every platform
 
-- Every sidecar listens on loopback only. The forge's SSH and web ports follow the node's other firewall rules.
+- Every sidecar listens on loopback only. The forge's SSH and web ports follow the node's other firewall rules. On a node that accepts only its primary, a forge that is a read-only mirror listens on loopback too.
 - Each sidecar has a memory cap. The caps are subtracted from the engine's budget at `server start`.
 - A failed sidecar does not take the node out. The feature that needs it answers "not available on this node" with the reason, and `ragon server status` lists each sidecar's state.
 - The image and speech models download on first use, after the same consent question as other downloads.
@@ -40,6 +40,6 @@ The messenger bridges, the Google service, the remote-access control plane and t
 
 ## Setup
 
-There is nothing extra to install and no reboot on either platform. Windows has one optional route through WSL2, which needs one reboot; the installer never reboots by itself.
+There is nothing extra to install and no reboot on either platform.
 
 See [Windows sidecars](windows-sidecars.md) and [macOS sidecars](mac-sidecars.md).

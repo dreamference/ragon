@@ -25,12 +25,26 @@ import pytest
 NOISE = re.compile(r"^(WARNING: proceeding|Using Ragon node|Note: node )")
 
 
-def binary(name: str) -> str:
-    """The binary for `codex` or `ragon`, or a skip when its variable is unset or not a file."""
+def optional_binary(name: str) -> str | None:
+    """The binary for `codex` or `ragon` when its variable names a file, else None."""
     path = os.environ.get(f"RAGON_CONFORM_{name.upper()}", "")
-    if not path or not Path(path).is_file():
-        pytest.skip(f"RAGON_CONFORM_{name.upper()} names no binary")
-    return path
+    return path if path and Path(path).is_file() else None
+
+
+def binary(name: str) -> str:
+    """The binary for `codex` or `ragon`, or a skip (failure under RAGON_REQUIRE_CONFORM=1)."""
+    found = optional_binary(name)
+    if found is None:
+        message = f"RAGON_CONFORM_{name.upper()} names no binary"
+        if name.lower() == "ragon" and os.environ.get("RAGON_REQUIRE_CONFORM") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+    return found
+
+
+def server_binary() -> str:
+    """`RAGON_CONFORM_CODEX` when set, else `RAGON_CONFORM_RAGON`."""
+    return optional_binary("codex") or binary("ragon")
 
 
 KEPT = ("PATH", "LANG", "TZ", "SYSTEMROOT")
@@ -52,14 +66,20 @@ def environment(home: Path, model_port: int | None = None) -> dict:
     return env
 
 
-def run(path: str, args: list[str], home: Path, timeout: int = 20) -> tuple[int, str]:
+def run(
+    path: str,
+    args: list[str],
+    home: Path,
+    timeout: int = 20,
+    model_port: int | None = None,
+) -> tuple[int, str]:
     """Runs `path args` and returns (exit code, normalized stderr+stdout).
 
     The launcher's node notices are dropped: they name this machine and are not part of the answer.
     """
     done = subprocess.run(
         [path, *args],
-        env=environment(home),
+        env=environment(home, model_port),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -149,6 +169,10 @@ class MockModel:
 
     Serves `POST /v1/responses` as a server-sent-event stream of one assistant message and counts
     the requests it saw. Point a Codex at it with `provider_config(port)`.
+
+    Only that POST is a turn. Any other GET is a probe: it is answered and not counted. Everything
+    else (another method, a GET on the Responses route, a POST elsewhere) could change something on
+    a real model server, so it is kept in `unexpected` and `stop` fails the test.
     """
 
     def __init__(self, text: str = "pong", items: list | None = None):
@@ -156,6 +180,9 @@ class MockModel:
         self.text = text
         self.items = items or []
         self.requests: list[bytes] = []
+        self.unexpected: list[str] = []
+        self.connections = 0
+        self.heads: list[bytes] = []  # the HTTP head of each entry of `requests`
         self.server = None
         self.port = 0
 
@@ -191,6 +218,7 @@ class MockModel:
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(10)
         self.loop.close()
+        assert not self.unexpected, f"requests a model server should not get: {self.unexpected}"
 
     @staticmethod
     async def _answer_listing(writer):
@@ -206,17 +234,34 @@ class MockModel:
         await writer.drain()
 
     async def _serve(self, reader, writer):
+        self.connections += 1
         try:
             head = await reader.readuntil(b"\r\n\r\n")
+            request = head.split(b"\r\n", 1)[0].decode("latin-1")
+            method, _, target = request.partition(" ")
+            path = target.split(" ")[0].split("?")[0]
+            responses = path == "/v1/responses" or path.startswith("/v1/responses/")
+            is_turn = method == "POST" and path == "/v1/responses"
+            if not is_turn and (method != "GET" or responses):
+                self.unexpected.append(request)
             if head.startswith(b"GET /v1/models"):
                 # The ragon launcher asks the node's model server which model it serves, then starts.
                 await self._answer_listing(writer)
+                return
+            if not is_turn:
+                # The built ragon probes the node's model server (`/model_info`, `/metrics`, ...):
+                # not a turn, so it must not use up a scripted item or count as a request.
+                writer.write(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                await writer.drain()
                 return
             length = 0
             for line in head.split(b"\r\n"):
                 if line.lower().startswith(b"content-length:"):
                     length = int(line.split(b":", 1)[1])
             self.requests.append(await reader.readexactly(length))
+            self.heads.append(head)
             turn = len(self.requests) - 1
             output = (
                 self.items[turn]
@@ -274,7 +319,9 @@ def write_config(home: Path, model_port: int) -> None:
         'sandbox_mode = "read-only"\n\n[model_providers.mock]\nname = "mock"\n'
         f'base_url = "http://127.0.0.1:{model_port}/v1"\nwire_api = "responses"\n'
         "requires_openai_auth = false\nsupports_websockets = false\n"
-        "request_max_retries = 0\nstream_max_retries = 0\n",
+        "request_max_retries = 0\nstream_max_retries = 0\n"
+        # ragon's background memory agent would take a scripted item and add a request.
+        "\n[features]\nmemories = false\n",
         encoding="utf-8",
     )
 
@@ -290,13 +337,21 @@ class Rpc:
 
     @classmethod
     async def attach(cls, port: int, token: str | None):
-        from test_model_gate_session_ws import accept_key  # noqa: F401 - same helpers as the gate tests
-
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        return await cls._upgrade(reader, writer, f"127.0.0.1:{port}", token)
+
+    @classmethod
+    async def attach_unix(cls, path: Path):
+        """Attach through a local daemon's native Unix control socket."""
+        reader, writer = await asyncio.open_unix_connection(path)
+        return await cls._upgrade(reader, writer, "localhost", None)
+
+    @classmethod
+    async def _upgrade(cls, reader, writer, host, token):
         auth = f"Authorization: Bearer {token}\r\n" if token else ""
         writer.write(
             (
-                f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                f"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
                 f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{auth}\r\n"
             ).encode()
         )
@@ -353,12 +408,14 @@ class Rpc:
             if message.get("method") == method:
                 return message
 
-    async def initialize(self) -> dict:
+    async def initialize(self, *, experimental_api: bool | None = None) -> dict:
         reply = await self.call(
             "initialize",
             {
                 "clientInfo": {"name": "conform", "title": None, "version": "0"},
-                "capabilities": None,
+                "capabilities": (
+                    None if experimental_api is None else {"experimentalApi": experimental_api}
+                ),
             },
         )
         await self.send({"method": "initialized"})
@@ -404,7 +461,7 @@ async def session_script(rpc: "Rpc", cwd: str) -> list:
     """The T4/T5 script: start, turn, list, read, resume, fork, archive, unarchive. Returns the transcript.
 
     The transcript is the normalized (method, response) pairs in order, then the methods of the
-    notifications seen, in order.
+    notifications seen, in order, then the statuses `thread/status/changed` gave each thread.
     """
     steps = []
     await rpc.initialize()
@@ -429,7 +486,20 @@ async def session_script(rpc: "Rpc", cwd: str) -> list:
     ):
         steps.append((method, await rpc.call(method, params)))
     notes = [m["method"] for d, m in rpc.log if d == "in" and "method" in m and "id" not in m]
-    return [steps, notes]
+    named = {
+        reply["result"]["thread"]["id"]: method
+        for method, reply in steps
+        if method in ("thread/start", "thread/fork")
+    }
+    statuses: dict[str, list] = {}
+    for direction, message in rpc.log:
+        if direction == "in" and message.get("method") == "thread/status/changed":
+            params = message["params"]
+            of_thread = statuses.setdefault(named.get(params["threadId"], "another thread"), [])
+            # Two runs of one server differ in how often it repeats a status, not in the statuses.
+            if not of_thread or of_thread[-1] != params["status"]:
+                of_thread.append(params["status"])
+    return [steps, notes, statuses]
 
 
 def first_difference(a, b, path: str = "") -> str | None:

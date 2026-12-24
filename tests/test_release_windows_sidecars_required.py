@@ -1,9 +1,10 @@
-"""Row 3 of the fake-tests audit: a release without the Windows node's sidecar archive is refused.
+"""The Windows files the release's asset check demands, the node's sidecar archive among them.
 
-`install.ps1 -Role node` and `ragon update` fetch `ragon-sidecars-<version>-windows-x86_64.zip`; a
-release that never builds it installs every Windows node without sidecars. This runs the release
+`install.ps1 -Role node` and `ragon update` fetch `ragon-sidecars-<version>-windows-x86_64.zip` when
+a release carries it and set the node up without sidecars when it does not, so a release that builds
+Windows is refused without it (windows-sidecars.yml builds it, bug #1467). This runs the release
 workflow's own "Check the assets" step (its bash, extracted from release.yml) with the real
-`scripts/release_asset_check.py` over a folder of artifacts, once without the archive and once with it.
+`scripts/release_asset_check.py` over a folder of artifacts.
 """
 
 import hashlib
@@ -19,7 +20,7 @@ VERSION = "0.9.11"
 SIDECARS = f"ragon-sidecars-{VERSION}-windows-x86_64.zip"
 ENGINE = f"ragon-engine-{VERSION}-windows-gfx1151.zip"
 MAC_ENGINE = f"ragon-engine-macos-arm64-{VERSION}.tar.gz"
-WSL = ["ragon-wsl-amd64.tar.gz", "ragon-wsl-arm64.tar.gz"]
+RESCUE = "ragon-rescue-x86_64-pc-windows-msvc.gz"
 
 
 def _check_script() -> str:
@@ -33,7 +34,11 @@ def _check_script() -> str:
 
 
 def _run_step(
-    tmp_path: Path, names: list[str], prerelease: str, windows: str = "true"
+    tmp_path: Path,
+    names: list[str],
+    prerelease: str,
+    windows: str = "true",
+    previous: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess:
     (tmp_path / "source").mkdir()
     (tmp_path / "source" / "scripts").symlink_to(ROOT / "scripts")
@@ -51,15 +56,16 @@ def _run_step(
     bin_dir.mkdir()
     gh = (
         bin_dir / "gh"
-    )  # the only stand-in: no network, a previous release with no assets to compare
+    )  # the only stand-in: no network, a previous release with the assets the test names
     gh.write_text(
-        '#!/bin/sh\ncase "$2" in list) echo v0.9.10;; esac\n[ "$2" = view ] && : \nexit 0\n'
+        '#!/bin/sh\ncase "$2" in list) echo v0.9.10;; view) printf "%s" "$PREVIOUS";; esac\nexit 0\n'
     )
     gh.chmod(0o755)
     env = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "VERSION": VERSION,
+        "PREVIOUS": "".join(f"{name}\n" for name in previous),
         "GITHUB_REPOSITORY": "x/y",
         "SKIP_RELEASE_NOTES": "false",
         "PRERELEASE": prerelease,
@@ -70,17 +76,25 @@ def _run_step(
     )
 
 
-def test_a_release_without_the_windows_sidecar_archive_is_refused(tmp_path):
-    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, *WSL], prerelease="false")
+def test_a_release_without_a_file_the_windows_node_needs_is_refused(tmp_path):
+    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS], prerelease="false")
     assert done.returncode != 0, done.stdout
-    assert SIDECARS in done.stdout
+    assert f"Missing against v0.9.10: {RESCUE}." in done.stdout
+
+
+def test_a_release_without_the_sidecar_archive_is_refused(tmp_path):
+    """Bug #1467: such a release gave Windows nodes no web search, voice, image search or forge."""
+    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, RESCUE], prerelease="false")
+    assert done.returncode != 0, done.stdout
+    assert f"Missing against v0.9.10: {SIDECARS}." in done.stdout
 
 
 def test_a_release_carrying_the_archive_passes_the_check(tmp_path):
-    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS, *WSL], prerelease="false")
+    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS, RESCUE], prerelease="false")
     assert done.returncode == 0, done.stdout + done.stderr
+    assert "::warning::" not in done.stdout
 
 
 def test_a_build_without_windows_does_not_expect_it(tmp_path):
-    done = _run_step(tmp_path, [MAC_ENGINE, *WSL], prerelease="true", windows="false")
+    done = _run_step(tmp_path, [MAC_ENGINE], prerelease="true", windows="false")
     assert SIDECARS not in done.stdout

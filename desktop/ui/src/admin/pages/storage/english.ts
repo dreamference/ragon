@@ -5,7 +5,7 @@ export const storageText = localized({
     models: "Models", caches: "Caches", logs: "Logs", indexes: "Indexes", sessions: "Sessions",
   },
   cleanLabels: {
-    caches: "Clear caches", "rotated logs": "Clear rotated logs", "unused images": "Remove unused images",
+    caches: "Clear caches", rotatedLogs: "Clear rotated logs", unusedImages: "Remove unused images",
   },
   usageTitle: "Disk use by kind",
   total: "In use", free: "Free", of: (free: string, total: string) => msg("{free} free of {total}", { free, total }),

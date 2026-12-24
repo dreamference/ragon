@@ -1,10 +1,13 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
+import type http from "node:http";
+import https from "node:https";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import tls from "node:tls";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   automationsRequest,
@@ -14,7 +17,10 @@ import {
   patchTomlPreservingFormat,
   setStoreLockOptionsForTests,
   validateRrule,
+  scheduledViewEnabled,
+  WEB_NEEDED,
 } from "./automations";
+import { MONITOR_PATH, maxMonitorBytes, monitorChip } from "./monitor";
 
 function tempHome(): { home: string; codexHome: string; cleanup: () => void } {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-desktop-auto-"));
@@ -25,6 +31,40 @@ function tempHome(): { home: string; codexHome: string; cleanup: () => void } {
     codexHome,
     cleanup: () => fs.rmSync(home, { recursive: true, force: true }),
   };
+}
+
+function privateWebDir(codexHome: string): string {
+  const webDir = path.join(codexHome, "web");
+  fs.mkdirSync(webDir, { mode: 0o700 });
+  return webDir;
+}
+
+const hasOpenSsl = spawnSync("openssl", ["version"], { stdio: "ignore" }).status === 0;
+function testIdentity(): { key: string; cert: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-desktop-tls-"));
+  try {
+    const config = path.join(dir, "test.cnf");
+    const key = path.join(dir, "key.pem");
+    const cert = path.join(dir, "cert.pem");
+    fs.writeFileSync(config, "[req]\ndistinguished_name = dn\n[dn]\n[test]\nsubjectAltName = DNS:ragon-desktop.localhost\n");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
+      "-days", "1", "-subj", "/CN=ragon-desktop.localhost", "-config", config, "-extensions", "test"], { stdio: "ignore" });
+    return { key: fs.readFileSync(key, "utf8"), cert: fs.readFileSync(cert, "utf8") };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+let identity: ReturnType<typeof testIdentity>;
+
+beforeAll(() => {
+  if (hasOpenSsl) identity = testIdentity();
+});
+
+async function listen(server: net.Server, webDir: string, certificate?: string): Promise<void> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port, desktop_certificate: certificate }), { mode: 0o600 });
 }
 
 describe("desktop automations bridge", () => {
@@ -123,14 +163,14 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it("forwards to local ragon web when it is running and signed in via a one-time code", async () => {
+  it.skipIf(!hasOpenSsl)("forwards to local ragon web when it is running and signed in via a one-time code", async () => {
     const { home, codexHome, cleanup } = tempHome();
-    const webDir = path.join(codexHome, "web");
-    fs.mkdirSync(path.join(webDir, "app-logins"), { recursive: true });
+    const webDir = privateWebDir(codexHome);
+    fs.mkdirSync(path.join(webDir, "app-logins"), { mode: 0o700 });
     fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
 
     const seen: string[] = [];
-    const server = http.createServer((req, res) => {
+    const server = https.createServer(identity, (req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/login") {
         const code = url.searchParams.get("code") ?? "";
@@ -151,9 +191,7 @@ describe("desktop automations bridge", () => {
       res.end(JSON.stringify({ machine: "node-1", automations: [] }));
     });
 
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port }));
+    await listen(server, webDir, identity.cert);
 
     try {
       const result = await automationsRequest(codexHome, home, "GET", "/api/automations");
@@ -166,13 +204,188 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  /** A `ragon web` the app can sign in to; `answer` serves everything after the sign-in. */
+  async function signedInWeb(codexHome: string, answer: (req: http.IncomingMessage, body: string) => { status: number; body: unknown } | null) {
+    const webDir = privateWebDir(codexHome);
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    const seen: string[] = [];
+    const server = https.createServer(identity, (req, res) => {
+      if (req.url?.startsWith("/login")) {
+        res.writeHead(200, { "Set-Cookie": "ragon_app_session=t; HttpOnly" });
+        return void res.write("{}\n");
+      }
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        seen.push(`${req.method} ${req.url} ${body}`.trim());
+        const reply = answer(req, body);
+        if (!reply) return void req.socket.destroy();
+        res.writeHead(reply.status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(reply.body));
+      });
+    });
+    await listen(server, webDir, identity.cert);
+    const close = async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    };
+    return { seen, close };
+  }
+  const RUN_ROUTES: Array<[string, string]> = [
+    ["GET", "/api/automations/runs"],
+    ["GET", "/api/automations/runs?archived=false"],
+    ["GET", "/api/automations/reports?after=17&desktop=1"],
+    ["GET", "/api/automations/runs/run-1/diff"],
+    ["POST", "/api/automations/runs/run-1/read"],
+    ["POST", "/api/automations/runs/run-1/archive"],
+    ["POST", "/api/automations/runs/run-1/pin"],
+    ["POST", "/api/automations/runs/run-1/apply"],
+    ["POST", "/api/automations/runs/run-1/discard"],
+    ["POST", "/api/automations/daily/run"],
+    ["POST", "/api/automations/owners/node%20b/entries"],
+    ["PATCH", "/api/automations/owners/node-b/entries/daily"],
+    ["DELETE", "/api/automations/owners/node-b/entries/daily"],
+    ["POST", "/api/automations/owners/node-b/entries/daily/run"],
+  ];
+
+  it.skipIf(!hasOpenSsl)("asks ragon web for runs and their actions with scheduled_view on, and refuses every such route with it off", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const web = await signedInWeb(codexHome, () => ({ status: 200, body: { ok: true } }));
+    try {
+      for (const config of [null, "", "[features]\nscheduled_view = false\n", '[features]\nscheduled_view = "true"\n', "[features\n"]) {
+        if (config !== null) fs.writeFileSync(path.join(codexHome, "config.toml"), config);
+        expect(scheduledViewEnabled(codexHome)).toBe(false);
+        for (const [method, route] of RUN_ROUTES) {
+          await expect(automationsRequest(codexHome, home, method, route, {})).rejects.toThrow(/disallowed automations route/);
+        }
+      }
+      expect(scheduledViewEnabled(null)).toBe(false);
+      expect(web.seen).toEqual([]);
+      fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
+      for (const [method, route] of RUN_ROUTES) {
+        expect(await automationsRequest(codexHome, home, method, route, method === "GET" ? undefined : {})).toEqual({ ok: true });
+      }
+      expect(web.seen).toEqual(RUN_ROUTES.map(([method, route]) => `${method} ${route}${method === "GET" ? "" : " {}"}`));
+    } finally {
+      closeLocalWebSession();
+      await web.close();
+      cleanup();
+    }
+  });
+
+  it("refuses other routes with scheduled_view on", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
+    try {
+      for (const [method, route] of [
+        ["GET", "/api/automations/reports?after=17"],
+        ["GET", "/api/automations/runs?after=1&x=2"],
+        ["POST", "/api/automations/runs/run-1/delete"],
+        ["POST", "/api/automations/runs/../../sessions/apply"],
+        ["POST", "/api/automations/runs/run"],
+        ["POST", "/api/automations/owners/../entries"],
+        ["POST", "/api/automations/owners/%2E%2E/entries"],
+        ["POST", "/api/automations/owners/a%2Fb/entries"],
+        ["DELETE", "/api/automations/owners/node-b/entries"],
+        ["PUT", "/api/automations"],
+      ]) {
+        await expect(automationsRequest(codexHome, home, method, route, {})).rejects.toThrow(/automations (route|method)/);
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  // Tracker #1296: `ragon web` starts its scheduler on Linux only, and nothing else on a Mac or on Windows runs one.
+  describe.each(["darwin", "win32"] as const)("where nothing runs a schedule (%s)", (platform) => {
+    const DAILY = { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
+    const on = async <T>(run: () => Promise<T>): Promise<T> => {
+      const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { ...real, value: platform });
+      try {
+        return await run();
+      } finally {
+        Object.defineProperty(process, "platform", real);
+      }
+    };
+
+    it("refuses a new automation and writes nothing", async () => {
+      const { home, codexHome, cleanup } = tempHome();
+      try {
+        for (const status of ["ACTIVE", "PAUSED"]) {
+          await expect(on(() => automationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, status }))).rejects.toThrow(/run on Linux only/);
+        }
+        expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it("resumes none, still edits, pauses and deletes, and says so for a run", async () => {
+      const { home, codexHome, cleanup } = tempHome();
+      fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
+      const ask = (method: string, route: string, body?: unknown) => automationsRequest(codexHome, home, method, `/api/automations/${route}`, body, undefined, platform);
+      const status = () => (localAutomationsRequest(codexHome, home, "GET", "/api/automations") as { automations: { file: { status: string } }[] }).automations[0]?.file.status;
+      try {
+        localAutomationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, id: "daily" });
+        expect(await ask("PATCH", "daily", { name: "Renamed", status: "ACTIVE" })).toMatchObject({ automation: { file: { name: "Renamed" } }, not_run_here: expect.any(String) });
+        await ask("PATCH", "daily", { status: "PAUSED" });
+        await expect(ask("PATCH", "daily", { status: "ACTIVE" })).rejects.toThrow(/not resumed.*run on Linux only/);
+        expect(status()).toBe("PAUSED");
+        await expect(ask("POST", "daily/run", {})).rejects.toThrow(/run on Linux only/);
+        await expect(ask("GET", "runs")).rejects.toThrow(/run on Linux only/);
+        await ask("DELETE", "daily");
+        expect(status()).toBeUndefined();
+      } finally {
+        cleanup();
+      }
+    });
+
+    it("keeps showing the ones already saved, and says that they do not run", async () => {
+      const { home, codexHome, cleanup } = tempHome();
+      try {
+        localAutomationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, id: "daily" });
+        expect(await on(() => automationsRequest(codexHome, home, "GET", "/api/automations"))).toMatchObject({
+          automations: [{ id: "daily", file: { name: "Daily" } }],
+          not_run_here: expect.stringContaining("run on Linux only"),
+        });
+      } finally {
+        cleanup();
+      }
+    });
+  });
+
+  it.skipIf(!hasOpenSsl)("never answers a run's action from the local store", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
+    try {
+      // No ragon web: the automations are read from the folder, the runs are not.
+      const listed = await automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, "linux");
+      expect(listed).toMatchObject({ automations: [] });
+      expect(listed).not.toHaveProperty("not_run_here");
+      await expect(automationsRequest(codexHome, home, "GET", "/api/automations/runs", undefined, undefined, "linux")).rejects.toThrow(WEB_NEEDED);
+      await expect(automationsRequest(codexHome, home, "POST", "/api/automations/runs/run-1/discard", {}, undefined, "linux")).rejects.toThrow(WEB_NEEDED);
+      // A scheduler that is paused says so in its own words; a dropped connection is an error, never a retry.
+      const web = await signedInWeb(codexHome, (req) => (req.method === "POST" ? { status: 503, body: { error: "dispatch is paused" } } : null));
+      try {
+        await expect(automationsRequest(codexHome, home, "POST", "/api/automations/daily/run", {})).rejects.toThrow("dispatch is paused");
+        await expect(automationsRequest(codexHome, home, "GET", "/api/automations/runs/run-1/diff")).rejects.toThrow(/socket hang up|ECONNRESET/);
+        expect(web.seen).toHaveLength(2);
+      } finally {
+        closeLocalWebSession();
+        await web.close();
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
   /** A stand-in `ragon web` whose sign-in answers `status` and `body`; gives what the sign-in was asked with. */
   async function refusingWeb(codexHome: string, status: number, body: string, headers: http.OutgoingHttpHeaders = {}) {
-    const webDir = path.join(codexHome, "web");
-    fs.mkdirSync(webDir, { recursive: true });
+    const webDir = privateWebDir(codexHome);
     fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
     const asked: { marker: unknown; bridge: string | null; known: boolean }[] = [];
-    const server = http.createServer((req, res) => {
+    const server = https.createServer(identity, (req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const hash = crypto.createHash("sha256").update(url.searchParams.get("code") ?? "", "utf8").digest("hex");
       const known = fs.existsSync(path.join(webDir, "app-logins", hash));
@@ -180,13 +393,12 @@ describe("desktop automations bridge", () => {
       res.writeHead(status, headers);
       res.end(body);
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port }));
+    await listen(server, webDir, identity.cert);
     return { asked, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
   }
   const PAUSED = { kind: "cron", name: "Nightly", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] };
 
-  it.each([
+  it.skipIf(!hasOpenSsl).each([
     [403, JSON.stringify({ error: "wrong_account", error_description: "Sign in to the app with the account." }), {}, /Sign in to the app with the account/],
     // ragon web 0.9.10.1 had one kind of code and gave its general session on a redirect.
     [303, "", { Location: "/", "Set-Cookie": "ragon_session=whole-ui; HttpOnly; Path=/" }, /did not sign the app in \(303\).*update it/],
@@ -213,40 +425,78 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  /** A stand-in for ragon web 0.9.10.1: it knows the codes in `web/logins` alone and trades any for its general session. */
-  it("leaves nothing an older ragon web could trade for its general session", async () => {
+  it("reports an unverified loopback endpoint without issuing a sign-in code", async () => {
     const { codexHome, cleanup } = tempHome();
-    const logins = path.join(codexHome, "web", "logins");
-    fs.mkdirSync(logins, { recursive: true });
-    fs.writeFileSync(path.join(codexHome, "web", "token"), "owner-token\n");
-    let found = 0;
-    const server = http.createServer((req, res) => {
-      const code = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("code") ?? "";
-      const known = fs.existsSync(path.join(logins, crypto.createHash("sha256").update(code, "utf8").digest("hex")));
-      if (known) found += 1;
-      res.writeHead(known ? 303 : 401, known ? { Location: "/", "Set-Cookie": "ragon_session=whole-ui; Path=/" } : {});
-      res.end();
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    fs.writeFileSync(path.join(codexHome, "web", "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port }));
+    const webDir = privateWebDir(codexHome);
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    // A TCP readiness probe can connect here. This fixture implements no application protocol.
+    const listener = net.createServer((socket) => socket.end());
+    await listen(listener, webDir);
     try {
-      await expect(localWebSession(codexHome)).rejects.toThrow(/update it/);
-      expect(found).toBe(0);
-      expect(fs.readdirSync(path.join(codexHome, "web", "app-logins"))).toEqual([]);
+      await expect(localWebSession(codexHome)).rejects.toThrow("The app could not verify ragon web.");
+      expect(fs.existsSync(path.join(webDir, "app-logins"))).toBe(false);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
       cleanup();
     }
   });
 
+  it.skipIf(process.getuid === undefined)("refuses group-writable web state before connecting or issuing a sign-in code", async () => {
+    const { codexHome, cleanup } = tempHome();
+    const webDir = privateWebDir(codexHome);
+    fs.chmodSync(webDir, 0o770);
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: 9 }), { mode: 0o600 });
+    const connect = vi.spyOn(net, "createConnection").mockImplementation(() => {
+      throw new Error("Unexpected connection to the web endpoint");
+    });
+    try {
+      await expect(localWebSession(codexHome)).rejects.toThrow("The app could not verify ragon web.");
+      expect(connect).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(webDir, "app-logins"))).toBe(false);
+    } finally {
+      connect.mockRestore();
+      cleanup();
+    }
+  });
+
+  it.skipIf(!hasOpenSsl)("sends no application bytes to an endpoint with a mismatched TLS certificate", async () => {
+    const { codexHome, cleanup } = tempHome();
+    const webDir = privateWebDir(codexHome);
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    let receivedBytes = 0;
+    const listener = tls.createServer(testIdentity(), (socket) => {
+      socket.on("data", (chunk: Buffer) => {
+        receivedBytes += chunk.length;
+        socket.end();
+      });
+    });
+    await listen(listener, webDir, identity.cert);
+    try {
+      await expect(localWebSession(codexHome)).rejects.toThrow("The app could not verify ragon web.");
+      expect(fs.readdirSync(path.join(webDir, "app-logins"))).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+      cleanup();
+    }
+    expect(receivedBytes).toBe(0);
+  });
+
   /** A stand-in `ragon web` that holds the app's sign-in open, as the real one does; `refuse` answers 403 first, so often. */
-  async function holdingWeb(codexHome: string, refuse = 0) {
-    const webDir = path.join(codexHome, "web");
-    fs.mkdirSync(webDir, { recursive: true });
+  async function holdingWeb(codexHome: string, refuse = 0, monitor?: (res: http.ServerResponse) => void) {
+    const webDir = privateWebDir(codexHome);
     fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
     const open = new Set<http.ServerResponse>();
     let signIns = 0;
-    const server = http.createServer((_req, res) => {
+    const server = https.createServer(identity, (req, res) => {
+      if (req.url === MONITOR_PATH && monitor) {
+        monitor(res);
+        return;
+      }
+      if (req.url === "/api/automations") {
+        res.end(req.headers.cookie);
+        return;
+      }
       signIns += 1;
       if (signIns <= refuse) {
         res.writeHead(403);
@@ -258,8 +508,7 @@ describe("desktop automations bridge", () => {
       res.writeHead(200, { "Set-Cookie": `ragon_app_session=s${signIns}; HttpOnly` });
       res.write("{}\n");
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port }));
+    await listen(server, webDir, identity.cert);
     const close = async () => {
       closeLocalWebSession();
       server.closeAllConnections();
@@ -268,19 +517,20 @@ describe("desktop automations bridge", () => {
     return { open, signIns: () => signIns, close };
   }
 
-  it("holds one sign-in open for as long as it uses the session, and closes it on quitting", async () => {
+  it.skipIf(!hasOpenSsl)("holds one sign-in open for as long as it uses the session, and closes it on quitting", async () => {
     const { codexHome, cleanup } = tempHome();
     const web = await holdingWeb(codexHome);
     try {
       const [first, second] = await Promise.all([localWebSession(codexHome), localWebSession(codexHome)]);
-      expect([first?.cookie, second?.cookie]).toEqual(["ragon_app_session=s1", "ragon_app_session=s1"]);
+      const firstCalls = await Promise.all([first, second].map((session) => session?.request("GET", "/api/automations")));
+      expect(firstCalls.map((response) => response?.body)).toEqual(["ragon_app_session=s1", "ragon_app_session=s1"]);
       expect(web.open.size).toBe(1);
       // A session asked for afresh ends the one before it.
-      expect((await localWebSession(codexHome, true))?.cookie).toBe("ragon_app_session=s2");
+      expect(await (await localWebSession(codexHome, true))?.request("GET", "/api/automations")).toMatchObject({ body: "ragon_app_session=s2" });
       await vi.waitFor(() => expect(web.open.size).toBe(1));
       // One that ragon web ended is not used again.
       for (const res of web.open) res.end();
-      await vi.waitFor(async () => expect((await localWebSession(codexHome))?.cookie).toBe("ragon_app_session=s3"));
+      await vi.waitFor(async () => expect(await (await localWebSession(codexHome))?.request("GET", "/api/automations")).toMatchObject({ body: "ragon_app_session=s3" }));
       closeLocalWebSession();
       await vi.waitFor(() => expect(web.open.size).toBe(0));
     } finally {
@@ -289,7 +539,31 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it("renews its own sign-in once when ragon web wants one, and says so when that does not help", async () => {
+  it.skipIf(!hasOpenSsl)("reads the monitor over the verified session, and drops an answer above the byte cap with or without a length header", async () => {
+    const { codexHome, cleanup } = tempHome();
+    const status = { node: { state: "down" }, items: [] };
+    const tooLong = JSON.stringify({ ...status, padding: "x".repeat(maxMonitorBytes) });
+    const answers: ((res: http.ServerResponse) => void)[] = [
+      (res) => res.end(JSON.stringify(status)),
+      // The length alone is refused: the body that would follow never comes.
+      (res) => { res.writeHead(200, { "Content-Length": String(maxMonitorBytes + 1) }); res.write("{}"); },
+      (res) => { res.writeHead(200); res.write(tooLong); res.end(); },
+    ];
+    let asked = 0;
+    const web = await holdingWeb(codexHome, 0, (res) => answers[asked++](res));
+    try {
+      const chip = () => monitorChip((fresh) => localWebSession(codexHome, fresh));
+      expect(await chip()).toEqual({ state: "down", lines: [] });
+      expect(await chip()).toEqual({ state: "unknown", lines: [] });
+      expect(await chip()).toEqual({ state: "unknown", lines: [] });
+      expect(asked).toBe(3);
+    } finally {
+      await web.close();
+      cleanup();
+    }
+  });
+
+  it.skipIf(!hasOpenSsl)("renews its own sign-in once when ragon web wants one, and says so when that does not help", async () => {
     const { codexHome, cleanup } = tempHome();
     const web = await holdingWeb(codexHome, 3);
     let renewals = 0;
@@ -304,7 +578,7 @@ describe("desktop automations bridge", () => {
       await expect(localWebSession(codexHome, false, renew)).rejects.toThrow(/Sign in to the app/);
       expect([web.signIns(), renewals]).toEqual([3, 1]);
       vi.spyOn(performance, "now").mockReturnValue(1e9 + 61_000);
-      expect((await localWebSession(codexHome, false, renew))?.cookie).toBe("ragon_app_session=s4");
+      expect(await (await localWebSession(codexHome, false, renew))?.request("GET", "/api/automations")).toMatchObject({ body: "ragon_app_session=s4" });
     } finally {
       vi.restoreAllMocks();
       await web.close();
@@ -312,12 +586,12 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  it("uses this node's own store on a secondary, whose ragon web only redirects to the primary", async () => {
+  it.skipIf(!hasOpenSsl)("uses this node's own store on a secondary, whose ragon web only redirects to the primary", async () => {
     const { home, codexHome, cleanup } = tempHome();
     const web = await refusingWeb(codexHome, 307, "", { Location: "https://primary.example/login" });
     try {
       expect(await localWebSession(codexHome)).toBeNull();
-      await automationsRequest(codexHome, home, "POST", "/api/automations", PAUSED);
+      await automationsRequest(codexHome, home, "POST", "/api/automations", PAUSED, undefined, "linux");
       expect(fs.readdirSync(path.join(codexHome, "automations"))).toHaveLength(1);
     } finally {
       await web.close();
@@ -331,13 +605,13 @@ describe("desktop automations bridge", () => {
     expect(patched).toBe('name = "n"\ncwds = [ "/x" ]\nstatus = "ACTIVE"\n');
   });
 
-  it("does not create the automation a second time on the local store when ragon web did not answer the POST in time", async () => {
+  it.skipIf(!hasOpenSsl)("does not create the automation a second time on the local store when ragon web did not answer the POST in time", async () => {
     const { home, codexHome, cleanup } = tempHome();
-    const webDir = path.join(codexHome, "web");
-    fs.mkdirSync(path.join(webDir, "app-logins"), { recursive: true });
+    const webDir = privateWebDir(codexHome);
+    fs.mkdirSync(path.join(webDir, "app-logins"), { mode: 0o700 });
     fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
     let posts = 0;
-    const server = http.createServer((req, res) => {
+    const server = https.createServer(identity, (req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/login") {
         const hash = crypto.createHash("sha256").update(url.searchParams.get("code") ?? "", "utf8").digest("hex");
@@ -356,8 +630,7 @@ describe("desktop automations bridge", () => {
       posts += 1;
       req.resume();
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: (server.address() as { port: number }).port }));
+    await listen(server, webDir, identity.cert);
     try {
       await automationsRequest(codexHome, home, "POST", "/api/automations", {
         kind: "cron", name: "Nightly", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [],
@@ -365,6 +638,7 @@ describe("desktop automations bridge", () => {
       expect(posts).toBe(1);
       expect(fs.existsSync(path.join(codexHome, "automations")) ? fs.readdirSync(path.join(codexHome, "automations")) : []).toEqual([]);
     } finally {
+      closeLocalWebSession();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       cleanup();
@@ -486,10 +760,10 @@ describe("desktop automations bridge", () => {
       }
 
       // Stopped `ragon web` leaves no unredeemed login code file in `web/app-logins/`.
-      const webDir = path.join(codexHome, "web");
-      fs.mkdirSync(path.join(webDir, "app-logins"), { recursive: true });
+      const webDir = privateWebDir(codexHome);
+      fs.mkdirSync(path.join(webDir, "app-logins"), { mode: 0o700 });
       fs.writeFileSync(path.join(webDir, "token"), "stopped-token\n");
-      fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: 9 }));
+      fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: 9 }), { mode: 0o600 });
       await automationsRequest(codexHome, home, "GET", "/api/automations");
       expect(fs.readdirSync(path.join(webDir, "app-logins"))).toEqual([]);
     } finally {
@@ -640,7 +914,7 @@ describe("desktop automations bridge", () => {
           status: "PAUSED",
           rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
           cwds: ["/repo"],
-        }),
+        }, undefined, "linux"),
       ).rejects.toThrow(/lock timed out/);
 
       // Zero automation or sidecar files were written while `.lock` was held.
@@ -676,7 +950,7 @@ describe("desktop automations bridge", () => {
         status: "PAUSED",
         rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
         cwds: ["/repo"],
-      });
+      }, undefined, "linux");
       expect(fs.existsSync(path.join(codexHome, "automations", "after-unlock", "automation.toml"))).toBe(true);
     } finally {
       process.env.PATH = prevPath;

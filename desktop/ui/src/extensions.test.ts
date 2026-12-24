@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import { MCP_NAME, hookEnabledEdit, hookNeedsReview, hookTrustEdit, hookTrustLabel, skillSource, uniqueHooks } from "./ExtensionsView";
-import { serverForm, serverValue } from "./mcpservers";
+import { serverForm, serverValue, signInLabel } from "./mcpservers";
 
 describe("skills and tools", () => {
   it("say where a skill comes from, another agent's linked in included", () => {
@@ -18,6 +18,19 @@ describe("skills and tools", () => {
     expect(MCP_NAME.test("ragon-code")).toBe(true);
     expect(MCP_NAME.test("bad name")).toBe(false);
     expect(MCP_NAME.test("a.b")).toBe(false);
+  });
+
+  it("call a signed-in MCP server connected only while it runs and lists its tools", () => {
+    const server = { runtimeStatus: null, toolsError: null, tools: { search: {} } };
+    // No chat open: nothing reports the start, and only a server that answered has tools.
+    expect(signInLabel(server, true)).toBe("Connected");
+    expect(signInLabel({ ...server, tools: {} }, true)).toBe("Signed in");
+    expect(signInLabel({ ...server, runtimeStatus: "authenticationRequired" }, true)).toBe("Signed in");
+    expect(signInLabel(server, true, { status: "ready", error: null })).toBe("Connected");
+    expect(signInLabel(server, true, { status: "failed", error: "token expired" })).toBe("Signed in");
+    expect(signInLabel(server, true, { status: "starting", error: null })).toBe("Signed in");
+    expect(signInLabel({ ...server, toolsError: "401" }, true, { status: "ready", error: null })).toBe("Signed in");
+    expect(signInLabel(server, false, { status: "ready", error: null })).toBe("Signed in");
   });
 
   it("trust a hook as the TUI does, and say which ones Codex skips until then (item 15)", () => {

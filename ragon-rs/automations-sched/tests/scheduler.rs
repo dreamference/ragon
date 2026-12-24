@@ -8,6 +8,7 @@ use ragon_automations::{
     AutomationCreate, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, RunRecord, RunState, Sidecar,
 };
 use ragon_automations_sched::engine::{Control, Machine, Scheduler, Settings};
+use ragon_automations_sched::place::Place;
 use tempfile::TempDir;
 
 /// 2026-12-01T00:00:00Z.
@@ -23,11 +24,15 @@ struct Fake {
     project_missing: bool,
     started: Vec<String>,
     alive: bool,
+    /// What the machine's queue of agent runs answers.
+    room: Result<bool, String>,
+    asked: Vec<String>,
+    left: Vec<String>,
 }
 
 impl Fake {
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false }
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new() }
     }
 }
 
@@ -49,6 +54,17 @@ impl Machine for Fake {
     }
     fn run_alive(&self, _record: &RunRecord) -> bool {
         self.alive
+    }
+    fn place(&mut self, run_id: &str) -> Place {
+        self.asked.push(run_id.to_string());
+        match &self.room {
+            Ok(true) => Place::Start,
+            Ok(false) => Place::Wait,
+            Err(reason) => Place::Unknown(reason.clone()),
+        }
+    }
+    fn leave(&mut self, run_id: &str) {
+        self.left.push(run_id.to_string());
     }
     fn start(&mut self, _file: &AutomationFile, _sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
         self.started.push(record.run_id.clone());
@@ -90,6 +106,9 @@ fn create(store: &AutomationStore, id: &str, kind: AutomationKind, rrule: &str, 
 fn rig_with(kind: AutomationKind, rrule: &str, tz: &str, sidecar: Option<Sidecar>) -> Rig {
     let dir = TempDir::new().unwrap();
     let store = AutomationStore::new(dir.path());
+    if kind == AutomationKind::Heartbeat {
+        std::fs::write(dir.path().join("config.toml"), "[features]\nchat_heartbeats = true\n").unwrap();
+    }
     create(&store, "watch", kind, rrule, T0, sidecar);
     let scheduler = Scheduler::new(store.clone(), Settings::new("box-a", tz));
     Rig { _dir: dir, store, scheduler, control: Control::default(), machine: Fake::new() }
@@ -150,6 +169,29 @@ fn catch_up_never_is_missed() {
     rig.tick(T0 + 80 * MIN);
     assert!(rig.machine.started.is_empty());
     assert_eq!(rig.count(RunState::Missed), 1);
+}
+
+#[test]
+fn chat_heartbeat_dispatch_requires_opt_in_and_does_not_replay_disabled_ticks() {
+    let mut rig = rig_with(AutomationKind::Heartbeat, "RRULE:FREQ=MINUTELY;INTERVAL=5", "UTC", None);
+    let config = rig.store.codex_home().join("config.toml");
+    std::fs::remove_file(&config).unwrap();
+    assert!(rig.control.request_run("watch", "manual-off"));
+    rig.tick(T0 + MIN);
+    rig.tick(T0 + 5 * MIN);
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(rig.records().len(), 1);
+    assert_eq!(rig.records()[0].skip_reason.as_deref(), Some("chat heartbeats are disabled"));
+
+    std::fs::write(&config, "[features]\nchat_heartbeats = false\n").unwrap();
+    rig.tick(T0 + 10 * MIN);
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(rig.records().len(), 1);
+
+    std::fs::write(config, "[features]\nchat_heartbeats = true\n").unwrap();
+    assert!(rig.tick(T0 + 11 * MIN).started.is_empty());
+    assert_eq!(rig.tick(T0 + 15 * MIN).started.len(), 1);
+    assert_eq!(rig.records().len(), 2);
 }
 
 #[test]
@@ -640,4 +682,505 @@ fn night_templates_fire_ahead_of_night_shift_window_on_same_tick() {
     sched.tick(&mut machine, &control, T0 + HOUR + 5_000).unwrap();
     assert_eq!(machine.order, vec!["r999999999999".to_string(), "night-shift".to_string()]);
     assert_eq!(machine.night_running, 1);
+}
+
+#[test]
+fn heartbeat_admission_enforces_five_minute_floor_and_never_catches_up_on_busy_benchmark_or_model_down() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[features]\nchat_heartbeats = true\n[automations]\nmax_parallel = 2\nheartbeat_floor_minutes = 1 # clamped to >= 5\n",
+    )
+    .unwrap();
+    let settings = Settings::load(dir.path(), "box-a", "UTC");
+    assert_eq!(settings.max_parallel, 2);
+    assert_eq!(settings.heartbeat_floor_minutes, 5);
+
+    create(
+        &store,
+        "hb-fast",
+        AutomationKind::Heartbeat,
+        "RRULE:FREQ=MINUTELY;INTERVAL=1",
+        T0,
+        None,
+    );
+    let mut sched = Scheduler::new(store.clone(), settings);
+    let control = Control::default();
+    let mut machine = Fake::new();
+
+    // Ticks at +1m, +2m, +3m, +4m do not fire a 1-minute rule because of the 5-minute floor.
+    for m in 1..=4 {
+        sched.tick(&mut machine, &control, T0 + m * MIN + 5_000).unwrap();
+    }
+    assert!(machine.started.is_empty());
+
+    // At +5m it fires once.
+    sched.tick(&mut machine, &control, T0 + 5 * MIN + 5_000).unwrap();
+    assert_eq!(machine.started.len(), 1);
+    machine.running = 0;
+
+    // Benchmark at +10m skips with "benchmark running" and NEVER catches up after benchmark clears at +12m.
+    machine.benchmark = Some("swe-bench".to_string());
+    let bench_tick = sched.tick(&mut machine, &control, T0 + 10 * MIN + 5_000).unwrap();
+    assert_eq!(
+        bench_tick.skipped,
+        vec![("hb-fast".to_string(), "benchmark running".to_string())]
+    );
+    machine.benchmark = None;
+    sched.tick(&mut machine, &control, T0 + 12 * MIN).unwrap();
+    assert_eq!(machine.started.len(), 1, "heartbeats never catch up after benchmark");
+
+    // Model down at +15m skips immediately with "model down" (no 30-min wait queue).
+    machine.model_up = false;
+    let down_tick = sched.tick(&mut machine, &control, T0 + 15 * MIN + 5_000).unwrap();
+    assert_eq!(
+        down_tick.skipped,
+        vec![("hb-fast".to_string(), "model down".to_string())]
+    );
+    machine.model_up = true;
+    sched.tick(&mut machine, &control, T0 + 16 * MIN).unwrap();
+    assert_eq!(machine.started.len(), 1, "heartbeats never retry model-down ticks");
+
+    // Node busy (slot full on another thread) at +20m skips immediately with "node busy".
+    struct SlotFullOtherThread;
+    impl Machine for SlotFullOtherThread {
+        fn running(&self, _night: bool) -> usize {
+            2
+        }
+        fn automation_running(&self, _id: &str) -> bool {
+            false
+        }
+        fn benchmark(&self) -> Option<String> {
+            None
+        }
+        fn model_up(&self) -> bool {
+            true
+        }
+        fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
+            None
+        }
+        fn start(
+            &mut self,
+            _file: &AutomationFile,
+            _sidecar: &Sidecar,
+            _record: &RunRecord,
+        ) -> Result<(), String> {
+            unreachable!("slot is full")
+        }
+    }
+    let mut busy_machine = SlotFullOtherThread;
+    let busy_tick = sched
+        .tick(&mut busy_machine, &control, T0 + 20 * MIN + 5_000)
+        .unwrap();
+    assert_eq!(
+        busy_tick.skipped,
+        vec![("hb-fast".to_string(), "node busy".to_string())]
+    );
+
+    // Wake-up right on an on-time tick (+35m) after missing +25m and +30m records the missed ticks as skipped
+    // without catching them up, and fires only the on-time +35m tick.
+    let wake_tick = sched.tick(&mut machine, &control, T0 + 35 * MIN + 5_000).unwrap();
+    assert_eq!(wake_tick.started.len(), 1);
+    assert_eq!(wake_tick.skipped.len(), 1);
+    assert!(wake_tick.skipped[0].1.contains("2 due"), "{wake_tick:?}");
+}
+
+#[test]
+fn heartbeats_never_run_two_at_once_on_same_thread_or_mid_turn_thread() {
+    use std::collections::HashSet;
+
+    struct ThreadAwareMachine {
+        active_threads: HashSet<String>,
+        mid_turn_threads: HashSet<String>,
+        started_automations: Vec<String>,
+    }
+
+    impl Machine for ThreadAwareMachine {
+        fn running(&self, night: bool) -> usize {
+            if night { 0 } else { self.active_threads.len() }
+        }
+        fn automation_running(&self, _id: &str) -> bool {
+            false
+        }
+        fn thread_running(&self, thread_id: &str) -> bool {
+            self.active_threads.contains(thread_id)
+        }
+        fn thread_mid_turn(&self, thread_id: &str) -> bool {
+            self.mid_turn_threads.contains(thread_id)
+        }
+        fn benchmark(&self) -> Option<String> {
+            None
+        }
+        fn model_up(&self) -> bool {
+            true
+        }
+        fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
+            None
+        }
+        fn start(
+            &mut self,
+            file: &AutomationFile,
+            _sidecar: &Sidecar,
+            _record: &RunRecord,
+        ) -> Result<(), String> {
+            if let Some(tid) = &file.target_thread_id {
+                self.active_threads.insert(tid.clone());
+            }
+            self.started_automations.push(file.id.clone());
+            Ok(())
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    for (id, tid) in [("hb-a", "thread-shared"), ("hb-b", "thread-shared"), ("hb-mid", "thread-busy")] {
+        let file = AutomationFile::new(
+            AutomationCreate {
+                id: Some(id.to_string()),
+                kind: AutomationKind::Heartbeat,
+                name: id.to_string(),
+                prompt: "Check status.".to_string(),
+                status: AutomationStatus::Active,
+                rrule: "RRULE:FREQ=MINUTELY;INTERVAL=5".to_string(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: Some(tid.to_string()),
+                destination: Some("thread".to_string()),
+                extra: BTreeMap::new(),
+            },
+            T0,
+        )
+        .unwrap();
+        store.create(&file, None).unwrap();
+    }
+
+    std::fs::write(dir.path().join("config.toml"), "[features]\nchat_heartbeats = true\n").unwrap();
+    let mut settings = Settings::new("box-a", "UTC");
+    settings.max_parallel = 2;
+    let mut sched = Scheduler::new(store, settings);
+    let control = Control::default();
+    let mut machine = ThreadAwareMachine {
+        active_threads: HashSet::new(),
+        mid_turn_threads: ["thread-busy".to_string()].into_iter().collect(),
+        started_automations: Vec::new(),
+    };
+
+    sched.tick(&mut machine, &control, T0 + MIN).unwrap();
+    let report = sched.tick(&mut machine, &control, T0 + 5 * MIN + 5_000).unwrap();
+    // Even with max_parallel=2, only ONE of (hb-a, hb-b) starts on `thread-shared`; the other skips,
+    // and `hb-mid` skips because `thread-busy` is mid-turn.
+    assert_eq!(machine.started_automations, vec!["hb-a".to_string()]);
+    assert!(
+        report
+            .skipped
+            .contains(&("hb-b".to_string(), "the previous run is still running".to_string())),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .skipped
+            .contains(&("hb-mid".to_string(), "the target thread is mid-turn".to_string())),
+        "{report:?}"
+    );
+}
+
+/// Pieces of [`macos_launchd_registration_records_one_run`]. Everything lives in a private home and
+/// under a launchd label no installation has.
+#[cfg(target_os = "macos")]
+mod launchd_smoke {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+    use std::time::{Duration, Instant};
+
+    /// What `launchctl print` exits with for a label that is not loaded.
+    const NOT_LOADED: Option<i32> = Some(113);
+    /// The stand-in's answer, which only the runner can put in a record.
+    pub const ANSWER: &str = "The smoke run is done.";
+
+    /// `ragon app-server` as the runner talks to it: one turn that completes at once.
+    const APP_SERVER: &str = r#"#!/bin/sh
+say() { printf '%s\n' "$1"; }
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')
+  test -n "$id" || continue
+  case "$line" in
+    *'"method":"configRequirements/read"'*) say "{\"id\":$id,\"result\":{\"requirements\":null}}" ;;
+    *'"method":"config/read"'*) say "{\"id\":$id,\"result\":{\"config\":{\"sandbox_mode\":\"read-only\"},\"origins\":{}}}" ;;
+    *'"method":"thread/start"'*) say "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"smoke\"},\"sandbox\":{\"type\":\"readOnly\"},\"approvalPolicy\":\"never\"}}" ;;
+    *'"method":"turn/start"'*)
+      say "{\"id\":$id,\"result\":{\"turn\":{\"id\":\"turn\",\"status\":\"inProgress\"}}}"
+      say '{"method":"item/completed","params":{"threadId":"smoke","item":{"type":"agentMessage","text":"{ANSWER}"}}}'
+      say '{"method":"turn/completed","params":{"threadId":"smoke","turn":{"id":"turn","status":"completed"}}}' ;;
+    *) say "{\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+
+    fn launchctl(args: &[&str]) -> Output {
+        Command::new("/bin/launchctl").args(args).output().unwrap()
+    }
+
+    /// One registration in this user's login session. Dropping it, also in a panic, unloads that
+    /// label and no other.
+    pub struct Job {
+        target: String,
+    }
+
+    impl Job {
+        /// Loads `plist` (kept in the private home, never in `~/Library/LaunchAgents`, so nothing
+        /// is left after a logout even when the test process is killed).
+        pub fn load(label: &str, plist: &Path) -> Job {
+            // SAFETY: getuid has no preconditions and cannot fail.
+            let domain = format!("gui/{}", unsafe { libc::getuid() });
+            let session = launchctl(&["print", &domain]);
+            assert!(session.status.success(), "the test user must be signed in on this Mac's screen: {session:?}");
+            let target = format!("{domain}/{label}");
+            assert_eq!(launchctl(&["print", &target]).status.code(), NOT_LOADED, "{target} is already loaded");
+            eprintln!("registering {target}; by hand: launchctl bootout {target}");
+            let job = Job { target };
+            let loaded = launchctl(&["bootstrap", &domain, plist.to_str().unwrap()]);
+            assert!(loaded.status.success(), "{loaded:?}");
+            job
+        }
+
+        fn unload(&self) -> bool {
+            let _ = launchctl(&["bootout", &self.target]);
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while launchctl(&["print", &self.target]).status.code() != NOT_LOADED {
+                if Instant::now() > deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            true
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            let gone = self.unload();
+            if !gone {
+                eprintln!("{} is still loaded; run: launchctl bootout {}", self.target, self.target);
+            }
+            assert!(gone || std::thread::panicking(), "the registration was not removed");
+        }
+    }
+
+    /// The real runner, built from the sibling crate against the real store. Its own folder, so an
+    /// export's `.cargo/config.toml` there applies.
+    fn build_runner() -> PathBuf {
+        let profile_dir = Path::new(env!("CARGO_BIN_EXE_ragon-automations-serve")).parent().unwrap();
+        let mut build = Command::new(env!("CARGO"));
+        build
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../automations-runner"))
+            .args(["build", "--bin", "ragon-automation-run-one", "--target-dir"])
+            .arg(profile_dir.parent().unwrap())
+            .env("AGREED_INTERFACE", "ragon-rs-automations@1")
+            .env("AGREED_INTERFACE_IMPL", "real");
+        if profile_dir.ends_with("release") {
+            build.arg("--release");
+        }
+        assert!(build.status().unwrap().success(), "the runner did not build");
+        profile_dir.join("ragon-automation-run-one")
+    }
+
+    /// Puts the scheduler, the runner and the stand-in `ragon` side by side, as an installation has
+    /// them, and returns the scheduler.
+    pub fn install(bin: &Path) -> PathBuf {
+        std::fs::create_dir(bin).unwrap();
+        let serve = bin.join("ragon-automations-serve");
+        std::fs::copy(env!("CARGO_BIN_EXE_ragon-automations-serve"), &serve).unwrap();
+        std::fs::copy(build_runner(), bin.join("ragon-automation-run-one")).unwrap();
+        let ragon = bin.join("ragon");
+        std::fs::write(&ragon, APP_SERVER.replace("{ANSWER}", ANSWER)).unwrap();
+        std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
+        serve
+    }
+
+    /// A model server that answers every request, so the run does not wait for a real one.
+    pub fn model() -> String {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        address
+    }
+}
+
+/// The agent `ragon automations enable` writes, registered with the real launchd: the scheduler it
+/// starts fires an every-minute automation and the real runner records the run (tracker #294).
+/// Only the label differs, and `ragon app-server` and the model are stand-ins.
+///
+/// It turns red when the registration breaks (drop the `CODEX_HOME` pair from `PLIST_TEMPLATE` in
+/// src/service.rs) and when the runner does (drop `.arg(&record.run_id)` in `HostMachine::start`,
+/// src/host.rs).
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_launchd_registration_records_one_run() {
+    use ragon_automations_sched::serve::now_ms;
+    use ragon_automations_sched::service::{LAUNCHD_LABEL, ServiceSpec, launchd_agent_plist};
+    use std::time::{Duration, Instant};
+
+    // Declared before the job, so the folder outlives the registration.
+    let home = TempDir::new().unwrap();
+    let path = |name: &str| home.path().join(name).to_str().unwrap().to_owned();
+    let serve = launchd_smoke::install(&home.path().join("bin"));
+    // Not `<home>/.ragon`, the default: the store is found only through the registration.
+    let store = AutomationStore::new(path("store"));
+    for folder in ["project", "logs", "store"] {
+        std::fs::create_dir(path(folder)).unwrap();
+    }
+
+    let label = format!("ai.dreamference.test.automations-smoke-{}", std::process::id());
+    let plist = launchd_agent_plist(&ServiceSpec {
+        // `env` gives the scheduler the stand-in model and keeps the session's own overrides out.
+        program: "/usr/bin/env".into(),
+        args: [
+            "-u", "RAGON_BIN", "-u", "RAGON_AUTOMATIONS_NODE", "-u", "RAGON_APP_SERVER_SOCKET",
+            &format!("DREAMFERENCE_VLLM_HOST={}", launchd_smoke::model()),
+            serve.to_str().unwrap(),
+        ]
+        .map(String::from)
+        .to_vec(),
+        codex_home: path("store"),
+        home: home.path().to_str().unwrap().to_owned(),
+        account: None,
+        log_dir: path("logs"),
+    });
+    let product = format!("<string>{LAUNCHD_LABEL}</string>");
+    assert_eq!(plist.matches(&product).count(), 1, "{plist}");
+    let plist = plist.replace(&product, &format!("<string>{label}</string>"));
+    std::fs::write(path("smoke.plist"), plist).unwrap();
+
+    let created_ms = now_ms();
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("smoke".to_string()),
+            kind: AutomationKind::Cron,
+            name: "smoke".to_string(),
+            prompt: "Say that the smoke run is done.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=MINUTELY;INTERVAL=1".to_string(),
+            cwds: vec![path("project")],
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: BTreeMap::new(),
+        },
+        created_ms,
+    )
+    .unwrap();
+    store.create(&file, None).unwrap();
+
+    let job = launchd_smoke::Job::load(&label, &home.path().join("smoke.plist"));
+    // The first due time is at most a minute away; the rest is for a slow machine.
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let runs = loop {
+        // A record that is being replaced reads as an error; the next look has it.
+        let runs = store.list_runs(Some("smoke"), None).unwrap_or_default();
+        if runs.iter().any(|run| run.ended_at_ms.is_some()) || Instant::now() > deadline {
+            break runs;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    drop(job);
+
+    let log = std::fs::read_to_string(path("logs/ragon-automations.err.log")).unwrap_or_default();
+    assert_eq!(runs.len(), 1, "{runs:?}\nscheduler log:\n{log}");
+    assert_eq!(runs[0].state, RunState::Done, "{runs:?}\nscheduler log:\n{log}");
+    assert_eq!(runs[0].final_message.as_deref(), Some(launchd_smoke::ANSWER), "{runs:?}");
+    assert!(runs[0].scheduled_at_ms > created_ms, "the schedule started it: {runs:?}");
+}
+
+#[test]
+fn a_run_over_the_machines_cap_waits_under_one_id_and_starts_when_a_place_is_free() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    let due = T0 + HOUR;
+    let report = rig.tick(due);
+    assert!(report.next_wake_ms <= due + 5_000);
+    assert!(rig.machine.started.is_empty() && rig.records().is_empty(), "it waits and has no record yet");
+    rig.tick(due + 5_000);
+    assert_eq!(rig.machine.asked.len(), 1, "it asks every 15 seconds");
+    rig.tick(due + 15_000);
+    rig.machine.room = Ok(true);
+    rig.tick(due + 30_000);
+    assert_eq!(rig.machine.asked.len(), 3);
+    assert_eq!(rig.machine.started, vec![rig.machine.asked[0].clone()], "one id from the first question on");
+    assert!(rig.machine.asked.iter().all(|id| *id == rig.machine.asked[0]));
+    assert!(rig.machine.left.is_empty(), "a started run keeps its place");
+}
+
+#[test]
+fn a_run_keeps_its_place_over_a_restart_of_the_scheduler() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    rig.tick(T0 + HOUR);
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    rig.machine.room = Ok(true);
+    rig.tick(T0 + HOUR + MIN);
+    assert_eq!(rig.machine.started, vec![rig.machine.asked[0].clone()]);
+}
+
+#[test]
+fn a_run_that_waited_too_long_is_skipped_and_gives_up_its_turn() {
+    for (room, reason) in [(Ok(false), "node busy"), (Err("no answer".to_string()), "no answer")] {
+        let mut rig = rig(HOURLY);
+        rig.tick(T0 + 10 * MIN);
+        rig.machine.room = room;
+        for minute in 60..=90 {
+            rig.tick(T0 + minute * MIN);
+        }
+        assert!(rig.machine.started.is_empty(), "without an answer nothing starts");
+        assert_eq!(rig.records()[0].skip_reason.as_deref(), Some(reason));
+        assert_eq!(rig.machine.left, vec![rig.machine.asked[0].clone()]);
+    }
+}
+
+#[test]
+fn a_heartbeat_without_a_place_is_skipped_at_once() {
+    let mut rig = rig_with(AutomationKind::Heartbeat, HOURLY, "UTC", None);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    rig.tick(T0 + HOUR);
+    assert_eq!(rig.records()[0].skip_reason.as_deref(), Some("node busy"));
+    assert_eq!(rig.machine.left, rig.machine.asked);
+}
+
+#[test]
+fn a_night_run_does_not_ask_for_a_place() {
+    // Night Shift has its own lanes; its memory check counts the queue's runs.
+    let sidecar = Sidecar { kind: Some(ragon_automations::SidecarKind::Night), role: Some(ragon_automations::NightRole::Template), ..Sidecar::default() };
+    let mut rig = rig_with(AutomationKind::Cron, HOURLY, "UTC", Some(sidecar));
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    rig.tick(T0 + HOUR);
+    assert_eq!(rig.machine.started.len(), 1);
+    assert!(rig.machine.asked.is_empty());
+}
+
+#[test]
+fn a_paused_automation_gives_up_its_turn() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    rig.tick(T0 + HOUR);
+    let paused = AutomationPatch { status: Some(AutomationStatus::Paused), ..AutomationPatch::default() };
+    rig.store.update("watch", &paused, None, T0 + HOUR + 1).unwrap();
+    rig.tick(T0 + HOUR + MIN);
+    assert_eq!(rig.machine.left, rig.machine.asked);
+    assert!(rig.machine.started.is_empty());
 }

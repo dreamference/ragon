@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import py_compile
+import shutil
 import subprocess
 import sys
 import threading
@@ -84,6 +85,8 @@ def _run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
 
 def _fake(tmp_path: Path, fail: str = "") -> tuple[dict[str, str], Path, Path]:
     """A PATH with the fake ssh first, its call log, and an evidence folder with the person steps."""
+    if shutil.which("timeout") is None:
+        pytest.skip("auth_e2e.sh requires GNU timeout to invoke the fake ssh")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "ssh").write_text(FAKE_SSH, encoding="utf-8")
@@ -648,6 +651,21 @@ def test_a_required_e11_that_was_not_run_fails_the_gate(tmp_path: Path) -> None:
     assert "RED: hold the release" in done.stdout
 
 
+def test_required_e11_skips_when_timeout_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "without-timeout"
+    bin_dir.mkdir()
+    for command in ("bash", "dirname", "od", "tr"):
+        executable = shutil.which(command)
+        assert executable is not None, command
+        (bin_dir / command).symlink_to(executable)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    with pytest.raises(pytest.skip.Exception, match="GNU timeout"):
+        test_a_required_e11_that_was_not_run_fails_the_gate(tmp_path)
+
+
 def test_a_broken_owner_step_fails_e11(tmp_path: Path) -> None:
     env, _, evidence = _fake(tmp_path)
     secrets = tmp_path / "no-secrets"
@@ -872,3 +890,47 @@ def test_e10_checks_the_expected_terminal_outcome(
     record: dict[str, Any], branch: bool, ok: bool
 ) -> None:
     assert _helper().night_outcome_ok(record, branch)[0] is ok
+
+
+# --- E7 reload guard (patch 0042, tracker #67) ----------------------------------------------------
+
+
+def test_e7_spec_reloads_in_flight_and_uses_the_current_account_controls() -> None:
+    """The packaged-app E7 reloads while a sign-in is pending and watches the running app-server's account.
+
+    The behaviour is proved by the gate's run (xvfb, packaged app); this keeps the steps from being dropped
+    from the spec the gate runs, and the gate's E7 command from losing the spec.
+    """
+    spec = (SCRIPT.parent.parent / "desktop/electron/e2e/gate-signin.e2e.ts").read_text()
+    # The sidebar's Account menu, not the retired header chip.
+    assert "account-chip" not in spec
+    assert (
+        'name: "Account"' in spec
+        and 'name: "Log out"' in spec
+        and ".avatar-menu .account-name" in spec
+    )
+    # The sign-in is sent and the page navigates in the same script task; nothing is resubmitted.
+    helper = spec[spec.index("const signInThenReload") : spec.index("// Reload guard (patch 0042)")]
+    assert "account/signIn" in helper and "location.reload()" in helper
+    assert spec.count("signInThenReload(") == 2  # a refused and an accepted sign-in
+    # The observation is the running app-server's account/read, not the gate (which reads auth.json).
+    assert "account/read" in spec and "const serverAccount" in spec
+    assert "account?.email" in spec and "username ??" not in spec
+    # A sign-out empties the active entry of auth.json and keeps the file.
+    assert "existsSync(authFile), " not in spec and spec.count("expect(loginStored()") == 3
+    assert "expect.poll(serverAccount" in spec
+    restore = spec.index("fs.writeFileSync(authFile, stored")
+    order = [
+        restore,
+        spec.index("signInThenReload(user, `${password}x-wrong`)", restore),
+        spec.index("toBeNull()", spec.index("while (Date.now() < until)")),
+        spec.index("fs.rmSync(authFile", restore),
+        spec.index("signInThenReload(user, password)", restore),
+        spec.index("Sign out last"),
+    ]
+    assert order == sorted(order)
+    # Between the restored login and its removal the gate would read the file: the page is not reloaded
+    # except by the in-flight sign-in itself.
+    stale = spec[restore : spec.index("fs.rmSync(authFile", restore)]
+    assert "page.reload()" not in stale and "expectSignedOut()" not in stale
+    assert "gate-signin" in SCRIPT.read_text()

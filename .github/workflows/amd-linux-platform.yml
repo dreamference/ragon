@@ -1,16 +1,16 @@
-# The AMD Strix Halo Linux node platform's tests, on every push. They need no GPU, no Docker and no
+# The AMD Strix Halo Linux node platform's tests. They need no GPU, no Docker and no
 # AMD hardware: platform detection, the registry's image per platform, the launch arguments and the
 # installer all run against fake sysfs and KFD trees. The engine's own compile check for the
 # gfx1151 HIP build lives in the engine repository's CI; the real-hardware check is
 # scripts/amd_linux_release_check.sh, which the release operator runs on the box each RC.
 #
-# Push and workflow_dispatch only: this repository is public, so never add pull_request or
-# pull_request_target (build-clients.yml and windows.yml say why).
-name: AMD Linux platform
+# Called only; amd-linux-platform-push.yml runs it on every push. This repository is public, so never
+# add pull_request or pull_request_target (build-clients.yml and windows.yml say why).
+# No concurrency group: one release dry run calls this file from several workflows, all with the same
+# name, ref and run ID, and GitHub cancels every call in a group but the running one and the newest.
+name: AMD Linux platform checks
 
 on:
-  push:
-  workflow_dispatch:
   # Other checks reuse the same conservative comparison before allocating their runners.
   workflow_call:
     inputs:

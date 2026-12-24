@@ -405,6 +405,121 @@ async fn a_rate_limit_is_waited_out_and_retried() {
     assert_eq!(stand.calls().len(), 2);
 }
 
+/// Discord answers the first message of `out` with a rate limit, and the air gap comes on during
+/// that wait. Returns the calls Discord saw: with the gap on, and after it went off again.
+async fn calls_around_the_gap(tag: &str, command: bool, out: Outbound) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::SeqCst;
+    const LAST: &str = "The air gap is on, so desk work from the phone is off";
+    let gap = Arc::new(AtomicBool::new(false));
+    let (limited, on) = (AtomicBool::new(false), gap.clone());
+    fn sends(call: &str) -> bool {
+        (call.starts_with("POST /channels/") && call.ends_with("/messages")) || call.starts_with("PATCH /webhooks/")
+    }
+    // The Gateway brings one slash command, whose "thinking…" answer then waits for the hub.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway_url = format!("ws://{}", listener.local_addr().unwrap());
+    let events = async |mut socket: WebSocket| {
+        let slash = interaction("111", "222", 2, json!({ "name": "status" }));
+        let ready = json!({ "session_id": "sess-1", "resume_gateway_url": "ws://127.0.0.1:9" });
+        let _ = socket.send(Message::Text(json!({ "op": 10, "d": { "heartbeat_interval": 45000 } }).to_string().into())).await;
+        let _ = socket.recv().await;
+        let _ = socket.send(Message::Text(json!({ "op": 0, "s": 1, "t": "READY", "d": ready }).to_string().into())).await;
+        let _ = socket.send(Message::Text(json!({ "op": 0, "s": 2, "t": "INTERACTION_CREATE", "d": slash }).to_string().into())).await;
+        while let Some(Ok(_)) = socket.recv().await {}
+    };
+    let app = Router::new().route("/", axum::routing::get(async move |upgrade: WebSocketUpgrade| upgrade.on_upgrade(events)));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let answer: Answer = Arc::new(move |call, _| match call {
+        "GET /users/@me" => (StatusCode::OK, json!({ "id": "123", "username": "fixture-bot" })),
+        "GET /applications/@me" => (StatusCode::OK, json!({ "id": "123" })),
+        "GET /channels/222" => (StatusCode::OK, json!({ "type": 1, "recipients": [{ "id": "111" }] })),
+        "GET /gateway/bot" if command => (StatusCode::OK, json!({ "url": gateway_url })),
+        "GET /gateway/bot" => (StatusCode::UNAUTHORIZED, json!({})),
+        call if sends(call) && !limited.swap(true, SeqCst) => {
+            on.store(true, SeqCst);
+            (StatusCode::TOO_MANY_REQUESTS, json!({ "retry_after": 0.2 }))
+        }
+        _ => (StatusCode::OK, json!({ "id": "900" })),
+    });
+    let (stand, api) = stand_in(answer).await;
+    let dir = scratch(&format!("gap-{tag}"));
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (to_chat, outbound) = mpsc::unbounded_channel();
+    let read = gap.clone();
+    let airgapped: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || read.load(SeqCst));
+    ragon_chat::discord::start(api, dir.clone(), hub, outbound, ragon_chat::discord::Options::default(), airgapped).await.unwrap();
+    if command {
+        tokio::time::timeout(Duration::from_secs(10), inbound.recv()).await.unwrap().unwrap();
+    }
+    let sent = || -> Vec<(String, Value)> { stand.calls.lock().unwrap().iter().filter(|(call, _)| sends(call)).cloned().collect() };
+    let seen = async |text: &str| {
+        for _ in 0..500 {
+            if sent().iter().any(|(_, body)| body.to_string().contains(text)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{tag}: {text:?} never came: {:?}", sent());
+    };
+    let chat = || "discord:222".to_string();
+    for out in [
+        out,
+        // What waited behind it, and then what the hub sends when it sees the gap itself.
+        Outbound::Message { chat: chat(), markdown: "SECRET, the next one".into() },
+        Outbound::File { chat: chat(), name: "SECRET.txt".into(), bytes: b"SECRET".to_vec() },
+        Outbound::Approval { chat: chat(), id: "cd34".into(), text: "SECRET command".into(), options: vec!["Approve".into(), "Decline".into()] },
+        Outbound::TurnEnded { chat: chat() },
+        Outbound::Notice { chat: chat(), text: ragon_chat::hub::airgap_withheld("discord") },
+        Outbound::Notice { chat: chat(), text: LAST.into() },
+    ] {
+        to_chat.send(out).unwrap();
+    }
+    seen(LAST).await;
+    let with_the_gap = sent();
+    gap.store(false, SeqCst);
+    to_chat.send(Outbound::Message { chat: chat(), markdown: "The next answer.".into() }).unwrap();
+    seen("The next answer.").await;
+    std::fs::remove_dir_all(dir).unwrap();
+    (with_the_gap.clone(), sent().split_off(with_the_gap.len()))
+}
+
+#[tokio::test]
+async fn a_rate_limited_send_is_withheld_when_the_air_gap_comes_on_during_the_wait() {
+    const MESSAGES: &str = "POST /channels/222/messages";
+    const ANSWER: &str = "PATCH /webhooks/123/tok-en.1/messages/@original";
+    let chat = || "discord:222".to_string();
+    let long = || format!("SECRET {}", "word ".repeat(1500));
+    let answer = || Outbound::Message { chat: chat(), markdown: long() };
+    let approval = |text: String| Outbound::Approval { chat: chat(), id: "ab12".into(), text, options: vec!["Approve".into(), "Decline".into()] };
+    let pairing = Outbound::NodePairApproval { chat: chat(), id: "ab12".into(), identity: "111".into(), text: "SECRET node".into() };
+    let (stopped, paused) = (ragon_chat::hub::airgap_withheld("discord"), ragon_chat::hub::airgap_pause("discord"));
+    let cases = [
+        ("answer", None, answer(), &stopped),
+        ("command", Some(ANSWER), answer(), &stopped),
+        ("status", None, Outbound::Draft { chat: chat(), text: "SECRET so far".into() }, &stopped),
+        ("approval", None, approval("SECRET command".into()), &stopped),
+        ("long-approval", None, approval(long()), &stopped),
+        ("node-pairing", None, pairing, &stopped),
+        ("notice", None, Outbound::Notice { chat: chat(), text: "SECRET threads".into() }, &paused),
+    ];
+    let runs = cases.map(|(tag, command, out, line)| {
+        let line = line.clone();
+        tokio::spawn(async move { (tag, command, line, calls_around_the_gap(tag, command.is_some(), out).await) })
+    });
+    for run in runs {
+        let (tag, command, line, (during, after)) = run.await.unwrap();
+        // The attempt Discord refused, one line about the gap, and the hub's own last line. A slash
+        // command's "thinking…" answer gets the line, so it does not think for ever.
+        assert_eq!(during.len(), 3, "{tag}: {during:?}");
+        assert_eq!(during.iter().map(|(call, _)| call.as_str()).collect::<Vec<_>>(), [command.unwrap_or(MESSAGES), command.unwrap_or(MESSAGES), MESSAGES], "{tag}");
+        assert!(tag == "status" || during[0].1.to_string().contains("SECRET"), "{tag}: {during:?}");
+        assert_eq!(during[1].1["content"], json!(line), "{tag}");
+        assert!(!json!(during[1..]).to_string().contains("SECRET"), "{tag}: {during:?}");
+        assert_eq!(after.len(), 1, "{tag}: what was withheld is not sent later: {after:?}");
+    }
+}
+
 /// The Gateway stand-in: each connection plays its script and records the frames it is sent.
 #[derive(Clone)]
 struct Gateway {
@@ -482,6 +597,262 @@ async fn the_gateway_identifies_resumes_after_a_reconnect_and_stops_on_a_bad_tok
     assert_eq!(DiscordState::load(&dir).identifies.len(), 1, "a resume is not an identify");
     // The resume went to the session's own address: the Gateway address was asked for once.
     assert_eq!(rest.calls(), vec!["GET /gateway/bot"]);
+}
+
+#[cfg(unix)]
+mod v10 {
+    use super::*;
+    use axum::extract::Query;
+    use futures::SinkExt;
+    use futures::StreamExt;
+    use ragon_chat::agent::{AgentHandle, WebTarget};
+    use ragon_chat::hub::{Hub, HubConfig};
+    use ragon_web_server::{app_server, auth, server};
+    use std::collections::{HashMap, VecDeque};
+    use std::net::Ipv4Addr;
+    use std::path::PathBuf;
+    use tokio_tungstenite::tungstenite::Message as AppMessage;
+
+    const WAIT: Duration = Duration::from_secs(15);
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Fixture {
+        route: &'static str,
+        accepts: Box<dyn Fn(&Value) -> bool + Send>,
+        status: StatusCode,
+        response: Value,
+    }
+
+    impl Fixture {
+        fn exact(route: &'static str, request: Value, status: StatusCode, response: Value) -> Self {
+            Self { route, accepts: Box::new(move |body| *body == request), status, response }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Discord {
+        fixtures: Arc<Mutex<VecDeque<Fixture>>>,
+        observed: mpsc::UnboundedSender<(String, StatusCode, Value)>,
+        sockets: mpsc::UnboundedSender<WebSocket>,
+    }
+
+    async fn rest(State(discord): State<Discord>, method: Method, uri: Uri, headers: HeaderMap, bytes: Bytes) -> (StatusCode, Json<Value>) {
+        let route = format!("{method} {}", uri.path());
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        let fixture = discord.fixtures.lock().unwrap().pop_front();
+        let json = headers.get("content-type").and_then(|value| value.to_str().ok()) == Some("application/json") && (body.is_object() || body.is_array());
+        let authorized = headers.get("authorization").and_then(|value| value.to_str().ok()) == Some(format!("Bot {TOKEN}").as_str());
+        let (status, response) = match fixture {
+            Some(fixture) if route == fixture.route && authorized && (bytes.is_empty() || json) && (fixture.accepts)(&body) => {
+                (fixture.status, fixture.response)
+            }
+            _ => (StatusCode::BAD_REQUEST, json!({ "code": 50035, "message": "Invalid Form Body" })),
+        };
+        discord.observed.send((route, status, body)).unwrap();
+        (status, Json(response))
+    }
+
+    async fn upgrade(State(discord): State<Discord>, Query(query): Query<HashMap<String, String>>, ws: WebSocketUpgrade) -> impl IntoResponse {
+        if query.get("v").map(String::as_str) != Some("10") || query.get("encoding").map(String::as_str) != Some("json") {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        ws.on_upgrade(move |socket| async move {
+            let _ = discord.sockets.send(socket);
+        })
+    }
+
+    async fn receive<T>(rx: &mut mpsc::UnboundedReceiver<T>, expected: &str) -> T {
+        tokio::time::timeout(WAIT, rx.recv()).await.unwrap_or_else(|_| panic!("timed out waiting for {expected}")).unwrap()
+    }
+
+    async fn accepted(rx: &mut mpsc::UnboundedReceiver<(String, StatusCode, Value)>, route: &str, status: StatusCode) {
+        let (actual_route, actual_status, body) = receive(rx, route).await;
+        assert_eq!((actual_route.as_str(), actual_status), (route, status), "Discord v10 request body: {body}");
+    }
+
+    async fn send(socket: &mut WebSocket, frame: Value) {
+        socket.send(Message::Text(frame.to_string().into())).await.unwrap();
+    }
+
+    async fn opening(socket: &mut WebSocket) -> Value {
+        send(socket, json!({ "op": 10, "d": { "heartbeat_interval": 120000 } })).await;
+        let frame = tokio::time::timeout(WAIT, socket.recv()).await.unwrap().unwrap().unwrap();
+        serde_json::from_str(frame.to_text().unwrap()).unwrap()
+    }
+
+    type AppSocket = tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>;
+
+    async fn app_read(socket: &mut AppSocket, method: &str) -> Value {
+        let frame = tokio::time::timeout(WAIT, socket.next()).await.unwrap_or_else(|_| panic!("app-server did not receive {method}")).unwrap().unwrap();
+        let frame: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(frame["method"], method, "{frame}");
+        frame
+    }
+
+    async fn app_send(socket: &mut AppSocket, frame: Value) {
+        socket.send(AppMessage::Text(frame.to_string().into())).await.unwrap();
+    }
+
+    // Request fixtures for the exercised Discord v10 routes, following the documented callback,
+    // message and component shapes. The live bridge and its local web policy run in this test.
+    #[tokio::test]
+    async fn discord_v10_command_and_resumed_button_reach_the_real_web_bridge() {
+        let scratch = Scratch(scratch("v10-contract"));
+        let dir = &scratch.0;
+        let discord_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let discord_addr = discord_listener.local_addr().unwrap();
+        let gateway_url = format!("ws://{discord_addr}");
+        let (observed, mut requests) = mpsc::unbounded_channel();
+        let (sockets, mut connections) = mpsc::unbounded_channel();
+
+        let buttons = json!([{ "type": 1, "components": [{ "type": 2, "style": 4, "label": "Stop", "custom_id": "stop" }] }]);
+        let mut disabled = buttons.clone();
+        disabled[0]["components"][0]["disabled"] = json!(true);
+        let message = |content: &str| json!({ "content": content, "flags": 4, "allowed_mentions": { "parse": [] } });
+        let mut working = message("Working on it…");
+        working["components"] = buttons.clone();
+        let ok = StatusCode::OK;
+        let no_content = StatusCode::NO_CONTENT;
+        let null = Value::Null;
+        let fixtures = Arc::new(Mutex::new(VecDeque::from([
+            Fixture::exact("GET /api/v10/users/@me", null.clone(), ok, json!({ "id": "123", "username": "fixture-bot", "bot": true })),
+            Fixture::exact("GET /api/v10/applications/@me", null.clone(), ok, json!({ "id": "123", "bot_public": false })),
+            Fixture {
+                route: "PUT /api/v10/applications/123/commands",
+                accepts: Box::new(|body| {
+                    body.as_array().is_some_and(|commands| {
+                        commands.iter().any(|command| {
+                            *command
+                                == json!({ "name": "new", "description": "Start a new conversation", "type": 1, "integration_types": [0, 1], "contexts": [1] })
+                        })
+                    })
+                }),
+                status: ok,
+                response: json!([]),
+            },
+            Fixture::exact("GET /api/v10/gateway/bot", null.clone(), ok, json!({ "url": gateway_url, "shards": 1 })),
+            Fixture::exact("POST /api/v10/channels/222/typing", null.clone(), no_content, null.clone()),
+            Fixture::exact("POST /api/v10/channels/222/messages", working, ok, json!({ "id": "900", "channel_id": "222" })),
+            Fixture::exact(
+                "POST /api/v10/interactions/31/tok-en.1/callback",
+                json!({ "type": 7, "data": { "components": disabled } }),
+                no_content,
+                null.clone(),
+            ),
+            Fixture::exact("DELETE /api/v10/channels/222/messages/900", null.clone(), no_content, null.clone()),
+            Fixture::exact("POST /api/v10/channels/222/messages", message("Stopped."), ok, json!({ "id": "901", "channel_id": "222" })),
+            Fixture::exact("POST /api/v10/interactions/32/tok-en.2/callback", json!({ "type": 5 }), no_content, null),
+            // The answer to a command edits the reply its callback deferred.
+            Fixture::exact(
+                "PATCH /api/v10/webhooks/123/tok-en.2/messages/@original",
+                message("The next message starts a new thread."),
+                ok,
+                json!({ "id": "902", "channel_id": "222" }),
+            ),
+        ])));
+        let discord =
+            Router::new().route("/", axum::routing::get(upgrade)).fallback(rest).with_state(Discord { fixtures: fixtures.clone(), observed, sockets });
+        tokio::spawn(async move { axum::serve(discord_listener, discord).await.unwrap() });
+
+        // Use the real local web server, with only the agent process replaced by a scripted
+        // app-server socket. The launcher fixture only supplies the bridge policy's chat prompt.
+        let web_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = web_listener.local_addr().unwrap().port();
+        let home = dir.join("home");
+        let state = auth::state_dir(&home);
+        let mut config = server::Config::for_test(dir, home, port);
+        std::fs::write(&config.launch.ragon, "#!/bin/sh\nprintf 'fixture chat prompt'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config.launch.ragon, std::fs::Permissions::from_mode(0o700)).unwrap();
+        app_server::prepare_socket_dir(&config.socket).unwrap();
+        let app_listener = tokio::net::UnixListener::bind(&config.socket).unwrap();
+        let web = server::Server::new(config).unwrap();
+        std::fs::write(state.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+        tokio::spawn(server::serve(web, vec![web_listener], std::future::pending()));
+
+        let (agent, commands) = AgentHandle::channel();
+        let (link, mut events) = mpsc::unbounded_channel();
+        tokio::spawn(ragon_chat::agent::run_link(WebTarget { state, ragon: None, key: None }, commands, link));
+        let (inbound, received) = mpsc::unbounded_channel();
+        let (outbound, rendered) = mpsc::unbounded_channel();
+        let mut hub = Hub::new(HubConfig::new(dir.clone()), agent, Box::new(|| false));
+        hub.add_adapter("discord", outbound);
+        let stream = tokio::time::timeout(WAIT, app_listener.accept()).await.unwrap().unwrap().0;
+        let mut app = tokio::time::timeout(WAIT, tokio_tungstenite::accept_async(stream)).await.unwrap().unwrap();
+        let frame = app_read(&mut app, "initialize").await;
+        app_send(&mut app, json!({ "id": frame["id"], "result": {} })).await;
+        app_read(&mut app, "initialized").await;
+        // Apply the initial connection event before a Discord dispatch can create a turn.
+        let connected = receive(&mut events, "web bridge connected").await;
+        assert_eq!(connected["method"], ragon_chat::agent::CONNECTED);
+        hub.on_event(connected).await;
+        tokio::spawn(hub.run(received, events));
+
+        let production_root = reqwest::Url::parse(ragon_chat::discord::API_ROOT).unwrap();
+        let api = DiscordApi::new(&format!("http://{discord_addr}{}", production_root.path()), TOKEN);
+        let bot = ragon_chat::discord::start(api, dir.clone(), inbound, rendered, ragon_chat::discord::Options::default(), Arc::new(|| false)).await.unwrap();
+        assert_eq!(bot, "fixture-bot");
+        accepted(&mut requests, "GET /api/v10/users/@me", ok).await;
+        accepted(&mut requests, "GET /api/v10/applications/@me", ok).await;
+        accepted(&mut requests, "PUT /api/v10/applications/123/commands", ok).await;
+        accepted(&mut requests, "GET /api/v10/gateway/bot", ok).await;
+        let mut gateway = receive(&mut connections, "Gateway v10 upgrade").await;
+        let identify = opening(&mut gateway).await;
+        assert_eq!(identify["op"], 2);
+        assert!(identify["d"]["token"] == TOKEN);
+        assert_eq!(identify["d"]["intents"], 4097);
+        send(&mut gateway, json!({ "op": 0, "s": 1, "t": "READY", "d": { "session_id": "v10-session", "resume_gateway_url": gateway_url } })).await;
+        send(&mut gateway, json!({ "op": 0, "s": 2, "t": "MESSAGE_CREATE", "d": dm("111", "222", "Check the build output") })).await;
+
+        let frame = app_read(&mut app, "thread/start").await;
+        assert_eq!(frame["params"]["baseInstructions"], "fixture chat prompt");
+        app_send(&mut app, json!({ "id": frame["id"], "result": { "thread": { "id": "thread-1" } } })).await;
+        let frame = app_read(&mut app, "thread/name/set").await;
+        app_send(&mut app, json!({ "id": frame["id"], "result": {} })).await;
+        let frame = app_read(&mut app, "turn/start").await;
+        assert_eq!(frame["params"]["input"][0]["text"], "Check the build output");
+        app_send(&mut app, json!({ "id": frame["id"], "result": { "turn": { "id": "turn-1" } } })).await;
+        accepted(&mut requests, "POST /api/v10/channels/222/typing", no_content).await;
+        accepted(&mut requests, "POST /api/v10/channels/222/messages", ok).await;
+
+        send(&mut gateway, json!({ "op": 7, "d": null })).await;
+        drop(gateway);
+        let mut gateway = receive(&mut connections, "resumed Gateway v10 upgrade").await;
+        let resume = opening(&mut gateway).await;
+        assert_eq!(resume["op"], 6);
+        assert!(resume["d"]["token"] == TOKEN);
+        assert_eq!(resume["d"]["session_id"], "v10-session");
+        assert_eq!(resume["d"]["seq"], 2);
+        send(&mut gateway, json!({ "op": 0, "s": 3, "t": "RESUMED", "d": {} })).await;
+
+        let mut stop = interaction("111", "222", 3, json!({ "custom_id": "stop", "component_type": 2 }));
+        stop["message"] = json!({ "id": "900", "components": buttons });
+        send(&mut gateway, json!({ "op": 0, "s": 4, "t": "INTERACTION_CREATE", "d": stop })).await;
+        accepted(&mut requests, "POST /api/v10/interactions/31/tok-en.1/callback", no_content).await;
+        let frame = app_read(&mut app, "turn/interrupt").await;
+        assert_eq!(frame["params"], json!({ "threadId": "thread-1", "turnId": "turn-1" }));
+        app_send(&mut app, json!({ "id": frame["id"], "result": {} })).await;
+        app_send(&mut app, json!({ "method": "turn/completed", "params": { "threadId": "thread-1", "turn": { "id": "turn-1", "status": "interrupted" } } }))
+            .await;
+        accepted(&mut requests, "DELETE /api/v10/channels/222/messages/900", no_content).await;
+        accepted(&mut requests, "POST /api/v10/channels/222/messages", ok).await;
+
+        let mut command = interaction("111", "222", 2, json!({ "name": "new", "type": 1 }));
+        command["id"] = json!("32");
+        command["token"] = json!("tok-en.2");
+        send(&mut gateway, json!({ "op": 0, "s": 5, "t": "INTERACTION_CREATE", "d": command })).await;
+        accepted(&mut requests, "POST /api/v10/interactions/32/tok-en.2/callback", no_content).await;
+        accepted(&mut requests, "PATCH /api/v10/webhooks/123/tok-en.2/messages/@original", ok).await;
+        assert!(fixtures.lock().unwrap().is_empty());
+        assert!(requests.try_recv().is_err());
+    }
 }
 
 /// A connection that drops resumes from the last event it passed on, not from the last one saved,
@@ -637,4 +1008,104 @@ async fn without_accounts_the_users_map_admits_and_a_local_code_pairs_once() {
     assert!(!store::take_discord_pairing_code(&dir, &code));
     events.handle("MESSAGE_CREATE", &dm("333", "444", "hello")).await;
     assert_eq!(drained(&mut rx), vec![Inbound::Text { chat: "discord:444".to_string(), text: "hello".to_string() }]);
+}
+
+/// The owner is shown the whole question before any button: a long prompt's tail is in a message
+/// sent ahead of the card, and a refused or oversized part leaves no buttons at all.
+#[tokio::test]
+async fn a_long_approval_is_shown_in_full_before_its_buttons() {
+    let tail = "END-OF-PROMPT-7f3a";
+    let text = format!("Create this scheduled automation?\n\nPrompt: {} {tail}", "word ".repeat(300));
+    assert!(text.chars().count() > 1000);
+    let options = vec!["Yes".to_string(), "No".to_string()];
+    let (stand, api) = stand_in(default_answer()).await;
+    let mut renderer = Renderer::new(api, "123");
+    renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "a1b2".into(), text: text.clone(), options: options.clone() }).await;
+    let posts = stand.bodies("POST /channels/222/messages");
+    let shown: Vec<&str> = posts.iter().filter(|body| body.get("components").is_none()).filter_map(|body| body["content"].as_str()).collect();
+    assert!(shown.concat().contains(tail), "the tail of the prompt was never shown: {posts:?}");
+    let card = posts.last().unwrap();
+    assert!(card["components"][0]["components"].as_array().is_some_and(|buttons| buttons.len() == 2), "{card}");
+    assert!(posts.iter().take(posts.len() - 1).all(|body| body.get("components").is_none()), "buttons came before the text");
+
+    // A refused part: nothing carries buttons.
+    let refuse = Arc::new(|call: &str, _: usize| {
+        if call.ends_with("/messages") { (StatusCode::BAD_REQUEST, json!({ "message": "no" })) } else { (StatusCode::OK, json!({})) }
+    });
+    let (stand, api) = stand_in(refuse).await;
+    let mut renderer = Renderer::new(api, "123");
+    renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "a1b2".into(), text: text.clone(), options: options.clone() }).await;
+    assert!(stand.bodies("POST /channels/222/messages").iter().all(|body| body.get("components").is_none()));
+
+    // Too long for any sane number of parts: a notice, no buttons.
+    let (stand, api) = stand_in(default_answer()).await;
+    let mut renderer = Renderer::new(api, "123");
+    let huge = "word ".repeat(5000);
+    renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "a1b3".into(), text: huge, options }).await;
+    let posts = stand.bodies("POST /channels/222/messages");
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].get("components").is_none());
+}
+
+#[tokio::test]
+async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_bot_dm() {
+    use ragon_chat::agent::AgentHandle;
+    use ragon_chat::hub::{Hub, HubConfig};
+
+    let default = default_answer();
+    let (stand, api) = stand_in(Arc::new(move |call, index| match call {
+        "GET /channels/222" => (StatusCode::OK, json!({ "type": 1, "recipients": [{ "id": "111" }] })),
+        "GET /channels/333" => (StatusCode::OK, json!({ "type": 3, "recipients": [{ "id": "111" }, { "id": "222" }] })),
+        _ => default(call, index),
+    })).await;
+    let dir = scratch("node-pair-button");
+    let (tx, mut actions) = mpsc::unbounded_channel();
+    let (out, mut messages) = mpsc::unbounded_channel();
+    let mut events = Events::new(api.clone(), dir.clone(), tx, None);
+    let mut renderer = Renderer::new(api, "123");
+    let approvals = Arc::new(Mutex::new(Vec::new()));
+    let recorded = approvals.clone();
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+        .with_node_pairing(Box::new(move |_, body| {
+            let response = if let Some(id) = body.get("id") {
+                recorded.lock().unwrap().push(id.clone());
+                json!({ "status": "approved" })
+            } else {
+                json!({ "requests": [{ "id": "request-a", "node_id": "node-a", "code": "123 456" }] })
+            };
+            Box::pin(async move { Ok(response) })
+        }));
+    hub.add_adapter("discord", out);
+    hub.push_node_pairs().await;
+    let prompt = messages.try_recv().unwrap();
+    let Outbound::NodePairApproval { id, text, .. } = &prompt else { panic!("expected a node prompt") };
+    renderer.render(Outbound::NodePairApproval {
+        chat: "discord:333".into(), identity: "111".into(), id: id.clone(), text: text.clone(),
+    }).await;
+    assert!(stand.bodies("POST /channels/333/messages").is_empty());
+    renderer.render(prompt).await;
+    let sent = stand.bodies("POST /channels/222/messages");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0]["content"].as_str().unwrap().contains("123 456"));
+    let buttons = sent[0]["components"][0]["components"].as_array().unwrap();
+    assert_eq!(buttons.len(), 1);
+    let choice = json!({ "custom_id": buttons[0]["custom_id"] });
+
+    let mut group = interaction("111", "222", 3, choice.clone());
+    group["context"] = json!(0);
+    group["guild_id"] = json!("555");
+    events.handle("INTERACTION_CREATE", &group).await;
+    events.handle("INTERACTION_CREATE", &interaction("222", "222", 3, choice.clone())).await;
+    assert!(actions.try_recv().is_err());
+
+    for _ in 0..2 {
+        let mut press = interaction("111", "222", 3, choice.clone());
+        press["message"]["components"] = sent[0]["components"].clone();
+        events.handle("INTERACTION_CREATE", &press).await;
+        hub.on_inbound(actions.try_recv().unwrap()).await;
+    }
+    assert_eq!(*approvals.lock().unwrap(), vec![json!("request-a")]);
+    renderer.render(messages.try_recv().unwrap()).await;
+    assert!(messages.try_recv().is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }

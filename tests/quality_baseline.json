@@ -71,7 +71,7 @@
    "PLR0913": 2
   },
   "dreamference/node/node_pairing.py": {
-   "T201": 20
+   "T201": 19
   },
   "dreamference/runner/openhands_installer.py": {
    "BLE001": 3
@@ -154,5 +154,5 @@
   }
  },
  "ruff": "0.16.10",
- "total": 166
+ "total": 165
 }

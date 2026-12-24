@@ -26,6 +26,8 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
 
+GROUPS_FILE: Final[str] = "groups.json"
+
 NAME_RULE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 MAX_SESSIONS: Final[int] = 64
 MAX_TOKENS_PER_DAY: Final[int] = 100_000_000

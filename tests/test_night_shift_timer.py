@@ -586,6 +586,8 @@ def _admin_entrypoint_script(python_exe: str) -> str:
         "    from dreamference.night_shift.night_shift_host import NightShiftHost\n"
         "    NightShiftHost.host_safety_ok = classmethod(lambda cls: True)\n"
         "    NightShiftHost.heavy_jobs = classmethod(lambda cls: [])\n"
+        # A task waits until 16 GiB are free, more than a hosted CI runner has in all.
+        "    NightShiftHost.mem_available_bytes = classmethod(lambda cls: 64 * 1024**3)\n"
         "if os.environ.get('RAGON_TEST_LEGACY_NIGHT_ENABLE') == '1':\n"
         "    from dreamference.night_shift import NightShiftScheduler\n"
         "    NightShiftScheduler._uses_automations = classmethod(lambda cls: False)\n"
@@ -631,8 +633,13 @@ def start_night_systemd_container(
     window_hour: int = 1,
     window_minute: int = 30,
     lead_seconds: int = 4,
+    extra_capabilities: tuple[str, ...] = (),
 ) -> Iterator[NightSystemdContainer]:
-    """Starts an isolated `--network none` user-systemd container whose clock approaches `HH:MM:00`."""
+    """Starts an isolated `--network none` user-systemd container whose clock approaches `HH:MM:00`.
+
+    `extra_capabilities` are for what root sets up in it; NET_ADMIN is the only one the guard in
+    tests/conftest.py lets through, and without a network it reaches nothing but the container.
+    """
     enforce_night_systemd_container_gate()
     systemd_bin = _systemd_binary_path()
     assert systemd_bin is not None
@@ -707,6 +714,7 @@ def start_night_systemd_container(
             for spec in ro_mounts:
                 mount_flags.extend(["-v", spec])
             mount_flags.extend(["-v", f"{work_dir}:/work:rw"])
+            capability_flags = [flag for name in extra_capabilities for flag in ("--cap-add", name)]
 
             state.container_attempted = True
             started = subprocess.run(
@@ -724,6 +732,7 @@ def start_night_systemd_container(
                     "private",
                     "--cap-add",
                     "SYS_ADMIN",
+                    *capability_flags,
                     "--security-opt",
                     "apparmor=unconfined",
                     "--pids-limit",
@@ -1060,3 +1069,51 @@ def test_night_cli_timer_lifecycle_in_user_systemd(
             "sys.exit(1 if has_any else 0)\n"
         )
         assert unit_check.returncode == 0
+
+
+def test_status_json_reports_timer_on_and_off_and_cli_emits_it(monkeypatch, capsys):
+    import sys
+
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    _systemctl(monkeypatch)
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+    monkeypatch.setattr(NightShiftQueue, "runner_active", classmethod(lambda cls: False))
+    monkeypatch.setattr(NightShiftQueue, "tasks", classmethod(lambda cls, night_dir: []))
+
+    assert NightShiftScheduler.status_json() == {
+        "timer": "off",
+        "window": None,
+        "running": False,
+        "queue": {},
+    }
+
+    assert NightShiftScheduler.enable("01:30-06:15")
+    capsys.readouterr()
+    try:
+        DreamferenceCLIController.run_cli(["night", "status", "--json"])
+    except SystemExit as exc:
+        assert exc.code == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "timer": "on",
+        "window": "01:30-06:15",
+        "running": False,
+        "queue": {},
+    }
+
+    assert NightShiftScheduler.disable()
+    capsys.readouterr()
+    try:
+        DreamferenceCLIController.run_cli(["night", "status", "--json"])
+    except SystemExit as exc:
+        assert exc.code == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "timer": "off",
+        "window": None,
+        "running": False,
+        "queue": {},
+    }
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert NightShiftScheduler.status_json()["timer"] == "unsupported"

@@ -1,7 +1,6 @@
 # `ragon advise` (specs/DREAMFERENCE_RAGON_ADVISOR_NODE.md section 3): the hook logic that decides
 # when to consult an advisor node, builds the packet, calls it with a hard wait limit and fails open.
-# Its own crate with serde_json as the only dependency, so its tests (which run against the stub
-# advisor in src/stub.rs) need nothing of the launcher.
+# Its tests (which run against the stub advisor in src/stub.rs) need nothing of the launcher.
 [package]
 name = "ragon-advise"
 version = "0.1.0"
@@ -22,10 +21,32 @@ name = "ragon-advise-probe"
 path = "src/bin/probe.rs"
 
 [dependencies]
+if-addrs = "0.15"
+# The hooks' git runs outside the sandbox in the agent's checkout: hardened commands only.
+ragon-safegit = { path = "../safegit" }
 serde_json = { workspace = true }
 toml = { workspace = true }
 # https to a paired node, trusting only that node's pinned CA (AD1 F2); the same client the launcher uses.
 reqwest = { workspace = true, features = ["blocking", "rustls-tls-native-roots"] }
+sha2 = { workspace = true }
+
+# Windows: the adapter kind and the route of an advisor address (src/lan.rs); the launcher's release.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+
+# Compile the Windows route reader against test doubles on non-Windows builders too.
+[target.'cfg(not(windows))'.dev-dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
 
 # The real-channel test (tests/tls.rs): a TLS server whose certificate a generated CA signed.
 [dev-dependencies]

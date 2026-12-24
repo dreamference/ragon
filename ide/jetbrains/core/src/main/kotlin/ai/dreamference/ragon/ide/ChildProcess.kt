@@ -1,7 +1,7 @@
 package ai.dreamference.ragon.ide
 
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.io.OutputStreamWriter
 import java.io.Writer
 import java.util.concurrent.atomic.AtomicInteger
@@ -20,14 +20,14 @@ val DEFAULT_RESTART = RestartPolicy(max = 5, delayMs = 500, maxDelayMs = 8_000)
 /** What the child tells its owner. Called from reader threads. */
 interface ChildEvents {
     /** One line of the child's stdout: the protocol, one JSON object. */
-    fun line(line: String)
+    fun line(line: String, generation: Int)
     /** One line of the child's stderr: the launcher's own messages (the wait for a model server). */
     fun stderr(line: String)
     /** The child is gone, by itself or by `stop`; `code` is null when it never started or was killed. */
     fun exit(code: Int?)
     fun restarting(attempt: Int, delayMs: Long) {}
     /** A child was started (the first, or a restart). Called after it is running and writable. */
-    fun started() {}
+    fun started(generation: Int) {}
 }
 
 /** The child's environment: log settings as the desktop app sets them. */
@@ -78,15 +78,15 @@ class ChildProcess(
         val child = try {
             builder.start()
         } catch (e: Exception) {
-            events.stderr("could not start ${command.first()}: ${e.message}")
+            events.stderr(Messages.text("couldNotStart", "command" to command.first(), "message" to e.message.toString()))
             scheduleAfterExit(null, gen)
             return
         }
         process = child
         writer = OutputStreamWriter(child.outputStream, Charsets.UTF_8)
         startedAt = now()
-        events.started()
-        pump(child.inputStream, gen) { events.line(it) }
+        events.started(gen)
+        pump(child.inputStream, gen) { events.line(it, gen) }
         pump(child.errorStream, gen) { events.stderr(it) }
         Thread({
             val code = child.waitFor()
@@ -98,14 +98,15 @@ class ChildProcess(
     private fun pump(stream: java.io.InputStream, gen: Int, sink: (String) -> Unit) {
         Thread({
             try {
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isNotBlank()) {
-                            val live = synchronized(lock) { generation == gen }
-                            if (live) sink(line)
-                        }
+                val complete = stream.use { input ->
+                    readFrames(input, 32 * 1024 * 1024) { line ->
+                        if (line.isNotBlank() && synchronized(lock) { generation == gen }) sink(line)
                     }
+                }
+                if (!complete) {
+                    val failed = synchronized(lock) { process.takeIf { generation == gen } }
+                    failed?.destroyForcibly()
+                    if (failed != null) events.stderr(Messages.text("frameLimit"))
                 }
             } catch (_: java.io.IOException) {
                 // The pipe closed under a stopped child.
@@ -145,10 +146,14 @@ class ChildProcess(
     }
 
     /** Writes one JSON line to the child's stdin; false when there is no child to take it. */
-    fun write(message: Any?): Boolean {
-        val w = synchronized(lock) { writer } ?: return false
+    val currentGeneration: Int get() = synchronized(lock) { generation }
+
+    fun write(message: Any?, expectedGeneration: Int? = null): Boolean {
+        val w = synchronized(lock) { writer.takeIf { expectedGeneration == null || generation == expectedGeneration } } ?: return false
         return try {
-            synchronized(w) { w.write(encodeLine(message)); w.flush() }
+            val frame = encodeLine(message)
+            if (frame.length > 8 * 1024 * 1024 || frame.toByteArray(Charsets.UTF_8).size > 8 * 1024 * 1024) return false
+            synchronized(w) { w.write(frame); w.flush() }
             true
         } catch (_: java.io.IOException) {
             false
@@ -169,4 +174,28 @@ class ChildProcess(
         child.destroyForcibly()
         events.exit(null)
     }
+}
+
+
+/** Deliver whole frames only. Bytes after an oversized fragment cannot become a separate message. */
+internal fun readFrames(input: InputStream, limit: Int, deliver: (String) -> Unit): Boolean {
+    val bytes = ByteArray(8192)
+    val line = ByteArrayOutputStream()
+    while (true) {
+        val n = input.read(bytes)
+        if (n < 0) break
+        var start = 0
+        for (i in 0 until n) {
+            if (bytes[i] != 10.toByte()) continue
+            if (i - start > limit - line.size()) return false
+            line.write(bytes, start, i - start)
+            deliver(line.toString(Charsets.UTF_8).removeSuffix("\r"))
+            line.reset()
+            start = i + 1
+        }
+        if (n - start > limit - line.size()) return false
+        line.write(bytes, start, n - start)
+    }
+    if (line.size() > 0) deliver(line.toString(Charsets.UTF_8))
+    return true
 }

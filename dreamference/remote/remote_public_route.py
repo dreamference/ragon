@@ -33,6 +33,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Final
 
+from dreamference.link_or_copy import is_link
+from dreamference.node.service_key import is_private_path, set_windows_acl
 from dreamference.remote.remote_box import (
     AS_ROOT,
     HAPROXY_CONFIG,
@@ -40,9 +42,11 @@ from dreamference.remote.remote_box import (
     RemoteBox,
 )
 from dreamference.remote.remote_proxy_header import ProxyHeader
+from dreamference.remote.remote_public_box_log import LOG_DAYS, LOG_SOCKET, PublicBoxLog
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_settings import (
     BOX_HOOKS_TUNNEL_PORT,
+    BOX_PUBLIC_KEYS,
     BOX_PUBLIC_PORT,
     BOX_RELAY_DIR,
     BOX_TUNNEL_PORT,
@@ -61,12 +65,15 @@ PUBLIC_HTTP_TUNNEL_PORT: Final[int] = 8480
 BOX_HTTP_PORT: Final[int] = 80
 NODE_PUBLIC_PORT: Final[int] = 3443
 NODE_HTTP_PORT: Final[int] = 3480
-# The route secret (PW-10): the PROXY v2 TLV type haproxy adds on the public route (the custom range
-# 0xE0 to 0xEF) and the node's listener checks (`ROUTE_TLV` in ragon-rs/web/src/public.rs), its
-# length in hex characters (32 random bytes) and the file on the node that holds it (the name
-# `SECRET_FILE` of the listener's loader).
-ROUTE_TLV_TYPE: Final[str] = "0xE0"
-_ROUTE_TLV_KIND: Final[int] = 0xE0
+# The route secret (PW-10): the PROXY v2 TLV type haproxy adds on the public route and the node's
+# listener checks (`ROUTE_TLV` in ragon-rs/web/src/public.rs), its length in hex characters (32
+# random bytes) and the file on the node that holds it (the name `SECRET_FILE` of the listener's
+# loader). The type is the unique id's, which haproxy sends since 2.2. A box set up before that
+# sends the secret as the custom type 0xE0, which only haproxy 2.9 and newer can.
+_ROUTE_TLV_KIND: Final[int] = 0x05
+_ROUTE_TLV_KIND_BEFORE: Final[int] = 0xE0
+# The oldest haproxy that can send the secret.
+HAPROXY_MINIMUM: Final[str] = "2.2"
 ROUTE_SECRET_HEX: Final[int] = 64
 ROUTE_SECRET_FILE: Final[str] = "route-secret"
 ROUTE_SECRET_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
@@ -76,14 +83,13 @@ PUBLIC_REMOVED_MARK: Final[str] = "ragon-public-route-removed"
 # Marks the generated configuration, so a rerun does not take it for the owner's backup.
 ROUTE_MARK: Final[str] = "ragon-public-route"
 MAX_PORT: Final[int] = 0xFFFF
-# What the setup notice says about the box's log (PW-48).
-LOG_DAYS: Final[int] = 7
 
 # Both listeners share one allowance per source, including control and hooks on 443.
-# Tracking already counts the incoming connection, so reject only above the cap.
+# Tracking already counts the incoming connection, so reject only above the cap. A source is one
+# IPv4 address or one IPv6 /64, which a single client usually holds whole (tracker #1774).
 _SOURCE_TABLE: Final[str] = "per_source"
 _SOURCE_LIMITS: Final[tuple[str, ...]] = (
-    f"    tcp-request connection track-sc0 src table {_SOURCE_TABLE}",
+    f"    tcp-request connection track-sc0 src,ipmask(32,64) table {_SOURCE_TABLE}",
     "    tcp-request connection reject if { sc0_conn_cur gt 50 }",
     "    tcp-request connection reject if { sc0_conn_rate gt 100 }",
 )
@@ -193,19 +199,45 @@ class RemotePublicRoute:
             return False
         return True
 
+    @classmethod
+    def read_route_secret(cls) -> str | None:
+        """The node's route secret; None when it is absent, a link, too long or malformed."""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            with os.fdopen(os.open(cls.route_secret_path(), flags), "rb") as handle:
+                data = handle.read(ROUTE_SECRET_HEX + 3)
+        except OSError:
+            return None
+        text = data.decode("ascii", errors="replace").strip()
+        return text if ROUTE_SECRET_RE.fullmatch(text) else None
+
+    @staticmethod
+    def _close_to_others(path: Path) -> None:
+        """Leave `path` to this account and the machine's own; OSError when it stays open."""
+        set_windows_acl(path)
+        if not is_private_path(path):
+            raise OSError(f"other accounts can open {path.name}")
+
+    @classmethod
+    def _publish_by_path(cls, path: Path, secret: str) -> None:
+        """`_publish_secret` on Windows, where a new file takes its access list from the folder."""
+        if is_link(path.parent):
+            raise OSError("the route-secret directory is a link")
+        cls._close_to_others(path.parent)
+        descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".route-secret-")
+        try:
+            with os.fdopen(descriptor, "w") as handle:
+                cls._close_to_others(Path(name))
+                handle.write(secret + "\n")
+            Path(name).replace(path)
+        finally:
+            Path(name).unlink(missing_ok=True)
+
     @staticmethod
     def _publish_secret(path: Path, secret: str) -> None:
         """Publish a complete private credential in its directory."""
         if os.open not in os.supports_dir_fd:
-            if path.parent.is_symlink() or path.parent.is_junction():
-                raise OSError("the route-secret directory is a link")
-            descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".route-secret-")
-            try:
-                with os.fdopen(descriptor, "w") as handle:
-                    handle.write(secret + "\n")
-                Path(name).replace(path)
-            finally:
-                Path(name).unlink(missing_ok=True)
+            RemotePublicRoute._publish_by_path(path, secret)
             return
         with ExitStack() as cleanup:
             directory = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -246,7 +278,8 @@ class RemotePublicRoute:
             str: TCP only. 443: the box's name to the control tunnel port, the public name to the
             second port with `send-proxy-v2`, anything else (another name, no name, no TLS hello)
             refused. 80: everything to the third port with `send-proxy-v2`. Both public routes
-            add the credential with the server option `set-proxy-v2-tlv-fmt` (PW-10).
+            add the credential as the header's unique id (PW-10): the frontend's
+            `unique-id-format` is the secret and the server sends it.
 
         Raises:
             PublicRouteError: A name is invalid, the names are equal or the secret is malformed.
@@ -259,6 +292,7 @@ class RemotePublicRoute:
         # Port 80 carries the PROXY header too (PW-10: the node's listeners refuse a connection without
         # it). The node's own port-80 listener must therefore answer the HTTP challenge itself
         # (rows PW2, PW3); a bare ACME client's own port-80 server could not read the header.
+        tunnel_options = "send-proxy-v2 proxy-v2-options unique-id"
         logging_lines = ["    log global", "    option tcplog"] if box_log else ["    no log"]
         return "\n".join(
             [
@@ -266,7 +300,7 @@ class RemotePublicRoute:
                 "(PUBLIC_WEB PW-8 to PW-12).",
                 "# TCP only: TLS ends on the node; this box reads the server name and nothing else.",
                 "global",
-                *(["    log /dev/log local0"] if box_log else []),
+                *([f"    log {LOG_SOCKET} local0"] if box_log else []),
                 "    maxconn 2000",
                 "    user haproxy",
                 "    group haproxy",
@@ -278,6 +312,8 @@ class RemotePublicRoute:
                 "    timeout server 1h",
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
+                f"    bind :::{BOX_PUBLIC_PORT} v6only",
+                f"    unique-id-format {secret}",
                 *_SOURCE_LIMITS,
                 "    tcp-request inspect-delay 5s",
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
@@ -287,6 +323,8 @@ class RemotePublicRoute:
                 "    default_backend refuse",
                 "frontend ragon_http",
                 f"    bind :{BOX_HTTP_PORT}",
+                f"    bind :::{BOX_HTTP_PORT} v6only",
+                f"    unique-id-format {secret}",
                 *_SOURCE_LIMITS,
                 "    timeout client 30s",
                 "    default_backend public_http",
@@ -300,12 +338,10 @@ class RemotePublicRoute:
                     else []
                 ),
                 "backend public",
-                f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} send-proxy-v2 "
-                f"set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
+                f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} {tunnel_options}",
                 "backend public_http",
                 "    timeout server 30s",
-                f"    server tunnel 127.0.0.1:{PUBLIC_HTTP_TUNNEL_PORT} send-proxy-v2 "
-                f"set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
+                f"    server tunnel 127.0.0.1:{PUBLIC_HTTP_TUNNEL_PORT} {tunnel_options}",
                 "backend refuse",
                 "    tcp-request content reject",
                 "",
@@ -379,6 +415,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage"
 rm -rf {shlex.quote(folder)}
+{RemoteBox.ipv4_only_step()}
 if [ ! -d "$state" ]; then mkdir -m 0700 "$state"; fi
 if ! command -v haproxy >/dev/null; then
     touch "$state/package"
@@ -389,11 +426,15 @@ if ! command -v haproxy >/dev/null; then
         dnf install -y -q haproxy
     fi
 fi
-haproxy -c -q -f "$stage"/haproxy.cfg
+if ! haproxy -c -q -f "$stage"/haproxy.cfg; then
+    echo "The box's haproxy refuses the public route's configuration; the old one stays." >&2
+    echo "The route needs HAProxy {HAPROXY_MINIMUM} or newer; the box has: $(haproxy -v 2>&1 | head -n 1)" >&2
+    exit 1
+fi
 if [ ! -d "$state/original" ]; then
     if grep -Fq "{ROUTE_MARK}" "$cfg" 2>/dev/null; then exit 1; fi
     saved=$(mktemp -d "$state/snapshot.XXXXXXXX")
-    for item in cfg drop keys; do
+    for item in cfg drop keys rsyslog logrotate; do
         eval 'path=$'"$item"
         if [ -L "$path" ]; then exit 1; fi
         if [ -e "$path" ]; then
@@ -411,7 +452,7 @@ if ! id -u "$user" >/dev/null 2>&1; then
     useradd --system --create-home --home-dir /var/lib/{BOX_TUNNEL_USER} --shell /usr/sbin/nologin "$user"
 fi
 before=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
-publish "$stage"/haproxy.cfg "$cfg" 0600
+{PublicBoxLog.setup_lines()}publish "$stage"/haproxy.cfg "$cfg" 0600
 systemctl enable haproxy
 if ! systemctl restart haproxy; then
     restore cfg "$cfg"
@@ -457,9 +498,9 @@ state=/opt/ragon-public-route
 manifest={BOX_RELAY_DIR}/MANIFEST
 cfg={HAPROXY_CONFIG}
 drop={SSHD_DROP_IN}
-keys=/etc/ssh/ragon-public-authorized_keys
+keys={BOX_PUBLIC_KEYS}
 user={BOX_TUNNEL_USER}
-exec 9</opt
+{PublicBoxLog.paths()}exec 9</opt
 flock -x 9
 [ ! -L "$state" ]
 publish() {{
@@ -485,7 +526,20 @@ restore() {{
             cls._box_preamble()
             + f"""
 if [ ! -d "$state/original" ] && grep -Fq "{ROUTE_MARK}" "$cfg" 2>/dev/null; then exit 1; fi
-if [ -d "$state/original" ]; then
+if [ -f "$state/original/fresh" ] && [ -f "$manifest" ]; then
+    # Remote access was set up on this box after the public route: haproxy, the tunnel account and
+    # port {BOX_PUBLIC_PORT} are its own now. The node sends its configuration right after this.
+    if [ -f "$state/package" ]; then
+        sed -i 's/^haproxy=present$/haproxy=installed/' "$manifest"
+        rm "$state/package"
+    fi
+    sed -i "\\|AuthorizedKeysFile $keys|d" "$drop"
+    sshd -t
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd
+    rm -f "$keys" "$state/ufw-{BOX_PUBLIC_PORT}" "$state/firewalld-{BOX_PUBLIC_PORT}"
+    rm -f "$state/original/new_user"
+    if grep -Fq "{ROUTE_MARK}" "$cfg.ragon-orig" 2>/dev/null; then rm "$cfg.ragon-orig"; fi
+elif [ -d "$state/original" ]; then
     restore cfg "$cfg"
     if [ -f "$state/original/active" ]; then
         haproxy -c -q -f "$cfg"
@@ -498,6 +552,8 @@ if [ -d "$state/original" ]; then
     sshd -t
     systemctl reload ssh 2>/dev/null || systemctl reload sshd
     restore keys "$keys"
+fi
+if [ -d "$state/original" ]; then
     for port in {BOX_HTTP_PORT} {BOX_PUBLIC_PORT}; do
         if [ -f "$state/ufw-$port" ]; then
             rules=$(LC_ALL=C ufw show added)
@@ -523,7 +579,7 @@ if [ -f "$state/package" ] && command -v haproxy >/dev/null; then
         dnf remove -y -q haproxy
     fi
 fi
-rm -rf "$state"
+{PublicBoxLog.remove_lines()}rm -rf "$state"
 echo {PUBLIC_REMOVED_MARK}
 """
         )
@@ -591,6 +647,7 @@ echo {PUBLIC_REMOVED_MARK}
                 "haproxy.cfg": config.encode(),
                 "authorized_keys": (line + "\n").encode(),
                 "sshd-tunnel.conf": RemoteBox.sshd_drop_in().encode(),
+                **(PublicBoxLog.files() if box_log else {}),
             }
         )
         folder = RemoteBox.stage_folder()
@@ -611,6 +668,7 @@ echo {PUBLIC_REMOVED_MARK}
                 f"{(done.stderr or done.stdout).replace(secret, '[redacted]').strip()[-800:]}"
             )
             return False
+        RemoteBox.report_ipv6(done)
         # The node learns the secret only after the box runs with it; if this write fails the box
         # and the node disagree and the listener refuses every connection (fail closed).
         if not cls.write_route_secret(secret):
@@ -720,7 +778,7 @@ echo {PUBLIC_REMOVED_MARK}
         Args:
             source: The client's address and port.
             destination: The address and port the client connected to.
-            route_secret: When given, added as the route TLV 0xE0 (what `set-proxy-v2-tlv-fmt` does).
+            route_secret: When given, added as the unique id's TLV (what `proxy-v2-options unique-id` does).
 
         Returns:
             bytes: The header; no extension without `route_secret`.
@@ -741,13 +799,13 @@ echo {PUBLIC_REMOVED_MARK}
         return PROXY_V2_SIGNATURE + struct.pack("!BBH", _PROXY_V2_PROXY, family, len(body)) + body
 
     @staticmethod
-    def _route_tag(secret: str | None) -> bytes:
+    def _route_tag(secret: str | None, kind: int = _ROUTE_TLV_KIND) -> bytes:
         """Serialize the optional private route TLV."""
         if secret is None:
             return b""
         if not isinstance(secret, str) or not ROUTE_SECRET_RE.fullmatch(secret):
             raise PublicRouteError("no usable route credential")
-        return struct.pack("!BH", _ROUTE_TLV_KIND, len(secret)) + secret.encode("ascii")
+        return struct.pack("!BH", kind, len(secret)) + secret.encode("ascii")
 
     @classmethod
     def read_proxy_v2(
@@ -758,8 +816,8 @@ echo {PUBLIC_REMOVED_MARK}
         Args:
             data: The first bytes the listener received.
             peer_host: The address of the TCP peer that sent them (the tunnel's end).
-            route_secret: When given, the header must carry exactly one TLV, 0xE0, equal to it (the
-                node's listener); when None no extension is accepted.
+            route_secret: When given, the header must carry exactly one TLV, the unique id or the older
+                0xE0, equal to it (the node's listener); when None no extension is accepted.
 
         Returns:
             tuple[ProxyHeader, bytes]: The real client and the bytes after the header.
@@ -789,7 +847,9 @@ echo {PUBLIC_REMOVED_MARK}
         if length != address_length + len(tag) or len(data) < _PROXY_V2_FIXED + length:
             raise PublicRouteError("the PROXY header has an unexpected length")
         end = _PROXY_V2_FIXED + address_length
-        if not hmac.compare_digest(data[end : _PROXY_V2_FIXED + length], tag):
+        sent = data[end : _PROXY_V2_FIXED + length]
+        before = cls._route_tag(route_secret, _ROUTE_TLV_KIND_BEFORE)
+        if not (hmac.compare_digest(sent, tag) or hmac.compare_digest(sent, before)):
             raise PublicRouteError("the route credential is missing or wrong")
         body = data[_PROXY_V2_FIXED:end]
         size = 4 if family == _PROXY_V2_TCP4 else 16

@@ -217,3 +217,37 @@ fn remove_refuses_up_front_off_windows() {
         assert!(why.contains(os) && why.contains("Nothing was changed") && why.contains("ragon-admin remote remove"), "{why}");
     }
 }
+
+#[test]
+fn a_program_is_named_in_the_system_folder_of_the_given_root_or_the_default() {
+    let root = Path::new("custom-root");
+    let default_root = Path::new(r"C:\Windows");
+    let certutil = |root: &Path| root.join("System32").join("certutil.exe").display().to_string();
+
+    assert_eq!(system32(Some(root), "certutil.exe"), certutil(root));
+    assert_eq!(system32(None, "certutil.exe"), certutil(default_root));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_listing_command_is_run_and_its_answer_read_for_the_thumbprint() {
+    let print = "0123456789ABCDEF0123456789ABCDEF01234567";
+    let sh = |script: &str| vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()];
+    // An anchor is read by its file alone.
+    let dir = tempfile::tempdir().expect("private fixture directory");
+    let anchor = dir.path().join("ca.crt");
+    assert_eq!(still_trusted(&TrustCheck::Anchor(anchor.clone()), print), Ok(false));
+    std::fs::write(&anchor, b"x").unwrap();
+    assert_eq!(still_trusted(&TrustCheck::Anchor(anchor), print), Ok(true));
+    // The keychain's listing: named on stdout, absent when the command succeeded, unknown when it failed.
+    assert_eq!(still_trusted(&TrustCheck::Keychain(sh(&format!("echo 'SHA-1 hash: {print}'"))), print), Ok(true));
+    assert_eq!(still_trusted(&TrustCheck::Keychain(sh("echo 'SHA-1 hash: FF'")), print), Ok(false));
+    assert!(still_trusted(&TrustCheck::Keychain(sh("exit 1")), print).is_err());
+    // certutil's not-found code arrives on stderr as well as stdout; any other failure proves nothing.
+    assert_eq!(still_trusted(&TrustCheck::Certutil(sh("echo 'FAILED: 0x80092004' >&2; exit 1")), print), Ok(false));
+    assert!(still_trusted(&TrustCheck::Certutil(sh("echo 'access denied' >&2; exit 5")), print).is_err());
+    // A program that cannot start is named in the error, and the folders stay.
+    let program = dir.path().join("certutil.exe").display().to_string();
+    let missing = still_trusted(&TrustCheck::Certutil(vec![program.clone(), "-store".into()]), print).unwrap_err();
+    assert!(missing.starts_with(&format!("{program}: ")), "{missing}");
+}

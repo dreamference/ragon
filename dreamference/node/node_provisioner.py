@@ -20,6 +20,7 @@ fingerprints), then the slow part runs unattended. A failure stops that machine 
 never the others; the summary names, for each machine, what is left and the command for it.
 """
 
+import contextlib
 import datetime
 import getpass
 import json
@@ -31,21 +32,29 @@ import shutil
 import socket
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT, SEARXNG_PORT
+from dreamference.node.cluster_door_setup import NAME_NEEDED
+from dreamference.node.cluster_tls import ClusterTlsError
 from dreamference.node.fleet_askpass import FleetAskpass
 from dreamference.node.fleet_bundle import SOURCE_THIS, FleetBundle
 from dreamference.node.fleet_hub_fetch import FleetHubFetch
 from dreamference.node.fleet_model_plan import GIB, FleetModelPlan
 from dreamference.node.fleet_probe import FleetProbe
 from dreamference.node.fleet_session import REMOTE_ADMIN, FleetSession
-from dreamference.node.node_pairing import NodePairing
+from dreamference.node.group_endpoint.forward_node import ForwardNode
+from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
+from dreamference.node.group_endpoint.node_report import READY
+from dreamference.node.key_accounts import UNCONFIRMED
+from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
+from dreamference.node.node_self_test import NodeSelfTest
 from dreamference.release_signature import ReleaseSignature
 
 FLAG_SET: Final[str] = "1"
@@ -192,7 +201,7 @@ class NodeProvisioner:
         if not self.hosts and not self._choose_from_network():
             return False
         for host in self.hosts:
-            self._place(host, NodePairing.find(host, browse=False))
+            self._place(host, NodePairing.find_on_record(host))
         return True
 
     def _place(self, host: str, record: dict[str, Any] | None) -> None:
@@ -511,7 +520,9 @@ class NodeProvisioner:
             return True
         _say(f"🔑 {host}: the root half, `sudo ragon-admin node prepare` (it prints each change).")
         prepared = session.sudo(f"{REMOTE_ADMIN} node prepare", self.passwords.get(session.host))
-        if prepared.returncode != 0:
+        # A node that does not follow this primary yet has a door of its own, which finds the
+        # cluster's name taken; pairing, the last step, ends that.
+        if prepared.returncode not in (0, NAME_NEEDED):
             return self._fail(
                 host,
                 "node prepare",
@@ -709,7 +720,11 @@ class NodeProvisioner:
 
     def _step_pair(self, host: str, session: FleetSession) -> bool:
         node_id = self._state(host).get("node_id", "")
-        record = NodePairing.find(node_id, browse=False) if node_id else None
+        known = bool(NODE_ID.fullmatch(node_id))
+        # Both under the lock, so a removal that goes on now has ended, or begins after this look.
+        with NodePairing.member_lock(node_id) if known else contextlib.nullcontext():
+            record = NodePairing.find_on_record(node_id) if known else None
+            begun = NodePairing.removal_begun(record) if record else None
         # The id is what the machine says; its host key must be the one that node's pairing pinned.
         if record is not None and not NodePairing.pin_host_keys(node_id, session.host_key_lines()):
             return self._fail(
@@ -718,10 +733,18 @@ class NodeProvisioner:
                 "its host key is not the paired node's",
                 f"ragon-admin node remove {record['name']}",
             )
-        if record is not None and NodePairing.run(record, "info").returncode == 0:
+        settled = record is not None and record.get(UNCONFIRMED) is not True
+        if record is not None and settled and NodePairing.run(record, "info").returncode == 0:
             self.results[host]["paired_record"] = record
         else:
-            record = NodePairing.pair_over_session(session)
+            # Without the lock a removal could end between the look at the record and the new pairing.
+            with NodePairing.member_lock(node_id) if record else contextlib.nullcontext():
+                if record and not (
+                    NodePairing.same_pairing(NodePairing.stored(node_id), record)
+                    and NodePairing.removal_begun(record) == begun
+                ):
+                    return self._changed_meanwhile(host)
+                record = NodePairing.pair_over_session(session, held=node_id if record else None)
             if record is None:
                 return self._fail(host, "pair", "pairing failed", f"ragon-admin node add {host}")
             self._done(host, "paired")
@@ -734,9 +757,19 @@ class NodeProvisioner:
             "image": self.plan.get("image"),
             "date": datetime.date.today().isoformat(),
         }
-        NodePairing._save(record)
+        if not NodePairing._update(record, "address", "overlay_name", "provisioned"):
+            self.results[host].pop("paired_record", None)
+            return self._changed_meanwhile(host)
         self.results[host].update(paired_record=record, node=record["node"])
         return True
+
+    def _changed_meanwhile(self, host: str) -> bool:
+        return self._fail(
+            host,
+            "pair",
+            "its pairing was removed or paired again meanwhile",
+            f"ragon-admin node add {host}",
+        )
 
     # -- after the session: start and verify through the key (§7.1, steps 11-12) ------------------
 
@@ -778,6 +811,8 @@ class NodeProvisioner:
             with urllib.request.urlopen(f"http://{host}:{port}/v1/models", timeout=5) as response:
                 data = json.load(response).get("data") or []
             model = data[0].get("id") if data else None
+        except urllib.error.HTTPError as error:
+            return self._served_on_link(host, port) if self._primary_only(error) else None
         except (OSError, ValueError, AttributeError, LookupError):
             # The node answers over the network: a list of another shape used to raise out of the
             # whole run.
@@ -794,6 +829,42 @@ class NodeProvisioner:
                 return served
             time.sleep(10)
         return None
+
+    @staticmethod
+    def _primary_only(error: urllib.error.HTTPError) -> bool:
+        """Whether a node refused its public port because it accepts only its primary."""
+        from dreamference.vllm_server.model_gate_service import PRIMARY_ONLY_CODE
+
+        try:
+            return bool(json.load(error)["error"]["code"] == PRIMARY_ONLY_CODE)
+        except (OSError, ValueError, LookupError, TypeError):
+            return False
+
+    def _link_node(self, address: str, port: int) -> ForwardNode:
+        """The node as this primary reaches it once the two are paired (FRONTDOOR R35)."""
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        record = next(
+            row["paired_record"]
+            for host, row in self.results.items()
+            if self.connect.get(host, host) == address
+        )
+        return ForwardNode(str(record["node"]), address, ModelGate.link_port(port), None)
+
+    def _served_on_link(self, host: str, port: int) -> str | None:
+        node = self._link_node(host, port)
+        report = NodeSelfTest().report(node.node_id, node.host, node.port)
+        if report is None or report.state != READY or not report.build:
+            return None
+        return report.build.partition("@")[0]
+
+    def _verify_on_link(self, host: str, port: int) -> str:
+        """A short generation; the node's search is for the node itself, so it is not asked."""
+        try:
+            NodeSelfTest().generation(self._link_node(host, port), None)
+        except (NodeFailedError, ClusterTlsError, OSError, ValueError) as error:
+            return f"failed: {error}"
+        return VERIFY_OK
 
     def _verify(self, host: str, port: int, model_id: str) -> str:
         body = json.dumps(
@@ -816,6 +887,10 @@ class NodeProvisioner:
                 f"http://{host}:{SEARXNG_PORT}/search?q=ragon&format=json", timeout=30
             ) as response:
                 json.load(response)
+        except urllib.error.HTTPError as error:
+            if self._primary_only(error):
+                return self._verify_on_link(host, port)
+            return f"failed: {error}"
         except (OSError, ValueError, AttributeError) as error:
             return f"failed: {error}"
         return "ok"

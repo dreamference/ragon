@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL_PS1 = ROOT / "install.ps1"
@@ -320,9 +321,25 @@ def test_nothing_is_unpacked_or_run_before_the_signature_is_checked():
 
 
 def test_the_desktop_app_is_checked_against_the_signed_sha256sums():
+    # The real run is tests/windows/install-setup-checksum.tests.ps1; this is its quick half.
     text = script()
-    app = text[text.index("$AppSetup = $null") :]
+    app = text[text.index("$AppSetup = $null") : text.index("$PluginMirror = $null")]
     assert "$AllSums = $Signed" in app
+    refusal = app.index(
+        'if ($Actual -ne $AllSums[$SetupName]) { Fail "$SetupName does not match its checksum;'
+    )
+    assert app.index("Get-FileHash -Algorithm SHA256 -Path $AppSetup") < refusal
+    assert refusal < app.index("Unblock-File -Path $AppSetup")
+
+
+@pytest.mark.parametrize("test", ["install-setup-checksum.tests.ps1", "install-refusals.tests.ps1"])
+def test_windows_ci_runs_the_signed_stand_in_tests_under_powershell_5_1(test):
+    jobs = yaml.safe_load(WINDOWS_YML.read_text(encoding="utf-8"))["jobs"]
+    steps = [s for s in jobs["fit-check"]["steps"] if test in s.get("run", "")]
+    assert [s["shell"] for s in steps] == ["powershell"]
+    assert not any("if" in s or "continue-on-error" in s for s in [jobs["fit-check"], *steps])
+    for name in (test, "signed-release.ps1"):
+        (ROOT / "tests" / "windows" / name).read_text(encoding="utf-8").encode("ascii")
 
 
 def ps_function(name: str) -> str:
@@ -453,4 +470,4 @@ def test_install_ps1_verifies_the_plugin_mirror_against_sha256sums_before_instal
         'checksum in SHA256SUMS; nothing was installed." }'
     ) in text
     assert '$MirrorStage = Join-Path $MirrorParent ".$MirrorName.new"' in text
-    assert '$NodeMirrorDest = Join-Path $NodePaths.Root "plugins-mirror.tar.zst"' in text
+    assert '$NodeMirrorDest = Join-Path $Paths.Root "plugins-mirror.tar.zst"' in text

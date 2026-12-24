@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import contextlib
 import os
@@ -141,21 +140,21 @@ def test_alerts_set_and_placement_maintenance_live_gate_enforcement(
         )["ok"]
         is True
     )
-    state_dir = str(cluster_home / ".local" / "state" / "dreamference")
+    state_dir = str(cluster_home / ".local" / "state" / "dreamference" / "model-gate")
     gate = GatePlacement(state_dir)
     cfg = gate.config()
     assert cfg is not None
-    assert asyncio.run(gate.place(cfg, "alice", {}, None)).kind == LOCAL
-    assert asyncio.run(gate.place(cfg, "bob", {}, None)).kind == REFUSE
+    assert gate.place(cfg, "alice", None).kind == LOCAL
+    assert gate.place(cfg, "bob", None).kind == REFUSE
 
     assert _run("maintenance.on", {"message": "Upgrading GPUs", "countdown": "30m"})["ok"] is True
-    maint_dec = asyncio.run(gate.place(cfg, "alice", {}, None))
+    maint_dec = gate.place(cfg, "alice", None)
     assert maint_dec.kind == REFUSE
     assert maint_dec.code == "maintenance"
     assert "Upgrading GPUs" in maint_dec.message
 
     assert _run("maintenance.off", {})["ok"] is True
-    assert asyncio.run(gate.place(cfg, "alice", {}, None)).kind == LOCAL
+    assert gate.place(cfg, "alice", None).kind == LOCAL
 
 
 def test_fleet_run_export_and_import_round_trip(
@@ -188,7 +187,7 @@ def test_fleet_run_export_and_import_round_trip(
     assert exp["ok"] is True
     upload = exp["fields"]["file"]
 
-    (cluster_home / ".local/state/dreamference/placement.json").unlink()
+    (cluster_home / ".local/state/dreamference/model-gate/node-settings.json").unlink()
     (nodes_dir / f"{MEMBER_NODE}.json").unlink()
 
     wrong = _run("fleet.import", {"file": upload, "passphrase": "wrong-passphrase-123"})

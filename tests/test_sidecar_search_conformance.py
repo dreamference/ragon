@@ -571,7 +571,9 @@ def built_service():
         pytest.skip("RAGON_SEARCH_SERVICE_FIXTURE_BIN not set")
     with tempfile.TemporaryDirectory() as home:
         env = {**os.environ, "HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
-        proc = subprocess.Popen([binary], stdout=subprocess.PIPE, text=True, env=env)
+        proc = subprocess.Popen(
+            [binary, "--listen", f"{sc.LOOPBACK}:0"], stdout=subprocess.PIPE, text=True, env=env
+        )
         try:
             line = proc.stdout.readline().strip()
             assert line.startswith("listening http://"), line
@@ -589,3 +591,46 @@ def test_the_built_service_answers_every_recorded_case(built_service, case):
         pacer, endpoint.base("search"), case, endpoint.headers(case)
     )
     assert sc.case_errors(case, status, body, got) == []
+
+
+@pytest.mark.parametrize(
+    ("options", "query", "engine"),
+    [
+        ([], "lisbon tram", "fixture-general"),
+        (["-c", "news", "-t", "week"], "lisbon", "fixture-news"),
+        (["-l", "pt"], "lisbon", "fixture-general"),
+    ],
+    ids=["general", "category and time", "language"],
+)
+def test_the_built_command_prints_the_built_services_answer(
+    built_service, tmp_path, options, query, engine
+):
+    """What the agent types against what a node runs.
+
+    `RAGON_SEARCH_CLI_BIN` names the built `ragon-search` (`cargo build --bin ragon-search` in
+    ragon-web-rs); the search-service workflow builds it and sets the variable.
+    """
+    import json
+    import subprocess
+
+    binary = os.environ.get("RAGON_SEARCH_CLI_BIN", "")
+    if not binary:
+        pytest.skip("RAGON_SEARCH_CLI_BIN not set")
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "DREAMFERENCE_SEARXNG_URL": built_service,
+        "RAGON_SEARCH_CACHE_DIR": "off",
+    }
+    command = [binary, "--json", *options, *query.split()]
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads(done.stdout)["results"] == [
+        {
+            "title": f"{engine} result for {query}",
+            "url": f"https://example.org/{engine}/{query.replace(' ', '-')}",
+            "snippet": f"offline fixture answer about {query}",
+            "engine": engine,
+            "engines": [engine],
+        }
+    ]

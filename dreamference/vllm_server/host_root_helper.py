@@ -66,6 +66,7 @@ VERBS: Final[tuple[str, ...]] = (
     "docker-group",
     "bubblewrap",
     "bwrap-profile",
+    "cluster-ca",
     "mdns-service",
     "bridge-unit",
     "desktop-profile",
@@ -74,13 +75,19 @@ VERBS: Final[tuple[str, ...]] = (
     "overlay-client",
     "emergency-check",
     "primary-key",
+    "update-rollback",
 )
 # The verbs of spec §6.2 that need a primary-signed ticket (`emergency-check` needs none).
 TICKET_FREE_VERB: Final[str] = "emergency-check"
-TICKET_VERBS: Final[tuple[str, ...]] = tuple(verb for verb in VERBS[8:] if verb != TICKET_FREE_VERB)
+TICKET_VERBS: Final[tuple[str, ...]] = tuple(
+    verb for verb in VERBS[VERBS.index("mdns-service") :] if verb != TICKET_FREE_VERB
+)
 # How the usage line shows a verb that takes an argument.
 VERB_USAGE: Final[dict[str, str]] = {
     "sysctl": "sysctl NAME",
+    "cluster-ca": "cluster-ca init-or-trust-or-sign-node-or-sign-primary-or-revoke-node"
+    "-or-revoke-primary-or-backup-key-or-export-or-check-import-or-import"
+    " [NODE-ID-or-NAME...]",
     "mdns-service": "mdns-service on-or-off",
     "bridge-unit": "bridge-unit install-or-remove NAME",
     "desktop-profile": "desktop-profile load",
@@ -88,7 +95,12 @@ VERB_USAGE: Final[dict[str, str]] = {
     "power": "power reboot-or-poweroff [--force]",
     "overlay-client": "overlay-client install CA_SHA256",
     "primary-key": "primary-key set KEY",
+    "update-rollback": "update-rollback GENERATION",
 }
+# The one program that goes back to the kept version, at the path that no update moves, and the unit
+# it runs in: it stops the services of the node, the one that asked among them.
+RESCUE_PATH: Final[str] = "/usr/local/lib/ragon-generations/ragon-rescue"
+RESCUE_UNIT: Final[str] = "ragon-update-rollback"
 # What the §6.2 verbs write and read; root's alone (the state folder is 0700, the marker is in
 # /run so a reboot clears it). Rendered into the helper, so a test points them at its own folder
 # by replacing the prefix in the rendered text.
@@ -96,6 +108,8 @@ STATE_DIR: Final[str] = "/var/lib/ragon-node-root"
 USED_IDS: Final[str] = f"{STATE_DIR}/used-jobs"
 EMERGENCY_FILE: Final[str] = f"{STATE_DIR}/emergency-code"
 EMERGENCY_FAILS: Final[str] = f"{STATE_DIR}/emergency-fails"
+# The cluster's certificate authority (FRONTDOOR R35, R37): its key, database and revocation list.
+CLUSTER_CA_DIR: Final[str] = f"{STATE_DIR}/cluster-ca"
 JOB_MARKER: Final[str] = "/run/ragon-node-root/job"
 BRIDGE_BINARY: Final[str] = "/usr/local/lib/ragon/ragon-signal"
 BRIDGE_UNIT_PATH: Final[str] = "/etc/systemd/system/ragon-signal@.service"
@@ -355,6 +369,230 @@ user_job_running() {
         '$1 ~ /^ragon-admin-job@/ && $1 != own { found = 1 } END { exit !found }'
 }
 
+# The cluster's certificate authority (FRONTDOOR R35, R37). Its key is made here and never leaves
+# @CLUSTER_CA_DIR@, which only root can enter. The primary's service asks for a signature through
+# sudo: that protects the key from being copied, not the service from asking. So the profile is
+# fixed here and only the public key is taken from a request: a node's certificate can never
+# authenticate a client, which is how a node port tells the primary from another node.
+ca_openssl() {
+    openssl "$@" 2> "$work/log" || {
+        tail -n 3 "$work/log" >&2
+        die "openssl could not complete the certificate step"
+    }
+}
+ca_open() {
+    command -v openssl > /dev/null || die "openssl is not installed"
+    umask 077
+    install -d -m 0700 -o root -g root @STATE_DIR@
+    [ ! -L @CLUSTER_CA_DIR@ ] || die "@CLUSTER_CA_DIR@ is a symbolic link"
+    install -d -m 0700 -o root -g root @CLUSTER_CA_DIR@
+    cd @CLUSTER_CA_DIR@
+    exec 7>> lock
+    flock 7
+    # Here and not in /tmp: what a crash or a power cut left, a key too, goes at the next call.
+    rm -rf work.* import.new
+    work=$(mktemp -d "$PWD/work.XXXXXX")
+    [ ! -d import.due ] || ca_import_finish
+    install -d -m 0700 -o root -g root issued
+    # Without its database the authority would forget what it revoked.
+    [ -e index.txt ] || [ ! -e ca.pem ] \
+        || die "the authority's database is missing; restore @CLUSTER_CA_DIR@ from the backup"
+    [ -e index.txt ] || : > index.txt
+    [ -s crlnumber ] || echo 01 > crlnumber
+    cat > "$work/conf" << 'RAGON_CA_END'
+[ca]
+default_ca = cluster
+[cluster]
+database = index.txt
+new_certs_dir = issued
+certificate = ca.pem
+private_key = ca.key
+crlnumber = crlnumber
+rand_serial = yes
+default_md = sha256
+policy = names
+unique_subject = no
+crl_extensions = crl_extensions
+[names]
+organizationName = supplied
+commonName = supplied
+[crl_extensions]
+authorityKeyIdentifier = keyid
+[req]
+distinguished_name = empty
+[empty]
+[authority]
+basicConstraints = critical,CA:TRUE,pathlen:0
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+RAGON_CA_END
+}
+ca_crl() {
+    # Its end is far away on purpose: an outdated list would refuse every connection, and a new
+    # one is pushed at each revocation, not fetched.
+    # It starts a day ago, like all the authority issues: a node's clock may be behind.
+    ca_openssl ca -config "$work/conf" -gencrl -out "$work/crl.pem" \
+        -crl_lastupdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
+        -crl_nextupdate "$(date -u -d '36500 days' +%Y%m%d%H%M%SZ)"
+    cp "$work/crl.pem" crl.new
+    mv -f crl.new crl.pem
+}
+ca_init() {
+    if [ ! -s ca.key ]; then
+        # Certificates without their key are never replaced in silence: every node would be cut off.
+        [ ! -e ca.pem ] || die "the authority's key is missing; restore @CLUSTER_CA_DIR@ from the backup"
+        ca_openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/ca.key"
+        cp "$work/ca.key" key.new
+        mv -f key.new ca.key
+    fi
+    # Issued again with the same key and name while it still outlives every certificate it signs,
+    # so what it signed stays valid.
+    if [ ! -s ca.pem ] || ! openssl x509 -checkend 86400000 -noout -in ca.pem > /dev/null 2>&1; then
+        id=$(openssl pkey -in ca.key -pubout -outform DER | sha256sum | cut -c1-16)
+        # `req -x509` cannot set the start, so the authority signs its own request, with a
+        # throwaway database: its own certificate is not one of those it can revoke.
+        ca_openssl req -new -key ca.key -sha256 -config "$work/conf" \
+            -subj "/O=ragon-cluster/CN=Ragon cluster $id" -out "$work/ca.csr"
+        : > "$work/index.txt"
+        sed -e "s|^database = .*|database = $work/index.txt|" \
+            -e "s|^new_certs_dir = .*|new_certs_dir = $work|" "$work/conf" > "$work/self.conf"
+        ca_openssl ca -selfsign -batch -notext -config "$work/self.conf" -keyfile ca.key \
+            -in "$work/ca.csr" -extensions authority -out "$work/ca.pem" \
+            -startdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
+            -enddate "$(date -u -d '3650 days' +%Y%m%d%H%M%SZ)"
+        cp "$work/ca.pem" ca.new
+        mv -f ca.new ca.pem
+    fi
+    [ -s crl.pem ] || ca_crl
+    [ ! -s revoke.due ] || ca_revoke "$(cat revoke.due)"
+}
+# The authority in a backup (FRONTDOOR R37). The backup is made by the primary's service, which
+# must not get the key: the authority leaves this folder only encrypted to backup.pem, whose
+# private half exists nowhere; it is computed from the backup passphrase at a restore.
+ca_backup_key() {
+    # The first certificate stays. Another one could be the service's own, so replacing it needs
+    # a person with real root: `sudo rm @CLUSTER_CA_DIR@/backup.pem`.
+    head -c 16384 > "$work/sent"
+    [ -s "$work/sent" ] || return 0
+    openssl x509 -in "$work/sent" -out "$work/backup.pem" 2> /dev/null \
+        || die "refused: not a certificate"
+    openssl x509 -in "$work/backup.pem" -noout -text | grep -q 'NIST CURVE: P-256$' \
+        || die "refused: the backup key is not EC P-256"
+    if [ -s backup.pem ]; then
+        [ "$(openssl x509 -in backup.pem -pubkey -noout)" \
+            = "$(openssl x509 -in "$work/backup.pem" -pubkey -noout)" ] \
+            || die "refused: the authority is sealed with another backup passphrase"
+        return 0
+    fi
+    cp "$work/backup.pem" backup.new
+    mv -f backup.new backup.pem
+}
+ca_export() {
+    [ -s backup.pem ] || die "no backup passphrase is set for the authority"
+    # The list is one the restored authority replaces; the names are those ca_unseal takes.
+    tar -cf "$work/authority.tar" ca.key ca.pem index.txt crlnumber backup.pem issued
+    ca_openssl cms -encrypt -binary -aes-256-gcm -outform PEM -in "$work/authority.tar" \
+        -out "$work/sealed" backup.pem
+}
+ca_unseal() {
+    # Standard input, never an argument: the private key, then the sealed authority.
+    head -c 67108864 > "$work/sent"
+    awk '/^-----BEGIN PRIVATE KEY-----$/,/^-----END PRIVATE KEY-----$/' "$work/sent" > "$work/opener"
+    awk '/^-----BEGIN CMS-----$/,/^-----END CMS-----$/' "$work/sent" > "$work/sealed"
+    openssl cms -decrypt -binary -inform PEM -in "$work/sealed" -inkey "$work/opener" \
+        -out "$work/authority.tar" 2> /dev/null \
+        || die "refused: the passphrase does not open the authority in this backup"
+    # What it holds is checked before it is unpacked: these names, plain files, one folder.
+    tar -tvf "$work/authority.tar" > "$work/list" 2> /dev/null \
+        || die "refused: the authority in this backup is damaged"
+    tar -tf "$work/authority.tar" > "$work/names"
+    ! grep -qv '^[-d]' "$work/list" || die "refused: the authority in this backup is damaged"
+    ! grep -Eqv '^(ca\.key|ca\.pem|index\.txt|crlnumber|backup\.pem|issued/([0-9A-F]+\.pem)?)$' \
+        "$work/names" || die "refused: the authority in this backup is damaged"
+    mkdir "$work/found"
+    tar -xf "$work/authority.tar" -C "$work/found" --no-same-owner --no-same-permissions
+    for name in ca.key ca.pem index.txt crlnumber backup.pem; do
+        [ -f "$work/found/$name" ] || die "refused: the authority in this backup is damaged"
+    done
+    public=$(openssl pkey -in "$work/found/ca.key" -pubout 2> /dev/null) && [ -n "$public" ] \
+        && [ "$public" = "$(openssl x509 -in "$work/found/ca.pem" -pubkey -noout 2> /dev/null)" ] \
+        || die "refused: the authority in this backup is damaged"
+    same=
+    if [ -s ca.pem ]; then
+        [ "$public" != "$(openssl x509 -in ca.pem -pubkey -noout)" ] || same=1
+        # Replacing it would cut off the nodes that hold its certificates.
+        [ -n "$same" ] || ! awk -F '\t' '$1 == "V" && $6 ~ /^\/O=ragon-node\//' index.txt | grep -q . \
+            || die "refused: this machine's own authority has given certificates to nodes"
+    fi
+}
+ca_import() {
+    # The same authority: what is here is newer than any backup of it, revocations included.
+    [ -z "$same" ] || return 0
+    # A node refuses a list with a lower number than its own, and the lost machine may have made
+    # some after this backup. It made fewer than one a second, so the time is above them all.
+    number=$(cat "$work/found/crlnumber")
+    case "$number" in "" | *[!0-9A-Fa-f]*) number=0 ;; esac
+    [ ${#number} -le 12 ] || die "refused: the authority in this backup is damaged"
+    number=$((0x$number + 1))
+    now=$(date +%s)
+    [ "$number" -gt "$now" ] || number=$now
+    number=$(printf '%X' "$number")
+    [ $((${#number} % 2)) -eq 0 ] || number=0$number
+    printf '%s\n' "$number" > "$work/found/crlnumber"
+    rm -rf import.new
+    cp -R "$work/found" import.new
+    # An authority that no node knows is set aside, never deleted.
+    if [ -e ca.key ] || [ -e ca.pem ]; then
+        aside=replaced.$(date +%s).$$
+        mkdir "$aside"
+        for name in ca.pem ca.key index.txt index.txt.attr crlnumber crl.pem backup.pem issued; do
+            [ ! -e "$name" ] || mv "$name" "$aside/"
+        done
+    fi
+    mv import.new import.due
+    ca_import_finish
+}
+ca_import_finish() {
+    # A run that was cut off here is finished by the next one, before it does anything else.
+    rm -rf crl.pem index.txt.attr
+    [ ! -d import.due/issued ] || { rm -rf issued; mv import.due/issued issued; }
+    for name in index.txt crlnumber backup.pem ca.key ca.pem; do
+        [ ! -e "import.due/$name" ] || mv -f "import.due/$name" "$name"
+    done
+    rmdir import.due
+}
+ca_sign() {
+    head -c 16384 > "$work/request"
+    openssl req -in "$work/request" -noout -verify > /dev/null 2>&1 \
+        || die "refused: not a certificate request"
+    openssl req -in "$work/request" -noout -text 2> /dev/null | grep -q 'NIST CURVE: P-256$' \
+        || die "refused: the request's key is not EC P-256"
+    {
+        echo "basicConstraints = critical,CA:FALSE"
+        echo "keyUsage = critical,digitalSignature"
+        echo "extendedKeyUsage = $2"
+        echo "subjectAltName = $3"
+        echo "authorityKeyIdentifier = keyid"
+    } > "$work/profile"
+    ca_openssl ca -batch -notext -config "$work/conf" -in "$work/request" -subj "$1" \
+        -extfile "$work/profile" -out "$work/certificate" \
+        -startdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
+        -enddate "$(date -u -d '825 days' +%Y%m%d%H%M%SZ)"
+    cat "$work/certificate"
+}
+ca_revoke() {
+    # Noted until the new list is out: a run that is cut off is finished by the next one, whatever
+    # that one was asked to do.
+    printf '%s\n' "$1" > revoke.new
+    mv -f revoke.new revoke.due
+    awk -F '\t' -v s="$1" '$1 == "V" && $6 == s { print $4 }' index.txt > "$work/serials"
+    while read -r serial; do
+        ca_openssl ca -config "$work/conf" -revoke "issued/$serial.pem"
+    done < "$work/serials"
+    ca_crl
+    rm -f revoke.due
+}
+
 # Pinned by `sudo ragon-admin host root-helper install` (spec §6.2 rule 1): the only copies of
 # this content a verb may trust. Never read from a file the node's user can write.
 @PINS@
@@ -365,6 +603,30 @@ shift
 case "$verb" in
     probe | sysstat | earlyoom | swap | docker-group | bubblewrap | bwrap-profile | emergency-check)
         [ $# -eq 0 ] || usage
+        ;;
+    cluster-ca)
+        [ $# -ge 1 ] || usage
+        case "$1" in
+            init | trust | revoke-primary | backup-key | export | check-import | import)
+                [ $# -eq 1 ] || usage
+                ;;
+            sign-node | revoke-node)
+                [ $# -eq 2 ] || usage
+                case "$2" in "" | -* | *- | *[!A-Za-z0-9-]*) usage ;; esac
+                [ ${#2} -le 63 ] || usage
+                ;;
+            sign-primary)
+                [ $# -ge 2 ] && [ $# -le 17 ] || usage
+                for name in "$@"; do
+                    case "$name" in
+                        "" | [!a-z0-9]* | *[!a-z0-9] | *[!a-z0-9.-]* | *..* | *.-* | *-.*) usage ;;
+                        *@NODE_SUFFIX@) usage ;;
+                    esac
+                    [ ${#name} -le 253 ] || usage
+                done
+                ;;
+            *) usage ;;
+        esac
         ;;
     mdns-service)
         [ $# -eq 1 ] || usage
@@ -398,6 +660,11 @@ case "$verb" in
         [ $# -eq 2 ] && [ "$1" = set ] || usage
         [ "$(printf '%s\n' "$2" | wc -l)" -eq 1 ] || usage
         printf '%s\n' "$2" | grep -Eqx @KEY_PATTERN@ || usage
+        ;;
+    update-rollback)
+        [ $# -eq 1 ] || usage
+        case "$1" in "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) usage ;; esac
+        [ ${#1} -le 128 ] || usage
         ;;
     sysctl)
         [ $# -eq 1 ] || usage
@@ -484,6 +751,45 @@ case "$verb" in
         install -m 644 -o root -g root "$staged" @PROFILE_PATH@
         rm -f "$staged"
         apparmor_parser -r @PROFILE_PATH@
+        ;;
+    cluster-ca)
+        # No ticket: the primary's own service asks, on the machine that holds the authority.
+        ca_open
+        step=$1
+        # Before ca_init, which would make a new authority where there is none.
+        case "$step" in
+            check-import | import)
+                ca_unseal
+                [ "$step" = import ] || { cat "$work/found/ca.pem"; exit 0; }
+                ca_import
+                ;;
+        esac
+        ca_init
+        case "$step" in
+            backup-key)
+                ca_backup_key
+                cat ca.pem
+                [ ! -s backup.pem ] || cat backup.pem
+                exit 0
+                ;;
+            export)
+                ca_export
+                cat ca.pem backup.pem "$work/sealed"
+                exit 0
+                ;;
+            sign-node)
+                ca_sign "/O=ragon-node/CN=$2" serverAuth "DNS:$2@NODE_SUFFIX@"
+                ;;
+            sign-primary)
+                shift
+                names=
+                for name in "$@"; do names="$names${names:+,}DNS:$name"; done
+                ca_sign "/O=ragon-primary/CN=ragon-primary" serverAuth,clientAuth "$names"
+                ;;
+            revoke-node) ca_revoke "/O=ragon-node/CN=$2" ;;
+            revoke-primary) ca_revoke "/O=ragon-primary/CN=ragon-primary" ;;
+        esac
+        case "$step" in sign-*) ;; *) cat ca.pem crl.pem ;; esac
         ;;
     emergency-check)
         # No ticket: it runs when the primary is down, and compares a code with the root-owned
@@ -624,6 +930,12 @@ case "$verb" in
         install -m 0755 -o root -g root "$work/helper" "$staged"
         mv -f "$staged" @HELPER_PATH@
         ;;
+    update-rollback)
+        work=$(mktemp -d)
+        need_ticket update-rollback "$@"
+        [ -x @RESCUE_PATH@ ] || die "this node keeps no previous version"
+        systemd-run --quiet --collect --unit=@RESCUE_UNIT@ @RESCUE_PATH@ --rollback --yes "--to=$1" "--job=$job"
+        ;;
 esac
 """
 
@@ -669,6 +981,7 @@ class HostRootHelper:
                 content that holds the block's end marker.
         """
         from dreamference.chat.desktop_installer import APPARMOR_PROFILE_PATH
+        from dreamference.node.cluster_tls import NODE_SUFFIX
         from dreamference.node.node_service_file import NodeServiceFile
         from dreamference.vllm_server.host_safety_setup import (
             EARLYOOM_DEFAULTS,
@@ -707,6 +1020,8 @@ class HostRootHelper:
             "FSTAB": shlex.quote(FSTAB),
             "SYSCTL_FILE": shlex.quote(SYSCTL_FILE),
             "BWRAP": BWRAP,
+            "RESCUE_PATH": shlex.quote(RESCUE_PATH),
+            "RESCUE_UNIT": RESCUE_UNIT,
             "APPARMOR_DIR": shlex.quote(APPARMOR_DIR),
             "PROFILE_PATH": shlex.quote(PROFILE_PATH),
             "PROFILE": SandboxPrerequisite.profile_text(BWRAP),
@@ -718,6 +1033,8 @@ class HostRootHelper:
             "USED_IDS": shlex.quote(USED_IDS),
             "EMERGENCY_FILE": shlex.quote(EMERGENCY_FILE),
             "EMERGENCY_FAILS": shlex.quote(EMERGENCY_FAILS),
+            "CLUSTER_CA_DIR": shlex.quote(CLUSTER_CA_DIR),
+            "NODE_SUFFIX": NODE_SUFFIX,
             "JOB_MARKER": shlex.quote(JOB_MARKER),
             "SERVICE_PATH": shlex.quote(str(NodeServiceFile.service_path)),
             "BRIDGE_BINARY": shlex.quote(BRIDGE_BINARY),

@@ -162,20 +162,13 @@ fn pair_web(state_dir: &Path, ragon: &Path, number: &str, port: u16) -> Result<(
         ))?;
         return Ok(());
     }
-    let binding = cli::account_binding_with(ragon, number, state_dir).map_err(|_| {
-        "web account binding failed; provision this bridge with account-bind, or pair on a node without accounts, then repeat setup"
+    let text = cli::account_binding_with(ragon, number, state_dir).map_err(|_| {
+        "web account binding failed; check your Ragon sign-in, then repeat setup"
     })?;
-    if let Some(text) = binding {
-        let binding = state::AccountBinding::from_json(&serde_json::from_str(&text)?)
-            .filter(|b| b.identity == number)
-            .ok_or("web binding does not match the Signal identity")?;
-        state::save_binding(state_dir, &binding)?;
-    } else {
-        let pair = output(Command::new(ragon).args(["web", "pair"]), "web pair")?;
-        let code = setup::pairing_code_in(&pair).ok_or("no web pairing code")?;
-        let cookie = runtime.block_on(agent::pair(port, &code, agent::DEVICE_NAME))?;
-        state::save_cookie(state_dir, &cookie)?;
-    }
+    let binding = state::AccountBinding::from_json(&serde_json::from_str(&text)?)
+        .filter(|b| b.identity == number)
+        .ok_or("web binding does not match the Signal identity")?;
+    state::save_binding(state_dir, &binding)?;
     Ok(())
 }
 
@@ -238,6 +231,7 @@ fn setup(args: &[String]) -> Result<(), Error> {
     if state_dir.join("bridge.json").try_exists()? {
         return Err("this bridge is already configured".into());
     }
+    setup::require_account(&ragon)?;
     let prefix = vec![
         format!("-Xmx{}", unit::HEAP),
         "--enable-native-access=ALL-UNNAMED".into(),

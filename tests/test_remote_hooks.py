@@ -23,6 +23,8 @@ from dreamference.remote import (
     RemotePublicCertificate,
     RemoteSettings,
     RemoteTunnel,
+    remote_hooks,
+    remote_settings,
 )
 from dreamference.remote.remote_settings import HOOKS_ACCOUNT_ID
 
@@ -698,3 +700,87 @@ def test_removing_a_name_leaves_the_certificate_of_a_longer_name_alone(monkeypat
     assert not any(path.exists() for path in mine)
     assert all(path.exists() for path in other)
     assert RemoteHooks.certificate_files(HOOKS, staging=False) == []
+
+
+# -- owner-only files on Windows (the tests with stand-ins run everywhere, the last one on Windows) ----
+
+
+def test_a_private_file_is_closed_to_others_before_its_text_is_written(world, monkeypatch):
+    seen: list[tuple[str, int, bool]] = []
+
+    def record(path, *, private):
+        seen.append((path.name, path.stat().st_size, private))
+
+    monkeypatch.setattr(remote_settings, "set_windows_acl", record)
+    path = RemoteSettings.write_private("hooks_secret", "old\n")
+    assert len(seen) == 1 and seen[0][0].startswith(".hooks_secret.")
+    assert seen[0][1:] == (0, True), "the access is set while the file is still empty"
+
+    def refused(path, *, private):
+        raise OSError(5, "SetNamedSecurityInfoW failed: 5")
+
+    monkeypatch.setattr(remote_settings, "set_windows_acl", refused)
+    with pytest.raises(OSError, match="SetNamedSecurityInfoW"):
+        RemoteSettings.write_private("hooks_secret", "new\n")
+    assert path.read_text() == "old\n"
+    assert [p.name for p in path.parent.glob(".hooks_secret.*")] == []
+
+
+def test_a_path_secret_others_can_read_is_replaced_and_never_reported_private(
+    world, monkeypatch, capsys
+):
+    assert RemoteHooks.on() == 0
+    unit = Path.home() / "tunnel.service"
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8445:127.0.0.1:3110 box")
+    first = RemoteSettings.read_private("hooks_secret")
+    assert RemoteHooks.make_secret() == first and RemoteHooks.status() == 0
+    capsys.readouterr()
+    # The file's mode stays right: what others may do is the access list's word, as on Windows.
+    asked: list[str] = []
+
+    def open_to_others(path):
+        asked.append(path.name)
+        return (
+            len(asked) > 2
+        )  # the status and the first read see the loose list, then it is repaired
+
+    monkeypatch.setattr(remote_hooks, "is_private_path", open_to_others)
+    assert RemoteHooks.status() == 1
+    assert "path secret: missing or readable by others" in capsys.readouterr().out
+    second = RemoteHooks.make_secret()
+    assert second != first and RemoteSettings.read_private("hooks_secret") == second
+    assert asked == ["hooks_secret"] * 3
+
+
+def test_hooks_do_not_turn_on_while_the_new_secret_is_readable_by_others(world, monkeypatch):
+    monkeypatch.setattr(remote_hooks, "is_private_path", lambda path: False)
+    assert RemoteHooks.on() == 1
+    assert not RemoteSettings.path("hooks_secret").exists()
+    assert not RemoteSettings.path("hooks_key.pem").exists()
+    assert json.loads(RemoteSettings.path("hooks.json").read_text()) == {"enabled": False}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a real NTFS access list")
+def test_windows_gives_the_secret_an_owner_only_list_and_sees_a_loose_one(world, capsys):
+    def grant_users_read(path):
+        subprocess.run(
+            ["icacls.exe", str(path), "/grant", "*S-1-5-32-545:R"], check=True, capture_output=True
+        )
+
+    folder = RemoteSettings.path("hooks_secret").parent
+    folder.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["icacls.exe", str(folder), "/grant", "*S-1-5-32-545:(OI)(CI)R"],
+        check=True,
+        capture_output=True,
+    )
+    assert RemoteHooks.on() == 0
+    for name in ("hooks_secret", "hooks_key.pem"):
+        assert remote_hooks.is_private_path(RemoteSettings.path(name)), name
+    first = RemoteHooks.make_secret()
+    grant_users_read(RemoteSettings.path("hooks_secret"))
+    RemoteHooks.status()
+    assert "path secret: missing or readable by others" in capsys.readouterr().out
+    assert RemoteHooks.make_secret() != first
+    RemoteHooks.status()
+    assert "path secret: present, private" in capsys.readouterr().out

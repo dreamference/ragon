@@ -76,6 +76,7 @@ test("B41: finished runs unread until opened, Mark all as read, the count on Sch
     // The archive: searched by words, a run opened on what it left, a report in full.
     await page.getByRole("button", { name: /Scheduled/ }).click();
     const archive = view.getByRole("region", { name: "Archive" });
+    await archive.getByRole("button", { name: "Archive", exact: true }).click();
     await expect(archive).toContainText("Rename the config loader");
     await archive.getByRole("searchbox", { name: "Search the archive" }).fill("retry");
     await expect(archive).toContainText("Nothing in the archive holds these words.");

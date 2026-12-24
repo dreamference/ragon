@@ -1,0 +1,3 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/safegit/src/lib.rs", "summary": {"lines": {"count": 391, "covered": 366}, "regions": {"count": 974, "covered": 903}}}
+]}]}

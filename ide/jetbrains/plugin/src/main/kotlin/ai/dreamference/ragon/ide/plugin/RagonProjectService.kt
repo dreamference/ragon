@@ -1,7 +1,22 @@
 package ai.dreamference.ragon.ide.plugin
 
 import ai.dreamference.ragon.ide.AppServerSession
+import ai.dreamference.ragon.ide.ApprovalText
+import ai.dreamference.ragon.ide.Json
+import ai.dreamference.ragon.ide.Messages as M
+import ai.dreamference.ragon.ide.refusal
+import ai.dreamference.ragon.ide.AnswerResult
+import ai.dreamference.ragon.ide.ApprovalCoordinator
+import ai.dreamference.ragon.ide.ApprovalEvent
+import ai.dreamference.ragon.ide.ApprovalHost
+import ai.dreamference.ragon.ide.ApprovalIdentity
+import ai.dreamference.ragon.ide.ApprovalKind
+import ai.dreamference.ragon.ide.PendingApproval
+import ai.dreamference.ragon.ide.UndoResult
 import ai.dreamference.ragon.ide.ClientInfo
+import ai.dreamference.ragon.ide.ComposerContext
+import ai.dreamference.ragon.ide.Conversation
+import ai.dreamference.ragon.ide.IdeContext
 import ai.dreamference.ragon.ide.ProjectController
 import ai.dreamference.ragon.ide.RagonState
 import ai.dreamference.ragon.ide.RagonFinder
@@ -24,6 +39,7 @@ class RagonProjectService(private val project: Project) : Disposable {
     interface Observer {
         fun stateChanged(state: RagonState)
         fun logLine(line: String)
+        fun approvalsChanged(event: ApprovalEvent) {}
     }
 
     private val observers = CopyOnWriteArrayList<Observer>()
@@ -34,7 +50,16 @@ class RagonProjectService(private val project: Project) : Disposable {
 
     private fun log(line: String) = observers.forEach { it.logLine(line) }
 
-    private val controller = ProjectController(
+    private class Ix4c(
+        val session: AppServerSession,
+        val generation: Int,
+        val approvals: ApprovalCoordinator,
+        val conversation: Conversation,
+    )
+
+    @Volatile private var active: Ix4c? = null
+
+    private val controller: ProjectController = ProjectController(
         find = { RagonFinder.find(RagonSettings.getInstance().executable) },
         missing = { RagonFinder.notInstalled(RagonSettings.getInstance().executable) },
         newSession = { found, listener ->
@@ -43,10 +68,86 @@ class RagonProjectService(private val project: Project) : Disposable {
         executor = { task -> ApplicationManager.getApplication().executeOnPooledThread(task) },
         onLog = ::log,
     ).also { c ->
-        c.onMessage = { message -> log(ai.dreamference.ragon.ide.Json.stringify(message)) }
+        c.onMessage = { source, generation, message ->
+            currentIx4c()?.takeIf { it.session === source && it.generation == generation }
+                ?.approvals?.handleServerMessage(message)
+            log(Json.stringify(message))
+        }
         c.addObserver(object : ProjectController.Observer {
-            override fun stateChanged(state: RagonState) = observers.forEach { it.stateChanged(state) }
+            override fun stateChanged(state: RagonState) {
+                if (c.state !== state) return
+                val session = c.currentSession()
+                val generation = session?.approvalGeneration
+                active = if (state is RagonState.Ready && session != null && generation != null) {
+                    createIx4c(session, generation)
+                } else null
+                observers.forEach { it.stateChanged(state) }
+            }
         })
+    }
+
+    private fun currentIx4c(): Ix4c? = active?.takeIf {
+        controller.state is RagonState.Ready &&
+            controller.currentSession() === it.session && it.session.approvalGeneration == it.generation
+    }
+
+    val approvals: ApprovalCoordinator? get() = currentIx4c()?.approvals
+
+    private fun createIx4c(session: AppServerSession, generation: Int): Ix4c {
+        val coordinator = ApprovalCoordinator(
+            object : ApprovalHost {
+                override fun sendResponse(id: Any, decision: Any): Boolean =
+                    session.send(mapOf("id" to id, "result" to mapOf("decision" to decision)), generation) == null
+
+                override fun requestServer(method: String, params: Map<String, Any?>) {
+                    session.request(method, params, generation)
+                }
+
+                override fun notify(event: ApprovalEvent) = observers.forEach { it.approvalsChanged(event) }
+            },
+            IdeBuffers,
+            { listOfNotNull(projectDir()?.path) },
+        )
+        return Ix4c(session, generation, coordinator, Conversation(session, generation, projectDir()?.path))
+    }
+
+    fun answerApproval(coordinator: ApprovalCoordinator, approval: PendingApproval, decision: String): String? {
+        if (coordinator !== approvals) return M.text("staleSession")
+        val result = when (approval.kind) {
+            ApprovalKind.FILE_CHANGE -> coordinator.answerFileChange(approval, decision)
+            ApprovalKind.COMMAND -> coordinator.answerCommand(
+                ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId), decision,
+            )
+        }
+        return when (result) {
+            is AnswerResult.Won -> null
+            is AnswerResult.Lost -> ApprovalText.refusal(result)
+        }
+    }
+
+    fun openDiff(coordinator: ApprovalCoordinator, threadId: String, itemId: String): Boolean {
+        if (coordinator !== approvals) return false
+        return DiffOpener.open(project, coordinator, threadId, itemId, isCurrent = { coordinator === approvals }) { decision, preview ->
+            if (coordinator === approvals) {
+                val result = coordinator.answerFromDiff(preview, decision)
+                if (result is AnswerResult.Lost) log(ApprovalText.refusal(result))
+            }
+        }
+    }
+
+    fun undoLastTurn(): UndoResult? = approvals?.undoTurn(IdeUndoApplier(project))
+
+    /** The composer's editor-context switch, on by default (spec §4.1). */
+    val composer = ComposerContext()
+
+    /** The editor context the next message carries, or null when the switch or the feature is off. Called on the UI thread. */
+    fun editorContext(): IdeContext? =
+        if (approvals == null) null else composer.capture { ContextCollector.collect(project) }
+
+    /** Sends one message to this initialized bridge child, starting its thread on the first send. Called off the UI thread. */
+    fun submit(text: String, context: IdeContext?): Map<String, Any?>? {
+        val ix4c = currentIx4c() ?: return refusal(M.text("notReady"))
+        return ix4c.conversation.submit(text, context)
     }
 
     val state: RagonState get() = controller.state
@@ -65,8 +166,8 @@ class RagonProjectService(private val project: Project) : Disposable {
      * Null when it was written; a message the policy refuses comes back as a line to the panel, not here.
      */
     fun send(message: Any?): Map<String, Any?>? {
-        val s = controller.currentSession() ?: return mapOf("__ragonFailed" to "ragon app-server is not running")
-        if (controller.state !is RagonState.Ready) return mapOf("__ragonFailed" to "ragon app-server is not ready")
+        val s = controller.currentSession() ?: return refusal(M.text("notRunning"))
+        if (controller.state !is RagonState.Ready) return refusal(M.text("notReady"))
         return s.send(message)
     }
 

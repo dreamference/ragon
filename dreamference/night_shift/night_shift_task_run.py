@@ -28,11 +28,11 @@ import subprocess
 import tempfile
 import threading
 import time
-import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.dreamference_config import RAGON_AIRGAPPED_LEVELS, DreamferenceConfig
 from dreamference.config.proxy_bypass import ProxyBypass
@@ -41,7 +41,9 @@ from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
 from dreamference.night_shift.refine_prompt import NIGHT_WRITES, RefinePrompt
 from dreamference.night_shift.strategy_hints import StrategyHints
+from dreamference.node.group_endpoint.placement_request import BACKGROUND
 from dreamference.node.service_key import ServiceKey
+from dreamference.remove_tree import remove_tree
 from dreamference.runner.codex_installer import ADAPTER_ENV
 from dreamference.runner.safe_git import SafeGit
 
@@ -85,7 +87,15 @@ REFINE_ENV: Final[str] = "DREAMFERENCE_RAGON_REFINE"
 # What kind of work these requests are, for an engine that picks a drafter by it; no output changes
 # (docs/dev/loop-guard.md).
 WORKLOAD_ENV: Final[str] = "DREAMFERENCE_RAGON_WORKLOAD"
+# Nobody waits for a night's answers: at the primary its requests go after those of people
+# (ragon-rs/src/request_class.rs, specs/DREAMFERENCE_FRONTDOOR.md §2.4).
+CLASS_ENV: Final[str] = "DREAMFERENCE_RAGON_CLASS"
 NIGHT_WORKLOAD: Final[str] = "night"
+# How long `ragon exec` waits for a node it cannot reach (ragon-rs/src/node_silence.rs); 0 is without
+# a limit. A night task and a benchmark task have a deadline of their own, and a turn that gives up
+# before it leaves the change half done.
+NETWORK_WAIT_ENV: Final[str] = "DREAMFERENCE_RAGON_NETWORK_WAIT"
+NO_LIMIT: Final[str] = "0"
 TEST_TAIL_LINES: Final[int] = 200
 # The commit's own budget, its hooks included: it may start after the task's deadline has passed.
 COMMIT_TIMEOUT_S: Final[int] = 300
@@ -480,7 +490,13 @@ class NightShiftTaskRun:
         offset = self.log_path.stat().st_size if self.log_path.exists() else 0
         self.in_model = True
         try:
-            code = self._run_capped(command, self.worktree, self.log_path, timeout=None)
+            code = self._run_capped(
+                command,
+                self.worktree,
+                self.log_path,
+                timeout=None,
+                extra_env={NETWORK_WAIT_ENV: os.environ.get(NETWORK_WAIT_ENV) or NO_LIMIT},
+            )
         finally:
             self.in_model = False
         session = self.thread_id_in(self.log_path, offset)
@@ -548,7 +564,7 @@ class NightShiftTaskRun:
                     func(target)
 
         with contextlib.suppress(OSError):
-            shutil.rmtree(folder, onexc=_onexc)
+            remove_tree(folder, _onexc)
 
     def _run_tests(self, test_command: str) -> dict[str, Any]:
         output_path = self.test_log_path
@@ -979,6 +995,7 @@ class NightShiftTaskRun:
         env["GIT_TERMINAL_PROMPT"] = "0"
         env[REFINE_ENV] = "off"
         env[WORKLOAD_ENV] = NIGHT_WORKLOAD
+        env[CLASS_ENV] = BACKGROUND
         if self.airgapped:
             env[AIRGAPPED_ENV] = self.airgapped
         prompt = getattr(self.settings, "prompt", None)
@@ -1065,6 +1082,7 @@ class NightShiftTaskRun:
             "GIT_TERMINAL_PROMPT": "0",
             REFINE_ENV: "off",
             WORKLOAD_ENV: NIGHT_WORKLOAD,
+            CLASS_ENV: BACKGROUND,
             # Gmail is this node's owner's; a task from another machine is never told about it.
             "DREAMFERENCE_RAGON_GMAIL": "false",
             # The task's own CODEX_HOME is not the owner's: its `ragon` starts no file index over
@@ -1308,7 +1326,9 @@ class NightShiftTaskRun:
         """Reads `[night]` from `dreamference.toml` as committed at the base (empty if absent)."""
         shown = SafeGit.run(["show", f"{base}:dreamference.toml"], worktree)
         try:
-            table = tomllib.loads(shown.stdout).get("night", {}) if shown.returncode == 0 else {}
-        except tomllib.TOMLDecodeError:
+            table = (
+                toml_reader.loads(shown.stdout).get("night", {}) if shown.returncode == 0 else {}
+            )
+        except toml_reader.TOMLDecodeError:
             return {}
         return table if isinstance(table, dict) else {}

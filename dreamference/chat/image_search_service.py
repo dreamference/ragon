@@ -58,6 +58,7 @@ SERVICE_PORT: Final[int] = 8768
 # The funnel's shape, straight from the spec: a wide pool in, eight ranked, a few embedded.
 CANDIDATE_POOL_SIZE: Final[int] = 30
 RANK_CANDIDATES: Final[int] = 8
+MAX_VISION_REPLY_BYTES: Final[int] = 64 * 1024
 RESULT_COUNT: Final[int] = 4
 MAX_RESULT_COUNT: Final[int] = 10
 HTTP_OK: Final[int] = 200
@@ -714,7 +715,10 @@ class VisionRanker:
         else:
             response = urllib.request.urlopen(request, timeout=120, context=context)
         with response:
-            data = json.loads(response.read().decode())
+            raw = response.read(MAX_VISION_REPLY_BYTES + 1)
+        if len(raw) > MAX_VISION_REPLY_BYTES:
+            raise ValueError("the ranking reply is over its size limit")
+        data = json.loads(raw.decode())
         return cast(str, data["choices"][0]["message"]["content"])
 
     def rank(self, query: str, thumbnails: list[bytes]) -> list[int]:

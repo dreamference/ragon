@@ -10,11 +10,14 @@
 pub mod client;
 pub mod gate;
 pub mod hook;
+mod lan;
 pub mod packet;
 pub mod resolve;
 pub mod rollout;
 pub mod schema;
+pub mod search;
+pub mod setup;
 pub mod store;
 pub mod stub;
 
-pub use hook::{Env, Event, Level, ask, run_hook};
+pub use hook::{Env, Event, Level, ask, run_hook, run_hook_finding};

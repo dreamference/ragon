@@ -19,6 +19,7 @@ from typing import Any, ClassVar, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import (
     KEY_SECRET_IN_LABEL,
     KEY_STORE_UNAVAILABLE,
@@ -30,10 +31,12 @@ from dreamference.accounts.accounts_store import (
     AccountsStore,
 )
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
-from dreamference.accounts.groups import AccountsGroups
+from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.invites import KIND_INVITE, AccountsInvites, Sender
 from dreamference.accounts.lifecycle import AccountLifecycle
+from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node.node_settings import NodeSettings
+from dreamference.vllm_server.model_gate_key_usage import ModelGateKeyUsage
 
 ACCOUNTS_PREFIXES: Final[tuple[str, str]] = ("node.user.", "node.group.")
 ACCOUNTS_ACTIONS: Final[frozenset[str]] = frozenset(
@@ -75,7 +78,6 @@ TOKENS_FIELD: Final[str] = "tokensPerDay"
 OWNER_ACTOR_ID: Final[str] = "owner"
 KEY_STATUS_ACTIVE: Final[str] = "active"
 KEY_STATUS_REVOKED: Final[str] = "revoked"
-GROUPS_FILE: Final[str] = "groups.json"
 _PICK_SAFE: Final[re.Pattern[str]] = re.compile(r"^[^\x00-\x1f\x7f-\x9f/\\]{1,256}$")
 _DURATION: Final[re.Pattern[str]] = re.compile(r"^([1-9][0-9]{0,5})([smhd])$")
 _KEY_SELECTOR: Final[re.Pattern[str]] = re.compile(r"^([0-9a-f]{32}):([0-9a-f]{32})$")
@@ -86,6 +88,7 @@ _KEY_LABEL_UNSAFE: Final[re.Pattern[str]] = re.compile(
 _UNIT_SECONDS: Final[dict[str, int]] = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 TEXT: Final[dict[str, str]] = {
+    "no_routing_log": "The FrontDoor's routing log cannot be read, so the usage is not known.",
     "unavailable": "The primary accounts store is unavailable.",
     "step_up": "This action needs the admin's password (step-up).",
     "no_password": "Set a password for your account first.",
@@ -95,7 +98,9 @@ TEXT: Final[dict[str, str]] = {
     "invite_missing": "That invite is no longer open.",
     "reset_sent": "Reset link {sent}. It is never shown here.",
     "key_revoked": "API key {name} of {user} revoked.",
-    "key_created": "API key {name} created for {user}.",
+    "key_created": "API key {name} created for {user}. Other tools use it at {address}/v1.",
+    "key_created_no_address": "API key {name} created for {user}. Do not use it yet: "
+    "{problem}. `ragon-admin node door` shows when the name is ready.",
     "limits_saved": "Limits updated for {name}.{undo}",
     "group_saved": "Group {group} saved.",
     "group_removed": "Group {group} removed.",
@@ -120,6 +125,10 @@ class AdminAccounts:
     def store_path(self) -> Path:
         """Path to the primary's existing ``accounts.db`` file."""
         return self.home / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
+
+    def shared_throttle_enabled(self) -> bool:
+        """Whether the primary operator enabled the shared password throttle."""
+        return AccountsService.shared_throttle_enabled(ConfigPathResolver.user_path(self.home))
 
     @property
     def groups_path(self) -> Path:
@@ -314,10 +323,24 @@ class AdminAccounts:
         return route()
 
     def _usage(self, store: AccountsStore, inputs: Mapping[str, Any]) -> dict[str, Any]:
-        """Return primary-held counts for the selected period and grouping."""
+        """Return primary-held counts for the selected period and grouping.
+
+        The tokens of requests that went through the FrontDoor come from its routing log: nothing
+        else on the primary counts them, and the store's `usage` table has none of them. That log
+        drops its oldest lines: when the period starts before what is left, `since` is the time
+        from which its tokens are counted.
+        """
         from dreamference.accounts.usage import BY_GROUP, BY_USER, UsageCounters
+        from dreamference.node.group_endpoint.routing_log import RoutingLog
+        from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
 
         by = str(inputs.get("by") or BY_USER)
+        start, end = str(inputs.get("from") or ""), str(inputs.get("to") or "")
+        try:
+            routed = RoutingLog.tokens(self.home / GATE_DIR_REL, start, end)
+            since = RoutingLog.since(self.home / GATE_DIR_REL)
+        except OSError as error:
+            raise AccountsError(TEXT["no_routing_log"]) from error
         groups = AccountsGroups(self.groups_path).user_groups() if by == BY_GROUP else {}
         rows = [
             {
@@ -328,16 +351,17 @@ class AdminAccounts:
                 "keys": row["api_keys"],
             }
             for row in UsageCounters(store).report(
-                str(inputs.get("from") or ""),
-                str(inputs.get("to") or ""),
+                start,
+                end,
                 by,
                 groups,
+                routed,
             )
         ]
-        return {
-            "summary": json.dumps({"rows": rows}, separators=(",", ":")),
-            "fields": {"rows": rows},
-        }
+        fields: dict[str, Any] = {"rows": rows}
+        if since is not None and f"{start}T00:00:00Z" < since:
+            fields["since"] = since
+        return {"summary": json.dumps(fields, separators=(",", ":")), "fields": fields}
 
     def _invites_list(self, db: sqlite3.Connection) -> dict[str, Any]:
         invites = self._read_invites(db)
@@ -377,7 +401,11 @@ class AdminAccounts:
         groups_map, membership, fleet_limits = self._read_groups_raw()
         groups_obj = AccountsGroups(self.groups_path) if self.groups_path.exists() else None
         raw_users = store.list_users(sessions=False)
-        unlocks = AccountsUnlocks(store)
+        locked_for_user = (
+            store.shared_password_lock
+            if self.shared_throttle_enabled()
+            else AccountsUnlocks(store).locked_for
+        )
         users_out: list[dict[str, Any]] = []
         for row in raw_users:
             username = row["username"]
@@ -406,7 +434,7 @@ class AdminAccounts:
             if not row["service"]:
                 entry["userId"] = str(uid)
                 entry["hasPassword"] = row["has_password"]
-                locked_for = unlocks.locked_for(username)
+                locked_for = locked_for_user(username)
                 entry["locked"] = locked_for > 0
                 entry["lockedFor"] = locked_for
             if include_sessions and not row["service"]:
@@ -472,6 +500,7 @@ class AdminAccounts:
             raise AccountsError(KEY_STORE_UNAVAILABLE) from None
 
         out: list[dict[str, Any]] = []
+        counted = ModelGateKeyUsage.of_node()  # empty but on a node that counts (CL-47)
         revoked_seq = 0
         for row in rows:
             uid = row["user_id"]
@@ -502,6 +531,7 @@ class AdminAccounts:
                         "revokedAt": None,
                         "status": KEY_STATUS_ACTIVE,
                         "revocable": True,
+                        **({"usage": counted[raw_ref]} if raw_ref in counted else {}),
                     }
                 )
             else:
@@ -785,6 +815,7 @@ class AdminAccounts:
         self, store: AccountsStore, admin: str, inputs: Mapping[str, Any]
     ) -> dict[str, Any]:
         from dreamference.admin.runner import AdminRunner
+        from dreamference.node.cluster_door_setup import ClusterDoorSetup
 
         user = self._active_person(store, str(inputs["name"]))
         if inputs.get("revoke"):
@@ -793,8 +824,14 @@ class AdminAccounts:
         raw_key = store.mint_key(user["username"], key_name, client=f"admin:{admin}")
         AdminRunner.emit_once("key", raw_key)
         safe_label = KEY_SECRET_IN_LABEL.sub("[redacted]", key_name)
+        address, problem = ClusterDoorSetup.client_address()
         return {
-            "summary": TEXT["key_created"].format(name=safe_label, user=user["username"]),
+            "summary": TEXT["key_created" if address else "key_created_no_address"].format(
+                name=safe_label,
+                user=user["username"],
+                address=address,
+                problem=" ".join((problem or "").split()),
+            ),
             "fields": {"name": safe_label},
         }
 

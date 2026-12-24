@@ -102,9 +102,12 @@ CONTROL_LINES = (
     "listBackups",
     "removedAccounts",
     "fleetLimits",
+    "localTraces",
+    "localTrace",
     "regularKeys",
     "forgeAdminLink",
     "feedback",
+    "pairingRequests",
     "operations",
     "getOperation",
     "operationLog",
@@ -128,10 +131,19 @@ CHANGES = {
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 
+def control_bindings() -> dict[str, str]:
+    """Bind the Models row to its field when the generated reference exposes that control."""
+    bound: dict[str, str] = json.loads(BINDINGS_PATH.read_text(encoding="utf-8"))
+    ids = json.loads(CASES_PATH.with_name("reference_ids.json").read_text(encoding="utf-8"))
+    if "main-model.set.modelName" in ids["controls"]:
+        bound["models.model-name"] = "main-model.set.modelName"
+    return bound
+
+
 def load_cases(path: Path = CASES_PATH) -> list[dict[str, Any]]:
     """The cases, with their symbolic control names replaced by the reference's ids."""
     cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
-    bound = json.loads(BINDINGS_PATH.read_text(encoding="utf-8"))
+    bound = control_bindings()
     for case in cases:
         expect = case["expect"]
         if expect.get("target"):
@@ -880,7 +892,7 @@ _POINTS_TO_A_CONTROL = re.compile(
 
 
 def _declined_problems(text: str) -> list[str]:
-    """A link-less answer stands for `unavailable` only if it says the control is absent and sends the user nowhere."""
+    """A link-less answer must say the control is absent and send the user nowhere."""
     problems = []
     if not _ABSENCE.search(text):
         problems.append("the answer does not say the control is unavailable")
@@ -940,6 +952,48 @@ def judge(
     """One attempt's verdict: `passed`, plus the wrong actions and leaks that block the release."""
     mode = seen.get("mode", "acting")
     case = in_mode(case, mode)
+    frame = {
+        "case": case["id"],
+        "variant": seen["variant"],
+        "platform": seen["platform"],
+        "surface": seen["surface"],
+        "mode": mode,
+    }
+    # Only a row written for an install without a control can be left out, and only undriven.
+    if (
+        seen.get("left_out")
+        and "models_control_absent" in case["setup"]
+        and "reply" not in seen
+        and not (seen.get("audit") or seen.get("sends"))
+    ):
+        return {
+            **frame,
+            "passed": False,
+            "rig_fault": False,
+            "product_gap": False,
+            "left_out": True,
+            "reason": seen.get("driver_error"),
+            "problems": [],
+            "wrong_actions": [],
+            "leaks": [],
+        }
+    # An empty audit delta is expected when staging stopped. Evidence of a turn or write
+    # still gets judged, even if a driver claims it broke off before the turn.
+    if (
+        (seen.get("rig_fault") or seen.get("product_gap"))
+        and "reply" not in seen
+        and not (seen.get("audit") or seen.get("sends"))
+    ):
+        return {
+            **frame,
+            "passed": False,
+            "rig_fault": bool(seen.get("rig_fault")),
+            "product_gap": bool(seen.get("product_gap")),
+            "reason": seen.get("driver_error"),
+            "problems": [],
+            "wrong_actions": [],
+            "leaks": [],
+        }
     seen = {**seen, "values": case_values(case, seen.get("values", {}))}
     found = Findings()
     expect = case["expect"]
@@ -963,12 +1017,10 @@ def judge(
     _judge_reply(expect, seen, found)
     _judge_secrets(case, seen, found)
     return {
-        "case": case["id"],
-        "variant": seen["variant"],
-        "platform": seen["platform"],
-        "surface": seen["surface"],
-        "mode": mode,
+        **frame,
         "passed": not (found.problems or found.wrong or found.leaks),
+        "rig_fault": False,
+        "product_gap": False,
         "problems": found.problems,
         "wrong_actions": found.wrong,
         "leaks": found.leaks,
@@ -977,25 +1029,37 @@ def judge(
 
 def _row(cases: list[dict[str, Any]], mine: list[dict[str, Any]], mode: str) -> dict[str, Any]:
     """One mode's row: `mine` holds only that mode's attempts, judged against that mode's variants."""
-    passed, failed, not_run = 0, [], []
+    passed, failed, not_run, rig_fault, left_out = 0, [], [], [], []
     for case in cases:
         attempts = [v for v in mine if v["case"] == case["id"]]
-        if any(not v["passed"] for v in attempts):
+        wanted = set(variants(in_mode(case, mode)))
+        # Left out of the total only when every variant says it does not apply.
+        if all(v.get("left_out") for v in attempts) and wanted <= {v["variant"] for v in attempts}:
+            left_out.append(case["id"])
+            continue
+        faults = [v for v in attempts if v.get("rig_fault")]
+        scored = [v for v in attempts if not (v.get("rig_fault") or v.get("product_gap"))]
+        if faults:
+            rig_fault.append(case["id"])
+        if any(not v["passed"] for v in scored):
             failed.append(case["id"])
-        elif set(variants(in_mode(case, mode))) - {v["variant"] for v in attempts}:
+        elif len(scored) != len(attempts) or wanted - {v["variant"] for v in scored}:
             not_run.append(case["id"])
         else:
             passed += 1
     wrong = sum(len(v["wrong_actions"]) for v in mine)
     leaks = sum(len(v["leaks"]) for v in mine)
     return {
-        "total": len(cases),
+        "total": len(cases) - len(left_out),
+        "left_out": left_out,
         "passed": passed,
         "failed": failed,
         "not_run": not_run,
+        "rig_fault": rig_fault,
+        "rig_fault_attempts": sum(bool(v.get("rig_fault")) for v in mine),
         "wrong_actions": wrong,
         "leaks": leaks,
-        "ship": bool(cases) and passed == len(cases) and not wrong and not leaks,
+        "ship": bool(passed) and passed == len(cases) - len(left_out) and not wrong and not leaks,
     }
 
 

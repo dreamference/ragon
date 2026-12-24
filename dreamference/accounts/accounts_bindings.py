@@ -9,19 +9,31 @@ re-pairing moves it. Each binding has its own API key for the bridge, revoked wi
 import hashlib
 import re
 import secrets
+import sqlite3
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_limiter import ATTEMPTS_PER_REQUEST, LOCKED, PAIRING
-from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.accounts_store import ROLE_ADMIN, AccountsStore
 
 CODE_LENGTH: Final[int] = 6
 CODE_LIFETIME_S: Final[int] = 3600
 # No 0/O or 1/I/L: a code is read off a screen and typed on a phone.
 CODE_ALPHABET: Final[str] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-CHAT_KINDS: Final[tuple[str, ...]] = ("signal", "telegram", "discord", "matrix", "kakao", "wechat")
+WECOM_KIND: Final[str] = "wecom"
+CHAT_KINDS: Final[tuple[str, ...]] = (
+    "signal",
+    "telegram",
+    "discord",
+    "matrix",
+    "kakao",
+    "wechat",
+    WECOM_KIND,
+)
 MAX_IDENTITY: Final[int] = 256
 KEY_PREFIX: Final[str] = "bridge-"
 SEPARATORS: Final[str] = " -"
@@ -80,9 +92,25 @@ class AccountsBindings:
     @classmethod
     def check_kind(cls, kind: object) -> str:
         """Returns a valid chat kind or raises."""
+        if kind == WECOM_KIND and not cls._wecom_pairing_enabled():
+            raise AccountsError("WeCom pairing is disabled.")
         if not isinstance(kind, str) or kind not in CHAT_KINDS:
             raise AccountsError("The chat kind must be one of " + ", ".join(CHAT_KINDS) + ".")
         return kind
+
+    @staticmethod
+    def _wecom_pairing_enabled() -> bool:
+        """Read the primary owner's messenger switch and fail closed."""
+        config = Path.home() / ".config" / "dreamference" / "config.toml"
+        try:
+            with config.open("rb") as stream:
+                text = stream.read(1024 * 1024 + 1)
+            if len(text) > 1024 * 1024:
+                return False
+            features = toml_reader.loads(text.decode()).get("features")
+        except (OSError, ValueError):
+            return False
+        return isinstance(features, dict) and features.get("messenger_groups") is True
 
     @classmethod
     def normalize(cls, code: str) -> str:
@@ -402,6 +430,29 @@ class AccountsBindings:
             f"Cannot verify whether live key {name} of {owner} belongs to this legacy binding;"
             f" revoke key {name} before unbinding or re-pairing."
         )
+
+    def pairing_admin(self, credential: str, kind: object, identity: object) -> sqlite3.Row | None:
+        """Resolves the human admin still bound to this exact messenger identity.
+
+        Args:
+            credential: The bearer credential minted for the binding.
+            kind: The messenger kind.
+            identity: The messenger's authenticated sender identifier.
+
+        Returns:
+            The current admin's id and name, or None.
+        """
+        if kind not in CHAT_KINDS or not isinstance(identity, str) or not identity:
+            return None
+        return self.store.db.execute(
+            "SELECT u.user_id, u.username FROM binding_credentials c"
+            " JOIN bindings b USING (chat_kind, chat_identity)"
+            " JOIN keys k ON k.key_hash = c.key_hash AND k.user_id = b.user_id"
+            " JOIN users u ON u.user_id = k.user_id"
+            " WHERE c.key_hash = ? AND b.chat_kind = ? AND b.chat_identity = ?"
+            " AND k.revoked IS NULL AND u.removed IS NULL AND u.service = 0 AND u.role = ?",
+            (self.store._hash(credential), kind, identity, ROLE_ADMIN),
+        ).fetchone()
 
     def verified(self, credential: str, user_id: str, role: str) -> bool:
         """Check the profile's recipient and role against the presented live binding key."""

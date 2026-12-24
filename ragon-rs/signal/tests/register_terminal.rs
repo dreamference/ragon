@@ -2,17 +2,22 @@
 //! command line `ragon signal setup --number …`, with typed answers on its stdin, against stand-in
 //! system programs and a signal-cli peer (`support/register_tools.py`). Nothing of the machine is
 //! touched: the programs come first on PATH and the node's files are read under a scratch root.
+//! The restart test also runs the real bridge binary there, started from its unit file.
 #![cfg(target_os = "linux")]
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use ragon_signal::cli::{Host, Invocation, run};
 use serde_json::Value;
 
 const NUMBER: &str = "+15551234567";
+const OTHER_NUMBER: &str = "+15557654321";
+const AIRGAP_OFF: &str = r#"{"level":"off"}"#;
 const SCRATCH: &str = "REGISTER_PEER_HOME";
 
 /// The other half of `setup`: this test binary again, as the process that runs the command.
@@ -32,8 +37,11 @@ struct Outcome {
     code: Option<i32>,
     output: String,
     calls: Vec<Vec<String>>,
-    home: PathBuf,
+    home: Rc<Home>,
 }
+
+/// A scratch node: its programs, its files and, on a live one, its running bridges.
+struct Home(PathBuf);
 
 impl Outcome {
     /// What signal-cli was asked, without the program, its data folder and the account.
@@ -54,14 +62,26 @@ impl Outcome {
     }
 }
 
-impl Drop for Outcome {
+impl Drop for Home {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.home);
+        for file in std::fs::read_dir(&self.0).into_iter().flatten().flatten() {
+            if file.path().extension().is_some_and(|kind| kind == "pid") {
+                let pid = std::fs::read_to_string(file.path()).unwrap_or_default();
+                let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
 /// `ragon signal setup --number NUMBER [more]`, answering its questions with `typed`.
 fn setup(name: &str, more: &[&str], typed: &str) -> Outcome {
+    let mut args = vec!["setup", "--number", NUMBER];
+    args.extend(more);
+    signal(&scratch_node(name), &args, typed, None)
+}
+
+fn scratch_node(name: &str) -> Rc<Home> {
     let home = std::env::temp_dir().join(format!("ragon-register-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     for folder in ["bin", "tmp", "root/etc", "root/proc", "root/var/lib"] {
@@ -70,20 +90,31 @@ fn setup(name: &str, more: &[&str], typed: &str) -> Outcome {
     std::fs::write(home.join("root/proc/meminfo"), "MemAvailable: 67108864 kB\n").unwrap();
     let peer = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/register_tools.py");
     let source = std::fs::read(peer).unwrap();
-    for program in ["sudo", "curl", "sha256sum", "tar", "install", "ragon", "hostname", "ragon-signal"] {
+    for program in ["sudo", "curl", "sha256sum", "tar", "install", "ragon", "hostname", "ragon-signal", "signal-cli"] {
         let path = home.join("bin").join(program);
         std::fs::write(&path, &source).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let mut args = vec!["setup", "--number", NUMBER];
-    args.extend(more);
+    Rc::new(Home(home))
+}
+
+/// `ragon signal ARGS` on that node, answering its questions with `typed`. `live` is the port of its
+/// `ragon web`, given when its bridges really run.
+fn signal(node: &Rc<Home>, args: &[&str], typed: &str, live: Option<u16>) -> Outcome {
+    let home = &node.0;
     let path = format!("{}:/usr/bin:/bin", home.join("bin").display());
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    // Setup waits ten minutes for the owner's code. A test whose code never arrives ends sooner.
+    let mut command = Command::new("timeout");
+    command.arg("60").arg(std::env::current_exe().unwrap());
+    if let Some(port) = live {
+        command.env("REGISTER_LIVE_BRIDGE", env!("CARGO_BIN_EXE_ragon-signal")).env("REGISTER_WEB_PORT", port.to_string());
+    }
+    let mut child = command
         .args(["command_under_test", "--exact", "--nocapture", "--test-threads=1"])
-        .env(SCRATCH, &home)
+        .env(SCRATCH, home)
         .env("REGISTER_ARGS", serde_json::to_string(&args).unwrap())
         .env("PATH", path)
-        .env("HOME", &home)
+        .env("HOME", home)
         .env("TMPDIR", home.join("tmp"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -93,12 +124,16 @@ fn setup(name: &str, more: &[&str], typed: &str) -> Outcome {
     child.stdin.take().unwrap().write_all(typed.as_bytes()).unwrap();
     let done = child.wait_with_output().unwrap();
     let output = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
-    let calls = std::fs::read_to_string(home.join("calls.jsonl"))
+    Outcome { code: done.status.code(), output, calls: calls(home), home: node.clone() }
+}
+
+/// Every program call of the node so far.
+fn calls(home: &Path) -> Vec<Vec<String>> {
+    std::fs::read_to_string(home.join("calls.jsonl"))
         .unwrap_or_default()
         .lines()
         .map(|line| serde_json::from_str::<Vec<Value>>(line).unwrap().into_iter().map(|v| v.as_str().unwrap().to_string()).collect())
-        .collect();
-    Outcome { code: done.status.code(), output, calls, home }
+        .collect()
 }
 
 /// Yes, the CAPTCHA link, the code Signal sent.
@@ -124,12 +159,16 @@ fn registers(name: &str, more: &[&str], register: &[&str]) {
     ];
     assert_eq!(asked, expected, "{}", done.output);
     // The registration lock's PIN is kept for the bridge's account.
-    assert_eq!(std::fs::read_to_string(done.home.join("kept/var/lib/ragon-signal/pin")).unwrap(), pin);
-    // Then the bridge is paired, configured for this number (not linked), and started.
-    assert!(done.called(&["bridge", "pair", "--state", "/var/lib/ragon-signal", "--port", "3177"]), "{:?}", done.calls);
+    assert_eq!(std::fs::read_to_string(done.home.0.join("kept/var/lib/ragon-signal/pin")).unwrap(), pin);
+    // Then the bridge is configured for this number (not linked), bound to the signed-in account, and started.
     let init = done.calls.iter().find(|call| call.starts_with(&["bridge".into(), "init".into()])).expect("init");
     assert!(init.windows(2).any(|pair| pair == ["--account", NUMBER]), "{init:?}");
+    assert!(init.windows(2).any(|pair| pair == ["--port", "3177"]), "{init:?}");
     assert!(!init.iter().any(|word| word == "--linked"), "{init:?}");
+    let bind = ["bridge", "account-bind", "--state", "/var/lib/ragon-signal"];
+    let bound = done.calls.iter().find(|call| call.len() == 5 && call[..4] == bind).expect("account-bind");
+    let binding: Value = serde_json::from_str(&bound[4]).unwrap();
+    assert_eq!((&binding["identity"], &binding["key"]), (&NUMBER.into(), &"sk-ragon-fixture".into()), "{binding}");
     assert!(done.called(&["sudo", "systemctl", "enable", "--now"]), "{:?}", done.calls);
     assert!(done.output.contains("OWNER-CODE-42"), "{}", done.output);
 }
@@ -153,4 +192,84 @@ fn a_wrong_code_fails_the_setup_and_removes_what_it_made() {
     assert!(!done.calls.iter().any(|call| call[0] == "bridge"), "{:?}", done.calls);
     assert!(!done.called(&["sudo", "systemctl", "enable"]), "{:?}", done.calls);
     assert!(done.called(&["sudo", "userdel"]), "{:?}", done.calls);
+}
+
+/// A `ragon web` that knows only that the air gap is off: a bridge leaves every message unread until
+/// it has that answer. Returns its port.
+fn ragon_web() -> u16 {
+    let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = web.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in web.incoming().flatten() {
+            let mut request = [0u8; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let (status, body) = if request[..read].starts_with(b"GET /api/airgapped") { ("200 OK", AIRGAP_OFF) } else { ("404 Not Found", "{}") };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+/// What the bridges printed, and every program call.
+fn logs(node: &Home) -> String {
+    let logs = ["ragon-signal.service.log", "ragon-signal@work.service.log"].map(|log| std::fs::read_to_string(node.0.join(log)).unwrap_or_default());
+    format!("{}\n{:?}", logs.join("\n"), calls(&node.0))
+}
+
+/// Waits for the `count`th message a bridge sent, and returns all of them.
+fn sent(node: &Home, folder: &str, account: &str, count: usize) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let sent: Vec<String> = calls(&node.0).into_iter().filter(|call| call[..3] == ["sent", folder, account]).map(|mut call| call.remove(3)).collect();
+        if sent.len() >= count {
+            return sent;
+        }
+        assert!(Instant::now() < deadline, "{folder} sent {sent:?}\n{}", logs(node));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The accounts each bridge's signal-cli was started for, in order.
+fn started(node: &Home) -> Vec<(String, String)> {
+    calls(&node.0).into_iter().filter(|call| call[0] == "daemon").map(|call| (call[1].clone(), call[2].clone())).collect()
+}
+
+#[test]
+fn after_a_restart_the_chosen_bridge_runs_the_number_registered_for_it() {
+    let port = ragon_web();
+    let node = scratch_node("restart");
+    let ragon_signal = |args: &[&str], typed: &str| {
+        let done = signal(&node, args, typed, Some(port));
+        assert_eq!(done.code, Some(0), "{args:?}: {}\n{}", done.output, logs(&node));
+        done.output
+    };
+
+    // Two bridges, each registered from the terminal and paired by the code its owner sends it.
+    let output = ragon_signal(&["setup", "--number", OTHER_NUMBER], &answers("123456"));
+    assert!(output.contains("✅ Paired. Ask Ragon anything"), "{output}");
+    let output = ragon_signal(&["setup", "--number", NUMBER, "--name", "work"], &answers("123456"));
+    assert!(output.contains("✅ Paired. Ask Ragon anything"), "{output}");
+    let first = ("ragon-signal".to_string(), OTHER_NUMBER.to_string());
+    let work = ("ragon-signal-work".to_string(), NUMBER.to_string());
+    assert_eq!(started(&node), [first.clone(), work.clone()]);
+    let before = sent(&node, "ragon-signal-work", NUMBER, 1).len();
+
+    // Only the chosen one stops.
+    let status = |folder: &str| node.0.join("root/run").join(folder).join("status.json");
+    ragon_signal(&["stop", "--name", "work"], "");
+    assert!(!status("ragon-signal-work").exists() && status("ragon-signal").exists());
+
+    // Started again, it is on the registered number, knows its owner and answers from that number.
+    ragon_signal(&["start", "--name", "work"], "");
+    let messages = sent(&node, "ragon-signal-work", NUMBER, before + 1);
+    assert!(messages[before].contains("/help"), "{messages:?}");
+    assert_eq!(started(&node), [first, work.clone(), work]);
+    // It writes its status every five seconds.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !status("ragon-signal-work").exists() {
+        assert!(Instant::now() < deadline, "no status\n{}", logs(&node));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let status: Value = serde_json::from_str(&std::fs::read_to_string(status("ragon-signal-work")).unwrap()).unwrap();
+    assert_eq!((&status["instance"], &status["ownerPaired"]), (&"work".into(), &true.into()), "{status}");
 }

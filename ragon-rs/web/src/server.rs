@@ -52,8 +52,63 @@ pub const DEFAULT_PORT: u16 = 3100;
 pub const IMAGE_CAP: u64 = 20 * 1024 * 1024;
 /// The largest other file `/api/upload` takes.
 pub const FILE_CAP: u64 = 100 * 1024 * 1024;
-/// How long a device cookie lasts: as long as browsers allow.
+/// The account sign-in cookie of a browser. Each sign-in has its own, `ragon_browser_device_<session>`,
+/// named by the number its tokens carry (`session_of`): an answer that sets or deletes one touches no
+/// other sign-in's, in whatever order the answers arrive. Earlier releases had one cookie without a
+/// number; it is read as the oldest and deleted, never set.
 pub(crate) const BROWSER_DEVICE_COOKIE: &str = "ragon_browser_device";
+
+/// The account sign-in cookies a request brings with their session numbers, the newest first.
+pub(crate) fn browser_cookies(headers: &HeaderMap) -> Vec<(u64, &str)> {
+    let mut found: Vec<(u64, &str)> = header_str(headers, header::COOKIE).unwrap_or("").split(';').filter_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        let session = match name.trim().strip_prefix(BROWSER_DEVICE_COOKIE)? {
+            "" => 0,
+            numbered => numbered.strip_prefix('_')?.parse::<u64>().ok().filter(|n| *n > 0 && numbered[1..] == n.to_string())?,
+        };
+        Some((session, value.trim()))
+    }).collect();
+    found.sort_by_key(|(session, _)| std::cmp::Reverse(*session));
+    found
+}
+
+/// The one that counts, the newest sign-in's. When it is refused, an older one opens nothing instead:
+/// a device removed under the account must not come back by the sign-in it had before.
+pub(crate) fn browser_cookie(headers: &HeaderMap) -> Option<&str> {
+    browser_cookies(headers).first().map(|(_, value)| *value)
+}
+
+pub(crate) fn browser_cookie_name(session: u64) -> String {
+    if session == 0 { BROWSER_DEVICE_COOKIE.to_string() } else { format!("{BROWSER_DEVICE_COOKIE}_{session}") }
+}
+
+pub(crate) fn browser_cookie_shaped(cookie: &str) -> bool {
+    cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+pub(crate) fn delete_browser_cookies(response: &mut Response, sessions: impl IntoIterator<Item = u64>) {
+    for session in sessions {
+        let gone = format!("{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", browser_cookie_name(session));
+        response.headers_mut().append(header::SET_COOKIE, HeaderValue::from_str(&gone).expect("a cookie name is ASCII"));
+    }
+}
+
+/// The session number of the Bearer's token, which need not be a live one.
+fn bearer_session(headers: &HeaderMap) -> Option<u64> {
+    crate::app_session::session_of(crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))?)
+}
+
+/// The sign-ins of this browser that are newer than the one the Bearer names: a sign-out leaves them,
+/// and tells the page, which knows whether one of them is the sign-in it holds now.
+pub(crate) fn newer_browsers(headers: &HeaderMap) -> Vec<u64> {
+    let Some(of) = bearer_session(headers) else { return Vec::new() };
+    browser_cookies(headers).into_iter().map(|(session, _)| session).filter(|session| *session > of).collect()
+}
+
+/// How long a device cookie lasts: as long as browsers allow.
+/// What proves that a refresh comes from the browser that handed its session to the app-server
+/// (`Login::browser_presents`). It opens nothing by itself.
+pub const HANDOFF_COOKIE: &str = "ragon_handoff";
 
 #[derive(Clone)]
 struct BrowserDevice(String);
@@ -61,6 +116,13 @@ struct BrowserDevice(String);
 /// Set by `guard` on a request it let in on the desktop app's session.
 #[derive(Clone, Copy)]
 struct AppSession;
+
+#[derive(PartialEq, Eq)]
+enum BrowserDeviceStatus {
+    Alive,
+    Refused,
+    Unavailable,
+}
 
 pub(crate) const DEVICE_COOKIE_MAX_AGE: u64 = 400 * 24 * 60 * 60;
 
@@ -118,11 +180,15 @@ pub struct Server {
     pub app_server: AppServer,
     pub chat_repos: crate::chat_repos::ChatRepos,
     owner_token: String,
+    /// Held while [`Server::primary_credential`] checks and renews this node's sign-in.
+    credential_lock: tokio::sync::Mutex<()>,
     sessions: Mutex<HashSet<String>>,
     pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
     /// The desktop app's sessions. Never in `sessions`: they are no owner session.
     pub(crate) app_sessions: crate::app_session::AppSessions,
+    /// Sessions of a messenger group's answers-only link: the websocket only, held to `answersOnly`.
+    answers_sessions: Mutex<std::collections::VecDeque<String>>,
     /// Account sign-in cookies (`ragon_browser_device`) the accounts service confirmed for the
     /// request in hand: `guard` checks each request's cookie live and records it here, so the
     /// handlers' synchronous [`Server::owner_session`] sees the same answer (hash -> when).
@@ -139,6 +205,11 @@ pub struct Server {
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
     pub public_certificate: std::sync::OnceLock<(PathBuf, String)>,
+    /// The internet page's name and its live "closed" flag (`public_wiring::Running::closed_flag`), for the
+    /// Admin page's standing notice (PW-54).
+    pub public_page: std::sync::OnceLock<(String, tokio::sync::watch::Receiver<bool>)>,
+    /// The way to the telemetry writer, while `[features] telemetry` is on.
+    pub telemetry: ragon_log::telemetry::Channel,
     #[cfg(target_os = "linux")]
     monitor_notice_reads: Arc<tokio::sync::Semaphore>,
     /// The browser sign-in and the app-server's tokens (web_login.rs).
@@ -150,11 +221,33 @@ pub struct Server {
     /// The folder of the node's CA, set by `serve` when it serves TLS: `/ragon/v1/ca.pem` answers
     /// from it (a Windows node has no gate on port 8000 that would, node_tls.rs).
     node_ca_dir: std::sync::OnceLock<PathBuf>,
+    /// The primary's door (door.rs), taken by `serve_with`.
+    #[cfg(unix)]
+    door: std::sync::Mutex<Option<tokio::net::UnixListener>>,
     /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
     /// the sidecars' ports and states at each request (node_sidecars.rs).
     node_dir: std::sync::OnceLock<PathBuf>,
+    /// The primary this machine follows, and whether it accepts only that one (primary_only.rs).
+    pub primary: Arc<crate::primary_only::Primary>,
     /// Optional override for the primary gate's `cloud-notices.json` outbox.
     cloud_notices_file: std::sync::OnceLock<PathBuf>,
+}
+
+/// Why this node has nothing to sign a call to its own primary with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoCredential {
+    /// No sign-in of the served account, or one that is over.
+    SignedOut,
+    /// The accounts service could not be asked now: it says nothing about the sign-in.
+    Unchecked,
+}
+
+/// One token this node holds, as the accounts service sees it.
+enum Credential {
+    Good(HeaderValue),
+    Refused,
+    /// Absent, a key, or another account's: nothing to renew.
+    NotOurs,
 }
 
 impl Config {
@@ -213,10 +306,12 @@ impl Server {
             app_server,
             chat_repos: crate::chat_repos::ChatRepos::new(),
             owner_token,
+            credential_lock: tokio::sync::Mutex::new(()),
             sessions: Mutex::new(HashSet::new()),
             public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
             app_sessions: crate::app_session::AppSessions::new(),
+            answers_sessions: Mutex::default(),
             verified_browsers: Mutex::new(HashMap::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
@@ -226,13 +321,18 @@ impl Server {
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
             public_certificate: Default::default(),
+            public_page: Default::default(),
+            telemetry: ragon_log::telemetry::Channel::new("web", Some(config.codex_home.join("config.toml"))),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
             admin: crate::admin::Admin::new(),
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
+            #[cfg(unix)]
+            door: std::sync::Mutex::new(None),
             node_dir: std::sync::OnceLock::new(),
+            primary: Default::default(),
             cloud_notices_file: std::sync::OnceLock::new(),
             config,
         }))
@@ -260,6 +360,14 @@ impl Server {
             Some(dir) => Some(crate::node_sidecars::forge_password_file(dir)),
             None => crate::forge::password_file(self.config.user_config.as_deref()),
         }
+    }
+
+    /// Also serves the clients of the primary's door, under `names` and the cluster's name, which is
+    /// read below `home` (door.rs).
+    #[cfg(unix)]
+    pub fn open_door(&self, listener: tokio::net::UnixListener, home: &std::path::Path, names: &[String]) {
+        self.addresses.open_door((home.to_path_buf(), crate::door::cluster_host), names);
+        *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
     /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves.
@@ -375,6 +483,54 @@ impl Server {
         (self.served_account()? == identity.user_id).then_some(identity)
     }
 
+    /// The `Authorization` value this node sends to its own primary for the account it serves
+    /// (the gate refuses a cloud create with none): the sign-in handed to the app-server, else the
+    /// home's recorded one, each only while the accounts service confirms it as a person's session
+    /// of that account. Never anything a request carries. When the service refuses what is held (an
+    /// access token lives one hour), the sign-in is renewed first, by whoever holds its refresh token:
+    /// a spent one presented again ends the whole session. One caller at a time, so a second one
+    /// finds the renewed sign-in instead of renewing it again.
+    pub(crate) async fn primary_credential(&self) -> Result<HeaderValue, NoCredential> {
+        let _one = self.credential_lock.lock().await;
+        let recorded = || crate::app_session::recorded_sign_in(&self.config.codex_home).map(|(_, token)| token);
+        let (handed, home) = (self.login.access_token(), recorded());
+        let handed_refused = match self.credential_of(handed.as_deref()).await? {
+            Credential::Good(value) => return Ok(value),
+            other => matches!(other, Credential::Refused),
+        };
+        let home_refused = match self.credential_of(home.as_deref()).await? {
+            Credential::Good(value) => return Ok(value),
+            other => matches!(other, Credential::Refused),
+        };
+        if handed_refused {
+            self.login.refresh_answer(serde_json::Value::Null).await;
+            if let Credential::Good(value) = self.credential_of(self.login.access_token().as_deref()).await? {
+                return Ok(value);
+            }
+        }
+        if home_refused && crate::app_session::renew_recorded(self).await
+            && let Credential::Good(value) = self.credential_of(recorded().as_deref()).await?
+        {
+            return Ok(value);
+        }
+        Err(NoCredential::SignedOut)
+    }
+
+    /// What the accounts service says now of a token this node holds; `Err` when it cannot be asked.
+    async fn credential_of(&self, token: Option<&str>) -> Result<Credential, NoCredential> {
+        let Some(token) = token else { return Ok(Credential::NotOurs) };
+        let Some(identity) = self.login.check(token).await.map_err(|_| NoCredential::Unchecked)? else {
+            return Ok(Credential::Refused);
+        };
+        if identity.key_name.is_some() || self.served_account().as_ref() != Some(&identity.user_id) {
+            return Ok(Credential::NotOurs);
+        }
+        Ok(HeaderValue::from_str(&format!("Bearer {token}")).map_or(Credential::NotOurs, |mut value| {
+            value.set_sensitive(true);
+            Credential::Good(value)
+        }))
+    }
+
     /// A home with no account takes the first sign-in handed over from a caller this machine
     /// already trusts (its own session or a paired device's cookie): `served-account.json` names it
     /// from then on. Before this, any account's token opened a home that named none.
@@ -395,6 +551,10 @@ impl Server {
     /// owner token counts only on `/healthz`: a sandboxed command can read the token file, so it
     /// must open nothing else (auth.rs). Which of these may open the UI pages is `guard`'s.
     pub fn authenticated(&self, path: &str, headers: &HeaderMap) -> bool {
+        // An answers-only session opens the websocket and nothing else: no file, no upload, no page.
+        if self.answers_session(headers) {
+            return path == "/ws";
+        }
         if self.owner_session(headers) || self.bridge_device(headers).is_some() {
             return true;
         }
@@ -424,11 +584,11 @@ impl Server {
         self.session_token(headers).is_some() || self.signed_in_browser(headers)
     }
 
-    /// Whether the request's `ragon_browser_device` cookie is one `guard` confirmed with the
+    /// Whether the request's account sign-in cookie (`browser_cookie`) is one `guard` confirmed with the
     /// accounts service within the last minute (it confirms every request it passes).
     pub fn signed_in_browser(&self, headers: &HeaderMap) -> bool {
         let verified = self.verified_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        auth::cookies(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE).any(|cookie| {
+        browser_cookie(headers).is_some_and(|cookie| {
             verified.get(&auth::sha256_hex(cookie)).is_some_and(|at| at.elapsed() < Duration::from_secs(60))
         })
     }
@@ -451,8 +611,13 @@ impl Server {
     /// `ragon_session` the request carries (auth::cookies).
     pub fn session_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         let sessions = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // An answers-only session is no owner session: every check of the owner's refuses it.
         auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| {
-            if sessions.contains(&auth::sha256_hex(token)) {
+            let hash = auth::sha256_hex(token);
+            if answers.contains(&hash) {
+                None
+            } else if sessions.contains(&hash) {
                 Some(token)
             } else {
                 self.public_requests.identity(token)
@@ -478,6 +643,18 @@ impl Server {
         auth::device_for_cookie(&self.config.state_dir, header_str(headers, header::COOKIE)).is_some_and(|device| device.scope == auth::Scope::Watch)
     }
 
+    /// Whether `guard` verified this request's Bearer as a phone bridge's binding key (attested by
+    /// the accounts service, for the account this node serves) on one of the bridge's own paths.
+    pub fn binding_caller(&self, headers: &HeaderMap) -> bool {
+        header_str(headers, BINDING_CALLER_HEADER).is_some_and(|value| auth::same_secret(value, binding_caller_mark()))
+    }
+
+    /// A stable id of the binding key a [`binding_caller`](Self::binding_caller) request carries.
+    pub fn binding_caller_id(&self, headers: &HeaderMap) -> String {
+        let token = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION)).unwrap_or("");
+        format!("binding:{}", auth::sha256_hex(token))
+    }
+
     /// Whether the request carries a session cookie issued with `bridge=1` (`ragon chat`).
     pub fn bridge_session(&self, headers: &HeaderMap) -> bool {
         self.session_token(headers).is_some_and(|token| {
@@ -490,7 +667,7 @@ impl Server {
 
     /// Whether the request comes from a program on this machine itself: a loopback peer, and no
     /// front in between (a front connects from loopback too). An unknown peer is not this machine.
-    fn from_this_machine(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
+    pub(crate) fn from_this_machine(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
         peer.is_some_and(|peer| peer.to_canonical().is_loopback()) && !self.through_proxy(headers)
     }
 
@@ -504,6 +681,12 @@ impl Server {
         let keys: Vec<String> = auth::cookies(header_str(headers, header::COOKIE), auth::APP_COOKIE).map(auth::sha256_hex).collect();
         // The app sends one cookie; several are not the app.
         matches!(keys.as_slice(), [key] if crate::app_session::admits(self, key).await)
+    }
+
+    /// Whether the request carries a session cookie issued with `profile=answers`.
+    pub fn answers_session(&self, headers: &HeaderMap) -> bool {
+        let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).any(|token| answers.contains(&auth::sha256_hex(token)))
     }
 
     /// Whether the caller is a phone bridge: a `bridge=1` session (`ragon chat`) or a Signal bridge device.
@@ -587,28 +770,84 @@ impl Server {
 
     /// Check the opaque cookie against the current account and its live device session.
     pub(crate) async fn browser_device_alive(&self, cookie: &str) -> bool {
-        let Some(account) = self.served_account() else { return false };
-        if cookie.len() != 43 || !cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
-            return false;
+        self.browser_device_status(cookie).await == BrowserDeviceStatus::Alive
+    }
+
+    async fn browser_device_status(&self, cookie: &str) -> BrowserDeviceStatus {
+        use BrowserDeviceStatus::{Alive, Refused, Unavailable};
+        let Some(account) = self.served_account() else { return Refused };
+        if !browser_cookie_shaped(cookie) {
+            return Refused;
         }
-        let alive = matches!(self.login.as_user("POST", "/oauth/browser/session", cookie, None).await,
-            Ok((200, body)) if body["user_id"].as_str() == Some(account.as_str()));
+        let status = match self.login.as_user("POST", "/oauth/browser/session", cookie, None).await {
+            Ok((200, body)) if body["user_id"].as_str() == Some(account.as_str()) => Alive,
+            Ok((200 | 401 | 403, _)) => Refused,
+            _ => Unavailable,
+        };
         let mut verified = self.verified_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         verified.retain(|_, at| at.elapsed() < Duration::from_secs(60));
-        if alive {
+        if status == Alive {
             verified.insert(auth::sha256_hex(cookie), std::time::Instant::now());
         } else {
             verified.remove(&auth::sha256_hex(cookie));
         }
-        alive
+        status
     }
 
-    pub(crate) fn attach_login(&self, headers: &HeaderMap, token: &str, refresh: &str, identity: crate::web_login::Identity) -> usize {
-        if auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE).is_some() {
-            // The browser owns this refresh token. Keep it out of the node-wide handoff.
-            return 0;
+    /// Who hands a session over with `token`: only the account this `ragon web` serves, or the first one
+    /// it may claim. Another account's session would make the owner's agent run as that account.
+    pub(crate) async fn handing_over(&self, headers: &HeaderMap, token: &str) -> Result<crate::web_login::Identity, HandOverRefusal> {
+        let identity = self.login.check(token).await.map_err(HandOverRefusal::Unavailable)?.ok_or(HandOverRefusal::InvalidToken)?;
+        if self.served_account().as_ref() == Some(&identity.user_id) || self.claim_account(headers, &identity) {
+            Ok(identity)
+        } else {
+            Err(HandOverRefusal::WrongAccount)
         }
-        self.login.set_session(token, refresh, identity)
+    }
+
+    /// Whether the Bearer is a good token of the account served. Err: it could not be checked now.
+    pub(crate) async fn known_bearer(&self, headers: &HeaderMap) -> Result<bool, String> {
+        let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION)) else { return Ok(false) };
+        Ok(self.login.check(token).await?.is_some_and(|identity| self.served_account() == Some(identity.user_id)))
+    }
+
+    /// Hands a checked session to the app-servers. None when someone signed in or out since `mark`
+    /// (`Login::mark`, taken before the check), or this session was signed out or replaced: the session stays as that left it. Otherwise how many
+    /// app-servers were told, and the cookie to set in the browser that gave the session.
+    pub(crate) fn attach_login(&self, mark: u64, headers: &HeaderMap, extensions: &axum::http::Extensions, token: &str, refresh: &str, identity: crate::web_login::Identity) -> Option<(usize, Option<HeaderValue>)> {
+        if browser_cookie(headers).is_some() {
+            // The browser owns this refresh token. Keep it out of the node-wide handoff.
+            return Some((0, None));
+        }
+        let secret = auth::random_hex(32);
+        let had = auth::cookie(header_str(headers, header::COOKIE), HANDOFF_COOKIE);
+        let told = self.login.set_session_since(mark, token, refresh, identity, &secret, had)?;
+        let secure = self.secure_cookie(headers, extensions);
+        let cookie = format!("{HANDOFF_COOKIE}={secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}{secure}");
+        let mut cookie = HeaderValue::from_str(&cookie).expect("a generated cookie is ASCII");
+        cookie.set_sensitive(true);
+        Some((told, Some(cookie)))
+    }
+
+    /// Takes the browser cookie out of a new token set, so that no page ever reads it, and makes the
+    /// `Set-Cookie` that opens the web page with it. None when the set has none. Err when the set names
+    /// no session: without its number the cookie could not be told from another sign-in's.
+    pub(crate) fn take_browser_cookie(&self, set: &mut serde_json::Value, headers: &HeaderMap, extensions: &axum::http::Extensions) -> Result<Option<HeaderValue>, ()> {
+        let cookie = set.as_object_mut().and_then(|set| set.remove("browser_cookie"));
+        let Some(cookie) = cookie.as_ref().and_then(serde_json::Value::as_str).filter(|cookie| browser_cookie_shaped(cookie)) else { return Ok(None) };
+        let session = set.get("access_token").and_then(serde_json::Value::as_str).and_then(crate::app_session::session_of);
+        let session = session.filter(|session| *session > 0).ok_or(())?;
+        let secure = self.secure_cookie(headers, extensions);
+        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}{secure}", browser_cookie_name(session));
+        let mut value = HeaderValue::from_str(&value).map_err(|_| ())?;
+        value.set_sensitive(true);
+        Ok(Some(value))
+    }
+
+    /// The attribute that keeps a cookie on HTTPS, for a request that came over it.
+    pub(crate) fn secure_cookie(&self, headers: &HeaderMap, extensions: &axum::http::Extensions) -> &'static str {
+        let tls = extensions.get::<axum::extract::ConnectInfo<crate::tls::Peer>>().is_some_and(|peer| peer.0.tls);
+        if tls || self.public_host(header_str(headers, header::HOST)) { "; Secure" } else { "" }
     }
 
     /// `sign_in_peer` as the socket address `account::forward` names to the accounts service; the
@@ -625,8 +864,22 @@ impl Server {
     }
 
     pub(crate) fn new_session_with(&self, bridge: bool) -> String {
+        self.new_session_as(bridge, false)
+    }
+
+    /// A session; an answers-only one is never a bridge session, so the routes a bridge may reach are shut to it.
+    fn new_session_as(&self, bridge: bool, answers: bool) -> String {
         let token = auth::random_hex(32);
+        let token = if answers { format!("answers-{token}") } else { token };
         let hash = auth::sha256_hex(&token);
+        if answers {
+            let mut grants = self.answers_sessions.lock().unwrap_or_else(|p| p.into_inner());
+            if grants.len() >= 128 {
+                grants.pop_front();
+            }
+            grants.push_back(hash);
+            return token;
+        }
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash.clone());
         if bridge {
             self.bridge_sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash);
@@ -716,6 +969,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/assets/{*path}", get(asset))
         .route("/bridge.js", get(bridge_js))
         .route("/ws", get(websocket))
+        .route("/ws/answers", get(answers_websocket))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
         .route("/api/projects/folder", post(project_folder).delete(project_folder_remove))
         .route("/api/projects/own", get(project_own))
@@ -750,6 +1004,10 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/forge", any(forge_proxy))
         .route("/forge/", any(forge_proxy))
         .route("/forge/{*path}", any(forge_proxy).layer(DefaultBodyLimit::disable()))
+        .route("/phone", get(phone_page))
+        .route("/phone.js", get(phone_js))
+        .route("/api/phone/route", get(phone_route))
+        .route("/api/phone/cloud-task", post(phone_cloud_task))
         .route("/login", get(login))
         .route("/signin", get(signin_page))
         .route("/signin.js", get(signin_js))
@@ -776,12 +1034,15 @@ pub fn router(server: Arc<Server>) -> Router {
         .merge(crate::chat_repos::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
+        .layer(axum::middleware::from_fn_with_state(server.clone(), crate::primary_only::before_routes))
         .with_state(server)
 }
 
 /// What every request passes first: the `Host` it names, its `Origin` when it changes something
 /// or opens the bridge, and a credential everywhere but the three pages that hand one out.
 async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Next) -> Response {
+    // Only this guard may say a request came with a verified phone-bridge binding key.
+    request.headers_mut().remove(BINDING_CALLER_HEADER);
     let headers = request.headers();
     if !server.addresses.host_ok(header_str(headers, header::HOST)) {
         return secured(page_refusal(StatusCode::MISDIRECTED_REQUEST, headers, request.uri().path(), "This server does not answer to that name.\n"));
@@ -794,9 +1055,13 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // An account sign-in cookie is checked with the accounts service first, on every request, so
     // a device removed under the account, a removed account or a session unused for 30 days opens
     // nothing from its next request on; `owner_session` below sees this answer.
-    let browser = match auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE) {
-        Some(cookie) => server.browser_device_alive(cookie).await.then(|| BrowserDevice(cookie.to_owned())),
-        None => None,
+    let (browser, browser_unavailable) = match browser_cookie(headers) {
+        Some(cookie) => match server.browser_device_status(cookie).await {
+            BrowserDeviceStatus::Alive => (Some(BrowserDevice(cookie.to_owned())), false),
+            BrowserDeviceStatus::Refused => (None, false),
+            BrowserDeviceStatus::Unavailable => (None, true),
+        },
+        None => (None, false),
     };
     let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
     // A `watch` device changes nothing (SYNC §5.1, O4): every request but a read is refused here,
@@ -836,7 +1101,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // socket: 403, not the sign-in page's 401, so the bridge stops retrying and tells its chat
     // once. A failed lookup, an unknown or revoked key and a person's JWT of another account keep
     // the 401.
-    if (matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
+    if (matches!(path, "/ws" | "/ws/answers" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
@@ -845,10 +1110,13 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         match server.served_account() {
             Some(served) if served == identity.user_id => {
                 if !bridge_call || identity.is_binding() {
+                    if bridge_call && let Ok(value) = HeaderValue::from_str(binding_caller_mark()) {
+                        request.headers_mut().insert(BINDING_CALLER_HEADER, value);
+                    }
                     return secured(next.run(request).await);
                 }
             }
-            Some(_) if path == "/ws" && identity.is_binding() => {
+            Some(_) if matches!(path, "/ws" | "/ws/answers") && identity.is_binding() => {
                 return secured(json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })));
             }
             _ => {}
@@ -862,7 +1130,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.
     // Nothing here hands a browser a way in but the account sign-in (`/api/auth/login`): `/login`
     // mints only a phone bridge's session, which opens no page of the UI below, and the desktop
-    // app's, which opens `app_call`'s routes alone.
+    // app's, which opens the routes of `app_call` and `app_run_call` alone.
     let public = matches!(
         path,
         "/login" | "/pair.css" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
@@ -871,11 +1139,41 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // A person's browser gets the UI only with an account sign-in. A bridge's session or a Signal
     // bridge's device cookie is a program's credential: it keeps its routes, never a page.
     let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
-    let app = app_call(request.method(), path) && server.app_session(peer, headers).await;
+    let app_route = app_call(request.method(), path)
+        || (app_run_call(request.method(), path) && crate::app_session::scheduled_view_on(&server.config.codex_home));
+    let app = app_route && server.app_session(peer, headers).await;
     let refused = !public
         && !app
         && (!server.authenticated(path, headers) || (ui_page(path) && server.machine_credential_only(headers)));
     if refused {
+        // The authorization page is HTTPS and the registered Forge callback can be HTTP.
+        // Establish a document at the callback origin before trying its Strict browser cookie.
+        // This response never reaches Forgejo. The second request goes through the same guard.
+        if path == crate::forge::OAUTH_CALLBACK && request.method() == Method::GET
+            && header_str(headers, header::ACCEPT).is_some_and(|accept| accept.contains("text/html"))
+        {
+            const RESUME: &str = r"<!doctype html>
+<meta charset=utf-8>
+<title>Forge sign-in</title>
+<p>Sign in to Ragon in this browser before returning to Forge.</p>
+<script>
+const state = new URLSearchParams(location.search).get('state');
+if (state && sessionStorage.getItem('ragon-forge-return') !== state) {
+    sessionStorage.setItem('ragon-forge-return', state);
+    location.replace(location.pathname + location.search);
+}
+</script>";
+            let mut response = html(StatusCode::UNAUTHORIZED, RESUME);
+            // The script asks for the same address once more, now from this origin, so the browser adds
+            // the cookie. The address must not differ by a fragment alone: that would move within this
+            // page and send nothing. The tab remembers the `state` it retried, so a browser that is not
+            // signed in stays here instead of looping.
+            // The hash permits only the fixed script in RESUME. Callback parameters stay in the URL.
+            response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+                "default-src 'none'; script-src 'sha256-oAmQD761XsyKSVgtxVz0gVeZ976Ls4SN7colDlbdFFs='; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+            ));
+            return secured(response);
+        }
         // A browser paired before sign-in replaced pairing carries a device cookie that opens
         // nothing now: the sign-in page says why, once, and the cookie is cleared.
         let paired_before = auth::cookie(header_str(headers, header::COOKIE), auth::DEVICE_COOKIE).is_some()
@@ -883,6 +1181,9 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         let mut response = if path == "/" || path == "/index.html" {
             let offered = server.served_account().is_some() && !server.config.accounts_addr.is_empty();
             html_localized(StatusCode::UNAUTHORIZED, &assets::locked_page(server.front_host_ok(headers), offered, paired_before, headers))
+        } else if path == "/ragon/v1/users/me" && browser_unavailable {
+            // The profile request lost its browser authorization before the Bearer could be checked.
+            json_response(StatusCode::UNAUTHORIZED, json!({ "error": { "code": "accounts_unavailable" } }))
         } else {
             page_refusal(StatusCode::UNAUTHORIZED, headers, path, SIGN_IN_FIRST)
         };
@@ -942,11 +1243,40 @@ pub const APP_OTHER_ACCOUNT: &str = "Sign in to the app with the account this ma
 /// What a valid credential of another account gets (AUTH §14.6).
 pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
 
+/// Why a hand-over sets no session (`Server::handing_over`). `Unavailable` says nothing about the token:
+/// the browser keeps its session and asks again.
+pub(crate) enum HandOverRefusal {
+    WrongAccount,
+    InvalidToken,
+    Unavailable(String),
+}
+
+/// What a hand-over gets when someone signed in or out while its token was checked.
+pub(crate) const SESSION_CHANGED: &str = "The session changed while it was handed over: try again.";
+
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
 /// Signal and chat bridges ask `ragon web` besides their turns (signal/src/agent.rs,
 /// signal/src/serve.rs, chat/src/hub.rs). Run actions (`/api/automations/runs/…`) stay closed.
 pub fn bridge_only_path(path: &str) -> bool {
-    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/")
+    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION | BRIDGE_REPO_PATHS_CURRENT | BRIDGE_REPO_PATHS_STATE | BRIDGE_REPO_PATHS_PUSH | BRIDGE_REPO_PATHS_MERGE)
+        || path.starts_with("/api/night/")
+}
+
+/// The checkout calls behind the chat's `/push` and `/merge` (hub.rs `repo_confirm`,
+/// `repo_confirmed`): a binding key opens these four and no other `/api/repos/` route.
+const BRIDGE_REPO_PATHS_CURRENT: &str = "/api/repos/current";
+const BRIDGE_REPO_PATHS_STATE: &str = "/api/repos/state";
+const BRIDGE_REPO_PATHS_PUSH: &str = "/api/repos/push";
+const BRIDGE_REPO_PATHS_MERGE: &str = "/api/repos/merge";
+
+/// The header only `guard` sets, to a per-process secret, on a request whose Bearer is a binding
+/// key the accounts service attested for the account this `ragon web` serves. A client's own copy
+/// is removed first.
+const BINDING_CALLER_HEADER: header::HeaderName = header::HeaderName::from_static("x-ragon-binding-caller");
+
+fn binding_caller_mark() -> &'static str {
+    static MARK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MARK.get_or_init(|| auth::random_hex(16))
 }
 
 fn valid_bridge_automation_id(id: &str) -> bool {
@@ -982,8 +1312,9 @@ fn bridge_automations_route(method: &Method, path: &str) -> bool {
     }
 }
 
-/// Everything the desktop app's session opens (desktop/electron/src/automations.ts
+/// What the desktop app's session always opens (desktop/electron/src/automations.ts
 /// `allowedRoute`, monitor.ts): the automations list and its edits, and the node monitor's state.
+/// With `[features] scheduled_view` on it opens [`app_run_call`]'s routes as well.
 fn app_call(method: &Method, path: &str) -> bool {
     match path {
         "/api/automations" => matches!(*method, Method::GET | Method::POST),
@@ -992,6 +1323,26 @@ fn app_call(method: &Method, path: &str) -> bool {
             matches!(*method, Method::PATCH | Method::DELETE)
                 && path.strip_prefix("/api/automations/").is_some_and(valid_bridge_automation_id)
         }
+    }
+}
+
+/// What the desktop app's session opens besides while `[features] scheduled_view` is on
+/// (desktop/electron/src/automations.ts `WEB_ROUTES`): the runs, their reports, marks, diff, Apply
+/// and Discard, "Run now", and the automations of a paired machine.
+fn app_run_call(method: &Method, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/automations/") else { return false };
+    let parts: Vec<&str> = rest.split('/').collect();
+    match (method, parts.as_slice()) {
+        (&Method::GET, ["runs" | "reports"]) => true,
+        (&Method::GET, ["runs", run, "diff"]) => valid_bridge_automation_id(run),
+        (&Method::POST, ["runs", run, "read" | "archive" | "pin" | "apply" | "discard"]) => valid_bridge_automation_id(run),
+        (&Method::POST, [id, "run"]) => *id != "owners" && valid_bridge_automation_id(id),
+        (&Method::POST, ["owners", segment, "entries"]) => crate::automations::valid_owner_segment(segment),
+        (&Method::PATCH | &Method::DELETE, ["owners", segment, "entries", id])
+        | (&Method::POST, ["owners", segment, "entries", id, "run"]) => {
+            crate::automations::valid_owner_segment(segment) && valid_bridge_automation_id(id)
+        }
+        _ => false,
     }
 }
 
@@ -1091,6 +1442,84 @@ async fn bridge_js() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::BRIDGE_JS).into_response()
 }
 
+/// The phone page's checks, run in the handler as well as in `guard`: the page's own switch, off
+/// by default, before anything is served or a primary is asked; then the credential on every
+/// route, the internet route only when switched on, a watch device never changing anything.
+fn phone_check(server: &Server, path: &str, headers: &HeaderMap, from_public: bool, changes: bool) -> Result<crate::phone::Route, Response> {
+    if !crate::phone::page_on(&server.config.state_dir) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    let route = if from_public {
+        crate::phone::Route::Internet
+    } else {
+        let overlay = server.public_host(header_str(headers, header::HOST));
+        crate::phone::route_of(
+            crate::phone::host_of(headers),
+            overlay,
+            server.through_proxy(headers) && !overlay,
+        )
+    };
+    let signed_in = server.authenticated(path, headers) && !server.machine_credential_only(headers);
+    let internet = crate::phone::internet_on(&server.config.state_dir);
+    crate::phone::decide(route, signed_in, server.watch_device(headers), internet, changes).map_err(|refusal| {
+        secured(json_response(StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::FORBIDDEN), json!({ "error": refusal.sentence() })))
+    })?;
+    Ok(route)
+}
+
+async fn phone_page(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/phone", &headers, from_public.is_some(), false) {
+        Ok(_) => html(StatusCode::OK, crate::phone::PHONE_HTML),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_js(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/phone.js", &headers, from_public.is_some(), false) {
+        Ok(_) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_JS).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/api/phone/route", &headers, from_public.is_some(), false) {
+        Ok(route) => json_response(StatusCode::OK, json!({ "route": route.name(), "risk": crate::phone::risk_for(route) })),
+        Err(refused) => refused,
+    }
+}
+
+/// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
+/// made on loopback with the page's own fields only and the node's own credential for the account it
+/// serves; the page's credential is not passed on.
+async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, body: axum::body::Body) -> Response {
+    if let Err(refused) = phone_check(&server, "/api/phone/cloud-task", &headers, from_public.is_some(), true) {
+        return refused;
+    }
+    let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
+    let Some(authority) = crate::phone::cloud_primary(&server.config.state_dir, server.config.accounts_url.as_deref()) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "The gate for cloud tasks is not on this machine. Set its address on this machine with `ragon web phone on --primary 127.0.0.1:PORT`.");
+    };
+    let Ok(body) = axum::body::to_bytes(body, crate::phone::PROMPT_MAX + 1024).await else {
+        return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
+    };
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return fail(StatusCode::BAD_REQUEST, "Not JSON.");
+    };
+    let payload = match crate::phone::cloud_task_body(&input) {
+        Ok(payload) => payload,
+        Err(why) => return fail(StatusCode::BAD_REQUEST, why),
+    };
+    let credential = match server.primary_credential().await {
+        Ok(credential) => credential,
+        Err(NoCredential::SignedOut) => return fail(StatusCode::SERVICE_UNAVAILABLE, "This node is not signed in for cloud tasks. Run `ragon login` on it."),
+        Err(NoCredential::Unchecked) => return fail(StatusCode::SERVICE_UNAVAILABLE, "The node's sign-in could not be checked now. Try again in a moment."),
+    };
+    match crate::phone::post_to_primary(&authority, credential, &payload).await {
+        Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
+        Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
+    }
+}
+
 async fn pair_css() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/css; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=300")], assets::PAIR_CSS).into_response()
 }
@@ -1160,12 +1589,16 @@ async fn read_monitor_notices(server: &Server, after: i64, recipient: String) ->
                 .and_then(|p| p.parent()?.parent()?.parent())
                 .or_else(|| server.config.codex_home.parent());
             if let Some(alert_settings) = alert_home.and_then(crate::admin::alerts::Settings::load_from_home) {
-                let now_min = ((now_secs() / 60) % 1440) as u32;
+                let now = now_secs();
+                let now_min = ((now / 60) % 1440) as u32;
                 batch.notices.retain(|notice| {
-                    notice
-                        .events
-                        .iter()
-                        .any(|ev| alert_settings.allows_component(&ev.component, now_min))
+                    notice.events.iter().any(|ev| match ev.repair {
+                        Some(urgency) => {
+                            let urgent = urgency == ragon_node_monitor::fleet_alerts::Urgency::Now;
+                            alert_settings.allows_repair(urgent, notice.ts, now as i64)
+                        }
+                        None => alert_settings.allows_component(&ev.component, now_min),
+                    })
                 });
             }
             let heartbeat_age_secs = last_sample.map(|ts| now_secs().saturating_sub(ts));
@@ -1243,13 +1676,17 @@ async fn forge_status(State(server): State<Arc<Server>>, headers: HeaderMap) -> 
     json_response(StatusCode::OK, json!({ "available": available, "control": control, "path": "/forge/" }))
 }
 
-/// `/forge/`: the node's forge, signed in for this machine's session and `control` devices.
+/// `/forge/`: the node's forge, signed in as its owner. An account browser that signed in on the
+/// forge's own page keeps that Forgejo session instead.
 async fn forge_proxy(State(server): State<Arc<Server>>, request: Request) -> Response {
     let git = crate::forge::is_git(request.uri().path());
     if !git && !crate::forge::may_sign_in(&server.config.state_dir, server.owner_session(request.headers()), request.headers()) {
         return crate::forge::watch_only();
     }
-    server.forge.handle(server.forge_url().as_deref(), server.forge_password_file().as_deref(), request).await
+    let browser_device = request.extensions().get::<BrowserDevice>().map(|device| device.0.clone());
+    server.forge.handle(
+        server.forge_url().as_deref(), server.forge_password_file().as_deref(), browser_device.as_deref(), request,
+    ).await
 }
 
 async fn not_found(headers: HeaderMap) -> Response {
@@ -1436,9 +1873,23 @@ async fn telegram_pairing_removed() -> Response {
 /// gate's on port 8000; 404 while the server serves no TLS of the node's own.
 async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
-        Some(pem) => ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response(),
+        Some(pem) => {
+            let mut response = ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response();
+            let lan = !server.config.lan_names.is_empty();
+            if let Some(value) = lan_origin(&crate::cli::node_label(), lan, server.config.port).and_then(|origin| origin.parse().ok()) {
+                response.headers_mut().insert("x-ragon-lan-web", value);
+            }
+            response
+        }
         None => page_refusal(StatusCode::NOT_FOUND, &headers, "/ragon/v1/ca.pem", "This server has no node certificate.\n"),
     }
+}
+
+/// The node's own web address on its network, which the certificate `node_ca` serves covers, for the
+/// lines Admin shows (OP21): the page's address may be a relay's or a forward's. None without `--lan`
+/// or a host name.
+fn lan_origin(label: &str, lan: bool, port: u16) -> Option<String> {
+    (lan && label != "ragon-node").then(|| format!("https://{label}.local:{port}"))
 }
 
 async fn healthz(State(server): State<Arc<Server>>) -> Response {
@@ -1455,11 +1906,40 @@ fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
     })
 }
 
+/// The largest message a socket takes: 64 MiB, 64 KiB for an answers-only link (short text only),
+/// and never more than an internet session's own limit.
+fn socket_message_max(answers: bool, public: Option<usize>) -> usize {
+    let own = if answers { 64 << 10 } else { 64 << 20 };
+    public.map_or(own, |public| own.min(public))
+}
+
+/// The websocket of a phone bridge that asks for less: whatever its credential opens on `/ws`, this
+/// socket is held to the answers-only profile (GR-9), for a question of someone in a messenger group
+/// who is not a named member. The Signal bridge needs it: it runs as its own system account and
+/// cannot make the sign-in code of `profile=answers`. A path of its own, so that an older `ragon web`
+/// answers 404 and never opens a wider socket. For phone bridges only, never from the internet.
+async fn answers_websocket(
+    state: State<Arc<Server>>,
+    from_public: Option<axum::Extension<crate::public::FromPublic>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if from_public.is_some() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), headers, upgrade).await
+}
+
+/// Marks an upgrade that [`answers_websocket`] narrows.
+#[derive(Clone, Copy)]
+struct AnswersOnly;
+
 async fn websocket(
     State(server): State<Arc<Server>>,
     browser: Option<axum::Extension<BrowserDevice>>,
     from_public: Option<axum::Extension<crate::public::FromPublic>>,
     public: Option<axum::Extension<crate::public::PublicSocketSlot>>,
+    narrowed: Option<axum::Extension<AnswersOnly>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -1482,13 +1962,21 @@ async fn websocket(
         Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
         _ => false,
     };
-    let bridge = server.is_bridge_caller(&headers) || binding;
+    let answers = narrowed.is_some() || server.answers_session(&headers);
+    if !answers && auth::cookies(header_str(&headers, header::COOKIE), auth::SESSION_COOKIE)
+        .any(|token| token.starts_with("answers-"))
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let bridge = server.is_bridge_caller(&headers) || binding || answers;
+    if narrowed.is_some() && !server.is_bridge_caller(&headers) && !binding {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let watch = server.watch_device(&headers);
-    let upgrade = match &public {
-        Some(hold) => upgrade.max_message_size(hold.message_max).max_frame_size(hold.message_max),
-        None => upgrade.max_message_size(64 << 20),
-    };
-    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, watch, public))
+    let limit = socket_message_max(answers, public.as_ref().map(|hold| hold.message_max));
+    let upgrade = upgrade.max_message_size(limit);
+    let upgrade = if public.is_some() || answers { upgrade.max_frame_size(limit) } else { upgrade };
+    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, answers, watch, public))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs
@@ -1505,6 +1993,11 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     };
     if !ask::valid_thread_id(thread) {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "not a thread id" }));
+    }
+    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    let desk = crate::desk_phone::checked_thread(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref());
+    if desk.is_err() {
+        return json_response(StatusCode::OK, json!({"level":"on", "thread":thread}));
     }
     let folder = ask::folder_of(&server.ask_root(), thread).or_else(|| crate::chat_repos::repo_thread_cwd(&server.config.codex_home, thread).map(PathBuf::from));
     let on = thread_airgapped_on(Some(thread), folder.as_deref()) || user_airgap_level().level == ragon_airgapped::Level::On;
@@ -1569,11 +2062,24 @@ async fn chat_settings(State(server): State<Arc<Server>>) -> Response {
 /// bridge to offer back (ask_files.rs).
 async fn ask_files(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
     let thread = query.get("thread").map(String::as_str).unwrap_or_default();
+    let since = query.get("since").and_then(|s| crate::ascii_uint::<u64>(s)).unwrap_or(0);
+    if let Some(folder) = desk_thread_folder(&server, thread) {
+        // A desk thread's files leave the machine only with the air gap off for it as well.
+        if crate::desk_phone::sealed(Some(thread), &folder) {
+            return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
+        }
+        return json_response(StatusCode::OK, json!({ "files": crate::desk_phone::changed_since(&folder, since) }));
+    }
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let since = query.get("since").and_then(|s| crate::ascii_uint::<u64>(s)).unwrap_or(0);
     json_response(StatusCode::OK, json!({ "files": crate::ask_files::changed_since(&folder, since) }))
+}
+
+/// The folder of a desk thread from a phone, while it is still the folder the user chose (desk_phone.rs).
+fn desk_thread_folder(server: &Server, thread: &str) -> Option<PathBuf> {
+    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    crate::desk_phone::folder_of(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref())
 }
 
 /// One file of an Ask thread's folder (`?thread=<id>&name=<relative name>`), never at a user-level
@@ -1583,10 +2089,22 @@ async fn ask_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap
         return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
     }
     let thread = query.get("thread").map(String::as_str).unwrap_or_default();
+    let name = query.get("name").map(String::as_str).unwrap_or_default();
+    if let Some(folder) = desk_thread_folder(&server, thread) {
+        if crate::desk_phone::sealed(Some(thread), &folder) {
+            return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
+        }
+        // DW2's send check, run on the blocking pool: it opens and reads the file once.
+        let name = name.to_string();
+        return match tokio::task::spawn_blocking(move || crate::desk_phone::file_of(&folder, &name)).await {
+            Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+            Ok(Err(error)) => json_response(StatusCode::NOT_FOUND, json!({ "error": error })),
+            Err(_) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "the file could not be read" })),
+        };
+    }
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let name = query.get("name").map(String::as_str).unwrap_or_default();
     let Some(path) = crate::ask_files::file_in(&folder, name) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "no such file in the thread's folder" }));
     };
@@ -1697,10 +2215,15 @@ async fn automations_route(
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "authentication required" }));
     };
 
-    let query: HashMap<String, String> = uri
+    let mut query: HashMap<String, String> = uri
         .query()
         .map(form_urlencoded_pairs)
         .unwrap_or_default();
+    // `desktop=1` asks for the whole report of a run. A phone bridge gets the summary its automation
+    // allows, whatever its request says (AU-2).
+    if caller.is_bridge() || server.is_bridge_caller(&headers) {
+        query.remove("desktop");
+    }
     let method_str = method.as_str().to_owned();
     let path_str = uri.path().to_owned();
     let machine = server.automations.machine().map(str::to_owned);
@@ -1873,7 +2396,8 @@ async fn login(
     if !valid {
         return html_localized(StatusCode::UNAUTHORIZED, &access_i18n::localize(assets::LOGIN_FAILED_HTML, &headers));
     }
-    let token = server.new_session_with(true);
+    let answers = query.get("profile").map(String::as_str) == Some("answers");
+    let token = server.new_session_as(true, answers);
     redirect_with_cookie(format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", auth::SESSION_COOKIE))
 }
 
@@ -1946,69 +2470,112 @@ fn limited(answer: Result<(u16, serde_json::Value, Option<String>), String>) -> 
     }
 }
 
-async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes) -> Response {
+async fn auth_refresh(State(server): State<Arc<Server>>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
     let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
     let Some(refresh) = field(&body, "refresh_token") else {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_request", "error_description": "refresh_token is required." }));
     };
-    let sent = server.login.current_refresh(refresh);
+    let renewal = server.login.browser_presents(refresh, auth::cookie(header_str(&headers, header::COOKIE), HANDOFF_COOKIE));
+    let sent = renewal.as_ref().map_or(refresh, |renewal| renewal.token()).to_string();
     let fields = [("grant_type", "refresh_token"), ("refresh_token", sent.as_str()), ("client_id", crate::web_login::CLIENT_ID)];
-    let answer = server.login.token(&fields).await;
-    if let Ok((200, body)) = &answer {
-        server.login.browser_answered(refresh, body);
+    match server.login.token(&fields).await {
+        Ok((status, body)) => forwarded(Ok(server.login.browser_answered(renewal, status, body).await)),
+        Err(reason) => forwarded(Err(reason)),
     }
-    forwarded(answer)
 }
 
 fn forwarded(answer: Result<(u16, serde_json::Value), String>) -> Response {
     match answer {
         Ok((status, body)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
-        // The relay's refusal shape (account.rs), so the page says it in the reader's language.
-        Err(reason) => json_response(
-            StatusCode::BAD_GATEWAY,
-            json!({ "error": { "code": "accounts_unavailable", "reason": "unreachable", "message": reason } }),
-        ),
+        Err(reason) => json_response(StatusCode::BAD_GATEWAY, crate::web_login::unavailable(&reason)),
     }
 }
 
 /// The page hands its session over (after sign-in and after each refresh): the app-server works
 /// under it from now on. The access token must be one the accounts service accepts.
-async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
+async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, extensions: axum::http::Extensions, raw: axum::body::Bytes) -> Response {
     let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
     let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
     };
-    // Only the account this `ragon web` serves hands its tokens to the app-server: another account's
-    // session would make the owner's agent run as that account.
-    let identity = match server.verify_served(token).await {
-        Some(identity) => identity,
-        None => match server.login.verify(token).await {
-            Some(identity) if server.claim_account(&headers, &identity) => identity,
-            Some(_) => return json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })),
-            None => return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" })),
-        },
+    let mark = server.login.mark();
+    let identity = match server.handing_over(&headers, token).await {
+        Ok(identity) => identity,
+        Err(HandOverRefusal::WrongAccount) => return json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })),
+        Err(HandOverRefusal::InvalidToken) => return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" })),
+        Err(HandOverRefusal::Unavailable(reason)) => return forwarded(Err(reason)),
     };
     let refresh = field(&body, "refresh_token").unwrap_or_default();
-    let told = server.attach_login(&headers, token, refresh, identity.clone());
-    json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }))
+    let Some((told, cookie)) = server.attach_login(mark, &headers, &extensions, token, refresh, identity.clone()) else {
+        return json_response(StatusCode::CONFLICT, json!({ "error": "session_changed", "error_description": SESSION_CHANGED }));
+    };
+    let mut response = json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }));
+    if let Some(cookie) = cookie {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    response
 }
 
-/// End only the account session bound to this cookie, even after its access token expires.
-pub(crate) async fn browser_logout(server: &Server, headers: &HeaderMap) -> Option<Response> {
-    let cookie = auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE)?;
-    let status = if cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
-        match server.login.as_user("DELETE", "/oauth/browser/session", cookie, None).await {
-            Ok((200 | 401, _)) => StatusCode::OK,
-            _ => StatusCode::BAD_GATEWAY,
-        }
-    } else {
-        StatusCode::OK
-    };
-    let mut response = json_response(status, json!({ "ok": status.is_success(), "state": if status.is_success() { "signed_out" } else { "unavailable" } }));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if status.is_success() {
-        response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("ragon_browser_device=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"));
+/// Ends the account sign-ins of this browser that `chosen` picks at the accounts service, each by its own
+/// cookie, even after its access token expired. Returns those that are over, whose cookies the answer
+/// deletes, and whether that is all of them.
+async fn end_browsers(server: &Server, headers: &HeaderMap, chosen: impl Fn(u64) -> bool) -> (Vec<u64>, bool) {
+    let (mut over, mut all) = (Vec::new(), true);
+    for (session, cookie) in browser_cookies(headers).into_iter().filter(|(session, _)| chosen(*session)) {
+        let ended = !browser_cookie_shaped(cookie)
+            || matches!(server.login.as_user("DELETE", "/oauth/browser/session", cookie, None).await, Ok((200 | 401, _)));
+        if ended { over.push(session) } else { all = false }
     }
+    (over, all)
+}
+
+/// A sign-out: ends the browser sign-in the Bearer names with the older ones of this browser (all of them
+/// without a Bearer), and the session the node holds for it. Both are done before the answer, whichever
+/// of them the request brings. Ok(false): nothing was ended. Err: something is left, and what a next try
+/// could no longer end, because the sign-in that names it is over, is ended all the same. The answer deletes the cookies of `.1`, each
+/// by its own name, so it takes no other sign-in's, whenever it arrives.
+pub(crate) async fn sign_out(server: &Server, headers: &HeaderMap) -> (Result<bool, String>, Vec<u64>) {
+    let of = bearer_session(headers);
+    // First whose token it is: afterwards the service no longer knows it.
+    let known = match server.known_bearer(headers).await {
+        Ok(known) => known,
+        Err(reason) => return (Err(reason), Vec::new()),
+    };
+    let (over, all) = end_browsers(server, headers, |session| of.is_none_or(|of| session <= of)).await;
+    let own = of.map_or(!over.is_empty(), |of| over.contains(&of));
+    let had = auth::cookie(header_str(headers, header::COOKIE), HANDOFF_COOKIE);
+    match crate::web_login::bearer(header_str(headers, header::AUTHORIZATION)) {
+        Some(token) if known && (all || own) => server.login.sign_out(token, had),
+        // The token ran out, and a cookie's number is only what the client says: the hand-over's own
+        // cookie tells what this browser brought.
+        _ if own => server.login.leave(of, had),
+        _ => {}
+    }
+    (if all { Ok(known || own) } else { Err("The accounts service could not be reached.".into()) }, over)
+}
+
+/// The sign-in pages name here the sign-ins to end that another one of this browser overtook before they
+/// were stored: their numbers, separated by commas. Nobody ever used them.
+pub(crate) const OVERTAKEN_HEADER: &str = "admin-overtaken-sessions";
+
+/// Ends exactly the sign-ins the request names as overtaken. None: it names none, so it is a sign-out.
+pub(crate) async fn end_overtaken(server: &Server, headers: &HeaderMap) -> Option<Response> {
+    let named = headers.get(OVERTAKEN_HEADER)?.to_str().unwrap_or("");
+    let Ok(only) = named.split(',').map(|n| n.trim().parse()).collect::<Result<Vec<u64>, _>>() else {
+        return Some(json_response(StatusCode::BAD_REQUEST, json!({ "error": { "code": "invalid_request", "message": "Session numbers are required." } })));
+    };
+    // The node's own hand-over of such a sign-in goes with the token that proves it.
+    if let Some(session) = bearer_session(headers).filter(|session| only.contains(session))
+        && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
+        && server.verify_served(token).await.is_some()
+    {
+        server.login.discard(session);
+    }
+    let (over, all) = end_browsers(server, headers, |session| only.contains(&session)).await;
+    let (status, state) = if all { (StatusCode::OK, "signed_out") } else { (StatusCode::BAD_GATEWAY, "unavailable") };
+    let mut response = json_response(status, json!({ "ok": all, "state": state }));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    delete_browser_cookies(&mut response, over);
     Some(response)
 }
 
@@ -2017,16 +2584,14 @@ async fn auth_logout(State(server): State<Arc<Server>>, headers: HeaderMap) -> R
     // Signing out ends the Ask Ragon conversation (and any review) of the credential presented, even
     // one the accounts service no longer knows: only its holder can name that session.
     server.admin.conversations.end_session(&crate::admin::ask::session_of(&headers));
-    if let Some(response) = browser_logout(&server, &headers).await { return response; }
-    let known = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) => server.verify_served(token).await.is_some(),
-        None => false,
+    let (signed_out, ended) = sign_out(&server, &headers).await;
+    let mut response = match signed_out {
+        Ok(true) => json_response(StatusCode::OK, json!({ "ok": true, "newer": newer_browsers(&headers) })),
+        Ok(false) => json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token", "newer": newer_browsers(&headers) })),
+        Err(reason) => forwarded(Err(reason)),
     };
-    if !known {
-        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
-    }
-    server.login.clear_session();
-    json_response(StatusCode::OK, json!({ "ok": true }))
+    delete_browser_cookies(&mut response, ended);
+    response
 }
 
 /// Approves a device user code for the signed-in user (AUTH §5.5): the accounts service
@@ -2113,6 +2678,37 @@ fn upload_paths(folder: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
         .chain((1..).map(move |n| folder.join(format!("{stem}-{n}{extension}"))))
 }
 
+/// A file an upload is writing. It is removed when this is dropped, which is also what happens when
+/// the visitor leaves or the request is cut in the middle, unless `keep` said that it is whole.
+struct Partial {
+    path: PathBuf,
+    whole: bool,
+}
+
+impl Partial {
+    /// Makes the file; refuses a name something holds. A caller who is gone by then leaves none.
+    async fn create(path: PathBuf) -> std::io::Result<(Self, tokio::fs::File)> {
+        let made = tokio::task::spawn_blocking(move || {
+            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+            Ok::<_, std::io::Error>((Self { path, whole: false }, file))
+        });
+        let (partial, file) = made.await.map_err(std::io::Error::other)??;
+        Ok((partial, tokio::fs::File::from_std(file)))
+    }
+
+    fn keep(mut self) {
+        self.whole = true;
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if !self.whole {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// An attachment into an Ask thread's folder: `?thread=<id>&name=<file>&kind=image|file`, the
 /// bytes as the body. Answers the path the UI then sends as `localImage` or names in the prompt.
 /// With `read=1` (the phone bridges), an image's text is read too (ocr.rs) and the answer adds
@@ -2139,15 +2735,9 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
     // The first name nothing holds: a check before the create would race another upload of the name.
     let name = clean_file_name(query.get("name").map(String::as_str).unwrap_or_default());
     let mut paths = upload_paths(&folder, &name);
-    let (path, mut file) = loop {
-        let path = paths.next().unwrap_or_default();
-        match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .await
-        {
-            Ok(file) => break (path, file),
+    let (partial, mut file) = loop {
+        match Partial::create(paths.next().unwrap_or_default()).await {
+            Ok(made) => break made,
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
                 return page_refusal(
@@ -2164,35 +2754,29 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
     while let Some(chunk) = stream.next().await {
         let chunk = match chunk {
             Ok(chunk) => chunk,
-            Err(_) => {
-                let _ = tokio::fs::remove_file(&path).await;
-                return page_refusal(StatusCode::BAD_REQUEST, &req_headers, "/api/upload", "The upload broke off.\n");
-            }
+            Err(_) => return page_refusal(StatusCode::BAD_REQUEST, &req_headers, "/api/upload", "The upload broke off.\n"),
         };
         written += chunk.len() as u64;
         if written > cap {
-            drop(file);
-            let _ = tokio::fs::remove_file(&path).await;
             return page_refusal(StatusCode::PAYLOAD_TOO_LARGE, &req_headers, "/api/upload", &format!("The limit is {} MB.\n", cap >> 20));
         }
         if let Err(err) = file.write_all(&chunk).await {
-            let _ = tokio::fs::remove_file(&path).await;
             return page_refusal(StatusCode::INTERNAL_SERVER_ERROR, &req_headers, "/api/upload", &format!("Could not write the attachment: {err}\n"));
         }
     }
     // A write's error (a full disk) comes back from the next call on the file, here the flush.
     if let Err(err) = file.flush().await {
-        drop(file);
-        let _ = tokio::fs::remove_file(&path).await;
         return page_refusal(StatusCode::INTERNAL_SERVER_ERROR, &req_headers, "/api/upload", &format!("Could not write the attachment: {err}\n"));
     }
     drop(file);
+    let path = partial.path.clone();
     let mut answer = json!({ "path": path.to_string_lossy(), "bytes": written });
     if query.get("read").map(String::as_str) == Some("1") {
         let text = if query.get("kind").map(String::as_str) == Some("image") { crate::ocr::read_text(&path).await } else { None };
         answer["text"] = json!(text);
         answer["vision"] = json!(server.served_model_takes_images());
     }
+    partial.keep();
     json_response(StatusCode::OK, answer)
 }
 
@@ -2290,14 +2874,14 @@ async fn project_file(State(server): State<Arc<Server>>, Query(query): Query<Has
     if declared.is_some_and(|length| length > crate::project_folders::FILE_LIMIT) {
         return project_refusal(&Refusal::TooLarge(relative.to_string()));
     }
-    let (path, shown, mut file) = loop {
+    let (partial, shown, mut file) = loop {
         let (path, shown) = match crate::project_folders::file_target(&folder, &parts) {
             Ok(target) => target,
             Err(refusal) => return project_refusal(&refusal),
         };
         // `create_new` never follows a link put there since the check, nor overwrites a file.
-        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await {
-            Ok(file) => break (path, shown, file),
+        match Partial::create(path).await {
+            Ok((partial, file)) => break (partial, shown, file),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return project_refusal(&Refusal::Io(err.to_string())),
         }
@@ -2321,9 +2905,9 @@ async fn project_file(State(server): State<Arc<Server>>, Query(query): Query<Has
     };
     drop(file);
     if let Some(refusal) = failed {
-        let _ = tokio::fs::remove_file(&path).await;
         return project_refusal(&refusal);
     }
+    partial.keep();
     json_response(StatusCode::OK, json!({ "path": shown, "bytes": written }))
 }
 
@@ -2366,6 +2950,18 @@ pub async fn serve_with(
                 tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
             }
         }
+    }
+    #[cfg(unix)]
+    if let Some(listener) = server.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        let mut stopped = stop.subscribe();
+        let stopped = async move {
+            let _ = stopped.recv().await;
+        };
+        let app = router(server.clone())
+            .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
+            .into_make_service_with_connect_info::<crate::tls::Peer>();
+        let listener = crate::door::DoorListener::new(listener);
+        tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
     }
     // Full Access ends within one interval of the node taking it away, not at the thread's next turn.
     let mut stopped = stop.subscribe();
@@ -2413,6 +3009,127 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn phone_route_uses_the_public_front_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        std::fs::write(server.config.state_dir.join(crate::phone::PAGE_MARKER), "").unwrap();
+        let mut headers = HeaderMap::new();
+        let owner = format!("{}={}", auth::SESSION_COOKIE, server.new_session_with(false));
+        headers.insert(header::COOKIE, HeaderValue::from_str(&owner).unwrap());
+        let local = phone_route(State(server.clone()), headers.clone(), None).await;
+        assert_eq!(local.status(), StatusCode::OK);
+
+        let from_public = || Some(axum::Extension(crate::public::FromPublic));
+        let closed = phone_route(State(server.clone()), headers.clone(), from_public()).await;
+        assert_eq!(closed.status(), StatusCode::FORBIDDEN);
+        std::fs::write(server.config.state_dir.join(crate::phone::INTERNET_MARKER), "").unwrap();
+        let open = phone_route(State(server), headers, from_public()).await;
+        assert_eq!(open.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(open.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"route": "internet", "risk": crate::phone::RISK_SENTENCE})
+        );
+    }
+
+    #[tokio::test]
+    async fn phone_routes_require_a_browser_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        std::fs::write(server.config.state_dir.join(crate::phone::PAGE_MARKER), "").unwrap();
+        let bridge = format!("{}={}", auth::SESSION_COOKIE, server.new_session_with(true));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_str(&bridge).unwrap());
+        let responses = [
+            phone_page(State(server.clone()), headers.clone(), None).await,
+            phone_js(State(server.clone()), headers.clone(), None).await,
+            phone_route(State(server.clone()), headers.clone(), None).await,
+            phone_cloud_task(State(server), headers, None, axum::body::Body::empty()).await,
+        ];
+        for response in responses {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn mini_app_check_finds_the_bot_that_telegram_setup_stored() {
+        const HOME: &str = "RAGON_TEST_MINI_APP_HOME";
+        const TOKEN: &str = "RAGON_TEST_MINI_APP_TOKEN";
+        const NAME: &str = "server::tests::mini_app_check_finds_the_bot_that_telegram_setup_stored";
+        if let (Some(home), Some(token)) = (std::env::var_os(HOME), std::env::var_os(TOKEN)) {
+            let home = PathBuf::from(home);
+            let server = Server::new(Config::for_test(&home, home.join(".ragon"), 3100)).unwrap();
+            let app = Router::new().route("/api/telegram/check", post(telegram_check)).with_state(server);
+            let reason = || async {
+                let request = axum::http::Request::post("/api/telegram/check").body(axum::body::Body::from("{}")).unwrap();
+                let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
+                let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["reason"].clone()
+            };
+            assert_eq!(reason().await, crate::telegram_app::Refusal::BadSignature.reason());
+            std::fs::remove_file(token).unwrap();
+            assert_eq!(reason().await, crate::telegram_app::Refusal::NoBot.reason());
+            return;
+        }
+
+        // What Admin's setup writes (tests/test_admin_x14_2.py holds it to this file), and the token in
+        // the user's own secret store, where an earlier setup may have left it.
+        let mut cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/telegram_setup_files.json")).unwrap();
+        cases["home store"] = json!({
+            "home/.ragon/chat/telegram.json": r#"{"consented":1,"users":[]}"#,
+            "home/.config/dreamference/secrets/telegram-bot-token": "9:fixture",
+        });
+        for case in ["user", "supervised", "home store"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut token = None;
+            for (name, text) in cases[case].as_object().unwrap() {
+                let path = dir.path().join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, text.as_str().unwrap()).unwrap();
+                if name.ends_with("telegram-bot-token") {
+                    token = Some(path);
+                }
+            }
+            let home = dir.path().join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env(HOME, &home)
+                .env(TOKEN, token.unwrap())
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                .env(crate::node_sidecars::NODE_DIR_VAR, dir.path().join("node"))
+                .output()
+                .unwrap();
+            assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{case}: {}", String::from_utf8_lossy(&output.stdout));
+        }
+    }
+
+    #[test]
+    fn only_the_guards_own_binding_marker_makes_a_binding_caller() {
+        // The marker is a per-process secret the guard sets; a client's copy of the header, whatever
+        // it says, is no binding caller (a guess, an empty value, a near miss of the real mark).
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        let with = |value: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            if let Some(value) = value {
+                headers.insert(BINDING_CALLER_HEADER, header::HeaderValue::from_str(value).unwrap());
+            }
+            headers
+        };
+        let mark = binding_caller_mark();
+        assert!(server.binding_caller(&with(Some(mark))));
+        assert!(!server.binding_caller(&with(None)));
+        assert!(!server.binding_caller(&with(Some("guess"))));
+        assert!(!server.binding_caller(&with(Some(""))));
+        assert!(!server.binding_caller(&with(Some(&mark[..mark.len() - 1]))));
+        assert!(!server.binding_caller(&with(Some(&format!("{mark}0")))));
+    }
 
     #[test]
     fn file_names_are_made_safe() {
@@ -2469,6 +3186,32 @@ mod tests {
         let bridge = with(format!("{session}=tossed; {session}={}", server.new_session_with(true)));
         assert!(server.bridge_session(&bridge));
         assert!(server.is_bridge_caller(&bridge));
+
+        assert_eq!(socket_message_max(false, None), 64 << 20);
+        assert_eq!(socket_message_max(false, Some(1 << 20)), 1 << 20);
+        assert_eq!(socket_message_max(true, None), 64 << 10);
+        assert_eq!(socket_message_max(true, Some(1 << 20)), 64 << 10);
+        assert_eq!(socket_message_max(true, Some(1 << 10)), 1 << 10);
+
+        // An answers-only session (GR-9) opens the websocket and nothing else: it is no owner
+        // session and no bridge session, whatever other cookie rides with it.
+        let answers_token = server.new_session_as(true, true);
+        let answers = with(format!("{session}={answers_token}"));
+        assert!(server.answers_session(&answers));
+        assert!(server.authenticated("/ws", &answers));
+        for path in ["/", "/api/upload", "/api/files", "/api/repos/state", "/healthz", "/api/night/status"] {
+            assert!(!server.authenticated(path, &answers), "{path}");
+        }
+        assert!(!server.owner_session(&answers) && !server.bridge_session(&answers) && !server.is_bridge_caller(&answers));
+        let both = with(format!("{session}={answers_token}; {session}={}", server.new_session_with(false)));
+        assert!(server.answers_session(&both) && !server.authenticated("/", &both), "an owner cookie beside it does not widen it");
+        assert!(!server.answers_session(&owner) && !server.answers_session(&bridge));
+        for _ in 0..128 {
+            server.new_session_as(false, true);
+        }
+        assert!(!server.authenticated("/ws", &answers));
+        assert!(!server.owner_session(&answers));
+        assert!(server.owner_session(&owner));
 
         let (_, token) = auth::add_device(&state_dir, "signal-bridge").unwrap();
         let phone = with(format!("{device}=tossed; {device}={token}"));
@@ -2695,5 +3438,12 @@ mod radix_plus_tests {
         assert_eq!(form_urlencoded_pairs("a=%2BF").get("a").map(String::as_str), Some("+F"));
         assert_eq!(form_urlencoded_pairs("a=%+F").get("a").map(String::as_str), Some("% F"));
         assert_eq!(form_urlencoded_pairs("a=%\u{661}1").get("a").map(String::as_str), Some("%\u{661}1"));
+    }
+
+    #[test]
+    fn the_certificate_names_the_nodes_own_web_address_or_none() {
+        assert_eq!(super::lan_origin("box", true, 8443).as_deref(), Some("https://box.local:8443"));
+        assert_eq!(super::lan_origin("box", false, 8443), None);
+        assert_eq!(super::lan_origin("ragon-node", true, 8443), None);
     }
 }

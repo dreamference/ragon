@@ -96,14 +96,56 @@ def test_pins_cover_linux_arm64_x64_and_macos_arm64(
 
 
 def test_unsupported_platform_returns_none_and_fails_cleanly(tmp_path: Path, capsys) -> None:
-    assert CleanBrowserInstaller.pin_for(system="win32", machine="AMD64") is None
+    assert CleanBrowserInstaller.pin_for(system="win32", machine="ARM64") is None
     ok = CleanBrowserInstaller.install(
         codex_home=tmp_path / ".ragon",
         system="win32",
-        machine="AMD64",
+        machine="ARM64",
     )
     assert ok is False
     assert "supported on Linux" in capsys.readouterr().err
+
+
+def test_windows_managed_browser_is_off_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(installer_mod.WINDOWS_MANAGED_BROWSER_ENV, raising=False)
+    home = tmp_path / ".ragon"
+    assert CleanBrowserInstaller.pin_for("win32", "AMD64") is None
+    assert not CleanBrowserInstaller.install(codex_home=home, system="win32", machine="AMD64")
+    assert not home.exists()
+    assert CleanBrowserInstaller.status(codex_home=home, system="win32", machine="AMD64") == 0
+    assert "No pinned clean-browser build is defined" in capsys.readouterr().out
+
+
+def test_windows_managed_browser_can_install_without_a_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(installer_mod.WINDOWS_MANAGED_BROWSER_ENV, "1")
+    home = tmp_path / ".ragon"
+    archive = tmp_path / "chrome-win64.zip"
+    pin = CleanBrowserInstaller.pin_for("win32", "AMD64")
+    assert pin is not None
+    assert pin["archive_name"] == archive.name
+    assert pin["relative_executable"] == "chrome-win64/chrome.exe"
+    assert CleanBrowserInstaller.pin_for("win32", "ARM64") is None
+    digest = _build_cft_zip(
+        archive, top_dir=pin["top_dir"], relative_executable=pin["relative_executable"]
+    )
+    monkeypatch.setitem(installer_mod.PINS, ("win32", "x86_64"), {**pin, "sha256": digest})
+
+    assert CleanBrowserInstaller.install(
+        archive=archive, codex_home=home, system="win32", machine="AMD64"
+    )
+    browser = CleanBrowserInstaller.bin_dir(home) / pin["relative_executable"]
+    assert browser.is_file()
+    assert CleanBrowserInstaller.stamp_path(home).is_file()
+    assert not CleanBrowserInstaller.link_path(home).is_symlink()
+    assert CleanBrowserInstaller.status(codex_home=home, system="win32", machine="AMD64") == 0
+    assert (
+        f"✅ Pinned clean browser ({pin['version']}): {browser}"
+        in capsys.readouterr().out.splitlines()
+    )
 
 
 @pytest.mark.parametrize(
@@ -338,9 +380,9 @@ def _build_ordered_zip(
 def _snapshot_tree(root: Path) -> set[Path]:
     """Return every existing or broken-symlink path under `root` without following symlinks."""
     found: set[Path] = set()
-    for dirpath, dirnames, filenames in root.walk(follow_symlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root):
         for name in (*dirnames, *filenames):
-            found.add(dirpath / name)
+            found.add(Path(dirpath) / name)
     return found
 
 

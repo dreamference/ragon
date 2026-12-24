@@ -1,10 +1,12 @@
 {
-  "hero.title": "ذكاء اصطناعي من الطراز الأول على أجهزة تملكها. متوافق تمامًا مع Claude وOpenAI.",
+  "hero.title": "بمستوى Anthropic وOpenAI على أجهزة تملكها.",
   "hero.lede": "لا شيء يغادر الجهاز.",
   "hero.install": "تثبيت",
   "hero.docs": "التوثيق",
   "hero.demo_pill": "عرض مباشر",
   "hero.requirements": "تحقق مما إذا كان جهازك يستطيع تشغيل Ragon",
   "hero.intro": "يشغّل Ragon الذكاء الاصطناعي على جهازك الخاص، دون حساب سحابي.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.label": "محرك ذكاء اصطناعي محلي جاهز للاستخدام. متوافق تمامًا مع Claude وCodex.",
+  "hero.platforms": "يعمل بالكامل على جهاز DGX Spark الخاص بك أو Mac بمعالج Apple silicon أو حاسوب AMD Ryzen AI Max."
 }

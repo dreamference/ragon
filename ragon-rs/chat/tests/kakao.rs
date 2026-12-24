@@ -524,6 +524,36 @@ async fn an_approval_is_a_callback_with_two_quick_replies_and_the_tap_carries_th
 }
 
 #[tokio::test]
+async fn the_acceptance_sequence_ping_pong_approve_then_decline() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    assert!(w.say("alice", "ping", Some(&url)).await.uses_callback());
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "ping".into() }));
+    w.hub_says(message("pong"));
+    w.hub_says(Outbound::TurnEnded { chat: "kakao:alice".into() });
+    until("pong", || w.callbacks.count(&path) == 1).await;
+    assert_eq!(w.callbacks.body(&path).unwrap()["template"]["outputs"][0]["simpleText"]["text"], "pong");
+
+    // KakaoTalk shows the turn's own words after a tap, never the bare outcome: that is why the script asks the tester to confirm.
+    for (id, tap, choice, outcome, shown) in [("acc-1", "/approve acc-1", 0, "Approved.", "it ran"), ("acc-2", "/decline acc-2", 1, "Declined.", "I did not run it.")] {
+        let (url, path) = w.callback_url();
+        assert!(w.say("alice", "run ls", Some(&url)).await.uses_callback());
+        let _ = w.forwarded();
+        w.hub_says(approval(id));
+        until("the approval callback", || w.callbacks.count(&path) == 1).await;
+        let (next, next_path) = w.callback_url();
+        w.say("alice", tap, Some(&next)).await;
+        assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: id.into(), choice }));
+        w.hub_says(Outbound::ApprovalClosed { chat: "kakao:alice".into(), id: id.into(), outcome: outcome.into() });
+        w.hub_says(message(shown));
+        w.hub_says(Outbound::TurnEnded { chat: "kakao:alice".into() });
+        until("the rest of the turn", || w.callbacks.count(&next_path) == 1).await;
+        let outputs = w.callbacks.body(&next_path).unwrap()["template"]["outputs"].clone();
+        assert_eq!(outputs, json!([{ "simpleText": { "text": shown } }]));
+    }
+}
+
+#[tokio::test]
 async fn decline_is_the_last_option() {
     let mut w = world().await;
     let (url, _) = w.callback_url();
@@ -654,6 +684,33 @@ async fn the_wrong_bot_the_wrong_secret_and_a_bad_key_get_nothing_at_all() {
     let wrong_secret = w.send_raw("/kakao/not-the-secret", &skill(BOT, "alice", "hi", None)).await;
     assert_eq!(wrong_secret.status, 404);
     assert_eq!(w.forwarded(), None);
+}
+
+#[tokio::test]
+async fn a_group_request_is_dropped_for_a_paired_and_an_unpaired_key() {
+    let mut w = world().await;
+    for (place, field) in [
+        ("/userRequest", json!({ "chat": { "id": "g1", "type": "botGroupKey" } })),
+        ("/userRequest", json!({ "chat": { "id": "g1", "properties": { "botGroupKey": "g1" } } })),
+        ("/userRequest", json!({ "groupId": "g1" })),
+        ("/userRequest/user", json!({ "chat_type": "multi" })),
+        ("/userRequest/user/properties", json!({ "botGroupKey": "g1" })),
+        ("", json!({ "room_id": 7 })),
+    ] {
+        for user in ["alice", "mallory"] {
+            let mut body = skill(BOT, user, "hi", None);
+            let object = body.pointer_mut(place).unwrap().as_object_mut().unwrap();
+            object.extend(field.as_object().unwrap().clone());
+            assert_eq!(w.send(&body).await.status, 404, "{user} {place} {field}");
+        }
+    }
+    assert_eq!(w.forwarded(), None);
+
+    // The words themselves decide nothing, and a chat object that names no group is a direct chat.
+    let mut direct = skill(BOT, "alice", "botGroupKey group_id chat_type group", None);
+    direct["userRequest"]["chat"] = json!({ "id": "c1", "type": "botUserKey", "chatType": "1:1", "group_id": "", "room_id": null });
+    assert_eq!(w.send(&direct).await.status, 200);
+    assert!(w.forwarded().is_some(), "a direct message still reaches the hub");
 }
 
 // -- pairing to an account (the `kakao` binding kind) -----------------------------------------------

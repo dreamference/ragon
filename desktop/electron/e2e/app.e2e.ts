@@ -37,7 +37,7 @@ test.afterEach(closeLeftovers);
  * every line it reads in `received.jsonl` and every command line it is run with in `runs.jsonl`.
  * It lists no threads, so the first-run page (DESKTOP §16 B6, its own test) is marked seen.
  */
-function standIn(home: string): string {
+function standIn(home: string, { failFirstInitialize = false } = {}): string {
   const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
   fs.mkdirSync(prefs, { recursive: true });
   fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
@@ -55,6 +55,14 @@ const projects = [];
 rl.on("line", (line) => {
   fs.appendFileSync(log, line + "\\n");
   const m = JSON.parse(line);
+  if (m.method === "initialize" && ${failFirstInitialize}) {
+    const marker = ${JSON.stringify(path.join(home, "first-initialize-failed"))};
+    if (!fs.existsSync(marker)) {
+      fs.writeFileSync(marker, "");
+      fs.writeSync(2, "fixture startup failure\\n");
+      process.exit(1);
+    }
+  }
   if (m.method === "initialize") console.log(JSON.stringify({ id: m.id, result: { userAgent: "stand-in" } }));
   else if (m.method === "project/list") console.log(JSON.stringify({ id: m.id, result: { data: projects, nextCursor: null } }));
   else if (m.method === "project/create") {
@@ -153,6 +161,32 @@ test("Work opens on app:// and reaches the agent through electronBridge", async 
   } finally {
     await closeApp(app);
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("Start again recovers from an app-server exit during initialization", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-e2e-retry-"));
+  try {
+    const ragon = standIn(home, { failFirstInitialize: true });
+    const app = await launch({
+      args: [main],
+      env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
+    });
+    try {
+      const page = await app.firstWindow();
+      await expect(page.getByRole("heading", { name: "The agent's server stopped" })).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(".startup .log")).toContainText("fixture startup failure");
+      await expect(page.getByPlaceholder("Ask anything…")).toHaveCount(0);
+
+      await page.getByRole("button", { name: "Start again" }).click();
+      await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 15_000 });
+      await expect.poll(() => received(home).filter((message) => message.method === "initialize").length).toBe(2);
+      expect(runs(home).filter((args) => args.includes("app-server"))).toHaveLength(2);
+    } finally {
+      await closeApp(app);
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
 
@@ -255,7 +289,7 @@ test("SIGTERM quits the app, the agent's server with it", async () => {
     }, { timeout: 5_000 }).toBe("gone");
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
 
@@ -322,6 +356,6 @@ test("SIGTERM quits the app while a read of the user's folders hangs", async () 
     expect(await ended).toBe(true);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

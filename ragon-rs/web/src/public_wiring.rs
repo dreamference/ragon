@@ -5,6 +5,8 @@
 //!
 //! - no file, `enabled = false`, an unreadable or odd file: no public listener (fail closed; an
 //!   unreadable file is said on stderr);
+//! - `[limits]` sets the numbers of PUBLIC_WEB §8 for both listeners and the sign-in; a key that is
+//!   unknown or out of range makes the file an odd one;
 //! - `/airgapped on` (or a level that cannot be read): no public listener, and a running one is closed
 //!   within `AIRGAP_CHECK` of the level turning on (PW-55);
 //! - with restart permission and a tunnel credential, loopback HTTP answers live HTTP-01 challenges;
@@ -29,6 +31,7 @@ use serde::Deserialize;
 
 use crate::public::{self, PublicConfig, PublicListener, RouteSecret};
 use crate::public_cert::{self, PlainListener};
+use crate::public_limits::Config;
 use crate::public_names::LiveNames;
 use crate::public_restart::RestartPermit;
 
@@ -37,18 +40,37 @@ use crate::public_restart::RestartPermit;
 pub struct Front {
     router: axum::Router,
     signin: Option<Arc<crate::public_signin::Service>>,
+    server: Option<Arc<crate::server::Server>>,
+}
+
+/// `router`, closed while `server`'s machine is paired with a primary or waits for one.
+fn only_while_primary(router: axum::Router, server: Option<&Arc<crate::server::Server>>) -> axum::Router {
+    let Some(server) = server else { return router };
+    router.layer(axum::middleware::from_fn_with_state(server.clone(), crate::primary_only::before_public))
 }
 
 impl Front {
     /// 401 on every path (PW-34): the page serves nothing.
     pub fn deny() -> Self {
-        Self { router: public::deny_router(), signin: None }
+        Self { router: public::deny_router(), signin: None, server: None }
     }
 
     /// The internet sign-in (`public_signin::router`) in front of `app`, which only a signed-in
     /// session reaches. Its expired sessions are swept with every refresh of the names.
     pub fn signin(service: Arc<crate::public_signin::Service>, app: axum::Router) -> Self {
-        Self { router: crate::public_signin::router(service.clone(), app), signin: Some(service) }
+        Self { router: crate::public_signin::router(service.clone(), app), signin: Some(service), server: None }
+    }
+
+    /// The same front, closed while `server`'s machine is paired with a primary or waits for one:
+    /// the sign-in itself answers in front of the server's own check (primary_only.rs), and port 80
+    /// (the way to HTTPS and the certificate's challenge) does not reach that server at all.
+    pub fn while_primary(self, server: Arc<crate::server::Server>) -> Self {
+        Self { router: only_while_primary(self.router, Some(&server)), server: Some(server), ..self }
+    }
+
+    /// What it serves.
+    pub fn router(&self) -> axum::Router {
+        self.router.clone()
     }
 }
 
@@ -72,11 +94,14 @@ const AIRGAP_CHECK: Duration = Duration::from_secs(5);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Raw {
     enabled: bool,
     name: String,
     #[serde(default)]
     staging: bool,
+    #[serde(default)]
+    limits: toml::Table,
 }
 
 /// What `enable` recorded.
@@ -84,12 +109,27 @@ struct Raw {
 pub struct Settings {
     pub name: String,
     pub staging: bool,
+    /// The numbers of §8: the shipped ones, and those the admin set under `[limits]`.
+    pub limits: Config,
+}
+
+fn limits(set: toml::Table) -> Result<Config, String> {
+    set.try_into::<Config>().map_err(|error| error.to_string()).and_then(Config::validated).map_err(|error| format!("[limits] {error}"))
+}
+
+/// The `[limits]` table that sets `limits` again; empty for the shipped numbers.
+fn limits_text(limits: &Config) -> Result<String, String> {
+    let table = |config: &Config| toml::Table::try_from(config).map_err(|error| error.to_string());
+    let (mut set, shipped) = (table(limits)?, table(&Config::default())?);
+    set.retain(|key, value| shipped.get(key) != Some(value));
+    Ok(if set.is_empty() { String::new() } else { format!("\n[limits]\n{set}") })
 }
 
 /// `Ok(None)` when the page is off (no file, or `enabled = false`); `Err` with a sentence when the file
 /// is there and cannot be trusted.
 pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
-    let (bytes, meta) = match public_cert::read_input(path, false, MAX_SETTINGS) {
+    // On Windows whoever may write it stands in the access list, which `private` judges.
+    let (bytes, meta) = match public_cert::read_input(path, cfg!(windows), MAX_SETTINGS) {
         Ok(input) => input,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", path.display())),
@@ -114,14 +154,37 @@ pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
     if config.name() != raw.name {
         return Err(format!("{}: the name must be lowercase and trimmed", path.display()));
     }
-    Ok(Some(Settings { name: raw.name, staging: raw.staging }))
+    let limits = limits(raw.limits).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Some(Settings { name: raw.name, staging: raw.staging, limits }))
 }
 
-/// Rewrites the setting as `enabled = false` (name and authority kept), by one rename, mode 0600: after
-/// the air gap closed the page, a restart must not reopen it (PW-55); only `enable` turns it on again.
+/// Rewrites the setting as `enabled = false` (name, authority and limits kept): after the air gap closed the
+/// page, a restart must not reopen it (PW-55); only `enable` turns it on again.
 pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> {
+    let limits = limits_text(&settings.limits)?;
+    let text = format!("enabled = false\nname = \"{}\"\nstaging = {}\n{limits}", settings.name, settings.staging);
+    rewrite(path, &text)
+}
+
+/// In place on Windows, where a new file would take its access list from the folder and
+/// `read_settings` could refuse it. The handle written through is the one that was checked, and
+/// nothing changes before the check. Text cut short by a crash is no setting, so it opens nothing.
+#[cfg(windows)]
+fn rewrite(path: &Path, text: &str) -> Result<(), String> {
+    use crate::windows_access::{Readers, open};
     use std::io::Write;
-    let text = format!("enabled = false\nname = \"{}\"\nstaging = {}\n", settings.name, settings.staging);
+    let mut file = match open(path, Readers::OwnAndMachine) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()), // absent is off
+        opened => opened.map_err(|error| format!("{}: {error}", path.display()))?,
+    };
+    let written = file.set_len(0).and_then(|()| file.write_all(text.as_bytes())).and_then(|()| file.sync_all());
+    written.map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// By one rename, mode 0600.
+#[cfg(not(windows))]
+fn rewrite(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
     let folder = path.parent().ok_or("no folder")?;
     let temporary = folder.join(format!(".web-public-{}-{}", std::process::id(), rand::random::<u64>()));
     let mut options = std::fs::OpenOptions::new();
@@ -134,7 +197,7 @@ pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> 
     let mut file = options.open(&temporary).map_err(|error| error.to_string())?;
     let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all())
         .and_then(|()| std::fs::rename(&temporary, path))
-        .and_then(|()| std::fs::File::open(folder)?.sync_all());
+        .and_then(|()| sync_folder(folder));
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temporary);
         return Err(format!("{}: {error}", path.display()));
@@ -142,10 +205,17 @@ pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> 
     Ok(())
 }
 
+/// Makes a rename or removal in `folder` durable.
+#[cfg(not(windows))]
+fn sync_folder(folder: &Path) -> std::io::Result<()> {
+    std::fs::File::open(folder)?.sync_all()
+}
+
 /// Records the page as off, durably: `persist_disabled`, and when that cannot be written (a full disk
 /// fails the temporary file) the setting is removed instead. An absent file is off, and only `enable`
 /// writes it again, so a restart cannot reopen the page from the old `enabled = true`. Err only when
 /// neither worked.
+#[cfg(not(windows))]
 pub fn record_off(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Err(write_error) = persist_disabled(path, settings) {
         match std::fs::remove_file(path) {
@@ -154,9 +224,17 @@ pub fn record_off(path: &Path, settings: &Settings) -> Result<(), String> {
             Err(error) => return Err(format!("{write_error}; and the setting could not be removed: {error}")),
         }
         let parent = path.parent().ok_or("no settings folder")?;
-        std::fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|error| error.to_string())?;
+        sync_folder(parent).map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// Records the page as off: `persist_disabled` alone. A setting that is no longer the private file
+/// this page started from is left as it is, neither written nor removed: `read_settings` refuses it
+/// and the start permission is spent, so a restart does not reopen the page.
+#[cfg(windows)]
+pub fn record_off(path: &Path, settings: &Settings) -> Result<(), String> {
+    persist_disabled(path, settings)
 }
 
 /// The names the internet page serves, for the server to answer to behind the sign-in: the
@@ -256,6 +334,19 @@ impl Running {
         Ok(())
     }
 
+    /// Resolves to whether it was the air-gap level that closed the page, once it is closed (false:
+    /// a stop was asked for). Not tied to `self`: the caller may wait in a task of its own.
+    pub fn airgap_closed(&self) -> impl std::future::Future<Output = bool> + Send + 'static {
+        let (mut rx, tripped) = (self.stop.subscribe(), self.tripped.clone());
+        async move {
+            let _ = rx.wait_for(|stopped| *stopped).await;
+            tripped.load(Ordering::Acquire)
+        }
+    }
+
+    /// True once the page is closed, by a stop or by the air-gap level; outlives `self`.
+    pub fn closed_flag(&self) -> tokio::sync::watch::Receiver<bool> { self.stop.subscribe() }
+
     /// Resolves when a stop was asked for or the air-gap level closed the page.
     pub async fn closed(&self) {
         let mut rx = self.stop.subscribe();
@@ -305,7 +396,7 @@ pub async fn start_on(
         });
     }
     let permit = permit?;
-    let Front { router: front, signin } = front;
+    let Front { router: front, signin, server } = front;
     let names = LiveNames::open(home.join(STORE), &settings.name, settings.staging, front);
     let tls = public_cert::reloadable_tls_config(names.clone()).map_err(|error| error.to_string())?;
     let secret = RouteSecret::new(read_credential(home)?).map_err(|e| e.to_string())?;
@@ -330,7 +421,7 @@ pub async fn start_on(
         let _ = rx.wait_for(|stopped| *stopped).await;
     };
     let mut tasks = Vec::new();
-    let http_router = names.router(false);
+    let http_router = only_while_primary(names.router(false), server.as_ref());
     let tls_router = names.router(true);
     {
         let (names, home) = (names.clone(), home.to_path_buf());
@@ -360,6 +451,7 @@ pub async fn start_on(
         }));
     }
     let mut tls_stop = stopped.clone();
+    let limits = settings.limits.clone();
     let tls_task = tokio::spawn(async move {
         let listener = match initial {
             Some(listener) => listener,
@@ -372,12 +464,12 @@ pub async fn start_on(
                 }
             }
         };
-        public::serve_public(listener, tls_router, stop_signal(tls_stop)).await
+        public::serve_public(listener, tls_router, limits, stop_signal(tls_stop)).await
     });
     for (serve, what) in [
         (tls_task, "the public TLS listener"),
         (
-            tokio::spawn(public_cert::serve_plain(http_listener, http_router, stop_signal(stopped.clone()))),
+            tokio::spawn(public_cert::serve_plain(http_listener, http_router, settings.limits.clone(), stop_signal(stopped.clone()))),
             "the port-80 responder",
         ),
     ] {
@@ -397,7 +489,7 @@ pub async fn start_on(
     {
         let tripped = tripped.clone();
         let (stop, mut stopped, unrecorded) = (stop.clone(), stopped.clone(), unrecorded.clone());
-        let (path, recorded) = (home.join(SETTINGS), Settings { name: settings.name.clone(), staging: settings.staging });
+        let (path, recorded) = (home.join(SETTINGS), settings.clone());
         tasks.push(tokio::spawn(async move {
             loop {
                 let shutting_down = tokio::select! {
@@ -462,7 +554,7 @@ mod tests {
         let d = dir();
         assert_eq!(read_settings(&d.join("none.toml")), Ok(None), "no file is off");
         let on = file(&d, "enabled = true\nname = \"chat.example.org\"\n", 0o600);
-        assert_eq!(read_settings(&on), Ok(Some(Settings { name: "chat.example.org".into(), staging: false })));
+        assert_eq!(read_settings(&on), Ok(Some(Settings { name: "chat.example.org".into(), staging: false, limits: Config::default() })));
         let staging = file(&d, "enabled = true\nname = \"chat.example.org\"\nstaging = true\n", 0o600);
         assert!(read_settings(&staging).unwrap().unwrap().staging);
         let off = file(&d, "enabled = false\nname = \"chat.example.org\"\n", 0o600);

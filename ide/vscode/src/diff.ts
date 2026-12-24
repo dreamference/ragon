@@ -6,8 +6,9 @@ import path from "node:path";
 import { parse } from "smol-toml";
 import * as vscode from "vscode";
 import { codexHome } from "../../../desktop/electron/src/bridge";
-import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, PATCH_LINE_ENDINGS, type FileUpdateChange } from "./diff-patch";
-import { NATIVE_STRINGS } from "./strings";
+import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, type FileUpdateChange } from "./diff-patch";
+import { fillText, stringsFor, type Strings } from "./strings";
+import type { ApprovalSession } from "./approvals";
 
 export const BEFORE_SCHEME = "ragon-before";
 export const PROPOSED_SCHEME = "ragon-proposed";
@@ -93,8 +94,7 @@ function snapshot(root: string, file: string): FileState | undefined {
         }
         const bytes = buffer.subarray(0, size);
         const text = bytes.toString("utf8");
-        const mixedEol = text.includes("\r\n") && /(?:^|[^\r])\n/.test(text);
-        if (mixedEol || /\r(?!\n)/.test(text) || text.startsWith("\uFEFF") ||
+        if (/\r(?!\n)/.test(text) || text.startsWith("\uFEFF") ||
             text.includes("\0") || !Buffer.from(text).equals(bytes)) return undefined;
         return { text, identity: statIdentity(stat) };
       } finally {
@@ -105,6 +105,11 @@ function snapshot(root: string, file: string): FileState | undefined {
     return undefined;
   }
   return undefined;
+}
+
+/** An editor holds one line ending for a whole file, so it cannot hold such a text as it is. */
+function mixesLineEndings(text: string): boolean {
+  return text.includes("\r\n") && /(?:^|[^\r])\n/.test(text);
 }
 
 function relativeInside(root: string, file: string): string | null {
@@ -158,18 +163,48 @@ interface Turn {
   cwd: string;
   items: Map<string, ChangeItem>;
   invalid: boolean;
+  /** The folder the turn's own diff names its files from. */
+  diffRoot: string;
+  /** The turn's own diff (`turn/diff/updated`), which knows the files the turn wrote over. */
+  diff: string;
+  /** Files that were not there when a change to create them was first announced. */
+  absent: Set<string>;
+}
+
+/** The agent's rule for the names in a turn's diff: the nearest folder with `.git`, else the working folder. */
+function diffRootOf(cwd: string): string {
+  for (let dir = cwd; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, ".git"))) return dir;
+    if (path.dirname(dir) === dir) return cwd;
+  }
+}
+
+function isAbsent(file: string): boolean {
+  try {
+    fs.lstatSync(file);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+/** Each file header of a turn's diff with the line after it. Lines of file text never start with "diff". */
+function diffHeaders(diff: string): Map<string, string> {
+  const lines = diff.split("\n");
+  return new Map(lines.flatMap((line, at) =>
+    line.startsWith("diff --git ") ? [[line, lines[at + 1] ?? ""] as const] : []));
 }
 
 interface ReverseFile {
   path: string;
   after: FileState;
   before: string | null;
+  /** Where the turn moved this file: undo moves it back. */
+  moved?: { path: string; after: Snapshot };
 }
 
 interface ReverseGroup {
   files: ReverseFile[];
-  snapshots: ReadonlyMap<string, FileState>;
-  hasMove: boolean;
 }
 
 interface UndoSkip {
@@ -203,8 +238,7 @@ function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | "
     const current = before.get(target) ?? null;
     if (source !== target && before.get(source) !== null) return null;
     const reversed = applyReverseChange(current?.text ?? null, change);
-    if (!reversed.ok) return reversed.reason === PATCH_LINE_ENDINGS ? "lineEndings" : null;
-    if (reversed.content.length > MAX_TEXT) return null;
+    if (!reversed.ok || reversed.content.length > MAX_TEXT) return null;
     if (source !== target) before.set(target, null);
     before.set(source, change.kind.type === "add" ? null : {
       text: reversed.content,
@@ -214,18 +248,55 @@ function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | "
   const files: ReverseFile[] = [];
   for (const [file, initial] of before) {
     const current = after.get(file) ?? null;
+    const origin = initial?.origin ?? file;
+    const source = origin === file ? null : after.get(origin);
+    const moved = source ? { path: origin, after: source } : undefined;
     if ((current?.text ?? null) !== (initial?.text ?? null)) {
-      files.push({ path: file, after: current, before: initial?.text ?? null });
+      const edited = initial && (source ?? current);
+      if (edited && edited.text !== initial.text && mixesLineEndings(initial.text)) return "lineEndings";
+      files.push({ path: file, after: current, before: initial?.text ?? null, moved });
     }
-    if (initial?.origin && initial.origin !== file) {
+    if (moved) {
       // Decline ambiguous rename chains whose original or final name would be overwritten.
-      if (current || before.get(initial.origin)) return null;
+      if (current || before.get(origin)) return null;
     }
   }
-  return { files, snapshots: after, hasMove: changes.some(({ source, target }) => source !== target) };
+  return { files };
 }
 
-function captureCompleted(root: string, turn: Turn): Completed {
+/**
+ * The files a group added or moved onto that are not known to be new, with the reason. An "add" and a
+ * move do not say that they replaced a file, so undoing one would delete that file or lose it.
+ */
+function notKnownNew(turn: Turn, headers: ReadonlyMap<string, string>, group: ResolvedChange[], strings: Strings): Map<string, string> {
+  const name = (file: string) => {
+    const relative = relativeInside(turn.diffRoot, file);
+    return relative === null ? null : relative.split(path.sep).join("/");
+  };
+  const touched = new Set<string>();
+  const found = new Map<string, string>();
+  for (const { source, target, change } of group) {
+    touched.add(source === target && change.kind.type === "add" ? "" : source);
+    // A file the turn changed, deleted or moved away first is known: only a first write can replace one.
+    if (!touched.has(target)) {
+      const to = name(target);
+      const own = to === null ? undefined : headers.get(`diff --git a/${to} b/${to}`);
+      const renamed = to !== null && group.some((other) => {
+        const from = other.source === target ? null : name(other.source);
+        return from !== null && headers.has(`diff --git a/${from} b/${to}`);
+      });
+      if (own !== undefined) {
+        if (!own.startsWith("new file mode ")) found.set(target, strings.nativeUndoReplaced);
+      } else if (!renamed && !turn.absent.has(target)) {
+        found.set(target, strings.nativeUndoMaybeReplaced);
+      }
+    }
+    touched.add(target);
+  }
+  return found;
+}
+
+function captureCompleted(root: string, turn: Turn, strings: Strings): Completed {
   const groups: ResolvedChange[][] = [];
   const skipped: UndoSkip[] = [];
   const badPaths = new Set<string>();
@@ -237,7 +308,7 @@ function captureCompleted(root: string, turn: Turn): Completed {
       if (!done || !source || !target) {
         skipped.push({
           path: change.path,
-          reason: !done ? NATIVE_STRINGS.nativeUndoIncomplete : NATIVE_STRINGS.nativeUndoUnsafePath,
+          reason: !done ? strings.nativeUndoIncomplete : strings.nativeUndoUnsafePath,
         });
         if (source) badPaths.add(source);
         if (target) badPaths.add(target);
@@ -257,12 +328,21 @@ function captureCompleted(root: string, turn: Turn): Completed {
     }
   }
   const reversible: ReverseGroup[] = [];
+  const headers = diffHeaders(turn.diff);
   for (const group of groups) {
+    group.sort((a, b) => a.order - b.order);
+    const unknown = notKnownNew(turn, headers, group, strings);
+    if (unknown.size) {
+      skipped.push(...[...unknown].map(([file, reason]) => ({ path: path.relative(root, file), reason })));
+      skipped.push(...group.filter(({ source }) => !unknown.has(source))
+        .map(({ change }) => ({ path: change.path, reason: strings.nativeUndoLinked })));
+      continue;
+    }
     const plan = group.some(({ source, target }) => badPaths.has(source) || badPaths.has(target))
-      ? null : reverseGroup(root, group.sort((a, b) => a.order - b.order));
+      ? null : reverseGroup(root, group);
     if (plan && plan !== "lineEndings") reversible.push(plan);
     else {
-      const reason = plan === "lineEndings" ? NATIVE_STRINGS.nativeUndoLineEndings : NATIVE_STRINGS.nativeUndoUnverified;
+      const reason = plan === "lineEndings" ? strings.nativeUndoLineEndings : strings.nativeUndoUnverified;
       skipped.push(...group.map(({ change }) => ({ path: change.path, reason })));
     }
   }
@@ -284,6 +364,8 @@ export class DiffSession {
   private readonly rootIdentity: string | null;
   private sessionGeneration = 0;
   private undoing = false;
+  /** Who answers for this session's proposed changes. */
+  approvals: ApprovalSession | null = null;
 
   constructor(
     private readonly root: string,
@@ -315,7 +397,9 @@ export class DiffSession {
       const cwd = this.placeOf(thread);
       if (!cwd || !path.isAbsolute(cwd) || relativeInside(this.root, path.resolve(cwd)) === null) return;
       if (this.turns.size >= MAX_TURNS) return;
-      this.turns.set(key, { id, cwd, items: new Map(), invalid: false });
+      this.turns.set(key, {
+        id, cwd, items: new Map(), invalid: false, diffRoot: diffRootOf(diffPathKey(path.resolve(cwd))), diff: "", absent: new Set(),
+      });
       return;
     }
     const turn = this.turns.get(key);
@@ -324,8 +408,12 @@ export class DiffSession {
       this.turns.delete(key);
       this.documents.detach(key, this);
       if (info?.status === "completed" && !turn.invalid && turn.items.size) {
-        this.completed = captureCompleted(this.root, turn);
+        this.completed = captureCompleted(this.root, turn, this.documents.strings);
       }
+      return;
+    }
+    if (frame.method === "turn/diff/updated") {
+      turn.diff = typeof params.diff === "string" ? params.diff : "";
       return;
     }
     const item = record(params.item);
@@ -345,12 +433,23 @@ export class DiffSession {
       this.documents.detach(key, this);
       return;
     }
+    if (!done) this.noteAbsent(turn, changes);
     turn.items.set(itemId, { changes, done });
     if (turn.items.size > MAX_FILES || [...turn.items.values()].reduce((count, item) => count + item.changes.length, 0) > MAX_FILES) {
       turn.items.clear();
       turn.invalid = true;
     }
     this.documents.update(this, key);
+  }
+
+  /** An announced change is not on disk yet, or already is: only a file that is missing now says which. */
+  private noteAbsent(turn: Turn, changes: FileUpdateChange[]): void {
+    for (const change of changes) {
+      const move = moveTargetOf(change.kind);
+      if (change.kind.type !== "add" && move === null) continue;
+      const file = resolveFile(this.root, turn.cwd, move ?? change.path);
+      if (file && isAbsent(file)) turn.absent.add(file);
+    }
   }
 
   views(turnKey?: string): View[] {
@@ -399,66 +498,122 @@ export class DiffSession {
     let failed = false;
     try {
       for (const group of turn.groups) {
-        if (group.hasMove) {
-          for (const file of group.snapshots.keys()) {
-            skipped.push({ path: path.relative(this.root, file), reason: NATIVE_STRINGS.nativeUndoResource });
-          }
-          continue;
-        }
+        // A move and the edits around it are one change: check all of its files before the first step.
+        const blocked = group.files.map((file) => this.fileBlock(turn, file)).find((reason) => reason !== null);
+        const moved = new Set(group.files.map((file) => file.moved?.path));
         for (const file of group.files) {
-          const outcome = await this.undoFile(turn, file);
+          if (!blocked && moved.has(file.path)) continue;
+          const outcome = blocked ?? await this.undoFile(turn, file);
           if (typeof outcome === "string") {
             skipped.push({ path: path.relative(this.root, file.path), reason: outcome });
           } else {
             attempted = true;
             failed ||= !outcome;
           }
+          if (!blocked && outcome !== true) break;
         }
       }
     } finally {
       if (attempted && this.completed === turn) this.completed = null;
       this.undoing = false;
     }
-    if (failed) await vscode.window.showWarningMessage(NATIVE_STRINGS.nativeUndoFailed);
+    if (failed) await vscode.window.showWarningMessage(this.documents.strings.nativeUndoFailed);
     if (skipped.length) {
-      const details = skipped.map(({ path, reason }) => NATIVE_STRINGS.nativeUndoSkipDetail(path, reason));
-      await vscode.window.showWarningMessage(NATIVE_STRINGS.nativeUndoSkipped([...new Set(details)]));
+      const details = skipped.map(({ path, reason }) => `${path} (${reason})`);
+      await vscode.window.showWarningMessage(fillText(this.documents.strings.nativeUndoSkipped, { files: [...new Set(details)].join("; ") }));
     }
   }
 
-  private undoBlock(turn: Completed, file: string, after: Snapshot, doc?: vscode.TextDocument): string | null {
-    if (this.completed !== turn || this.turns.size || !this.activeRoot()) return NATIVE_STRINGS.nativeUndoInterrupted;
-    if (!this.matches(file, after)) return NATIVE_STRINGS.nativeUndoChanged;
+  private undoBlock(turn: Completed, file: string, after: FileState, doc?: vscode.TextDocument): string | null {
+    if (this.completed !== turn || this.turns.size || !this.activeRoot()) return this.documents.strings.nativeUndoInterrupted;
+    if (!this.matches(file, after)) return this.documents.strings.nativeUndoChanged;
     if (!doc) return null;
     if (doc.uri.scheme !== "file" || diffPathKey(doc.uri.fsPath) !== diffPathKey(file) || doc.isClosed) {
-      return NATIVE_STRINGS.nativeUndoEditor;
+      return this.documents.strings.nativeUndoEditor;
     }
-    if (doc.isDirty) return NATIVE_STRINGS.nativeUndoDirty;
-    if (doc.getText() !== after.text) return NATIVE_STRINGS.nativeUndoChanged;
-    if (vscode.workspace.getConfiguration("files", doc).get("autoSave") !== "off") return NATIVE_STRINGS.nativeUndoAutoSave;
+    if (doc.isDirty) return this.documents.strings.nativeUndoDirty;
+    // The editor shows a file of mixed line endings with one of them; the bytes on disk were compared above.
+    const plain = (text: string) => after && mixesLineEndings(after.text) ? text.replace(/\r\n/g, "\n") : text;
+    if (after && plain(doc.getText()) !== plain(after.text)) return this.documents.strings.nativeUndoChanged;
     return null;
   }
 
-  private async undoFile(turn: Completed, { path: file, before, after }: ReverseFile): Promise<boolean | string> {
-    if (before === null || after === null) return NATIVE_STRINGS.nativeUndoResource;
+  private autoSaveBlock(file: string): string | null {
+    const autoSave = vscode.workspace.getConfiguration("files", vscode.Uri.file(file)).get("autoSave");
+    return autoSave === "off" ? null : this.documents.strings.nativeUndoAutoSave;
+  }
+
+  /** Why a file of the turn cannot be undone now. */
+  private fileBlock(turn: Completed, { path: file, before, after, moved }: ReverseFile): string | null {
+    const open = vscode.workspace.textDocuments.find((doc) =>
+      doc.uri.scheme === "file" && !doc.isClosed && diffPathKey(doc.uri.fsPath) === diffPathKey(file));
+    const edited = moved ? moved.after : after;
+    return this.undoBlock(turn, file, after, open) ??
+      (edited && before !== null && edited.text !== before ? this.autoSaveBlock(file) : null);
+  }
+
+  /** Creates, deletes or moves one file through the editor, whose own undo can take it back. */
+  private async applyFile(build: (edit: vscode.WorkspaceEdit) => void, done: () => boolean): Promise<boolean> {
+    const edit = new vscode.WorkspaceEdit();
+    build(edit);
+    try {
+      return await vscode.workspace.applyEdit(edit) && done();
+    } catch {
+      return false;
+    }
+  }
+
+  private async undoFile(turn: Completed, item: ReverseFile): Promise<boolean | string> {
+    const { path: file, before, after, moved } = item;
+    const uri = vscode.Uri.file(file);
+    const blocked = this.fileBlock(turn, item) ??
+      (moved ? this.fileBlock(turn, { path: moved.path, after: moved.after, before: null }) : null);
+    if (blocked) return blocked;
+    if (moved) {
+      const back = await this.applyFile((edit) => edit.renameFile(vscode.Uri.file(moved.path), uri, { overwrite: false }),
+        () => this.textOf(file) === moved.after.text && this.textOf(moved.path) === null);
+      const now = snapshot(this.root, file);
+      if (!back || !now || now.text === before || before === null) return back;
+      // The file has its name back. An edit that is skipped now leaves the undo half done: a failure.
+      return await this.editFile(turn, file, before, now) === true;
+    }
+    if (before === null) {
+      return this.applyFile((edit) => edit.deleteFile(uri, { ignoreIfNotExists: false }), () => this.textOf(file) === null);
+    }
+    if (after === null) {
+      return this.applyFile((edit) => edit.createFile(uri, { overwrite: false, contents: Buffer.from(before) }),
+        () => this.textOf(file) === before);
+    }
+    return this.editFile(turn, file, before, after);
+  }
+
+  /** The text on disk, null for no file, undefined for a path that is not safe to read. */
+  private textOf(file: string): string | null | undefined {
+    const state = snapshot(this.root, file);
+    return state && state.text;
+  }
+
+  private async editFile(turn: Completed, file: string, before: string, after: Snapshot): Promise<boolean | string> {
+    const block = (doc?: vscode.TextDocument) =>
+      this.undoBlock(turn, file, after, doc) ?? this.autoSaveBlock(file);
     let editor = vscode.window.visibleTextEditors.find(({ document }) =>
       document.uri.scheme === "file" && diffPathKey(document.uri.fsPath) === diffPathKey(file));
-    let blocked = this.undoBlock(turn, file, after, editor?.document);
+    let blocked = block(editor?.document);
     if (blocked) return blocked;
     if (!editor) {
       try {
         const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
-        blocked = this.undoBlock(turn, file, after, document);
+        blocked = block(document);
         if (blocked) return blocked;
         editor = await vscode.window.showTextDocument(document, { preserveFocus: true, preview: false });
-        if (editor.document !== document) return NATIVE_STRINGS.nativeUndoEditor;
+        if (editor.document !== document) return this.documents.strings.nativeUndoEditor;
       } catch {
-        return NATIVE_STRINGS.nativeUndoEditor;
+        return this.documents.strings.nativeUndoEditor;
       }
     }
     // Opening the model or showing the editor can yield to workspace and child events.
     // Revalidate immediately before submitting the versioned model edit.
-    blocked = this.undoBlock(turn, file, after, editor.document);
+    blocked = block(editor.document);
     if (blocked) return blocked;
     try {
       const eol = before.includes("\r\n") ? vscode.EndOfLine.CRLF : vscode.EndOfLine.LF;
@@ -494,6 +649,23 @@ interface VirtualDocument {
   scheme: DiffScheme;
   uri: vscode.Uri;
   text: string;
+  owner?: { session: DiffSession; turn: string; item: string };
+}
+
+/** One item's proposed change as an open diff shows it now. */
+export interface ShownProposal {
+  session: DiffSession;
+  turn: string;
+  item: string;
+  files: string[];
+  sides: VirtualDocument[];
+  texts: string[];
+}
+
+function tabSides(tab: vscode.Tab | undefined): vscode.Uri[] {
+  const input = tab?.input as { modified?: vscode.Uri; textDiffs?: { modified?: vscode.Uri }[] } | undefined;
+  const sides = Array.isArray(input?.textDiffs) ? input.textDiffs.map((diff) => diff.modified) : [input?.modified];
+  return sides.filter((uri) => uri !== undefined);
 }
 
 export class DiffDocuments implements vscode.Disposable {
@@ -506,16 +678,21 @@ export class DiffDocuments implements vscode.Disposable {
   readonly sessions = new Set<DiffSession>();
   private readonly registrations: vscode.Disposable[];
 
-  constructor() {
+  constructor(private readonly locale: () => string | undefined = () => vscode.env?.language) {
     this.registrations = ([BEFORE_SCHEME, PROPOSED_SCHEME] as const).map((scheme) =>
       vscode.workspace.registerTextDocumentContentProvider(scheme, {
         onDidChange: this.emitters[scheme].event,
         provideTextDocumentContent: (uri) => {
           const doc = this.contents.get(uri.toString());
-          if (!doc || uri.scheme !== scheme) throw new Error(NATIVE_STRINGS.nativeDiffUnavailable);
+          if (!doc || uri.scheme !== scheme) throw new Error(this.strings.nativeDiffUnavailable);
           return doc.text;
         },
       }));
+  }
+
+  /** The texts in the editor's language. */
+  get strings(): Strings {
+    return stringsFor(this.locale());
   }
 
   async open(sessions: ReadonlySet<DiffSession>): Promise<void> {
@@ -527,15 +704,15 @@ export class DiffDocuments implements vscode.Disposable {
         byTurn.set(view.turn, list);
       }
       return [...byTurn.values()].flatMap((views) => {
-        const description = views[0].proposal ? NATIVE_STRINGS.nativeDiffProposed : NATIVE_STRINGS.nativeDiffCompleted;
+        const description = views[0].proposal ? this.strings.nativeDiffProposed : this.strings.nativeDiffCompleted;
         return [
-          ...(views.length > 1 ? [{ label: NATIVE_STRINGS.nativeDiffAll, description, session, generation: session.generation, views }] : []),
+          ...(views.length > 1 ? [{ label: this.strings.nativeDiffAll, description, session, generation: session.generation, views }] : []),
           ...views.map((view) => ({ label: view.label, description, session, generation: session.generation, views: [view] })),
         ];
       });
     });
     if (!choices.length) {
-      await vscode.window.showInformationMessage(NATIVE_STRINGS.nativeDiffUnavailable);
+      await vscode.window.showInformationMessage(this.strings.nativeDiffUnavailable);
       return;
     }
     const picked = await vscode.window.showQuickPick(choices);
@@ -552,6 +729,8 @@ export class DiffDocuments implements vscode.Disposable {
       if (view.proposal) {
         const byProposal = this.opened.get(session) ?? new Map<string, [VirtualDocument, VirtualDocument]>();
         byProposal.set(view.proposal, [left, right]);
+        const [turn, item] = JSON.parse(view.proposal) as [string, string];
+        right.owner = { session, turn, item };
         this.opened.set(session, byProposal);
       }
       resources.push([left.uri, left.uri, right.uri]);
@@ -560,8 +739,61 @@ export class DiffDocuments implements vscode.Disposable {
     if (resources.length === 1) {
       await vscode.commands.executeCommand("vscode.diff", resources[0][1], resources[0][2], picked.label);
     } else if (resources.length) {
-      await vscode.commands.executeCommand("vscode.changes", NATIVE_STRINGS.nativeDiffAll, resources);
+      await vscode.commands.executeCommand("vscode.changes", this.strings.nativeDiffAll, resources);
     }
+  }
+
+  /** The one item the given diff, or the active tab, proposes; null when it is none, several or out of date. */
+  shown(uri?: unknown): ShownProposal | null {
+    const given = uri instanceof vscode.Uri && uri.scheme === PROPOSED_SCHEME ? [uri] : null;
+    const uris = given ?? tabSides(vscode.window.tabGroups.activeTabGroup.activeTab);
+    const sides = uris.map((side) => this.contents.get(side.toString()));
+    const owner = sides[0]?.owner;
+    if (!owner) return null;
+    const { session, turn, item } = owner;
+    const files: string[] = [];
+    for (const side of sides) {
+      const entry = [...this.opened.get(session) ?? []].find(([, pair]) => pair[1] === side);
+      if (!side || !entry || side.owner?.session !== session || side.owner.turn !== turn || side.owner.item !== item) return null;
+      files.push((JSON.parse(entry[0]) as [string, string, string])[2]);
+    }
+    const shown = { session, turn, item, files, sides: sides as VirtualDocument[], texts: sides.map((side) => side!.text) };
+    if (this.current(shown)) return shown;
+    this.update(session, turn);
+    return null;
+  }
+
+  /** Whether the diff still shows what applying the change to the files on disk would give. */
+  current({ session, turn, sides, texts }: ShownProposal): boolean {
+    const views = new Map(session.views(turn).map((view) => [view.proposal, view]));
+    return sides.every((side, index) => [...this.opened.get(session) ?? []].some(([key, [left, right]]) => {
+      const view = views.get(key);
+      return right === side && right.text === texts[index] && view?.before === left.text && view.after === right.text;
+    }));
+  }
+
+  /** Shows every open proposal against the files as they are on disk now. */
+  refresh(): void {
+    for (const [session, entries] of this.opened) {
+      for (const turn of new Set([...entries.keys()].map((key) => JSON.parse(key)[0] as string))) this.update(session, turn);
+    }
+  }
+
+  /** Closes the diffs of an answered item, but no diff that also shows another change. */
+  close(approvals: ApprovalSession, turn: string, item: string): void {
+    const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => {
+      const sides = tabSides(tab);
+      return sides.length > 0 && sides.every((side) => {
+        const owner = this.contents.get(side.toString())?.owner;
+        return owner?.session.approvals === approvals && owner.turn === turn && owner.item === item;
+      });
+    });
+    if (tabs.length) void Promise.resolve(vscode.window.tabGroups.close(tabs, true)).catch(() => undefined);
+  }
+
+  /** Opens the text on disk beside the editor's own copy of a file. */
+  async compare(file: vscode.Uri, disk: string, title: string): Promise<void> {
+    await vscode.commands.executeCommand("vscode.diff", this.allocate(BEFORE_SCHEME, file.fsPath, disk).uri, file, title);
   }
 
   update(session: DiffSession, turnKey: string): void {
@@ -572,7 +804,7 @@ export class DiffDocuments implements vscode.Disposable {
       if (JSON.parse(key)[0] !== turnKey) continue;
       const view = views.get(key);
       for (const [index, doc] of pair.entries()) {
-        const text = view ? (index ? view.after : view.before) : NATIVE_STRINGS.nativeDiffUnavailable;
+        const text = view ? (index ? view.after : view.before) : this.strings.nativeDiffUnavailable;
         if (doc.text !== text) {
           doc.text = text;
           this.emitters[doc.scheme].fire(doc.uri);
@@ -600,7 +832,7 @@ export class DiffDocuments implements vscode.Disposable {
 
   private allocate(scheme: DiffScheme, file: string, text: string): VirtualDocument {
     const uri = vscode.Uri.from({ scheme, path: `/${path.basename(file)}`, query: randomUUID() });
-    const doc = { scheme, uri, text };
+    const doc: VirtualDocument = { scheme, uri, text };
     if (this.contents.size >= MAX_OPEN_DOCUMENTS) {
       const oldest = this.contents.keys().next().value;
       if (oldest !== undefined) this.contents.delete(oldest);

@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import re
 import shlex
 import shutil
 import sqlite3
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 
 from dreamference.admin import catalogue
+from dreamference.admin.backups import AdminBackups
 from dreamference.admin.runner import AdminRunner
 from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
@@ -440,7 +442,7 @@ def test_t27_every_catalogue_action_gets_an_answer_never_a_hole(monkeypatch):
 
 
 def test_planned_and_unwired_actions_are_greyed(monkeypatch):
-    out = run(monkeypatch, "node.drain", {"name": "n1"}, platform="linux", airgapped=False)
+    out = run(monkeypatch, "node.promote", {"name": "n1"}, platform="linux", airgapped=False)
     assert out["greyed"] is True and "SINGLE_ENDPOINT" in out["reason"]
     out = run(monkeypatch, "admin.key.list", {}, platform="linux", airgapped=False)
     assert out["greyed"] is True
@@ -498,13 +500,27 @@ def _sample_inputs(entry):
     return {f: _t4_sample(k) for f, k in entry["inputs"].items()}
 
 
+def _samples(action, entry):
+    """Every input at once, but never two flags the parser refuses together."""
+    inputs = _sample_inputs(entry)
+    if action != "node.remove":
+        return [inputs]
+    return [
+        {k: v for k, v in inputs.items() if k != left_out} for left_out in ("wipe", "localOnly")
+    ]
+
+
 def test_every_wired_action_builds_what_the_shown_command_parses():
     """T4 over the whole catalogue, not seven examples."""
     from dreamference.admin.catalogue import AdminRefusalError
 
     checked, refused, mismatched = 0, [], []
-    for action, entry in catalogue.load_catalogue()["actions"].items():
-        inputs = _sample_inputs(entry)
+    samples = [
+        (action, inputs)
+        for action, entry in catalogue.load_catalogue()["actions"].items()
+        for inputs in _samples(action, entry)
+    ]
+    for action, inputs in samples:
         if not AdminRunner.wired(action, inputs):
             continue
         try:
@@ -650,7 +666,6 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
     from dreamference.admin.runner import SECRET_OUTPUT
 
     printed_secrets = {
-        "node.join-code",
         "node.user.invite",
         "node.user.key",
         "node.user.reset",
@@ -717,6 +732,29 @@ def test_dashboard_summary_reads_enabled_primary_messengers(monkeypatch, tmp_pat
     assert AdminRunner._read_bridges() == dict.fromkeys(summary["fields"]["bridges"], False)
 
 
+def test_tags_and_history_know_the_fleet_without_a_list_from_the_caller():
+    """The web server sends an action's inputs alone, so the runner brings the nodes itself."""
+    from dreamference.node.node_identity import NodeIdentity
+
+    node = {"node": NodeIdentity.ensure()}
+    for action, inputs, field in (
+        ("fleet.tag.set", {**node, "tag": "canary"}, ("tags", ["canary"])),
+        ("fleet.tag.remove", {**node, "tag": "canary"}, ("tags", [])),
+        ("metrics.history", {**node, "period": "24h"}, ("series", [])),
+    ):
+        answer = AdminRunner.run(
+            {"action": action, "inputs": inputs}, platform="linux", airgapped=False
+        )
+        assert answer["ok"] is True, answer
+        assert answer["fields"][field[0]] == field[1]
+        stranger = AdminRunner.run(
+            {"action": action, "inputs": {**inputs, "node": "another-fleet"}},
+            platform="linux",
+            airgapped=False,
+        )
+        assert stranger["refused"] == "inputs", stranger
+
+
 def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
     from dreamference.hardware.hardware_manager import HardwareManager
     from dreamference.node.node_identity import NodeIdentity
@@ -727,10 +765,8 @@ def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
 
     admin_dir = home / ".local/share/dreamference/admin"
     admin_dir.mkdir(parents=True, exist_ok=True)
-    (admin_dir / "backup-status.json").write_text(
-        json.dumps({"state": "failed", "when": "2026-12-04", "detail": "share full"}),
-        encoding="utf-8",
-    )
+    # A backup that really fails: nobody chose a destination yet.
+    failed = AdminBackups().run()
     (admin_dir / "update-status.json").write_text(
         json.dumps({"state": "failed", "detail": "checksum"}),
         encoding="utf-8",
@@ -811,7 +847,10 @@ def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
     assert fields["gpu"] == {"name": "NVIDIA GB10", "inUse": True}
     assert fields["temperatureC"] == 55.0
     assert fields["watts"] == 79.0
-    assert fields["lastBackup"]["state"] == "failed"
+    assert (fields["lastBackup"]["state"], fields["lastBackup"]["detail"]) == (
+        "failed",
+        failed["summary"],
+    )
     assert fields["tags"] == ["canary"]
     assert len(fields["history"]) >= 1
     problem_kinds = {item["kind"] for item in fields["problems"]}
@@ -2172,17 +2211,16 @@ def test_server_status_projects_aggregate_monitor_fields_only(monkeypatch):
 
 
 def test_server_logs_are_bounded_and_contain_only_selected_container_events(monkeypatch):
-    from subprocess import CompletedProcess
-
     from dreamference.node.node_advertiser import NodeAdvertiser
 
     monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
+    monkeypatch.setattr("dreamference.admin.jobs.AdminJobs.records", classmethod(lambda cls: []))
 
     def docker(argv, **kwargs):
         assert argv[:2] == ["docker", "events"]
         assert "container=dreamference-vllm-9123" in argv
         assert kwargs["timeout"] == 5
-        text = "\n".join(
+        return "\n".join(
             [
                 *(["dreamference-vllm-9123 start"] * 12),
                 "dreamference-vllm-9000 oom",
@@ -2192,9 +2230,8 @@ def test_server_logs_are_bounded_and_contain_only_selected_container_events(monk
                 "dreamference-vllm-9123 oom",
             ]
         )
-        return CompletedProcess(argv, 0, stdout=text)
 
-    monkeypatch.setattr("dreamference.admin.runner.subprocess.run", docker)
+    monkeypatch.setattr("dreamference.admin.start_failure.docker_events", docker)
     answer = AdminRunner.run(
         {"action": "server.logs", "inputs": {"lines": 10}}, platform="linux", airgapped=False
     )
@@ -2204,8 +2241,6 @@ def test_server_logs_are_bounded_and_contain_only_selected_container_events(monk
 
 
 def test_server_reads_coexist_with_active_server_stop_job_lock(monkeypatch):
-    from subprocess import CompletedProcess
-
     from dreamference.cli.monitor_command import MonitorCommand
     from dreamference.node.node_advertiser import NodeAdvertiser
 
@@ -2234,8 +2269,8 @@ def test_server_reads_coexist_with_active_server_stop_job_lock(monkeypatch):
     monkeypatch.setattr(MonitorCommand, "executable", lambda: None)
     monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
     monkeypatch.setattr(
-        "dreamference.admin.runner.subprocess.run",
-        lambda argv, **kwargs: CompletedProcess(argv, 0, stdout="dreamference-vllm-9123 stop \n"),
+        "dreamference.admin.start_failure.docker_events",
+        lambda argv, **kwargs: "dreamference-vllm-9123 stop \n",
     )
     status_read = AdminRunner.run(
         {"action": "status", "inputs": {}}, platform="linux", airgapped=False
@@ -3017,6 +3052,8 @@ def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     )
     assert setup_start["ok"] is True
     setup_job = setup_start["job"]
+    # `execute_job` reads the real platform; host setup is a Linux job, so macOS needs it pinned.
+    monkeypatch.setattr("sys.platform", "linux")
     assert AdminRunner.execute_job(setup_job) == 0
     assert root_calls == [(["/usr/local/sbin/ragon-node-root", "sysstat"], "sudo -n")]
     setup_record = AdminJobs.read(setup_job)
@@ -3024,6 +3061,96 @@ def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     outcomes = {s["name"]: s["outcome"] for s in setup_record["result"]["fields"]["steps"]}
     assert outcomes["install sysstat"] == "done"
     assert outcomes["turn off Wi-Fi power saving"] == "manual"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the job runs as a systemd unit, which Windows has not"
+)
+def test_the_log_of_a_host_setup_job_shows_what_was_done(monkeypatch):
+    import subprocess
+
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(HostSafetySetup, "steps", classmethod(lambda cls: []))
+
+    def fix(cls):
+        cls._run_as_root(["echo", "Setting up sysstat"], "root")
+        return {"ok": True, "steps": [{"name": "install sysstat", "outcome": "done"}]}
+
+    monkeypatch.setattr(HostSafetySetup, "setup_admin", classmethod(fix))
+    monkeypatch.setattr(
+        AdminJobs,
+        "systemctl",
+        classmethod(lambda cls, args: subprocess.CompletedProcess(list(args), 0, "active\n", "")),
+    )
+    started = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": NodeIdentity.ensure(),
+            "action": "host.setup",
+            "inputs": {},
+            "admin": {"id": "u-host", "username": "ana"},
+            "requestKey": "e" * 64,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    if not started["ok"]:
+        pytest.fail(str(started))
+    if AdminRunner.execute_job(started["job"]) != 0:
+        pytest.fail(str(AdminJobs.read(started["job"])))
+    assert "Setting up sysstat" in AdminJobs.read_log_tail(started["job"], 4096)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the job runs as a systemd unit, which Windows has not"
+)
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_handler_that_prints_a_secret_leaves_nothing_in_the_jobs_log(monkeypatch, fails):
+    import subprocess
+
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.admin.runner import KEPT_OUTPUT, SECRET_OUTPUT
+    from dreamference.node.node_identity import NodeIdentity
+
+    assert not KEPT_OUTPUT & SECRET_OUTPUT
+    ran = []
+
+    def prints(inputs):
+        ran.append(inputs)
+        print("sk-SYNTHETIC-1")
+        subprocess.run(["sh", "-c", "echo sk-SYNTHETIC-2; echo sk-SYNTHETIC-3 >&2"], check=True)
+        if fails:
+            raise RuntimeError("sk-SYNTHETIC-4")
+        return {"ok": True, "summary": "The forge is on."}
+
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(AdminRunner, "forge_on", staticmethod(prints))
+    monkeypatch.setattr(
+        AdminJobs,
+        "systemctl",
+        classmethod(lambda cls, args: subprocess.CompletedProcess(list(args), 0, "active\n", "")),
+    )
+    started = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": NodeIdentity.ensure(),
+            "action": "forge.on",
+            "inputs": {},
+            "admin": {"id": "u-host", "username": "ana"},
+            "requestKey": "d" * 64,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert started["ok"], started
+    assert AdminRunner.execute_job(started["job"]) == int(fails)
+    assert ran == [{}]
+    assert AdminJobs.read_log_tail(started["job"], 4096) == ""
+    assert "SYNTHETIC" not in json.dumps(AdminJobs.read(started["job"]))
 
 
 def test_t17_a1f3_airgap_switch_persists_and_blocks_every_net_action(tmp_path, monkeypatch):
@@ -3535,6 +3662,21 @@ def test_group_control_runs_the_audited_cli_only_on_the_primary(monkeypatch):
     assert calls == [["chat", "matrix", "group", "members", "add", "matrix:!room", "member"]]
 
 
+def test_the_read_worker_answers_the_web_admins_pickers():
+    """The web server asks the warm worker for every picker's values (`services.restart` and others)."""
+    import io
+    import json
+
+    from dreamference.admin.update_power_actions import SERVICE_UNITS
+
+    question = json.dumps({"op": "choices", "list": "node.services", "_rid": 7}) + "\n"
+    stdout = io.StringIO()
+    AdminRunner.main(io.StringIO(question), stdout, read_worker=True)
+    answer = json.loads(stdout.getvalue().splitlines()[1])
+    assert answer["ok"] is True and answer["_rid"] == 7
+    assert [item["id"] for item in answer["fields"]["items"]] == list(SERVICE_UNITS)
+
+
 def test_read_worker_serves_multiple_reads_and_refuses_changes_and_jobs():
     import io
     import json
@@ -3605,7 +3747,8 @@ def test_a_retry_with_other_inputs_under_the_same_request_key_is_refused(monkeyp
     assert sum(args[0] == "start" for args in calls) == 1
     with AdminJobs.request_receipts() as db:
         stored = db.execute("SELECT intent, expires FROM start_receipts").fetchone()
-    assert "8000" not in stored[0] and len(stored[0]) == 64
+    # A digest, so no input stands in it; looking for "8000" itself is red by chance.
+    assert re.fullmatch(r"[0-9a-f]{64}", stored[0])
     assert stored[1] - AdminJobs.now().timestamp() > 23 * 60 * 60
 
 
@@ -3973,13 +4116,23 @@ def test_s06_swe_bench_status_succeeds_without_docker_binary_or_cli_probe(monkey
     assert "phone-slice.txt" in degraded_out["fields"]["lists"]
 
 
-def test_chat_pair_code_is_greyed_on_a_real_node_not_run():
-    """`chat.pair-code` prints a secret and has no AdminRunner handler: the node greys it."""
-    from dreamference.admin.runner import AdminRunner
+@pytest.mark.parametrize(
+    ("action", "inputs"),
+    [
+        ("chat.pair-code", {"user": "contact", "ttl": "1h"}),
+        ("signal.pair-code", {"user": "ana", "ttl": "1h"}),
+        ("chat.telegram.pair", {}),
+    ],
+)
+def test_the_messenger_pair_code_actions_are_greyed_on_a_real_node_not_run(action, inputs):
+    """The node greys pair-code actions because their output contains a secret.
 
-    out = AdminRunner.run(
-        {"action": "chat.pair-code", "inputs": {"user": "ana", "ttl": "1h"}}, platform="linux"
-    )
+    The Rust Admin tests use a stand-in runner to exercise step-up and confirmation.
+    """
+    from dreamference.admin.runner import SECRET_OUTPUT, AdminRunner
+
+    assert action in SECRET_OUTPUT
+    out = AdminRunner.run({"action": action, "inputs": inputs}, platform="linux")
     assert out["ok"] is False
     assert out.get("greyed") is True
     assert "prints a secret" in out["reason"]

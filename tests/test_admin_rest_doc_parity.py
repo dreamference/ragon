@@ -33,3 +33,17 @@ def test_every_documented_rest_path_is_in_the_openapi_description():
         assert method.lower() in spec["paths"].get(path, {}), (
             f"{method} {path} is not in the description"
         )
+
+
+def test_the_pairing_request_publishes_the_chat_kind():
+    """The Account page posts `kind` when pairing a phone, so the description must allow it."""
+    spec = json.loads((DOCS / "reference" / "admin-rest-v1.openapi.json").read_text())
+    published = spec["paths"]["/account/bindings"]["post"]["requestBody"]
+    schema = published["content"]["application/json"]["schema"]
+    assert schema["required"] == ["kind"]
+    assert schema["properties"]["kind"]["type"] == "string"
+    assert schema["properties"]["password"] == {"type": "string", "writeOnly": True}
+    assert schema["additionalProperties"] is False
+    source = json.loads((DOCS.parent / "ragon-rs" / "web" / "admin-rest.json").read_text())
+    operation = next(op for op in source if op["id"] == "newBinding")
+    assert operation["requestBody"] == published

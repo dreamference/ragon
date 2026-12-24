@@ -1,7 +1,9 @@
+import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "smol-toml";
 import { ChildProcess } from "../../shared/server";
+import { socketStdio } from "./ssh-socket";
 
 export function sshProjectsEnabled(home: string | null): boolean {
   if (!home) return false;
@@ -18,7 +20,7 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 export function sshProjectTarget(host: unknown, cwd: unknown): { host: string; cwd: string } {
-  if (typeof host !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,252}$/.test(host)) {
+  if (typeof host !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,252}$/.test(host)) {
     throw new Error("Enter a host name or an alias from your SSH configuration.");
   }
   if (typeof cwd !== "string" || !cwd.startsWith("/") || cwd.length > 4096 || /[\u0000-\u001f\u007f]/u.test(cwd)) {
@@ -29,12 +31,26 @@ export function sshProjectTarget(host: unknown, cwd: unknown): { host: string; c
 
 const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
 const cwdMarker = "RAGON_PROJECT_CWD=";
+// The daemon runs a CLI package under Ragon's home and copies the CLI's own there on a first start. An
+// installed Ragon is not a package, so that first start is refused: select the installed `ragon` instead.
+// `current` is linked in one step and only where none exists, so a package stays and two windows can race.
+const selectInstalled = [
+  "select_installed() {",
+  '  root=${CODEX_HOME:-$HOME/.ragon}/packages/app-server-daemon',
+  '  [ ! -e "$root/current" ] && [ ! -L "$root/current" ] || return 0',
+  '  own=ragon-$$; cli=$(command -v ragon) || return',
+  '  mkdir -p "$root/$own/bin" && ln -s "$cli" "$root/$own/bin/codex" || return',
+  '  ln -sn "$own" "$root/current" 2>/dev/null || rm -r "$root/$own"',
+  "}",
+].join("\n");
+const start = "ragon app-server daemon start </dev/null >/dev/null";
 const bootstrap = [
+  selectInstalled,
   'cd -P "$1" || exit',
   'project_cwd=$PWD; cd "$HOME" || exit',
   'export PATH="$HOME/.local/bin:$PATH"',
   // Start also bootstraps a missing managed daemon. It reuses a running one, preserving active turns.
-  "ragon app-server daemon start </dev/null >/dev/null || exit",
+  `${start} || { select_installed && ${start}; } || exit`,
   `printf '${cwdMarker}%s\\n' "$project_cwd"`,
   "exec ragon app-server proxy",
 ].join("\n");
@@ -48,6 +64,9 @@ function sshArgs(host: string, cwd: string): string[] {
     "--", host, `sh -lc ${quote(bootstrap)} ragon-ssh-project ${quote(cwd)}`,
   ];
 }
+
+const spawnSocket = ((file: string, args: string[], options: SpawnOptionsWithoutStdio) =>
+  socketStdio(spawn(file, args, options), cwdMarker)) as typeof spawn;
 
 const approvalMethods = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval"]);
 
@@ -105,7 +124,7 @@ export class SshProject {
           this.close(detail);
           if (!opening) this.disconnected(detail);
         },
-      });
+      }, { spawn: spawnSocket });
       this.child = child;
       child.start();
     });
@@ -173,6 +192,13 @@ export class SshProject {
     }
   }
 
+  /** Ends an open project as a lost connection does, so its window is told; one still opening fails. */
+  end(detail: string): void {
+    const open = this.child !== null && this.failOpen === null;
+    this.close(detail);
+    if (open) this.disconnected(detail);
+  }
+
   close(detail = "The SSH connection was closed or timed out."): void {
     const child = this.child;
     this.child = null;
@@ -189,7 +215,7 @@ export class SshProject {
 
   private checkEnabled(): void {
     if (!sshProjectsEnabled(this.home)) {
-      this.close();
+      this.end("Remote sessions are switched off.");
       throw new Error("SSH projects are disabled. Set features.remote_sessions to true in your Ragon configuration.");
     }
   }

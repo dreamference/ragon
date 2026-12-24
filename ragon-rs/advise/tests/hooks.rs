@@ -1,7 +1,7 @@
 //! ADV-T1, ADV-T2 and ADV-T3 of specs/DREAMFERENCE_RAGON_ADVISOR_NODE.md, against the stub advisor,
 //! plus the gate rules (rulings 74, 78), the packet order, fail-open and the local call record.
 use ragon_advise::stub::{Mode, Stub};
-use ragon_advise::{Env, Event, run_hook};
+use ragon_advise::{Env, Event, run_hook, run_hook_finding};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,6 +41,12 @@ fn output(id: &str, code: i64, text: &str) -> String {
         "output": format!("Process exited with code {code}\nOutput:\n{text}")}})
     .to_string()
 }
+/// What Codex records as a command ends, before the command's hook runs.
+fn ended(id: &str, code: i64, text: &str) -> String {
+    json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution", "id": id,
+        "command": ["bash", "-lc", "x"], "status": if code == 0 { "completed" } else { "failed" }, "aggregated_output": text, "exit_code": code}}})
+    .to_string()
+}
 fn patch(file: &str) -> String {
     json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "p",
         "input": format!("*** Begin Patch\n*** Update File: {file}\n@@\n-a\n+b\n*** End Patch")}})
@@ -60,10 +66,17 @@ fn failing_rollout(fails: usize) -> Vec<String> {
     lines
 }
 
+/// The call that ran last: the one Codex runs the hook for.
+fn last_call(lines: &[String]) -> Value {
+    let records = lines.iter().rev().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let calls = records.filter(|record| record["payload"]["type"] == "function_call");
+    calls.map(|record| record["payload"]["call_id"].clone()).next().unwrap_or(Value::Null)
+}
+
 fn hook(b: &Box_, event: Event, lines: &[String], active: bool) -> Option<String> {
     let path = b.dir.join("rollout.jsonl");
     std::fs::write(&path, lines.join("\n")).unwrap();
-    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "stop_hook_active": active});
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "stop_hook_active": active, "tool_use_id": last_call(lines)});
     run_hook(event, &input.to_string(), &b.env, &|_, _| "ledger: src/parser.py changed".to_string())
 }
 
@@ -90,7 +103,7 @@ fn oversized_rollout_skips_even_when_the_prefix_would_trigger_a_consult() {
     writeln!(file, "{}", failing_rollout(3).join("\n")).unwrap();
     file.set_len(16 * 1024 * 1024 + 1).unwrap();
     drop(file);
-    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir});
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": "c2"});
 
     for event in [Event::PostToolUse, Event::PostToolUse, Event::Stop] {
         assert_eq!(run_hook(event, &input.to_string(), &b.env, &|_, _| String::new()), None);
@@ -200,6 +213,45 @@ fn hook_sends_both_ends_of_a_large_git_diff() {
     assert!(!packet.contains(&"é".repeat(40_001)));
 }
 
+/// The agent can write `.git/config` and `.gitattributes`, and the hooks run outside the sandbox:
+/// neither hook may start a program the checkout names, and the packet still carries git's own diff.
+#[cfg(unix)]
+#[test]
+fn hooks_start_no_program_the_checkout_config_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let stuck = failing_rollout(3);
+    let verdict = vec![user("change the file"), patch("tracked.txt"), assistant("Done.")];
+    for (event, lines) in [(Event::PostToolUse, &stuck), (Event::Stop, &verdict)] {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let b = session_box(&stub);
+        git(&b.dir, &["init", "--quiet"]);
+        std::fs::write(b.dir.join("tracked.txt"), "original\n").unwrap();
+        std::fs::write(b.dir.join(".gitattributes"), "tracked.txt diff=evil filter=evil\n").unwrap();
+        std::fs::write(b.dir.join("plain.txt"), "original\n").unwrap(); // no attribute: diff.external's file
+        git(&b.dir, &["add", "--", "tracked.txt", "plain.txt", ".gitattributes"]);
+        git(&b.dir, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "start"]);
+        std::fs::write(b.dir.join("tracked.txt"), "changed by the agent\n").unwrap();
+        std::fs::write(b.dir.join("plain.txt"), "plain change\n").unwrap();
+        let bin = b.dir.join(".git/programs");
+        std::fs::create_dir(&bin).unwrap();
+        for key in ["diff.external", "diff.evil.command", "filter.evil.clean", "core.fsmonitor"] {
+            let script = bin.join(key);
+            std::fs::write(&script, format!("#!/bin/sh\n: >'{}/{key}.ran'\n", bin.display())).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            git(&b.dir, &["config", key, script.to_str().unwrap()]);
+        }
+
+        hook(&b, event, lines, false);
+        let ran: Vec<_> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".ran")).collect();
+        assert!(ran.is_empty(), "the {event:?} hook started {ran:?}");
+        let requests = stub.requests();
+        let request = requests.iter().find(|r| r.path == "/v1/chat/completions").expect("a consult");
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let packet = body["messages"][1]["content"].as_str().unwrap();
+        assert!(packet.contains("+changed by the agent") && packet.contains("+plain change"), "{event:?}: {packet}");
+    }
+}
+
 fn stuck_ok(out: &Option<String>) -> String {
     let value: Value = serde_json::from_str(out.as_deref().expect("hook output")).unwrap();
     assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PostToolUse");
@@ -291,6 +343,43 @@ fn adv_t2_the_skip_key_ends_the_wait_at_once() {
     assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(3), false), None);
     assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
     assert!(session_log(&b)[0].contains("skipped by the user"));
+}
+
+/// The hook finds the node, writes the ledger and runs git before it asks. A skip pressed in that
+/// time counts, and then nothing is sent. The file is made by the step itself: no clock decides.
+#[test]
+fn adv_t2_a_skip_pressed_before_the_request_counts() {
+    for pressed_in in ["the search", "the ledger"] {
+        let stub = Stub::start(Mode::Never, vec![]);
+        let mut b = session_box(&stub);
+        b.env.wait = Duration::from_secs(5);
+        std::fs::create_dir_all(b.env.skip_file.parent().unwrap()).unwrap();
+        let skip = b.env.skip_file.clone();
+        let press = |step: &str| if step == pressed_in { std::fs::write(&skip, "").unwrap() };
+        let path = b.dir.join("rollout.jsonl");
+        std::fs::write(&path, failing_rollout(3).join("\n")).unwrap();
+        let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": "c2"}).to_string();
+        let find = |_: &mut Env| press("the search");
+        let ledger = |_: &str, _: &Path| { press("the ledger"); String::new() };
+        assert_eq!(run_hook_finding(Event::PostToolUse, &input, &b.env, &find, &ledger), None);
+        let log = session_log(&b);
+        assert!(log.len() == 1 && log[0].contains("skipped by the user"), "pressed in {pressed_in}: {log:?}");
+        assert!(stub.requests().is_empty(), "pressed in {pressed_in}: nothing is asked any more");
+        assert!(!b.env.skip_file.exists(), "a used skip does not end the next consult");
+    }
+}
+
+/// A skip left over from before this hook (pressed as the last consult ended) is not this one's.
+#[test]
+fn adv_t2_a_skip_from_before_the_hook_does_not_end_the_consult() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let mut b = session_box(&stub);
+    b.env.wait = Duration::from_secs(60);
+    b.env.probe_timeout = Duration::from_secs(30);
+    std::fs::create_dir_all(b.env.skip_file.parent().unwrap()).unwrap();
+    std::fs::write(&b.env.skip_file, "").unwrap();
+    assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("src/parser.py:12"));
+    assert!(!b.env.skip_file.exists(), "the old skip is cleared");
 }
 
 #[test]
@@ -474,6 +563,427 @@ fn the_request_carries_the_packet_in_the_fixed_order_and_the_bearer_token() {
     assert!(packet.contains("*** Update File: src/cli.py"));
 }
 
+fn sent_efforts(stub: &Stub) -> Vec<String> {
+    stub.requests().into_iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .map(|request| {
+            let body: Value = serde_json::from_str(&request.body).unwrap();
+            body["reasoning_effort"].as_str().expect("explicit advisor effort").to_owned()
+        })
+        .collect()
+}
+
+// Recorded synthetic consults. Acceptance is exact agreement on this labelled corpus.
+#[test]
+fn advisor_effort_on_matches_recorded_labels() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.set_effort_rule(&"[features]\nadvisor_effort_rule = true".parse().unwrap());
+    let cases = [
+        ("Where is the retry limit defined?", "low"),
+        ("WHICH FILE DEFINES the report format?", "low"),
+        ("What command lists the workspace members?", "low"),
+        ("What is the name of the configuration file?", "low"),
+        ("Which flag prints the version?", "low"),
+        ("Which module contains the date parser?", "low"),
+        ("Why does the queue stall after a retry?", "high"),
+        ("Which file defines the timeout and why does it reset?", "high"),
+        ("Where is the cache stored? Can two writers race?", "high"),
+        ("Review the migration for data loss.", "high"),
+        ("Is this correct?", "high"),
+        ("What is blocking progress?", "high"),
+    ];
+    for (question, _) in cases {
+        ragon_advise::ask(&b.env, question, &b.dir).unwrap();
+    }
+    assert_eq!(sent_efforts(&stub), cases.map(|(_, label)| label));
+}
+
+#[test]
+fn advisor_effort_off_always_sends_high() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    for config in ["", "[features]\nadvisor_effort_rule = false", "[features]\nadvisor_effort_rule = 'true'"] {
+        b.env.set_effort_rule(&config.parse().unwrap());
+        for question in ["Which file defines the report format?", "Review the retry protocol."] {
+            ragon_advise::ask(&b.env, question, &b.dir).unwrap();
+        }
+    }
+    assert_eq!(sent_efforts(&stub), ["high"; 6]);
+}
+
+#[test]
+fn advisor_effort_survives_schema_retry_and_automatic_review() {
+    let stub = Stub::start(Mode::Normal, vec!["invalid".into(), ragon_advise::stub::ACCEPT.into()]);
+    let mut b = session_box(&stub);
+    b.env.set_effort_rule(&"[features]\nadvisor_effort_rule = true".parse().unwrap());
+    ragon_advise::ask(&b.env, "Which flag prints the version?", &b.dir).unwrap();
+    hook(&b, Event::Stop, &turn_lines(), false);
+    assert_eq!(sent_efforts(&stub), ["low", "low", "high"]);
+}
+
+#[test]
+fn the_node_is_looked_for_only_when_a_consult_is_due_and_then_asked() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let mut unknown = b.env.clone();
+    unknown.url = None;
+    let searches = AtomicUsize::new(0);
+    let find = |env: &mut Env| {
+        searches.fetch_add(1, Ordering::SeqCst);
+        env.url = Some(stub.url());
+    };
+    let path = b.dir.join("rollout.jsonl");
+    let input = |failures: usize| json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": format!("c{}", failures - 1)}).to_string();
+    for (failures, expected) in [(1, 0), (2, 0), (3, 1)] {
+        std::fs::write(&path, failing_rollout(failures).join("\n")).unwrap();
+        run_hook_finding(Event::PostToolUse, &input(failures), &unknown, &find, &|_, _| String::new());
+        assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (expected, expected), "after {failures} failures");
+    }
+    unknown.level = ragon_advise::hook::Level::Off;
+    std::fs::write(&path, failing_rollout(4).join("\n")).unwrap();
+    assert_eq!(run_hook_finding(Event::PostToolUse, &input(4), &unknown, &find, &|_, _| String::new()), None);
+    assert_eq!(searches.load(Ordering::SeqCst), 1);
+}
+
+/// ADV-N2 for the entry point the launcher uses: a search that finds no node counts as no consult, and
+/// the next failure is taken up once the node is there.
+#[test]
+fn a_search_that_finds_no_node_records_no_consult_and_the_next_failure_asks() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let b = session_box(&stub);
+    let mut unknown = b.env.clone();
+    unknown.url = None;
+    let path = b.dir.join("rollout.jsonl");
+    std::fs::write(&path, failing_rollout(3).join("\n")).unwrap();
+    let input = |failures: usize| json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": format!("c{}", failures - 1)}).to_string();
+    let none = |_: &mut Env| {};
+    assert_eq!(run_hook_finding(Event::PostToolUse, &input(3), &unknown, &none, &|_, _| String::new()), None);
+    assert!(!b.dir.join("advisor").exists());
+    std::fs::write(&path, failing_rollout(4).join("\n")).unwrap();
+    let find = |env: &mut Env| env.url = Some(stub.url());
+    assert!(run_hook_finding(Event::PostToolUse, &input(4), &unknown, &find, &|_, _| String::new()).is_some());
+    assert_eq!(stub.completions(), 1);
+}
+
+/// Codex runs the hook after every tool, and a command's result for the model is written after its own
+/// hook: until then only the `item_completed` record says how it ended. With the node offline each
+/// failure is searched for once, at its own event; a tool that succeeds after it searches for nothing,
+/// and asks nothing once the node is back.
+#[test]
+fn a_tool_that_succeeds_starts_no_search_for_an_older_failure() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let b = session_box(&stub);
+    let mut unknown = b.env.clone();
+    unknown.url = None;
+    let searches = AtomicUsize::new(0);
+    let online = std::cell::Cell::new(false);
+    let find = |env: &mut Env| {
+        searches.fetch_add(1, Ordering::SeqCst);
+        env.url = online.get().then(|| stub.url());
+    };
+    let path = b.dir.join("rollout.jsonl");
+    let after = |id: &str, name: &str, response: Value, lines: &[String]| {
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "hook_event_name": "PostToolUse",
+            "tool_name": name, "tool_use_id": id, "tool_input": {}, "tool_response": response});
+        run_hook_finding(Event::PostToolUse, &input.to_string(), &unknown, &find, &|_, _| String::new())
+    };
+    let read = |id: &str| json!({"type": "response_item", "payload": {"type": "function_call", "name": "read_page",
+        "namespace": "mcp__docs", "call_id": id, "arguments": "{\"page\":1}"}}).to_string();
+    let answer = |id: &str| json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": id, "output": "text"}}).to_string();
+
+    // A failing run whose end is not recorded yet: nothing says that it failed.
+    let mut lines = failing_rollout(3);
+    let result = lines.pop().unwrap();
+    assert_eq!(after("c2", "Bash", json!("FAILED"), &lines), None);
+    assert_eq!(searches.load(Ordering::SeqCst), 0);
+    // Reads that succeed after three failures: no search, whether the node is offline or back.
+    lines.push(result);
+    for (id, back) in [("m0", false), ("m1", false), ("m2", true)] {
+        online.set(back);
+        lines.push(read(id));
+        assert_eq!(after(id, "mcp__docs__read_page", json!({"isError": false}), &lines), None);
+        lines.push(answer(id));
+        assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (0, 0), "after {id}");
+    }
+    // A command that succeeds is no reason either.
+    lines.extend([call("ls", "ls"), ended("ls", 0, "src")]);
+    assert_eq!(after("ls", "Bash", json!("src"), &lines), None);
+    lines.push(output("ls", 0, "src"));
+    assert_eq!(searches.load(Ordering::SeqCst), 0);
+    // The next failing run is searched for at its own event, and not again at a read after it.
+    online.set(false);
+    lines.extend([call("c3", "pytest tests/test_parser.py"), ended("c3", 1, "FAILED")]);
+    assert_eq!(after("c3", "Bash", json!("FAILED"), &lines), None);
+    lines.extend([output("c3", 1, "FAILED"), read("m3")]);
+    assert_eq!(after("m3", "mcp__docs__read_page", json!({"isError": false}), &lines), None);
+    assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (1, 0));
+    // The node is back: the next failure is asked about, with the output it has so far only in the record.
+    online.set(true);
+    lines.extend([answer("m3"), call("c4", "pytest tests/test_parser.py"), ended("c4", 1, "FAILED on line 7")]);
+    assert!(after("c4", "Bash", json!("FAILED on line 7"), &lines).is_some());
+    assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (2, 1));
+    assert!(stub.requests().iter().any(|request| request.body.contains("FAILED on line 7")));
+}
+
+/// A call of code mode: the shell command inside it has an id of its own and no call record.
+fn cell(id: &str, cmd: &str) -> String {
+    json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": id,
+        "input": format!("text((await tools.exec_command({{cmd:{}}})).output)", json!(cmd))}})
+    .to_string()
+}
+fn cell_output(id: &str, text: &str) -> String {
+    json!({"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": id,
+        "output": [{"type": "input_text", "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"}, {"type": "input_text", "text": text}]}})
+    .to_string()
+}
+/// The record of a command's end, as Codex writes it for the shell command `cmd`.
+fn finished(id: &str, cmd: &str, code: i64) -> Value {
+    json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution", "id": id,
+        "command": ["/bin/bash", "-lc", cmd], "source": "unified_exec_startup", "status": if code == 0 { "completed" } else { "failed" },
+        "aggregated_output": "FAILED", "exit_code": code}}})
+}
+/// The first answer to a call whose command outlives its wait.
+fn running(id: &str) -> String {
+    json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": id,
+        "output": "Wall time: 10.0 seconds\nProcess running with session ID 7\nOutput:\nlast run: Process exited with code 0\n"}})
+    .to_string()
+}
+fn poll(id: &str) -> String {
+    json!({"type": "response_item", "payload": {"type": "function_call", "name": "write_stdin", "call_id": id,
+        "arguments": "{\"session_id\":7,\"chars\":\"\"}"}})
+    .to_string()
+}
+
+enum Step {
+    /// Codex writes this line to the transcript.
+    Line(String),
+    /// Codex runs the PostToolUse hook for the call with this id.
+    Hook(String),
+}
+use Step::{Hook, Line};
+
+/// Plays a session with the node offline; returns the ids at whose hook the node was searched for.
+fn searched_at(name: &str, steps: Vec<Step>) -> Vec<String> {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let mut unknown = b.env.clone();
+    unknown.url = None;
+    let path = b.dir.join("rollout.jsonl");
+    let mut lines = vec![user("make the parser handle empty input")];
+    let mut searched = Vec::new();
+    for step in steps {
+        match step {
+            Line(line) => lines.push(line),
+            Hook(id) => {
+                std::fs::write(&path, lines.join("\n")).unwrap();
+                let searches = AtomicUsize::new(0);
+                let find = |_: &mut Env| {
+                    searches.fetch_add(1, Ordering::SeqCst);
+                };
+                let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "hook_event_name": "PostToolUse",
+                    "tool_name": "Bash", "tool_use_id": id, "tool_input": {"command": "cargo test"}, "tool_response": "FAILED"});
+                let said = run_hook_finding(Event::PostToolUse, &input.to_string(), &unknown, &find, &|_, _| String::new());
+                assert_eq!(said, None, "{name}: {id}");
+                searched.extend(std::iter::repeat_n(id, searches.into_inner()));
+            }
+        }
+    }
+    searched
+}
+
+/// Every order in which Codex writes a shell call: the third failure of one command is searched for at
+/// its own hook, once, and nothing else is.
+#[test]
+fn three_failures_of_one_command_start_one_search_however_codex_records_them() {
+    let test = "cargo test";
+    let line = |value: Value| Line(value.to_string());
+    let hook = |id: &str| Hook(id.to_string());
+    // Afterwards a command that passes and a read that succeeds.
+    let after = || {
+        let read = json!({"type": "response_item", "payload": {"type": "function_call", "name": "read_page", "call_id": "read", "arguments": "{}"}});
+        vec![Line(call("ls", "ls")), line(finished("ls", "ls", 0)), hook("ls"), Line(output("ls", 0, "src")), line(read), hook("read")]
+    };
+    let mut direct = Vec::new();
+    let mut nested = Vec::new();
+    let mut polled = Vec::new();
+    let mut polled_nested = Vec::new();
+    for n in 1..=3 {
+        let (id, inner) = (format!("c{n}"), format!("exec-{n}"));
+        direct.extend([Line(call(&id, test)), line(finished(&id, test, 1)), Hook(id.clone()), Line(output(&id, 1, "FAILED"))]);
+        nested.extend([Line(cell(&id, test)), line(finished(&inner, test, 1)), Hook(inner.clone()), Line(cell_output(&id, "FAILED"))]);
+        // The command ends during a poll: the hook runs for the call that started it.
+        let wait = format!("w{n}");
+        polled.extend([Line(call(&id, test)), Line(running(&id)), Line(poll(&wait)), line(finished(&id, test, 1)), Hook(id), Line(output(&wait, 1, "FAILED"))]);
+        let (first, second) = (format!("a{n}"), format!("b{n}"));
+        polled_nested.extend([Line(cell(&first, test)), Line(cell_output(&first, "session 7")), Line(cell(&second, "poll")), line(finished(&inner, test, 1)), Hook(inner), Line(cell_output(&second, "FAILED"))]);
+    }
+    // The same command, once as a call of its own and then inside code mode.
+    let mut mixed = vec![Line(call("c1", test)), line(finished("c1", test, 1)), hook("c1"), Line(output("c1", 1, "FAILED"))];
+    for (id, inner) in [("c2", "exec-2"), ("c3", "exec-3")] {
+        mixed.extend([Line(cell(id, test)), line(finished(inner, test, 1)), hook(inner), Line(cell_output(id, "FAILED"))]);
+    }
+    // Two failures, then the third ends after the call of a later command was written.
+    let two = |ids: [&str; 2]| ids.map(|id| [Line(call(id, test)), line(finished(id, test, 1)), hook(id), Line(output(id, 1, "FAILED"))]).into_iter().flatten().collect::<Vec<_>>();
+    let mut overlapping = two(["c1", "c2"]);
+    overlapping.extend([Line(call("c3", test)), Line(call("other", "cargo fmt")), line(finished("c3", test, 1)), hook("c3"), Line(output("c3", 1, "FAILED"))]);
+    overlapping.extend([line(finished("other", "cargo fmt", 0)), hook("other"), Line(output("other", 0, ""))]);
+    let mut same_later = two(["c1", "c2"]);
+    same_later.extend([Line(call("c3", test)), Line(call("later", test)), line(finished("c3", test, 1)), hook("c3")]);
+    // All three run at once and all have ended before the first hook reads; the first call ends last.
+    let mut at_once: Vec<Step> = ["c3", "c1", "c2"].map(|id| Line(call(id, test))).into();
+    at_once.extend(["c1", "c2", "c3"].map(|id| line(finished(id, test, 1))));
+    at_once.extend(["c1", "c2", "c3"].map(hook));
+    let mut at_once_nested = vec![Line(cell("all", test))];
+    at_once_nested.extend(["exec-1", "exec-2", "exec-3"].map(|id| line(finished(id, test, 1))));
+    at_once_nested.extend(["exec-3", "exec-1", "exec-2"].map(hook));
+
+    for (name, mut steps, expected) in [
+        ("direct", direct, "c3"),
+        ("nested", nested, "exec-3"),
+        ("direct, then nested", mixed, "exec-3"),
+        ("polled", polled, "c3"),
+        ("polled in code mode", polled_nested, "exec-3"),
+        ("overlapping another command", overlapping, "c3"),
+        ("overlapping the same command", same_later, "c3"),
+        ("at once", at_once, "c3"),
+        ("at once in code mode", at_once_nested, "exec-3"),
+    ] {
+        steps.extend(after());
+        assert_eq!(searched_at(name, steps), [expected], "{name}");
+    }
+}
+
+/// A run of the command that was started before the advice came says nothing about it, whichever way it
+/// ends; only a run started afterwards asks for the second round. Inside code mode a command has no place
+/// in the history before it ends, so there Codex's record of its start tells.
+#[test]
+fn a_run_started_before_the_advice_neither_spends_the_second_round_nor_passes_for_a_retry() {
+    let test = "cargo test";
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let end = |id: &str, code: i64, started: u64| {
+        let mut record = finished(id, test, code);
+        record["payload"]["started_at_ms"] = json!(started);
+        record["payload"]["completed_at_ms"] = json!(now() + 2);
+        record.to_string()
+    };
+    for nested in [false, true] {
+        let begin = |id: &str| if nested { cell(&format!("cell-{id}"), test) } else { call(id, test) };
+        // What the runs that end after the advice do: when each was started, how it ends, and the rounds asked by then.
+        for (name, runs, rounds, retried) in [
+            ("fails, started before", vec![(true, 1)], vec![1], false),
+            ("fails, started after", vec![(false, 1)], vec![1, 2], false),
+            ("one of each", vec![(true, 1), (false, 1)], vec![1, 2], false),
+            ("passes, started before", vec![(true, 0), (false, 1)], vec![1, 2], false),
+            ("passes, started after", vec![(false, 0), (false, 1)], vec![1], true),
+        ] {
+            let stub = Stub::start(Mode::Normal, vec![ADVICE.into(), ADVICE.into()]);
+            let b = session_box(&stub);
+            let path = b.dir.join("rollout.jsonl");
+            let after = |id: &str, lines: &[String]| {
+                std::fs::write(&path, lines.join("\n")).unwrap();
+                let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": id}).to_string();
+                run_hook(Event::PostToolUse, &input, &b.env, &|_, _| String::new())
+            };
+            let mut lines = vec![user("make the parser handle empty input"), patch("src/parser.py")];
+            let before = now();
+            for id in ["r1", "r2"] {
+                lines.extend([begin(id), end(id, 1, before)]);
+                assert_eq!(after(id, &lines), None);
+            }
+            // The third run fails while the runs of this case that were started before it are still going.
+            lines.push(begin("r3"));
+            for (n, _) in runs.iter().enumerate().filter(|(_, (early, _))| *early) {
+                lines.push(begin(&format!("late{n}")));
+            }
+            lines.push(end("r3", 1, before));
+            stuck_ok(&after("r3", &lines));
+            for (n, (early, code)) in runs.iter().enumerate() {
+                let id = format!("late{n}");
+                if !early {
+                    lines.push(begin(&id));
+                }
+                lines.push(end(&id, *code, if *early { before } else { now() + 1 }));
+                after(&id, &lines);
+            }
+            let records = calls(&b);
+            let asked: Vec<i64> = records.iter().filter_map(|record| record["round"].as_i64()).collect();
+            assert_eq!(asked, rounds, "nested {nested}: {name}");
+            assert_eq!(records.iter().any(|record| record["retry_passed"] == true), retried, "nested {nested}: {name}");
+        }
+    }
+}
+
+/// Without a sound record of the command's own end nothing says that it failed: no search, no word.
+#[test]
+fn a_record_that_is_missing_late_or_not_the_agents_failure_starts_no_search() {
+    let test = "cargo test";
+    let third = |record: Option<Value>, late: bool| {
+        let mut steps = Vec::new();
+        for n in 1..=2 {
+            let (id, inner) = (format!("c{n}"), format!("exec-{n}"));
+            steps.extend([Line(cell(&id, test)), Line(finished(&inner, test, 1).to_string()), Hook(inner), Line(cell_output(&id, "FAILED"))]);
+        }
+        steps.push(Line(cell("c3", test)));
+        let record = record.map(|value| Line(value.to_string()));
+        if late {
+            steps.push(Hook("exec-3".into()));
+            steps.extend(record);
+        } else {
+            steps.extend(record);
+            steps.push(Hook("exec-3".into()));
+        }
+        steps.extend([Line(cell_output("c3", "FAILED")), Line(call("ls", "ls")), Line(finished("ls", "ls", 0).to_string()), Hook("ls".into())]);
+        steps
+    };
+    let sound = || finished("exec-3", test, 1);
+    let with = |key: &str, value: Value| {
+        let mut record = sound();
+        record["payload"]["item"][key] = value;
+        record
+    };
+    assert_eq!(searched_at("sound", third(Some(sound()), false)), ["exec-3"]);
+    assert!(searched_at("missing", third(None, false)).is_empty());
+    assert!(searched_at("late", third(Some(sound()), true)).is_empty());
+    // A session kept in the older history has no such record for any command.
+    let older = (1..=3).map(|n| format!("c{n}")).flat_map(|id| [Line(call(&id, test)), Hook(id.clone()), Line(output(&id, 1, "FAILED"))]);
+    assert!(searched_at("older history", older.collect()).is_empty());
+    for (key, value) in [
+        ("type", json!("command_execution")),
+        ("id", json!("exec-9")),
+        ("id", json!(3)),
+        ("exit_code", json!("1")),
+        ("exit_code", Value::Null),
+        ("exit_code", json!(0)),
+        ("command", Value::Null),
+        ("command", json!([])),
+        ("command", json!([1, 2])),
+        ("command", json!("cargo test")),
+        // The user's own `!` command, and one that was not allowed to run.
+        ("source", json!("user_shell")),
+        ("status", json!("declined")),
+    ] {
+        let name = format!("{key} {value}");
+        assert!(searched_at(&name, third(Some(with(key, value)), false)).is_empty(), "{name}");
+    }
+}
+
+/// With the time limit on, the user is told that the advisor did not answer, node or no node.
+#[test]
+fn a_search_that_finds_no_node_is_still_reported_with_the_time_limit_on() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let mut unknown = b.env.clone();
+    unknown.url = None;
+    unknown.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), Instant::now());
+    let path = b.dir.join("rollout.jsonl");
+    std::fs::write(&path, failing_rollout(3).join("\n")).unwrap();
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": "c2"}).to_string();
+    let told = run_hook_finding(Event::PostToolUse, &input, &unknown, &|_| {}, &|_, _| String::new()).unwrap();
+    assert!(told.contains("The advisor did not answer"), "{told}");
+}
+
 #[test]
 fn nothing_goes_wrong_when_the_advisor_is_absent_off_or_the_input_is_bad() {
     let stub = Stub::start(Mode::Normal, vec![]);
@@ -484,7 +994,7 @@ fn nothing_goes_wrong_when_the_advisor_is_absent_off_or_the_input_is_bad() {
     none.url = None;
     let path = b.dir.join("r.jsonl");
     std::fs::write(&path, lines.join("\n")).unwrap();
-    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": "c2"}).to_string();
     let started = Instant::now();
     assert_eq!(run_hook(Event::PostToolUse, &input, &none, &|_, _| String::new()), None);
     assert!(started.elapsed() < Duration::from_millis(500));
@@ -539,6 +1049,28 @@ fn ad1_f3_air_gap_on_still_consults_the_paired_node() {
     assert!(!stub.requests().is_empty());
 }
 
+#[test]
+fn air_gap_refuses_a_paired_nonlocal_address_before_the_probe() {
+    use std::net::Ipv4Addr;
+
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.airgap = true;
+    b.env.paired = true;
+    let off_lan = Ipv4Addr::new(192, 0, 2, 1);
+    b.env.url = Some(format!("https://{off_lan}:443"));
+    let reason = "air-gap is on: the paired advisor address is outside the local network";
+    assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(3), false), None);
+    assert!(session_log(&b)[0].contains(reason));
+    assert_eq!(ragon_advise::ask(&b.env, "why?", &b.dir).unwrap_err(), reason);
+
+    // Both paths refuse before trying to load a CA or resolve a host name.
+    b.env.url = Some("https://advisor.invalid:443".into());
+    assert_eq!(ragon_advise::ask(&b.env, "why?", &b.dir).unwrap_err(), reason);
+    b.env.airgap = false;
+    assert!(ragon_advise::ask(&b.env, "why?", &b.dir).unwrap_err().contains("no pinned CA"));
+}
+
 // ---- AD1 F2: https to a paired node's pinned identity; plain http for this machine only ----------
 
 #[test]
@@ -549,9 +1081,11 @@ fn ad1_f2_no_hostname_makes_an_address_local_and_no_token_goes_in_clear() {
         let mut b = session_box(&stub);
         b.env.url = Some(format!("http://{host}:{port}"));
         b.env.token = Some("secret".into());
+        // A connection to an address that does not answer would last this long.
+        ample_limits(&mut b);
         let started = Instant::now();
         assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(3), false), None, "{host}");
-        assert!(started.elapsed() < Duration::from_secs(1), "{host}: refused before any connection");
+        assert!(started.elapsed() < Duration::from_secs(10), "{host}: refused before any connection");
         let log = session_log(&b);
         assert!(log.len() == 1 && log[0].contains("plain http is only for this machine"), "{host}: {log:?}");
     }
@@ -603,6 +1137,13 @@ fn ad1_f4_the_records_are_private_hold_no_command_text_and_are_pruned() {
 
 const NO_ANSWER_NOTICE: &str = "The advisor did not answer. Continuing without advice.";
 
+/// For a test whose subject is not how long the wait is: neither limit may end it. The hook starts git
+/// four times before it asks, which took up to 0.83 s on Windows with 32 hooks at once (0.12 s alone).
+fn ample_limits(b: &mut Box_) {
+    b.env.wait = Duration::from_secs(30);
+    b.env.probe_timeout = Duration::from_secs(30);
+}
+
 fn set_limit(b: &mut Box_, setting: &str) {
     b.env.set_time_limit(&setting.parse().unwrap(), Instant::now());
 }
@@ -625,12 +1166,14 @@ fn advisor_time_limit_hung_probe_and_completion_let_the_turn_continue() {
     for mode in [Mode::Dead, Mode::Never] {
         let stub = Stub::start(mode, vec![]);
         let mut b = session_box(&stub);
-        b.env.wait = Duration::from_millis(200);
-        b.env.probe_timeout = Duration::from_secs(5);
+        // Longer than the git before the request takes (see `ample_limits`), and far below the probe's
+        // own timeout, so that only the shared limit can end the hung probe in time.
+        ample_limits(&mut b);
+        b.env.wait = Duration::from_secs(4);
         set_limit(&mut b, "[features]\nadvisor_time_limit = true");
         let start = Instant::now();
         assert_notice(hook(&b, Event::Stop, &turn_lines(), false));
-        assert!(start.elapsed() < Duration::from_secs(2), "{mode:?} exceeded the budget");
+        assert!(start.elapsed() < b.env.wait + Duration::from_secs(2), "{mode:?} exceeded the budget");
         assert_eq!(stub.completions(), usize::from(mode == Mode::Never));
         assert_eq!(calls(&b).len(), 1);
     }
@@ -639,9 +1182,8 @@ fn advisor_time_limit_hung_probe_and_completion_let_the_turn_continue() {
 #[test]
 fn advisor_time_limit_absent_pair_reports_only_an_attempted_consult() {
     let stub = Stub::start(Mode::Normal, vec![]);
-    let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let down = format!("http://{}", socket.local_addr().unwrap());
-    drop(socket);
+    // Port 1: no test beside this one can be given it, so the connection is refused.
+    let down = "http://127.0.0.1:1".to_owned();
     for url in [None, Some(down)] {
         let mut b = session_box(&stub);
         b.env.url = url;
@@ -657,6 +1199,7 @@ fn advisor_time_limit_absent_pair_reports_only_an_attempted_consult() {
 fn advisor_time_limit_refusal_is_one_notice_without_a_queue_retry() {
     let stub = Stub::start(Mode::Busy, vec![]);
     let mut b = session_box(&stub);
+    ample_limits(&mut b);
     set_limit(&mut b, "[features]\nadvisor_time_limit = true");
     assert_notice(hook(&b, Event::PostToolUse, &failing_rollout(3), false));
     assert_eq!(stub.completions(), 1);
@@ -680,8 +1223,197 @@ fn advisor_time_limit_off_and_missing_keep_the_legacy_wait_and_silence() {
 fn advisor_time_limit_keeps_a_complete_answer_before_the_deadline() {
     let stub = Stub::start(Mode::Normal, vec!["incomplete".into(), ADVICE.into()]);
     let mut b = session_box(&stub);
+    ample_limits(&mut b);
     set_limit(&mut b, "[features]\nadvisor_time_limit = true");
     assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("src/parser.py:12"));
     assert_eq!(stub.completions(), 2);
     assert_eq!(calls(&b)[0]["outcome"], "answered");
+}
+
+fn packets(stub: &Stub) -> Vec<(String, String)> {
+    stub.requests()
+        .into_iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .map(|request| {
+            let body: Value = serde_json::from_str(&request.body).unwrap();
+            let text = |i: usize| body["messages"][i]["content"].as_str().unwrap().to_owned();
+            (text(0), text(1))
+        })
+        .collect()
+}
+
+#[test]
+fn short_context_off_matches_the_full_recording_byte_for_byte() {
+    // Capture of turn_lines() using the original full packet renderer.
+    let golden = concat!(
+        "## User messages\n[1] add the flag\n\n## Session\n",
+        "patch:\n*** Begin Patch\n*** Update File: src/cli.py\n@@\n-a\n+b\n*** End Patch\n\n",
+        "$ pytest\nProcess exited with code 0\nOutput:\n1 passed\n\nassistant: Done, the flag works.",
+        "\n\n## Ledger\nledger: src/parser.py changed\n\n## Diff (cap 40000 characters)\n\n\n## Question\n",
+        "Is this turn's work done correctly? Answer accept, revise (with findings, file and line) or unsure.\n",
+    );
+    for config in [
+        "",
+        "[features]\nadvisor_short_context = false",
+        "[features]\nadvisor_short_context = 'true'",
+    ] {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let mut b = session_box(&stub);
+        b.env.set_short_context(&config.parse().unwrap());
+        hook(&b, Event::Stop, &turn_lines(), false);
+        assert_eq!(
+            packets(&stub),
+            [(ragon_advise::packet::SYSTEM_PROMPT.to_owned(), golden.to_owned())]
+        );
+    }
+}
+
+#[test]
+fn short_context_on_retains_the_current_task_last_steps_and_question_on_retry() {
+    let stub = Stub::start(Mode::Normal, vec!["invalid".into()]);
+    let mut b = session_box(&stub);
+    b.env
+        .set_short_context(&"[features]\nadvisor_short_context = true".parse().unwrap());
+    let long = "🐚".repeat(4_000);
+    let lines = vec![
+        user("superseded task"),
+        assistant("obsolete action"),
+        user(&format!("Fix the parser {long} on empty input")),
+        assistant("discarded early step"),
+        assistant("Inspect the parse result."),
+        patch("src/parser.py"),
+        call("t", "pytest"),
+        output("t", 0, &format!("{long} ALL PASSED")),
+        assistant("Parser fixed."),
+    ];
+    hook(&b, Event::Stop, &lines, false);
+    let sent = packets(&stub);
+    assert_eq!(sent.len(), 2);
+    for (system, packet) in &sent {
+        assert!(system.len() + packet.len() <= 4096);
+        for omitted in [
+            "superseded task",
+            "obsolete action",
+            "discarded early step",
+            "## Ledger",
+            "## Diff",
+        ] {
+            assert!(!packet.contains(omitted), "{omitted}");
+        }
+        let mut rest = packet.as_str();
+        for kept in [
+            "Fix the parser",
+            "on empty input",
+            "Inspect the parse result.",
+            "*** Update File: src/parser.py",
+            "$ pytest",
+            "ALL PASSED",
+            "Parser fixed.",
+            "## Question\n",
+            ragon_advise::packet::QUESTION_VERDICT,
+        ] {
+            rest = rest.split_once(kept).unwrap_or_else(|| panic!("missing {kept}")).1;
+        }
+    }
+    assert!(sent[1].1.starts_with(&sent[0].1));
+
+    // Replay the other hook type on a fresh session to check its dynamic question.
+    let mut b2 = session_box(&stub);
+    b2.env.short_context = true;
+    hook(&b2, Event::PostToolUse, &failing_rollout(3), false);
+    assert!(
+        packets(&stub)
+            .last()
+            .unwrap()
+            .1
+            .ends_with("The command `pytest tests/test_parser.py` has failed three times.\n")
+    );
+}
+
+#[test]
+fn short_context_manual_question_is_verbatim_or_explicitly_too_large() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.short_context = true;
+    let question = format!("Why {} now?", "é".repeat(1550));
+    ragon_advise::ask(&b.env, &question, &b.dir).unwrap();
+    let sent = packets(&stub);
+    assert_eq!(sent.len(), 1);
+    let (system, packet) = &sent[0];
+    assert_eq!(packet, &format!("## Question\n{question}\n"));
+    assert!(system.len() + packet.len() <= 4096);
+    let too_large = "x".repeat(4096);
+    let err = ragon_advise::ask(&b.env, &too_large, &b.dir).unwrap_err();
+    assert!(err.contains("question exceeds short advisor packet budget"));
+    assert_eq!(packets(&stub).len(), 1);
+}
+
+#[test]
+fn short_context_runtime_user_messages_keep_the_real_task_and_prior_steps() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env
+        .set_short_context(&"[features]\nadvisor_short_context = true".parse().unwrap());
+    // User-role response items interleave with steps, even in the middle of a turn.
+    let lines = [
+        user("old task"),
+        assistant("old answer"),
+        user("Explain the <skill> tag in the help output."),
+        assistant("Read the help text."),
+        user("# AGENTS.md instructions for docs\n\n<INSTRUCTIONS>runtime only</INSTRUCTIONS>"),
+        user("<environment_context>\n<cwd>docs</cwd>\n</environment_context>"),
+        patch("help.txt"),
+        user("<skill>\n<name>runtime only</name>\n</skill>"),
+        user("<user_shell_command>runtime only</user_shell_command>"),
+        call("t", "pytest"),
+        output("t", 0, "help test passed"),
+        user("<codex_hook_prompt hook_run_id=\"stop-1\">runtime only</codex_hook_prompt>"),
+        user("<user_instructions>runtime only</user_instructions>"),
+        user("<turn_aborted>runtime only</turn_aborted>"),
+        user("<subagent_notification>runtime only</subagent_notification>"),
+        assistant("Done with the help output."),
+    ];
+    hook(&b, Event::Stop, &lines, false);
+    let sent = packets(&stub);
+    assert_eq!(sent.len(), 1);
+    let packet = &sent[0].1;
+    assert!(packet.starts_with("## Task\nExplain the <skill> tag in the help output.\n\n## Last steps\n"));
+    let mut rest = packet.as_str();
+    for kept in [
+        "Read the help text.",
+        "*** Update File: help.txt",
+        "$ pytest",
+        "help test passed",
+        "Done with the help output.",
+        "## Question",
+    ] {
+        rest = rest.split_once(kept).unwrap_or_else(|| panic!("missing {kept}")).1;
+    }
+    assert!(
+        !packet.contains("runtime only") && !packet.contains("environment_context") && !packet.contains("old answer")
+    );
+}
+
+#[test]
+fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
+    use ragon_advise::packet::{SHORT_RETRY, SHORT_SYSTEM_PROMPT, short};
+    use ragon_advise::rollout::parse;
+
+    let items = parse(&[user("界"), assistant("Read."), call("t", "test"), output("t", 0, "ok")].join("\n")).items;
+    let empty = short(&items, "").unwrap();
+    let question = "q".repeat(4096 - SHORT_SYSTEM_PROMPT.len() - SHORT_RETRY.len() - empty.len());
+    let exact = short(&items, &question).unwrap();
+    assert!(
+        exact.contains("## Task\n界")
+            && exact.contains("assistant: Read.")
+            && exact.contains("$ test")
+            && exact.contains("Output:\nok")
+    );
+    assert!(exact.ends_with(&format!("## Question\n{question}\n")));
+    assert_eq!(4096, SHORT_SYSTEM_PROMPT.len() + exact.len() + SHORT_RETRY.len());
+    assert!(
+        short(&items, &(question + "x"))
+            .unwrap_err()
+            .contains("too little room")
+    );
 }

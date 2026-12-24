@@ -3,7 +3,7 @@
 use crate::model_registry::ModelRegistry;
 use crate::node_pairing;
 use ragon_model_transfer::{HELLO, Source};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -64,15 +64,10 @@ pub(crate) fn command(args: &[String]) -> Option<i32> {
     }
 }
 
-fn send(peer: &str, key: &str) -> Result<()> {
-    use crate::node::{Browser, MdnsBrowser};
-    let jobs = ragon_supervisor::job_cli::default_jobs_dir();
-    let models = jobs.with_file_name("models");
-    let source = Source::adopted(&models, &wanted(key)?)?;
-    let home = node_pairing::home().ok_or("cannot locate the pairing records")?;
-    let dir = node_pairing::nodes_dir(&home);
+/// The record of the one paired node that `peer` names, by name or full id.
+fn paired_record(dir: &std::path::Path, peer: &str) -> Result<serde_json::Value> {
     let mut matched = Vec::new();
-    for entry in std::fs::read_dir(&dir)? {
+    for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().is_none_or(|s| s != "json") {
             continue;
@@ -81,7 +76,8 @@ fn send(peer: &str, key: &str) -> Result<()> {
             continue;
         };
         let id = record["node"].as_str().unwrap_or_default();
-        if node_pairing::is_node_id(id)
+        if crate::node_records::is_paired(&record)
+            && node_pairing::is_node_id(id)
             && (peer == id
                 || record["name"]
                     .as_str()
@@ -90,9 +86,20 @@ fn send(peer: &str, key: &str) -> Result<()> {
             matched.push(record);
         }
     }
-    let [record] = matched.as_slice() else {
-        return Err("select one paired node by name or full id".into());
-    };
+    match <[serde_json::Value; 1]>::try_from(matched) {
+        Ok([record]) => Ok(record),
+        Err(_) => Err("select one paired node by name or full id".into()),
+    }
+}
+
+fn send(peer: &str, key: &str) -> Result<()> {
+    use crate::node::{Browser, MdnsBrowser};
+    let jobs = ragon_supervisor::job_cli::default_jobs_dir();
+    let models = jobs.with_file_name("models");
+    let source = Source::adopted(&models, &wanted(key)?)?;
+    let home = node_pairing::home().ok_or("cannot locate the pairing records")?;
+    let dir = node_pairing::nodes_dir(&home);
+    let record = paired_record(&dir, peer)?;
     let id = record["node"].as_str().ok_or("missing paired node id")?;
     let user = record["user"]
         .as_str()
@@ -121,7 +128,6 @@ fn send(peer: &str, key: &str) -> Result<()> {
         &dir.join("known_hosts"),
         id,
         port,
-        false,
     );
     let ssh = |op: String, has_input: bool| {
         let mut cmd = Command::new("ssh");
@@ -158,29 +164,49 @@ fn send(peer: &str, key: &str) -> Result<()> {
     if !probe.status.success() || probe.stdout != format!("{HELLO}\n").as_bytes() {
         return Err("the paired node did not confirm model sync".into());
     }
-    let mut child = ssh(format!("model-sync-v2 {key}"), true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut reply = BufReader::new(child.stdout.take().ok_or("missing model response")?);
-    let copied = source.send(
-        &mut reply,
-        &mut child.stdin.take().ok_or("missing model stream")?,
-    );
-    if copied.is_err() {
-        let _ = child.kill();
-    }
-    let mut result = String::new();
-    let read = std::io::Read::take(reply, 4096).read_line(&mut result);
-    let exit = child.wait()?;
-    copied?;
-    read?;
-    let reply: serde_json::Value = serde_json::from_str(&result)?;
-    if !exit.success() || reply["adopted"] != true {
+    let mut child = None;
+    let transfer = send_resumable(&source, key, |request| {
+        let child = child.insert(
+            ssh(request, true)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?,
+        );
+        let reader = BufReader::new(child.stdout.take().ok_or("missing model response")?);
+        let writer = child.stdin.take().ok_or("missing model stream")?;
+        Ok((reader, writer))
+    });
+    let exit = if let Some(mut child) = child {
+        if transfer.is_err() {
+            let _ = child.kill();
+        }
+        Some(child.wait()?)
+    } else {
+        None
+    };
+    let reply = transfer?;
+    if !exit.is_some_and(|status| status.success()) {
         return Err("paired node did not adopt the model".into());
     }
     println!("Model {key} copied to {peer}. {}", reply["transfer"]);
     Ok(())
+}
+
+fn send_resumable<R: BufRead, W: Write>(
+    source: &Source,
+    key: &str,
+    connect: impl FnOnce(String) -> Result<(R, W)>,
+) -> Result<serde_json::Value> {
+    let (mut reply, mut input) = connect(format!("model-sync-v2 {key}"))?;
+    source.send(&mut reply, &mut input)?;
+    drop(input);
+    let mut result = String::new();
+    std::io::Read::take(reply, 4096).read_line(&mut result)?;
+    let reply: serde_json::Value = serde_json::from_str(&result)?;
+    if reply["adopted"] != true {
+        return Err("paired node did not adopt the model".into());
+    }
+    Ok(reply)
 }
 
 #[cfg(not(windows))]
@@ -232,6 +258,25 @@ mod tests {
     }
 
     #[test]
+    fn a_model_goes_to_no_node_whose_pairing_is_not_confirmed() {
+        let dir = crate::node_pairing::home().unwrap().join("nodes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let record = serde_json::json!({"node": id, "name": "spark", "user": "anna"});
+        let save = |record: &serde_json::Value| std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+        save(&record);
+        assert_eq!(paired_record(&dir, "Spark").unwrap(), record);
+        assert_eq!(paired_record(&dir, id).unwrap(), record);
+        // Not confirmed, or an account that gave the key back (tracker #1950).
+        for mark in ["unconfirmed", "unpair_confirmed", "wipe_confirmed"] {
+            let mut record = record.clone();
+            record[mark] = true.into();
+            save(&record);
+            assert!(paired_record(&dir, "spark").is_err() && paired_record(&dir, id).is_err(), "{mark}");
+        }
+    }
+
+    #[test]
     fn a_model_key_outside_the_registry_has_no_folders_and_is_refused() {
         assert!(wanted("no-such-model").is_err());
         let key = ModelRegistry::bundled().unwrap().default_model;
@@ -265,6 +310,57 @@ mod tests {
     fn status_maps_ok_to_0_and_an_error_to_1() {
         assert_eq!(status(Ok(())), 0);
         assert_eq!(status(Err("boom".into())), 1);
+    }
+
+    #[test]
+    fn paired_sender_streams_an_adopted_model_over_pipes() -> Result<()> {
+        const HASH: &str = "239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5";
+        let store = tempfile::tempdir()?;
+        let checkpoint = tempfile::tempdir()?;
+        let model = store.path().join("weights");
+        std::fs::create_dir(&model)?;
+        std::fs::write(model.join("part"), b"payload")?;
+        std::fs::write(
+            model.join(".ragon-model.tsv"),
+            format!("fixture/weights\trevision\npart\t{HASH}\t7\n"),
+        )?;
+        let wanted = vec![("fixture/weights".to_owned(), "revision".to_owned())];
+        let source = Source::adopted(store.path(), &wanted)?;
+        std::thread::scope(|scope| {
+            let reply = send_resumable(&source, "fixture", |request| {
+                let words = request.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+                assert!(
+                    matches!(
+                        node_pairing::route(&words),
+                        Some(node_pairing::Served::ModelTransfer { key, probe: false }) if key == "fixture"
+                    ),
+                    "peer refused paired transfer request {request:?}"
+                );
+                let (input, writer) = io::pipe()?;
+                let (reader, mut output) = io::pipe()?;
+                let checkpoint = checkpoint.path();
+                let wanted = &wanted;
+                scope.spawn(move || {
+                    let received = ragon_model_transfer::receive(
+                        &mut BufReader::new(input),
+                        &mut output,
+                        checkpoint,
+                        wanted,
+                        0,
+                        2,
+                    )
+                    .unwrap();
+                    assert_eq!(std::fs::read(checkpoint.join(HASH)).unwrap(), b"payload");
+                    let reply = serde_json::json!({"adopted": true, "transfer": received.counts});
+                    received.adopted().unwrap();
+                    writeln!(output, "{reply}").unwrap();
+                });
+                Ok((BufReader::new(reader), writer))
+            })?;
+            assert_eq!(reply["transfer"]["received_files"], 1);
+            assert!(!checkpoint.path().join(HASH).exists());
+            Ok(())
+        })
     }
 
     #[cfg(unix)]

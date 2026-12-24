@@ -20,7 +20,7 @@ class AppServerSessionTest {
     private var session: AppServerSession? = null
 
     private val listener = object : SessionListener {
-        override fun message(message: Map<String, Any?>) { messages.add(message) }
+        override fun message(message: Map<String, Any?>, generation: Int) { messages.add(message) }
         override fun diagnostic(text: String) { diagnostics.add(text) }
         override fun exited(code: Int?) { exits.add(code) }
         override fun initialized(answer: Map<String, Any?>) { reconnects.add(answer) }
@@ -30,11 +30,11 @@ class AppServerSessionTest {
 
     private fun java() = File(System.getProperty("java.home"), "bin/java").path
 
-    private fun open(mode: String = "normal", vararg extra: String, restart: RestartPolicy? = null): AppServerSession {
+    private fun open(mode: String = "normal", vararg extra: String, restart: RestartPolicy? = null, requestTimeoutMs: Long = 30_000): AppServerSession {
         val command = listOf(java(), "-cp", System.getProperty("java.class.path"), "ai.dreamference.ragon.ide.StandInServer", mode) + extra
         return AppServerSession(
             Found(command.first(), FoundVia.SETTING), ClientInfo(version = "0.0.1"), listener,
-            restart = restart, command = command,
+            restart = restart, command = command, requestTimeoutMs = requestTimeoutMs,
         ).also { session = it; it.start() }
     }
 
@@ -56,6 +56,34 @@ class AppServerSessionTest {
         awaitUntil("the answer to initialize") { reconnects.isNotEmpty() }
         assertEquals("ragon_jetbrains", Json.asObject(reconnects.first()["result"])!!["echoedClient"])
         awaitUntil("the initialized notification") { messages.any { it["method"] == "stand-in/initialized-seen" } }
+    }
+
+    @Test fun aPrimaryThatIsAwayLongerThanARequestMayTakeDoesNotFailTheStart() {
+        open("waits", requestTimeoutMs = 200)
+        awaitUntil("the answer to initialize") { reconnects.isNotEmpty() }
+        assertEquals(1, diagnostics.size, diagnostics.toString())
+        assertTrue("Waiting for the primary" in diagnostics.single())
+    }
+
+    @Test fun aBridgeWithoutAFeatureFrameLeavesApprovalsOff() {
+        val s = open()
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
+        assertEquals(null, s.approvalGeneration)
+    }
+
+    @Test fun onlyBooleanTrueEnablesApprovalsInTheInitializedChild() {
+        for ((setting, enabled) in listOf("false" to false, "string" to false, "true" to true)) {
+            reconnects.clear()
+            val s = open("ide-features", setting)
+            try {
+                awaitUntil("initialize with $setting") { reconnects.isNotEmpty() }
+                assertEquals(enabled, s.approvalGeneration != null, setting)
+                assertFalse(messages.any { "__ragonIdeFeatures" in it })
+            } finally {
+                s.stop()
+            }
+            assertEquals(null, s.approvalGeneration)
+        }
     }
 
     @Test fun theServersRequestReachesThePanelAndTheAnswerGoesBack() {

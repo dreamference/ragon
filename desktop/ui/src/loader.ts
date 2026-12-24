@@ -1,14 +1,18 @@
 // Threads are viewed with `thread/read` and resumed only when something needs the thread loaded: a
-// message sent, a turn steered or stopped, a compaction, a review, the goal or the queue changed.
+// message sent, a turn steered or stopped, a `!` command, a compaction, a review, the goal or the queue changed.
 // `thread/resume` writes to the thread's rollout file, whose modification time is the `updatedAt`
 // that `thread/list` reports (codex's thread_summary.rs), so merely opening a thread made the sidebar
 // say it was active "now", and after a restart the time stayed wrong.
+
+import type { RpcClient } from "./rpc";
+import type { Action } from "./store";
 
 /** The requests that need their thread loaded in the server (resumed) before they are sent. */
 export const NEEDS_LOADED: ReadonlySet<string> = new Set([
   "turn/start", "turn/steer", "turn/interrupt", "thread/compact/start", "review/start",
   "thread/goal/set", "thread/goal/clear", "thread/queue/add", "thread/queue/start", "thread/queue/delete",
-  "thread/revert", "thread/memoryMode/set", "thread/settings/update",
+  "thread/revert", "thread/memoryMode/set", "thread/settings/update", "thread/shellCommand",
+  "thread/backgroundTerminals/clean",
 ]);
 
 /** Which threads the server has loaded for this window, and the resume that loads one once. */
@@ -64,4 +68,18 @@ export class ThreadLoader {
     this.loaded.clear();
     this.loading.clear();
   }
+}
+
+/**
+ * The content of a thread the window has just selected. Read, not resumed (above); one that is `live`
+ * (loaded already, or running, from another client too) is resumed, so its events stream here. The
+ * answer is "loaded", not "opened": Back or another click may have moved on before it comes, and
+ * selecting this thread again would undo that and drop the places Forward leads to.
+ */
+export async function readThread(client: Pick<RpcClient, "request">, loader: ThreadLoader, dispatch: (action: Action) => void, threadId: string, live: boolean, model: string | null): Promise<void> {
+  const answer = live
+    ? await client.request("thread/resume", { threadId, model })
+    : await client.request("thread/read", { threadId, includeTurns: true });
+  if (live) loader.markLoaded(threadId);
+  dispatch({ type: "loaded", thread: answer.thread });
 }

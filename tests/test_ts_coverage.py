@@ -520,3 +520,18 @@ def test_python_report_keys_cannot_forge_diagnostic_lines(tmp_path):
         text=True,
     )
     assert_inert(result, "covered count exceeds total")
+
+
+def test_the_recorded_run_shows_both_packages():
+    """`tests/coverage/typescript_*.json`: a green `vitest run --coverage` of each package."""
+    recorded = ROOT / "tests/coverage"
+    command = [sys.executable, SCRIPT, "table"]
+    for name in ("electron", "ui"):
+        command += ["--ts-json", f"ts:desktop-{name}={recorded / f'typescript_{name}.json'}"]
+    table = subprocess.check_output(command, text=True, cwd=ROOT).splitlines()
+    assert table[0].split("\t")[3] == "Branches (covered/total)"
+    rows = {line.split("\t")[0]: line.split("\t") for line in table[1:]}
+    for name in ("ts:desktop-electron", "ts:desktop-ui"):
+        files, lines, branches = rows[name][1:4]
+        assert int(files) > 0
+        assert "%" in lines and "%" in branches, rows[name]

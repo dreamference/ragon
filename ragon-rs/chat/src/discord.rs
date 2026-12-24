@@ -10,6 +10,7 @@
 //! message it sends pings nobody (`allowed_mentions` empty) and shows no embed. The token travels
 //! in a header only, and an interaction's token in a URL, so no error is shown with its URL.
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,9 +22,12 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use crate::attachments::Media;
 use crate::blocks;
+use crate::hub::AIRGAP_LINE;
 use crate::hub::HELP;
 use crate::hub::Inbound;
 use crate::hub::Outbound;
+use crate::hub::airgap_pause;
+use crate::hub::airgap_withheld;
 use crate::render;
 use crate::repo_notice::AppThreadId;
 use crate::repo_notice::RepoName;
@@ -34,6 +38,8 @@ pub const API_ROOT: &str = "https://discord.com/api/v10";
 pub const MESSAGE_LIMIT: usize = 1900;
 /// An approval's text, at most (the buttons carry the choice).
 const APPROVAL_TEXT_LIMIT: usize = 1000;
+/// The most message parts a long approval may take before no buttons are offered.
+const APPROVAL_PARTS_LIMIT: usize = 4;
 /// The largest attachment the bridge downloads.
 pub const DOWNLOAD_LIMIT: u64 = 20 * 1024 * 1024;
 /// Where attachments may come from: Discord's own CDN, fetched without the token.
@@ -104,8 +110,18 @@ impl DiscordApi {
 
     /// A REST call. A rate limit (429) is waited out and retried, up to three times.
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, ApiError> {
+        let withheld = || ApiError { description: "withheld".to_string(), status: 0 };
+        self.request_while(method, path, body, || true).await.unwrap_or_else(|| Err(withheld()))
+    }
+
+    /// [`DiscordApi::request`], asking `open` right before every attempt: `None` when it said no, and
+    /// nothing was sent since. The waits for a rate limit can add up to three minutes.
+    async fn request_while(&self, method: Method, path: &str, body: Option<Value>, open: impl Fn() -> bool) -> Option<Result<Value, ApiError>> {
         let failed = |err: reqwest::Error| ApiError { description: err.without_url().to_string(), status: 0 };
         for attempt in 0..4 {
+            if !open() {
+                return None;
+            }
             let mut request = self
                 .http
                 .request(method.clone(), format!("{}{path}", self.root))
@@ -114,11 +130,14 @@ impl DiscordApi {
             if let Some(body) = &body {
                 request = request.json(body);
             }
-            let response = request.send().await.map_err(failed)?;
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(err) => return Some(Err(failed(err))),
+            };
             let status = response.status().as_u16();
             let value: Value = response.json().await.unwrap_or(Value::Null);
             if (200..300).contains(&status) {
-                return Ok(value);
+                return Some(Ok(value));
             }
             let wait = value.get("retry_after").and_then(Value::as_f64).unwrap_or(1.0);
             if status == 429 && attempt < 3 && wait <= 60.0 {
@@ -126,9 +145,9 @@ impl DiscordApi {
                 continue;
             }
             let message = value.get("message").and_then(Value::as_str).unwrap_or("Discord refused the request");
-            return Err(ApiError { description: format!("{message} (HTTP {status})"), status });
+            return Some(Err(ApiError { description: format!("{message} (HTTP {status})"), status }));
         }
-        Err(ApiError { description: "Discord kept rate-limiting the request".to_string(), status: 429 })
+        Some(Err(ApiError { description: "Discord kept rate-limiting the request".to_string(), status: 429 }))
     }
 
     /// Sends a message into a channel.
@@ -190,6 +209,15 @@ impl DiscordApi {
         Ok(bytes)
     }
 
+    /// Guild registration and acknowledgements have no response payload to consume.
+    async fn guild_request(&self, method: Method, path: &str, body: Value) -> bool {
+        self.http.request(method, format!("{}{path}", self.root))
+            .header("Authorization", format!("Bot {}", self.token))
+            .timeout(Duration::from_secs(10))
+            .json(&body)
+            .send().await.is_ok_and(|response| response.status().is_success())
+    }
+
     /// Answers an interaction (within Discord's 3 seconds).
     async fn answer(&self, id: &str, token: &str, body: Value) -> Result<Value, ApiError> {
         self.request(Method::POST, &format!("/interactions/{id}/{token}/callback"), Some(body)).await
@@ -222,6 +250,10 @@ pub fn check_application(app: &Value) -> Result<Vec<String>, String> {
 /// The slash commands, each for the bot's DM alone (`contexts: [BOT_DM]`); `/app` only when a
 /// front is set.
 pub fn commands(front: bool) -> Value {
+    Value::Array(command_list(front))
+}
+
+fn command_list(front: bool) -> Vec<Value> {
     let command = |name: &str, description: &str, option: Option<(&str, &str, u64, bool)>| {
         let mut command = json!({ "name": name, "description": description, "type": 1, "integration_types": [0, 1], "contexts": [BOT_DM] });
         if let Some((option, description, kind, required)) = option {
@@ -244,6 +276,18 @@ pub fn commands(front: bool) -> Value {
     ];
     if front {
         list.push(command("app", "Open Ragon in the browser", None));
+    }
+    list
+}
+
+/// The commands of a server with an allowed channel, registered for that server alone: only `/stop`.
+/// Pairing and the other commands stay in the bot's direct messages.
+fn guild_commands() -> Value {
+    let mut list = command_list(false);
+    list.retain(|command| command["name"] == "stop");
+    for command in list.iter_mut().filter_map(Value::as_object_mut) {
+        command.remove("integration_types");
+        command.remove("contexts");
     }
     Value::Array(list)
 }
@@ -498,6 +542,11 @@ struct PendingAnswer {
 
 type Pending = Arc<Mutex<HashMap<String, PendingAnswer>>>;
 
+struct GuildCommands {
+    channels: Vec<String>,
+    registered: Option<bool>,
+}
+
 /// The events the Gateway passes on: DMs, interactions and server joins.
 pub struct Events {
     api: DiscordApi,
@@ -515,6 +564,14 @@ pub struct Events {
     accounts: bool,
     /// The release gate's test peer, when the node's config names one: see [`TestPeer`].
     test_peer: Option<TestPeer>,
+    /// The bot's own user id when guild channels are on (MESSENGER_GROUPS GR5): the id a tag
+    /// names. `None`: servers are left and every server message is ignored, as in 0.9.10.
+    groups_as: Option<String>,
+    /// The application the server commands are registered for (not always the bot's own id).
+    application: String,
+    // Discord limits guilds to 500 channels. Keep a bounded snapshot so changes to
+    // the local allow list also update registrations while the gateway stays open.
+    guilds: HashMap<String, GuildCommands>,
 }
 
 /// The release gate's E11 (scripts/auth_e2e.sh): a test bot plays the phone. Discord lets no bot DM
@@ -532,13 +589,23 @@ pub struct TestPeer {
 
 impl Events {
     pub fn new(api: DiscordApi, dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, front_url: Option<String>) -> Events {
-        Events { api, dir, hub, pending: Pending::default(), front_url, home_server: None, wrong_codes: 0, strangers: HashMap::new(), accounts: true, test_peer: None }
+        Events { api, dir, hub, pending: Pending::default(), front_url, home_server: None, wrong_codes: 0, strangers: HashMap::new(), accounts: true, test_peer: None, groups_as: None, application: String::new(), guilds: HashMap::new() }
     }
 
     /// Sets whether the node has accounts (default: yes).
     #[must_use]
     pub fn with_accounts(mut self, accounts: bool) -> Events {
         self.accounts = accounts;
+        self
+    }
+
+    /// Turns guild channels on (MESSENGER_GROUPS GR5): `bot` is the bot's own user id, which a
+    /// mention or a reply must name to be a tag. The bot then stays in every server it joins, silent
+    /// until the owner allows a channel (GR-1), and reads only the messages that tag it.
+    #[must_use]
+    pub fn with_groups(mut self, bot: Option<String>, application: &str) -> Events {
+        self.groups_as = bot.filter(|id| is_snowflake(id));
+        self.application = application.to_string();
         self
     }
 
@@ -574,8 +641,37 @@ impl Events {
     }
 
     pub async fn run(mut self, mut events: mpsc::UnboundedReceiver<(String, Value)>) {
-        while let Some((name, data)) = events.recv().await {
-            self.handle(&name, &data).await;
+        let mut refresh = tokio::time::interval(Duration::from_secs(60));
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                item = events.recv() => match item {
+                    Some((name, data)) => self.handle(&name, &data).await,
+                    None => break,
+                },
+                _ = refresh.tick(), if self.groups_as.is_some() => {
+                    let groups = crate::groups::Groups::load(&self.dir);
+                    for guild in self.guilds.keys().cloned().collect::<Vec<_>>() {
+                        self.register_guild(&guild, &groups).await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn register_guild(&mut self, guild: &str, groups: &crate::groups::Groups) {
+        if self.groups_as.is_none() || !is_snowflake(&self.application) {
+            return;
+        }
+        let Some(state) = self.guilds.get_mut(guild) else { return };
+        let enabled = state.channels.iter().any(|id| groups.is_allowed(&chat_key(id)));
+        if state.registered == Some(enabled) {
+            return;
+        }
+        let body = if enabled { guild_commands() } else { json!([]) };
+        let path = format!("/applications/{}/guilds/{guild}/commands", self.application);
+        if self.api.guild_request(Method::PUT, &path, body).await {
+            state.registered = Some(enabled);
         }
     }
 
@@ -583,10 +679,37 @@ impl Events {
         match name {
             "MESSAGE_CREATE" => self.on_message(data).await,
             "INTERACTION_CREATE" => self.on_interaction(data).await,
+            // An edit is never a new message (GR5): a stranger could edit a tag into a message after the
+            // owner saw it, or an old one into a tag. A delete changes nothing the bridge holds.
+            "MESSAGE_UPDATE" | "MESSAGE_DELETE" => {}
+            "GUILD_CREATE" if self.groups_as.is_some() => {
+                let Some(guild) = data["id"].as_str().filter(|id| is_snowflake(id)) else { return };
+                let Some(channels) = data["channels"].as_array() else { return };
+                if !self.guilds.contains_key(guild) && self.guilds.len() >= 256 { return; }
+                let ids = if channels.len() <= 500 {
+                    channels.iter().filter_map(|ch| ch["id"].as_str().filter(|id| is_snowflake(id)).map(str::to_owned)).collect()
+                } else { Vec::new() };
+                self.guilds.insert(guild.to_owned(), GuildCommands { channels: ids, registered: None });
+                self.register_guild(guild, &crate::groups::Groups::load(&self.dir)).await;
+            }
+            "GUILD_DELETE" => {
+                if let Some(id) = data["id"].as_str() { self.guilds.remove(id); }
+            }
+            "CHANNEL_CREATE" | "CHANNEL_DELETE" if self.groups_as.is_some() => {
+                let (Some(guild), Some(id)) = (data["guild_id"].as_str(), data["id"].as_str().filter(|id| is_snowflake(id))) else { return };
+                if let Some(state) = self.guilds.get_mut(guild) {
+                    state.channels.retain(|ch| ch != id);
+                    if name == "CHANNEL_CREATE" && state.channels.len() < 500 {
+                        state.channels.push(id.to_owned());
+                    }
+                    self.register_guild(guild, &crate::groups::Groups::load(&self.dir)).await;
+                }
+            }
             "GUILD_CREATE" => {
                 // DM-only: every server the bot is added to is left at once (§1), but the owner's own.
                 if let Some(id) = data.get("id").and_then(Value::as_str).filter(|id| is_snowflake(id))
                     && self.home_server.as_deref() != Some(id)
+                    && self.groups_as.is_none()
                 {
                     match self.api.request(Method::DELETE, &format!("/users/@me/guilds/{id}"), None).await {
                         Ok(_) => eprintln!("ragon chat: Discord: left server {id}"),
@@ -616,6 +739,10 @@ impl Events {
         // A DM has no server; a bot (this one included) and a system message are never read, but
         // the release gate's test peer in its channel.
         let test_peer = self.from_test_peer(data);
+        if !test_peer && self.groups_as.is_some() && data.get("guild_id").is_some_and(|id| !id.is_null()) {
+            self.on_group_message(data);
+            return;
+        }
         if !test_peer && (data.get("guild_id").is_some_and(|id| !id.is_null()) || data.pointer("/author/bot") == Some(&Value::Bool(true)) || data.pointer("/author/system") == Some(&Value::Bool(true))) {
             return;
         }
@@ -654,7 +781,9 @@ impl Events {
                 return;
             }
             if let Some((approval, choice)) = approval_callback(&text) {
-                let _ = self.hub.send(Inbound::Answer { chat: key, approval, choice });
+                if !crate::hub::is_node_pair_nonce(&approval) {
+                    let _ = self.hub.send(Inbound::Answer { chat: key, approval, choice });
+                }
                 return;
             }
         }
@@ -694,6 +823,91 @@ impl Events {
         let _ = self.hub.send(Inbound::Media { chat: key, text, attachments, dropped });
     }
 
+    /// A message in a server channel (MESSENGER_GROUPS GR3, GR5). Only a tag reaches the hub: a
+    /// mention of the bot's user, or a reply to a message of the bot's own. The hub decides whether the
+    /// channel is allowed and what role the sender has; nothing here stores or answers.
+    ///
+    /// What is never read, so a stranger cannot put words in another member's mouth or the model's:
+    /// a forwarded message's text (it is somebody else's), the text of the message a reply answers,
+    /// files, stickers and polls, a role or `@everyone` ping as a tag, and an edit (see `handle`).
+    fn on_group_message(&self, data: &Value) {
+        let Some(bot) = self.groups_as.as_deref() else { return };
+        if data.get("webhook_id").is_some_and(|id| !id.is_null()) || data.pointer("/author/bot") == Some(&Value::Bool(true)) || data.pointer("/author/system") == Some(&Value::Bool(true)) {
+            return;
+        }
+        if !matches!(data.get("type").and_then(Value::as_u64), Some(0 | 19)) {
+            return;
+        }
+        let (Some(user), Some(channel), Some(guild)) = (
+            data.pointer("/author/id").and_then(Value::as_str),
+            data.get("channel_id").and_then(Value::as_str),
+            data.get("guild_id").and_then(Value::as_str),
+        ) else {
+            return;
+        };
+        if !is_snowflake(user) || !is_snowflake(channel) || !is_snowflake(guild) || user == bot {
+            return;
+        }
+        let content = data.get("content").and_then(Value::as_str).unwrap_or_default();
+        // A forwarded message has no words of its own: nothing is read from it, and it is no tag.
+        let forwarded = data.get("message_snapshots").and_then(Value::as_array).is_some_and(|items| !items.is_empty());
+        let mentioned = data.get("mentions").and_then(Value::as_array).is_some_and(|users| users.iter().any(|u| u.get("id").and_then(Value::as_str) == Some(bot)));
+        // A reply counts when the message it answers is the bot's own and was delivered with it; one
+        // whose original is missing (deleted, or not sent) is no tag.
+        let replied = data.get("type").and_then(Value::as_u64) == Some(19) && data.pointer("/referenced_message/author/id").and_then(Value::as_str) == Some(bot);
+        if forwarded || !(mentioned || replied) {
+            return;
+        }
+        let mut text = strip_bot_mentions(content, bot);
+        if text.is_empty() {
+            return;
+        }
+        let mut left_out = Vec::new();
+        if data.get("attachments").and_then(Value::as_array).is_some_and(|items| !items.is_empty()) {
+            left_out.push("attachments");
+        }
+        if data.get("sticker_items").and_then(Value::as_array).is_some_and(|items| !items.is_empty()) {
+            left_out.push("a sticker");
+        }
+        if data.get("poll").is_some_and(|poll| !poll.is_null()) {
+            left_out.push("a poll");
+        }
+        text = text.chars().take(GROUP_TEXT_LIMIT).collect();
+        if !left_out.is_empty() {
+            text.push_str(&format!("\n\n[left out, not read: {}]", left_out.join(", ")));
+        }
+        let _ = self.hub.send(Inbound::Group { chat: chat_key(channel), sender: user.to_string(), tagged: true, text });
+    }
+
+    async fn on_guild_interaction(&self, id: &str, token: &str, data: &Value) {
+        let Some(sender) = data.pointer("/member/user/id").and_then(Value::as_str).filter(|s| is_snowflake(s)) else { return };
+        let Some(channel) = data["channel_id"].as_str().filter(|s| is_snowflake(s)) else { return };
+        let Some(guild) = data["guild_id"].as_str().and_then(|id| self.guilds.get(id)) else { return };
+        if !guild.channels.iter().any(|id| id == channel) {
+            return;
+        }
+        let chat = chat_key(channel);
+        if !crate::groups::Groups::load(&self.dir).is_allowed(&chat) { return; }
+        // `/stop`, the Stop button, and the buttons of an approval; the hub decides who may use them.
+        let pressed = data.pointer("/data/custom_id").and_then(Value::as_str).unwrap_or_default();
+        let answer = crate::telegram::approval_callback(pressed).filter(|_| data["type"].as_u64() == Some(3));
+        let (stop, ack) = match data["type"].as_u64() {
+            Some(2) => (data.pointer("/data/name").and_then(Value::as_str) == Some("stop"), json!({ "type": 4, "data": { "content": "Received.", "flags": EPHEMERAL } })),
+            Some(3) => (pressed == STOP_ID, json!({ "type": 6 })),
+            _ => return,
+        };
+        let sender = sender.to_owned();
+        let inbound = match answer {
+            Some((approval, choice)) => Inbound::GroupAnswer { chat, sender, approval, choice },
+            None if stop => Inbound::GroupStop { chat, sender },
+            None => return,
+        };
+        let callback = format!("/interactions/{id}/{token}/callback");
+        if self.api.guild_request(Method::POST, &callback, ack).await {
+            let _ = self.hub.send(inbound);
+        }
+    }
+
     async fn tell_stranger(&mut self, user: &str, channel: &str) {
         if self.accounts {
             // Once a day per chat, kept on disk like Telegram's and Matrix's: a restart does not ask again.
@@ -715,6 +929,12 @@ impl Events {
         let token = data.get("token").and_then(Value::as_str).filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')));
         let (Some(id), Some(token)) = (data.get("id").and_then(Value::as_str).filter(|id| is_snowflake(id)), token) else { return };
         let ephemeral = |text: &str| json!({ "type": 4, "data": { "content": escape(text), "flags": EPHEMERAL, "allowed_mentions": { "parse": [] } } });
+        if self.groups_as.is_some() && data["guild_id"].as_str().is_some_and(is_snowflake) {
+            if data["context"].as_u64() == Some(0) && token.len() <= 512 {
+                self.on_guild_interaction(id, token, data).await;
+            }
+            return;
+        }
         // Only the bot's own DM: no server, no other person's DM.
         let in_dm = data.get("context").and_then(Value::as_u64) == Some(BOT_DM) && data.get("guild_id").is_none_or(Value::is_null);
         let user = data.pointer("/user/id").and_then(Value::as_str).filter(|user| is_snowflake(user));
@@ -761,7 +981,7 @@ impl Events {
                 if custom_id == STOP_ID {
                     let _ = self.hub.send(Inbound::Stop { chat: key });
                 } else if let Some((approval, choice)) = approval_callback(custom_id) {
-                    let _ = self.hub.send(Inbound::Answer { chat: key, approval, choice });
+                    let _ = self.hub.send(Inbound::answer_from(key, user.to_string(), approval, choice));
                 }
             }
             _ => {}
@@ -819,6 +1039,14 @@ impl Events {
     }
 }
 
+/// A tagged message is cut at this many characters on its way to the hub (GR-12).
+pub const GROUP_TEXT_LIMIT: usize = 8000;
+
+/// The text with every mention of the bot (`<@id>`, `<@!id>`) taken out, trimmed.
+fn strip_bot_mentions(text: &str, bot: &str) -> String {
+    text.replace(&format!("<@{bot}>"), " ").replace(&format!("<@!{bot}>"), " ").trim().to_string()
+}
+
 /// A message's text without the leading user mention (`<@id>` or `<@!id>`) the test peer starts with.
 fn strip_mention(text: &str) -> &str {
     let Some(rest) = text.strip_prefix("<@") else { return text };
@@ -864,6 +1092,9 @@ pub struct Renderer {
     turns: HashMap<String, TurnStatus>,
     /// Each open approval's channel and message.
     approvals: HashMap<String, (String, String)>,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The chats told that the air gap holds something back, until it is seen off.
+    gap_told: HashSet<String>,
 }
 
 impl Renderer {
@@ -876,6 +1107,8 @@ impl Renderer {
             pending: Pending::default(),
             turns: HashMap::new(),
             approvals: HashMap::new(),
+            airgapped: Arc::new(|| false),
+            gap_told: HashSet::new(),
         }
     }
 
@@ -887,6 +1120,23 @@ impl Renderer {
     pub fn with_status_interval(mut self, interval: Duration) -> Renderer {
         self.status_interval = interval;
         self
+    }
+
+    /// Reads the user's air gap level: with it on, no part of a conversation is sent.
+    pub fn with_airgapped(mut self, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> Renderer {
+        self.airgapped = airgapped;
+        self
+    }
+
+    /// A request that carries a conversation: `None` when the air gap is on, read before every
+    /// attempt, so also after a rate limit was waited out.
+    async fn conversation(&self, method: Method, path: &str, body: Option<Value>) -> Option<Result<Value, ApiError>> {
+        self.api.request_while(method, path, body, || !(self.airgapped)()).await
+    }
+
+    /// [`DiscordApi::send`] as a [`Renderer::conversation`].
+    async fn post(&self, channel: &str, body: Value) -> Option<Result<Value, ApiError>> {
+        self.conversation(Method::POST, &format!("/channels/{channel}/messages"), Some(body)).await
     }
 
     fn with_pending(mut self, pending: Pending) -> Renderer {
@@ -914,16 +1164,21 @@ impl Renderer {
         for chat in chats {
             let channel = chat.trim_start_matches("discord:").to_string();
             let Some(turn) = self.turns.get_mut(&chat) else { continue };
-            if now.duration_since(turn.typed) >= TYPING_EVERY {
+            let typing = now.duration_since(turn.typed) >= TYPING_EVERY;
+            if typing {
                 turn.typed = now;
-                let _ = self.api.request(Method::POST, &format!("/channels/{channel}/typing"), None).await;
             }
-            if let Some(id) = turn.message.clone()
-                && now.duration_since(turn.edited) >= self.status_interval
-            {
+            let status = turn.message.clone().filter(|_| now.duration_since(turn.edited) >= self.status_interval);
+            if status.is_some() {
                 turn.edited = now;
-                let body = Renderer::status_body(&self.front_url, &format!("Working on it… {}", elapsed(now.duration_since(turn.started))));
-                let _ = self.api.request(Method::PATCH, &format!("/channels/{channel}/messages/{id}"), Some(body)).await;
+            }
+            let started = turn.started;
+            if typing {
+                let _ = self.conversation(Method::POST, &format!("/channels/{channel}/typing"), None).await;
+            }
+            if let Some(id) = status {
+                let body = Renderer::status_body(&self.front_url, &format!("Working on it… {}", elapsed(now.duration_since(started))));
+                let _ = self.conversation(Method::PATCH, &format!("/channels/{channel}/messages/{id}"), Some(body)).await;
             }
         }
         let stale: Vec<(String, String)> = {
@@ -955,21 +1210,35 @@ impl Renderer {
         }
     }
 
-    /// The command's "thinking…" answer, when one waits and is still valid.
-    async fn take_pending(&self, chat: &str) -> Option<String> {
-        let pending = self.pending.lock().await.remove(chat)?;
-        (pending.at.elapsed() < INTERACTION_VALID).then_some(pending.token)
+    /// Sends a part of a conversation, as the waiting command's answer when there is one. `None`:
+    /// withheld by the air gap.
+    async fn send(&self, chat: &str, channel: &str, body: Value) -> Option<Result<Value, ApiError>> {
+        self.send_while(chat, channel, body, || !(self.airgapped)()).await
     }
 
-    /// Sends a message, as the waiting command's answer when there is one.
-    async fn send(&self, chat: &str, channel: &str, body: Value) -> Result<Value, ApiError> {
-        if let Some(token) = self.take_pending(chat).await {
-            let path = format!("/webhooks/{}/{token}/messages/@original", self.application_id);
-            if let Ok(sent) = self.api.request(Method::PATCH, &path, Some(body.clone())).await {
-                return Ok(sent);
+    /// Sends one of the bridge's own lines about the air gap, which is what a paused chat gets.
+    async fn say(&self, chat: &str, channel: &str, text: &str) {
+        for part in render::split(&escape(text), MESSAGE_LIMIT) {
+            let _ = self.send_while(chat, channel, message(&part), || true).await;
+        }
+    }
+
+    async fn send_while(&self, chat: &str, channel: &str, body: Value, open: impl Fn() -> bool) -> Option<Result<Value, ApiError>> {
+        let pending = self.pending.lock().await.remove(chat);
+        // The command's "thinking…" answer, when one waits and is still valid.
+        if let Some(pending) = pending.filter(|pending| pending.at.elapsed() < INTERACTION_VALID) {
+            let path = format!("/webhooks/{}/{}/messages/@original", self.application_id, pending.token);
+            match self.api.request_while(Method::PATCH, &path, Some(body.clone()), &open).await {
+                Some(Ok(sent)) => return Some(Ok(sent)),
+                Some(Err(_)) => {}
+                None => {
+                    // It still waits: the line about the air gap answers it.
+                    self.pending.lock().await.entry(chat.to_string()).or_insert(pending);
+                    return None;
+                }
             }
         }
-        self.api.send(channel, body).await
+        self.api.request_while(Method::POST, &format!("/channels/{channel}/messages"), Some(body), open).await
     }
 
     fn open_url(&self, repo: &RepoName, app_thread: Option<&AppThreadId>, approval: bool) -> Option<String> {
@@ -981,47 +1250,105 @@ impl Renderer {
         .filter(|url| url.len() <= 512)
     }
 
+    /// The text of an approval's card. A question longer than the card allows is sent whole, in
+    /// parts, before the card, and the buttons are offered only when every part arrived: the
+    /// owner never answers on a body whose tail they did not see. `Some(None)` offers no buttons;
+    /// `None`: withheld by the air gap.
+    async fn approval_card(&self, chat: &str, channel: &str, text: &str) -> Option<Option<String>> {
+        let card = to_discord(text);
+        if text.chars().count() <= APPROVAL_TEXT_LIMIT {
+            return Some(Some(card));
+        }
+        let parts = render::split(&card, MESSAGE_LIMIT);
+        if parts.len() > APPROVAL_PARTS_LIMIT {
+            eprintln!("ragon chat: an approval is too long to show in full; no buttons offered");
+            let _ = self.send(chat, channel, message("A request is too long to approve here. Open the app to review it.")).await?;
+            return Some(None);
+        }
+        for part in parts {
+            if self.send(chat, channel, message(&part)).await?.is_err() {
+                eprintln!("ragon chat: Discord refused the full approval text; no buttons offered");
+                return Some(None);
+            }
+        }
+        Some(Some("Approve the request shown above?".to_string()))
+    }
+
     pub async fn render(&mut self, out: Outbound) {
         let chat = out.chat().to_string();
         let Some(channel) = chat.strip_prefix("discord:").filter(|channel| is_snowflake(channel)).map(str::to_string) else { return };
+        if !(self.airgapped)() {
+            self.gap_told.clear();
+        }
+        let withheld = airgap_withheld("discord");
+        // The hub says this line too when it stops the running answer: the chat gets it once.
+        if matches!(&out, Outbound::Notice { text, .. } if *text == withheld) && !self.gap_told.insert(chat.clone()) {
+            return;
+        }
+        let line = match &out {
+            Outbound::Message { .. } | Outbound::File { .. } | Outbound::Approval { .. } | Outbound::NodePairApproval { .. } => Some(withheld),
+            Outbound::Notice { .. } | Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => Some(airgap_pause("discord")),
+            _ => None,
+        };
+        if self.deliver(out, &chat, &channel).await.is_none()
+            && let Some(line) = line
+            && self.gap_told.insert(chat.clone())
+        {
+            self.say(&chat, &channel, &line).await;
+        }
+    }
+
+    /// Sends one output; `None` when the air gap is on and it, or the rest of it, was withheld.
+    async fn deliver(&mut self, out: Outbound, chat: &str, channel: &str) -> Option<()> {
+        if let Outbound::NodePairApproval { identity, .. } = &out {
+            let Ok(dm) = self.conversation(Method::GET, &format!("/channels/{channel}"), None).await? else { return Some(()) };
+            let Some(recipients) = dm["recipients"].as_array() else { return Some(()) };
+            if dm["type"] != 1 || recipients.len() != 1 || recipients[0]["id"] != *identity {
+                return Some(());
+            }
+        }
+        let out = out.as_node_pair_button();
         match out {
             Outbound::Draft { .. } => {
-                if self.turns.contains_key(&chat) {
-                    return;
+                if self.turns.contains_key(chat) {
+                    return Some(());
                 }
                 let now = Instant::now();
-                let _ = self.api.request(Method::POST, &format!("/channels/{channel}/typing"), None).await;
-                let sent = self.api.send(&channel, Renderer::status_body(&self.front_url, "Working on it…")).await;
+                let _ = self.conversation(Method::POST, &format!("/channels/{channel}/typing"), None).await?;
+                let sent = self.post(channel, Renderer::status_body(&self.front_url, "Working on it…")).await?;
                 let message = sent.ok().and_then(|sent| sent.get("id").and_then(Value::as_str).map(str::to_string));
-                self.turns.insert(chat, TurnStatus { message, started: now, edited: now, typed: now });
+                self.turns.insert(chat.to_string(), TurnStatus { message, started: now, edited: now, typed: now });
             }
             Outbound::Message { markdown, .. } => {
-                self.end_turn(&chat, &channel).await;
+                self.end_turn(chat, channel).await;
                 let text = to_discord(&markdown);
                 for part in render::split(&text, MESSAGE_LIMIT) {
-                    let _ = self.send(&chat, &channel, message(&part)).await;
+                    let _ = self.send(chat, channel, message(&part)).await?;
                 }
             }
+            Outbound::Notice { text, .. } if text.starts_with(AIRGAP_LINE) => self.say(chat, channel, &text).await,
             Outbound::Notice { text, .. } => {
                 for part in render::split(&escape(&text), MESSAGE_LIMIT) {
-                    let _ = self.send(&chat, &channel, message(&part)).await;
+                    let _ = self.send(chat, channel, message(&part)).await?;
                 }
             }
             Outbound::RepoNotice { notice, .. } => {
                 let buttons = self.open_url(&notice.repo, notice.app_thread.as_ref(), notice.is_approval()).map(|url| vec![link_button("Open", &url)]).unwrap_or_default();
-                let _ = self.api.send(&channel, with_buttons(&escape(&notice.text()), buttons)).await;
+                let _ = self.post(channel, with_buttons(&escape(&notice.text()), buttons)).await?;
             }
             Outbound::RepoTypedRefusal { repo, .. } => {
                 let buttons = self.open_url(&repo, None, false).map(|url| vec![link_button("Open", &url)]).unwrap_or_default();
-                let _ = self.send(&chat, &channel, with_buttons("Repo work happens in the app.", buttons)).await;
+                let _ = self.send(chat, channel, with_buttons("Repo work happens in the app.", buttons)).await?;
             }
+            Outbound::NodePairApproval { .. } => {}
             Outbound::Approval { id, text, options, .. } => {
-                let mut body = message(&to_discord(&cut(&text, APPROVAL_TEXT_LIMIT)));
+                let Some(card) = self.approval_card(chat, channel, &text).await? else { return Some(()) };
+                let mut body = message(&card);
                 body["components"] = approval_rows(&id, &options);
-                match self.api.send(&channel, body).await {
+                match self.post(channel, body).await? {
                     Ok(sent) => {
                         if let Some(message) = sent.get("id").and_then(Value::as_str) {
-                            self.approvals.insert(id, (channel, message.to_string()));
+                            self.approvals.insert(id, (channel.to_string(), message.to_string()));
                         }
                     }
                     Err(err) => eprintln!("ragon chat: Discord refused an approval ({err})"),
@@ -1034,13 +1361,18 @@ impl Renderer {
                 }
             }
             Outbound::File { name, bytes, .. } => {
-                if let Err(err) = self.api.upload(&channel, &name, &bytes).await {
-                    let _ = self.api.send(&channel, message(&escape(&format!("Discord refused the file {name} ({err})")))).await;
+                if (self.airgapped)() {
+                    return None;
+                }
+                if let Err(err) = self.api.upload(channel, &name, &bytes).await {
+                    let _ = self.post(channel, message(&escape(&format!("Discord refused the file {name} ({err})")))).await?;
                 }
             }
             Outbound::ThreadNamed { .. } => {}
-            Outbound::TurnEnded { .. } => self.end_turn(&chat, &channel).await,
+            Outbound::WecomCallback { .. } => {},
+            Outbound::TurnEnded { .. } => self.end_turn(chat, channel).await,
         }
+        Some(())
     }
 }
 
@@ -1086,11 +1418,15 @@ pub struct Options {
     /// `[chat] discord_test_peer` and `discord_test_channel`: the release gate's test bot, read only
     /// with a home server (see [`TestPeer`]).
     pub test_peer: Option<TestPeer>,
+    /// `[features] messenger_groups` and `[chat] discord_groups`, both true (MESSENGER_GROUPS GR5): the
+    /// bot stays in servers and reads the messages that tag it in the channels the owner allows. Off
+    /// by default.
+    pub groups: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { front_url: None, status_interval: Duration::from_secs(15), identify_limit: 100, home_server: None, accounts: true, test_peer: None }
+        Options { front_url: None, status_interval: Duration::from_secs(15), identify_limit: 100, home_server: None, accounts: true, test_peer: None, groups: false }
     }
 }
 
@@ -1102,6 +1438,7 @@ pub async fn start(
     hub: mpsc::UnboundedSender<Inbound>,
     outbound: mpsc::UnboundedReceiver<Outbound>,
     options: Options,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<String, ApiError> {
     let me = api.request(Method::GET, "/users/@me", None).await?;
     let app = api.request(Method::GET, "/applications/@me", None).await?;
@@ -1118,12 +1455,20 @@ pub async fn start(
             .with_front_url(options.front_url.clone())
             .with_status_interval(options.status_interval)
             .with_pending(pending.clone())
+            .with_airgapped(airgapped)
             .run(outbound),
     );
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     // The test peer's server messages need the server-messages intent; nothing else does.
     let test_peer = options.test_peer.clone().filter(|_| options.home_server.is_some());
-    let intents = if test_peer.is_some() { crate::discord_gateway::INTENTS_WITH_TEST_PEER } else { crate::discord_gateway::INTENTS };
+    let intents = if options.groups {
+        crate::discord_gateway::INTENTS_WITH_GUILD_MESSAGES
+    } else if test_peer.is_some() {
+        crate::discord_gateway::INTENTS_WITH_TEST_PEER
+    } else {
+        crate::discord_gateway::INTENTS
+    };
+    let bot_id = me.get("id").and_then(Value::as_str).filter(|id| is_snowflake(id)).map(str::to_string).filter(|_| options.groups);
     if test_peer.is_some() {
         eprintln!("ragon chat: Discord: the release gate's test peer is on");
     }
@@ -1132,6 +1477,7 @@ pub async fn start(
             .with_home_server(options.home_server.clone())
             .with_accounts(options.accounts)
             .with_test_peer(test_peer)
+            .with_groups(bot_id, &application_id)
             .with_pending(pending)
             .run(events_rx),
     );

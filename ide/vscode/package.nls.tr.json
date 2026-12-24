@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: Düzenleyici sekmesinde aç",
   "ragon.description": "Düzenleyicinizde yerel programlama ortağınız Ragon ile kod yazın.",
-  "ragon.executableSetting": "`ragon` yürütülebilir dosyasının mutlak yolu (`~` genişletilmez). PATH’te veya yükleyicinin klasörlerinde aranması için boş bırakın. Makine kapsamı: bir çalışma alanı bunu ayarlayamaz."
+  "ragon.executableSetting": "`ragon` yürütülebilir dosyasının mutlak yolu (`~` genişletilmez). PATH’te veya yükleyicinin klasörlerinde aranması için boş bırakın. Makine kapsamı: bir çalışma alanı bunu ayarlayamaz.",
+  "ragon.openNativeDiff": "Ragon: Yerleşik diff'i aç",
+  "ragon.undoTurnChanges": "Ragon: Turun değişikliklerini geri al",
+  "ragon.acceptDiff": "Kabul et",
+  "ragon.declineDiff": "Reddet"
 }

@@ -20,9 +20,14 @@ fn dir(label: &str) -> PathBuf {
 
 #[test]
 fn address_range_edges_are_exact() {
-    for ok in ["100.63.255.255", "100.128.0.1", "172.15.0.1", "172.32.0.1", "223.255.255.255", "2001:db8::1", "::ffff:8.8.8.8"] {
-        assert!(check_address(ok).is_ok(), "{ok}");
+    use std::net::Ipv4Addr;
+
+    for octets in [[100, 63, 255, 255], [100, 128, 0, 1], [172, 15, 0, 1], [172, 32, 0, 1], [223, 255, 255, 255]] {
+        let ip = Ipv4Addr::from(octets);
+        assert!(check_address(&ip.to_string()).is_ok(), "{ip}");
     }
+    let mapped = Ipv4Addr::new(198, 51, 100, 7).to_ipv6_mapped();
+    assert!(check_address(&mapped.to_string()).is_ok(), "{mapped}");
     for bad in [
         "100.64.0.0", "0.1.2.3", "240.0.0.1", "239.1.1.1", "172.16.255.255", "172.31.0.1",
         "fd00::1", "fdff::1", "febf::1", "fe80::", "::ffff:100.64.0.1", "::ffff:127.0.0.1", "255.255.255.254",
@@ -33,7 +38,8 @@ fn address_range_edges_are_exact() {
     // The last overlay address, built from parts so the anonymity scan finds no literal overlay address here.
     let last_overlay = format!("100.{}.255.255", 64 + 63);
     assert!(check_address(&last_overlay).is_err(), "{last_overlay}");
-    assert_eq!(check_address("2001:db8::1").unwrap(), "2001:db8::1".parse::<IpAddr>().unwrap());
+    let ip = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0x200, 0, 0, 0, 0, 0, 1));
+    assert_eq!(check_address(&ip.to_string()), Ok(ip));
 }
 
 #[test]
@@ -88,19 +94,20 @@ fn a_signature_verifies_only_for_its_exact_fields() {
 #[test]
 fn counters_count_inside_the_window_and_cap_subjects_and_events() {
     let mut c = Counters::default();
-    assert!(c.add(Kind::AddrClaim, "a", 1000, 2));
-    assert!(c.add(Kind::AddrClaim, "a", 1500, 2));
+    assert!(c.add(Kind::AddrClaim, "a", 1000, 3));
+    assert!(c.add(Kind::AddrClaim, "a", 1500, 3));
     assert_eq!(c.count(Kind::AddrClaim, "a", 1600, 3600), 2);
     assert_eq!(c.count(Kind::AddrClaim, "a", 1600, 200), 1, "only the event inside the window");
     assert_eq!(c.count(Kind::AddrFailure, "a", 1600, 3600), 0, "a kind of its own");
     assert_eq!(c.count(Kind::AddrClaim, "b", 1600, 3600), 0);
-    // The table is full at two subjects: a third is refused, an existing one still counts.
-    assert!(c.add(Kind::KeyRequest, "k", 1600, 2));
-    assert!(!c.add(Kind::KeyRequest, "other", 1600, 2));
-    assert!(c.add(Kind::AddrClaim, "a", 1700, 2));
+    // Of three slots one is kept for request logs, so the table is full at two of these subjects:
+    // a third is refused, an existing one still counts.
+    assert!(c.add(Kind::KeyRequest, "k", 1600, 3));
+    assert!(!c.add(Kind::KeyRequest, "other", 1600, 3));
+    assert!(c.add(Kind::AddrClaim, "a", 1700, 3));
     assert_eq!(c.subjects(), 2);
     // Once the old subjects are a day old the table sweeps itself and takes the new one.
-    assert!(c.add(Kind::KeyRequest, "other", 1700 + DAY + 1, 2));
+    assert!(c.add(Kind::KeyRequest, "other", 1700 + DAY + 1, 3));
     assert_eq!(c.subjects(), 1);
     // One subject cannot grow its list without bound.
     let mut d = Counters::default();

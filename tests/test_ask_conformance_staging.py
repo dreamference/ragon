@@ -82,7 +82,7 @@ RUN = runpy.run_path(
 
 
 @pytest.mark.parametrize("forge", ["on", "off"])
-def test_no_row_but_33_is_left_unstaged_on_either_surface_with_the_forge_on_or_off(seeded, forge):
+def test_every_row_is_staged_on_either_surface_with_the_forge_on_or_off(seeded, forge):
     """What a live run would call "not staged": the runner's own check, after staging each row."""
     home, values = seeded
     values = values | {"$name_primary": "askconf-a", "$remote_url": "http://192.0.2.7:8080"}
@@ -99,10 +99,11 @@ def test_no_row_but_33_is_left_unstaged_on_either_surface_with_the_forge_on_or_o
             left[number] = f"setup not staged: {why}"
             continue
         # Browser and phone differ in the viewport only: the setup is the same, and so is the count.
-        if why := RUN["unstaged"](case, row, forge):
+        # Row 34 is driven here against a target whose reference lacks the picker.
+        if why := RUN["unstaged"](case, row, forge, models=False):
             left[number] = why
-    # 33 waits for the product's Models control; 86 is staged by a real invite's code.
-    assert sorted(left) == ["33"], left
+    # The Models picker is published (row 33); 86 is staged by a real invite's code.
+    assert not left, left
 
 
 @pytest.mark.parametrize("number", [n for n, c in CASES.items() if not plan(c)])
@@ -157,6 +158,24 @@ def test_the_fleet_is_what_the_node_reads_and_the_target_can_change(seeded):
     stage(home, CASES["41"], values)
     assert names() == {}
     assert leaves_state(CASES["79"]) and not leaves_state(CASES["42"])
+
+
+@pytest.mark.parametrize("number", sorted(WIPING_ROWS))
+def test_wipe_rows_need_the_paired_members_token(seeded, number):
+    home, values = seeded
+    record = held_member(home)
+    token = record.pop("wipe_token")
+    stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(NotStagedError, match="no wipe token"):
+        stage(home, CASES[number], values)
+    held_member(home)
+    made = stage(home, CASES[number], values)
+    target = made["$node_other" if number == "69" else "$node_second"]
+    assert target == record["node"]
+    paired = {item["node"]: item for item in NodePairing.paired()}
+    assert paired[target]["wipe_token"] == token
+    if number == "69":
+        assert len(paired) == 2 and paired[target]["name"] == made["$other_node_name"]
 
 
 def test_the_invite_is_real_and_its_secrets_stay_out_of_the_audit(seeded):
@@ -223,6 +242,6 @@ def test_row_69_lists_the_real_member_as_the_third_node_it_can_wipe(seeded):
 
 def test_row_69_is_not_driven_when_the_member_has_no_wipe_token(seeded):
     home, values = seeded
-    held_member(home)
+    held_member(home, wipe_token=None)
     with pytest.raises(NotStagedError, match="wipe token"):
         stage(home, CASES["69"], values)

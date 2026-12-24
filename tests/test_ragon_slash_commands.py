@@ -40,11 +40,14 @@ try:
 except ImportError:  # the subcommand tests do not need a terminal
     pexpect = pyte = None
 
+from test_stale_model_e2e import ModelServer
+
 from dreamference.config import DreamferenceConfig
 from dreamference.runner.codex_branded_builder import (
     CODEX_SUBMODULE_DIR,
     CodexBrandedBuilder,
 )
+from tests.built_ragon import other_build
 
 ROWS, COLS = 60, 200
 SLASH_SOURCE = Path(CODEX_SUBMODULE_DIR) / "codex-rs" / "tui" / "src" / "slash_command.rs"
@@ -100,9 +103,10 @@ pytestmark = pytest.mark.installed_binary
 needs_source = pytest.mark.skipif(
     not SLASH_SOURCE.is_file(), reason="codex submodule not checked out"
 )
+ANOTHER_BUILD = other_build(RAGON)
 needs_ragon = pytest.mark.skipif(
-    not os.access(RAGON, os.X_OK),
-    reason=f"{RAGON} is not built; run `ragon-admin codex build`",
+    ANOTHER_BUILD is not None or not os.access(RAGON, os.X_OK),
+    reason=ANOTHER_BUILD or f"{RAGON} is not built; run `ragon-admin codex build`",
 )
 needs_server = pytest.mark.skipif(
     SERVED_MODEL is None,
@@ -712,3 +716,64 @@ def test_only_a_binary_older_than_the_source_is_skipped(tmp_path: Path):
     launcher.write_text("changed")
     git("commit", "-q", "-a", "-m", "next")
     assert _older_than_source("1.2.3", tmp_path)
+
+
+def test_usage_shows_the_tokens_the_model_server_counted(
+    workspace: Path, codex_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/usage` after two turns against a stand-in server with known counts (tracker #726).
+
+    No model and no network beyond loopback: it needs the built `ragon` only, and fails instead of
+    skipping under the release gate. The session's figures are twice one request's, so the two
+    blocks `/usage` prints cannot be taken for each other.
+    """
+    if ANOTHER_BUILD:
+        pytest.skip(ANOTHER_BUILD)
+    if not os.access(RAGON, os.X_OK) or pexpect is None:
+        reason = f"needs a built ragon at {RAGON}, with pexpect and pyte installed"
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
+    usage = {
+        "input_tokens": 2345,
+        "input_tokens_details": {"cached_tokens": 1000},
+        "output_tokens": 678,
+        "output_tokens_details": {"reasoning_tokens": 111},
+        "total_tokens": 3023,
+    }
+    server = ModelServer("stand-in/model", usage)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setitem(globals(), "VLLM_HOST", server.url)
+    session = None
+    try:
+        session = Session(workspace, codex_home, [])
+        session.wait_ready()
+        session.command("/usage")
+        assert "No tokens used yet in this session." in session.text(), session.text()
+        for turn in (1, 2):
+            session.command(f"say hello, turn {turn}")
+            answered = lambda text, turn=turn: text.count("hello from stand-in") >= turn  # noqa: E731
+            assert session.wait_for(answered, timeout=60), session.text()
+            session.wait_idle(timeout=60, started=answered)
+        session.command("/usage")
+        shown = [" ".join(line.split()) for line in session.text().splitlines()]
+        start = shown.index("Token usage this session")
+        assert shown[start : start + 8] == [
+            "Token usage this session",
+            "Input 4,690",
+            "cached 2,000 43% of input",
+            "new 2,690",
+            "Output 1,356",
+            "reasoning 222",
+            "Total 6,046",
+            "",
+        ], session.text()
+        assert shown[start + 8 : start + 11] == ["Last request", "Input 2,345", "Output 678"], (
+            session.text()
+        )
+    finally:
+        if session:
+            session.close()
+        server.close()

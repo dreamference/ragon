@@ -17,7 +17,7 @@ const THREAD = {
 };
 
 /** The main process and, behind `work/send`, the app-server: it answers every request it reads. */
-function fakeBridge() {
+function fakeBridge({ stallFirstInitialize = false } = {}) {
   const requests: Request[] = [];
   const answers: Record<string, unknown> = {
     "thread/start": { thread: THREAD },
@@ -39,6 +39,7 @@ function fakeBridge() {
         const request = message.message as Request;
         if (request.id === undefined || !request.method) return undefined;
         requests.push(request);
+        if (stallFirstInitialize && request.method === "initialize" && requests.length === 1) return undefined;
         queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
           data: { channel: "work://message", payload: { id: request.id, result: answers[request.method] ?? {} } },
         })));
@@ -78,6 +79,28 @@ function type(textarea: HTMLTextAreaElement, text: string): void {
 }
 
 describe("App", () => {
+  it("shows a startup exit and initializes again when Start again is clicked", async () => {
+    const requests = fakeBridge({ stallFirstInitialize: true });
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toEqual(["initialize"]));
+    expect(host.querySelector(".composer")).toBeNull();
+
+    await act(async () => {
+      for (const [channel, payload] of [["work://stderr", "fixture startup failure"], ["work://exit", 1]]) {
+        window.dispatchEvent(new MessageEvent("message", { data: { channel, payload } }));
+      }
+    });
+    expect(host.querySelector("h1")?.textContent).toBe("The agent's server stopped");
+    expect(host.querySelector(".startup .log")?.textContent).toContain("fixture startup failure");
+
+    const retry = host.querySelector<HTMLButtonElement>(".startup button.primary");
+    expect(retry?.textContent).toBe("Start again");
+    await act(async () => retry!.click());
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/list"));
+    expect(requests.filter((request) => request.method === "initialize")).toHaveLength(2);
+    expect(host.querySelector(".composer textarea")).not.toBeNull();
+  });
+
   it("starts a thread and a turn for a message sent from the composer", async () => {
     const requests = fakeBridge();
     await act(async () => root.render(<App />));

@@ -28,6 +28,8 @@ use std::process::Stdio;
 use ragon_chat::bindings::Bindings;
 use ragon_chat::bindings::KINDS;
 use ragon_chat::bindings::Refused;
+use ragon_chat::store::WechatConfig;
+use ragon_chat::store::WecomConfig;
 use ragon_launcher::auth::commands;
 use ragon_launcher::auth::commands::Io;
 use serde_json::Value;
@@ -135,6 +137,25 @@ async fn login_pair_every_kind_and_sessions_work_against_the_real_accounts_servi
     assert_eq!(code, 0, "{out}");
 
     let chat_dir = home.join("chat");
+    // WeCom is behind `messenger_groups` (read by the launcher from the profile and by the accounts
+    // service from its HOME), and WeCom and WeChat bridges redeem only while their setup is current.
+    let service_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    for dir in [&service_home, &profile] {
+        std::fs::create_dir_all(dir.join(".config/dreamference")).unwrap();
+        std::fs::write(dir.join(".config/dreamference/config.toml"), "[features]\nmessenger_groups = true\n").unwrap();
+    }
+    std::fs::create_dir_all(&chat_dir).unwrap();
+    let wecom = WecomConfig { bot_id: "fixture-bot".into(), secret: "fixture-secret".into(), consented: 1, ..WecomConfig::default() };
+    wecom.save(&chat_dir).unwrap();
+    let wechat = WechatConfig {
+        bot_token: "fixture-token".into(),
+        ilink_bot_id: "fixture-bot".into(),
+        baseurl: "https://ilinkai.weixin.qq.com".into(),
+        binder: "id-wechat".into(),
+        consented: 1,
+        users: Vec::new(),
+    };
+    wechat.save(&chat_dir).unwrap();
     for kind in KINDS {
         let code = pair_code(kind, &host, &home, &profile).await;
         assert_eq!(code.len(), 6, "{kind}: {code}");

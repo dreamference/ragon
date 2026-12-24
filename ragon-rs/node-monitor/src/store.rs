@@ -5,8 +5,10 @@
 
 use crate::{
     Item,
-    fleet_alerts::{Alerts, EN_TABLE, Event, Kind, Notice},
+    fleet_alerts::{Alerts, EN_TABLE, Event, Kind, Notice, Urgency},
 };
+use crate::health_rules::Health;
+use crate::health_state::{FRESH_SECS, NodeState};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use std::io;
@@ -63,7 +65,7 @@ fn err(e: rusqlite::Error) -> io::Error {
 }
 
 #[cfg(unix)]
-fn protect_database(path: &Path) -> io::Result<()> {
+pub(crate) fn protect_database(path: &Path) -> io::Result<()> {
     use std::fs::{self, OpenOptions, Permissions};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -116,6 +118,142 @@ fn outbox_bytes(conn: &Connection) -> io::Result<i64> {
     .map_err(err)
 }
 
+/// What is to be told now about one incident, marked as told.
+fn repair_event(
+    tx: &Connection,
+    node: &str,
+    service: &str,
+    quiet: bool,
+    incident: &crate::repair::Incident,
+) -> io::Result<Option<Event>> {
+    use crate::repair::{End, MAX_ATTEMPTS};
+    use rusqlite::OptionalExtension;
+    let told: Option<(i64, bool, bool, bool)> = tx
+        .query_row(
+            "SELECT generation, started, failed, ended FROM repair_told
+             WHERE node = ?1 AND service = ?2",
+            [node, service],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let generation = incident.generation;
+    if told.is_some_and(|told| told.0 > generation) {
+        return Ok(None);
+    }
+    let (_, started, failed, ended) = told
+        .filter(|told| told.0 == generation)
+        .unwrap_or((generation, false, false, false));
+    let failing = incident.repair_failed.is_some();
+    let (mut event, urgency, marks) = match incident.ended {
+        Some((at, End::Recovered)) if started && !ended => {
+            let red = u64::try_from(at - incident.opened).unwrap_or(0);
+            let event = Event::recovered(node, service, red);
+            (event, Urgency::Waits, (true, failed, true))
+        }
+        Some(_) => return Ok(None),
+        None if failing && !failed => {
+            let reason = format!("repair failed after {MAX_ATTEMPTS} tries");
+            let event = Event::notice(node, service, &reason);
+            (event, Urgency::Now, (true, true, false))
+        }
+        None if !started => {
+            let reason = match &incident.unrepairable {
+                Some(reason) => format!("stopped working and is not restarted: {reason}"),
+                None => "stopped working, Ragon restarts it".to_owned(),
+            };
+            let event = Event::notice(node, service, &reason);
+            (event, Urgency::Waits, (true, false, false))
+        }
+        None => return Ok(None),
+    };
+    if quiet && urgency == Urgency::Waits {
+        return Ok(None);
+    }
+    event.repair = Some(urgency);
+    tx.execute(
+        "INSERT OR REPLACE INTO repair_told(node, service, generation, started, failed, ended)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![node, service, generation, marks.0, marks.1, marks.2],
+    )
+    .map_err(err)?;
+    Ok(Some(event))
+}
+
+/// The states of the primary's nodes that somebody still watches at `now`.
+fn health_states(conn: &Connection, now: i64) -> io::Result<Vec<(String, NodeState)>> {
+    let mut stmt = conn
+        .prepare_cached("SELECT node, doc FROM health_state WHERE abs(?1 - at) <= ?2 ORDER BY node")
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([now, FRESH_SECS], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(err)?;
+    // Only a later version writes a document that does not read here.
+    rows.filter_map(|row| match row {
+        Ok((node, doc)) => {
+            let doc: String = doc;
+            Some(Ok((node, serde_json::from_str(&doc).ok()?)))
+        }
+        Err(error) => Some(Err(err(error))),
+    })
+    .collect()
+}
+
+/// What is to be told now about a node's incident, marked as told. An incident that ended or
+/// recovered before anybody was told is not told.
+fn health_event(
+    tx: &Connection,
+    node: &str,
+    state: &NodeState,
+    quiet: bool,
+) -> io::Result<Option<Event>> {
+    use rusqlite::OptionalExtension;
+    let Some(incident) = &state.incident else {
+        return Ok(None);
+    };
+    let told: Option<(i64, bool, bool, bool)> = tx
+        .query_row(
+            "SELECT incident, started, urgent, ended FROM health_told WHERE node = ?1",
+            [node],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let (_, started, urgent, ended) = told
+        .filter(|told| told.0 == incident.opened)
+        .unwrap_or((incident.opened, false, false, false));
+    let finding = &incident.finding;
+    let (mut event, urgency, marks) = match incident.ended {
+        Some(at) if started && !ended => {
+            let red = u64::try_from(at - incident.opened).unwrap_or(0);
+            let event = Event::recovered(node, finding.topic.as_str(), red);
+            (event, Urgency::Waits, (true, urgent, true))
+        }
+        Some(_) => return Ok(None),
+        None if state.health == Health::Healthy => return Ok(None),
+        None if incident.urgent && !urgent => {
+            let event = Event::notice(node, finding.topic.as_str(), &finding.reason);
+            (event, Urgency::Now, (true, true, false))
+        }
+        None if !started => {
+            let event = Event::notice(node, finding.topic.as_str(), &finding.reason);
+            (event, Urgency::Waits, (true, false, false))
+        }
+        None => return Ok(None),
+    };
+    if quiet && urgency == Urgency::Waits {
+        return Ok(None);
+    }
+    event.repair = Some(urgency);
+    tx.execute(
+        "INSERT OR REPLACE INTO health_told(node, incident, started, urgent, ended)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![node, incident.opened, marks.0, marks.1, marks.2],
+    )
+    .map_err(err)?;
+    Ok(Some(event))
+}
+
 impl Store {
     /// Opens (creating) the database at `path`.
     pub fn open(path: &Path) -> io::Result<Store> {
@@ -147,6 +285,16 @@ impl Store {
                  snapshot TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS fleet_model_reach(id INTEGER PRIMARY KEY CHECK(id = 1),
                  snapshot TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS health_pull(id INTEGER PRIMARY KEY CHECK(id = 1),
+                 snapshot TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS repair_told(node TEXT NOT NULL, service TEXT NOT NULL,
+                 generation INTEGER NOT NULL, started INTEGER NOT NULL, failed INTEGER NOT NULL,
+                 ended INTEGER NOT NULL, PRIMARY KEY(node, service)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS health_state(node TEXT PRIMARY KEY, at INTEGER NOT NULL,
+                 doc TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS health_told(node TEXT PRIMARY KEY, incident INTEGER NOT NULL,
+                 started INTEGER NOT NULL, urgent INTEGER NOT NULL,
+                 ended INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS notice_outbox(
                  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,
                  recipient TEXT NOT NULL, events TEXT NOT NULL,
@@ -154,6 +302,8 @@ impl Store {
         )
         .map_err(err)?;
         conn.execute_batch(crate::metrics::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::instruments::SCHEMA)
+            .map_err(err)?;
         Ok(Store {
             conn,
             cap_bytes: CAP_BYTES,
@@ -161,22 +311,7 @@ impl Store {
     }
 
     pub(crate) fn load_fleet_reach(&self, max_bytes: i64) -> io::Result<Option<String>> {
-        use rusqlite::OptionalExtension;
-        let snapshot = self
-            .conn
-            .query_row(
-                "SELECT CASE WHEN length(CAST(snapshot AS BLOB)) <= ?1 THEN snapshot END
-             FROM fleet_model_reach WHERE id = 1",
-                [max_bytes],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .map_err(err)?;
-        match snapshot {
-            Some(None) => Err(io::Error::other("fleet reach checkpoint too large")),
-            Some(Some(snapshot)) => Ok(Some(snapshot)),
-            None => Ok(None),
-        }
+        self.load_checkpoint("fleet_model_reach", max_bytes)
     }
 
     /// The fleet runner owns this connection and supplies the time left for every write.
@@ -185,13 +320,99 @@ impl Store {
         snapshot: &str,
         remaining: Duration,
     ) -> io::Result<()> {
+        self.save_checkpoint("fleet_model_reach", snapshot, remaining)
+    }
+
+    /// The health pull's own row: addresses, lookup charges and the last sequence of each node.
+    pub(crate) fn load_health_pull(&self, max_bytes: i64) -> io::Result<Option<String>> {
+        self.load_checkpoint("health_pull", max_bytes)
+    }
+
+    pub(crate) fn save_health_pull(
+        &mut self,
+        snapshot: &str,
+        remaining: Duration,
+    ) -> io::Result<()> {
+        self.save_checkpoint("health_pull", snapshot, remaining)
+    }
+
+    /// The states a primary left when it last ran, whatever their age.
+    pub(crate) fn load_health_states(&self) -> io::Result<Vec<(String, NodeState)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT node, doc FROM health_state")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+            .map_err(err)?;
+        rows.filter_map(|row| match row {
+            Ok((node, doc)) => Some(Ok((node, serde_json::from_str(&doc).ok()?))),
+            Err(error) => Some(Err(err(error))),
+        })
+        .collect()
+    }
+
+    /// Replaces the states of all nodes. A node that is gone is forgotten.
+    pub(crate) fn save_health_states<'a>(
+        &mut self,
+        at: i64,
+        states: impl Iterator<Item = (&'a str, &'a NodeState)>,
+    ) -> io::Result<()> {
+        self.conn
+            .busy_timeout(FLEET_WRITE_BUSY_LIMIT)
+            .map_err(err)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        tx.execute("DELETE FROM health_state", []).map_err(err)?;
+        for (node, state) in states {
+            let doc = serde_json::to_string(state).map_err(io::Error::other)?;
+            tx.execute(
+                "INSERT INTO health_state(node, at, doc) VALUES (?1, ?2, ?3)",
+                params![node, at, doc],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
+    fn load_checkpoint(&self, table: &'static str, max_bytes: i64) -> io::Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        let snapshot = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT CASE WHEN length(CAST(snapshot AS BLOB)) <= ?1 THEN snapshot END
+             FROM {table} WHERE id = 1"
+                ),
+                [max_bytes],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(err)?;
+        match snapshot {
+            Some(None) => Err(io::Error::other(format!("{table} checkpoint too large"))),
+            Some(Some(snapshot)) => Ok(Some(snapshot)),
+            None => Ok(None),
+        }
+    }
+
+    fn save_checkpoint(
+        &mut self,
+        table: &'static str,
+        snapshot: &str,
+        remaining: Duration,
+    ) -> io::Result<()> {
         self.conn
             .busy_timeout(remaining.min(FLEET_WRITE_BUSY_LIMIT))
             .map_err(err)?;
         self.conn
             .execute(
-                "INSERT INTO fleet_model_reach(id, snapshot) VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot",
+                &format!(
+                    "INSERT INTO {table}(id, snapshot) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot"
+                ),
                 [snapshot],
             )
             .map_err(err)?;
@@ -243,6 +464,60 @@ impl Store {
             .map_err(err)?
             != 0;
         if inserted && outbox_bytes(&tx)? > OUTBOX_CAP_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "monitor notice outbox is full",
+            ));
+        }
+        tx.commit().map_err(err)
+    }
+
+    /// Tells the admins what is new about the incidents: that one began, that its repair failed and
+    /// that the service recovered, each once. The marks and the messages are one transaction, so a
+    /// restart neither repeats nor loses one and a second monitor does not tell it again. In quiet
+    /// hours only what is urgent is told (a failed repair, a dead or unreachable node); what is still true when they end is told then, in one
+    /// message. An incident seen only after it ended is not told. The incidents of the
+    /// other nodes that the health pull stored are told with them, by the same rules.
+    pub fn tell_repairs<'a>(
+        &mut self,
+        ts: i64,
+        node: &str,
+        quiet: bool,
+        incidents: impl Iterator<Item = (&'a str, &'a crate::repair::Incident)>,
+    ) -> io::Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let (mut urgent, mut waiting) = (Vec::new(), Vec::new());
+        for (service, incident) in incidents {
+            match repair_event(&tx, node, service, quiet, incident)? {
+                Some(event) if event.repair == Some(Urgency::Now) => urgent.push(vec![event]),
+                Some(event) => waiting.push(event),
+                None => {}
+            }
+        }
+        for (node, state) in health_states(&tx, ts)? {
+            match health_event(&tx, &node, &state, quiet)? {
+                Some(event) if event.repair == Some(Urgency::Now) => urgent.push(vec![event]),
+                Some(event) => waiting.push(event),
+                None => {}
+            }
+        }
+        urgent.extend((!waiting.is_empty()).then_some(waiting));
+        if urgent.is_empty() {
+            return Ok(());
+        }
+        for events in urgent {
+            let events = serde_json::to_string(&events).map_err(io::Error::other)?;
+            tx.execute(
+                "INSERT INTO notice_outbox(ts, recipient, events) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(ts, recipient, events) DO NOTHING",
+                params![ts, crate::fleet_alerts::BROADCAST, events],
+            )
+            .map_err(err)?;
+        }
+        if outbox_bytes(&tx)? > OUTBOX_CAP_BYTES {
             return Err(io::Error::new(io::ErrorKind::StorageFull, "monitor notice outbox is full"));
         }
         tx.commit().map_err(err)
@@ -448,6 +723,8 @@ impl Store {
     }
 
     /// Rolls the finished minutes (and then hours) up; the minute holding `now` is left for later.
+    /// The worst state is looked up by a range of `ts`, which the index on (item, ts) answers; an
+    /// expression over `ts` read every row the item has, once for each hour.
     pub fn rollup(&mut self, now: i64) -> io::Result<()> {
         let minute = now - now.rem_euclid(60);
         let hour = now - now.rem_euclid(3600);
@@ -455,7 +732,8 @@ impl Store {
             .execute(
                 "INSERT OR REPLACE INTO rollup_1m
                  SELECT ts - ts % 60, item, COUNT(*), (SELECT s2.state FROM samples s2
-                     WHERE s2.item = s.item AND s2.ts - s2.ts % 60 = s.ts - s.ts % 60
+                     WHERE s2.item = s.item AND s2.ts >= s.ts - s.ts % 60
+                       AND s2.ts < s.ts - s.ts % 60 + 60
                      ORDER BY s2.rank DESC LIMIT 1), MAX(rank)
                  FROM samples s WHERE ts < ?1 AND ts >= COALESCE(
                      (SELECT MAX(ts) FROM rollup_1m), 0) GROUP BY item, ts - ts % 60",
@@ -466,7 +744,8 @@ impl Store {
             .execute(
                 "INSERT OR REPLACE INTO rollup_1h
                  SELECT ts - ts % 3600, item, SUM(n), (SELECT m2.worst FROM rollup_1m m2
-                     WHERE m2.item = m.item AND m2.ts - m2.ts % 3600 = m.ts - m.ts % 3600
+                     WHERE m2.item = m.item AND m2.ts >= m.ts - m.ts % 3600
+                       AND m2.ts < m.ts - m.ts % 3600 + 3600
                      ORDER BY m2.rank DESC LIMIT 1), MAX(rank)
                  FROM rollup_1m m WHERE ts < ?1 AND ts >= COALESCE(
                      (SELECT MAX(ts) FROM rollup_1h), 0) GROUP BY item, ts - ts % 3600",
@@ -500,6 +779,7 @@ impl Store {
         cut("rollup_1h", HOUR_KEEP_SECS, &self.conn).map_err(err)?;
         cut("notice_outbox", OUTBOX_KEEP_SECS, &self.conn).map_err(err)?;
         crate::metrics::prune(&self.conn, now)?;
+        crate::instruments::prune(&self.conn, now)?;
         // A pre-upgrade backlog can already exceed the outbox budget. Keep it through the normal
         // alert retention window and keep its excess from consuming the history budget.
         let legacy_excess = (outbox_bytes(&self.conn)? - OUTBOX_CAP_BYTES).max(0);
@@ -663,6 +943,79 @@ mod tests {
         }
         let empty = Notice { recipient: crate::fleet_alerts::BROADCAST, events: Vec::new() };
         assert!(store.enqueue_notice(101, &empty).is_err(), "a notice with no lines is refused");
+    }
+
+    #[test]
+    fn a_full_outbox_refuses_a_broadcast_notice_and_keeps_nothing_of_it() {
+        let mut store = Store::in_memory().unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO notice_outbox(ts, recipient, events) VALUES (1, 'filler', printf('%*s', ?1, ''))",
+                [OUTBOX_CAP_BYTES + 4096],
+            )
+            .unwrap();
+        assert_eq!(store.count("notice_outbox"), 1);
+        let notice = Notice {
+            recipient: crate::fleet_alerts::BROADCAST,
+            events: vec![crate::fleet_alerts::Event::notice("node", "public-web-certificate", "expired")],
+        };
+        let refused = store.enqueue_notice(200, &notice).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::StorageFull);
+        // The transaction was rolled back: the caller may retry once there is room.
+        assert_eq!(store.count("notice_outbox"), 1);
+    }
+
+    #[test]
+    fn a_notice_for_one_admin_is_not_read_by_another_but_a_broadcast_is_read_by_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let mine = Notice {
+            recipient: "alice",
+            events: vec![crate::fleet_alerts::Event::notice("node", "backup", "private")],
+        };
+        let all = Notice {
+            recipient: crate::fleet_alerts::BROADCAST,
+            events: vec![crate::fleet_alerts::Event::notice("node", "public-web-certificate", "shared")],
+        };
+        store.enqueue_notice(10, &mine).unwrap();
+        store.enqueue_notice(11, &all).unwrap();
+        let (alice, _) = Store::read_recipient_notices(&db, 0, "alice").unwrap();
+        let reasons: Vec<_> = alice.notices.iter().map(|n| n.events[0].reason.as_str()).collect();
+        assert_eq!(reasons, ["private", "shared"]);
+        let (bob, _) = Store::read_recipient_notices(&db, 0, "bob").unwrap();
+        let reasons: Vec<_> = bob.notices.iter().map(|n| n.events[0].reason.as_str()).collect();
+        assert_eq!(reasons, ["shared"]);
+    }
+
+    #[test]
+    fn a_private_notice_advances_only_its_recipients_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let notice = |recipient| Notice {
+            recipient,
+            events: vec![crate::fleet_alerts::Event::notice(
+                "node", "backup", "complete",
+            )],
+        };
+        store
+            .enqueue_notice(1, &notice(crate::fleet_alerts::BROADCAST))
+            .unwrap();
+        let (shared, _) = Store::read_recipient_notices(&db, 0, "admin-b").unwrap();
+        let shared_id = shared.latest.unwrap();
+        store.enqueue_notice(2, &notice("admin-a")).unwrap();
+
+        let (intended, _) = Store::read_recipient_notices(&db, shared_id, "admin-a").unwrap();
+        assert_eq!(intended.notices.len(), 1);
+        let private_id = intended.notices[0].id;
+        assert!(private_id > shared_id);
+        assert_eq!(intended.latest, Some(private_id));
+
+        let (other, _) = Store::read_recipient_notices(&db, shared_id, "admin-b").unwrap();
+        assert!(other.notices.is_empty());
+        assert_eq!(other.latest, Some(shared_id));
     }
 
     #[cfg(unix)]
@@ -1136,5 +1489,29 @@ mod tests {
         let err = store.enqueue_notice(200, &second).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::StorageFull);
         assert_eq!(store.count("notice_outbox"), 1, "the refused notice was rolled back");
+    }
+
+    #[test]
+    fn a_recipients_feed_skips_other_admins_notices_but_keeps_broadcasts_and_honours_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let note = |recipient, reason| Notice {
+            recipient,
+            events: vec![crate::fleet_alerts::Event::notice("node", "c", reason)],
+        };
+        store.enqueue_notice(1, &note("recipient-1", "for-recipient-1")).unwrap();
+        store.enqueue_notice(2, &note(crate::fleet_alerts::BROADCAST, "for-all")).unwrap();
+        store.enqueue_notice(3, &note("recipient-2", "for-recipient-2")).unwrap();
+        let reasons = |who: &str, after: i64| -> Vec<String> {
+            let (batch, _) = Store::read_recipient_notices(&db, after, who).unwrap();
+            batch.notices.iter().map(|n| n.events[0].reason.clone()).collect()
+        };
+        assert_eq!(reasons("recipient-1", 0), ["for-recipient-1", "for-all"]);
+        assert_eq!(reasons("recipient-2", 0), ["for-all", "for-recipient-2"]);
+        assert_eq!(reasons("recipient-3", 0), ["for-all"]);
+        // Row ids are 1, 2, 3: a cursor past the broadcast leaves only what follows it.
+        assert_eq!(reasons("recipient-1", 2), Vec::<String>::new());
+        assert_eq!(reasons("recipient-2", 2), ["for-recipient-2"]);
     }
 }

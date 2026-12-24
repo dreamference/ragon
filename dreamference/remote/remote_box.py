@@ -60,6 +60,7 @@ APT: Final[str] = "apt"
 # What the box's scripts print last, so a script that stopped half-way is not taken for done.
 READY_MARK: Final[str] = "ragon-box-ready"
 REMOVED_MARK: Final[str] = "ragon-box-removed"
+NO_IPV6_MARK: Final[str] = "ragon-box-no-ipv6"
 # The outcomes of one TLS handshake with the box's public port (`_handshake`).
 UNREACHABLE: Final[str] = "unreachable"
 VERIFIED: Final[str] = "verified"
@@ -218,6 +219,7 @@ class RemoteBox:
                 "    timeout server 1h",
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
+                f"    bind :::{BOX_PUBLIC_PORT} v6only",
                 "    tcp-request inspect-delay 5s",
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
                 f"    use_backend node if {{ req.ssl_sni -i {dns_name} }}",
@@ -321,14 +323,42 @@ class RemoteBox:
         """
         return f"umask 077; mkdir {shlex.quote(folder)} && cat > {shlex.quote(folder)}/stage.tgz"
 
+    @staticmethod
+    def ipv4_only_step() -> str:
+        """The line of a box script, run before the staged configuration is checked or installed.
+
+        On a relay whose kernel has no IPv6 (`ipv6.disable=1`) haproxy cannot open a `:::` listener
+        and does not start at all, IPv4 included (tracker #1775). Only the relay knows, so the script
+        takes those lines out there and prints `NO_IPV6_MARK`.
+
+        Returns:
+            str: Shell for `"$stage"/haproxy.cfg`; `/proc/net/if_inet6` exists with AF_INET6 only.
+        """
+        return (
+            "if [ ! -e /proc/net/if_inet6 ]; then "
+            f"sed -i '/^    bind :::/d' \"$stage\"/haproxy.cfg; echo {NO_IPV6_MARK}; fi"
+        )
+
+    @staticmethod
+    def report_ipv6(done: subprocess.CompletedProcess) -> None:
+        """Says in one line that the box's script left the relay on IPv4 only."""
+        if NO_IPV6_MARK in done.stdout:
+            print(  # noqa: T201 - console output of the setup commands
+                "⚠️  The box has no IPv6: haproxy there listens on IPv4 only."
+            )
+
     @classmethod
-    def install_script(cls, arch: str, packages: str, folder: str) -> str:
+    def install_script(
+        cls, arch: str, packages: str, folder: str, config_mode: str = "0644"
+    ) -> str:
         """The root script that installs the box's half.
 
         Args:
             arch: The box's architecture.
             packages: `apt` or `dnf`.
             folder: Where the archive was staged (`upload_command`).
+            config_mode: The mode of haproxy's configuration: 0600 when it holds the public route's
+                secret.
 
         Returns:
             str: The root script that installs the staged files. It fails at the first error.
@@ -361,9 +391,10 @@ class RemoteBox:
                 f"  {install_haproxy}",
                 "  echo 'haproxy=installed' >> \"$manifest\"",
                 "fi",
+                cls.ipv4_only_step(),
                 f"[ -f {HAPROXY_CONFIG}.ragon-orig ] || cp {HAPROXY_CONFIG} {HAPROXY_CONFIG}.ragon-orig "
                 "2>/dev/null || true",
-                f'install -m 0644 "$stage"/haproxy.cfg {HAPROXY_CONFIG}',
+                f'install -m {config_mode} "$stage"/haproxy.cfg {HAPROXY_CONFIG}',
                 "haproxy -c -q -f /etc/haproxy/haproxy.cfg",
                 f"id -u {RELAY_USER} >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "
                 f"{RELAY_USER}",
@@ -510,18 +541,27 @@ class RemoteBox:
         binary = cls.relay_binary(arch)
         if binary is None:
             return False
+        from dreamference.remote.remote_public_record import RemotePublicRecord
+        from dreamference.remote.remote_public_route_error import PublicRouteError
+
+        try:
+            public = RemotePublicRecord.box_files(dns_name, tunnel_public_key, hooks_name)
+        except PublicRouteError as error:
+            LOG.error(f"❌ Nothing was sent to {dns_name}: {error}.")
+            return False
+        config, line = public or (
+            cls.haproxy_config(dns_name, hooks_name),
+            RemoteTunnel.authorized_line(tunnel_public_key, hooks=hooks_name is not None),
+        )
         archive = cls.stage(
             {
                 "netbird-relay": binary,
                 "relay.crt": relay_certificate.read_bytes(),
                 "relay.key": relay_key.read_bytes(),
                 "relay.env": f"NB_AUTH_SECRET={secret}\n".encode(),
-                "haproxy.cfg": cls.haproxy_config(dns_name, hooks_name).encode(),
+                "haproxy.cfg": config.encode(),
                 RELAY_UNIT: cls.relay_unit(dns_name).encode(),
-                "authorized_keys": (
-                    RemoteTunnel.authorized_line(tunnel_public_key, hooks=hooks_name is not None)
-                    + "\n"
-                ).encode(),
+                "authorized_keys": (line + "\n").encode(),
                 "sshd-tunnel.conf": cls.sshd_drop_in().encode(),
             }
         )
@@ -532,13 +572,16 @@ class RemoteBox:
             return False
         installed = cls._run(
             cls.ssh(destination, AS_ROOT),
-            input_bytes=cls.install_script(arch, packages, folder).encode(),
+            input_bytes=cls.install_script(
+                arch, packages, folder, config_mode="0600" if public else "0644"
+            ).encode(),
         )
         if installed.returncode != 0 or READY_MARK not in installed.stdout:
             LOG.error(
                 f"❌ Installing on {dns_name} failed:\n{(installed.stderr or installed.stdout).strip()[-800:]}"
             )
             return False
+        cls.report_ipv6(installed)
         return True
 
     @classmethod

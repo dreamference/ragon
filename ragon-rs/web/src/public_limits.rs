@@ -4,8 +4,8 @@
 //! caps on sockets, turns and uploads.
 //!
 //! Pure code in the style of `limits.rs` (PW-45): the module owns no clock, no socket and no file.
-//! The caller passes the time in whole seconds, so the tests run without waiting. Wiring into the
-//! public listener (PW6) and the `web-public.toml` loader are later rows.
+//! The caller passes the time in whole seconds, so the tests run without waiting. The numbers an admin
+//! set are read from `web-public.toml` by `public_wiring::read_settings`.
 //!
 //! Fail closed, everywhere:
 //! - a configuration with a zero or an out-of-range number is refused by [`Config::validated`];
@@ -13,7 +13,8 @@
 //! - the clock is made monotonic (`now` below the highest time seen is taken as that time), so a
 //!   clock stepped backwards never ends a wait or a lockout early;
 //! - every table is bounded; when one is full and cannot be pruned, a key it does not yet track is
-//!   refused, never allowed;
+//!   refused, never allowed (only the per-address request rate, which counts no failure, drops its
+//!   oldest entries instead, so a flood of invented addresses does not close the sign-in to all);
 //! - an address is reduced to its /64 for IPv6 (an attacker owns a whole /64), and an IPv4-mapped
 //!   IPv6 address to its IPv4 form;
 //! - an account name is counted as typed (trimmed, lowercased, cut at 64 characters) whether or not
@@ -33,6 +34,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Hard ceilings a configuration may not exceed.
 pub const MAX_COUNT: u32 = 100_000;
@@ -54,8 +56,10 @@ pub fn public_body() -> &'static str {
     PUBLIC_BODY
 }
 
-/// The numbers of §8; `Default` is the table of the spec.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The numbers of §8; `Default` is the table of the spec. The field names are the keys of `[limits]`
+/// in the node's setting.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub window_secs: u64,
     pub pair_failures: u32,
@@ -266,7 +270,9 @@ pub fn addr_key(ip: IpAddr) -> IpAddr {
 
 /// The name a counter is kept for: trimmed, lowercased, cut at [`NAME_CHARS`] characters.
 pub fn name_key(name: &str) -> String {
-    name.trim().to_lowercase().chars().take(NAME_CHARS).collect()
+    // Trimmed again after the cut, which can end on a space: the key of a key is the key itself.
+    let cut: String = name.trim().to_lowercase().chars().take(NAME_CHARS).collect();
+    cut.trim_end().to_string()
 }
 
 /// True when `name` is already the key it counts under (not empty, not changed by [`name_key`]).
@@ -342,10 +348,37 @@ impl AcctState {
     }
 }
 
-#[derive(Default)]
-struct Day {
-    day: u64,
-    bytes: u64,
+/// What one account has uploaded on one day. A request takes it for the day it began on and keeps it
+/// to its end: its bytes are checked, counted and given back here, however many days it takes.
+pub struct Uploads {
+    bytes: Arc<Mutex<u64>>,
+    file_max: u64,
+    day_max: u64,
+}
+
+impl Uploads {
+    /// A file of `len` bytes: within a file's size and what the day has left. Counts only when accepted.
+    pub fn file(&self, len: u64) -> Size {
+        if len > self.file_max { Size::TooLarge } else { self.more(len) }
+    }
+
+    /// `len` more bytes of a request's files, whose own sizes the caller holds.
+    pub fn more(&self, len: u64) -> Size {
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        match bytes.checked_add(len) {
+            Some(all) if all <= self.day_max => {
+                *bytes = all;
+                Size::Ok
+            }
+            _ => Size::TooLarge,
+        }
+    }
+
+    /// Gives back `len` bytes that were counted and never came.
+    pub fn back(&self, len: u64) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        *bytes = bytes.saturating_sub(len);
+    }
 }
 
 /// All counters of the public listener.
@@ -363,7 +396,8 @@ pub struct Limiter {
     unauth: u32,
     sockets: BTreeMap<String, VecDeque<u64>>,
     turns: BTreeMap<String, u32>,
-    uploads: BTreeMap<String, Day>,
+    /// By account and day.
+    uploads: BTreeMap<(String, u64), Arc<Mutex<u64>>>,
 }
 
 fn evict_min<K: Ord + Clone, V>(m: &mut BTreeMap<K, V>, score: impl Fn(&V) -> (bool, u64)) {
@@ -489,6 +523,16 @@ impl Limiter {
         last.saturating_add(delay)
     }
 
+    /// Drops the sixteenth of the per-address request rates that was used longest ago.
+    fn evict_oldest_rates(&mut self) {
+        let mut by_age: Vec<(u64, IpAddr)> =
+            self.signin_rate.iter().map(|(addr, log)| (log.times.back().copied().unwrap_or(0), *addr)).collect();
+        by_age.sort_unstable();
+        for (_, addr) in by_age.into_iter().take(MAX_TRACKED / 16) {
+            self.signin_rate.remove(&addr);
+        }
+    }
+
     /// May a sign-in attempt from `addr` for `name` look at its password now? Counts the request
     /// against the per-address request rate whatever the answer.
     pub fn check_signin(&mut self, addr: IpAddr, name: &str, now: u64) -> Decision {
@@ -499,7 +543,10 @@ impl Limiter {
         if !self.signin_rate.contains_key(&a) && self.signin_rate.len() >= MAX_TRACKED {
             self.prune(now);
             if self.signin_rate.len() >= MAX_TRACKED {
-                return busy();
+                // This table only slows an address down; the failures are counted in `addrs`,
+                // `pairs` and `accts`, which stay closed when full. So many invented addresses
+                // cost the oldest entries here, and never the sign-in of everyone else.
+                self.evict_oldest_rates();
             }
         }
         let max = self.cfg.signin_per_addr_per_min;
@@ -779,6 +826,11 @@ impl Limiter {
         true
     }
 
+    /// Counts a turn that runs already, past the limit too.
+    pub fn turn_running(&mut self, account: &str) {
+        *self.turns.entry(name_key(account)).or_insert(0) += 1;
+    }
+
     pub fn turn_end(&mut self, account: &str) {
         let k = name_key(account);
         if let Some(c) = self.turns.get_mut(&k) {
@@ -806,33 +858,36 @@ impl Limiter {
         }
     }
 
-    /// An upload of `len` bytes for `account` at `now`; counts only when accepted. The day is the
-    /// UTC day of the (monotonic) time.
-    pub fn upload(&mut self, account: &str, len: u64, now: u64) -> Size {
-        let now = self.tick(now);
-        if len > self.cfg.upload_file_max {
-            return Size::TooLarge;
-        }
-        let k = name_key(account);
-        let day = now / 86_400;
-        if !self.uploads.contains_key(&k) && self.uploads.len() >= MAX_TRACKED {
-            self.uploads.retain(|_, d| d.day == day);
+    /// The day of a request that begins at `now`: the UTC day of the (monotonic) time.
+    pub fn upload_day(&mut self, now: u64) -> u64 {
+        self.tick(now) / 86_400
+    }
+
+    /// The account's uploads of `day`; none when the table is full. A day stays in the table while a
+    /// request holds it, and the day before the newest does too: a request that began on it may still
+    /// be at its session check.
+    pub fn uploads(&mut self, account: &str, day: u64) -> Option<Uploads> {
+        let key = (name_key(account), day);
+        if !self.uploads.contains_key(&key) {
+            let held = |bytes: &Arc<Mutex<u64>>| Arc::strong_count(bytes) > 1;
+            let over: Vec<_> = self
+                .uploads
+                .range((key.0.clone(), 0)..(key.0.clone(), day.saturating_sub(1)))
+                .filter(|(_, bytes)| !held(bytes))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in over {
+                self.uploads.remove(&key);
+            }
             if self.uploads.len() >= MAX_TRACKED {
-                return Size::TooLarge;
+                self.uploads.retain(|(_, d), bytes| *d >= day || held(bytes));
+                if self.uploads.len() >= MAX_TRACKED {
+                    return None;
+                }
             }
         }
-        let d = self.uploads.entry(k).or_default();
-        if d.day != day {
-            d.day = day;
-            d.bytes = 0;
-        }
-        match d.bytes.checked_add(len) {
-            Some(t) if t <= self.cfg.upload_account_day_max => {
-                d.bytes = t;
-                Size::Ok
-            }
-            _ => Size::TooLarge,
-        }
+        let bytes = self.uploads.entry(key).or_default().clone();
+        Some(Uploads { bytes, file_max: self.cfg.upload_file_max, day_max: self.cfg.upload_account_day_max })
     }
 }
 
@@ -1401,30 +1456,61 @@ mod tests {
     fn uploads_are_25mb_a_file_and_100mb_an_account_a_day() {
         let mut l = lim();
         let mb = 1u64 << 20;
-        assert_eq!(l.upload("ann", 25 * mb + 1, 0), Size::TooLarge);
+        let mut upload = |account: &str, len: u64, now: u64| {
+            let day = l.upload_day(now);
+            l.uploads(account, day).unwrap().file(len)
+        };
+        assert_eq!(upload("ann", 25 * mb + 1, 0), Size::TooLarge);
         for _ in 0..4 {
-            assert_eq!(l.upload("ann", 25 * mb, 100), Size::Ok);
+            assert_eq!(upload("ann", 25 * mb, 100), Size::Ok);
         }
-        assert_eq!(l.upload("ann", 1, 200), Size::TooLarge);
-        assert_eq!(l.upload("bob", 25 * mb, 200), Size::Ok);
-        assert_eq!(l.upload("ann", u64::MAX, 200), Size::TooLarge);
+        assert_eq!(upload("ann", 1, 200), Size::TooLarge);
+        assert_eq!(upload("bob", 25 * mb, 200), Size::Ok);
+        assert_eq!(upload("ann", u64::MAX, 200), Size::TooLarge);
         // refused uploads did not count; the next UTC day starts afresh
-        assert_eq!(l.upload("ann", 25 * mb, 86_400), Size::Ok);
+        assert_eq!(upload("ann", 25 * mb, 86_400), Size::Ok);
     }
 
     #[test]
-    fn a_full_table_refuses_new_addresses_and_still_serves_known_ones() {
+    fn a_request_keeps_the_count_of_its_own_day_for_as_long_as_it_runs() {
+        let mut l = lim();
+        let max = 100u64 << 20;
+        assert_eq!((l.upload_day(86_399), l.upload_day(86_400)), (0, 1));
+        assert_eq!(l.upload_day(86_399), 1, "the time never goes back");
+        let first = l.uploads("ann", 0).unwrap();
+        assert_eq!(first.more(max - 1), Size::Ok);
+        for day in 1..4 {
+            assert_eq!(l.uploads("Ann", day).unwrap().more(max), Size::Ok);
+        }
+        // Three days on it is still held to day 0, beside another request of that day, and gives back to it.
+        assert_eq!(first.more(1), Size::Ok);
+        assert_eq!(l.uploads("ann", 0).unwrap().more(1), Size::TooLarge);
+        first.back(5);
+        assert_eq!(first.more(6), Size::TooLarge);
+        assert_eq!(l.uploads("ann", 3).unwrap().more(1), Size::TooLarge);
+        // Days that nobody holds go when a new one begins, all but the one before it.
+        let days = |l: &Limiter| l.uploads.keys().map(|(_, day)| *day).collect::<Vec<_>>();
+        l.uploads("ann", 4).unwrap();
+        assert_eq!(days(&l), [0, 3, 4]);
+        drop(first);
+        l.uploads("ann", 5).unwrap();
+        assert_eq!(days(&l), [4, 5]);
+    }
+
+    #[test]
+    fn a_full_rate_table_drops_its_oldest_entries_and_serves_every_address() {
         let mut l = lim();
         for i in 0..MAX_TRACKED as u32 {
             let a = IpAddr::V4(std::net::Ipv4Addr::from(0x0a00_0000u32 + i));
             l.signin_rate.insert(a, Log { times: VecDeque::from([1000]) });
         }
-        // known key still served
-        assert!(l.check_signin(ip("10.0.0.1"), "n", 1000) == Decision::Allow);
-        // new key refused while every entry is fresh
-        assert_eq!(reason(&mut l, "198.51.100.1", "n", 1001), Some(Reason::Busy));
-        // after the entries age out, pruning frees the table
-        assert!(allowed(&mut l, "198.51.100.1", "n", 1100));
+        // An address at its rate keeps its entry, being the newest, and stays refused.
+        for _ in 0..lim().cfg.signin_per_addr_per_min {
+            l.check_signin(ip("10.0.0.1"), "n", 1001);
+        }
+        assert!(allowed(&mut l, "198.51.100.1", "n", 1001));
+        assert_eq!(l.signin_rate.len(), MAX_TRACKED - MAX_TRACKED / 16 + 1);
+        assert_eq!(reason(&mut l, "10.0.0.1", "n", 1001), Some(Reason::TooManyRequests));
     }
 
     fn small(cap: usize) -> Limiter {

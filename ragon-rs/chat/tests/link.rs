@@ -146,17 +146,19 @@ async fn attachment_node(dir: &Path, speech_addr: Option<String>) -> (Arc<Server
 
 #[tokio::test]
 async fn node_attachment_reads_an_uploaded_png_with_tesseract() {
-    let langs = tokio::process::Command::new("tesseract").arg("--list-langs").output().await;
-    let langs = match langs {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("OCR test requires Tesseract with English language data");
-            return;
+    let langs = match tokio::process::Command::new("tesseract").arg("--list-langs").output().await {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        langs => {
+            let langs = langs.expect("could not run Tesseract");
+            assert!(langs.status.success(), "Tesseract could not list its languages");
+            String::from_utf8_lossy(&langs.stdout).into_owned()
         }
-        result => result.expect("could not run Tesseract"),
     };
-    assert!(langs.status.success(), "Tesseract could not list its languages");
-    if !String::from_utf8_lossy(&langs.stdout).lines().any(|line| line.trim() == "eng") {
-        eprintln!("OCR test requires Tesseract with English language data");
+    if !langs.lines().any(|line| line.trim() == "eng") {
+        // A release-gate run (`RAGON_RELEASE_GATE=1`) must have it: fail, never report ok unrun.
+        let gate = std::env::var("RAGON_RELEASE_GATE").is_ok_and(|v| v == "1");
+        assert!(!gate, "RAGON_RELEASE_GATE=1 but Tesseract or its English data is missing: this test would run nothing");
+        eprintln!("skipped: Tesseract with English language data is not installed");
         return;
     }
 
@@ -263,6 +265,8 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
     let (frame, reply) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "initialize");
     assert_eq!(frame["params"]["clientInfo"]["name"], "ragon-chat");
+    // The app-server refuses a thread with window tools to a client that does not declare this.
+    assert_eq!(frame["params"]["capabilities"]["experimentalApi"], true);
     reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
     let (frame, _) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "initialized");
@@ -344,6 +348,126 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
 
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
+}
+
+/// A group's task through the real `ragon web`: its policy starts the work in the checkout it made
+/// for the group, passes the named member's approval, and starts nothing in any other folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_groups_task_starts_only_in_the_checkout_ragon_web_made_for_it() {
+    use ragon_chat::groups::{Change, Folder, Groups};
+    use ragon_web_server::chat_repos::{CheckoutRecord, root_dir, save_index};
+    let scratch = scratch("group");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    let config = Config {
+        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+        ..Config::for_test(&scratch.dir, codex_home.clone(), port)
+    };
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+    let serving = tokio::spawn(server::serve(server, vec![listener], std::future::pending()));
+
+    let group = "matrix:!room:node";
+    let checkout = root_dir(&codex_home).join("team/site/matrix-c1");
+    let other = scratch.dir.join("other");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let record = CheckoutRecord {
+        thread: "c1".into(),
+        repo: "team/site".into(),
+        bridge: "matrix".into(),
+        chat: "!room:node".into(),
+        device: "owner".into(),
+        dir: checkout.display().to_string(),
+        branch: Some("phone/c1".into()),
+        base: "main".into(),
+        app_threads: Vec::new(),
+        read_only: false,
+        created: 1,
+        last_used: 1,
+    };
+    save_index(&codex_home, &[record]).unwrap();
+    let chat_dir = scratch.dir.join("chat");
+    let set = |path: &Path| {
+        let folder = Folder { repo: "team/site".into(), path: path.display().to_string() };
+        assert!(Groups::apply(&chat_dir, &Change::SetFolder { chat: group, folder: &folder }).unwrap());
+    };
+    assert!(Groups::apply(&chat_dir, &Change::Allow { chat: group, name: "Team" }).unwrap());
+    assert!(Groups::apply(&chat_dir, &Change::AddMember { chat: group, user: "43" }).unwrap());
+    set(&checkout);
+
+    let (agent, commands) = AgentHandle::channel();
+    let (link_tx, mut from_link) = mpsc::unbounded_channel::<Value>();
+    let (events_tx, events) = mpsc::unbounded_channel();
+    let (connected_tx, mut connected) = mpsc::unbounded_channel::<()>();
+    tokio::spawn(async move {
+        while let Some(event) = from_link.recv().await {
+            let is_connected = event["method"] == ragon_chat::agent::CONNECTED;
+            if events_tx.send(event).is_err() {
+                break;
+            }
+            if is_connected {
+                let _ = connected_tx.send(());
+            }
+        }
+    });
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir, ragon: None, key: None }, commands, link_tx));
+    let mut config = HubConfig::new(chat_dir.clone());
+    config.messenger_groups = true;
+    let mut hub = Hub::new(config, agent, Box::new(|| false));
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", out_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events));
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialize");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    assert_eq!(next_frame(&mut app_server).await.0["method"], "initialized");
+    connected_settled(&mut connected).await;
+
+    let say = |text: &str| inbound.send(Inbound::Group { chat: group.into(), sender: "43".into(), tagged: true, text: text.into() }).unwrap();
+    say("Fix the typo");
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/start");
+    assert_eq!(frame["params"]["baseInstructions"], "COMPOSED:chat-work");
+    assert_eq!(frame["params"]["cwd"], json!(checkout));
+    assert_eq!(frame["params"]["approvalPolicy"], "on-request");
+    assert_eq!(frame["params"]["sandbox"], "workspace-write");
+    reply.send(json!({ "id": frame["id"], "result": { "thread": { "id": "thr-1" } } })).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/name/set");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "turn/start");
+    reply.send(json!({ "id": frame["id"], "result": { "turn": { "id": "turn-1" } } })).unwrap();
+    let params = json!({ "threadId": "thr-1", "turnId": "turn-1", "itemId": "i", "startedAtMs": 0, "command": "make", "cwd": checkout });
+    reply.send(json!({ "id": 900, "method": "item/commandExecution/requestApproval", "params": params })).unwrap();
+    let approval = match next_out(&mut out).await {
+        Outbound::Approval { chat, id, .. } if chat == group => id,
+        other => panic!("expected an approval, got {other:?}"),
+    };
+    for sender in ["99", "43"] {
+        inbound.send(Inbound::GroupAnswer { chat: group.into(), sender: sender.into(), approval: approval.clone(), choice: 0 }).unwrap();
+    }
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame, json!({ "id": 900, "result": { "decision": "accept" } }));
+    assert!(matches!(next_out(&mut out).await, Outbound::Notice { text, .. } if text == ragon_chat::hub::WHO_MAY_APPROVE));
+    assert!(matches!(next_out(&mut out).await, Outbound::ApprovalClosed { .. }));
+    reply.send(json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } } })).unwrap();
+    assert!(matches!(next_out(&mut out).await, Outbound::TurnEnded { .. }));
+
+    // A folder `ragon web` did not make: its policy refuses, and nothing reaches the agent.
+    set(&other);
+    say("And here");
+    match next_out(&mut out).await {
+        Outbound::Notice { text, .. } => assert!(text.contains("group folder set"), "{text}"),
+        other => panic!("expected the refusal, got {other:?}"),
+    }
+    assert!(app_server.try_recv().is_err());
+    serving.abort();
 }
 
 /// `ragon web` refusing a binding key's upgrade with 403 (the key's account is not the one this
@@ -577,6 +701,185 @@ async fn a_bound_chat_body() {
     serving.await.unwrap().unwrap();
 }
 
+/// A bound Telegram topic's commands and button presses pass through the keyed link to the web
+/// server. The forge stand-in advances the bare repository's base ref only on a valid merge request.
+#[tokio::test]
+async fn a_bound_telegram_chat_pushes_and_merges_its_checkout() {
+    const CHAT: &str = "telegram:42/7";
+    const BASE_REF: &str = "refs/heads/main";
+
+    struct RoomyHost;
+    impl ragon_web_server::chat_repos::HostProbe for RoomyHost {
+        fn free_bytes(&self, _path: &Path) -> Result<u64, String> {
+            Ok(1 << 50)
+        }
+        fn swe_night_running(&self) -> bool {
+            false
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    let scratch = scratch("bound-repo");
+    let seed = scratch.dir.join("seed");
+    std::fs::create_dir(&seed).unwrap();
+    git(&seed, &["init", "--initial-branch=main"]);
+    git(&seed, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "seed"]);
+    let initial = git(&seed, &["rev-parse", "HEAD"]);
+    let bare = scratch.dir.join("repo.git");
+    git(&scratch.dir, &["clone", "--bare", "seed", "repo.git"]);
+
+    let repos = json!({ "ok": true, "data": [{
+        "full_name": "org/widget", "default_branch": "main", "private": true,
+        "updated_at": "2015-10-20T12:00:00Z", "permissions": { "push": true },
+        "clone_url": format!("file://{}", bare.display())
+    }] });
+    fn phone_ref(bare: &Path) -> String {
+        git(bare, &["for-each-ref", "--format=%(refname)", "refs/heads/phone/"])
+    }
+
+    let forge_repo = bare.clone();
+    let forge = axum::Router::new()
+        .route("/api/v1/version", axum::routing::get(|| async { axum::Json(json!({ "version": "1.22.0" })) }))
+        .route("/api/v1/repos/search", axum::routing::get(move || async move { axum::Json(repos) }))
+        .route("/api/v1/repos/org/widget/pulls", axum::routing::get({
+            let bare = bare.clone();
+            move || async move {
+                let reference = phone_ref(&bare);
+                let branch = reference.strip_prefix("refs/heads/").unwrap();
+                axum::Json(json!([{ "number": 1, "head": { "ref": branch }, "base": { "ref": "main" } }]))
+            }
+        }))
+        .route("/api/v1/repos/org/widget/commits/{sha}/status", axum::routing::get(|| async {
+            axum::Json(json!({ "state": "success", "total_count": 1 }))
+        }))
+        .route("/api/v1/repos/org/widget/pulls/1", axum::routing::get({
+            let bare = bare.clone();
+            move || async move {
+                axum::Json(json!({ "mergeable": true, "head": { "sha": git(&bare, &["rev-parse", &phone_ref(&bare)]) }, "base": { "ref": "main" } }))
+            }
+        }))
+        .route("/api/v1/repos/org/widget/pulls/1/merge", axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+            use axum::http::StatusCode;
+            let head = git(&forge_repo, &["rev-parse", &phone_ref(&forge_repo)]);
+            if body != json!({ "Do": "merge", "head_commit_id": head }) {
+                return StatusCode::CONFLICT;
+            }
+            git(&forge_repo, &["merge-base", "--is-ancestor", BASE_REF, &head]);
+            git(&forge_repo, &["update-ref", BASE_REF, &head]);
+            StatusCode::NO_CONTENT
+        }));
+    let forge_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let forge_url = format!("http://{}", forge_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(forge_listener, forge).await.unwrap() });
+
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(state_dir.join("served-account.json"), json!({ "user_id": "7", "username": "owner-user" }).to_string()).unwrap();
+    std::fs::write(state_dir.join("server.json"), json!({ "port": address.port() }).to_string()).unwrap();
+    auth::write_private(&state_dir.join(ragon_web_server::chat_repos::TOKEN_FILE), "fixture\n").unwrap();
+    let user_config = scratch.dir.join("user/.config/dreamference/config.toml");
+    std::fs::create_dir_all(user_config.parent().unwrap()).unwrap();
+    std::fs::write(&user_config, "").unwrap();
+    let (accounts_addr, _) = accounts_stand_in().await;
+    let config = Config {
+        forge_url: Some(forge_url),
+        user_config: Some(user_config),
+        accounts_addr,
+        ..Config::for_test(&scratch.dir, codex_home, address.port())
+    };
+    let mut frames = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    server.chat_repos.set_probe(std::sync::Arc::new(RoomyHost));
+    server.chat_repos.set_allow_file_protocol(true);
+    let web = tokio::spawn(server::serve(server.clone(), vec![listener], std::future::pending()));
+
+    // Open from the web app for the base chat. Its bound forum topic uses that checkout via
+    // the topic-to-repo mapping and receives the Hub's own completion messages.
+    let origin = format!("http://{address}");
+    let opened = reqwest::Client::new().post(format!("{origin}/api/repos/open"))
+        .header("Origin", &origin)
+        .header("Cookie", format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session()))
+        .json(&json!({ "repo": "org/widget", "bridge": "telegram", "chat": "42" }))
+        .send().await.unwrap();
+    let status = opened.status();
+    let checkout: Value = opened.json().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "{checkout}");
+    let branch = format!("phone/{}", checkout["thread"].as_str().unwrap());
+    let push_ref = format!("refs/heads/{branch}");
+    let worktree = Path::new(checkout["cwd"].as_str().unwrap());
+    std::fs::write(worktree.join("feature.txt"), "messenger checkout\n").unwrap();
+    git(worktree, &["add", "feature.txt"]);
+    git(worktree, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "advance checkout"]);
+    let head = git(worktree, &["rev-parse", "HEAD"]);
+
+    let chat_dir = scratch.dir.join("chat");
+    std::fs::create_dir(&chat_dir).unwrap();
+    ragon_chat::store::set_repo_topic(&chat_dir, 42, "org/widget", 7);
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("telegram", "42", ragon_chat::bindings::Binding { username: "owner-user".into(), key: OWNER_KEY.into(), chat: "telegram:42".into() });
+    bindings.save(&chat_dir).unwrap();
+    let (bridge, commands) = AgentHandle::channel();
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let link = tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir, ragon: None, key: Some(OWNER_KEY.into()) }, commands, events_tx));
+    let (frame, reply) = next_frame(&mut frames).await;
+    assert_eq!(frame["method"], "initialize");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    assert_eq!(next_frame(&mut frames).await.0["method"], "initialized");
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), events.recv()).await.unwrap().unwrap()["method"], ragon_chat::agent::CONNECTED);
+
+    let (owner, _owner_commands) = AgentHandle::channel();
+    let mut hub = Hub::new(HubConfig::new(chat_dir), owner, Box::new(|| false))
+        .with_owner_account(Box::new(|| Some("owner-user".into())))
+        .with_user_links(Box::new(move |key| {
+            assert_eq!(key, OWNER_KEY);
+            bridge.clone()
+        }));
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out_tx);
+
+    for (command, prompt, button, outcome, notice, target, before) in [
+        ("/push", format!("Push 1 commits of org/widget ({branch}) to the forge?"), "Push", "Pushing.",
+         "Pushed 1 commits of org/widget.".to_string(), push_ref.as_str(), None),
+        ("/merge", format!("Merge 1 commits of org/widget ({branch}) into main?"), "Merge", "Merging.",
+         format!("Merged {branch} into main in org/widget."), BASE_REF, Some(initial.as_str())),
+    ] {
+        hub.on_inbound(Inbound::Text { chat: CHAT.into(), text: command.into() }).await;
+        let message = next_out(&mut out).await;
+        let Outbound::Approval { chat, id, text, options } = message else {
+            panic!("{command} did not ask for confirmation: {message:?}");
+        };
+        assert_eq!(chat, CHAT);
+        assert_eq!(text, prompt);
+        assert_eq!(options, [button, "Cancel"]);
+        let previous = git(&bare, &["for-each-ref", "--format=%(objectname)", target]);
+        assert_eq!(previous, before.unwrap_or(""), "{command} changed a ref before confirmation");
+
+        hub.on_inbound(Inbound::Answer { chat: CHAT.into(), approval: id.clone(), choice: 0 }).await;
+        assert_eq!(next_out(&mut out).await, Outbound::ApprovalClosed { chat: CHAT.into(), id, outcome: outcome.into() });
+        assert_eq!(next_out(&mut out).await, Outbound::Notice { chat: CHAT.into(), text: notice });
+        assert_eq!(git(&bare, &["rev-parse", target]), head);
+    }
+    assert_eq!(git(&bare, &["rev-parse", &push_ref]), head);
+    link.abort();
+    web.abort();
+}
+
 /// Accounts on: another account's binding key at the socket is refused with 403 (the link reports it
 /// once, fails its requests and its chat is told), which is not the 401 of an unknown key (the link then
 /// only retries). The same key opens none of the bridge's HTTP routes either.
@@ -685,4 +988,132 @@ async fn another_accounts_binding_key_gets_403_at_the_socket_and_the_chat_is_tol
 
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
+}
+
+/// The spans the real writer stored, once there are `n`.
+async fn stored_spans(dir: &Path, n: usize) -> Vec<Value> {
+    let mut found = Vec::new();
+    for _ in 0..250 {
+        found.clear();
+        for entry in std::fs::read_dir(dir.join("traces")).into_iter().flatten().flatten() {
+            if entry.path().extension().is_some_and(|e| e == "jsonl") {
+                let text = std::fs::read_to_string(entry.path()).unwrap();
+                found.extend(text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()));
+            }
+        }
+        if found.len() >= n {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the writer stored {found:?}, not {n} spans");
+}
+
+/// A Telegram and a Matrix message through the hub, the link and the real `ragon web` to a stand-in
+/// app-server, with `[features] telemetry` as given. Returns the `trace` of each turn's request.
+async fn two_messenger_turns(scratch: &Scratch, on: bool) -> Vec<Value> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    let web = Config {
+        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+        ..Config::for_test(&scratch.dir, codex_home.clone(), port)
+    };
+    let mut app_server = fake_app_server(&web.socket).await;
+    let server = Server::new(web).unwrap();
+    std::fs::write(codex_home.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+    std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+    server.telemetry.set_dir(scratch.dir.join("t"));
+    tokio::spawn(server::serve(server.clone(), vec![listener], std::future::pending()));
+    let channels = ragon_chat::agent::channels(Some(codex_home.join("config.toml")));
+    for channel in channels.iter() {
+        channel.set_dir(scratch.dir.join("t"));
+    }
+    let (agent, commands) = AgentHandle::channel();
+    let (events_tx, events) = mpsc::unbounded_channel();
+    tokio::spawn(ragon_chat::agent::run_link_traced(WebTarget { state: state_dir, ragon: None, key: None }, commands, events_tx, channels));
+    let mut hub = Hub::new(HubConfig::new(scratch.dir.join("chat")), agent, Box::new(|| false));
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out_tx.clone());
+    hub.add_adapter("matrix", out_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events));
+
+    let mut traces = Vec::new();
+    let mut threads = 0;
+    let mut sent = false;
+    while traces.len() < 2 {
+        let (frame, reply) = next_frame(&mut app_server).await;
+        let result = match frame["method"].as_str().unwrap_or_default() {
+            "initialized" => {
+                // As in the first test: the hub takes the link's `connected` before a message.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                Value::Null
+            }
+            "thread/start" => {
+                // How long the thread took to open is part of the accepted message's span alone.
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                threads += 1;
+                json!({ "thread": { "id": format!("thr-{threads}") } })
+            }
+            "turn/start" => json!({ "turn": { "id": format!("turn-{threads}") } }),
+            _ => json!({}),
+        };
+        if !result.is_null() {
+            reply.send(json!({ "id": frame["id"], "result": result })).unwrap();
+        }
+        if frame["method"] == "turn/start" {
+            assert_eq!(frame["params"]["input"][0]["text"], "Sentinel words");
+            assert_eq!(frame.get("traceparent"), None);
+            traces.push(frame.get("trace").cloned().unwrap_or_default());
+            let status = if threads == 1 { "completed" } else { "interrupted" };
+            reply.send(json!({ "method": "turn/completed", "params": { "threadId": format!("thr-{threads}"), "turn": { "id": format!("turn-{threads}"), "status": status } } })).unwrap();
+        }
+        if frame["method"] == "initialized" && !sent {
+            sent = true;
+            inbound.send(Inbound::Text { chat: "telegram:7".into(), text: "Sentinel words".into() }).unwrap();
+            inbound.send(Inbound::Text { chat: "matrix:!room:node".into(), text: "Sentinel words".into() }).unwrap();
+        }
+    }
+    if on {
+        stored_spans(&scratch.dir.join("t"), 6).await;
+    } else {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    traces
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_messengers_message_is_one_trace_from_its_acceptance_to_the_web_services_turn() {
+    let scratch = scratch("trace-on");
+    let dir = scratch.dir.join("t");
+    let _writer = ragon_log::telemetry::Writer::start(true, &dir).unwrap();
+    let traces = two_messenger_turns(&scratch, true).await;
+    let spans = stored_spans(&dir, 6).await;
+    assert_eq!(spans.len(), 6, "{spans:?}");
+    for (trace, (component, end)) in traces.iter().zip([("chat", "ok"), ("matrix", "cancelled")]) {
+        let header = ragon_log::telemetry::TraceContext::parse(trace["traceparent"].as_str().unwrap()).unwrap();
+        let of = |operation: &str| spans.iter().find(|s| s["trace_id"] == header.trace_id() && s["operation"] == operation).unwrap_or_else(|| panic!("no {operation} in {spans:?}"));
+        let (accept, forward, turn) = (of("messenger.accept"), of("messenger.forward"), of("web.turn"));
+        assert_eq!((accept["component"].as_str(), forward["component"].as_str(), turn["component"].as_str()), (Some(component), Some(component), Some("web")));
+        assert_eq!(accept.get("parent_span_id"), None);
+        assert_eq!(forward["parent_span_id"], accept["span_id"]);
+        assert_eq!(turn["parent_span_id"], forward["span_id"]);
+        assert_eq!(turn["span_id"], header.span_id());
+        assert_eq!((accept["outcome"].as_str(), forward["outcome"].as_str(), turn["outcome"].as_str()), (Some(end), Some("ok"), Some("ok")));
+        assert!(accept["duration_ns"].as_u64().unwrap() >= 120_000_000 + forward["duration_ns"].as_u64().unwrap(), "{spans:?}");
+        // Outcome and duration, no size and no text.
+        assert!(accept.get("bytes").is_none() && accept.get("count").is_none(), "{accept}");
+    }
+    assert_ne!(traces[0], traces[1]);
+    let text = format!("{spans:?}");
+    assert!(!text.contains("Sentinel") && !text.contains("telegram") && !text.contains("room"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_telemetry_off_a_messengers_message_carries_and_leaves_nothing() {
+    let scratch = scratch("trace-off");
+    assert_eq!(two_messenger_turns(&scratch, false).await, [Value::Null, Value::Null]);
+    assert!(!scratch.dir.join("t").exists());
 }

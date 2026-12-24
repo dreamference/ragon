@@ -9,8 +9,13 @@
 // `classify`, and `BusyTracker` keeps the marker Night Shift reads to know whether a turn is
 // running (§8.3). No Electron here, so this tests on its own.
 
+import { isIP } from "node:net";
+import { parse as parseToml } from "smol-toml";
 import fs from "node:fs";
 import path from "node:path";
+
+import { parse } from "smol-toml";
+import { HEARTBEAT_CLIENT_ID_PREFIX } from "../../shared/policy";
 
 type JsonObject = Record<string, unknown>;
 
@@ -39,6 +44,30 @@ export function classify(line: string): [Incoming, unknown] {
   if (method !== undefined) return [{ kind: "notification", method }, value];
   if (hasId && ("result" in value || "error" in value)) return [{ kind: "response" }, value];
   return [{ kind: "notProtocol" }, value];
+}
+
+/** Keeps a scheduled heartbeat's automation update with the runner that owns the turn. */
+export class HeartbeatTurns {
+  private readonly turns = new Map<string, string>();
+
+  observe(method: string, params: unknown): void {
+    if (!isObject(params) || typeof params.threadId !== "string") return;
+    if ((method === "item/started" || method === "item/completed") && isObject(params.item)
+      && params.item.type === "userMessage" && typeof params.turnId === "string"
+      && typeof params.item.clientId === "string" && params.item.clientId.startsWith(HEARTBEAT_CLIENT_ID_PREFIX)) {
+      this.turns.set(params.threadId, params.turnId);
+    } else if (method === "turn/completed" && isObject(params.turn)
+      && params.turn.id === this.turns.get(params.threadId)) {
+      this.turns.delete(params.threadId);
+    }
+  }
+
+  withholds(message: unknown): boolean {
+    if (!isObject(message) || message.method !== "item/tool/call" || !isObject(message.params)) return false;
+    const { threadId, turnId, namespace, tool } = message.params;
+    return tool === "automation_update" && (namespace === undefined || namespace === null || namespace === "codex_app")
+      && typeof threadId === "string" && typeof turnId === "string" && this.turns.get(threadId) === turnId;
+  }
 }
 
 /** The threads with a turn running, from the server's own notifications, and the marker that tells Night Shift about them (§8.3). */
@@ -89,6 +118,18 @@ export function codexHome(env: NodeJS.ProcessEnv = process.env): string | null {
   return home ? path.join(home, ".ragon") : null;
 }
 
+/** `[features] remote_sessions = true` in the Ragon home's config; anything else is off. */
+export function remoteSessionsEnabled(home: string | null): boolean {
+  if (home === null) return false;
+  try {
+    const features = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
+    return features !== null && typeof features === "object" && "remote_sessions" in features
+      && features.remote_sessions === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Where the busy marker of the app-server with process id `pid` goes; Night Shift reads the folder (`NightShiftHost.busy_app_server_pids`). */
 export function busyMarker(home: string, pid: number): string {
   return path.join(home, "night", "busy", String(pid));
@@ -103,6 +144,32 @@ export function servedModel(home: string): string | null {
     return typeof name === "string" ? name : null;
   } catch {
     return null;
+  }
+}
+
+/** Reads the user's desktop feature switch and the launcher's local provider settings. */
+export function approvalReviewConfig(home: string | null, requireLocal = false): boolean {
+  if (!home) return false;
+  try {
+    const config = parseToml(fs.readFileSync(path.join(home, "config.toml"), "utf8")) as {
+      features?: { approve_for_me?: unknown };
+      model_provider?: unknown;
+      model_providers?: { ragon?: { base_url?: string } };
+    };
+    if (config.features?.approve_for_me !== true) return false;
+    if (!requireLocal) return true;
+    const provider = new URL(config.model_providers?.ragon?.base_url ?? "");
+    const catalog = JSON.parse(fs.readFileSync(path.join(home, "model_catalog.json"), "utf8"));
+    const host = provider.hostname.replace(/^\[|\]$/g, "");
+    const loopback = host === "localhost" || (isIP(host) === 4 && host.startsWith("127."))
+      || (isIP(host) === 6 && host.startsWith("::") && Number(host.slice(2)) === 1);
+    return config.model_provider === "ragon"
+      && ["http:", "https:"].includes(provider.protocol)
+      && loopback
+      && catalog?.models?.length === 1
+      && catalog.models[0]?.auto_review_model_override == null;
+  } catch {
+    return false;
   }
 }
 

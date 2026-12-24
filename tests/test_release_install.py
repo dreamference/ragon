@@ -6,19 +6,23 @@ Covers install.sh, `ragon-admin host`, and the builder on a machine that has no 
 test's own HOME. Nothing here runs sudo, docker, cargo or pip.
 """
 
+import contextlib
 import fnmatch
 import gzip
 import hashlib
-import io
 import json
 import os
 import platform
 import re
+import runpy
+import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,7 +32,12 @@ import pytest
 from dreamference import release_signature
 from dreamference.chat.desktop_installer import DesktopInstaller
 from dreamference.chat.desktop_runner import DesktopRunner
-from dreamference.node import fleet_bundle, node_provisioner
+from dreamference.node import (
+    fleet_bundle,
+    node_provisioner,
+    node_push_session,
+    secondary_pairing,
+)
 from dreamference.node.fleet_bundle import FleetBundle
 from dreamference.node.node_provisioner import NodeProvisioner
 from dreamference.runner import codex_branded_builder
@@ -40,6 +49,7 @@ from dreamference.vllm_server import (
     VLLMServerManager,
     host_safety_setup,
 )
+from tests.conftest import UPDATE_CONTAINER_BINARIES
 
 INSTALL_SH = Path(__file__).resolve().parent.parent / "install.sh"
 
@@ -207,15 +217,21 @@ def binaries(
     signed=True,
     target=TARGET,
     node_fit=False,
+    launcher=None,
 ):
     """Release assets for `names`.
 
-    gzipped scripts that print their own name, the per-target sums file and, unless `signed` is false,
-    SHA256SUMS signed by the test's release key.
+    gzipped scripts that print their own name (or the supplied launcher bytes), the per-target
+    sums file and, unless `signed` is false, SHA256SUMS signed by the test's release key.
     """
     assets, sums = {}, []
     for name in names:
-        archive = gzip.compress(f"#!/bin/sh\necho {name} from the release\n".encode())
+        payload = (
+            launcher
+            if name == "ragon" and launcher is not None
+            else (f"#!/bin/sh\necho {name} from the release\n".encode())
+        )
+        archive = gzip.compress(payload)
         sums.append(f"{hashlib.sha256(archive).hexdigest()}  {name}-{target}.gz")
         assets[f"{name}-{target}.gz"] = archive + (b"tampered" if name == corrupt else b"")
     assets[f"ragon-{target}.sha256sums"] = ("\n".join(sums) + "\n").encode()
@@ -343,7 +359,7 @@ exit 1
 """,
     # `-m venv DIR` makes a virtualenv whose pip installs a ragon-admin that records its arguments
     # ($HOME/admin.log), fails the commands FAKE_ADMIN_FAIL names and hangs up the script (SIGHUP) on
-    # the one FAKE_ADMIN_HANGUP names; FAKE_NO_VENV is a python3
+    # the one FAKE_ADMIN_HANGUP names (FAKE_ADMIN_KILL: SIGKILL); FAKE_NO_VENV is a python3
     # without ensurepip until python3-venv is installed.
     "python3": r"""
 [ -n "$REAL_PYTHON3" ] && exec "$REAL_PYTHON3" "$@"
@@ -359,12 +375,25 @@ echo "\$*" >> "\$HOME/pip.log"
 cat > "$3/bin/ragon-admin" <<'ADMIN'
 #!/bin/sh
 echo "\$*" >> "\$HOME/admin.log"
+[ -n "\${FAKE_NAME_TAKEN:-}" ] && case "\$*" in "node door --install --yes"|*"--name ragon") exit 3;; esac
 case ",\${FAKE_ADMIN_FAIL:-}," in *",\$1 \$2,"*) echo "ragon-admin \$1 \$2 failed"; exit 1;; esac
 [ "\$1 \$2" = "\${FAKE_ADMIN_HANGUP:-}" ] && kill -HUP \$PPID
+[ "\$1 \$2" = "\${FAKE_ADMIN_KILL:-}" ] && kill -KILL \$PPID
 [ "\$1 \$2" = "node id" ] && echo 0123456789abcdef
+if [ "\$1 \$2" = "node features" ]; then
+    if grep -q '^node_pairing_v2 = true' "\$HOME/.config/dreamference/config.toml" 2>/dev/null; then
+        echo '{"node_pairing_v2": true}'
+    else
+        echo '{"node_pairing_v2": false}'
+    fi
+fi
+[ "\$1 \$2" = "node request" ] && exit "\${FAKE_REQUEST:-0}"
+[ "\$*" = "node upgrade" ] && exit "\${FAKE_UPGRADE:-0}"
+[ "\$*" = "node upgrade --notice" ] && echo "what the update changed"
 [ -t 0 ] && echo "ragon-admin had a terminal on its standard input" >> "\$HOME/admin.log"
 exit 0
 ADMIN
+[ -z "\$FAKE_ADMIN_SCRIPT" ] || printf '%s\n' "\$FAKE_ADMIN_SCRIPT" > "$3/bin/ragon-admin"
 chmod +x "$3/bin/ragon-admin"
 EOF
     chmod +x "$3/bin/python"
@@ -373,6 +402,124 @@ fi
 exit 0
 """,
 }
+
+
+@contextlib.contextmanager
+def stand_in_terminal(typed):
+    """A pseudo-terminal fed `typed`, and what was printed on it, complete once the block ends.
+
+    It is read while the installer runs, as a person's screen does: unread output blocks a writer
+    once the buffer is full, and macOS holds a process at its exit until its terminal output is
+    read, where not even a timeout can end it.
+    """
+    import pty
+    import termios
+
+    controller, terminal = pty.openpty()
+    printed = bytearray()
+    finished = threading.Event()
+
+    def read():
+        while True:
+            ready, _, _ = select.select([controller], [], [], 0.05)
+            text = os.read(controller, 65536) if ready else b""
+            printed.extend(text)
+            # Once the session that held the terminal is gone, macOS reports it ready for ever and
+            # gives nothing to read.
+            if not text and finished.wait(0.05 if ready else 0):
+                return
+
+    reader = threading.Thread(target=read, daemon=True)
+    try:
+        # Echoed input can stall PTY teardown on macOS.
+        attrs = termios.tcgetattr(terminal)
+        attrs[3] &= ~termios.ECHO
+        # With its buffer full, macOS gives "\r\r\n" for a line end: an empty line too many.
+        attrs[1] &= ~termios.ONLCR
+        termios.tcsetattr(terminal, termios.TCSANOW, attrs)
+        os.write(controller, typed.encode())
+        reader.start()
+        yield terminal, printed
+    finally:
+        finished.set()
+        if reader.ident is not None:
+            reader.join()
+        os.close(terminal)
+        os.close(controller)
+
+
+# Makes standard input the terminal of this session, so that /dev/tty opens it, then runs the command.
+TAKE_TERMINAL = """
+import fcntl, os, sys, termios
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
+
+
+def run_on_terminal(command, typed, *, env=None, limit=120, screen=False):
+    """Runs a command with a stand-in terminal as its standard input, and as its output for `screen`.
+
+    With `screen="tee"` the output is a pipe, as in `command | tee log`, and /dev/tty is the terminal.
+
+    Returns its result and what it printed on the terminal. A command that is not done after `limit`
+    seconds is ended with everything it started, and the test fails with the output so far.
+    """
+    piped = screen == "tee"
+    screen = screen and not piped
+    started = [sys.executable, "-I", "-c", TAKE_TERMINAL, *command] if piped else command
+    with stand_in_terminal(typed) as (terminal, printed):
+        child = subprocess.Popen(
+            started,
+            env=env,
+            stdin=terminal,
+            stdout=terminal if screen else subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        late = False
+        try:
+            stdout, stderr = child.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            late = True
+            # The whole session: a process left behind would keep the pipes open.
+            os.killpg(child.pid, signal.SIGKILL)
+            stdout, stderr = child.communicate()
+    shown = printed.decode(errors="replace")
+    stdout = shown if screen else stdout
+    if late:
+        pytest.fail(
+            f"{command[0]} was not done after {limit} s. Its output so far:\n{stdout}{stderr}\n"
+            f"On the terminal:\n{shown}"
+        )
+    return subprocess.CompletedProcess(command, child.returncode, stdout, stderr), shown
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pseudo-terminals are POSIX")
+def test_a_child_that_fills_the_terminal_just_before_its_exit_ends():
+    """More than any terminal buffer holds, with nobody else reading it (ragon-tracker#1234)."""
+    lines = 20_000
+    script = f"""
+import os
+os.write(1, b"done")
+text = b"0123456789\\n" * {lines}
+while text:
+    text = text[os.write(0, text):]
+"""
+    result, shown = run_on_terminal([sys.executable, "-I", "-c", script], "y\n", limit=60)
+    assert (result.returncode, result.stdout) == (0, "done"), result.stderr
+    assert shown.count("0123456789") == lines
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pseudo-terminals are POSIX")
+def test_a_child_that_never_ends_fails_the_test_with_its_output_so_far():
+    """Also when the process that hangs is a grandchild that keeps the pipes open."""
+    script = "echo on the pipe; echo on the terminal >&0; sleep 300 & wait"
+    started = time.monotonic()
+    with pytest.raises(pytest.fail.Exception, match="not done after 2 s") as failure:
+        run_on_terminal(["bash", "-c", script], "", limit=2)
+    assert time.monotonic() - started < 60
+    assert "on the pipe" in str(failure.value) and "on the terminal" in str(failure.value)
 
 
 def run_install(
@@ -389,8 +536,10 @@ def run_install(
     env_extra=None,
     terminal_input=None,
     capture_terminal=False,
+    screen=False,
     piped=False,
     installer=None,
+    output_file=None,
 ):
     """Runs install.sh against a stand-in machine.
 
@@ -398,7 +547,8 @@ def run_install(
     whatever runs the tests (on a GB10 the real bus has the GB10's GPU on it), the
     stand-in root tools above, and no controlling terminal (its own session), unless
     `terminal_input` is given: then standard input is a pseudo-terminal that is fed that text.
-    Set capture_terminal to include prompts written directly to the PTY in stdout.
+    Set capture_terminal to include prompts written directly to the PTY in stdout, and screen to
+    make the terminal the output too, for a command that asks only when it has both.
     """
     if sys.platform == "win32":
         pytest.skip(
@@ -465,34 +615,23 @@ def run_install(
             check=False,
             start_new_session=True,
         )
-    import pty
-    import termios
-
-    controller, terminal = pty.openpty()
-    try:
-        # Echoed input can stall PTY teardown on macOS.
-        attrs = termios.tcgetattr(terminal)
-        attrs[3] &= ~termios.ECHO
-        termios.tcsetattr(terminal, termios.TCSANOW, attrs)
-        os.write(controller, terminal_input.encode())
-        result = subprocess.run(
-            ["bash", str(KEYS["installer"]), *args],
-            env=env,
-            capture_output=True,
-            text=True,
-            stdin=terminal,
-            timeout=120,
-            check=False,
-            start_new_session=True,
-        )
-        if capture_terminal:
-            os.set_blocking(controller, False)
-            with io.FileIO(controller, closefd=False) as terminal_output:
-                result.stdout += (terminal_output.readall() or b"").decode()
-        return result
-    finally:
-        os.close(terminal)
-        os.close(controller)
+    command = ["bash", str(KEYS["installer"]), *args]
+    if output_file is not None:
+        command = [
+            "bash",
+            "-c",
+            'log=$1; shift; exec "$@" > "$log" 2>&1',
+            "bash",
+            str(output_file),
+            *command,
+        ]
+        screen = "tee"  # Give the wrapper a controlling terminal before it redirects output.
+    result, printed = run_on_terminal(command, terminal_input, env=env, screen=screen)
+    if output_file is not None:
+        result.stdout = output_file.read_text(encoding="utf-8")
+    if capture_terminal:
+        result.stdout += printed
+    return result
 
 
 def node_release(**kwargs):
@@ -849,6 +988,16 @@ def test_reinstalling_replaces_the_binaries_in_place(tmp_path, release_server):
     assert not [path.name for path in bin_dir.iterdir() if path.name.startswith(".")]
 
 
+def test_installing_again_ends_an_admin_update_that_could_not_be_undone(tmp_path, release_server):
+    """#1305: Admin names this as the way out, so nothing may hold up the next update after it."""
+    state = tmp_path / ".local/share/dreamference/admin"
+    state.mkdir(parents=True)
+    (state / "update-pending.json").write_text('{"installing": true}', encoding="utf-8")
+    (state / "update-status.json").write_text("{}", encoding="utf-8")
+    assert run_install(tmp_path, release_server(binaries()), "--role", "client").returncode == 0
+    assert [path.name for path in state.iterdir()] == ["update-status.json"]
+
+
 def test_an_unknown_role_is_refused_before_anything_is_downloaded(tmp_path, release_server):
     server = release_server(binaries())
     result = run_install(tmp_path, server, "--role", "server")
@@ -1172,6 +1321,573 @@ def fresh_gb10(home):
     return {"FAKE_NO_VENV": "1", "FAKE_GROUPS": "tester adm sudo"}
 
 
+def test_a_taken_cluster_name_is_asked_for_again_or_named_as_a_step(tmp_path, release_server):
+    """FRONTDOOR OP20: exit code 3 of `node door` is a name another machine has."""
+    env = {"FAKE_NAME_TAKEN": "1", "FAKE_GROUPS": "tester docker"}
+    server = release_server(node_release())
+    asked = tmp_path / "asked"
+    asked.mkdir()
+    # First machine, then two names: a taken one is asked for again.
+    result = run_install(
+        asked, server, gpu="NVIDIA GB10", env_extra=env, terminal_input="1\nragon\noffice\n"
+    )
+    doors = [line for line in logged(asked, "admin.log").splitlines() if "node door" in line]
+    assert doors == [
+        "node door --install --yes",
+        "node door --install --yes --name ragon",
+        "node door --install --yes --name office",
+    ], result.stdout + result.stderr
+    assert "✅ the web page, sign-in and the models on one address, port 443" in result.stdout
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    result = run_install(alone, server, gpu="NVIDIA GB10", env_extra=env)
+    doors = [line for line in logged(alone, "admin.log").splitlines() if "node door" in line]
+    assert doors == ["node door --install --yes"]
+    assert "--name <name>` takes another" in result.stdout
+    assert result.returncode == 1
+    left = tmp_path / "left"
+    left.mkdir()
+    result = run_install(left, server, gpu="NVIDIA GB10", env_extra=env, terminal_input="\n\n\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "\u26aa the cluster's name: the machine this one joins has it" in result.stdout
+    # It is no first machine then: it is paired, and gets its model from its primary.
+    assert "node request --installer" in logged(left, "admin.log")
+    assert "model download" not in logged(left, "admin.log")
+
+
+def test_an_update_settles_the_role_before_the_door_and_says_what_changed(tmp_path, release_server):
+    """FRONTDOOR R56, R57: only for a machine that was set up before; the notice comes last."""
+    server, env = release_server(node_release()), {"FAKE_GROUPS": "tester docker"}
+
+    def update(**extra):
+        (tmp_path / "admin.log").unlink(missing_ok=True)
+        result = run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra={**env, **extra})
+        assert result.returncode == 0, result.stdout + result.stderr
+        asked = logged(tmp_path, "admin.log").splitlines()
+        return result.stdout, [line for line in asked if line.startswith(("node door", "node up"))]
+
+    said, asked = update()
+    assert asked == ["node door --install --yes"] and "what the update changed" not in said
+    said, asked = update()
+    assert asked == ["node upgrade", "node door --install --yes", "node upgrade --notice"]
+    summary = said.index("━━ Ragon")
+    assert summary < said.index("what the update changed") < said.index("🎉 Done")
+    # A machine that is no primary keeps working and opens no door.
+    said, asked = update(FAKE_UPGRADE="4")
+    assert asked == ["node upgrade", "node upgrade --notice"]
+    assert "⚪ the cluster's door: not opened on this machine" in said
+    # `node push` adds the machine to a cluster and settles its role itself.
+    said, asked = update(RAGON_JOINS_CLUSTER="1")
+    assert asked == ["node door --install --yes"] and "what the update changed" not in said
+    # A join that was stopped before `node wait` goes on; the upgrade would make it a primary.
+    folder = tmp_path / ".config/dreamference"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "joins-cluster").touch()
+    (folder / "node-id").write_text("5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11\n", encoding="utf-8")
+    said, asked = update()
+    assert asked == [] and "what the update changed" not in said
+
+
+def test_an_install_that_stopped_halfway_is_no_machine_that_was_set_up_before(
+    tmp_path, release_server
+):
+    """It leaves `ragon-admin`; the next run is still the first one and tells of no change."""
+    server, env = release_server(node_release()), {"FAKE_GROUPS": "tester docker"}
+
+    def install(code, **extra):
+        (tmp_path / "admin.log").unlink(missing_ok=True)
+        result = run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra={**env, **extra})
+        assert (result.returncode != 0) == bool(code), result.stdout + result.stderr
+        return "what the update changed" in result.stdout, logged(tmp_path, "admin.log")
+
+    told, asked = install(1, FAKE_ADMIN_KILL="node id")
+    assert (tmp_path / ".local/share/dreamference/venv/bin/ragon-admin").exists() and not told
+    told, asked = install(0)
+    assert not told and "node upgrade" not in asked
+    told, asked = install(0)
+    assert told and "node upgrade" in asked, "the finished machine is updated as any other"
+
+
+@pytest.mark.parametrize("terminal", [None, "\n"])
+def test_a_machine_that_node_push_adds_leaves_the_name_to_its_primary(
+    tmp_path, release_server, terminal
+):
+    """The primary has the cluster's name, so the pushed install asks for none and succeeds."""
+    line = next(
+        row
+        for row in node_push_session.INSTALL.splitlines()
+        if '"$installer"' in row and "--role" in row
+    )
+    words = shlex.split(line.removesuffix("</dev/null"))
+    at = words.index("bash")
+    env = {"FAKE_NAME_TAKEN": "1", "FAKE_GROUPS": "tester docker"}
+    env |= dict(word.split("=", 1) for word in words[:at])
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        *words[at + 2 :],
+        gpu="NVIDIA GB10",
+        env_extra=env,
+        terminal_input=terminal,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    doors = [row for row in logged(tmp_path, "admin.log").splitlines() if "node door" in row]
+    assert doors == ["node door --install --yes"]
+    assert "Another name for this cluster" not in result.stdout
+    assert "the machine this one joins has it" in result.stdout
+
+
+WORDS = json.loads(
+    (Path(__file__).resolve().parents[1] / "contracts/install-question.json").read_text("utf-8")
+)
+DOCKER_USER = {"FAKE_GROUPS": "tester docker"}
+
+
+def admin_calls(home):
+    """The `ragon-admin` commands of an install, without the look at the pairing switch."""
+    rows = logged(home, "admin.log").splitlines()
+    return [row for row in rows if row != "node features" and "had a terminal" not in row]
+
+
+def test_the_question_has_the_words_every_installer_shows():
+    script = KEYS["installer"].read_text(encoding="utf-8")
+    shown = {
+        "ASK_QUESTION": "question",
+        "ASK_FIRST": "first",
+        "ASK_FIRST_NOTE": "first_note",
+        "ASK_JOIN": "join",
+        "ASK_JOIN_NOTE": "join_note",
+        "ASK_CHOOSE": "choose",
+        "GROW_NOTE": "grow_note",
+    }
+    for name, key in shown.items():
+        assert f'\n{name}="{WORDS[key]}"\n' in script
+    assert WORDS["found"] == secondary_pairing.FOUND
+    assert WORDS["none_found"] == secondary_pairing.NONE_FOUND
+    assert WORDS["offer_first"] == secondary_pairing.OFFER_FIRST
+    assert all(text.isascii() for text in WORDS.values()), "install.ps1 is ASCII"
+
+
+@pytest.mark.parametrize("answer", ["1\n", "\n", "what\n1\n"])
+def test_a_first_machine_shows_nothing_of_a_cluster_but_the_quiet_line(
+    tmp_path, release_server, answer
+):
+    """FRONTDOOR R2, R3: today's install, one question, and one line at the end."""
+    server = release_server(node_release())
+    result = run_install(
+        tmp_path, server, gpu="NVIDIA GB10", env_extra=DOCKER_USER, terminal_input=answer
+    )
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    assert admin_calls(tmp_path) == [
+        "host setup --yes",
+        "node id",
+        "node door --install --yes",
+        "node enable --yes",
+        "model download",
+        "server start",
+    ]
+    assert out.count(WORDS["question"]) == 1
+    assert out.rstrip().endswith(WORDS["grow_note"])
+    _, _, rest = out.partition(WORDS["choose"])
+    # The hint about the certificate for an unmodified Codex is older than the cluster, and stays.
+    rest = "\n".join(line for line in rest.splitlines() if "trust-ca" not in line).lower()
+    for word in ("cluster", "primary", "frontdoor", "pairing"):
+        assert word not in rest, word
+    assert not (tmp_path / ".config/dreamference/config.toml").exists()
+
+
+@pytest.mark.parametrize("request_code, paired", [("0", True), ("1", False), ("130", False)])
+def test_add_to_my_cluster_requests_pairing_and_serves_nothing(
+    tmp_path, release_server, request_code, paired
+):
+    server = release_server(node_release())
+    result = run_install(
+        tmp_path,
+        server,
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_REQUEST": request_code},
+        terminal_input="2\n",
+    )
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    # No door, no model and no server: the primary sends its model once the machine is paired.
+    assert admin_calls(tmp_path) == [
+        "host setup --yes",
+        "node id",
+        "node wait",
+        "node enable --yes",
+        "node request --installer",
+    ]
+    assert ("✅ added to the cluster" in out) is paired
+    assert ("👉 not paired yet: run `ragon-admin node request`" in out) is not paired
+    assert WORDS["grow_note"] not in out
+    config = tmp_path / ".config/dreamference/config.toml"
+    assert config.read_text(encoding="utf-8").strip() == "[features]\nnode_pairing_v2 = true"
+
+
+@pytest.mark.parametrize("stop_after_answer", [False, True], ids=["uninterrupted", "stopped"])
+def test_add_to_my_cluster_with_no_primary_becomes_the_first_machine(
+    tmp_path, release_server, stop_after_answer
+):
+    """The installer with the real `node request` and `node features`, and no node on the network."""
+    server = release_server(node_release())
+    package = Path(__file__).resolve().parents[1]
+    real = f"PYTHONPATH={shlex.quote(str(package))} {shlex.quote(sys.executable)} -P -c"
+    script = f"""#!/bin/sh
+echo "$*" >> "$HOME/admin.log"
+case "$1 $2" in
+"node request")
+    {real} 'from dreamference.cli import main; main()' "$@"
+    code=$?
+    if [ "$code" = 4 ] && [ "${{STOP_AFTER_ANSWER:-0}}" = 1 ]; then kill -TERM 0; fi
+    exit "$code";;
+"node features"|"node wait")
+    {real} 'from dreamference.cli import main; main()' "$@";;
+"node id") mkdir -p "$HOME/.config/dreamference"
+    echo 5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11 | tee "$HOME/.config/dreamference/node-id";;
+esac"""
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    (fake_bin / "avahi-browse").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "avahi-browse").chmod(0o755)
+    result = run_install(
+        tmp_path,
+        server,
+        gpu="NVIDIA GB10",
+        env_extra={
+            **DOCKER_USER,
+            "FAKE_ADMIN_SCRIPT": script,
+            "STOP_AFTER_ANSWER": str(int(stop_after_answer)),
+        },
+        terminal_input="2\ny\n",
+        screen=True,
+    )
+    if stop_after_answer:
+        assert result.returncode == -signal.SIGTERM, result.stdout + result.stderr
+        assert "node request --installer" in admin_calls(tmp_path)
+        assert "node door --install --yes" not in admin_calls(tmp_path)
+        assert (tmp_path / ".config/dreamference/joins-cluster").exists()
+        (tmp_path / "admin.log").unlink()
+        again = run_install(
+            tmp_path,
+            server,
+            gpu="NVIDIA GB10",
+            env_extra={**DOCKER_USER, "FAKE_ADMIN_SCRIPT": script},
+            terminal_input="\n",
+            screen=True,
+        )
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert WORDS["offer_first"] not in again.stdout + again.stderr
+        assert WORDS["question"] not in again.stdout
+        assert 'Going on with "Add to my cluster"' not in again.stdout
+        calls = admin_calls(tmp_path)
+        assert "node request --installer" not in calls
+        assert "node door --install --yes" in calls and "server start" in calls
+        assert not (tmp_path / ".config/dreamference/joins-cluster").exists()
+        return
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    # Python writes the prompt of `input` to standard error.
+    shown = result.stdout + result.stderr
+    assert WORDS["none_found"] in shown and WORDS["offer_first"] in shown
+    # `node wait` made it an unpaired node, which refuses to serve; the first machine is none.
+    assert "waiting for a primary" not in result.stdout
+    role = tmp_path / ".config/dreamference/node-advertise.json"
+    assert json.loads(role.read_text(encoding="utf-8"))["unpaired"] is False
+    calls = admin_calls(tmp_path)
+    assert calls[calls.index("node request --installer") + 1 :] == [
+        "node door --install --yes",
+        "model download",
+        "server start",
+    ], result.stdout
+    assert result.stdout.rstrip().endswith(WORDS["grow_note"])
+
+
+@pytest.mark.parametrize("terminal", [None, "2\n"])
+@pytest.mark.parametrize(
+    "role, waiting",
+    [
+        (None, False),
+        ({"unpaired": True}, True),
+        # The setting stays in the file, and the role chosen later overrides it.
+        ({"unpaired": True, "primary": "0f0e0d0c-1111-4222-8333-444455556666"}, False),
+        ({"unpaired": True, "auth": "primary"}, False),
+    ],
+)
+def test_a_machine_that_was_set_up_before_is_not_asked(
+    tmp_path, release_server, role, waiting, terminal
+):
+    """An update keeps what the machine is: a node that waits for its primary goes on waiting."""
+    folder = tmp_path / ".config/dreamference"
+    folder.mkdir(parents=True)
+    (folder / "node-id").write_text("5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11\n", encoding="utf-8")
+    if role:
+        text = json.dumps(role, indent=2) + "\n"
+        (folder / "node-advertise.json").write_text(text, encoding="utf-8")
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        gpu="NVIDIA GB10",
+        env_extra=DOCKER_USER,
+        terminal_input=terminal,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert WORDS["question"] not in result.stdout and WORDS["grow_note"] not in result.stdout
+    calls = admin_calls(tmp_path)
+    assert ("server start" in calls) is not waiting
+    assert ("node door --install --yes" in calls) is not waiting
+    assert "node request --installer" not in calls
+    assert not (folder / "config.toml").exists(), "an update turns no switch on"
+    # `node request` refuses while the switch is off, so the line names the switch first.
+    hint = "👉 not paired yet: set `node_pairing_v2 = true` under [features]"
+    assert (hint in result.stdout) is waiting
+
+
+def test_an_update_of_a_waiting_machine_with_the_switch_on_names_the_request(
+    tmp_path, release_server
+):
+    folder = tmp_path / ".config/dreamference"
+    folder.mkdir(parents=True)
+    (folder / "node-id").write_text("5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11\n", encoding="utf-8")
+    (folder / "node-advertise.json").write_text('{"unpaired": true}\n', encoding="utf-8")
+    (folder / "config.toml").write_text("[features]\nnode_pairing_v2 = true\n", encoding="utf-8")
+    server = release_server(node_release())
+    result = run_install(
+        tmp_path, server, gpu="NVIDIA GB10", env_extra=DOCKER_USER, terminal_input="2\n"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "👉 not paired yet: run `ragon-admin node request`" in result.stdout
+    assert "node request --installer" not in admin_calls(tmp_path)
+
+
+# Writes what the real commands write, and ends the whole installer in front of or after one of them.
+STOPPING_ADMIN = """#!/bin/sh
+stop() { [ "$1" = "${STOP_AT:-}" ] && { kill -TERM 0; sleep 5; }; }
+echo "$*" >> "$HOME/admin.log"
+folder="$HOME/.config/dreamference"
+mkdir -p "$folder"
+stop "before $1 $2"
+case "$1 $2" in
+"node id") echo 5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11 | tee "$folder/node-id";;
+"node wait") echo '{"unpaired": true}' > "$folder/node-advertise.json";;
+"node features")
+    if grep -q '^node_pairing_v2 = true' "$folder/config.toml" 2>/dev/null; then
+        echo '{"node_pairing_v2": true}'
+    else
+        echo '{"node_pairing_v2": false}'
+    fi;;
+"node request")
+    [ "${FAKE_REQUEST:-0}" = 0 ] || exit "$FAKE_REQUEST"
+    echo '{"unpaired": true, "primary": "0f0e0d0c-1111-4222-8333-444455556666"}' \\
+        > "$folder/node-advertise.json";;
+esac
+stop "after $1 $2"
+exit 0"""
+
+
+@pytest.mark.parametrize(
+    "stop_at",
+    [
+        "before host setup",
+        "after node id",
+        "after node wait",
+        "after node enable",
+        "before node request",
+        "after node request",
+    ],
+)
+def test_a_stopped_add_to_my_cluster_goes_on_when_it_is_run_again(
+    tmp_path, release_server, stop_at
+):
+    """It never turns into a first machine, and a machine that was paired is not paired again."""
+    server = release_server(node_release())
+    env = {**DOCKER_USER, "FAKE_ADMIN_SCRIPT": STOPPING_ADMIN}
+    marker = tmp_path / ".config/dreamference/joins-cluster"
+
+    def install(**extra):
+        (tmp_path / "admin.log").unlink(missing_ok=True)
+        return run_install(
+            tmp_path, server, gpu="NVIDIA GB10", env_extra={**env, **extra}, terminal_input="2\n"
+        )
+
+    stopped = install(STOP_AT=stop_at)
+    assert stopped.returncode != 0 and marker.exists(), stopped.stdout + stopped.stderr
+    paired = stop_at == "after node request"
+    again = install()
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout
+    calls = admin_calls(tmp_path)
+    if not paired:
+        assert "model download" not in calls and "server start" not in calls
+        assert not [call for call in calls if call.startswith("node door")]
+        assert calls.index("node wait") < calls.index("node request --installer")
+        assert "✅ added to the cluster" in again.stdout
+    assert ("node request --installer" in calls) is not paired
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("code", ["0", "4"])
+def test_add_to_my_cluster_works_on_a_machine_kept_off_the_network(tmp_path, release_server, code):
+    """Tracker #1455: here --no-advertise leaves out the advert only, so the request has its id."""
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        "--no-advertise",
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_ADMIN_SCRIPT": STOPPING_ADMIN, "FAKE_REQUEST": code},
+        terminal_input="2\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = admin_calls(tmp_path)
+    assert calls.index("node id") < calls.index("node request --installer")
+    assert not [call for call in calls if call.startswith("node enable")]
+    assert ("server start" in calls) == (code == "4")
+    assert not (tmp_path / ".config/dreamference/joins-cluster").exists()
+
+
+def test_a_stopped_add_to_my_cluster_can_still_become_the_first_machine(tmp_path, release_server):
+    server = release_server(node_release())
+    env = {**DOCKER_USER, "FAKE_ADMIN_SCRIPT": STOPPING_ADMIN}
+    marker = tmp_path / ".config/dreamference/joins-cluster"
+    for extra in ({"STOP_AT": "after node id"}, {"FAKE_REQUEST": "4"}):
+        (tmp_path / "admin.log").unlink(missing_ok=True)
+        assert marker.exists() is ("FAKE_REQUEST" in extra)
+        result = run_install(
+            tmp_path, server, gpu="NVIDIA GB10", env_extra={**env, **extra}, terminal_input="2\n"
+        )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "server start" in admin_calls(tmp_path)
+    assert not marker.exists()
+
+
+def test_a_stopped_add_to_my_cluster_without_a_terminal_names_a_command_that_works(
+    tmp_path, release_server
+):
+    server = release_server(node_release())
+    env = {**DOCKER_USER, "FAKE_ADMIN_SCRIPT": STOPPING_ADMIN}
+    stop = {**env, "STOP_AT": "after node wait"}
+    run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra=stop, terminal_input="2\n")
+    result = run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "👉 not paired yet: run `ragon-admin node request` here, in a terminal" in result.stdout
+    config = tmp_path / ".config/dreamference/config.toml"
+    assert "node_pairing_v2 = true" in config.read_text(encoding="utf-8")
+    assert (tmp_path / ".config/dreamference/joins-cluster").exists()
+
+
+def test_new_node_with_terminal_input_and_output_to_a_file_takes_the_default(
+    tmp_path, release_server
+):
+    """A regular output file with terminal input must not hide an interactive question."""
+    (tmp_path / "upgrades").write_text(UPGRADES, encoding="utf-8")
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        "--role",
+        "node",
+        gpu="NVIDIA GB10",
+        env_extra=DOCKER_USER,
+        terminal_input="y\n2\n",
+        output_file=tmp_path / "redirected.log",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert WORDS["question"] not in result.stdout
+    assert "System updates available:" in result.stdout
+    assert "Install them after Ragon" not in result.stdout
+    assert "System updates skipped because output goes to a file." in result.stdout
+    assert "-y full-upgrade" not in logged(tmp_path, "sudo.log")
+    calls = admin_calls(tmp_path)
+    assert "node request --installer" not in calls
+    assert "node door --install --yes" in calls and "server start" in calls
+
+
+def test_taken_cluster_name_with_output_to_a_file_is_reported_without_prompt(
+    tmp_path, release_server
+):
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_NAME_TAKEN": "1"},
+        terminal_input="office\n",
+        output_file=tmp_path / "redirected.log",
+    )
+    assert "Another name for this cluster" not in result.stdout
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "--name <name>` takes another" in result.stdout
+    doors = [call for call in admin_calls(tmp_path) if call.startswith("node door")]
+    assert doors == ["node door --install --yes"]
+    assert "node request --installer" not in admin_calls(tmp_path)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the question is the Linux installer's")
+def test_the_request_has_the_terminal_when_the_output_goes_to_tee(tmp_path, release_server):
+    """`install.sh | tee log`: `node request` refuses unless its input and output are a terminal."""
+    script = STOPPING_ADMIN.replace(
+        '"node request")',
+        '"node request")\n    [ -t 0 ] && [ -t 1 ] || exit 1\n    echo the list of primaries',
+    )
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_ADMIN_SCRIPT": script},
+        terminal_input="2\n",
+        screen="tee",
+        capture_terminal=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✅ added to the cluster" in result.stdout
+    assert "the list of primaries" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        (
+            "[features]\nother = 1\n[night]\n",
+            "[features]\nnode_pairing_v2 = true\nother = 1\n[night]\n",
+        ),
+        ("model = 'x'\n", "model = 'x'\n\n[features]\nnode_pairing_v2 = true\n"),
+        ("[features]\nnode_pairing_v2 = false\n", None),
+    ],
+)
+def test_the_pairing_switch_keeps_the_rest_of_the_settings(tmp_path, release_server, before, after):
+    folder = tmp_path / ".config/dreamference"
+    folder.mkdir(parents=True)
+    (folder / "config.toml").write_text(before, encoding="utf-8")
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        gpu="NVIDIA GB10",
+        env_extra=DOCKER_USER,
+        terminal_input="2\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (folder / "config.toml").read_text(encoding="utf-8") == (after or before)
+    assert ("node request --installer" in admin_calls(tmp_path)) is (after is not None)
+    if after is None:
+        assert "set `node_pairing_v2 = true` under [features]" in result.stdout
+
+
+def test_a_client_install_asks_nothing_and_serves_nothing(tmp_path, release_server):
+    """FRONTDOOR R1: also on a machine that could be a node."""
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        "--role",
+        "client",
+        gpu="NVIDIA GB10",
+        terminal_input="2\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert WORDS["question"] not in result.stdout
+    assert logged(tmp_path, "admin.log") == "" and logged(tmp_path, "sudo.log") == ""
+    assert not (tmp_path / ".local/share/dreamference/venv").exists()
+    assert not (tmp_path / ".config/dreamference/node-id").exists()
+
+
 def test_a_fresh_gb10_with_no_terminal_gets_every_step_and_asks_nothing(tmp_path, release_server):
     # Installing on a fresh GB10 over ssh: with no terminal, host setup and
     # advertising were silently left out, lingering was never turned on, and a missing
@@ -1184,6 +1900,7 @@ def test_a_fresh_gb10_with_no_terminal_gets_every_step_and_asks_nothing(tmp_path
     assert admin == [
         "host setup --yes",
         "node id",
+        "node door --install --yes",
         "node enable --yes",
         "model download",
         "server start",
@@ -1234,6 +1951,23 @@ def test_no_terminal_and_a_sudo_that_wants_a_password_stops_before_anything(
     assert not (tmp_path / ".local/share/dreamference").exists()
 
 
+def test_the_terminal_is_read_while_the_installer_runs(tmp_path, release_server, monkeypatch):
+    # More than a pseudo-terminal buffers: unread, the installer blocks here (Linux) or at its exit (macOS).
+    talker = tmp_path / "talker.sh"
+    talker.write_text(
+        'read -r answer\nfor i in $(seq 3000); do echo "line $i for $answer, sixty characters or so" >&0; done\n'
+        "echo finished\n"
+    )
+    monkeypatch.setitem(KEYS, "installer", talker)
+    result = run_install(
+        tmp_path, release_server(node_release()), terminal_input="me\n", capture_terminal=True
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0] == "finished"
+    assert lines[1:] == [f"line {i} for me, sixty characters or so" for i in range(1, 3001)]
+
+
 def test_a_wrong_password_at_the_terminal_stops_before_anything(tmp_path, release_server):
     server = release_server(node_release())
     result = run_install(
@@ -1241,7 +1975,7 @@ def test_a_wrong_password_at_the_terminal_stops_before_anything(tmp_path, releas
         server,
         gpu="NVIDIA GB10",
         env_extra={"FAKE_SUDO": "password"},
-        terminal_input="wrong\n",
+        terminal_input="1\nwrong\n",
     )
     assert result.returncode == 1
     assert "sudo did not accept the password; nothing was changed." in result.stderr
@@ -1260,7 +1994,7 @@ def test_at_a_terminal_the_password_and_the_updates_are_asked_once_at_the_start(
         release_server(node_release()),
         gpu="NVIDIA GB10",
         env_extra=env,
-        terminal_input="secret\ny\n",
+        terminal_input="1\nsecret\ny\n",
     )
     out = result.stdout
     assert result.returncode == 0, out + result.stderr
@@ -1297,7 +2031,7 @@ def test_the_reboot_is_asked_for_only_when_an_update_went_in(
         release_server(node_release()),
         gpu="NVIDIA GB10",
         env_extra=env,
-        terminal_input="secret\ny\n",
+        terminal_input="1\nsecret\ny\n",
     )
     out = result.stdout
     assert result.returncode == 1, out + result.stderr
@@ -1313,7 +2047,7 @@ def test_the_update_question_defaults_to_no(tmp_path, release_server):
         release_server(node_release()),
         gpu="NVIDIA GB10",
         env_extra=env,
-        terminal_input="secret\n\n",
+        terminal_input="1\nsecret\n\n",
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "-y full-upgrade" not in logged(tmp_path, "sudo.log")
@@ -1457,6 +2191,7 @@ def test_a_node_installs_the_file_index_and_what_it_loads(tmp_path, release_serv
     assert admin == [
         "host setup --yes",
         "node id",
+        "node door --install --yes",
         "node enable --yes",
         "docs setup",
         "model download",
@@ -1748,6 +2483,32 @@ def test_help_from_the_file_prints_its_header(tmp_path):
         check=False,
     )
     assert result.returncode == 0 and result.stdout.startswith("Installs Ragon from a release")
+    # The whole comment, to its last line: a line without its `#` ended it early.
+    script = INSTALL_SH.read_text(encoding="utf-8")
+    header = script[: script.index("\nset -")].splitlines()[1:]
+    comment = [line.removeprefix("#").removeprefix(" ") for line in header if line.startswith("#")]
+    assert result.stdout.splitlines() == comment
+
+
+def test_the_installer_keeps_to_the_bash_a_mac_has():
+    """A Mac ships bash 3.2, where newer syntax fails only when its line runs (ragon-tracker#1394)."""
+    newer = {
+        "a descriptor bash picks, 4.1": r"\{[A-Za-z_]\w*\}[<>]",
+        "an associative array or a name reference, 4.0 and 4.3": r"\b(declare|local|typeset) -\w*[An]",
+        "mapfile, readarray or coproc, 4.0": r"\b(mapfile|readarray|coproc)\b",
+        "a case-changing expansion, 4.0": r"\$\{\w+(\[[^]]*\])?(\^|,)",
+        "&>> or |&, 4.0": r"&>>|\|&",
+        "wait -n, 4.3": r"\bwait -n\b",
+        "a time from printf, 4.2": r"printf .*%\([^)]*\)T",
+    }
+    found = [
+        f"install.sh:{number}: {what}: {line.strip()}"
+        for number, line in enumerate(INSTALL_SH.read_text(encoding="utf-8").splitlines(), 1)
+        if not line.lstrip().startswith("#")
+        for what, pattern in newer.items()
+        if re.search(pattern, line)
+    ]
+    assert found == []
 
 
 def test_the_docker_group_note_names_sg_only_when_the_model_used_it(tmp_path, release_server):
@@ -3341,6 +4102,32 @@ def test_a_node_install_stops_on_short_disk_before_the_model_and_no_model_only_w
     assert "more free disk" in warned.stdout
 
 
+@pytest.mark.parametrize("answers, request_code", [("1\n", "0"), ("2\n", "0"), ("2\n", "4")])
+def test_a_short_disk_stops_only_a_machine_that_downloads_the_model_now(
+    tmp_path, release_server, answers, request_code
+):
+    assets = node_release()
+    assets["fit.sh"] = assets["fit.sh"].replace(b'"disk_short_gb":0', b'"disk_short_gb":7')
+    result = run_install(
+        tmp_path,
+        release_server(sign(assets)),
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_REQUEST": request_code},
+        terminal_input=answers,
+    )
+    calls = admin_calls(tmp_path)
+    assert "model download" not in calls and "server start" not in calls
+    if answers == "1\n":
+        assert result.returncode == 1 and "free at least 7 GB" in result.stderr
+        assert calls == [] and logged(tmp_path, "sudo.log") == ""
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "node request --installer" in calls
+    # No primary was found, and it is the first machine after all: the install says what is left.
+    left = "👉 no model yet: free at least 7 GB, then run `ragon-admin server start`"
+    assert (left in result.stdout) is (request_code == "4")
+
+
 @pytest.mark.parametrize("tamper", [False, True])
 def test_checkout_provision_checks_the_copied_fit_script(
     tmp_path, monkeypatch, release_server, tamper
@@ -3702,47 +4489,48 @@ def test_an_unlisted_plugin_mirror_on_a_signed_release_stops_the_install(tmp_pat
 # touched (a separate install/provision step moves it). So the scenario starts from a prior node
 # release (a venv with the real dreamference package, in RAGON_E2E_NODE_IMAGE), seeds real legacy
 # Night Shift state (a timer unit and a recurring template), runs the real signed `ragon update`, then
-# reads the package metadata (unchanged), the migrated state the real admin left, and a tool-call
-# canary the node's own ToolCallCanary sends to a stub /v1/responses server (the model server itself is
-# not run: #279 owns the clean-Spark model run). Nothing touches the host: `--network none`,
-# read-only mounts (tests/conftest.py allows exactly this argv).
-#
-# Opt in with:
-#   RAGON_E2E_UPDATE_BIN=<ragon built with the test release key>  RAGON_E2E_UPDATE_KEY=<its private key>
-#   RAGON_E2E_NODE_IMAGE=<image with the node venv at /opt/node-venv, e.g. a Dockerfile
-#       `FROM python:3.12-slim` + `RUN python -m venv /opt/node-venv && /opt/node-venv/bin/pip install
-#       <prior release dreamference wheel>`; its admin must accept `night migrate --from-update`>
-#   RAGON_E2E_NODE_VERSION=<the prior release that wheel is, e.g. 0.9.10>
-#   RAGON_E2E_UPDATE_BIN_NO_MIGRATION=<same build with run_night_migration skipped> (negative control)
-# The test key is the public half swapped into ragon-rs/release-signing.pub for the Codex export build.
-
-E2E_BIN = os.environ.get("RAGON_E2E_UPDATE_BIN")
-E2E_KEY = os.environ.get("RAGON_E2E_UPDATE_KEY")
-E2E_SKIPPED_BIN = os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION")
-E2E_IMAGE = os.environ.get("RAGON_E2E_NODE_IMAGE")
-E2E_NODE_VERSION = os.environ.get("RAGON_E2E_NODE_VERSION")
+# checks the launcher version, unchanged wheel, migrated state and a tool call through the
+# installed node's model gate. A deterministic backend behind the gate keeps this CPU-only.
+# The workflow sets the opt-in below via scripts/ci/node_update_container.py, using an ephemeral
+# release key and two test-only builds of the real updater. The normal release binary is the candidate.
 E2E_WINDOW = "01:30-06:45"
 
-needs_container = pytest.mark.skipif(
-    not (
-        all((E2E_BIN, E2E_KEY, E2E_IMAGE, E2E_NODE_VERSION))
-        and shutil.which("docker")
-        and shutil.which("openssl")
-    ),
-    reason="set RAGON_E2E_UPDATE_BIN, _UPDATE_KEY, _NODE_IMAGE and _NODE_VERSION (with docker and openssl)",
-)
+
+@pytest.fixture
+def update_container_inputs(request):
+    """Require the named launcher and all other inputs when the release workflow runs the pair."""
+    binary_env = UPDATE_CONTAINER_BINARIES[request.node.originalname]
+    variables = (
+        binary_env,
+        "RAGON_E2E_UPDATE_BIN_VERSION",
+        "RAGON_E2E_UPDATE_KEY",
+        "RAGON_E2E_NODE_IMAGE",
+        "RAGON_E2E_NODE_VERSION",
+        "RAGON_E2E_UPDATE_CANDIDATE",
+        "RAGON_E2E_UPDATE_CANDIDATE_VERSION",
+    )
+    missing = [name for name in variables if not os.environ.get(name)]
+    missing.extend(tool for tool in ("docker", "openssl") if not shutil.which(tool))
+    if missing:
+        detail = f"missing container update inputs: {', '.join(missing)}"
+        if os.environ.get("RAGON_REQUIRE_UPDATE_CONTAINER") == "1":
+            pytest.fail(detail)
+        pytest.skip(detail)
+    return {name: os.environ[name] for name in variables}, binary_env
+
 
 E2E_SERVER = r"""
 import json, ssl, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-names = json.load(open("/fixture/index.json"))
+release = json.load(open("/fixture/index.json"))
+names = release["assets"]
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
     def do_GET(self):
         base = "https://api.github.com/repos/test/ragon"
         if self.path.endswith("/releases/latest"):
-            body = json.dumps({"url": base + "/releases/1", "tag_name": "v9.9.9", "draft": False,
+            body = json.dumps({"url": base + "/releases/1", "tag_name": release["tag"], "draft": False,
                 "assets": [{"url": f"{base}/releases/assets/{i}", "id": i, "name": n, "size": 0}
                            for i, n in enumerate(names)]}).encode()
         elif "/releases/assets/" in self.path:
@@ -3760,7 +4548,7 @@ server.serve_forever()
 
 # Runs with the node venv's python, so every import is the installed (prior release) package.
 E2E_NODE_PROBE = r"""
-import json, os, sys, time
+import json, os, socket, sys, time
 from importlib import metadata
 from pathlib import Path
 home = Path(os.path.expanduser("~"))
@@ -3787,13 +4575,16 @@ elif command == "scheduler":  # the live scheduler the migration waits for: a he
                 json.dumps({"last_tick_ms": NightShiftAutomations.now_ms(), "next_due_ms": {}}),
                 encoding="utf-8")
             time.sleep(2)
-elif command == "stub":  # a /v1/responses server answering with one well-formed tool call
+elif command == "backend":  # the model side of the real gate
     from http.server import BaseHTTPRequestHandler, HTTPServer
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path != "/v1/responses" or request["model"] != "canary-model":
+                self.send_error(404)
+                return
             item = {"type": "function_call", "name": "get_weather", "call_id": "call_1",
                     "arguments": json.dumps({"city": "Paris"})}
             events = [{"type": "response.output_item.done", "item": item},
@@ -3802,10 +4593,19 @@ elif command == "stub":  # a /v1/responses server answering with one well-formed
             self.send_response(200); self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body))); self.end_headers()
             self.wfile.write(body)
-    HTTPServer(("127.0.0.1", 8100), Handler).serve_forever()
+    HTTPServer(("127.0.0.1", 18000), Handler).serve_forever()
+elif command == "wait":
+    for _ in range(100):
+        try:
+            with socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=1):
+                break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        sys.exit(f"port {sys.argv[2]} did not become ready")
 elif command == "canary":
     from dreamference.vllm_server.tool_call_canary import ToolCallCanary
-    passed, line = ToolCallCanary.run("http://127.0.0.1:8100", "canary-model", timeout=20)
+    passed, line = ToolCallCanary.run("http://127.0.0.1:8000", "canary-model", timeout=20)
     print(json.dumps({"passed": passed, "line": line}))
 elif command == "state":
     from dreamference.night_shift import NightShiftAutomations, NightShiftScheduler
@@ -3820,25 +4620,41 @@ elif command == "state":
     }))
 """
 
-E2E_SCENARIO = r"""set -u
+E2E_SCENARIO = r"""set -eu
 export HOME=/home/user SSL_CERT_FILE=/fixture/cert.pem RAGON_RELEASE_REPO=test/ragon
 NODE=/opt/node-venv; PY=$NODE/bin/python; PROBE="$PY /fixture/probe.py"
-mkdir -p $HOME/.local/bin $HOME/.local/share/dreamference/ragon/bin $HOME/stubbin
-cp /ragon-under-test $HOME/.local/share/dreamference/ragon/bin/ragon
-chmod +x $HOME/.local/share/dreamference/ragon/bin/ragon
+BIN=$HOME/.local/share/dreamference/ragon/bin/ragon
+mkdir -p $HOME/.local/bin "$(dirname "$BIN")" $HOME/stubbin $HOME/gate
+cp /ragon-under-test "$BIN"
+chmod +x "$BIN"
 ln -s $NODE/bin/ragon-admin $HOME/.local/bin/ragon-admin
 # systemd is not running here: a user systemctl that says "enabled" and succeeds
 printf '#!/bin/sh\n[ "$2" = is-enabled ] && echo enabled\nexit 0\n' > $HOME/stubbin/systemctl
 chmod +x $HOME/stubbin/systemctl; export PATH=$HOME/stubbin:$PATH
-$PROBE seed __WINDOW__ || echo "seed failed"
-$PROBE scheduler & $PROBE stub & $PY /fixture/server.py &
-sleep 2
-echo "state before: $($PROBE state)"
-$HOME/.local/share/dreamference/ragon/bin/ragon update > $HOME/update.log 2>&1; echo "update exit: $?"
-sed 's/^/update> /' $HOME/update.log
-echo "ragon: $($HOME/.local/share/dreamference/ragon/bin/ragon)"
-echo "state after: $($PROBE state)"
-echo "canary after: $($PROBE canary)"
+$PROBE seed __WINDOW__
+$PROBE scheduler & $PROBE backend & $PY /fixture/server.py &
+$PROBE wait 443
+$PROBE wait 18000
+# The model backend already answers, but the canary needs the node's serving port.
+canary=$($PROBE canary)
+echo "canary without gate: $canary"
+$PY -m dreamference.vllm_server.model_gate_service \
+    --listen 127.0.0.1:8000 --upstream 127.0.0.1:18000 --state "$HOME/gate" &
+$PROBE wait 8000
+version=$("$BIN" --version)
+echo "version before: $version"
+state=$($PROBE state)
+echo "state before: $state"
+status=0
+"$BIN" update > "$HOME/update.log" 2>&1 || status=$?
+echo "update exit: $status"
+sed 's/^/update> /' "$HOME/update.log"
+version=$("$BIN" --version)
+echo "version after: $version"
+state=$($PROBE state)
+echo "state after: $state"
+canary=$($PROBE canary)
+echo "canary after: $canary"
 """
 
 
@@ -3852,18 +4668,22 @@ def _scenario_json(out, prefix):
     return json.loads(lines[0])
 
 
-def assert_launcher_updated(out):
+def assert_launcher_updated(out, prior, candidate):
     """The signed candidate was installed over the old launcher."""
-    assert "update exit: 0" in out, out
-    assert "ragon: ragon from the release" in out, out
+    assert _scenario_lines(out, "update exit: ") == ["0"], out
+    assert _scenario_lines(out, "version before: ") == [f"ragon {prior}"], out
+    assert _scenario_lines(out, "version after: ") == [f"ragon {candidate}"], out
+    assert prior != candidate, out
 
 
-def assert_node_kept_and_serving(out):
+def assert_node_kept_and_serving(out, node_version):
     """The prior release's wheel stayed as it was and the canary is served, in both builds."""
     before = _scenario_json(out, "state before: ")
     after = _scenario_json(out, "state after: ")
-    assert before["package"] == E2E_NODE_VERSION, before
+    assert before["package"] == node_version, before
     assert after["package"] == before["package"], (before, after)  # the wheel is not updated
+    without_gate = _scenario_json(out, "canary without gate: ")
+    assert without_gate["passed"] is False, without_gate
     canary = _scenario_json(out, "canary after: ")
     assert canary["passed"] is True and "get_weather" in canary["line"], canary
 
@@ -3883,21 +4703,30 @@ def assert_night_migration_ran(out):
     assert after["templates"] == 0 and after["saved"] == 1, after
 
 
-def run_update_in_container(tmp_path, binary):
+def run_update_in_container(tmp_path, inputs):
     """Runs the scenario with `binary` as the node's installed ragon; returns its output."""
-    fixture = tmp_path / "fixture"
+    variables, binary_env = inputs
+    binary = Path(variables[binary_env]).resolve(strict=True)
+    candidate = Path(variables["RAGON_E2E_UPDATE_CANDIDATE"]).read_bytes()
+    fixture = tmp_path.resolve() / "fixture"
     (fixture / "assets").mkdir(parents=True)
     target = "x86_64-unknown-linux-gnu" if platform.machine() == "x86_64" else TARGET
-    assets = binaries(signed=False, target=target)
-    saved = KEYS["release"]
-    KEYS["release"] = Path(E2E_KEY)  # the key the binary under test trusts
+    assets = binaries(signed=False, target=target, launcher=candidate)
+    KEYS["container-update"] = Path(variables["RAGON_E2E_UPDATE_KEY"])
     try:
-        assets = sign(assets)
+        assets = sign(assets, key="container-update")
     finally:
-        KEYS["release"] = saved
+        del KEYS["container-update"]
     for name, body in assets.items():
         (fixture / "assets" / name).write_bytes(body)
-    (fixture / "index.json").write_text(json.dumps(list(assets)))
+    (fixture / "index.json").write_text(
+        json.dumps(
+            {
+                "assets": list(assets),
+                "tag": "v" + variables["RAGON_E2E_UPDATE_CANDIDATE_VERSION"],
+            }
+        )
+    )
     (fixture / "server.py").write_text(E2E_SERVER)
     (fixture / "probe.py").write_text(E2E_NODE_PROBE)
     (fixture / "scenario.sh").write_text(E2E_SCENARIO.replace("__WINDOW__", E2E_WINDOW))
@@ -3916,31 +4745,44 @@ def run_update_in_container(tmp_path, binary):
             "--add-host", "api.github.com:127.0.0.1",
             "-v", f"{fixture}:/fixture:ro",
             "-v", f"{binary}:/ragon-under-test:ro",
-            E2E_IMAGE, "sh", "/fixture/scenario.sh",
+            variables["RAGON_E2E_NODE_IMAGE"], "sh", "/fixture/scenario.sh",
         ],
         capture_output=True,
         text=True,
         timeout=300,
     )  # fmt: skip
-    return result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    return output
 
 
-@needs_container
 @pytest.mark.update_container
-def test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration(tmp_path):
-    out = run_update_in_container(tmp_path, E2E_BIN)
-    assert_launcher_updated(out)
-    assert_node_kept_and_serving(out)
+def test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration(
+    tmp_path, update_container_inputs
+):
+    variables, _ = update_container_inputs
+    out = run_update_in_container(tmp_path, update_container_inputs)
+    assert_launcher_updated(
+        out,
+        variables["RAGON_E2E_UPDATE_BIN_VERSION"],
+        variables["RAGON_E2E_UPDATE_CANDIDATE_VERSION"],
+    )
+    assert_node_kept_and_serving(out, variables["RAGON_E2E_NODE_VERSION"])
     assert_night_migration_ran(out)
 
 
-@needs_container
 @pytest.mark.update_container
-@pytest.mark.skipif(not E2E_SKIPPED_BIN, reason="set RAGON_E2E_UPDATE_BIN_NO_MIGRATION")
-def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(tmp_path):
-    out = run_update_in_container(tmp_path, E2E_SKIPPED_BIN)
-    assert_launcher_updated(out)  # the signed update itself succeeds in both builds
-    assert_node_kept_and_serving(out)
+def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(
+    tmp_path, update_container_inputs
+):
+    variables, _ = update_container_inputs
+    out = run_update_in_container(tmp_path, update_container_inputs)
+    assert_launcher_updated(
+        out,
+        variables["RAGON_E2E_UPDATE_BIN_VERSION"],
+        variables["RAGON_E2E_UPDATE_CANDIDATE_VERSION"],
+    )
+    assert_node_kept_and_serving(out, variables["RAGON_E2E_NODE_VERSION"])
     with pytest.raises(AssertionError):
         assert_night_migration_ran(out)
     after = _scenario_json(out, "state after: ")
@@ -3948,7 +4790,17 @@ def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(tmp_pa
     assert not any("Night Shift migrated" in line for line in _scenario_lines(out, "update> ")), out
 
 
-def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatch):
+@pytest.mark.parametrize("candidate", ["0.9.12", "0.9.12-rc.1", "0.9.0-dev.84"])
+def test_the_update_pair_starts_from_a_launcher_older_than_its_candidate(candidate):
+    """A dry run's candidate is numbered below the previous release; the pair must still update."""
+    from packaging.version import Version
+
+    pair = runpy.run_path(str(Path(__file__).parents[1] / "scripts/ci/node_update_container.py"))
+    assert Version(pair["prior_launcher_version"](candidate)) < Version(candidate)
+    assert pair["prior_launcher_version"]("0.9.12") == pair["PREVIOUS_VERSION"]
+
+
+def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatch, tmp_path):
     import types
 
     from tests.conftest import _throwaway_update_container as allowed
@@ -3958,26 +4810,40 @@ def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatc
     monkeypatch.setenv("RAGON_E2E_NODE_IMAGE", "img:1")
     name = "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration"
 
-    def request(originalname=name, marked=True):
+    def request(originalname=name, marked=True, scratch=tmp_path):
         node = types.SimpleNamespace(
-            originalname=originalname, get_closest_marker=lambda _n: object() if marked else None
+            originalname=originalname,
+            get_closest_marker=lambda _n: object() if marked else None,
+            funcargs={"tmp_path": scratch},
         )
         return types.SimpleNamespace(node=node)
 
     good = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--platform", "linux/amd64",
-            "--add-host", "api.github.com:127.0.0.1", "-v", "/t/fixture:/fixture:ro",
+            "--add-host", "api.github.com:127.0.0.1", "-v", f"{tmp_path / 'fixture'}:/fixture:ro",
             "-v", "/b/ragon:/ragon-under-test:ro", "img:1", "sh", "/fixture/scenario.sh"]  # fmt: skip
     assert allowed(request(), good)
-    assert allowed(request(), [*good[:13], "/b/ragon-nomig:/ragon-under-test:ro", *good[14:]])
+    control = [*good[:13], "/b/ragon-nomig:/ragon-under-test:ro", *good[14:]]
+    control_name = "test_the_same_scenario_notices_a_build_that_skips_the_night_migration"
+    assert allowed(request(control_name), control)
+    assert not allowed(request(), control)
+    assert not allowed(request(scratch=None), good)
     bad = [
         [*good[:2], "--privileged", *good[2:]],
         [*good[:5], "host", *good[6:]],
         [*good, "-v", "/:/host:ro"],
         [*good[:14], "img:2", *good[15:]],
         [*good[:13], "/other/ragon:/ragon-under-test:ro", *good[14:]],
+        [*good[:11], "/other/fixture:/fixture:ro", *good[12:]],
         ["podman", *good[1:]],
     ]
     for argv in bad:
         assert not allowed(request(), argv), argv
     assert not allowed(request("test_other"), good)
     assert not allowed(request(marked=False), good)
+    with monkeypatch.context() as options:
+        options.setenv("RAGON_E2E_NODE_IMAGE", "--help")
+        assert not allowed(request(), [*good[:14], "--help", *good[15:]])
+    external = tmp_path / "external"
+    external.mkdir()
+    (tmp_path / "fixture").symlink_to(external, target_is_directory=True)
+    assert not allowed(request(), good)

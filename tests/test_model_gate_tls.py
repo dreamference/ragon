@@ -355,6 +355,22 @@ def test_https_serves_the_node_info_and_the_ca_without_credentials(tls_gate):
     status, body, headers = ask(tls_gate["port"], "/ragon/v1/ca.pem", context=context)
     assert (status, body) == (200, ca_pem)
     assert headers["Content-Type"] == "application/x-pem-file"
+    state = tls_gate["gate"] / "node.json"
+    node = json.loads(state.read_text(encoding="utf-8"))
+    state.write_text(json.dumps({**node, "version": "0.9.12"}), encoding="utf-8")
+    status, body, _ = ask(tls_gate["port"], "/ragon/v1/version", context=context)
+    assert (status, json.loads(body)) == (200, {"version": "0.9.12"})
+
+
+def test_a_node_of_a_cluster_names_the_primary_it_follows(tls_gate):
+    path = tls_gate["gate"] / "node.json"
+    before = json.loads(path.read_text(encoding="utf-8"))
+    context = client_context(tls_gate)
+    for follows in (None, "11111111-aaaa"):
+        path.write_text(json.dumps({**before, "follows": follows}), encoding="utf-8")
+        info = json.loads(ask(tls_gate["port"], "/ragon/v1/info", context=context)[1])
+        assert info.get("follows") == follows
+        assert info["primary_id"] is None
 
 
 def test_https_carries_credentials_through(tls_gate, remote, signed_in):
@@ -395,6 +411,31 @@ def test_plain_http_with_a_credential_or_a_node_route_is_told_to_use_https(
     assert status == 403
     assert json.loads(body)["error"]["message"] == "Use https://"
     assert tls_gate["service"].plain_counts == {}
+
+
+DEVICE_REQUESTS = [
+    ("POST", "/api/accounts/deviceauth/usercode"),
+    ("POST", "/api/accounts/deviceauth/token"),
+    ("GET", "/codex/device"),
+    ("GET", "/codex/device?x=1"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), DEVICE_REQUESTS)
+def test_plain_http_from_another_machine_starts_no_device_sign_in(tls_gate, remote, method, path):
+    status, body, headers = ask(tls_gate["port"], path, method=method)
+    assert (status, json.loads(body)["error"]["code"]) == (403, "https_required")
+    assert "Location" not in headers
+    assert tls_gate["service"].plain_counts == {}
+
+
+@pytest.mark.parametrize(("method", "path"), DEVICE_REQUESTS)
+def test_plain_http_from_loopback_reaches_the_device_sign_in(tls_gate, method, path):
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        tls_gate["service"].accounts = spare.getsockname()
+    # Nothing listens there: 503 is the gate's word for an accounts service it could not reach.
+    assert ask(tls_gate["port"], path, method=method)[0] == 503
 
 
 def test_plain_http_from_loopback_keeps_its_credentials(tls_gate, signed_in):
@@ -445,7 +486,7 @@ def test_starting_the_gate_stages_the_certificate_and_the_node_info(monkeypatch)
     monkeypatch.delenv("DREAMFERENCE_ACCOUNTS_ENABLED", raising=False)
     fake_docker(monkeypatch)
     assert ModelGate.start(8000, "image")
-    for source in ("model_gate_tls.py", "model_gate_listener.py"):
+    for source in ("model_gate_tls.py", "model_gate_listener.py", "model_gate_door.py"):
         assert (model_gate.GATE_DIR / source).read_text(encoding="utf-8") == (
             model_gate.SERVICE_SOURCE.with_name(source).read_text(encoding="utf-8")
         )
@@ -454,13 +495,19 @@ def test_starting_the_gate_stages_the_certificate_and_the_node_info(monkeypatch)
     assert not list(model_gate.GATE_DIR.rglob("ca.key"))
     assert (staged / "ca.pem").read_bytes() == (ModelGateTls.directory() / "ca.pem").read_bytes()
     node = json.loads((model_gate.GATE_DIR / "node.json").read_text(encoding="utf-8"))
+    from dreamference import __version__
+
+    assert node["version"] == __version__
     assert set(node) == {
         "node_id",
         "name",
+        "version",
         "primary_id",
         "primary_name",
         "issuer",
+        "cluster",
         "accounts",
+        "follows",
         "secondary",
     }
     assert node["primary_id"] is None  # no account store on this machine
@@ -553,15 +600,20 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(tmp
         "model_gate_guard.py",
         "model_gate_tls.py",
         "model_gate_listener.py",
+        "model_gate_door.py",
         "model_gate_auth.py",
         "model_gate_compat.py",
         "model_gate_placement.py",
         "model_gate_control_access.py",
+        "model_gate_exec_harness.py",
+        "model_gate_exec_entry.py",
+        "model_gate_exec_registry.py",
         "model_gate_relay.py",
         "model_gate_relay_link.py",
         "model_gate_router.py",
         "model_gate_control.py",
         "model_gate_pause.py",
+        "model_gate_managed.py",
         "model_gate_cloud.py",
     ):
         (copy / name).write_text(

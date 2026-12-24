@@ -11,6 +11,7 @@ import asyncio
 import base64
 import itertools
 import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -241,6 +242,40 @@ def test_large_messages_are_chunked_both_ways():
     run(body)
 
 
+def test_chunk_decoder_recursion_failure_closes_only_its_stream(monkeypatch):
+    async def body(w):
+        side = await w.link()
+        link = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
+        stream = link.stream
+        raw = b'{"id":1}'
+        decoder = Mock(wraps=json)
+        decoder.loads.side_effect = RecursionError
+        with monkeypatch.context() as patch:
+            patch.setattr(mgl, "json", decoder)
+            await w.hub.from_host(
+                w.host.server_id,
+                side,
+                {
+                    "type": "server_message_chunk",
+                    "segment_id": 0,
+                    "segment_count": 1,
+                    "message_size_bytes": len(raw),
+                    "message_chunk_base64": base64.b64encode(raw).decode(),
+                    "client_id": stream.client_id,
+                    "stream_id": stream.stream_id,
+                    "seq_id": 1,
+                },
+            )
+        decoder.loads.assert_called_once_with(raw)
+        assert await recv(link) is None
+        assert [(await side.sent())["type"] for _ in range(2)] == ["ack", "client_closed"]
+        assert w.hosts.linked_host("u-ann") is w.host
+        await side.close()
+        await side.task
+
+    run(body)
+
+
 def test_a_chunk_out_of_order_closes_the_stream():
     async def body(w):
         side = await w.link()
@@ -261,6 +296,45 @@ def test_a_chunk_out_of_order_closes_the_stream():
         assert (await side.sent())["type"] == "client_closed"
         with pytest.raises(ConnectionError):
             await link.send({"method": "initialized"})
+
+    run(body)
+
+
+@pytest.mark.parametrize(
+    ("text", "size", "count"),
+    [
+        (base64.b64encode(b'{"id":1}').decode(), 99, 1),
+        (base64.b64encode(b'{"id":1}').decode(), 3, 2),  # refused before its last chunk arrives
+        ("eyJp@ZCI6MX0=", 8, 1),  # a lenient decoder drops the "@" and reads {"id":1}
+        (base64.b64encode(b"{not json").decode(), 9, 1),
+        (base64.b64encode(b"[1]").decode(), 3, 1),
+    ],
+    ids=["short", "long", "not-base64", "not-json", "not-an-object"],
+)
+def test_a_damaged_chunked_message_closes_its_stream_and_no_other(text, size, count):
+    async def body(w):
+        side = await w.link()
+        link = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
+        other = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
+        stream = link.stream
+        await side.to_relay.put(
+            {
+                "type": "server_message_chunk",
+                "segment_id": 0,
+                "segment_count": count,
+                "message_size_bytes": size,
+                "message_chunk_base64": text,
+                "client_id": stream.client_id,
+                "stream_id": stream.stream_id,
+                "seq_id": 1,
+            }
+        )
+        assert await recv(link) is None
+        while (told := await side.sent())["type"] == "ack":
+            pass
+        assert (told["type"], told["stream_id"]) == ("client_closed", stream.stream_id)
+        await other.send({"method": "initialized"})
+        assert (await side.sent())["stream_id"] == other.stream.stream_id
 
     run(body)
 

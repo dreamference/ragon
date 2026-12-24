@@ -60,8 +60,15 @@ def main(argv: list[str] | None = None) -> int:
     ]
     rows = conformance.summarize(cases, verdicts)
     sys.stdout.write(conformance.table(rows))
+    for row in rows:
+        faults = " ".join(row["rig_fault"]) or "-"
+        sys.stdout.write(
+            f"Rig faults ({row['platform']} / {row['surface']}) "
+            f"{row['rig_fault_attempts']} attempts, rows {faults}\n"
+        )
     for verdict in verdicts:
-        if not verdict["passed"]:
+        unscored = verdict["rig_fault"] or verdict["product_gap"] or verdict.get("left_out")
+        if not (verdict["passed"] or unscored):
             sys.stdout.write(json.dumps(verdict) + "\n")
     return 0 if all(_ships(rows, required) for required in args.require) else 1
 

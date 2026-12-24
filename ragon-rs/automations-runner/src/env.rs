@@ -12,6 +12,14 @@ pub const AUTOMATION_ID: &str = "RAGON_AUTOMATION_ID";
 /// `dreamference.toml`, and the agent must not be able to loosen the level by editing it.
 pub const AIRGAPPED: &str = "DREAMFERENCE_RAGON_AIRGAPPED";
 
+/// What tells `ragon` that nobody waits for this process's answers: its requests then go after those
+/// of people at the primary (ragon-rs/src/request_class.rs).
+pub const CLASS: &str = "DREAMFERENCE_RAGON_CLASS";
+/// The same for one turn in the user's own app-server (a heartbeat): the key in its metadata.
+pub const CLASS_KEY: &str = "ragon_class";
+/// The class of every automation.
+pub const BACKGROUND: &str = "background";
+
 /// The model server's address when nothing names one: a node uses loopback.
 pub const DEFAULT_VLLM_HOST: &str = "127.0.0.1";
 
@@ -36,11 +44,21 @@ pub fn run_env(
         (CODEX_HOME.to_owned(), codex_home.to_string_lossy().into_owned()),
         (VLLM_HOST.to_owned(), host),
         (AUTOMATION_ID.to_owned(), automation_id.to_owned()),
+        (CLASS.to_owned(), BACKGROUND.to_owned()),
     ];
     if airgapped {
         env.push((AIRGAPPED.to_owned(), "on".to_owned()));
     }
     env
+}
+
+/// Whether the user's config opts an automation into unattended browsing.
+pub(crate) fn bridge_browser_enabled(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|document| document.parse::<toml::Table>().ok())
+        .and_then(|table| table.get("features")?.get("bridge_browser")?.as_bool())
+        .unwrap_or(false)
 }
 
 /// Nonempty read-only mode marker. The historic name also works with older declarations.

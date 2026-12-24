@@ -17,6 +17,23 @@ use super::{Info, pin, switcher};
 /// The OAuth client id the launcher sends; the primary records and counts it.
 const CLIENT_ID: &str = "ragon-cli";
 
+pub(super) enum TokenRefusal {
+    PasswordChangeRequired,
+    WrongCredentials,
+    RefusedInWords(String),
+    Other(String),
+}
+
+impl TokenRefusal {
+    fn message(self) -> String {
+        match self {
+            Self::PasswordChangeRequired => PASSWORD_CHANGE_LINE.to_string(),
+            Self::WrongCredentials => "Wrong username or password.".to_string(),
+            Self::RefusedInWords(text) | Self::Other(text) => text,
+        }
+    }
+}
+
 /// What a command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
@@ -40,6 +57,12 @@ pub enum Cmd {
     },
     /// `ragon login status --json`: what the desktop app's account window shows, as one JSON line.
     StatusJson,
+    /// `ragon login --reset-pin [--certificate <sha256>]`: trust the primary's changed certificate;
+    /// with the fingerprint, only that one (what the desktop app and the editor extension send).
+    ResetPin {
+        /// The fingerprint the user was asked about.
+        certificate: Option<String>,
+    },
     /// `ragon sessions [--revoke <id>]`.
     Sessions {
         /// The session to revoke, if one was named.
@@ -67,6 +90,13 @@ pub fn parse_login(args: &[String]) -> Result<Cmd, String> {
         let mut forward = vec!["login".to_string()];
         forward.extend(args.iter().cloned());
         return Ok(Cmd::Forward(forward));
+    }
+    if has("--reset-pin") {
+        return match args {
+            [_] => Ok(Cmd::ResetPin { certificate: None }),
+            [reset, flag, value] if reset == "--reset-pin" && flag == "--certificate" => Ok(Cmd::ResetPin { certificate: Some(value.clone()) }),
+            _ => Err("usage: ragon login --reset-pin [--certificate <sha256>]".to_string()),
+        };
     }
     let mut username = None;
     let mut iter = args.iter();
@@ -134,6 +164,45 @@ impl Outcome {
     }
 }
 
+/// The model a node serves its Claude clients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeModel {
+    pub id: String,
+    /// Its context in tokens, when the node says it.
+    pub window: Option<u64>,
+}
+
+/// What a node says when a Claude client asks for its model ([`Primary::claude_model`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    Model(ClaudeModel),
+    /// The key is not accepted.
+    Refused,
+    /// The node answers, but not as Claude's API: its switch is off, or it is older.
+    NotServed,
+    Failed(String),
+}
+
+/// Reads the answer to `GET /v1/models` with Claude's version header; the first entry is the
+/// node's default model.
+pub fn probe_answer(status: u16, body: &str) -> Probe {
+    let json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    match status {
+        200 => {}
+        401 => return Probe::Refused,
+        404 => return Probe::NotServed,
+        _ => {
+            let said = json.pointer("/error/message").and_then(Value::as_str).map(|text| format!(": {text}")).unwrap_or_default();
+            return Probe::Failed(format!("it answered {status}{said}"));
+        }
+    }
+    let first = json.pointer("/data/0").unwrap_or(&Value::Null);
+    match first["id"].as_str() {
+        Some(id) if first["type"] == "model" => Probe::Model(ClaudeModel { id: id.to_string(), window: first["max_input_tokens"].as_u64() }),
+        _ => Probe::NotServed,
+    }
+}
+
 /// A connection to the node's gate: where to ask, whom to trust and which entry is ours.
 pub struct Primary {
     /// The gate's base URL, without a trailing slash.
@@ -163,6 +232,8 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     let mut info = None;
     let mut ca_pem: Option<Vec<u8>> = None;
     let mut verified_node_id = None;
+    // It answered without showing the authority this computer remembers.
+    let mut unproven = false;
     let bound = crate::proxy::overlay_binding().filter(|bound| bound.covers(&gate));
     if crate::proxy::is_overlay_host(&gate) && bound.is_none() {
         // No first-use pin is ever taken over the overlay (REMOTE_ACCESS §16.4.2): nothing is asked.
@@ -177,17 +248,28 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         let lenient = base().danger_accept_invalid_certs(true).build().context("could not build the HTTP client")?;
         if let Some(found) = get_text(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info) {
             if let Some(pem) = get_text(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
-                match pin::check_or_pin(codex_home, &found.node_id, &pem)? {
-                    pin::Outcome::Changed => bail!(
-                        "The certificate of {} has changed. If the node was set up again, run ragon login --reset-pin.",
-                        found.node_name
-                    ),
-                    pin::Outcome::Pinned(path) => super::hint_trust_ca(&found, &path),
-                    pin::Outcome::Known(_) => {}
-                }
+                super::meet(codex_home, &gate, &found, &pem)?;
                 ca_pem = Some(pem.into_bytes());
             }
             info = Some(found);
+        }
+        // A primary this computer remembers that does not show its authority now is asked with the
+        // remembered one: the system's store never stands in for it, or a password could go to
+        // whatever answers under the primary's name.
+        if ca_pem.is_none() {
+            let remembered = pin::trusted_at(codex_home, &super::node_label(&gate))?.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
+            if let Some(id) = remembered {
+                let path = pin::path(codex_home, &id);
+                match std::fs::read(&path) {
+                    Ok(pem) => {
+                        ca_pem = Some(pem);
+                        unproven = info.take().is_some();
+                        verified_node_id = Some(id);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error).with_context(|| format!("could not read the remembered certificate {}", path.display())),
+                }
+            }
         }
     }
     let mut builder = base();
@@ -197,7 +279,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         && let Ok(cert) = reqwest::Certificate::from_pem(pem)
     {
         builder = builder.tls_built_in_root_certs(false).add_root_certificate(cert);
-        verified_node_id = info.as_ref().map(|found| found.node_id.clone());
+        verified_node_id = verified_node_id.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
     }
     if verified_node_id.is_none()
         && reqwest::Url::parse(&gate).is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
@@ -210,6 +292,17 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     let client = builder.build().context("could not build the HTTP client")?;
     if info.is_none() {
         info = get_text(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info);
+    }
+    if unproven
+        && info.is_none()
+        && let Err(error) = client.get(format!("{gate}/ragon/v1/info")).send().await
+        && error.is_connect()
+    {
+        bail!(
+            "{} answers, but not with the certificate this computer remembers. No password or key was sent to it. \
+             It may be another machine; ask the person who runs the primary. ({error})",
+            super::node_label(&gate)
+        );
     }
     Ok(Primary { gate, info, verified_node_id, home: codex_home.to_path_buf(), client, ca_pem })
 }
@@ -224,13 +317,73 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
 pub async fn status_json(gate: &str, codex_home: &Path, lang: Lang) -> Value {
     match connect(gate, codex_home).await {
         Ok(primary) => status_doc(&primary, lang).await,
-        Err(error) => {
-            let mut doc = status_base(lang);
-            doc["node"] = Value::String(super::node_label(gate.trim_end_matches('/')));
-            doc["error"] = Value::String(format!("{error:#}"));
-            doc
-        }
+        Err(error) => status_error(super::node_label(gate.trim_end_matches('/')), &error, lang),
     }
+}
+
+/// The status document of a primary that could not be asked; `replaced` names one whose
+/// certificate changed, with the fingerprint the answer to the question repeats.
+fn status_error(node: String, error: &anyhow::Error, lang: Lang) -> Value {
+    let mut doc = status_base(lang);
+    doc["node"] = Value::String(node);
+    doc["error"] = Value::String(format!("{error:#}"));
+    if let Some(replaced) = error.downcast_ref::<pin::Replaced>() {
+        doc["replaced"] = json!({ "name": replaced.host, "certificate": replaced.fingerprint() });
+    }
+    doc
+}
+
+/// What is left to do after a command met a changed certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Met {
+    /// The new certificate is trusted: run the command again, once.
+    Trusted,
+    /// The command is done with this exit status.
+    Done(i32),
+}
+
+/// A `login`, `logout` or `sessions` that ended with `error`. A changed certificate is what
+/// `login --reset-pin` came to trust and what `login status --json` reports; any other form asks
+/// about it at a terminal ([`ask_replaced`]).
+///
+/// # Errors
+/// `error` itself when it is another one, or when the user did not say yes; a certificate that is
+/// not the one `--certificate` names.
+pub fn met_replaced(which: &str, args: &[String], error: anyhow::Error, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Met> {
+    let Some(replaced) = error.downcast_ref::<pin::Replaced>() else { return Err(error) };
+    match if which == "login" { parse_login(args) } else { Ok(Cmd::LogoutAll) } {
+        Ok(Cmd::StatusJson) => {
+            writeln!(io.out, "{}", status_error(replaced.host.clone(), &error, Lang::detect()))?;
+            Ok(Met::Done(0))
+        }
+        Ok(Cmd::ResetPin { certificate }) => {
+            if certificate.is_some_and(|asked| !asked.eq_ignore_ascii_case(&replaced.fingerprint())) {
+                bail!("{} now presents another certificate than the one you were asked about. Nothing was changed.", replaced.host);
+            }
+            super::trust_replaced(codex_home, replaced)?;
+            writeln!(io.out, "The new certificate of {} is remembered.", replaced.host)?;
+            Ok(Met::Done(0))
+        }
+        _ if io.tty && ask_replaced(replaced, codex_home, io.input, io.out)? => Ok(Met::Trusted),
+        _ => Err(error),
+    }
+}
+
+/// The one question about a changed certificate (FRONTDOOR OP24). Anything but a yes changes
+/// nothing. Returns whether the new certificate is trusted now.
+///
+/// # Errors
+/// The terminal or the store failed.
+pub fn ask_replaced(replaced: &pin::Replaced, codex_home: &Path, input: &mut dyn BufRead, out: &mut dyn Write) -> anyhow::Result<bool> {
+    write!(out, "{} [y/N] ", strings::fmt(Key::ReplacedAsk, &[&replaced.host]))?;
+    out.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        return Ok(false);
+    }
+    super::trust_replaced(codex_home, replaced)?;
+    Ok(true)
 }
 
 fn status_base(lang: Lang) -> Value {
@@ -238,7 +391,7 @@ fn status_base(lang: Lang) -> Value {
         Key::ALL.iter().map(|key| (format!("{key:?}"), Value::String(strings::text(lang, *key).to_string()))).collect();
     json!({
         "lang": lang.code(), "text": text, "reachable": false, "accounts": false, "setup": false, "local": false,
-        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null,
+        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null, "replaced": null,
     })
 }
 
@@ -308,6 +461,81 @@ impl Primary {
             .or_else(|| super::api_key(std::env::var("RAGON_API_KEY").ok().as_deref(), std::env::var("OPENAI_API_KEY").ok().as_deref()))
     }
 
+    /// The key stored for this primary by `ragon login --with-api-key`, when there is no session.
+    pub fn stored_key(&self) -> Option<String> {
+        let entry = self.entry()?;
+        let text = |pointer: &str| entry.pointer(pointer).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        if text("/tokens/access_token").is_some() { None } else { text("/OPENAI_API_KEY") }
+    }
+
+    /// The signed-in user's access token, renewed when the gate no longer takes it.
+    pub async fn session_token(&self) -> Option<String> {
+        let response = self.authed(reqwest::Method::GET, "/ragon/v1/users/me").await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        self.entry()?.pointer("/tokens/access_token")?.as_str().filter(|v| !v.is_empty()).map(str::to_string)
+    }
+
+    /// Makes a key of the signed-in user's; `None` when a live key has that name already.
+    ///
+    /// # Errors
+    /// The gate cannot be reached or refuses.
+    pub async fn new_key(&self, name: &str) -> anyhow::Result<Option<String>> {
+        let response = self.authed_json(reqwest::Method::POST, "/ragon/v1/users/me/keys", Some(json!({ "name": name }))).await?;
+        let status = response.status().as_u16();
+        let json: Value = response.json().await.unwrap_or(Value::Null);
+        if status == 409 {
+            return Ok(None);
+        }
+        match json.get("key").and_then(Value::as_str) {
+            Some(key) if status == 200 => Ok(Some(key.to_string())),
+            _ => bail!("{} did not make a key: it answered {status}.", self.primary_name()),
+        }
+    }
+
+    /// Asks the node for its model with KEY, as a Claude client does. The node lists its model for
+    /// any key, so an empty message, which it checks the key of and then turns down, asks about KEY.
+    ///
+    /// # Errors
+    /// The gate cannot be reached.
+    pub async fn claude_model(&self, key: &str) -> anyhow::Result<Probe> {
+        let ask = |request: reqwest::RequestBuilder| request.bearer_auth(key).header("anthropic-version", "2023-06-01").send();
+        let response = ask(self.client.get(format!("{}/v1/models", self.gate))).await.map_err(http_error)?;
+        let status = response.status().as_u16();
+        let found = probe_answer(status, &response.text().await.unwrap_or_default());
+        if !matches!(found, Probe::Model(_)) {
+            return Ok(found);
+        }
+        let empty = self.client.post(format!("{}/v1/messages", self.gate)).json(&json!({}));
+        let refused = ask(empty).await.map_err(http_error)?.status() == reqwest::StatusCode::UNAUTHORIZED;
+        Ok(if refused { Probe::Refused } else { found })
+    }
+
+    /// The primary's update script; `None` when it refuses to hand one out.
+    ///
+    /// # Errors
+    /// The gate cannot be reached, or answers anything else.
+    pub async fn update_script(&self, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let name = self.primary_name();
+        let response = self.client.get(format!("{}{path}", self.gate)).send().await.with_context(|| format!("could not reach {name}"))?;
+        match response.status().as_u16() {
+            200 => Ok(Some(response.bytes().await.with_context(|| format!("{name} did not finish its answer"))?.to_vec())),
+            403 => Ok(None),
+            status => bail!("{name} has no update script: it answered {status}."),
+        }
+    }
+
+    /// The file with the CA this connection trusts, for a client that needs it too.
+    pub fn ca_file(&self) -> Option<PathBuf> {
+        if let Some(bound) = crate::proxy::overlay_binding().filter(|bound| bound.covers(&self.gate)) {
+            return Some(bound.ca_path);
+        }
+        self.ca_pem.as_ref()?;
+        let path = pin::path(&self.home, self.verified_node_id.as_deref()?);
+        path.is_file().then_some(path)
+    }
+
     async fn refresh(&self) -> bool {
         let Some(mut entry) = self.entry() else { return false };
         let Some(refresh) = entry.pointer("/tokens/refresh_token").and_then(Value::as_str).map(str::to_string) else { return false };
@@ -353,10 +581,10 @@ impl Primary {
         Ok(response)
     }
 
-    async fn token_request(&self, path: &str, body: Value) -> anyhow::Result<Result<Value, String>> {
+    async fn token_request(&self, path: &str, body: Value) -> anyhow::Result<Result<Value, TokenRefusal>> {
         // A password never goes to another machine over plain HTTP (AUTH §6).
         if super::plain_to_another_machine(&self.gate) {
-            return Ok(Err(https_only_line(&self.primary_name(), &self.gate)));
+            return Ok(Err(TokenRefusal::Other(https_only_line(&self.primary_name(), &self.gate))));
         }
         let response = self.client.post(format!("{}{path}", self.gate)).json(&body).send().await.map_err(http_error)?;
         let status = response.status();
@@ -366,14 +594,25 @@ impl Primary {
             return Ok(Ok(json));
         }
         let code = json.get("error").and_then(Value::as_str).unwrap_or("");
-        Ok(Err(match (status.as_u16(), code) {
+        if status.as_u16() == 400 && code == "password_change_required" && path == "/oauth/token" {
+            return Ok(Err(TokenRefusal::PasswordChangeRequired));
+        }
+        if path == "/oauth/token" && matches!(status.as_u16(), 400 | 401) && code == "invalid_grant" {
+            return Ok(Err(TokenRefusal::WrongCredentials));
+        }
+        if status.as_u16() == 400 && code == "invalid_request" && path == "/oauth/token" && body.get("new_password").is_some() {
+            let description = json.get("error_description").and_then(Value::as_str).filter(|text| !text.is_empty())
+                .unwrap_or("The accounts server refused the new password.");
+            return Ok(Err(TokenRefusal::RefusedInWords(description.to_string())));
+        }
+        Ok(Err(TokenRefusal::Other(match (status.as_u16(), code) {
             (_, "password_change_required") => PASSWORD_CHANGE_LINE.to_string(),
             (409, _) => "That username is taken.".to_string(),
             (400 | 422, _) if path.contains("/users") => "Usernames are 1-32 letters, digits, '.', '_' or '-'.".to_string(),
-            (400 | 401, _) => "Wrong username or password.".to_string(),
+            (400 | 401, _) if body.get("new_password").is_none() => "Wrong username or password.".to_string(),
             (403, _) if super::https_required(403, &text) => https_only_line(&self.primary_name(), &self.gate),
             (code, _) => format!("{} answered {code}.", self.primary_name()),
-        }))
+        })))
     }
 
     /// Signs in with the password grant and stores the entry.
@@ -381,18 +620,23 @@ impl Primary {
     /// # Errors
     /// The accounts server is unreachable or the entry cannot be written; a refusal is `Ok(Err(text))`.
     pub async fn sign_in(&self, username: &str, password: &str) -> anyhow::Result<Result<(), String>> {
-        self.password_sign_in(username, password, false).await
+        Ok(self.password_sign_in(username, password, false, None).await?.map_err(TokenRefusal::message))
     }
 
-    /// The app's policy-checked password message uses the same source restriction and failure
-    /// counter as a browser. The issued account credential keeps the launcher's client id.
-    pub(super) async fn password_sign_in(&self, username: &str, password: &str, desktop: bool) -> anyhow::Result<Result<(), String>> {
+    /// Desktop password grants use the browser's source restriction and failure counter.
+    /// The issued credential keeps the launcher's client id.
+    pub(super) async fn password_sign_in(
+        &self, username: &str, password: &str, desktop: bool, new_password: Option<&str>,
+    ) -> anyhow::Result<Result<(), TokenRefusal>> {
         let mut body = json!({
             "grant_type": "password", "username": username, "password": password,
             "client_id": CLIENT_ID, "machine": machine_name(),
         });
         if desktop {
             body["surface"] = json!("desktop");
+        }
+        if let Some(new_password) = new_password {
+            body["new_password"] = json!(new_password);
         }
         self.store(self.token_request("/oauth/token", body).await?)
     }
@@ -408,10 +652,10 @@ impl Primary {
     pub(super) async fn create_account_for(&self, username: &str, password: &str, desktop: bool) -> anyhow::Result<Result<(), String>> {
         let mut body = json!({ "username": username, "password": password, "client_id": CLIENT_ID, "machine": machine_name() });
         if desktop { body["surface"] = json!("desktop"); }
-        self.store(self.token_request("/ragon/v1/users", body).await?)
+        Ok(self.store(self.token_request("/ragon/v1/users", body).await?)?.map_err(TokenRefusal::message))
     }
 
-    fn store(&self, tokens: Result<Value, String>) -> anyhow::Result<Result<(), String>> {
+    fn store(&self, tokens: Result<Value, TokenRefusal>) -> anyhow::Result<Result<(), TokenRefusal>> {
         let tokens = match tokens {
             Ok(tokens) => tokens,
             Err(text) => return Ok(Err(text)),
@@ -462,7 +706,7 @@ enum Me {
     Unreachable,
 }
 
-fn machine_name() -> String {
+pub(crate) fn machine_name() -> String {
     std::env::var("HOSTNAME")
         .ok()
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
@@ -471,14 +715,15 @@ fn machine_name() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// `(username, role)` from an entry's id token, without asking the gate.
+/// `(username, role)` from an entry's id token, without asking the gate. The account service signs the
+/// role as the plan type (accounts_jwt.py); there is no top-level `role` claim.
 pub fn claims_of(entry: &Value) -> Option<(String, String)> {
     let token = entry.pointer("/tokens/id_token")?.as_str()?;
     let payload = token.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
     let claims: Value = serde_json::from_slice(&bytes).ok()?;
     let name = ["preferred_username", "username", "sub"].iter().find_map(|k| claims.get(*k)?.as_str())?;
-    let role = claims.get("role").and_then(Value::as_str).unwrap_or("user");
+    let role = claims.pointer("/https:~1~1api.openai.com~1auth/chatgpt_plan_type").and_then(Value::as_str).unwrap_or("user");
     Some((name.to_string(), role.to_string()))
 }
 
@@ -735,6 +980,11 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
             writeln!(io.out, "{}", status_doc(primary, Lang::detect()).await)?;
             0
         }
+        // A changed certificate never gets here (`met_replaced`): this one is the remembered one.
+        Cmd::ResetPin { .. } => {
+            writeln!(io.out, "The certificate of {} is the one this computer remembers.", super::node_label(&primary.gate))?;
+            0
+        }
         Cmd::Sessions { revoke } => sessions(primary, revoke.as_deref(), io).await?,
         Cmd::LogoutAll => logout_all(primary, io).await?,
         Cmd::Forward(args) => return Ok(Outcome { code: 0, forward: Some(with_issuer(args, &primary.gate)) }),
@@ -877,11 +1127,21 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
     };
     // A person who signs in only with the company account has no password to give: the live session
     // of this machine is the proof (enterprise sign-in §3, ruling 8). Anyone else re-enters it.
-    if company_only(&primary).await {
+    let methods = sign_in_methods(&primary).await;
+    let check_at_pairing = methods["signal_pairing_password"].as_bool() == Some(true);
+    let company_only = methods["password"].as_bool() == Some(false) && methods["company"].is_object();
+    let mut request = json!({ "chat_kind": SIGNAL_KIND });
+    if company_only {
         writeln!(io.out, "Your company sign-in is live on this machine, so no password is asked.")?;
     } else {
         let password = prompt(io.out, io.input, &format!("Password for {username} (to bind Signal {identity} to it): "), true, io.tty)?;
-        if let Err(text) = primary.sign_in(&username, &password).await? {
+        if check_at_pairing {
+            if super::plain_to_another_machine(&primary.gate) {
+                writeln!(io.out, "{}", https_only_line(&primary.primary_name(), &primary.gate))?;
+                return Ok(Outcome::done(1));
+            }
+            request["password"] = Value::String(password);
+        } else if let Err(text) = primary.sign_in(&username, &password).await? {
             writeln!(io.out, "{text}")?;
             return Ok(Outcome::done(1));
         }
@@ -892,11 +1152,16 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
         writeln!(io.out, "This machine has no node service key (RAGON_API_KEY or ~/.config/dreamference/service-key), so it cannot redeem a binding: `ragon-admin node service-key` makes one on the primary.")?;
         return Ok(Outcome::done(1));
     };
-    let response = primary.authed_json(reqwest::Method::POST, "/ragon/v1/bindings", Some(json!({ "chat_kind": SIGNAL_KIND }))).await?;
+    let response = primary.authed_json(reqwest::Method::POST, "/ragon/v1/bindings", Some(request)).await?;
     let status = response.status();
     let doc: Value = response.json().await.unwrap_or(Value::Null);
     let Some(code) = doc.get("code").and_then(Value::as_str).filter(|_| status.is_success()) else {
-        writeln!(io.out, "Could not get a pairing code: {} answered {}.", primary.primary_name(), status.as_u16())?;
+        let detail = check_at_pairing.then(|| doc["error"]["message"].as_str()).flatten();
+        if let Some(detail) = detail {
+            writeln!(io.out, "Could not get a pairing code: {detail}")?;
+        } else {
+            writeln!(io.out, "Could not get a pairing code: {} answered {}.", primary.primary_name(), status.as_u16())?;
+        }
         return Ok(Outcome::done(1));
     };
     // The private file first: a file that cannot be made private never costs a redeemed key.
@@ -921,15 +1186,14 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
     Ok(Outcome::done(0))
 }
 
-/// Whether the signed-in account has no local password and a company link: the node says so under
-/// `GET /ragon/v1/users/me/sign-in-methods`. An older node, any error or a password holder is `false`.
-async fn company_only(primary: &Primary) -> bool {
-    let Ok(response) = primary.authed(reqwest::Method::GET, "/ragon/v1/users/me/sign-in-methods").await else { return false };
+/// The signed-in account's methods and Signal pairing capability, if the primary reports them.
+#[cfg(any(unix, windows))]
+async fn sign_in_methods(primary: &Primary) -> Value {
+    let Ok(response) = primary.authed(reqwest::Method::GET, "/ragon/v1/users/me/sign-in-methods").await else { return Value::Null };
     if !response.status().is_success() {
-        return false;
+        return Value::Null;
     }
-    let Ok(doc) = response.json::<Value>().await else { return false };
-    doc.get("password").and_then(Value::as_bool) == Some(false) && doc.get("company").is_some_and(Value::is_object)
+    response.json().await.unwrap_or(Value::Null)
 }
 
 /// Creates FILE for a secret, refusing one that exists: mode `0600` on Unix. On Windows the create
@@ -1067,6 +1331,7 @@ pub fn https_only_line(primary: &str, gate: &str) -> String {
 /// What `ragon pair <kind>` says against a node without accounts: the 0.9.7 way to pair.
 pub fn no_accounts_pair_line(kind: &str) -> String {
     match kind {
+        "wecom" => "This node has no accounts. Run `ragon chat wecom add <userid>` on the machine running the bridge.".to_string(),
         "matrix" => "This node has no accounts, so Matrix needs no pairing: the accounts `ragon-admin matrix add-user` makes can talk to the bot.".to_string(),
         _ => format!("This node has no accounts, so {kind} pairs as before: run `ragon chat {kind} pair` on the machine the bridge runs on and send the bot the /pair line it prints."),
     }
@@ -1129,7 +1394,12 @@ pub async fn run_pair_for_platform(
             return Ok(Outcome::done(2));
         }
     }
-    let kinds = ragon_chat::bindings::KINDS;
+    let wecom = profile.is_some_and(|home| {
+        ragon_chat::cli::messenger_groups_enabled(&home.join(".config/dreamference/config.toml"))
+    });
+    let kinds: Vec<_> = ragon_chat::bindings::KINDS.into_iter()
+        .filter(|kind| *kind != "wecom" || wecom)
+        .collect();
     let kind = match args {
         [kind] if kinds.contains(&kind.as_str()) => kind.as_str(),
         _ => {

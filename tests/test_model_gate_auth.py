@@ -3,17 +3,24 @@
 import asyncio
 import json
 import threading
+import time
+import types
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
+from dreamference.vllm_server import model_gate_auth
+from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_auth import (
     CACHE_TTL_S,
     INVALID_BODY,
     ModelGateAuth,
 )
+from dreamference.vllm_server.model_gate_compat import ModelGateCompat
+from dreamference.vllm_server.model_gate_managed import BUNDLE_PATH
 from dreamference.vllm_server.model_gate_service import ModelGateService
 
 PASSWORD = "pw-alice-1"
@@ -66,7 +73,8 @@ def live(tmp_path, monkeypatch):
     engine = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
     threading.Thread(target=engine.serve_forever, daemon=True).start()
     store = AccountsStore(tmp_path / "a" / "accounts.db", primary_name="box", audit_sink=[].append)
-    accounts = AccountsService.server(AccountsService.build(store), port=0)
+    oauth = AccountsService.build(store)
+    accounts = AccountsService.server(oauth, port=0)
     threading.Thread(target=accounts.serve_forever, daemon=True).start()
     state = tmp_path / "gate"
     state.mkdir()
@@ -80,7 +88,14 @@ def live(tmp_path, monkeypatch):
     port = loop.run_until_complete(service.start())
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
-    yield {"port": port, "state": state, "store": store, "service": service, "lines": lines}
+    yield {
+        "port": port,
+        "state": state,
+        "store": store,
+        "oauth": oauth,
+        "service": service,
+        "lines": lines,
+    }
     Engine.release.set()
     loop.call_soon_threadsafe(service.server.close)
     loop.call_soon_threadsafe(loop.stop)
@@ -139,6 +154,72 @@ def assert_invalid(result):
     assert status == 401
     assert body == INVALID_BYTES
     assert headers["WWW-Authenticate"] == 'Bearer realm="ragon"'
+
+
+def managed_config(live):
+    tokens = sign_in(live)
+    user_id = live["store"].user_by_name("t-alice")["user_id"]
+    directory = live["state"] / "managed-config"
+    directory.mkdir()
+    contents = "check_for_update_on_startup = false\n"
+    (directory / f"{user_id}.toml").write_text(contents, encoding="utf-8", newline="\n")
+    return {"Authorization": f"Bearer {tokens['access_token']}"}, user_id, contents
+
+
+def set_remote_sessions(live, monkeypatch, enabled):
+    """Stages the switch from the primary's own configuration; the node settings say the reverse."""
+    home = live["state"].parent / "codex-home"
+    home.mkdir(exist_ok=True)
+    if enabled is not None:
+        (home / "config.toml").write_text(f"[features]\nremote_sessions = {json.dumps(enabled)}\n")
+    settings = Path.home() / ".config" / "dreamference" / "config.toml"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(f"[features]\nremote_sessions = {json.dumps(not enabled)}\n")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr("dreamference.vllm_server.model_gate.GATE_DIR", live["state"])
+    ModelGate.write_auth_settings()
+    ModelGate.write_remote_session_features()
+
+
+def test_managed_config_bundle_is_scoped_to_the_signed_in_account(live, monkeypatch):
+    bearer, user_id, contents = managed_config(live)
+    set_remote_sessions(live, monkeypatch, True)
+
+    status, payload, headers = call(live, bearer, path=BUNDLE_PATH, method="GET")
+    assert status == 200
+    expected = {"id": user_id, "name": "Managed configuration", "contents": contents}
+    assert json.loads(payload) == {"config_toml": {"enterprise_managed": [expected]}}
+    assert headers["Cache-Control"] == "private, no-store"
+
+    live["store"].create_user("t-unmanaged", PASSWORD)
+    login_status, _, tokens = live["oauth"].password_grant(
+        {"username": "t-unmanaged", "password": PASSWORD, "client_id": "c"},
+    )
+    assert login_status == 200
+    unmanaged = {"Authorization": f"Bearer {tokens['access_token']}"}
+    status, payload, _ = call(live, unmanaged, path=BUNDLE_PATH, method="GET")
+    assert (status, json.loads(payload)) == (200, {})
+    assert_invalid(
+        call(
+            live,
+            {**unmanaged, "ChatGPT-Account-ID": user_id},
+            path=BUNDLE_PATH,
+            method="GET",
+        )
+    )
+    key = live["store"].mint_key("t-alice")
+    assert_invalid(call(live, {"api-key": key}, path=BUNDLE_PATH, method="GET"))
+    assert_invalid(call(live, path=BUNDLE_PATH, method="GET"))
+    assert Engine.seen == []
+
+
+def test_managed_config_bundle_is_off_by_default_and_when_disabled(live, monkeypatch):
+    bearer, _, _ = managed_config(live)
+    expected = ModelGateCompat.backend(BUNDLE_PATH)
+    for enabled in (None, False):
+        set_remote_sessions(live, monkeypatch, enabled)
+        status, payload, _ = call(live, bearer, path=BUNDLE_PATH, method="GET")
+        assert (status, json.loads(payload)) == expected
 
 
 @pytest.mark.parametrize("mode", [False, True])
@@ -281,6 +362,16 @@ def test_the_cache_is_keyed_by_the_hash_and_lasts_sixty_seconds(live):
     (digest,) = auth.cache
     assert len(digest) == 64
     assert tokens["access_token"] not in digest
+
+
+def test_a_cached_token_ends_when_it_expires(live, monkeypatch):
+    """The gate's minute never makes a token live longer than the token says itself."""
+    token = {"Authorization": f"Bearer {sign_in(live)['access_token']}"}
+    key = {"Authorization": f"Bearer {live['store'].mint_key('t-alice', 'work')}"}
+    assert [call(live, each)[0] for each in (token, key, token)] == [200, 200, 200]
+    clock = types.SimpleNamespace(monotonic=time.monotonic, time=lambda: time.time() + 30 * 86400)
+    monkeypatch.setattr(model_gate_auth, "time", clock)
+    assert [call(live, each)[0] for each in (token, key, token)] == [401, 200, 401]
 
 
 def test_a_revocation_in_the_middle_of_a_response_lets_it_finish(live):

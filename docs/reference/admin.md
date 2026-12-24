@@ -135,6 +135,8 @@ Launch the local model server optimized for DGX Spark unified memory.
 | `--port` | Port for the model server's /v1 API. |
 | `--engine` | Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`). One of: `ragon`, `sglang`. |
 | `--no-gate` | Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests. |
+| `--max-context` | Context length in tokens for this start, below the recipe's (the retry after a memory-short start) |
+| `--no-draft` | Start without the speculative drafter (the retry after a memory-short start) |
 | `--quantization` | Quantization method (int8, fp8, awq) |
 | `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b) |
 | `--num-speculative-tokens` | Number of speculative tokens to propose. |
@@ -184,6 +186,15 @@ Tail the model server Docker container logs.
 |---|---|
 | `target` | server: model server container logs. mcp: the agent's MCP server lifecycle, read from ~/.ragon/logs_2.sqlite, or $CODEX_HOME (the TUI logs there, not to a file) One of: `server`, `mcp`. |
 | `--port` | Port of the server to tail logs for. |
+
+### `ragon-admin diag`
+
+Write a support bundle on this machine: versions, host checks, settings and logs, with secrets removed. Nothing is sent.
+
+| Option | Description |
+|---|---|
+| `--out` | File to write, new (default: ~/.local/state/dreamference/diag/ragon-diag-<UTC>.tar.gz) |
+| `--content-record` | Also add this record of `ragon content-debug`: what you asked and the answers, as text. Give it once for each record. Without it the bundle has none. |
 
 ### `ragon-admin codex`
 
@@ -304,6 +315,10 @@ Remove the Night Shift timer.
 #### `ragon-admin night status`
 
 Show the timer, the window and the queue of every repository.
+
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
 
 #### `ragon-admin night run`
 
@@ -987,6 +1002,42 @@ Show, pin (<node id>) or take (--self) the authentication primary.
 |---|---|
 | `--secondary` | A secondary's node id (repeat); advertised nodes are used when none is named. |
 
+#### `ragon-admin node become-primary`
+
+Turn a node whose primary is gone into a fresh primary with no accounts or nodes.
+
+| Option | Description |
+|---|---|
+| `--name` | The cluster's name (default: the name this node's cluster had) |
+| `--yes` | Do not ask; needed without a terminal. |
+
+#### `ragon-admin node join`
+
+Make this machine a node of another cluster; its own accounts are archived.
+
+| Option | Description |
+|---|---|
+| `address` | The primary's name or address (default: choose from a list) |
+| `--yes` | Archive this machine's accounts without asking. |
+
+#### `ragon-admin node archive`
+
+List or export the accounts and folders this machine archived.
+
+#### `ragon-admin node archive list`
+
+Show every archive on this machine.
+
+#### `ragon-admin node archive export`
+
+Write an archive's users and folders into one file.
+
+| Option | Description |
+|---|---|
+| `archive_id` | The archive (default: the only one) |
+| `--out` | The file (default: ragon-archive-<id>.tar.gz here) |
+| `--without-homes` | Leave out the home folders of further accounts, which only root can read. |
+
 #### `ragon-admin node emergency-code`
 
 Make a one-time code for this secondary's emergency page (run with sudo at the node).
@@ -1042,12 +1093,14 @@ Pair with another node over SSH, once, so it can be managed from here.
 
 #### `ragon-admin node remove`
 
-Unpair a node: remove the key on both sides.
+Remove a node: revoke its certificate and delete the cluster's secrets on it.
 
 | Option | Description |
 |---|---|
 | `name` | The paired node. |
 | `--wipe` | Also delete the node's Ragon data. |
+| `--local-only` | Finish cleanup on this primary after verifying the secondary's pairing key is gone. |
+| `--yes` | Do not ask; needed without a terminal. |
 
 #### `ragon-admin node set`
 
@@ -1201,6 +1254,48 @@ Set up new DGX Sparks from this one: install Ragon, the root half, the model, pa
 #### `ragon-admin node prepare`
 
 (Run with sudo) the root steps of a node install, for the user who ran sudo, and nothing else.
+
+#### `ragon-admin node certificates`
+
+Show the cluster's certificates and how long they last.
+
+| Option | Description |
+|---|---|
+| `--renew` | (On the primary) issue or renew what is due. |
+| `--replace-primary` | (On the primary) revoke its certificate and make a new one, for a copied key. |
+
+#### `ragon-admin node door`
+
+Show the cluster's door: its name, port 443 and the old model port.
+
+| Option | Description |
+|---|---|
+| `--install` | (On the primary) open the door; asks for sudo once, and restarts one it finds. |
+| `--remove` | Close the door and free port 443; asks for sudo. |
+| `--close-model-port` | (On the primary) answer other machines at the door only, once every client uses it. |
+| `--name` | (On the primary) give the cluster this name, for example office, and open the door. |
+| `--yes` | Never wait for a password. |
+
+#### `ragon-admin node wait`
+
+Make this machine a node that waits for a primary: it serves nothing until paired.
+
+#### `ragon-admin node upgrade`
+
+Settle what this machine is after an update, or take a node into the cluster.
+
+| Option | Description |
+|---|---|
+| `name` | (On the primary) a node paired before 0.9.12: from now on it accepts only this one. |
+| `--notice` | Only say what the update changed and what is left. |
+
+#### `ragon-admin node check`
+
+(On the primary) find the paired nodes, test those that are due, and show their state.
+
+| Option | Description |
+|---|---|
+| `--send-model` | Copy this primary's model to one node and start it there instead. |
 
 #### `ragon-admin node job-exec`
 
@@ -1420,11 +1515,11 @@ Set up, check or remove the Advisor (two-box larger model).
 
 #### `ragon-admin advisor setup`
 
-Measure the link, fetch this box's half of the model, switch to text-only.
+Measure the link, download the model (every box keeps all its weight files), switch to text-only. Needs the Advisor's engine program, which releases do not include yet: without it, setup says so and changes nothing.
 
 | Option | Description |
 |---|---|
-| `--half` | Which half of the model this box fetches (0 or 1) One of: `0`, `1`. |
+| `--half` | Which half of the model this box runs (0 or 1) One of: `0`, `1`. |
 | `--peer` | The other advisor box. |
 | `--keep-desktop` | Do not switch the box to text-only. |
 
@@ -1685,7 +1780,7 @@ Set up (or update) the control plane here, the box over SSH, the tunnel, and thi
 | `--yes` | Do not ask; never wait for a sudo password. |
 | `--ssh` | Your SSH Host alias for the box, when `ssh <dns_name>` itself does not log in (remembered; never an address) |
 | `--ca-scope` | The domain the node's new CA may sign under (default: the parent of the box's name) |
-| `--narrow-ca` | Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again. |
+| `--narrow-ca` | Remake a wide (pre-0.9.11) CA, or one that does not name its curve, constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again. |
 | `--box-only` | Deploy the box and stop: nothing runs on this node (no container, tunnel or sudo) |
 
 #### `ragon-admin remote status`
@@ -1791,6 +1886,44 @@ Launch Web Canvas UI interactive pair-programming pane.
 
 The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10).
 
+#### `ragon-admin web public setup`
+
+Set up the relay box's half of the page over your own SSH.
+
+| Option | Description |
+|---|---|
+| `--name` | The page's public name. |
+| `--box` | The box's DNS name (the one of `remote setup` by default) |
+| `--ssh` | The SSH destination that logs in on the box. |
+| `--no-box-log` | Keep no connection log on the box. |
+| `--yes` | Do not ask before starting. |
+
+#### `ragon-admin web public remove`
+
+Take the page's route off the relay box.
+
+| Option | Description |
+|---|---|
+| `--yes` | Do not ask before starting. |
+| `--box-gone` | The box no longer exists: forget its route here. |
+
+#### `ragon-admin web public enable`
+
+Put the page on the internet (asks for a typed confirmation first).
+
+| Option | Description |
+|---|---|
+| `--name` | The page's public name (the one of the route by default) |
+| `--staging` | Try it with the authority's staging service, whose certificates browsers refuse. |
+
+#### `ragon-admin web public disable`
+
+Turn the page off: stop its route and end every internet session.
+
+| Option | Description |
+|---|---|
+| `--forget` | Delete the page's certificate and key too. |
+
 #### `ragon-admin web public schedule-renewal`
 
 Arm the renewal timer for the running public page.
@@ -1818,6 +1951,37 @@ Lift an account's internet bar.
 | Option | Description |
 |---|---|
 | `user` | The account name. |
+
+#### `ragon-admin web public name`
+
+A name under the project's domain (off by default: `[features] public_names`).
+
+#### `ragon-admin web public name claim`
+
+Claim a name for the relay box; names are public.
+
+| Option | Description |
+|---|---|
+| `name` | 3 to 32 letters, digits and hyphens. |
+| `--address` | The relay box's public IP address. |
+| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+
+#### `ragon-admin web public name update`
+
+Tell the name service the relay box's new address.
+
+| Option | Description |
+|---|---|
+| `--address` | The relay box's public IP address. |
+| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+
+#### `ragon-admin web public name release`
+
+Give the name back, or give up a claim that was never answered.
+
+| Option | Description |
+|---|---|
+| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
 
 ### `ragon-admin cloud`
 
@@ -1853,6 +2017,15 @@ Claim waiting spooled jobs and retry held reports once.
 
 | Option | Description |
 |---|---|
+| `--json` | Emit JSON output. |
+
+#### `ragon-admin cloud image`
+
+Build the image cloud tasks run in.
+
+| Option | Description |
+|---|---|
+| `--base` | Base image instead of Ubuntu 24.04. |
 | `--json` | Emit JSON output. |
 
 #### `ragon-admin cloud environments`

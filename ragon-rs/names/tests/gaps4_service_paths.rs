@@ -137,17 +137,17 @@ fn get_on_another_route_is_refused_as_a_method_error_and_counts_against_the_addr
 }
 
 #[test]
-fn the_subject_cap_answers_busy_and_a_known_subject_still_passes() {
+fn at_the_subject_cap_a_post_is_busy_and_health_still_answers() {
     let mut cfg = Config::new("names.test");
-    cfg.limits.max_subjects = 1;
+    cfg.limits.max_subjects = 1; // the one slot is kept for request logs
     let mut s = Service::new(cfg, Store::in_memory(), MemoryZone::new());
-    let health = |s: &mut Service<MemoryZone>, n: u8| {
-        s.handle(&Request { method: "GET".into(), path: "/v1/health".into(), body: String::new(), peer: peer(n) }, NOW)
-    };
-    assert_eq!(health(&mut s, 1).status, 200);
-    let r = health(&mut s, 2);
+    for n in [1, 2, 1] {
+        assert_eq!(s.handle(&Request { method: "GET".into(), path: "/v1/health".into(), body: String::new(), peer: peer(n) }, NOW).status, 200);
+        assert_eq!(s.counter_subjects(), 1);
+    }
+    let r = post(&mut s, 2, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
     assert_eq!((r.status, code(&r).as_str()), (503, "busy"));
-    assert_eq!(health(&mut s, 1).status, 200);
+    assert!(s.store.is_empty());
 }
 
 #[test]

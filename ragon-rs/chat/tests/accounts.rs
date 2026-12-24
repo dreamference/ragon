@@ -32,6 +32,8 @@ use tokio::sync::mpsc;
 struct Link {
     requests: Arc<Mutex<Vec<String>>>,
     closed: Arc<Mutex<bool>>,
+    /// The hub's answers to the server's requests on this link: `(request id, result)`.
+    responses: Arc<Mutex<Vec<(Value, Value)>>>,
 }
 
 type Reply = Arc<dyn Fn(&str) -> Result<Value, String> + Send + Sync>;
@@ -62,6 +64,11 @@ fn serve_link(link: &Link, reply: Reply) -> AgentHandle {
                         json!({})
                     };
                     let _ = to.send(Ok(answer));
+                }
+                AgentCommand::Respond { id, result } => link.responses.lock().unwrap().push((id, result)),
+                AgentCommand::WebRequest { method, path, reply: to, .. } => {
+                    link.requests.lock().unwrap().push(format!("{method} {path}"));
+                    let _ = to.send(Ok(json!({})));
                 }
                 _ => {}
             }
@@ -281,4 +288,84 @@ async fn revoking_a_session_removes_the_binding_and_closes_its_link() {
     pause(300).await;
     assert_eq!(rig.links.lock().unwrap().len(), before, "no link is started for the unbound chat");
     assert!(notices(&all(&mut rig.telegram)).iter().any(|n| n.contains("Revoked")));
+}
+
+/// A desk task from the phone is the home owner's: another account's chat, an unbound chat and a
+/// node whose owner is unknown start nothing on any link; the owner's chat reaches `ragon web`.
+#[tokio::test]
+async fn a_desk_task_is_started_only_from_the_owners_chat() {
+    let mut rig = rig("desk", Some("ada"), &BOUND, ok_script(), |config| config.settings.desk_work = true);
+    for chat in ["matrix:!b:x", "matrix:!c:x"] {
+        rig.inbound.send(text(chat, "/desk summarise notes.docx")).unwrap();
+    }
+    pause(400).await;
+    let refused = notices(&all(&mut rig.matrix));
+    assert_eq!(refused.iter().filter(|n| n.contains("for the owner of this machine's account")).count(), 2, "{refused:?}");
+    let started = |link: &Link| link.requests.lock().unwrap().iter().any(|m| m == "thread/start");
+    assert!(!started(&rig.owner_link), "the owner's link stays out of it");
+    assert!(rig.link("key-bob").is_none_or(|link| !started(&link)), "so does the other account's own");
+    rig.inbound.send(text("matrix:!a:x", "/desk summarise notes.docx")).unwrap();
+    pause(400).await;
+    assert!(started(&rig.link("key-ada").expect("the owner's chat has its link")));
+    // The owner is unknown: no chat is the owner's.
+    let mut unknown = rig_unknown();
+    unknown.inbound.send(text("matrix:!a:x", "/desk summarise notes.docx")).unwrap();
+    pause(400).await;
+    assert!(notices(&all(&mut unknown.matrix)).iter().any(|n| n.contains("for the owner of this machine's account")));
+    assert!(!started(&unknown.owner_link) && unknown.link("key-ada").is_none_or(|link| !started(&link)));
+}
+
+fn rig_unknown() -> Rig {
+    rig("desk-unknown", None, &BOUND, ok_script(), |config| config.settings.desk_work = true)
+}
+
+/// Asks for a delete on `initial-key`'s running turn and returns the question's id.
+async fn ask_delete(rig: &mut Rig) -> String {
+    rig.inbound.send(text("telegram:7", "remove the daily check")).unwrap();
+    pause(300).await;
+    let call = json!({ "threadId": "th1", "turnId": "tu1", "namespace": "codex_app", "tool": "automation_update", "arguments": { "mode": "delete", "id": "daily" } });
+    rig.events.send(json!({ "id": 41, "method": "item/tool/call", "params": call })).unwrap();
+    pause(200).await;
+    all(&mut rig.telegram)
+        .into_iter()
+        .find_map(|out| if let Outbound::Approval { id, .. } = out { Some(id) } else { None })
+        .expect("the delete is asked first")
+}
+
+/// The account behind a chat can change while a question is open. The YES then writes nothing on
+/// either account, and the call is answered on the link that made it (#513).
+#[tokio::test]
+async fn a_yes_after_the_chat_was_paired_again_changes_nothing_on_either_account() {
+    let bound = [("telegram:7", "account-one", "initial-key", "telegram:7")];
+    let mut rig = rig("repair-tool", Some("account-one"), &bound, ok_script(), |_| {});
+    let approval = ask_delete(&mut rig).await;
+    let mut bindings = Bindings::load(&rig.dir);
+    bindings.bind("telegram", "7", Binding { username: "account-two".into(), key: "replacement-key".into(), chat: "telegram:7".into() });
+    bindings.save(&rig.dir).unwrap();
+    rig.inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice: 0 }).unwrap();
+    pause(300).await;
+    for (key, link) in rig.links.lock().unwrap().iter() {
+        let requests = link.requests.lock().unwrap();
+        assert!(!requests.iter().any(|request| request.starts_with("DELETE")), "{key}: {requests:?}");
+    }
+    let answers = rig.link("initial-key").unwrap().responses.lock().unwrap().clone();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!((&answers[0].0, &answers[0].1["success"]), (&json!(41), &json!(false)));
+    if let Some(new) = rig.link("replacement-key") {
+        assert!(new.responses.lock().unwrap().is_empty(), "the new account's link answered another link's request");
+    }
+}
+
+/// The same question with the pairing untouched is carried out on the link that asked.
+#[tokio::test]
+async fn a_yes_on_the_same_pairing_is_carried_out_on_the_link_that_asked() {
+    let bound = [("telegram:7", "account-one", "initial-key", "telegram:7")];
+    let mut rig = rig("same-tool", Some("account-one"), &bound, ok_script(), |_| {});
+    let approval = ask_delete(&mut rig).await;
+    rig.inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice: 0 }).unwrap();
+    pause(300).await;
+    let link = rig.link("initial-key").unwrap();
+    assert!(link.requests.lock().unwrap().iter().any(|request| request == "DELETE /api/automations/daily"));
+    let answers = link.responses.lock().unwrap().clone();
+    assert_eq!((answers.len(), &answers[0].1["success"]), (1, &json!(true)));
 }

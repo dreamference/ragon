@@ -6,16 +6,20 @@ home folder.
 Below: no real `docker` command that changes something, no sudo and no systemd unit.
 """
 
+import atexit
 import contextlib
+import functools
 import ipaddress
 import os
 import re
 import shutil
+import socket
 import socketserver
+import stat
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from weakref import WeakKeyDictionary
@@ -201,6 +205,13 @@ def _no_passwordless_sudo(monkeypatch):
     from dreamference.vllm_server import HostSafetySetup
 
     monkeypatch.setattr(HostSafetySetup, "passwordless_sudo", classmethod(lambda cls: False))
+
+    from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
+
+    def no_helper(cls, *arguments, request=None):
+        raise ClusterAuthorityError("no root helper in tests")
+
+    monkeypatch.setattr(ClusterAuthority, "_ask", classmethod(no_helper))
     monkeypatch.setattr(
         HostSafetySetup, "helper_works", classmethod(lambda cls: False), raising=False
     )
@@ -439,6 +450,7 @@ def _refuse_real_docker(monkeypatch, request):
             program = (
                 argv[0] if isinstance(argv, (list, tuple)) and argv else str(argv).split(" ")[0]
             )
+            args, kwargs = _windows_call(program, args, kwargs)
             _check_overlay_docker_daemon(request, program, argv, kwargs.get("env"))
             _check_night_systemd_docker_daemon(request, program, argv, kwargs.get("env"))
             if (
@@ -451,6 +463,7 @@ def _refuse_real_docker(monkeypatch, request):
                 and not _throwaway_sshd(request, argv)
                 and not _throwaway_remote(request, argv)
                 and not _throwaway_update_container(request, argv)
+                and not _throwaway_matrix(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -458,9 +471,19 @@ def _refuse_real_docker(monkeypatch, request):
             # `server start` stops the code index's scopes before its host-safety pre-flight
             # (specs/DREAMFERENCE_RAGON_CODE_INDEX.md §9.2): a test must never stop, freeze or
             # start a unit of the user's own systemd.
-            if Path(str(program)).name in ("systemctl", "systemd-run") and _changes_systemd(argv):
+            if (
+                Path(str(program)).name in ("systemctl", "systemd-run")
+                and _changes_systemd(argv)
+                and not _throwaway_user_manager(request, argv)
+            ):
                 raise AssertionError(
                     f"a test tried to run a real systemd command: {argv!r}; mock it"
+                )
+            # On a Mac the page's units carry the product's own labels: a test would load, or stop,
+            # the agents of the user who runs it.
+            if Path(str(program)).name == "launchctl" and _changes_launchd(argv):
+                raise AssertionError(
+                    f"a test tried to run a real launchd command: {argv!r}; mock it"
                 )
             # Provisioning (specs/DREAMFERENCE_RAGON_FLEET.md §14): no test may reach another
             # machine or become root.
@@ -550,12 +573,14 @@ THROWAWAY_FORGE_PREFIX: str = "ragon-forge-test-"
 UPDATE_CONTAINER_MARK: str = "update_container"
 
 
-UPDATE_CONTAINER_TESTS: frozenset[str] = frozenset(
-    {
-        "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration",
-        "test_the_same_scenario_notices_a_build_that_skips_the_night_migration",
-    }
-)
+UPDATE_CONTAINER_BINARIES: dict[str, str] = {
+    "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration": (
+        "RAGON_E2E_UPDATE_BIN"
+    ),
+    "test_the_same_scenario_notices_a_build_that_skips_the_night_migration": (
+        "RAGON_E2E_UPDATE_BIN_NO_MIGRATION"
+    ),
+}
 
 
 def _throwaway_update_container(request, argv) -> bool:
@@ -567,27 +592,24 @@ def _throwaway_update_container(request, argv) -> bool:
     """
     if not request.node.get_closest_marker(UPDATE_CONTAINER_MARK):
         return False
-    if getattr(request.node, "originalname", None) not in UPDATE_CONTAINER_TESTS:
-        return False
-    if not isinstance(argv, (list, tuple)):
+    binary_env = UPDATE_CONTAINER_BINARIES.get(getattr(request.node, "originalname", None))
+    binary = os.environ.get(binary_env) if binary_env else None
+    image = os.environ.get("RAGON_E2E_NODE_IMAGE")
+    scratch = request.node.funcargs.get("tmp_path")
+    if not (binary and image and isinstance(scratch, Path) and isinstance(argv, (list, tuple))):
         return False
     words = [str(w) for w in argv]
-    binaries = {
-        os.environ.get("RAGON_E2E_UPDATE_BIN"),
-        os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION"),
-    } - {None, ""}
-    image = os.environ.get("RAGON_E2E_NODE_IMAGE")
-    if len(words) != 17 or not image or Path(words[0]).name != "docker":
+    if len(words) != 17 or Path(words[0]).name != "docker" or image.startswith("-"):
         return False
-    fixture, binary = words[11], words[13]
+    fixture = scratch.resolve() / "fixture"
     return (
         words[1:7] == ["run", "--rm", "--pull=never", "--network", "none", "--platform"]
         and words[7] in ("linux/amd64", "linux/arm64")
         and words[8:11] == ["--add-host", "api.github.com:127.0.0.1", "-v"]
-        and fixture.endswith("/fixture:/fixture:ro")
+        and words[11] == f"{fixture}:/fixture:ro"
+        and not fixture.is_symlink()
         and words[12] == "-v"
-        and binary.endswith(":/ragon-under-test:ro")
-        and binary[: -len(":/ragon-under-test:ro")] in binaries
+        and words[13] == f"{Path(binary).resolve()}:/ragon-under-test:ro"
         and words[14:] == [image, "sh", "/fixture/scenario.sh"]
     )
 
@@ -606,8 +628,82 @@ def _throwaway_forge(request, argv) -> bool:
 # The throwaway Keycloak of tests/test_accounts_enterprise_keycloak.py: a test marked
 # `keycloak_container`, run only when RAGON_KEYCLOAK_CONTAINER_TESTS=1, may start, remove and exec into
 # containers (and make networks) of its own name, never pulling.
+MATRIX_CONTAINER_MARK: str = "matrix_container"
+THROWAWAY_MATRIX_PREFIX: str = "ragon-matrix-live-"
 KEYCLOAK_CONTAINER_MARK: str = "keycloak_container"
 THROWAWAY_KEYCLOAK_PREFIX: str = "ragon-keycloak-test-"
+
+
+_MATRIX_CONTAINER = pytest.StashKey[tuple[str, int]]()
+
+
+@pytest.fixture
+def matrix_container(request):
+    """Allocate this test's container name and loopback port for the Docker guard."""
+    import secrets
+    import socket
+    from ipaddress import IPv4Address
+
+    with socket.socket() as probe:
+        probe.bind((str(IPv4Address(socket.INADDR_LOOPBACK)), 0))
+        port = probe.getsockname()[1]
+    container = (THROWAWAY_MATRIX_PREFIX + secrets.token_hex(8), port)
+    request.node.stash[_MATRIX_CONTAINER] = container
+    return container
+
+
+def _throwaway_matrix(request, argv) -> bool:
+    """Allow only the fixture's single-container commands, checked independently of run_command."""
+    from ipaddress import IPv4Address
+    from socket import INADDR_LOOPBACK
+
+    from dreamference.chat import matrix_homeserver as mh
+    from dreamference.config.container_log_options import ContainerLogOptions
+
+    scope = request.node.stash.get(_MATRIX_CONTAINER, None)
+    if os.environ.get("RAGON_MATRIX_LIVE") != "1" or scope is None:
+        return False
+    if not request.node.get_closest_marker(MATRIX_CONTAINER_MARK):
+        return False
+    if not isinstance(argv, (list, tuple)):
+        return False
+    name, port = scope
+    words = list(argv)
+    if words == ["docker", "rm", "-f", name]:
+        return True
+    return words == [
+        "docker",
+        "run",
+        "-d",
+        *ContainerLogOptions.args("matrix"),
+        "--name",
+        name,
+        f"--memory={mh.MEMORY_LIMIT}",
+        f"--memory-swap={mh.MEMORY_LIMIT}",
+        "--stop-timeout",
+        "600",
+        "-e",
+        "TUWUNEL_SERVER_NAME=matrix.test",
+        "-e",
+        "TUWUNEL_DATABASE_PATH=/var/lib/tuwunel",
+        "-e",
+        f"TUWUNEL_ADDRESS={IPv4Address(0)}",
+        "-e",
+        f"TUWUNEL_PORT={mh.MATRIX_PORT}",
+        "-e",
+        "TUWUNEL_ALLOW_FEDERATION=false",
+        "-e",
+        "TUWUNEL_ALLOW_REGISTRATION=true",
+        "-e",
+        "TUWUNEL_TRUSTED_SERVERS=[]",
+        "-e",
+        "TUWUNEL_URL_PREVIEW_DOMAIN_EXPLICIT_ALLOWLIST=[]",
+        "-e",
+        mh.TOKEN_ENV,
+        "-p",
+        f"{IPv4Address(INADDR_LOOPBACK)}:{port}:{mh.MATRIX_PORT}",
+        mh.MATRIX_IMAGE,
+    ]
 
 
 def _throwaway_keycloak(request, argv) -> bool:
@@ -906,7 +1002,8 @@ def _night_systemd_check_run_kv(
     if opt in ("-v", "--volume"):
         return _night_systemd_allowed_volume(lease, val)
     fixed_values = {
-        "--cap-add": ("SYS_ADMIN",),
+        # NET_ADMIN: the network is always `none`, so it can only make interfaces inside.
+        "--cap-add": ("SYS_ADMIN", "NET_ADMIN"),
         "--security-opt": ("apparmor=unconfined", "no-new-privileges"),
     }
     return val in fixed_values[opt] if opt in fixed_values else bool(val)
@@ -2128,8 +2225,68 @@ def _installed_binary(program) -> str:
     return ""
 
 
+@pytest.fixture(scope="session")
+def built_example(tmp_path_factory) -> Callable[[str], str]:
+    """Copies a Rust test example out of the build's target directory and returns the copy's path.
+
+    The release build makes its examples in `~/.cache/dreamference/ragon-codex/target`, one of
+    INSTALLED_BINARY_DIRS, where no unmarked test may start a program. An example is not the
+    installed ragon, and the `installed_binary` mark would also lift the ban on the network.
+    """
+
+    @functools.cache
+    def staged(binary: str) -> str:
+        folder = tmp_path_factory.mktemp("built-example")
+        return str(shutil.copy2(binary, folder / Path(binary).name))
+
+    return staged
+
+
 # The model server's public port and the engine's behind the gate (vllm_server/model_gate.py).
 MODEL_SERVER_PORTS: tuple = (8000, 18000)
+
+
+# The sign-in tests against the real accounts service (tests/test_web_signin_real.py) must also reach
+# the node from an address that is not loopback: the web server limits wrong passwords there and
+# never on loopback. A test marked `own_lan_address` may connect to the one port of a server it
+# started, at an address of this machine's own interfaces; no such packet leaves the machine.
+OWN_LAN_ADDRESS_MARK: str = "own_lan_address"
+
+_OWN_LAN_ENDPOINTS: set[tuple[str, int]] = set()
+
+
+def own_lan_address() -> str | None:
+    """An IPv4 address of this machine that is not loopback, read from its interfaces (Linux)."""
+    import socket
+
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        for _, name in socket.if_nameindex():
+            try:
+                answer = fcntl.ioctl(probe, 0x8915, name.encode().ljust(256, b"\0"))  # SIOCGIFADDR
+            except OSError:
+                continue  # an interface without an IPv4 address
+            found = socket.inet_ntoa(answer[20:24])
+            if not ipaddress.ip_address(found).is_loopback:
+                return found
+    return None
+
+
+@contextlib.contextmanager
+def reach_own_lan_address(request, port: int) -> Iterator[None]:
+    """Let this marked test connect to its own server's port at `own_lan_address()`."""
+    assert request.node.get_closest_marker(OWN_LAN_ADDRESS_MARK), "mark the test own_lan_address"
+    assert port not in MODEL_SERVER_PORTS
+    host = own_lan_address()
+    assert host, "this machine has no address besides loopback"
+    _OWN_LAN_ENDPOINTS.add((host, port))
+    try:
+        yield
+    finally:
+        _OWN_LAN_ENDPOINTS.discard((host, port))
 
 
 @pytest.fixture(autouse=True)
@@ -2143,6 +2300,19 @@ def _no_release_download(monkeypatch):
     monkeypatch.setattr(ReleaseAssetDownloader, "ensure", classmethod(lambda cls, model_key: True))
     monkeypatch.setattr(ReleaseAssetDownloader, "download", classmethod(refused))
     monkeypatch.setattr(ReleaseAssetDownloader, "_fetch", classmethod(refused))
+
+
+def _registered_endpoint(request, ip, port) -> bool:
+    """A server the marked test itself started: the throwaway overlay's, or one at this machine's address."""
+    if (str(ip), port) in _OWN_LAN_ENDPOINTS:
+        return True
+    lease = _active_overlay_lease(request)
+    return (
+        lease is not None
+        and _overlay_live_enabled(request)
+        and ip == ipaddress.ip_address(lease.management_endpoint[0])
+        and port == lease.management_endpoint[1]
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -2169,14 +2339,8 @@ def _no_model_server(monkeypatch, request):
                 ip = ipaddress.ip_address(address[0].split("%")[0])
             except ValueError:
                 return  # a name: socket.connect gets resolved addresses, so this is not a connect
-            lease = _active_overlay_lease(request)
-            if (
-                lease is not None
-                and _overlay_live_enabled(request)
-                and ip == ipaddress.ip_address(lease.management_endpoint[0])
-                and port == lease.management_endpoint[1]
-            ):
-                return  # the active throwaway overlay's registered management endpoint
+            if _registered_endpoint(request, ip, port):
+                return
             if not (ip.is_loopback or ip.is_unspecified):
                 raise AssertionError(
                     f"a test tried to connect to {address!r}, off this machine; "
@@ -2226,6 +2390,36 @@ def _changes_systemd(argv) -> bool:
     return bool(verbs) and verbs[0] not in READ_ONLY_SYSTEMCTL
 
 
+# The one systemd command a test may run: tests/test_web_user_service.py starts a user manager of its
+# own, in a scope that ends with it. The words name no unit of the machine's, and the manager's
+# runtime folder is one the test made.
+USER_MANAGER_SCOPE: tuple = (
+    *("systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes", "env"),
+    *(r"XDG_RUNTIME_DIR=/tmp/rws-[A-Za-z0-9_]+", r"SYSTEMD_UNIT_PATH=/[^:]+/home/[^:]+:/[^:]+"),
+    *("/usr/lib/systemd/systemd", "--user", "--unit=basic.target", "--log-target=console"),
+)
+
+
+def _throwaway_user_manager(request, argv) -> bool:
+    import re
+
+    if request.node.path.name != "test_web_user_service.py" or not isinstance(argv, (list, tuple)):
+        return False
+    return len(argv) == len(USER_MANAGER_SCOPE) and all(
+        re.fullmatch(pattern, str(word))
+        for pattern, word in zip(USER_MANAGER_SCOPE, argv, strict=True)
+    )
+
+
+# launchctl verbs that only read.
+READ_ONLY_LAUNCHCTL: tuple = ("print", "print-disabled", "list", "managername", "version")
+
+
+def _changes_launchd(argv) -> bool:
+    words = [str(w) for w in argv[1:]] if isinstance(argv, (list, tuple)) else str(argv).split()[1:]
+    return bool(words) and words[0] not in READ_ONLY_LAUNCHCTL
+
+
 # nmcli and iw words that change something; a reading (`device status`, `connection show`,
 # `get power_save`) has none of them.
 NETWORK_CHANGING_WORDS: tuple = (
@@ -2260,6 +2454,32 @@ def _changes_something(argv) -> bool:
     if words[0] in ("image", "container", "network", "volume") and len(words) > 1:
         return words[1] not in ("inspect", "ls")
     return True
+
+
+@pytest.fixture(autouse=True)
+def _no_page_agent_of_this_mac(monkeypatch):
+    # The public page's agents of the user who runs the suite must not decide a test: launchd has
+    # none, and a call that would change something is refused by `_refuse_real_docker`.
+    from dreamference.remote.remote_public_web_launchd import ABSENT, PublicWebLaunchd
+
+    real = PublicWebLaunchd._run
+
+    def run(argv):
+        if argv[:2] == ["launchctl", "print"]:
+            import subprocess
+
+            return subprocess.CompletedProcess(argv, ABSENT, "", "no such service in tests")
+        return real(argv)
+
+    monkeypatch.setattr(PublicWebLaunchd, "_run", staticmethod(run))
+
+
+@pytest.fixture
+def systemd_page(monkeypatch):
+    """The public page's units are systemd's, on a Mac that runs the test too."""
+    from dreamference.remote.remote_public_web_launchd import PublicWebLaunchd
+
+    monkeypatch.setattr(PublicWebLaunchd, "here", staticmethod(lambda: False))
 
 
 @pytest.fixture(autouse=True)
@@ -2355,6 +2575,19 @@ def _isolate_home(tmp_path_factory, monkeypatch):
                 )
 
 
+@pytest.fixture(autouse=True)
+def _private_runtime_folder(request, monkeypatch):
+    # `ragon web serve` finds the app-server's socket in XDG_RUNTIME_DIR, not under HOME. On a
+    # machine whose user has Ragon running, a page under test showed that user's own chats, and a
+    # turn sent from it would have run there. The folder is short: a socket's path has a limit.
+    if not request.path.name.endswith("_browser.py"):
+        yield
+        return
+    with tempfile.TemporaryDirectory(prefix="rg-", ignore_cleanup_errors=True) as folder:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", folder)
+        yield
+
+
 def _under_real_home(value) -> bool:
     text = str(value)
     if text == CHECKOUT or text.startswith(CHECKOUT + os.sep):
@@ -2445,6 +2678,33 @@ VLLM_TEST_RECIPES = {
 }
 
 
+# An absolute path that the node's own rules accept for its `ragon-admin` on this platform.
+A_RAGON_ADMIN = (
+    r"C:\ragon\ragon-admin.exe" if sys.platform == "win32" else "/opt/ragon/bin/ragon-admin"
+)
+
+
+def profile_home() -> Path:
+    """The home folder of the account that runs the suite, whatever HOME a test sees."""
+    if sys.platform == "win32":
+        return Path(REAL_HOME)
+    import pwd
+
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def only_its_user_reads(path: Path) -> bool:
+    """Whether a file has mode 0600 and a folder 0700; on Windows, whether its ACL says the same.
+
+    Windows shows mode bits it does not enforce (always 0666 or 0777).
+    """
+    if sys.platform == "win32":
+        from dreamference.node.service_key import is_private_path
+
+        return is_private_path(path)
+    return stat.S_IMODE(path.stat().st_mode) == (0o700 if path.is_dir() else 0o600)
+
+
 @pytest.fixture
 def vllm_recipes(monkeypatch):
     """Adds the test-only vLLM recipes to the model registry for one test."""
@@ -2462,6 +2722,179 @@ def vllm_recipes(monkeypatch):
 # any other platform they are skipped with the reason. A test that fails on macOS for another
 # reason is NOT listed here: it stays red so a real Mac failure stands out.
 LINUX_ONLY_TESTS = {
+    "test_cloud_task_token.py": (
+        "cloud tasks run on a Linux node (O_DIRECTORY, flock)",
+        (
+            "test_a_running_tasks_token_asks_the_model_for_its_sender",
+            "test_a_task_that_does_not_run_here_has_no_token",
+            "test_a_token_ends_at_the_time_limit_though_nobody_has_looked_at_the_task",
+            "test_a_token_ends_with_its_task",
+            "test_a_token_is_no_good_from_another_machine_or_at_another_gate",
+            "test_a_token_opens_nothing_but_the_model_calls",
+            "test_each_attempt_of_a_task_has_a_token_that_ends_with_that_attempt",
+            "test_one_tasks_end_leaves_the_others_token_and_no_token_opens_another",
+            "test_the_plain_token_is_handed_over_once_and_is_in_no_record_or_answer",
+        ),
+        "darwin",
+    ),
+    "test_node_primary_only.py": (
+        "the gate runs in a Linux container and is reached through its Unix socket",
+        (
+            "test_a_browser_behind_a_relay_on_the_node_is_not_a_program_of_the_node",
+            "test_a_container_on_the_node_is_served_and_no_other_private_address",
+            "test_a_program_on_the_node_itself_is_served",
+            "test_a_third_machine_is_refused_everywhere_and_told_who_the_primary_is",
+            "test_an_old_client_gets_the_message_also_when_it_sends_a_body",
+            "test_other_machines_stay_as_they_are",
+            "test_the_container_gets_the_folder_that_says_so",
+            "test_the_message_names_the_primary_by_its_id_when_no_name_is_known",
+            "test_the_port_closes_at_the_next_request_once_the_node_is_paired",
+            "test_who_the_node_is_stays_readable_so_that_a_client_finds_the_primary",
+        ),
+        "darwin",
+    ),
+    "test_remote_tunnel_real_ssh.py": (
+        "the tunnel is a systemd or launchd unit; sshd runs from a config of its own only there",
+        (
+            "test_ssh_rejects_an_option_it_does_not_know_so_the_check_above_can_fail",
+            "test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd",
+        ),
+        "darwin",
+    ),
+    "test_docs_egress_audit_runs.py": (
+        "the release step runs on the Linux builder (systemd, bwrap, strace)",
+        ("test_the_release_step_hands_the_built_binary_to_the_audit_and_takes_its_verdict",),
+        "darwin",
+    ),
+    "test_egress_audit.py": (
+        "the egress audit traces a process with strace",
+        ("test_script_passes_only_when_both_modes_pass_and_both_controls_catch_target",),
+        "darwin",
+    ),
+    "test_mac_sidecars_bundle.py": (
+        "the bundle of a Mac keeps the execute bit of its programs",
+        (
+            "test_a_bundle_without_searxng_is_refused",
+            "test_the_assembled_bundle_has_the_layout_the_installer_and_packer_need",
+        ),
+        "darwin",
+    ),
+    "test_model_gate.py": (
+        "the model gate runs in a Linux container (signals, O_NOFOLLOW, docker -v)",
+        ("test_a_started_primary_serves_the_distribution_its_operator_staged",),
+        "darwin",
+    ),
+    "test_model_gate_claude_access.py": (
+        "the model gate runs in a Linux container (signals, O_NOFOLLOW, docker -v)",
+        ("test_a_stopped_gate_process_writes_its_counts",),
+        "darwin",
+    ),
+    "test_phone_qa.py": (
+        "the scheduled phone check runs from a systemd timer",
+        (
+            "test_scheduled_overlay_command_passes_end_to_end_with_full_synthetic_fixtures",
+            "test_scheduled_overlay_preserves_concurrent_peer_without_owned_enrolment",
+        ),
+        "darwin",
+    ),
+    "test_app_egress_ci.py": (
+        "the egress audit traces a process with strace",
+        ("test_clean_and_fetch_modes_pass_through_the_real_egress_audit",),
+        "darwin",
+    ),
+    "test_conftest_guards.py": (
+        "the guarded fixtures drive a local Docker daemon, systemd or launchd",
+        (
+            "test_a_test_sees_no_page_agent_of_this_mac",
+            "test_night_systemd_lease_binds_exact_run_resources_and_local_dockerd",
+            "test_overlay_guard_binds_exact_run_resources_paths_and_binary",
+            "test_overlay_guard_denies_before_and_after_fixture_ownership",
+            "test_overlay_guard_keeps_fixture_on_local_docker_daemon",
+        ),
+        "darwin",
+    ),
+    "test_fleet_provision.py": (
+        "node prepare sets up a Linux node (accounts, apt, systemd)",
+        (
+            "test_prepare_on_a_ready_machine_changes_nothing",
+            "test_prepare_runs_exactly_the_missing_steps",
+            "test_the_real_steps_never_touch_ssh_the_network_accounts_or_apt",
+        ),
+        "darwin",
+    ),
+    "test_messenger_acceptance.py": (
+        "the acceptance recorder needs directory descriptors and a terminal that select() can wait on",
+        (
+            "test_a_wrong_answer_fails_the_run_and_the_exit_code_says_so",
+            "test_console_refuses_invalid_or_oversized_input_and_its_tail",
+            "test_directory_swap_cannot_redirect_either_transcript",
+            "test_kakao_records_phone_observations_and_separate_confirmations",
+            "test_partial_confirmation_times_out_and_late_input_cannot_confirm",
+            "test_replaced_transcript_is_refused_and_rollback_preserves_the_replacement",
+            "test_the_transcript_and_status_are_written_with_tokens_masked",
+            "test_transcript_rejects_a_symlink_in_the_output_directory",
+            "test_transcripts_never_overwrite_an_existing_name_or_leave_a_partial_pair",
+        ),
+        "darwin",
+    ),
+    "test_model_gate_app_server.py": (
+        "the shared app-server is a systemd user unit",
+        (
+            "test_a_start_names_a_realtime_port_that_is_not_a_port",
+            "test_shared_realtime_takes_the_agents_switch_and_the_primary_users_port",
+        ),
+        "darwin",
+    ),
+    "test_node_prepare.py": (
+        "node prepare sets up a Linux node (accounts, apt, systemd)",
+        (
+            "test_a_failed_command_skips_the_rest_of_its_step_but_not_the_next_step",
+            "test_a_step_still_missing_afterwards_fails_and_is_named",
+        ),
+        "darwin",
+    ),
+    "test_remote_overlay_live.py": (
+        "the overlay fixture runs on a local Docker daemon",
+        (
+            "test_overlay_cleanup_handles_container_collision_and_owned_partial_start",
+            "test_overlay_cleanup_preserves_preexisting_resources_on_image_or_network_failure",
+        ),
+        "darwin",
+    ),
+    "test_remote_public_web_name.py": (
+        "a public page is served only by a node that runs Linux or macOS",
+        (
+            "test_a_name_can_be_released_with_the_switch_off",
+            "test_with_the_switch_on_the_binary_gets_the_level_and_the_words",
+            "test_the_binarys_exit_code_is_the_commands",
+        ),
+        "darwin",
+    ),
+    "test_agent_runs_automation.py": (
+        "the queue counts the runs of a primary, which runs Linux or macOS (/proc or ps)",
+        ("test_automations_over_the_cap_wait_in_order_and_start_when_one_ends",),
+        "darwin",
+    ),
+    "test_remote_public_web_enable.py": (
+        "a public page is served only by a node that runs Linux or macOS",
+        (
+            "test_a_domain_of_your_own_stays_your_own",
+            "test_a_mac_opens_the_page_with_agents_and_says_what_sleep_does",
+            "test_a_tunnel_or_web_server_that_does_not_start_closes_the_page",
+            "test_an_interrupted_enable_closes_the_page",
+            "test_any_failure_closes_the_page_again",
+            "test_enable_keeps_a_certificate_that_is_not_due",
+            "test_enable_of_a_page_that_is_on_closes_it_first",
+            "test_enable_opens_the_route_first_and_then_gets_the_certificate",
+            "test_the_page_stays_off_without_the_typed_phrase",
+        ),
+        "darwin",
+    ),
+    "test_remote_revoke_wire.py": (
+        "the relay fixture runs on a local Docker daemon",
+        ("test_throwaway_remote_docker_guard_allows_only_scoped_fixture_commands",),
+        "darwin",
+    ),
     "test_admin_backups.py": (
         "node backups run through the Linux root helper",
         (
@@ -2514,13 +2947,18 @@ LINUX_ONLY_TESTS = {
         ("test_wrong_ids_fail_non_zero_and_the_reference_passes",),
     ),
     "test_amd_linux_release_check.py": (
-        "the AMD Linux release check is a Linux CI script (bash 4, GNU tools)",
+        "the half of the AMD Linux release check that runs on the box needs flock and GNU stat",
         (
+            "test_a_broken_install_server_start_or_model_list_fails_the_check",
+            "test_a_ctest_run_of_fewer_than_25_tests_fails_though_ctest_exits_zero",
             "test_ctest_failure_fails",
+            "test_default_image_is_the_registry_pinned_digest",
             "test_host_device_gid_is_passed_once_to_docker",
             "test_local_image_requires_no_pull_and_must_exist",
             "test_missing_gpu_device_fails_the_quick_check",
+            "test_no_install_smoke_requested_fails_unless_explicitly_skipped",
             "test_passes_and_prints_one_line",
+            "test_server_stop_runs_only_after_this_smoke_started_one",
             "test_wrong_id_fails_non_zero",
         ),
     ),
@@ -2552,6 +2990,15 @@ LINUX_ONLY_TESTS = {
             "test_every_add_without_a_cadence_flag_is_daily",
             "test_every_drop_exit_code",
             "test_every_list_prints_one_json_line_per_template",
+        ),
+    ),
+    "test_admin_start_failure.py": (
+        "the test runs a server job, which macOS refuses by design (admin/runner.py)",
+        (
+            "test_a_lost_record_write_leaves_no_context_above_the_plan",
+            "test_the_context_and_the_failure_share_one_write",
+            "test_the_job_record_keeps_the_context_the_engine_was_given",
+            "test_the_job_record_keeps_the_engines_own_smaller_plan",
         ),
     ),
     "test_desktop.py": (
@@ -2629,6 +3076,7 @@ LINUX_ONLY_TESTS = {
         (
             "test_a_cancelled_job_holds_the_node_until_its_unit_stopped",
             "test_a_failed_or_interrupted_job_lets_the_node_go",
+            "test_a_forced_reboot_or_shutdown_passes_a_member_job",
             "test_a_held_member_still_reads_energy_and_labs_and_refuses_their_changes",
             "test_a_job_folder_half_pruned_never_holds_the_node",
             "test_a_job_folder_without_a_readable_record_holds_the_node_while_its_unit_may_run",
@@ -2763,11 +3211,12 @@ LINUX_ONLY_TESTS = {
             "test_a_linux_and_mac_pre_release_is_signed_without_any_windows_file",
             "test_a_pre_release_without_a_linux_or_mac_asset_is_stopped",
             "test_a_release_with_windows_keeps_and_signs_its_powershell_scripts",
+            "test_a_weekly_release_without_a_desktop_deb_is_stopped",
             "test_any_other_windows_file_stops_the_pre_release_before_it_is_published",
         ),
     ),
     "test_remote_access.py": (
-        "remote access needs OpenSSL 3 (x509 -ext, req -addext); the system openssl of macOS is LibreSSL 3.3",
+        "these run `openssl` itself; on Windows they have not been tried",
         (
             "test_a_certificate_for_the_overlay_name_is_kept_until_it_is_due",
             "test_a_handshake_tells_the_node_from_a_stranger_and_from_nothing",
@@ -2775,9 +3224,10 @@ LINUX_ONLY_TESTS = {
             "test_the_cas_folders_are_private_and_names_compare_as_dns_names_do",
             "test_with_the_public_certificate_443_must_serve_exactly_the_installed_leaf",
         ),
+        "darwin",
     ),
     "test_remote_certificate_inventory.py": (
-        "remote access needs OpenSSL 3 (x509 -ext, req -addext); the system openssl of macOS is LibreSSL 3.3",
+        "these run `openssl` itself; on Windows they have not been tried",
         (
             "test_box_only_setup_does_not_report_old_control_plane_files",
             "test_inventory_checks_model_and_overlay_certificates_without_reading_keys",
@@ -2785,6 +3235,7 @@ LINUX_ONLY_TESTS = {
             "test_overlay_anchor_excluded_subtree_takes_precedence_over_permitted_scope",
             "test_overlay_anchor_requires_critical_dns_scope",
         ),
+        "darwin",
     ),
 }
 
@@ -2930,6 +3381,145 @@ def pytest_sessionfinish(session, exitstatus):
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
+# What a Windows program cannot start without: a test's short `env` for a child leaves them out.
+_PYTHON3_FOLDER = ""  # Windows: the folder of the run's own `python3`
+# Windows: programs that Linux and macOS have by these names (the Store's `python3` is a stub).
+_WINDOWS_PROGRAMS: dict[str, str] = {"python3": sys.executable}
+_WINDOWS_CHILD_NEEDS = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+
+
+def _windows_child_env(env: Mapping[str, str]) -> dict[str, str]:
+    """A child's `env` as a test means it: its HOME is the profile, and Windows' own names are there."""
+    made = {str(name): value for name, value in env.items()}
+    given = {name.upper() for name in made}
+    made.update(
+        (name, os.environ[name])
+        for name in _WINDOWS_CHILD_NEEDS
+        if name not in given and name in os.environ
+    )
+    if "PATH" in made:
+        # `a:C:\\b` and `a:/usr/bin` are lists joined for POSIX; `C:/b` is one folder.
+        folders = re.sub(r"(?<=[^;:]{2}):(?=[A-Za-z]:[\\/]|/)", os.pathsep, made["PATH"])
+        if _PYTHON3_FOLDER and _PYTHON3_FOLDER not in folders.split(os.pathsep):
+            folders += os.pathsep + _PYTHON3_FOLDER
+        made["PATH"] = folders
+    own_home = made.get("HOME") not in (None, "", os.environ.get("HOME"))
+    if own_home and made.get("USERPROFILE") in (None, os.environ.get("USERPROFILE")):
+        made["USERPROFILE"] = made["HOME"]
+    return made
+
+
+def _windows_call(program: str, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
+    """A subprocess call's arguments; on Windows with the program's own path and a whole `env`."""
+    if sys.platform != "win32":
+        return args, kwargs
+    if kwargs.get("env") is not None:
+        kwargs = {**kwargs, "env": _windows_child_env(kwargs["env"])}
+    argv = args[0] if args else kwargs.get("args")
+    if program in _WINDOWS_PROGRAMS and isinstance(argv, (list, tuple)):
+        argv = [_WINDOWS_PROGRAMS[program], *argv[1:]]
+        args, kwargs = ((argv, *args[1:]), kwargs) if args else (args, {**kwargs, "args": argv})
+    return args, kwargs
+
+
+def _bash_and_python3_on_path() -> None:
+    """Windows: the `bash` and `openssl` of Git, and a `python3` for scripts, for the whole run.
+
+    Git for Windows puts neither its bash nor a python3 on PATH, so a test of a shell script or of
+    a workflow's step failed before the script began. The `python3` ends its lines as on Linux.
+    """
+    global _PYTHON3_FOLDER
+    git = shutil.which("git")
+    for root in Path(git).resolve().parents if git else ():
+        if (root / "bin" / "bash.exe").is_file():
+            os.environ["PATH"] = f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}"
+            _WINDOWS_PROGRAMS["/bin/sh"] = str(root / "bin" / "sh.exe")
+            _WINDOWS_PROGRAMS["/bin/bash"] = str(root / "bin" / "bash.exe")
+            break
+    folder = _PYTHON3_FOLDER = tempfile.mkdtemp(prefix="ragon-python3-")
+    openssl = root / "usr" / "bin" / "openssl.exe" if git else None
+    if shutil.which("openssl") is None and openssl and openssl.is_file():
+        # Git's own, by a stand-in: beside it lies a strace that is not Linux's.
+        write_python_standin(
+            Path(folder),
+            "openssl",
+            "import subprocess, sys\n"
+            f"sys.exit(subprocess.run([{str(openssl)!r}, *sys.argv[1:]]).returncode)",
+        )
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    interpreter = Path(sys.executable).as_posix()
+    Path(folder, "python3").write_text(
+        f'#!/bin/bash\nset -o pipefail\n"{interpreter}" "$@" | tr -d "\\r"\n', newline="\n"
+    )
+    os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ['PATH']}"
+
+
+def _localhost_is_ipv4_first() -> None:
+    """Windows: `localhost` tries 127.0.0.1 first, as on Linux and macOS.
+
+    It names ::1 first there, and Windows takes two seconds to refuse a connection nobody listens
+    for: a test with a few requests to its own server ran into its time limit.
+    """
+    original = socket.getaddrinfo
+
+    @functools.wraps(original)
+    def getaddrinfo(host, *args, **kwargs):
+        found = original(host, *args, **kwargs)
+        if host in ("localhost", b"localhost"):
+            found.sort(key=lambda address: address[0] != socket.AF_INET)
+        return found
+
+    socket.getaddrinfo = getaddrinfo
+
+
+# The parts of the product that make a symbolic link on Linux and macOS only; tests drive them on
+# Windows too, with the bundle or the units of another system.
+LINKS_ONLY_ELSEWHERE = {
+    "clean_browser_installer.py",  # the Linux and the Mac browser; Windows' runs in place
+    "codex_branded_builder.py",  # the commands in ~/.local/bin; Windows has its folder on PATH
+    "run_phone_qa.py",  # systemd's timer
+    "report.py",  # the live messenger suite, a systemd timer too
+}
+
+
+def _a_test_links_where_its_account_may() -> None:
+    """Windows: a test that makes a symbolic link is skipped for an account without that right.
+
+    So is one that drives a part of `LINKS_ONLY_ELSEWHERE`. Any other link the product makes there
+    still fails with WinError 1314.
+    """
+    original = os.symlink
+
+    @functools.wraps(original)
+    def symlink(source, link, *args, **kwargs):
+        try:
+            return original(source, link, *args, **kwargs)
+        except OSError as error:
+            caller = sys._getframe(1)
+            while re.search(r"pathlib|tarfile", caller.f_code.co_filename) and caller.f_back:
+                caller = caller.f_back
+            maker = Path(caller.f_code.co_filename)
+            allowed = maker.parent == Path(__file__).parent or maker.name in LINKS_ONLY_ELSEWHERE
+            if getattr(error, "winerror", None) == 1314 and allowed:
+                pytest.skip("this Windows account may not make symbolic links")
+            raise
+
+    os.symlink = symlink
+
+
+def _home_is_the_profile() -> None:
+    """Windows: a test that sets HOME sets USERPROFILE, where Windows looks for the home folder."""
+    original = pytest.MonkeyPatch.setenv
+
+    @functools.wraps(original)
+    def setenv(self, name, value, prepend=None):
+        original(self, name, value, prepend)
+        if name == "HOME":
+            original(self, "USERPROFILE", value)
+
+    pytest.MonkeyPatch.setenv = setenv
+
+
 def pytest_configure(config):
     """macOS: a short temp folder for a Unix socket, and no reverse lookup when a test server binds.
 
@@ -2937,6 +3527,11 @@ def pytest_configure(config):
     bytes of a Unix socket's path; a loopback bind that asks DNS for its own name stalls for 35 s.
     Linux runs are untouched.
     """
+    if sys.platform == "win32":
+        _home_is_the_profile()
+        _a_test_links_where_its_account_may()
+        _localhost_is_ipv4_first()
+        _bash_and_python3_on_path()
     if sys.platform != "darwin":
         return
     import http.server
@@ -2992,3 +3587,15 @@ def ask_docker(request, monkeypatch):
     fake = FakeDocker()
     monkeypatch.setattr(stage_a, "_docker", fake)
     return fake
+
+
+@pytest.fixture
+def no_symlinks(monkeypatch) -> None:
+    """A Windows account without the privilege to create symbolic links (WinError 1314)."""
+
+    def refused(source, link, *_args, **_kwargs):
+        error = OSError(22, "A required privilege is not held by the client", str(source))
+        error.winerror = 1314
+        raise error
+
+    monkeypatch.setattr(os, "symlink", refused)

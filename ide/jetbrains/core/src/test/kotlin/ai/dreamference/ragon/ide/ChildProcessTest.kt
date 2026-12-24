@@ -11,10 +11,10 @@ class ChildProcessTest {
         val stderr = CopyOnWriteArrayList<String>()
         val exits = CopyOnWriteArrayList<Int?>()
         var started = 0
-        override fun line(line: String) {}
+        override fun line(line: String, generation: Int) {}
         override fun stderr(line: String) { stderr += line }
         override fun exit(code: Int?) { exits += code }
-        override fun started() { started += 1 }
+        override fun started(generation: Int) { started += 1 }
     }
 
     @Test fun restartDelayDoublesAndStopsAtTheCap() {

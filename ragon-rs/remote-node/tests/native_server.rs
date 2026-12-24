@@ -131,7 +131,8 @@ fn the_native_server_answers_on_loopback_and_hands_out_the_first_token_once() {
     let made = run(
         "openssl",
         &[
-            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-pkeyopt", "ec_param_enc:named_curve", "-nodes",
             "-keyout", &key, "-out", &crt, "-days", "1", "-subj", &format!("/CN={NAME}"),
             "-addext", &format!("subjectAltName=DNS:{NAME}"),
         ],
@@ -285,7 +286,8 @@ fn the_setup_stage_makes_the_owner_once_and_a_rerun_renews_the_token_on_the_real
     let made = run(
         "openssl",
         &[
-            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-pkeyopt", "ec_param_enc:named_curve", "-nodes",
             "-keyout", &key, "-out", &crt, "-days", "1", "-subj", &format!("/CN={NAME}"),
             "-addext", &format!("subjectAltName=DNS:{NAME}"),
         ],

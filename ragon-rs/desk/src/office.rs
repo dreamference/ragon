@@ -6,6 +6,20 @@ use std::path::{Path, PathBuf};
 
 use crate::env::Env;
 
+const SYSTEM_MAC_PROGRAM: &str = "/Applications/LibreOffice.app/Contents/MacOS/soffice";
+const SYSTEM_WINDOWS_PROGRAM: &str = r"C:\Program Files\LibreOffice\program\soffice.exe";
+const MAC_PROGRAM: &str = "LibreOffice.app/Contents/MacOS/soffice";
+const WINDOWS_PROGRAM: &str = "LibreOffice/program/soffice.exe";
+
+/// The user's opt-in to additional discovery layouts in the Desk runtime.
+pub(crate) fn extended_discovery(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|config| config.get("features")?.get("desk_office")?.as_bool())
+        == Some(true)
+}
+
 /// What the user asked of `ragon desk setup --office`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OfficeRequest {
@@ -20,8 +34,7 @@ pub struct OfficeRequest {
 /// Fetches and installs the office suite under `<desk>/office/` (or where the platform's own
 /// installer puts it). [`crate::office_install::OfficeInstaller`] is the real one.
 pub trait OfficeSource {
-    /// Installs LibreOffice. Called at `/airgapped off`, or at `/airgapped on` only with
-    /// `request.from`, when no install was found; it never touches the network without consent.
+    /// Installs LibreOffice with consent. At `/airgapped on`, only a local installer is allowed.
     fn acquire(&self, env: &Env, desk_root: &Path, request: &OfficeRequest) -> Result<(), String>;
 }
 
@@ -36,25 +49,59 @@ impl OfficeSource for NotYetAvailable {
 
 /// Where a LibreOffice the user installed usually is (absolute paths only, never PATH).
 pub fn host_candidates() -> Vec<PathBuf> {
+    host_candidates_with_layouts(false)
+}
+
+pub(crate) fn host_candidates_with_layouts(extended: bool) -> Vec<PathBuf> {
+    host_candidates_for(extended, std::env::consts::OS, |name| {
+        std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
+    })
+}
+
+fn host_candidates_for(extended: bool, os: &str, var: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
+    let home = var("HOME").or_else(|| var("USERPROFILE"));
+    let local = var("LOCALAPPDATA");
+    if extended && os == "macos" {
+        return home
+            .into_iter()
+            .map(|base| base.join("Applications").join(MAC_PROGRAM))
+            .chain(std::iter::once(PathBuf::from(SYSTEM_MAC_PROGRAM)))
+            .collect();
+    }
+    if extended && os == "windows" {
+        let local = local.filter(|base| local_absolute(base));
+        return [var("ProgramFiles"), var("ProgramFiles(x86)"), local.clone()]
+            .into_iter()
+            .flatten()
+            .filter(|base| local_absolute(base))
+            .map(|base| base.join(WINDOWS_PROGRAM))
+            .chain(local.map(|base| base.join("Programs").join(WINDOWS_PROGRAM)))
+            .chain(std::iter::once(PathBuf::from(SYSTEM_WINDOWS_PROGRAM)))
+            .collect();
+    }
     let mut paths: Vec<PathBuf> = [
         "/usr/bin/soffice",
         "/usr/lib/libreoffice/program/soffice",
         "/opt/libreoffice/program/soffice",
         "/snap/bin/libreoffice",
-        "/Applications/LibreOffice.app/Contents/MacOS/soffice",
-        "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
+        SYSTEM_MAC_PROGRAM,
+        SYSTEM_WINDOWS_PROGRAM,
     ]
     .iter()
     .map(PathBuf::from)
     .collect();
-    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-    if let Some(home) = var("HOME").or_else(|| var("USERPROFILE")) {
-        paths.push(home.join("Applications/LibreOffice.app/Contents/MacOS/soffice"));
+    if let Some(home) = home {
+        paths.push(home.join("Applications").join(MAC_PROGRAM));
     }
-    if let Some(local) = var("LOCALAPPDATA") {
-        paths.push(local.join("LibreOffice/program/soffice.exe"));
+    if let Some(base) = local.filter(|base| base.is_absolute()) {
+        paths.push(base.join(WINDOWS_PROGRAM));
     }
     paths
+}
+
+fn local_absolute(path: &Path) -> bool {
+    let raw = path.as_os_str().to_string_lossy();
+    path.is_absolute() && !raw.starts_with("//") && !raw.starts_with(r"\\")
 }
 
 /// Whether `--from <path>` names a LibreOffice installer (not a desk bundle).
@@ -74,10 +121,39 @@ pub fn detect(desk_root: &Path, host: &[PathBuf]) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+pub(crate) fn detect_for_env(env: &Env, host: &[PathBuf]) -> Option<PathBuf> {
+    detect_for(&env.desk_root(), host, env.office_layout)
+}
+
+fn detect_for(desk_root: &Path, host: &[PathBuf], layout_os: Option<&str>) -> Option<PathBuf> {
+    let names = match layout_os {
+        Some("macos") => ["soffice", MAC_PROGRAM],
+        Some("windows") => ["soffice.exe", "program/soffice.exe"],
+        _ => return detect(desk_root, host),
+    };
+    names
+        .into_iter()
+        .map(|name| desk_root.join("office").join(name))
+        .chain(host.iter().cloned())
+        .find(|path| executable(path))
+}
+
+fn executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    return rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok();
+    #[cfg(not(unix))]
+    true
+}
+
 /// Runs `--office`; returns the exit code.
 pub fn setup_office(env: &Env, source: &dyn OfficeSource, host: &[PathBuf], request: &OfficeRequest) -> i32 {
     let root = env.desk_root();
-    if let Some(found) = detect(&root, host) {
+    if let Some(found) = detect_for_env(env, host)
+        && !allows_mac_replacement(env, request)
+    {
         println!("✅ The office suite is already there: {} (it is never updated silently)", found.display());
         return 0;
     }
@@ -98,6 +174,15 @@ pub fn setup_office(env: &Env, source: &dyn OfficeSource, host: &[PathBuf], requ
             1
         }
     }
+}
+
+/// An explicit local DMG can replace the per-user app when the user has opted in.
+fn allows_mac_replacement(env: &Env, request: &OfficeRequest) -> bool {
+    let local_dmg = request.from.as_deref().and_then(Path::extension).is_some_and(|ext| ext.eq_ignore_ascii_case("dmg"));
+    if !local_dmg || !env.target.ends_with("-apple-darwin") {
+        return false;
+    }
+    extended_discovery(&env.codex_home)
 }
 
 /// What every refusal says checks do without the suite (§5.3).
@@ -133,6 +218,89 @@ mod tests {
         assert_eq!(detect(root, &[host.clone()]), Some(root.join("office/LibreOffice.AppImage")));
         std::fs::write(root.join("office/soffice.exe"), b"").unwrap();
         assert_eq!(detect(root, &[host]), Some(root.join("office/soffice.exe")));
+    }
+
+    #[test]
+    fn extended_layouts_require_a_true_office_feature() {
+        use std::fs;
+
+        let home = tempfile::tempdir().unwrap();
+        let config_path = home.path().join("config.toml");
+        let root = home.path().join("desk");
+        let local = home.path().join("LocalAppData");
+        let program_files = home.path().join("Program Files");
+        let candidates = |name: &str| match name {
+            "LOCALAPPDATA" => Some(local.clone()),
+            "ProgramFiles" => Some(program_files.clone()),
+            "ProgramFiles(x86)" => Some(PathBuf::from("relative")),
+            _ => None,
+        };
+        let fixtures = [
+            ("macos", root.join("office").join(MAC_PROGRAM)),
+            ("windows", root.join("office/program/soffice.exe")),
+            ("windows", local.join("Programs").join(WINDOWS_PROGRAM)),
+            ("windows", program_files.join(WINDOWS_PROGRAM)),
+        ];
+        for (os, path) in fixtures {
+            fs::create_dir_all(&path).unwrap();
+            let fixture_hosts = |enabled| {
+                host_candidates_for(enabled, os, candidates)
+                    .into_iter()
+                    .filter(|path| path.starts_with(home.path()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(detect_for(&root, &fixture_hosts(true), Some(os)), None, "{path:?}");
+            fs::remove_dir(&path).unwrap();
+            fs::write(&path, b"").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            for (config, enabled) in [
+                (None, false),
+                (Some("[features]\ndesk_office = false\n"), false),
+                (Some("[features]\ndesk_office = \"true\"\n"), false),
+                (Some("[features]\ndesk_office = true\n["), false),
+                (Some("[features]\ndesk_office = true\n"), true),
+                (Some("[features]\ndesk_office = true\nother = { enabled = true, }\n"), true),
+            ] {
+                if let Some(text) = config {
+                    fs::write(&config_path, text).unwrap();
+                }
+                let actual = extended_discovery(home.path());
+                assert_eq!(
+                    detect_for(&root, &fixture_hosts(actual), actual.then_some(os)),
+                    enabled.then(|| path.clone()),
+                    "{config:?}: {path:?}",
+                );
+            }
+            fs::remove_file(&path).unwrap();
+            fs::remove_file(&config_path).unwrap();
+        }
+    }
+
+    #[test]
+    fn setup_finds_an_extended_layout_only_when_the_environment_enables_it() {
+        for (os, program) in [("macos", MAC_PROGRAM), ("windows", "program/soffice.exe")] {
+            for enabled in [false, true] {
+                let home = tempfile::tempdir().unwrap();
+                let mut env = env_without_network(home.path(), false);
+                env.office_layout = enabled.then_some(os);
+                let path = env.desk_root().join("office").join(program);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, b"").unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                }
+                assert_eq!(detect_for_env(&env, &[]), enabled.then(|| path.clone()), "{os}");
+                let source = Counting(Cell::new(0));
+                assert_eq!(setup_office(&env, &source, &[], &OfficeRequest::default()), 0, "{os}");
+                assert_eq!(source.0.get(), u32::from(!enabled), "{os}: an install that is found is not fetched again");
+            }
+        }
     }
 
     #[test]

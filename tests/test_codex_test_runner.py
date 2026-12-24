@@ -5,10 +5,12 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from unittest.mock import patch
 
 import pytest
+from conftest import write_python_standin
 
 from dreamference.runner import codex_test_runner as runner_module
 from dreamference.runner.codex_branded_builder import CODEX_SUBMODULE_DIR, DOWNLOAD_TIMEOUT_SECONDS
@@ -108,6 +110,9 @@ def test_the_tests_see_an_empty_home_and_no_model_server(tmp_path):
     assert environment["DREAMFERENCE_VLLM_HOST"] == "http://127.0.0.1:9"
     assert "CODEX_HOME" not in environment and "DREAMFERENCE_CONFIG_PATH" not in environment
     assert environment["DREAMFERENCE_RAGON_DOCS"] == "0"
+    # ragon-rs/web/tests/admin_emergency_real_cli.rs runs this checkout's `ragon-admin`.
+    assert environment["RAGON_ADMIN_PYTHON"] == sys.executable
+    assert environment["RAGON_ADMIN_REPO"] == runner_module.REPO_ROOT
     assert "RUST_BACKTRACE" not in environment and environment["RUST_LIB_BACKTRACE"] == "0"
     assert environment["PATH"].startswith("/tools")
     assert environment["RUSTY_V8_ARCHIVE"] == "a"
@@ -153,6 +158,7 @@ def test_the_run_tests_the_export_and_never_the_submodule(tmp_path, monkeypatch)
         patch.object(runner_module.CodexBrandedBuilder, "prepare_source", return_value=True),
         patch.object(runner_module.CodexBrandedBuilder, "fetch_rusty_v8", return_value={}),
         patch.object(CodexTestRunner, "ensure_nextest", return_value="/tools"),
+        patch.object(CodexTestRunner, "install_toolchain", return_value=True),
         patch.object(CodexTestRunner, "test_targets", return_value=["grpc"]),
         patch.object(CodexTestRunner, "has_disk_space", return_value=True),
         patch.object(CodexTestRunner, "apply_test_overlay", return_value=True) as overlay,
@@ -368,12 +374,14 @@ def test_insta_never_rewrites_snapshots_in_an_ordinary_run(monkeypatch):
 
 
 def test_the_shipped_test_patches_touch_only_test_files():
+    # Read by Codex's tests alone: the schema they compare, and nextest's own settings.
+    test_data = ("codex-rs/core/config.schema.json", "codex-rs/.config/nextest.toml")
     for name in (entry.name for entry in pathlib.Path(runner_module.TEST_PATCHES_DIR).iterdir()):
         with (pathlib.Path(runner_module.TEST_PATCHES_DIR) / name).open(encoding="utf-8") as handle:
             paths = re.findall(r"^\+\+\+ b/(\S+)", handle.read(), flags=re.M)
         assert paths, name
         for path in paths:
-            assert "/tests/" in path or path.endswith("tests.rs"), path
+            assert "/tests/" in path or path.endswith("tests.rs") or path in test_data, path
 
 
 def test_project_markers_in_the_temporary_root_are_reported(tmp_path, monkeypatch):
@@ -721,6 +729,7 @@ def test_run_guard_failures_and_build_abort(tmp_path, monkeypatch):
     import fcntl
     from collections import namedtuple
 
+    monkeypatch.setattr(CodexTestRunner, "install_toolchain", classmethod(lambda cls, d: True))
     monkeypatch.setattr(runner_module, "BUILD_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(tmp_path / "src"))
     monkeypatch.setattr(runner_module, "TEST_TARGET_DIR", str(tmp_path / "target"))
@@ -826,6 +835,7 @@ def test_codex_test_runner_run_warns_when_the_temporary_root_is_not_tmp(tmp_path
     # The warning path of run(): the tests' directory lands somewhere other than /tmp.
     from collections import namedtuple
 
+    monkeypatch.setattr(CodexTestRunner, "install_toolchain", classmethod(lambda cls, d: True))
     monkeypatch.setattr(runner_module, "BUILD_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(tmp_path / "src"))
     monkeypatch.setattr(runner_module, "TEST_HOME_DIR", str(tmp_path / "home"))
@@ -908,6 +918,100 @@ def test_the_run_is_capped_in_memory_without_swap_and_is_the_first_the_kernel_ki
     assert "choom" not in CodexTestRunner.scoped(["cargo"], "24G")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_a_run_stopped_by_a_signal_says_so_instead_of_blaming_the_tests(
+    tmp_path, monkeypatch, capfd
+):
+    # What systemd does to the scope at the memory cap: SIGTERM, in the middle of the test build.
+    (tmp_path / "codex-rs").mkdir()
+    monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(tmp_path))
+    later = tmp_path / "later"
+    commands = [["sh", "-c", "kill -TERM $$"], ["touch", str(later)]]
+    monkeypatch.setattr(CodexTestRunner, "commands", classmethod(lambda cls, *a: commands))
+    monkeypatch.setattr(CodexTestRunner, "scoped", classmethod(lambda cls, command, cap: command))
+    status = CodexTestRunner._run_commands({}, dict(os.environ), memory_max="14G")
+    said = "".join(capfd.readouterr())
+    assert status == 143
+    assert "stopped by SIGTERM" in said and "out of memory" not in said
+    assert "Some upstream tests failed" not in said
+    assert not later.exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "result", "status"),
+    [(-15, "oom-kill", 143), (-9, "oom-kill", 137), (101, "oom-kill", 101), (101, "success", 101)],
+)
+def test_a_run_stopped_at_the_memory_cap_says_it_ran_out_of_memory(
+    tmp_path, monkeypatch, capfd, code, result, status
+):
+    # What systemd 255 does with a scope at its cap: SIGTERM to all of it (or the kernel's SIGKILL,
+    # or Cargo reporting its killed compiler), and `Result=oom-kill` until `reset-failed`.
+    monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(tmp_path))
+    monkeypatch.setattr(runner_module.shutil, "which", lambda name: f"/usr/bin/{name}")
+    commands = [["cargo", "build"], ["cargo", "nextest", "run"]]
+    monkeypatch.setattr(CodexTestRunner, "commands", classmethod(lambda cls, *a: commands))
+    started, asked = [], []
+    monkeypatch.setattr(
+        runner_module.subprocess, "call", lambda argv, **kw: started.append(argv) or code
+    )
+    monkeypatch.setattr(
+        runner_module.subprocess,
+        "run",
+        lambda argv, **kw: (
+            asked.append(argv) or subprocess.CompletedProcess(argv, 0, f"{result}\n", "")
+        ),
+    )
+    assert CodexTestRunner._run_commands({}, {}, memory_max="14G") == status
+    said = "".join(capfd.readouterr())
+    capped = result == "oom-kill"
+    assert ("ran out of memory (cap 14G)" in said) is capped
+    assert ("Building the upstream test binaries failed" in said) is not capped
+    # Nothing runs after the build that did not finish, and the scope it asks about is its own.
+    assert len(started) == 1
+    unit = next(arg for arg in started[0] if arg.startswith("--unit=")).removeprefix("--unit=")
+    assert [argv[2] for argv in asked] == ["show", "reset-failed"][: 1 + capped]
+    assert all(f"{unit}.scope" in argv for argv in asked)
+
+
+def test_the_pinned_toolchain_is_installed_before_its_linker_is_looked_for(tmp_path, monkeypatch):
+    # A machine that never built Codex, like a fresh CI runner: rustup fetches the pinned toolchain
+    # at the first Cargo command in the workspace. The stand-in does that and nothing else.
+    target = "aarch64-unknown-linux-gnu"
+    rustup, tools, source = tmp_path / "rustup", tmp_path / "tools", tmp_path / "src"
+    linker = rustup / f"toolchains/1.95.0-{target}/lib/rustlib/{target}/bin/gcc-ld"
+    tools.mkdir()
+    (source / "codex-rs").mkdir(parents=True)
+    write_python_standin(
+        tools,
+        "cargo",
+        "import pathlib, sys\n"
+        f"if not pathlib.Path.cwd().samefile({str(source / 'codex-rs')!r}): sys.exit(1)\n"
+        f"linker = pathlib.Path({str(linker)!r})\n"
+        "linker.mkdir(parents=True, exist_ok=True)\n"
+        "(linker / 'ld.lld').touch()\n",
+    )
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("RUSTUP_HOME", str(rustup))
+    monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(source))
+    builder = runner_module.CodexBrandedBuilder
+    for owner, name, result in (
+        (builder, "host_target", target),
+        (builder, "prepare_source", True),
+        (builder, "fetch_rusty_v8", {}),
+        (CodexTestRunner, "reset_workspace_version", None),
+        (CodexTestRunner, "apply_test_overlay", True),
+        (CodexTestRunner, "ensure_nextest", str(tools)),
+    ):
+        monkeypatch.setattr(owner, name, classmethod(lambda cls, *a, r=result: r))
+
+    rusty_v8, tools_dir = CodexTestRunner._prepare_test_tree()
+    environment = CodexTestRunner.environment(rusty_v8, tools_dir, 4, str(tmp_path))
+    assert f"-B{linker}" in environment["RUSTFLAGS"]
+
+    write_python_standin(tools, "cargo", "raise SystemExit(1)")
+    assert CodexTestRunner._prepare_test_tree() is None
+
+
 def test_the_run_defaults_to_eight_tests_at_a_time_under_24g():
     assert runner_module.DEFAULT_TEST_THREADS == 8
     assert runner_module.DEFAULT_MEMORY_MAX == "24G"
@@ -926,3 +1030,61 @@ def test_the_test_build_keeps_no_debug_info_in_its_own_target_directory(tmp_path
     assert environment["CARGO_TARGET_DIR"] == runner_module.TEST_TARGET_DIR
     assert environment["CARGO_PROFILE_CI_TEST_DEBUG"] == "false"
     assert environment["CARGO_PROFILE_CI_TEST_STRIP"] == "debuginfo"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the runner uses POSIX flock")
+@pytest.mark.parametrize(("failing_test", "status"), [(False, 0), (True, 100)])
+def test_the_typed_command_exits_non_zero_when_one_codex_test_fails(
+    tmp_path, monkeypatch, failing_test, status
+):
+    # `ragon-admin codex test` as the dry run types it, down to a real `cargo` process: a stand-in
+    # that fails one test the way nextest does (exit 100) and passes everything else.
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    cargo = tools / "cargo"
+    code = 100 if failing_test else 0
+    cargo.write_text(
+        f'#!/bin/sh\necho "$*" >> "{tmp_path}/calls"\n[ "$1" = nextest ] && exit {code}\nexit 0\n',
+        encoding="utf-8",
+    )
+    cargo.chmod(0o755)
+    source = tmp_path / "src"
+    (source / "codex-rs").mkdir(parents=True)
+    (source / "codex-rs" / "Cargo.toml").write_text(
+        '[workspace.package]\nversion = "1"\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    for name, value in (
+        ("BUILD_CACHE_DIR", tmp_path / "cache"),
+        ("TEST_SOURCE_DIR", source),
+        ("TEST_TARGET_DIR", tmp_path / "target"),
+        ("TEST_HOME_DIR", tmp_path / "home"),
+    ):
+        monkeypatch.setattr(runner_module, name, str(value))
+    monkeypatch.setattr(
+        runner_module.DesktopInstaller, "install_rust", classmethod(lambda cls: True)
+    )
+    builder = runner_module.CodexBrandedBuilder
+    monkeypatch.setattr(builder, "prepare_source", classmethod(lambda cls, d: True))
+    monkeypatch.setattr(builder, "fetch_rusty_v8", classmethod(lambda cls, d: {}))
+    for name, result in (
+        ("ensure_nextest", str(tools)),
+        ("has_disk_space", True),
+        ("apply_test_overlay", True),
+        ("test_targets", ["grpc"]),
+    ):
+        monkeypatch.setattr(CodexTestRunner, name, classmethod(lambda cls, *a, r=result: r))
+    # No systemd scope: this test is about the exit code, not the memory cap.
+    monkeypatch.setattr(CodexTestRunner, "scoped", classmethod(lambda cls, command, cap: command))
+
+    argv = ["codex", "test", "--jobs", "4", "--test-threads", "4", "--memory-max", "14G"]
+    with pytest.raises(SystemExit) as stopped:
+        DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), *argv])
+
+    assert stopped.value.code == status
+    calls = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    # The toolchain first, or its linker is looked for before rustup has fetched it.
+    assert calls[0] == "--version"
+    assert calls[1].startswith("build ") and "--test-threads 4" in calls[2]

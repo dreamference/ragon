@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BusyTracker, busyMarker, classify, clearSlowerMode, findAdminTool, findRagon, servedModel, slowerMode } from "./bridge";
+import { BusyTracker, HeartbeatTurns, busyMarker, classify, clearSlowerMode, findAdminTool, findRagon, servedModel, slowerMode } from "./bridge";
+import { remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 import { vetOutgoing as vet, type PromptSource } from "../../shared/policy";
 
 /** No prompt is named in these cases, and no thread is an Ask thread. */
@@ -156,6 +157,27 @@ describe("the bridge", () => {
   });
 });
 
+describe("heartbeat turns", () => {
+  const call = (threadId: string, args: unknown, turnId = "turn-1") => ({ id: 5, method: "item/tool/call", params: { threadId, turnId, namespace: "codex_app", tool: "automation_update", arguments: args } });
+  it("withholds a heartbeat turn's automation_update (update, delete, create, cwds) until the turn ends", () => {
+    const turns = new HeartbeatTurns();
+    const modes = [{ mode: "update", id: "other", prompt: "x" }, { mode: "delete", id: "other" }, { mode: "create", name: "n" }, { mode: "update", id: "hb", cwds: ["/tmp"] }];
+    for (const args of modes) expect(turns.withholds(call("t1", args))).toBe(false);
+    turns.observe("item/started", { threadId: "t1", turnId: "turn-1", item: { type: "userMessage", clientId: "ragon-heartbeat:run-1", content: [{ type: "text", text: "<heartbeat>\n</heartbeat>" }] } });
+    for (const args of modes) expect(turns.withholds(call("t1", args))).toBe(true);
+    expect(turns.withholds(call("t2", modes[0]))).toBe(false);
+    expect(turns.withholds(call("t1", modes[0], "other-turn"))).toBe(false);
+    expect(turns.withholds({ id: 6, method: "item/tool/call", params: { threadId: "t1", tool: "other" } })).toBe(false);
+    turns.observe("turn/completed", { threadId: "t1", turn: { id: "turn-1" } });
+    expect(turns.withholds(call("t1", modes[0]))).toBe(false);
+  });
+  it("keeps an ordinary user message quoting the tag on the interactive route", () => {
+    const turns = new HeartbeatTurns();
+    turns.observe("item/started", { threadId: "t1", turnId: "turn-1", item: { type: "userMessage", clientId: "composer-1", content: [{ type: "text", text: "Can you describe `<heartbeat>` and change my schedule?" }] } });
+    expect(turns.withholds(call("t1", { mode: "delete", id: "x" }))).toBe(false);
+  });
+});
+
 describe("findAdminTool", () => {
   it("finds ragon-admin in ~/.local/bin when the launcher's PATH lacks it, and RAGON_ADMIN first", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-admin-"));
@@ -166,5 +188,39 @@ describe("findAdminTool", () => {
     expect(findAdminTool({ HOME: home }, () => null)).toBe(tool);
     expect(findAdminTool({ HOME: home }, () => "/usr/bin/ragon-admin")).toBe("/usr/bin/ragon-admin");
     expect(findAdminTool({ HOME: home, RAGON_ADMIN: "/x/stand-in" }, () => "/usr/bin/ragon-admin")).toBe("/x/stand-in");
+  });
+});
+
+
+describe("desktop remote sessions", () => {
+  it("uses only an explicit true value in the user's configuration", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-remote-sessions-"));
+    try {
+      const file = path.join(home, "config.toml");
+      expect(remoteSessionsEnabled(home)).toBe(false);
+      for (const [value, expected] of [["false", false], ['"true"', false], ["true", true], ["[", false]] as const) {
+        fs.writeFileSync(file, `[features]\nremote_sessions = ${value}\n`);
+        expect(remoteSessionsEnabled(home)).toBe(expected);
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses even a direct desktop request when the switch is off", async () => {
+    const server = { request: async () => { throw new Error("unexpected app-server request"); } };
+    expect(await remoteSessionsRequest(server, false, { action: "status" })).toBeNull();
+    await expect(remoteSessionsRequest(server, false, { action: "enable" })).rejects.toThrow("switched off");
+  });
+
+  it("routes revocation to the desktop's app-server and surfaces its refusal", async () => {
+    const requests: unknown[][] = [];
+    const server = { request: async (...args: unknown[]) => {
+      requests.push(args);
+      return { error: { message: "Client not found" } };
+    } };
+    await expect(remoteSessionsRequest(server, true, { action: "revoke", environmentId: "env_1", clientId: "cli_2" }))
+      .rejects.toThrow("Client not found");
+    expect(requests).toEqual([["remoteControl/client/revoke", { environmentId: "env_1", clientId: "cli_2" }]]);
   });
 });

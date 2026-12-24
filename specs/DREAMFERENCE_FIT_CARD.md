@@ -276,7 +276,7 @@ Exactly these fields, nothing else:
 | Field | Example | From |
 |---|---|---|
 | Product name | Ragon | fixed |
-| Tagline | Frontier AI on hardware you own. Fully compatible with Claude and OpenAI. | fixed, translated |
+| Tagline | Match Anthropic and OpenAI on hardware you own. Fully compatible with Claude and Codex. | fixed, translated |
 | Chip | Apple M5 Max, 40-core GPU | the fit check's facts |
 | Memory | 128 GB | nominal (§3.3) |
 | OS | macOS 27.2 | name and version, no build string |

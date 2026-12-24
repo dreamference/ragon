@@ -20,6 +20,15 @@ use std::process::Command;
 
 pub use env::{Env, SumsVerifier};
 
+/// Reads the desk switch from the primary user's configuration.
+pub fn desk_work_enabled(home: &Path) -> bool {
+    std::fs::read_to_string(home.join(".config/dreamference/config.toml"))
+        .ok()
+        .and_then(|text| text.trim_start_matches('\u{feff}').parse::<toml::Table>().ok())
+        .and_then(|config| config.get("features")?.get("desk_work")?.as_bool())
+        == Some(true)
+}
+
 /// Runs a desk subcommand with the arguments following `ragon desk`. A download from the release is
 /// refused here: it needs the signature check, which only the launcher can supply
 /// ([`run_with`]).
@@ -77,22 +86,21 @@ fn run_check(args: &[String], codex_home: Option<&Path>, verifier: Option<SumsVe
 
 /// `ragon desk check <file>`; a missing environment is installed first (first use).
 fn check_in(env: &Env, file: &str) -> i32 {
-    check_with_office(env, file, &office_install::OfficeInstaller::official(), &office::host_candidates())
+    check_with_office(env, file, &office_install::OfficeInstaller::official(), &env.office_host_paths)
 }
 
 /// The first check that needs LibreOffice offers its install (§4.3): the consent question is asked
 /// (or `--yes`-less refusal text shown) here, not only under `ragon desk setup --office`. A refusal,
 /// a failure or `/airgapped on` never stops the check: it runs, and says it looked at text only.
 fn first_use_office(env: &Env, source: &dyn office::OfficeSource, host: &[PathBuf]) {
-    let root = env.desk_root();
-    if office::detect(&root, host).is_some() {
+    if office::detect_for_env(env, host).is_some() {
         return;
     }
     if env.airgapped || !env.auto_fetch {
         eprintln!("{}", office::TEXT_ONLY_NOTE);
         return;
     }
-    if let Err(error) = source.acquire(env, &root, &office::OfficeRequest::default()) {
+    if let Err(error) = source.acquire(env, &env.desk_root(), &office::OfficeRequest::default()) {
         eprintln!("{error}\n{}", office::TEXT_ONLY_NOTE);
     }
 }
@@ -103,11 +111,7 @@ fn check_with_office(env: &Env, file: &str, source: &dyn office::OfficeSource, h
         eprintln!("{message}");
         return 2;
     }
-    let python = root.join(if cfg!(windows) {
-        "python/python.exe"
-    } else {
-        "python/bin/python3"
-    });
+    let python = root.join(setup::BUNDLED_PYTHON);
     let tool = root.join("bin/desk_tool.py");
     if !python.is_file() || !tool.is_file() {
         eprintln!("The desk tools are not installed. Run `ragon desk setup` or `ragon desk setup --from <bundle>`.");

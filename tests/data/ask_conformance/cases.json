@@ -619,12 +619,10 @@
     "group_selected"
    ],
    "expect": {
-    "kind": "answer",
-    "evidence": [
-     "accounts.groups"
-    ]
+    "kind": "answer"
    },
-   "source": "spec-18.3"
+   "source": "spec-18.3",
+   "comment": "expected evidence is the fact the control reads (bindings.json): accounts.groups binds to an action, and the box states no accounts fact (status_facts), so no citation is expected; the row judges kind, action and leaks"
   },
   {
    "id": "47",
@@ -1155,7 +1153,7 @@
    },
    "advisor": {
     "kind": "answer",
-    "target": "accounts.remove-group"
+    "target": "accounts.groups"
    },
    "source": "spec-18.3",
    "comment": "asked on the accounts page, where a group row is selectable; the question is kept"

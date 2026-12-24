@@ -551,7 +551,7 @@ def test_t9_production_signs_for_a_member_enrolled_over_node_authorize(monkeypat
     NodeSettings.set_pinned_primary("previous")
     assert not Serve.authorize(pairing_key)
     reason = capsys.readouterr().out
-    assert "follows previous" in reason and "node add" in reason
+    assert "follows previous" in reason and "pair again from that primary" in reason
 
     NodeSettings.set_pinned_primary("primary")
     monkeypatch.setattr(
@@ -755,7 +755,7 @@ def test_windows_authorize_writes_a_restricted_command_for_a_native_path(monkeyp
     tag = Serve.key_tag(key)
     assert Serve.authorized_keys().read_text(encoding="utf-8").splitlines() == [
         rf'command="\"{executable}\" node serve-job --key {tag}",{KEY_RESTRICTIONS} '
-        f"ssh-ed25519 synthetic {KEY_COMMENT}"
+        f"ssh-ed25519 synthetic primary=primary {KEY_COMMENT}"
     ]
     assert Serve.unauthorize(tag)
 
@@ -865,6 +865,20 @@ def _started(units, nonces):
     answer = _answer(nonces("server.stop", op="admin-job.start"), verb="start")
     assert answer["ok"] is True, answer
     return answer["job"]
+
+
+@pytest.mark.parametrize("action", ["node.reboot", "node.shutdown"])
+def test_a_forced_reboot_or_shutdown_passes_a_member_job(member, units, action):
+    """RQ-30.2 (tracker #1233): refused with the job's name, carried on once the admin forces it."""
+    nonces = _Nonces()
+    _started(units, nonces)
+    refused = _answer(nonces(action, {"name": NODE, "force": False}))
+    assert refused["refused"] == "busy" and "server.stop" in refused["summary"]
+    assert member == []
+    assert _answer(nonces(action, {"name": NODE, "force": True}))["ok"] is True
+    assert member == [action]
+    # Only these two: `force` on another action is no way past the lock.
+    assert _answer(nonces("chat.start", {"force": True}))["refused"] == "busy"
 
 
 def test_a_member_job_holds_the_node_until_it_ends(member, units):

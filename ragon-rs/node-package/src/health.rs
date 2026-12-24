@@ -347,6 +347,19 @@ mod tests {
     }
 
     #[test]
+    fn classify_reads_hold_reason_and_line_in_that_order() {
+        let v = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        assert!(matches!(classify(None, "voice"), Seen::Waiting(m) if m == "voice: not in the supervisor's list yet"));
+        // Switched off wins over everything else, even a running state.
+        assert!(matches!(classify(Some(&v(r#"{"enabled":false,"state":"running"}"#)), "x"), Seen::Off));
+        assert!(matches!(classify(Some(&v(r#"{"state":"running"}"#)), "x"), Seen::Healthy));
+        assert!(matches!(classify(Some(&v(r#"{"state":"stopped","hold":"demand"}"#)), "x"), Seen::OnDemand));
+        assert!(matches!(classify(Some(&v(r#"{"state":"stopped","reason":"on demand: idle"}"#)), "x"), Seen::OnDemand));
+        assert!(matches!(classify(Some(&v(r#"{"state":"stopped","reason":"crashed"}"#)), "x"), Seen::Waiting(m) if m == "x: stopped"));
+        assert!(matches!(classify(Some(&v(r#"{"state":"starting","line":"Voice: starting"}"#)), "x"), Seen::Waiting(m) if m == "Voice: starting"));
+    }
+
+    #[test]
     fn the_node_probe_reads_the_state_file_and_treats_a_missing_one_as_none() {
         let dir = std::env::temp_dir().join(format!("ragon-probe-{}-{}", std::process::id(), crate::unique_suffix()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -388,16 +401,37 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// `true` or `false`, which macOS has in `/usr/bin` only.
+    #[cfg(unix)]
+    fn system_program(name: &str) -> PathBuf {
+        ["/bin", "/usr/bin"].map(|dir| Path::new(dir).join(name)).into_iter().find(|path| path.exists()).expect(name)
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_start_request_fails_when_ragon_is_missing_or_exits_non_zero() {
         let dir = std::env::temp_dir();
         let missing = NodeProbe::new(&dir, Path::new("/nonexistent/ragon-xyz"));
         assert!(missing.request_start("a").unwrap_err().contains("could not run"));
-        let failing = NodeProbe::new(&dir, Path::new("/bin/false"));
+        let failing = NodeProbe::new(&dir, &system_program("false"));
         assert!(failing.request_start("a").unwrap_err().starts_with("ragon server sidecar start a"));
-        let ok = NodeProbe::new(&dir, Path::new("/bin/true"));
+        let ok = NodeProbe::new(&dir, &system_program("true"));
         assert!(ok.request_start("a").is_ok());
+    }
+
+    /// A start of a script this test has just written: another test's child, between its fork and its exec, may
+    /// still hold the file open for writing ("Text file busy"). That passes within moments; nothing else is tried again.
+    #[cfg(unix)]
+    fn start_when_free(probe: &NodeProbe, id: &str) -> Result<(), String> {
+        for _ in 0..200 {
+            match probe.request_start(id) {
+                Err(err) if err.contains("Text file busy") => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                done => return done,
+            }
+        }
+        probe.request_start(id)
     }
 
     #[cfg(unix)]
@@ -411,7 +445,7 @@ mod tests {
         std::fs::write(&fake, script).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let probe = NodeProbe::new(&dir, &fake);
-        probe.request_start("whisper").unwrap();
+        start_when_free(&probe, "whisper").unwrap();
         let args = std::fs::read_to_string(&log).unwrap();
         assert_eq!(args.trim(), format!("server sidecar start whisper --state-dir {}", dir.display()));
         let _ = std::fs::remove_file(&log);
@@ -419,7 +453,7 @@ mod tests {
         std::fs::write(&refuse, "#!/bin/sh\necho 'no such sidecar' >&2\nexit 3\n").unwrap();
         std::fs::set_permissions(&refuse, std::fs::Permissions::from_mode(0o755)).unwrap();
         let refusing = NodeProbe::new(&dir, &refuse);
-        let err = refusing.request_start("bad").unwrap_err();
+        let err = start_when_free(&refusing, "bad").unwrap_err();
         assert!(err.contains("ragon server sidecar start bad") && err.contains("no such sidecar"), "{err}");
         std::fs::remove_dir_all(dir).unwrap();
     }

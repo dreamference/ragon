@@ -356,11 +356,13 @@ def _pick_why(kind: str, value: str, context: Context) -> str | None:
 def _key_may_hold(action: Mapping[str, Any]) -> bool:
     """Whether an admin API key may carry the action: no `noKey`, no `when` rule, no `inherit`.
 
-    A `when` rule or `inherit` can raise the class to danger, which a key never holds.
+    A `when` rule or `inherit` can raise the class to danger, which a key never holds. A rule with
+    `keyRefused` stands in no key's way: the call that it raises is refused to every key instead.
     """
     if action["risk"] == _DANGER or action.get("noKey"):
         return False
-    return not action.get("when") and action.get("inherit") is None
+    free = all(rule.get("keyRefused") for rule in action.get("when", []))
+    return free and action.get("inherit") is None
 
 
 def _action_why(kind: str, value: str, context: Context) -> str | None:
@@ -609,6 +611,18 @@ def _raise_root(result: dict[str, Any], root: str) -> None:
 def _same(left: object, right: object) -> bool:
     """JSON equality that keeps true apart from 1."""
     return type(left) is type(right) and left == right
+
+
+def forced_power(action: object, inputs: object) -> bool:
+    """Whether this is a reboot or shutdown the admin forced (RQ-30.2).
+
+    It ends every job with the machine, so a node's change lock (§5.2) does not hold it.
+    """
+    return (
+        action in ("node.reboot", "node.shutdown")
+        and isinstance(inputs, Mapping)
+        and inputs.get("force") is True
+    )
 
 
 def effective(

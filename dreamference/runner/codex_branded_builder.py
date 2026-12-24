@@ -52,10 +52,11 @@ CODEX_PATCH_DIR: Final[str] = str(Path(REPO_ROOT, "codex-patches"))
 CODEX_LOCKFILE: Final[str] = str(Path(CODEX_PATCH_DIR) / "Cargo.lock")
 CODEX_LOCKFILE_COMMIT: Final[str] = "064c6b8c737f5b41d171fdda80bd9ef10ad06eb3"
 
-# Generated from the patched app-server protocol for the CLI's experimental schema exports.
+# Generated from the patched app-server protocol for the CLI's schema exports.
 EXPERIMENTAL_PROTOCOL_EXPORT: Final[Path] = (
     Path(CODEX_PATCH_DIR) / "app-server-exports-experimental.json.zst"
 )
+STABLE_PROTOCOL_EXPORT: Final[Path] = Path(CODEX_PATCH_DIR) / "app-server-exports-stable.json.zst"
 
 # The launcher crate. It is Dreamference's own Rust, so it lives here as source rather than inside a
 # patch, and is copied into the exported tree where patch 0002's dependency line expects it.
@@ -195,6 +196,21 @@ BUILDS_AUTOMATIONS_RUNNER: Final[bool] = sys.platform.startswith("linux")
 AUTOMATIONS_CLI_PACKAGE: Final[str] = "ragon-automations-cli"
 AUTOMATIONS_CLI_BIN_NAME: Final[str] = "ragon-automations"
 BUILDS_AUTOMATIONS_CLI: Final[bool] = sys.platform.startswith("linux")
+
+# The program of the update rollback (`ragon-rs/update-rollback/`,
+# specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md): a workspace member through the launcher's dependency,
+# built in the same Cargo run as `ragon` and installed beside it, from where the set-up copies it to its
+# fixed path. Never linked onto PATH.
+RESCUE_PACKAGE: Final[str] = "ragon-update-rollback"
+RESCUE_BIN_NAME: Final[str] = "ragon-rescue"
+BUILDS_RESCUE: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"))
+
+# The primary's watchdog (`ragon-rs/watchdog/`, specs/DREAMFERENCE_PRIMARY_WATCHDOG.md): a workspace
+# member through the launcher's dependency, installed beside `ragon` and never linked onto PATH. Its own
+# `install` puts root's copy in place, only while `[features] primary_watchdog` is on.
+WATCHDOG_PACKAGE: Final[str] = "ragon-primary-watchdog"
+WATCHDOG_BIN_NAME: Final[str] = "ragon-primary-watchdog"
+BUILDS_WATCHDOG: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"))
 
 # Upstream's release profile keeps line tables (`debug = "line-tables-only"`, `strip = false`) so
 # its CI can archive symbols, and strips only when it packages. Built as-is, ragon-codex is 1.4 GB
@@ -355,6 +371,7 @@ class CodexBrandedBuilder:
                 digest.update(handle.read())
         digest.update(Path(CODEX_LOCKFILE).read_bytes())
         digest.update(EXPERIMENTAL_PROTOCOL_EXPORT.read_bytes())
+        digest.update(STABLE_PROTOCOL_EXPORT.read_bytes())
         for path in cls.launcher_files():
             digest.update(os.path.relpath(path, RAGON_CRATE_DIR).encode())
             with Path(path).open("rb") as handle:
@@ -475,16 +492,17 @@ class CodexBrandedBuilder:
                 return False
         host = str(Path(INSTALL_DIR, "bin", CODE_MODE_HOST_NAME + EXE_SUFFIX))
         required = [cls.executable_path(), host]
-        if BUILDS_SIGNAL:
-            required.append(str(Path(INSTALL_DIR, "bin", SIGNAL_BIN_NAME)))
-        if BUILDS_DELEGATE:
-            required.append(str(Path(INSTALL_DIR) / "bin" / DELEGATE_BIN_NAME))
-        if BUILDS_MONITOR:
-            required.append(str(Path(INSTALL_DIR) / "bin" / MONITOR_BIN_NAME))
-        if BUILDS_AUTOMATIONS_RUNNER:
-            required.append(str(Path(INSTALL_DIR) / "bin" / AUTOMATIONS_RUNNER_BIN_NAME))
-        if BUILDS_AUTOMATIONS_CLI:
-            required.append(str(Path(INSTALL_DIR) / "bin" / AUTOMATIONS_CLI_BIN_NAME))
+        for built, name in (
+            (BUILDS_SIGNAL, SIGNAL_BIN_NAME),
+            (BUILDS_DELEGATE, DELEGATE_BIN_NAME),
+            (BUILDS_MONITOR, MONITOR_BIN_NAME),
+            (BUILDS_AUTOMATIONS_RUNNER, AUTOMATIONS_RUNNER_BIN_NAME),
+            (BUILDS_AUTOMATIONS_CLI, AUTOMATIONS_CLI_BIN_NAME),
+            (BUILDS_RESCUE, RESCUE_BIN_NAME + EXE_SUFFIX),
+            (BUILDS_WATCHDOG, WATCHDOG_BIN_NAME + EXE_SUFFIX),
+        ):
+            if built:
+                required.append(str(Path(INSTALL_DIR, "bin", name)))
         return all(Path(path).is_file() and os.access(path, os.X_OK) for path in required)
 
     @classmethod
@@ -553,10 +571,11 @@ class CodexBrandedBuilder:
                 )
                 return False
             cls.git_apply(source_dir, patch).check_returncode()
-        # The release gate verifies this snapshot against the patched Rust protocol.
+        # The release gate and Codex's own tests verify these against the patched Rust protocol.
         schema = Path(source_dir, "codex-rs", "app-server-protocol", "schema", "precomputed")
         schema.mkdir(parents=True, exist_ok=True)
         shutil.copy(EXPERIMENTAL_PROTOCOL_EXPORT, schema)
+        shutil.copy(STABLE_PROTOCOL_EXPORT, schema)
         return cls.stamp_version(
             str(Path(source_dir, "codex-rs", "Cargo.toml")), cls.ragon_version()
         )
@@ -1132,6 +1151,12 @@ class CodexBrandedBuilder:
         if BUILDS_MONITOR:
             command += ["-p", MONITOR_PACKAGE, "--bin", MONITOR_BIN_NAME]
             installed_names.append((MONITOR_BIN_NAME, MONITOR_BIN_NAME))
+        if BUILDS_RESCUE:
+            command += ["-p", RESCUE_PACKAGE, "--bin", RESCUE_BIN_NAME]
+            installed_names.append((RESCUE_BIN_NAME, RESCUE_BIN_NAME))
+        if BUILDS_WATCHDOG:
+            command += ["-p", WATCHDOG_PACKAGE, "--bin", WATCHDOG_BIN_NAME]
+            installed_names.append((WATCHDOG_BIN_NAME, WATCHDOG_BIN_NAME))
         if IS_WINDOWS:
             command += ["-p", WINDOWS_SANDBOX_PACKAGE]
             for helper in WINDOWS_SANDBOX_HELPERS:

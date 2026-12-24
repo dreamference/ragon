@@ -20,6 +20,7 @@ export const backupsText = localized({
   fleetTitle: "Whole fleet", fleetNote: (count: number) => msg("Starts a backup on each of the {count} nodes, each to its own destination. Use it only when every node should be backed up now.", { count }),
   restoreSource: "From", restoreTarget: "Into", restoreConsequence: (node: string) =>
     msg("Replaces the accounts and settings on {node} with those in the chosen backup. Changes made on {node} since that backup are lost.", { node }),
+  restorePrimary: "A primary's backup makes a new machine the primary. This revokes the old primary's certificate: the nodes no longer accept the old machine.",
   restoreFiles: (count: number) => msg("Backup files ({count})", { count }),
   needsPassphrase: "needs passphrase",
   restore: "Restore", restoreChoose: "Choose a backup", restoreChooseUtc: "Choose a backup (times in UTC)", restoreNone: "There is no backup in the destination.",

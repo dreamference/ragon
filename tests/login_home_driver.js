@@ -2,6 +2,7 @@
 // secondary home would serve it, clicks "company sign-in" and prints the requests it made.
 // Usage: node login_home_driver.js <path to login.js> <home|primary>
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const [file, flavour] = process.argv.slice(2);
 const els = {};
@@ -26,13 +27,15 @@ const storage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v
 const sandbox = {
   document: { getElementById: (id) => el(id), documentElement: { dataset: {}, lang: "en" }, querySelector: () => null, title: "" },
   location: { pathname: "/signin", search: "", href: "", replace() {} }, history: { replaceState() {} },
-  navigator: { languages: ["en"], language: "en" }, localStorage: storage, sessionStorage: storage, fetch, URLSearchParams, console,
+  navigator: { languages: ["en"], language: "en", locks: { request: async (name, turn) => turn() } }, localStorage: storage, sessionStorage: storage, fetch, URLSearchParams, console,
   setTimeout: (f, ms) => { timers.push(f); return timers.length; }, clearTimeout: () => {}, Date, JSON, Promise, encodeURIComponent,
 };
 sandbox.window = sandbox;
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
 (async () => {
-  vm.runInNewContext(fs.readFileSync(file, "utf8"), sandbox);
+  // The server serves device-session.js in front of login.js (assets.rs).
+  const device = fs.readFileSync(path.join(__dirname, "..", "ragon-rs", "web", "static", "device-session.js"), "utf8");
+  vm.runInNewContext(device + "\n" + fs.readFileSync(file, "utf8"), sandbox);
   await flush();
   els["do-company"].handlers.click();
   await flush();

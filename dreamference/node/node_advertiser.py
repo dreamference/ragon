@@ -7,12 +7,13 @@ Enabling does three things: it installs the Avahi service file that advertises t
 publishes the web UI and SearXNG beyond loopback, and it records that it did so, so that a later
 `searxng start` keeps that address. Disabling undoes all three. The web UI the advert names is
 `ragon web` on port 3100 (specs/DREAMFERENCE_RAGON_ASK.md §4.2, §8), which serves a device only
-once it is paired.
+once somebody has signed in on it.
 Root is needed once, for the file under `/etc/avahi`; the command is printed before it
 runs and sudo prompts on the terminal. With no terminal it still runs when sudo needs no password,
 and `--yes` (what `install.sh` passes) never waits for input: `sudo -n` or nothing.
 """
 
+import contextlib
 import getpass
 import os
 import pathlib
@@ -30,10 +31,12 @@ from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_service_file import KEEP, NodeServiceFile
 from dreamference.node.node_settings import AUTH_PRIMARY, LOOPBACK, NodeSettings
+from dreamference.node.unpaired_node import UnpairedNode
 
 # `ragon web`'s port (ragon-rs/web/src/server.rs DEFAULT_PORT): what the advert's `web` record names.
 # `ragon web`'s user unit (ragon-rs/web/src/cli.rs UNIT_NAME), which `ragon web start` writes.
 WEB_UNIT = str(pathlib.Path("~/.config/systemd/user/ragon-web.service").expanduser())
+WEB_UNIT_PATH = pathlib.PurePosixPath(".config/systemd/user/ragon-web.service")
 # Ubuntu puts the daemon in /usr/sbin, which is not on every user's PATH.
 AVAHI_DAEMON = "/usr/sbin/avahi-daemon"
 WINDOWS_OS_NAME = "nt"
@@ -52,7 +55,8 @@ SHARING_NOTICE = (
 )
 WEB_NOTICE = (
     f"🌐 The Ragon web UI (`ragon web`, port {WEB_PORT}) is on the local network: a phone or another\n"
-    "   computer opens it once paired, with the code `ragon web pair` prints on this node.\n"
+    "   computer opens it and signs in with a Ragon username and password. `ragon login` on this\n"
+    "   node makes the first account.\n"
     "   `ragon-admin node enable --no-web` keeps it on this machine."
 )
 
@@ -120,19 +124,25 @@ class NodeAdvertiser:
         before = NodeSettings.load()
         NodeSettings.save(advertise=True, web=not no_web)
         port = cls.model_port()
+        state = "ready" if cls.model_answers(port) else "stopped"
+        auth_primary = NodeSettings.auth_primary()
+        role, cluster, primary = NodeServiceFile.place(NodeServiceFile.read(), state, auth_primary)
         text = NodeServiceFile.render(
             port=port,
             node_id=node_id,
             version=cls.version(),
-            state="ready" if cls.model_answers(port) else "stopped",
+            state=state,
             web_port=WEB_PORT if cls.ragon_web_available() and not no_web else None,
             search_port=cls.search_port(),
             main=cls.serves_main_model(),
             advisor=cls.serves_advisor_model(),
             remote=cls.remote_name(),
-            auth_primary=NodeSettings.auth_primary(),
+            auth_primary=auth_primary,
             platform=platform,
             display_name=NodeSettings.display_name(),
+            role=role,
+            cluster=cluster,
+            primary=primary,
         )
         # The advertisement first, the binds only once it is in place: a node whose web UI is on
         # the LAN but which nobody can find is the worst of both states.
@@ -144,13 +154,15 @@ class NodeAdvertiser:
             )
             return False
         cls.warn_wifi_power_save()
-        _say(SHARING_NOTICE)
-        if not no_web:
+        unpaired = UnpairedNode.line()
+        _say(unpaired or SHARING_NOTICE)
+        if not no_web and unpaired is None:
             _say(NodeSettings.web_elsewhere_line() or WEB_NOTICE)
         cls.apply_binds()
         _say(
             f"✅ This node is advertised as {socket.gethostname()} (_ragon-node._tcp, port {port}, "
-            f"id {node_id[:8]}…). Clients find it with no address typed."
+            f"id {node_id[:8]}…). {'Clients find' if unpaired is None else 'A primary finds'} it with "
+            "no address typed."
         )
         return True
 
@@ -235,6 +247,8 @@ class NodeAdvertiser:
             if elsewhere is not None:
                 reach = f"sends browsers to the primary ({reach}). {elsewhere}"
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): {reach}")
+        if unpaired := UnpairedNode.line():
+            lines.append(unpaired)
         searxng = cls.searxng_published_address()
         lines.append(f"SearXNG published on: {searxng or 'not running'}")
         found = NodeBrowser.browse()
@@ -418,6 +432,52 @@ class NodeAdvertiser:
         return shared
 
     @classmethod
+    def serve_as_paired_or_not(cls) -> None:
+        """Restarts a running web page and moves a running search service to its address.
+
+        Called when this machine starts or stops to wait for a primary. A service that is stopped
+        stays stopped. A failure is said and changes nothing else. Nothing goes to standard output:
+        the primary reads it during a pairing.
+        """
+        with contextlib.redirect_stdout(sys.stderr):
+            for service, step in (
+                ("web page", cls._restart_web),
+                ("search service", cls._move_search),
+            ):
+                try:
+                    problem = step()
+                except (OSError, subprocess.SubprocessError) as error:
+                    problem = str(error)
+                if problem:
+                    _say(f"⚠️  The {service} that runs here did not follow: {problem}")
+
+    @classmethod
+    def _restart_web(cls) -> str:
+        """Restarts `ragon web` when its unit runs; returns the problem, or an empty string."""
+        if not (pathlib.Path.home() / WEB_UNIT_PATH).is_file():
+            return ""
+        restarted = subprocess.run(
+            ["systemctl", "--user", "--no-block", "try-restart", WEB_UNIT_PATH.name],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            env=cls._user_bus_environment(),
+        )
+        return "" if restarted.returncode == 0 else restarted.stderr.strip() or "systemctl failed"
+
+    @classmethod
+    def _move_search(cls) -> str:
+        """Publishes a running SearXNG at its address of now; returns the problem, or nothing."""
+        if not NodeSettings.advertised() or shutil.which("docker") is None:
+            return ""
+        from dreamference.chat.searxng_sidecar import SearxngSidecar
+
+        if SearxngSidecar.follow_bind_address():
+            return ""
+        return f"it is not on {NodeSettings.search_bind_address()} yet"
+
+    @classmethod
     def avahi_installed(cls) -> bool:
         """Tell whether the Avahi daemon is installed.
 
@@ -539,11 +599,15 @@ class NodeAdvertiser:
         """Return SearXNG's host port.
 
         Returns:
-        Optional[int]: SearXNG's host port when its container exists, else None.
+        Optional[int]: SearXNG's host port when its container exists, else None. None too on a
+            node that accepts only its primary: no other machine can use it.
         """
         from dreamference.chat.searxng_sidecar import SEARXNG_CONTAINER_NAME, SEARXNG_HOST_PORT
         from dreamference.chat.sidecar_network import SidecarNetwork
+        from dreamference.node.node_primary_only import NodePrimaryOnly
 
+        if NodePrimaryOnly.on():
+            return None
         return SEARXNG_HOST_PORT if SidecarNetwork.network_mode(SEARXNG_CONTAINER_NAME) else None
 
     @classmethod

@@ -145,13 +145,17 @@ try {
     `url=${page.url()} status=${JSON.stringify(refused)} api=${stillIn}`);
   await page.unroute(`${origin}/auth/logout`);
 
-  // Sign-out closes it.
+  // Sign-out closes it, at the server too: the old cookie, put back, opens nothing.
+  const kept = await cookie();
   await Promise.all([page.waitForURL(`${origin}/auth/signin`), page.click("#submit")]);
   await page.goto(origin + "/");
   const after = await fetchStatus("/auth/sessions");
   const apiAfter = await fetchStatus("/api/airgapped");
   check("signed out: the address leads to sign-in and the session is gone", new URL(page.url()).pathname === "/auth/signin" && after === 401 && apiAfter === 401 && !(await cookie()),
     `url=${page.url()} sessions=${after} api=${apiAfter}`);
+  await context.addCookies([kept]);
+  const replayed = await fetchStatus("/api/airgapped");
+  check("signed out: the old session cookie is refused", Boolean(kept) && replayed === 401, `api=${replayed}`);
 } catch (error) {
   check("driver", false, error && error.stack ? error.stack : error);
 } finally {

@@ -1,0 +1,176 @@
+diff --git a/codex-rs/cli/src/debug_sandbox.rs b/codex-rs/cli/src/debug_sandbox.rs
+--- a/codex-rs/cli/src/debug_sandbox.rs
++++ b/codex-rs/cli/src/debug_sandbox.rs
+@@ -257,3 +257,3 @@ async fn run_command_under_sandbox(
+     let sandbox_policy_cwd = cwd.clone();
+-    let env = create_env(
++    let mut env = create_env(
+         &config.permissions.shell_environment_policy,
+@@ -292,2 +292,8 @@ async fn run_command_under_sandbox(
+     }
++    // At `/airgapped on` no path below gets a network or a managed proxy to reach one through.
++    let airgapped = codex_sandboxing::ragon_seal_launch(
++        &mut permission_profile,
++        &mut env,
++        sandbox_policy_cwd.as_path(),
++    );
+     let use_legacy_landlock = sandbox_state.as_ref().map_or_else(
+@@ -355,3 +361,3 @@ async fn run_command_under_sandbox(
+     // This proxy should only live for the lifetime of the child process.
+-    let network_proxy = match config.permissions.network.as_ref() {
++    let network_proxy = match config.permissions.network.as_ref().filter(|_| !airgapped) {
+         Some(spec) => Some(
+diff --git a/codex-rs/core/src/shell_snapshot.rs b/codex-rs/core/src/shell_snapshot.rs
+--- a/codex-rs/core/src/shell_snapshot.rs
++++ b/codex-rs/core/src/shell_snapshot.rs
+@@ -206,3 +206,7 @@ impl ShellSnapshot {
+                     SnapshotCredentialBrokerState::Ready(network_proxy) if sandbox.is_some() => {
+-                        Some(SnapshotCredentialBroker {
++                        let sealed = ragon_airgapped::sealed_at(
++                            &[&config.session_id.to_string()],
++                            cwd.as_path(),
++                        );
++                        (!sealed).then(|| SnapshotCredentialBroker {
+                             network_proxy,
+diff --git a/codex-rs/linux-sandbox/src/linux_run_main.rs b/codex-rs/linux-sandbox/src/linux_run_main.rs
+--- a/codex-rs/linux-sandbox/src/linux_run_main.rs
++++ b/codex-rs/linux-sandbox/src/linux_run_main.rs
+@@ -180,3 +180,2 @@ pub fn run_main() -> ! {
+     } = LandlockCommand::parse();
+-    let allow_network_for_proxy = managed_network.is_some();
+ 
+@@ -193,3 +192,6 @@ pub fn run_main() -> ! {
+         network_sandbox_policy,
++        airgapped,
+     } = resolve_permission_profile(permission_profile).unwrap_or_else(|err| panic!("{err}"));
++    let managed_network = managed_network.filter(|_| !airgapped);
++    let allow_network_for_proxy = managed_network.is_some();
+     ensure_legacy_landlock_mode_supports_policy(use_legacy_landlock, &file_system_sandbox_policy);
+@@ -364,2 +366,3 @@ pub fn run_main() -> ! {
+ struct EffectivePermissions {
++    airgapped: bool,
+     permission_profile: PermissionProfile,
+@@ -404,2 +407,3 @@ fn resolve_permission_profile(
+     Ok(EffectivePermissions {
++        airgapped: on,
+         permission_profile,
+diff --git a/codex-rs/sandboxing/src/lib.rs b/codex-rs/sandboxing/src/lib.rs
+--- a/codex-rs/sandboxing/src/lib.rs
++++ b/codex-rs/sandboxing/src/lib.rs
+@@ -37,2 +37,3 @@ pub use manager::compatibility_sandbox_policy_for_permission_profile;
+ pub use manager::get_platform_sandbox;
++pub use manager::ragon_seal_launch;
+ pub use manager::with_managed_mitm_ca_readable_root;
+diff --git a/codex-rs/sandboxing/src/manager.rs b/codex-rs/sandboxing/src/manager.rs
+--- a/codex-rs/sandboxing/src/manager.rs
++++ b/codex-rs/sandboxing/src/manager.rs
+@@ -367,10 +367,25 @@ impl SandboxManager {
+         } = request;
++        let mut base_effective_permission_profile = effective_permission_profile(
++            permissions,
++            command.additional_permissions.take().as_ref(),
++        );
++        // Ragon: `/airgapped on` closes the network and every managed route, whatever was granted.
++        let policy_cwd = sandbox_policy_cwd
++            .to_abs_path()
++            .map(|path| path.to_path_buf())
++            .or_else(|_| std::env::current_dir())
++            .unwrap_or_else(|_| ".".into());
++        let airgapped = ragon_seal_launch(
++            &mut base_effective_permission_profile,
++            &mut command.env,
++            &policy_cwd,
++        );
++        let enforce_managed_network = enforce_managed_network && !airgapped;
++        let network = network.filter(|_| !airgapped);
++        command.managed_network = command.managed_network.filter(|_| !airgapped);
+         #[cfg(target_os = "macos")]
+         let managed_network = command.managed_network.as_ref();
+-        let additional_permissions = command.additional_permissions.take();
+         let managed_mitm_ca_trust_bundle_path =
+             network.and_then(NetworkProxy::managed_mitm_ca_trust_bundle_path);
+-        let base_effective_permission_profile =
+-            effective_permission_profile(permissions, additional_permissions.as_ref());
+-        let base_effective_permission_profile = if base_effective_permission_profile == PermissionProfile::read_only() && ragon_airgapped::read_only_network(|k| command.env.get(k).cloned()) { PermissionProfile::from_runtime_permissions(&FileSystemSandboxPolicy::read_only(), NetworkSandboxPolicy::Enabled) } else { base_effective_permission_profile };
++        let base_effective_permission_profile = if base_effective_permission_profile == PermissionProfile::read_only() && ragon_airgapped::read_only_network_in(|k| command.env.get(k).cloned(), &policy_cwd) { PermissionProfile::from_runtime_permissions(&FileSystemSandboxPolicy::read_only(), NetworkSandboxPolicy::Enabled) } else { base_effective_permission_profile };
+         let pending_sandboxed_request = PendingSandboxedExecRequest::new(
+@@ -814,2 +829,23 @@ fn linux_sandbox_arg0_override(exe: &Path) -> String {
+ 
++/// Closes a launch's network while `/airgapped` is on for the command with `env` working in `cwd`,
++/// whatever its permissions say: the profile's network is restricted and the managed proxy's
++/// variables are removed, so nothing points the command at a proxy. True when it did.
++pub fn ragon_seal_launch(
++    profile: &mut PermissionProfile,
++    env: &mut HashMap<String, String>,
++    cwd: &Path,
++) -> bool {
++    if !ragon_airgapped::sealed_for_env_in(|key| env.get(key).cloned(), cwd) {
++        return false;
++    }
++    match profile {
++        PermissionProfile::Managed { network, .. } | PermissionProfile::External { network } => {
++            *network = NetworkSandboxPolicy::Restricted;
++        }
++        PermissionProfile::Disabled => {}
++    }
++    codex_network_proxy::strip_managed_proxy_env(env);
++    true
++}
++
+ #[cfg(test)]
+diff --git a/codex-rs/windows-sandbox-rs/src/elevated_impl.rs b/codex-rs/windows-sandbox-rs/src/elevated_impl.rs
+--- a/codex-rs/windows-sandbox-rs/src/elevated_impl.rs
++++ b/codex-rs/windows-sandbox-rs/src/elevated_impl.rs
+@@ -119,3 +119,7 @@ mod windows_impl {
+         } = request;
+-        let permission_profile = &crate::resolved_permissions::ragon_airgapped(permission_profile, &env_map);
++        let (permission_profile, sealed) =
++            crate::resolved_permissions::ragon_airgapped(permission_profile, &mut env_map, cwd);
++        let permission_profile = &permission_profile;
++        let proxy_enforced = proxy_enforced && !sealed;
++        let network_proxy_restricting_sid = network_proxy_restricting_sid.filter(|_| !sealed);
+         let permissions =
+diff --git a/codex-rs/windows-sandbox-rs/src/resolved_permissions.rs b/codex-rs/windows-sandbox-rs/src/resolved_permissions.rs
+--- a/codex-rs/windows-sandbox-rs/src/resolved_permissions.rs
++++ b/codex-rs/windows-sandbox-rs/src/resolved_permissions.rs
+@@ -14,9 +14,24 @@ use std::path::PathBuf;
+ 
+-/// Ragon: no network when the command's session is air-gapped, so it runs as the offline account.
+-pub(crate) fn ragon_airgapped(profile: &PermissionProfile, env_map: &HashMap<String, String>) -> PermissionProfile {
++/// Ragon: no network when the command's session is air-gapped in `cwd`, so it runs as the offline
++/// account with no managed proxy route: the proxy variables are removed here, and the returned
++/// flag tells the caller to drop the proxy enforcement and its restricting SID.
++pub(crate) fn ragon_airgapped(
++    profile: &PermissionProfile,
++    env_map: &mut HashMap<String, String>,
++    cwd: &Path,
++) -> (PermissionProfile, bool) {
+     let mut profile = profile.clone();
+-    if let PermissionProfile::Managed { network, .. } | PermissionProfile::External { network } = &mut profile && ragon_airgapped::sealed_for_env(|key| env_map.get(key).cloned()) {
++    if !ragon_airgapped::sealed_for_env_in(|key| env_map.get(key).cloned(), cwd) {
++        return (profile, false);
++    }
++    if let PermissionProfile::Managed { network, .. } | PermissionProfile::External { network } = &mut profile {
+         *network = NetworkSandboxPolicy::Restricted;
+     }
+-    profile
++    env_map.retain(|key, _| {
++        !crate::setup::PROXY_ENV_KEYS.iter().any(|proxy| key.eq_ignore_ascii_case(proxy))
++            && !key.eq_ignore_ascii_case("CODEX_WINDOWS_SANDBOX_PROXY_PORTS")
++            && !key.eq_ignore_ascii_case("CODEX_NETWORK_ALLOW_LOCAL_BINDING")
++            && !key.eq_ignore_ascii_case("CODEX_NETWORK_PROXY_ACTIVE")
++    });
++    (profile, true)
+ }
+diff --git a/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs b/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
+--- a/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
++++ b/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
+@@ -177,3 +177,7 @@ pub(crate) async fn spawn_windows_sandbox_session_elevated_for_permission_profil
+         .collect::<Vec<_>>();
+-    let permission_profile = &crate::resolved_permissions::ragon_airgapped(permission_profile, &env_map);
++    let (permission_profile, sealed) =
++        crate::resolved_permissions::ragon_airgapped(permission_profile, &mut env_map, cwd);
++    let permission_profile = &permission_profile;
++    let proxy_enforced = proxy_enforced && !sealed;
++    let network_proxy_restricting_sid = network_proxy_restricting_sid.filter(|_| !sealed);
+     let permissions =

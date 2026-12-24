@@ -6,11 +6,58 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StartupScreen } from "./App";
 import * as bridge from "./bridge";
+import { initialState, reduce } from "./store";
 
 describe("startup screen", () => {
   it("is the main landmark", () => {
     const html = render(h(StartupScreen, { modes: null, state: "starting", stderr: [], protocolErrors: [], notices: [], onRetry() {} }));
     expect(html).toMatch(/^<main class="startup">[\s\S]*<h1>[\s\S]*<\/main>$/);
+  });
+});
+
+describe("startup screen while the primary is away", () => {
+  const waits = "Waiting for the primary (spark-1), which does not answer; Ragon goes on by itself when it is back.";
+  const screen = (state: string) => render(h(StartupScreen, { modes: null, state, stderr: [`⏳ ${waits}`], protocolErrors: [], notices: [], onRetry() {} }));
+
+  it("says why it waits, and offers another primary", () => {
+    expect(screen("starting")).toContain(`<p>${waits}</p>`);
+    expect(screen("starting")).toContain("Find nodes on this network");
+    expect(screen("exited")).not.toContain(`<p>${waits}</p>`);
+  });
+
+  it("forgets the wait when a new server starts", () => {
+    const told = reduce(initialState, { type: "stderr", line: waits });
+    expect(told.stderr).toEqual([waits]);
+    expect(reduce(told, { type: "server", status: "starting" }).stderr).toEqual([]);
+  });
+});
+
+describe("startup screen on a client", () => {
+  const screen = (...stderr: string[]) => render(h(StartupScreen, { modes: null, state: "starting", stderr, protocolErrors: [], notices: [], onRetry() {} }))
+    .replace(/<pre[\s\S]*?<\/pre>/, "");
+  const waits = (host: string, why = "connection refused") => `⏳ Waiting for the model server at ${host}: 0s (${why})`;
+
+  it("names the node, not a command that only a node has (#1688)", () => {
+    const html = screen(waits("http://spark-1:8000"));
+    expect(html).toContain("the model server on spark-1.");
+    expect(html).toContain("Check that it is on");
+    expect(html).not.toContain("ragon-admin");
+    expect(screen()).not.toContain("ragon-admin");
+  });
+
+  it("says how to start it where the model server is this machine's", () => {
+    for (const host of ["http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000"]) {
+      expect(screen(waits(host)), host).toContain("`ragon-admin server start`");
+    }
+    expect(screen(waits("http://127.0.0.1:8000"), waits("http://spark-1:8000"))).not.toContain("ragon-admin");
+  });
+
+  it("names the permission that macOS may refuse, on the error it gives then (#1690)", () => {
+    const blocked = "error sending request: client error (Connect): tcp connect error: No route to host (os error 65)";
+    expect(screen(waits("http://192.0.2.7:8000", blocked))).toContain("Local Network");
+    for (const other of ["connection refused", "No route to host (os error 113)", "unreachable (os error 10065)"]) {
+      expect(screen(waits("http://192.0.2.7:8000", other)), other).not.toContain("Local Network");
+    }
   });
 });
 

@@ -128,11 +128,13 @@ describe("the app's Ask action switch", () => {
 
   it("ships off, and the Ask box ships shown, as plain constants", async () => {
     const shipped = await vi.importActual<typeof import("./askSwitch")>("./askSwitch");
-    expect([shipped.ASK_ACTIONS_IN_APP, shipped.ASK_IN_APP]).toEqual([false, true]);
+    expect([shipped.ASK_ACTIONS_IN_APP, shipped.ASK_IN_APP, shipped.ASK_MODELS_CATALOGUE_IN_APP])
+      .toEqual([false, true, false]);
     const source = (await import("./askSwitch.ts?raw")).default as string;
     // No environment, storage, address or import can turn it on.
     expect(source.match(/^export .*$/gm)).toEqual([
-      "export const ASK_ACTIONS_IN_APP: boolean = false;", "export const ASK_IN_APP: boolean = true;"]);
+      "export const ASK_ACTIONS_IN_APP: boolean = false;", "export const ASK_IN_APP: boolean = true;",
+      "export const ASK_MODELS_CATALOGUE_IN_APP: boolean = false;"]);
     expect(source).not.toMatch(/import|process|localStorage|location/);
   });
 
@@ -223,7 +225,8 @@ describe("no send goes around the choke point", () => {
   it("reads the whole app", () => { expect(files.length).toBeGreaterThan(100); });
 
   it("the page's raw sends are named only where connectAdmin takes them", () => {
-    expect(uses(/\bwebAdminMessage\b/g)).toEqual({ "../App.tsx": 2, "./production.ts": 2 });
+    // The editor's panel has no Admin: its stand-in for webAdminMessage only refuses.
+    expect(uses(/\bwebAdminMessage\b/g)).toEqual({ "../App.tsx": 2, "./production.ts": 2, "../ide/absent.tsx": 1 });
     expect(uses(/\badminMessage\b/g)).toEqual({ "../App.tsx": 1, "../bridge.ts": 1 });
     expect(uses(/\bconnectAdmin\(HOST === "electron" \? bridge\.adminMessage : webAdminMessage,/g)).toEqual({ "../App.tsx": 1 });
     expect(uses(/\bsendMessageFromView\b/g)).toEqual({ "../bridge.ts": 3, "../PetView.tsx": 1, "../QuickView.tsx": 1 });
@@ -245,9 +248,9 @@ describe("no send goes around the choke point", () => {
       .toEqual(["./production.ts", "./restRequest.ts", "./v1Send.ts"]);
     expect(uses(/(["'`])(?:askReview|askCancel)\1/g)).toEqual({ "./production.ts": 4, "./generated/routes.ts": 2,
       "./askActions/askActions.ts": 1 }); // the name of a type
-    // The page's own requests: all of production.ts's belong to webAdminMessage or the bundle download.
+    // The page's own requests: all of production.ts's belong to webAdminMessage, the bundle download or the public certificate.
     expect(Object.fromEntries(Object.entries(uses(/\bfetch\(/g)).filter(([path]) => path.startsWith("./"))))
-      .toEqual({ "./production.ts": 9, "./transport.ts": 2, "./pages/accounts/accounts.ts": 1 });
+      .toEqual({ "./production.ts": 10, "./transport.ts": 2, "./pages/accounts/accounts.ts": 1 });
     // A message named by a variable: only the answer port's, whose two operations are its type.
     expect(uses(/admin\/v1\/\$\{/g)).toEqual({ "./production.ts": 1 });
   });

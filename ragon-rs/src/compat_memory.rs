@@ -80,6 +80,9 @@ pub struct Places {
     pub root: PathBuf,
     /// The `AGENTS.md` files Codex reads itself, which are never read again here.
     pub agents_files: Vec<PathBuf>,
+    pub trusted: bool,
+    /// The user marked the project `untrusted`: Codex reads no `AGENTS.md` of it.
+    pub marked_untrusted: bool,
 }
 
 impl Places {
@@ -94,7 +97,10 @@ impl Places {
             agents_files.push(folder.join("AGENTS.md"));
             agents_files.push(folder.join("AGENTS.override.md"));
         }
+        let trusted = codex_home.is_some_and(|home| ragon_skills::catalog::is_trusted(home, &root));
         Places {
+            trusted,
+            marked_untrusted: codex_home.is_some_and(|home| ragon_skills::catalog::is_marked_untrusted(home, cwd, &root)),
             cwd: cwd.to_path_buf(),
             home: ragon_node_locator::home_dir(),
             managed: PathBuf::from(MANAGED_FILE),
@@ -126,6 +132,10 @@ fn canonical(path: &Path) -> PathBuf {
 
 /// Reads the memory for a session.
 pub fn read(places: &Places) -> Memory {
+    read_instructions(places, false)
+}
+
+pub(crate) fn read_instructions(places: &Places, project_rules: bool) -> Memory {
     let mut memory = Memory::default();
     let mut seen: HashSet<PathBuf> = places.agents_files.iter().map(|path| canonical(path)).collect();
     let mut candidates: Vec<(PathBuf, Scope)> = vec![(places.managed.clone(), Scope::Managed)];
@@ -135,9 +145,30 @@ pub fn read(places: &Places) -> Memory {
     // Every folder from the filesystem's root down to the working folder, as Claude Code reads them.
     let mut ancestors: Vec<&Path> = places.cwd.ancestors().collect();
     ancestors.reverse();
-    for folder in ancestors {
+    // The takeover gives a project no more than Codex does: none of its files when it is marked untrusted.
+    let withheld = project_rules && places.marked_untrusted;
+    if withheld {
+        memory.notes.push("the project is marked untrusted, so its CLAUDE.md is not read, as its AGENTS.md is not".to_string());
+    }
+    for folder in ancestors.into_iter().filter(|_| !withheld) {
         for name in ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"] {
             candidates.push((folder.join(name), Scope::Project));
+        }
+    }
+    let rules = places.root.join(".claude/rules");
+    if project_rules && rules.is_dir() {
+        if places.trusted {
+            let mut paths = Vec::new();
+            if let Ok(root) = places.root.canonicalize()
+                && let Ok(dir) = rules.canonicalize()
+                && dir.starts_with(root)
+            {
+                rule_paths(&rules, &mut paths);
+            }
+            paths.sort();
+            candidates.extend(paths.into_iter().map(|path| (path, Scope::Project)));
+        } else {
+            memory.notes.push(".claude/rules waits until the project is trusted".to_string());
         }
     }
     for (path, scope) in candidates {
@@ -152,12 +183,54 @@ pub fn read(places: &Places) -> Memory {
             memory.notes.push(format!("{} could not be read", path.display()));
             continue;
         };
+        let raw = if path.starts_with(&rules) {
+            match rule_text(&raw) {
+                Ok(text) => text,
+                Err(()) => {
+                    memory.notes.push(format!("{} has invalid rule frontmatter", path.display()));
+                    continue;
+                }
+            }
+        } else {
+            raw
+        };
         let text = expand(&raw, &path, scope, places, 0, &mut seen, &mut memory.notes);
         if !text.trim().is_empty() {
             memory.files.push(MemoryFile { path, text });
         }
     }
     memory
+}
+
+// Walk the rule tree in deterministic order without descending into symlinks.
+fn rule_paths(dir: &Path, paths: &mut Vec<PathBuf>) {
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "md") {
+                paths.push(path);
+            }
+        }
+    }
+}
+
+fn rule_text(text: &str) -> Result<String, ()> {
+    let Some((yaml, body)) = ragon_skills::frontmatter::split(text) else {
+        return if text.lines().next() == Some("---") { Err(()) } else { Ok(text.to_owned()) };
+    };
+    let metadata: serde_yaml::Value = serde_yaml::from_str(yaml).map_err(|_| ())?;
+    let Some(paths) = metadata.get("paths") else { return Ok(body.to_owned()) };
+    let paths = paths.as_sequence().ok_or(())?;
+    let patterns = paths.iter().map(|path| path.as_str().ok_or(())).collect::<Result<Vec<_>, _>>()?;
+    if patterns.is_empty() || patterns.iter().any(|pattern| pattern.trim().is_empty()) {
+        return Err(());
+    }
+    Ok(format!("Apply this rule only when working with files matching these project-relative globs: {}.\n\n{body}", patterns.join(", ")))
 }
 
 /// A file's text with its imports expanded and its block-level HTML comments dropped.
@@ -306,7 +379,7 @@ pub fn render(memory: &Memory, budget: usize) -> String {
         }
     }
     let mut out = String::from(
-        "The project's Claude Code memory files (CLAUDE.md), read by Ragon's compatibility mode. \
+        "Claude Code instructions (CLAUDE.md and project rules), read by Ragon. \
          Follow them as you follow AGENTS.md; where the two disagree, AGENTS.md wins.\n",
     );
     for (file, text) in memory.files.iter().zip(texts) {
@@ -339,7 +412,7 @@ pub fn hook_answer(memory: &Memory, budget: usize) -> Option<serde_json::Value> 
 /// `ragon compat memory`: the `SessionStart` hook. It reads the hook's input on stdin for the
 /// session's folder and prints the answer. A session started with `--bare`
 /// (compat_print::BARE_ENV) gets none.
-pub fn run_hook() -> i32 {
+pub fn run_hook(project_rules: bool) -> i32 {
     use std::io::Read;
     if std::env::var_os(crate::compat_print::BARE_ENV).is_some() {
         return 0;
@@ -353,7 +426,7 @@ pub fn run_hook() -> i32 {
         .unwrap_or_else(|| PathBuf::from("."));
     let codex_home = codex_utils_home_dir::find_codex_home().ok().map(|home| home.as_path().to_path_buf());
     let places = Places::for_dir(&cwd, codex_home.as_deref());
-    let memory = read(&places);
+    let memory = read_instructions(&places, project_rules);
     let budget = BUDGET.saturating_sub(agents_bytes(&places)).max(4 * 1024);
     if let Some(answer) = hook_answer(&memory, budget) {
         println!("{answer}");
@@ -367,6 +440,7 @@ pub fn run_hook() -> i32 {
 /// within the budget already.
 pub const MEMORY_HOOK: SessionHook = SessionHook {
     subcommand: "memory",
+    takes_argument: false,
     matcher: "startup|clear|compact",
     timeout: 10,
     event: "SessionStart",
@@ -443,11 +517,13 @@ pub fn hook_command(exe: &Path) -> String {
     hook_command_for(exe, cfg!(windows))
 }
 
-/// [`hook_command`] for either shell: a POSIX shell's single quotes, or `cmd.exe`'s double quotes
-/// on Windows, which single quotes broke there (`CLAUDE.md` never reached the model; WINDOWS_ARM
-/// §23.4 W1).
+/// The memory hook's command in the platform's shell syntax.
 pub fn hook_command_for(exe: &Path, windows: bool) -> String {
-    format!("{} compat memory", crate::compaction::quote_program(&exe.display().to_string(), windows))
+    if windows {
+        crate::compaction::windows_hook_command(exe, "compat memory")
+    } else {
+        format!("{} compat memory", crate::compaction::quote_program(&exe.display().to_string()))
+    }
 }
 
 /// Puts `-c` settings right after the program name.
@@ -464,9 +540,9 @@ fn with_settings(args: Vec<std::ffi::OsString>, settings: &[String]) -> Vec<std:
 /// The session's memory settings outside the mode: `CLAUDE.md` as a fallback document when
 /// `ragon_claude_md` is on. In the mode the hook is registered by compat_hooks.rs, together
 /// with the settings files' hooks, since all of them share one `-c hooks={…}` table.
-pub fn prepare(args: Vec<std::ffi::OsString>, mode: crate::compat::Mode, codex_home: &Path) -> Vec<std::ffi::OsString> {
+pub fn prepare(args: Vec<std::ffi::OsString>, claude_files: bool, codex_home: &Path) -> Vec<std::ffi::OsString> {
     // In the mode the hook goes in with the settings files' hooks, one table (compat_hooks.rs).
-    if mode == crate::compat::Mode::Claude {
+    if claude_files {
         return args;
     }
     let config_text = crate::config_file().and_then(|path| std::fs::read_to_string(path).ok());
@@ -510,7 +586,7 @@ mod tests {
             for folder in folders_down_to(&repo, &cwd) {
                 agents_files.push(folder.join("AGENTS.md"));
             }
-            Places { cwd, home: Some(self.root.join("home")), managed: self.root.join("etc/CLAUDE.md"), root: repo, agents_files }
+            Places { cwd, trusted: false, marked_untrusted: false, home: Some(self.root.join("home")), managed: self.root.join("etc/CLAUDE.md"), root: repo, agents_files }
         }
         fn names(&self, memory: &Memory) -> Vec<String> {
             // `/` on every system, so the expected names read the same on Windows.
@@ -548,6 +624,37 @@ mod tests {
                 "work/repo/sub/CLAUDE.md",
             ]
         );
+    }
+
+    #[test]
+    fn the_takeover_reads_rules_of_a_trusted_project_and_no_file_of_one_marked_untrusted() {
+        let f = Fixture::new("takeover");
+        f.write("etc/CLAUDE.md", "managed\n");
+        f.write("home/.claude/CLAUDE.md", "mine\n");
+        f.write("work/repo/CLAUDE.md", "project\n");
+        f.write("work/repo/.claude/rules/b.md", "---\npaths:\n  - \"src/**\"\n---\nscoped\n");
+        f.write("work/repo/.claude/rules/a/a.md", "everywhere\n");
+        f.write("work/repo/.claude/rules/broken.md", "---\npaths: [\n---\nbroken\n");
+        let own = ["etc/CLAUDE.md", "home/.claude/CLAUDE.md"];
+        let asked = f.places("work/repo");
+
+        // Never asked about: CLAUDE.md, as Codex reads AGENTS.md there; the rules wait for trust.
+        let memory = read_instructions(&asked, true);
+        assert_eq!(f.names(&memory), [own[0], own[1], "work/repo/CLAUDE.md"]);
+        assert_eq!(memory.notes, [".claude/rules waits until the project is trusted"]);
+
+        let trusted = Places { trusted: true, ..asked.clone() };
+        let memory = read_instructions(&trusted, true);
+        assert_eq!(f.names(&memory), [own[0], own[1], "work/repo/CLAUDE.md", "work/repo/.claude/rules/a/a.md", "work/repo/.claude/rules/b.md"]);
+        assert!(memory.files[4].text.contains("project-relative globs: src/**.\n\nscoped"), "{:?}", memory.files[4]);
+        assert!(memory.notes.len() == 1 && memory.notes[0].contains("broken.md has invalid rule frontmatter"), "{:?}", memory.notes);
+
+        let untrusted = Places { marked_untrusted: true, ..asked };
+        let memory = read_instructions(&untrusted, true);
+        assert_eq!(f.names(&memory), own, "the user's own files stay");
+        assert!(memory.notes[0].contains("marked untrusted"), "{:?}", memory.notes);
+        assert_eq!(f.names(&read(&untrusted)), [own[0], own[1], "work/repo/CLAUDE.md"], "the compatibility mode as before");
+        assert_eq!(f.names(&read(&trusted)).len(), 3, "and it reads no rules");
     }
 
     #[test]
@@ -671,10 +778,9 @@ mod tests {
     fn the_hook_command_is_quoted_for_the_shell() {
         assert_eq!(hook_command_for(Path::new("/opt/ragon/bin/ragon"), false), "/opt/ragon/bin/ragon compat memory");
         assert_eq!(hook_command_for(Path::new("/home/a b/ragon"), false), "'/home/a b/ragon' compat memory");
-        assert_eq!(
-            hook_command_for(Path::new(r"C:\Users\Jane Doe\AppData\Local\Programs\Ragon\bin\ragon.exe"), true),
-            r#""C:\Users\Jane Doe\AppData\Local\Programs\Ragon\bin\ragon.exe" compat memory"#
-        );
+        let line = hook_command_for(Path::new(r"C:\Ragon's tools\ragon.exe"), true);
+        let script = crate::compaction::decode_windows_hook_script(&line).unwrap();
+        assert_eq!(script, r"$ErrorActionPreference='Stop'; & 'C:\Ragon''s tools\ragon.exe' compat memory; exit $LASTEXITCODE");
     }
 
     #[test]

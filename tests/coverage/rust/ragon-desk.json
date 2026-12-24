@@ -1,0 +1,19 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/desk/src/add.rs", "summary": {"lines": {"count": 823, "covered": 785}, "regions": {"count": 2152, "covered": 2040}}},
+    {"filename": "ragon-rs/desk/src/bundle.rs", "summary": {"lines": {"count": 431, "covered": 398}, "regions": {"count": 950, "covered": 868}}},
+    {"filename": "ragon-rs/desk/src/env.rs", "summary": {"lines": {"count": 154, "covered": 142}, "regions": {"count": 274, "covered": 249}}},
+    {"filename": "ragon-rs/desk/src/fetch.rs", "summary": {"lines": {"count": 308, "covered": 301}, "regions": {"count": 697, "covered": 679}}},
+    {"filename": "ragon-rs/desk/src/folder.rs", "summary": {"lines": {"count": 90, "covered": 88}, "regions": {"count": 203, "covered": 198}}},
+    {"filename": "ragon-rs/desk/src/lib.rs", "summary": {"lines": {"count": 248, "covered": 223}, "regions": {"count": 590, "covered": 525}}},
+    {"filename": "ragon-rs/desk/src/look.rs", "summary": {"lines": {"count": 506, "covered": 481}, "regions": {"count": 1238, "covered": 1169}}},
+    {"filename": "ragon-rs/desk/src/office.rs", "summary": {"lines": {"count": 159, "covered": 157}, "regions": {"count": 371, "covered": 364}}},
+    {"filename": "ragon-rs/desk/src/office_install.rs", "summary": {"lines": {"count": 361, "covered": 285}, "regions": {"count": 739, "covered": 590}}},
+    {"filename": "ragon-rs/desk/src/python.rs", "summary": {"lines": {"count": 58, "covered": 53}, "regions": {"count": 131, "covered": 124}}},
+    {"filename": "ragon-rs/desk/src/setup.rs", "summary": {"lines": {"count": 507, "covered": 486}, "regions": {"count": 1262, "covered": 1205}}},
+    {"filename": "ragon-rs/desk/src/shell_path.rs", "summary": {"lines": {"count": 186, "covered": 184}, "regions": {"count": 485, "covered": 481}}},
+    {"filename": "ragon-rs/desk/src/snapshot.rs", "summary": {"lines": {"count": 732, "covered": 683}, "regions": {"count": 1293, "covered": 1223}}},
+    {"filename": "ragon-rs/desk/src/undo/git_store.rs", "summary": {"lines": {"count": 723, "covered": 553}, "regions": {"count": 1185, "covered": 931}}},
+    {"filename": "ragon-rs/desk/src/undo/mod.rs", "summary": {"lines": {"count": 867, "covered": 729}, "regions": {"count": 1266, "covered": 1038}}},
+    {"filename": "ragon-rs/desk/src/undo/workspace.rs", "summary": {"lines": {"count": 724, "covered": 661}, "regions": {"count": 1447, "covered": 1246}}},
+    {"filename": "ragon-rs/desk/src/undo/workspace/mutation.rs", "summary": {"lines": {"count": 675, "covered": 607}, "regions": {"count": 1414, "covered": 1210}}}
+]}]}

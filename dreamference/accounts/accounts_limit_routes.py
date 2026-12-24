@@ -100,10 +100,21 @@ class AccountsLimitRoutes:
         if user["service"] or user["role"] != ROLE_ADMIN:
             return self.oauth.api_error(403, "forbidden", "Administrator required.")
         if headers[":method"] == GET:
-            return 200, {}, {"locks": self.oauth.limiter.locks()}
+            if not self.oauth.shared_throttle:
+                return 200, {}, {"locks": self.oauth.limiter.locks()}
+            locks = {}
+            for (name,) in self.oauth.store.db.execute(
+                "SELECT username_lower FROM users WHERE removed IS NULL AND service = 0"
+            ):
+                if wait := self.oauth.store.shared_password_lock(name):
+                    locks[name] = wait
+            return 200, {}, {"locks": locks}
         name = (self.oauth.parse_body(headers, body) or {}).get("username")
         if not isinstance(name, str) or not name:
             return self.oauth.api_error(400, "invalid_request", "Send the username.")
         self.oauth.limiter.unlock(name)
+        if self.oauth.shared_throttle:
+            with self.oauth.store.db:
+                self.oauth.unlocks.clear_shared(name)
         self.oauth.store.audit("unlock", name, "admin-api", "ok")
         return 200, {}, {"unlocked": True}

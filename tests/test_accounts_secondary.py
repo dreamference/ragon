@@ -13,6 +13,7 @@ import pytest
 
 from dreamference.accounts import accounts_secondary
 from dreamference.accounts.accounts_secondary import CACHE_LIMIT, UNREACHABLE, AccountsSecondary
+from dreamference.node.join_transport import PAIRING_MESSENGER_PATH
 
 
 @pytest.mark.parametrize(
@@ -117,6 +118,15 @@ def test_routes_are_forwarded(secondary, primary, route):
     status, _headers, body = secondary.handle("POST", route, {}, b"x")
     assert status == 200 and body == {"ok": route.lstrip("/")}
     assert primary.calls[-1][1] == route and primary.calls[-1][3] == b"x"
+
+
+@pytest.mark.parametrize("suffix", ["", "/?view=local"])
+def test_node_messenger_is_refused_locally_on_a_pinned_secondary(secondary, primary, suffix):
+    fields = b'{"kind":"telegram","identity":"701","id":"fixture-pending"}'
+    status, _, reply = secondary.handle("POST", PAIRING_MESSENGER_PATH + suffix, BEARER, fields)
+    assert status == 404
+    assert reply["error"]["code"] == "unknown_url"
+    assert primary.calls == []
 
 
 def test_a_secondary_never_mints_a_key_but_lists_and_revokes_on_the_primary(secondary, primary):

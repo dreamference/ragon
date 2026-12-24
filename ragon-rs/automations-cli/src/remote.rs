@@ -5,8 +5,14 @@
 //! public internet hosts (§4.10). On loopback it can mint a one-time login code in
 //! `<codex_home>/web/logins/` (matching `ragon_web_server::auth::issue_login_code`) and trade it
 //! for a `ragon_session` cookie; on a paired client it uses `RAGON_AUTOMATIONS_COOKIE` or
-//! `<codex_home>/web/device-cookie`. Non-loopback primaries require HTTPS and a PEM CA
-//! provisioned at `<codex_home>/web/primary-ca.pem`. HTTPS always uses this pin, even on loopback.
+//! `<codex_home>/web/device-cookie`.
+//!
+//! HTTPS trusts only pinned CAs: `<codex_home>/web/primary-ca.pem`, else the CAs pinned when this
+//! computer joined a node (`<codex_home>/nodes/<id>/{ca,web-ca}.pem`). A configured
+//! `http://` LAN primary is moved to HTTPS on the same port when `primary-ca.pem` is there, or
+//! when its certificate verifies against a join pin; a file in `web/https-primaries` then remembers it, so it
+//! is never spoken to in plaintext again. A LAN primary this computer holds no matching CA for
+//! keeps the plain HTTP it was set up with, and a warning says so.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -59,13 +65,20 @@ impl Credential {
     }
 }
 
+type Tls = (Arc<rustls::ClientConfig>, ServerName<'static>);
+
+/// One file for each primary that is configured with plain HTTP and was reached over HTTPS.
+const HTTPS_PRIMARIES: &str = "web/https-primaries";
+
 pub struct ApiClient {
-    tls: Option<(Arc<rustls::ClientConfig>, ServerName<'static>)>,
+    tls: Option<Tls>,
     authority: String,
     addr: SocketAddr,
     credential: Option<Credential>,
     codex_home: std::path::PathBuf,
     is_loopback_target: bool,
+    /// Configured with plain HTTP: the first verified HTTPS connection is written down.
+    remembers_https: bool,
 }
 
 impl ApiClient {
@@ -79,14 +92,7 @@ impl ApiClient {
         let addr = resolve_allowed_addr(&endpoint.host, endpoint.port)?;
         let credential = load_credential(env)?;
         verify_target_addr(is_loopback_target, credential.as_ref(), addr)?;
-        if !endpoint.https && !is_loopback_ip(addr.ip()) {
-            return Err("non-loopback primary API requires HTTPS".into());
-        }
-        let tls = if endpoint.https {
-            Some(pinned_tls(&env.codex_home, endpoint.host)?)
-        } else {
-            None
-        };
+        let tls = primary_tls(&env.codex_home, &endpoint, addr)?;
         Ok(Some(Self {
             tls,
             authority: endpoint.authority,
@@ -94,6 +100,7 @@ impl ApiClient {
             credential,
             codex_home: env.codex_home.clone(),
             is_loopback_target,
+            remembers_https: !endpoint.https,
         }))
     }
 
@@ -110,6 +117,7 @@ impl ApiClient {
             credential,
             codex_home: env.codex_home.clone(),
             is_loopback_target: true,
+            remembers_https: false,
         })
     }
 
@@ -216,6 +224,9 @@ impl ApiClient {
             while connection.is_handshaking() {
                 connection.complete_io(&mut stream)
                     .map_err(|err| format!("primary TLS handshake failed: {err}"))?;
+            }
+            if self.remembers_https {
+                remember_https(&self.codex_home, &self.authority)?;
             }
             exchange(&mut rustls::StreamOwned::new(connection, stream), &wire)
         } else {
@@ -338,23 +349,137 @@ fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-fn pinned_tls(
-    codex_home: &Path,
-    host: String,
-) -> Result<(Arc<rustls::ClientConfig>, ServerName<'static>), String> {
-    let name = ServerName::try_from(host).map_err(|_| "invalid HTTPS primary host")?;
-    let file = std::fs::File::open(codex_home.join("web/primary-ca.pem"))
-        .map_err(|_| "HTTPS primary requires a readable web/primary-ca.pem")?;
+/// The TLS setup for the configured primary; None keeps plain HTTP.
+fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Result<Option<Tls>, String> {
+    if !endpoint.https && is_loopback_ip(addr.ip()) {
+        return Ok(None);
+    }
+    let name = ServerName::try_from(endpoint.host.clone()).map_err(|_| "invalid HTTPS primary host")?;
+    let provisioned = match read_ca(&codex_home.join("web/primary-ca.pem"))? {
+        Some(pem) => Some(tls_config(&[pem])?),
+        None => None,
+    };
+    if let Some(config) = provisioned {
+        return Ok(Some((config, name)));
+    }
+    let joined = joined_node_cas(codex_home);
+    if endpoint.https {
+        if joined.is_empty() {
+            return Err("HTTPS primary requires web/primary-ca.pem or the CA of a joined node".into());
+        }
+        return Ok(Some((tls_config(&joined)?, name)));
+    }
+    let upgraded = https_remembered(codex_home, &endpoint.authority);
+    if !joined.is_empty() {
+        let config = tls_config(&joined)?;
+        if answers_tls(&config, &name, addr) {
+            remember_https(codex_home, &endpoint.authority)?;
+            return Ok(Some((config, name)));
+        }
+    }
+    if upgraded {
+        return Err("this primary was reached over HTTPS before, or the record of that in web/https-primaries cannot be read, and it does not verify now; refusing plain HTTP".into());
+    }
+    eprintln!(
+        "warning: the connection to the primary is not encrypted; put its CA in web/primary-ca.pem to use HTTPS"
+    );
+    Ok(None)
+}
+
+/// The file of one primary. An address has characters that a Windows file name cannot have.
+fn https_file(codex_home: &Path, authority: &str) -> std::path::PathBuf {
+    let digest = Sha256::digest(authority.as_bytes());
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    codex_home.join(HTTPS_PRIMARIES).join(name)
+}
+
+/// Whether `authority` was reached over verified HTTPS before. What cannot be read or is damaged counts as
+/// a yes: a wrong yes refuses plain HTTP, a wrong no sends the cookie over it.
+fn https_remembered(codex_home: &Path, authority: &str) -> bool {
+    let absent = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    // Windows says "not found" of the file as well when the folder is not a folder.
+    let folder = match std::fs::symlink_metadata(codex_home.join(HTTPS_PRIMARIES)) {
+        Ok(found) => found.is_dir(),
+        Err(err) => absent(&err),
+    };
+    !folder || !std::fs::symlink_metadata(https_file(codex_home, authority)).is_err_and(|err| absent(&err))
+}
+
+/// Write down that `authority` was reached over verified HTTPS, so that it is never sent plain HTTP again.
+/// Commands that run at the same time write files of their own and need no lock.
+fn remember_https(codex_home: &Path, authority: &str) -> Result<(), String> {
+    let file = https_file(codex_home, authority);
+    if file.is_file() {
+        return Ok(());
+    }
+    write_private_file(&file, format!("{authority}\n").as_bytes())
+        .map_err(|err| format!("could not remember that the primary uses HTTPS: {err}"))
+}
+
+/// Whether `addr` completes a TLS handshake that verifies; nothing but the handshake is sent.
+fn answers_tls(config: &Arc<rustls::ClientConfig>, name: &ServerName<'static>, addr: SocketAddr) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else {
+        return false;
+    };
+    if verify_connected_peer(false, None, stream.peer_addr().unwrap_or(addr)).is_err()
+        || stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
+    {
+        return false;
+    }
+    let Ok(mut connection) = rustls::ClientConnection::new(config.clone(), name.clone()) else {
+        return false;
+    };
+    while connection.is_handshaking() {
+        if connection.complete_io(&mut stream).is_err() {
+            return false;
+        }
+    }
+    // The client's last handshake message may still be waiting to go out.
+    while connection.wants_write() {
+        if connection.write_tls(&mut stream).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// The CA pins written when this computer joined a node. A damaged one is left out.
+fn joined_node_cas(codex_home: &Path) -> Vec<Vec<u8>> {
+    let Ok(nodes) = std::fs::read_dir(codex_home.join("nodes")) else {
+        return Vec::new();
+    };
+    nodes
+        .flatten()
+        .flat_map(|node| ["ca.pem", "web-ca.pem"].map(|file| node.path().join(file)))
+        .filter_map(|path| read_ca(&path).ok().flatten())
+        .filter(|pem| tls_config(std::slice::from_ref(pem)).is_ok())
+        .collect()
+}
+
+/// A CA file's bytes; None when there is no such file.
+fn read_ca(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("could not read the pinned primary CA".into()),
+    };
     let mut pem = Vec::new();
     file.take(MAX_CA_FILE_BYTES + 1).read_to_end(&mut pem)
         .map_err(|_| "could not read the pinned primary CA")?;
     if pem.len() as u64 > MAX_CA_FILE_BYTES {
         return Err("pinned primary CA exceeds the size limit".into());
     }
+    Ok(Some(pem))
+}
+
+fn tls_config(pems: &[Vec<u8>]) -> Result<Arc<rustls::ClientConfig>, String> {
     let mut roots = rustls::RootCertStore::empty();
-    for cert in CertificateDer::pem_slice_iter(&pem) {
-        roots.add(cert.map_err(|_| "invalid pinned primary CA PEM")?)
-            .map_err(|_| "invalid pinned primary CA certificate")?;
+    for pem in pems {
+        for cert in CertificateDer::pem_slice_iter(pem) {
+            roots.add(cert.map_err(|_| "invalid pinned primary CA PEM")?)
+                .map_err(|_| "invalid pinned primary CA certificate")?;
+        }
     }
     if roots.is_empty() {
         return Err("no certificates in the pinned primary CA".into());
@@ -366,7 +491,7 @@ fn pinned_tls(
     .map_err(|err| format!("could not configure primary TLS: {err}"))?
     .with_root_certificates(roots)
     .with_no_client_auth();
-    Ok((Arc::new(config), name))
+    Ok(Arc::new(config))
 }
 
 fn parse_http_url(raw: &str) -> Result<Endpoint, String> {
@@ -741,6 +866,7 @@ mod tests {
                 credential: Some(Credential::Session("ragon_session=fixture".into())),
                 codex_home: state.path().into(),
                 is_loopback_target,
+                remembers_https: false,
             };
             assert!(client.request("GET", "/api/automations", None).unwrap_err().contains("loopback"));
             assert!(
@@ -763,13 +889,13 @@ mod tests {
         std::fs::write(web_dir.join("device-cookie"), "ragon_session=disk-fixture\n").unwrap();
         assert!(ApiClient::primary(&env).err().unwrap().contains("loopback"));
 
-        // Device credentials cannot be sent over plaintext to a LAN primary.
+        // A paired client set up with plain HTTP and no CA keeps working (#850 upgrade path).
         for disk_value in ["ragon_device=paired-disk", "paired-disk"] {
             std::fs::write(web_dir.join("device-cookie"), format!("{disk_value}\n")).unwrap();
-            assert!(ApiClient::primary(&env).err().unwrap().contains("requires HTTPS"));
+            assert!(ApiClient::primary(&env).unwrap().unwrap().tls.is_none());
         }
         env.api_cookie = Some("ragon_device=paired-env".into());
-        assert!(ApiClient::primary(&env).err().unwrap().contains("requires HTTPS"));
+        assert!(ApiClient::primary(&env).unwrap().unwrap().tls.is_none());
     }
 
     #[test]

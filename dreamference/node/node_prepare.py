@@ -110,6 +110,7 @@ class NodePrepare:
             cls._avahi_step(user),
             cls._sandbox_step(),
             cls._telemetry_step(),
+            cls._door_step(user),
         ):
             if step is not None:
                 found.append(step)
@@ -122,23 +123,32 @@ class NodePrepare:
         Returns:
             bool: True when nothing is left to do afterwards.
         """
+        return cls.exit_status() == 0
+
+    @classmethod
+    def exit_status(cls) -> int:
+        """Does what `run` does; returns the command's exit status.
+
+        Returns:
+            int: 0 when nothing is left to do, 1 when something is, and as `node door --install`
+            does when only the cluster's name is left: another machine holds it.
+        """
         if not hasattr(os, "geteuid") or os.geteuid() != 0:
             _say(
                 "❌ node prepare changes the machine outside your home folder; run it as "
                 "`sudo ragon-admin node prepare`."
             )
-            return False
+            return 1
         user = cls.user()
         if user is None:
             _say(
                 "❌ node prepare acts for the user who ran sudo, and SUDO_USER is not set "
                 "(run it with sudo from your own account, not from a root shell)."
             )
-            return False
+            return 1
         steps = cls.steps(user)
         if not steps:
-            _say(f"✅ node prepare: nothing to do; this machine is ready for {user}.")
-            return True
+            return cls._verdict(user, [], "nothing to do; ")
         for number, step in enumerate(steps, 1):
             _say(f"{number}. {step['name']}: {step['why']}.")
             if step.get("manual"):
@@ -148,12 +158,34 @@ class NodePrepare:
                 if not cls._execute(command):
                     _say(f'❌ That command failed; the rest of "{step["name"]}" was skipped.')
                     break
-        remaining = [step["name"] for step in cls.steps(user)]
+        return cls._verdict(user, [step["name"] for step in cls.steps(user)])
+
+    @classmethod
+    def _verdict(cls, user: str, remaining: list[str], done: str = "") -> int:
+        """Says what is left, or that the machine is ready; returns the exit status."""
+        door = cls._door_answers(user)
         if remaining:
             _say(f"⚠️  Still to do: {'; '.join(remaining)}.")
-            return False
-        _say(f"✅ node prepare: this machine is ready for {user}.")
-        return True
+            return 1
+        if not door:
+            _say(f"✅ node prepare: {done}this machine is ready for {user}.")
+        return door
+
+    @classmethod
+    def _door_answers(cls, user: str) -> int:
+        """Looks at `user`'s door as `node door --install` does; 0 when there is none to look at."""
+        from dreamference.node.cluster_door import ClusterDoor
+        from dreamference.node.cluster_door_setup import ClusterDoorSetup
+
+        try:
+            home = pwd.getpwnam(user).pw_dir
+        except KeyError:
+            return 0
+        if not ClusterDoorSetup.installed(user):
+            return 0
+        # The node's settings are the user's, not root's.
+        os.environ["HOME"] = home
+        return ClusterDoorSetup.opened() if ClusterDoor.open_here() else 0
 
     # -- the steps ------------------------------------------------------------------------------
 
@@ -287,6 +319,22 @@ class NodePrepare:
             f"for vLLM and the web UI (NVIDIA's service: `systemctl enable --now "
             f"{TELEMETRY_UNIT}` puts it back)",
             "commands": [["systemctl", "disable", "--now", TELEMETRY_UNIT]],
+        }
+
+    @classmethod
+    def _door_step(cls, user: str) -> dict[str, Any] | None:
+        from dreamference.node.cluster_door_setup import ClusterDoorSetup
+
+        try:
+            if not ClusterDoorSetup.missing(user):
+                return None
+        except KeyError:
+            return None
+        return {
+            "name": "the cluster's door",
+            "why": "clients reach the web page, sign-in and the models at https://ragon.local, and "
+            "port 443 is root's to open",
+            "commands": [ClusterDoorSetup.command()],
         }
 
     # -- readings and the one place commands run --------------------------------------------------

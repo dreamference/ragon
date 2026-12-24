@@ -41,6 +41,12 @@ def _write_status(home: Path | None = None, payload: dict | str = SAMPLE_STATUS)
     return path
 
 
+def _write_config(text: str) -> None:
+    path = Path.home() / ".config" / "dreamference" / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode())
+
+
 def _write_node_id(home: Path, text: str) -> Path:
     path = home / ".config" / "dreamference" / "node-id"
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -183,6 +189,12 @@ def test_shell_characters_in_paths_stay_data_and_run_no_command(monkeypatch, cap
         "monitor-status a b",
         "monitor-status 'unterminated",
         "monitor-status-extra",
+        "monitor-status v2",
+        "monitor-status --json",
+        "monitor-status ; id",
+        "monitor-status\nid",
+        "MONITOR-STATUS",
+        "monitor-restart web",
         "monitor-status ===",
         "monitor-status abcde",  # length % 4 == 1
         "monitor-status +/==",  # non-urlsafe alphabet
@@ -195,6 +207,90 @@ def test_bad_command_shapes_and_encodings_are_refused_without_writing(command, c
     out = capsys.readouterr()
     assert out.out == "" and out.err != ""
     assert not NodeMonitorStatus.watched_by_path().exists()
+
+
+@REQUIRES_POSIX
+@pytest.mark.parametrize("identity", [{}, {"product": "0.9.12rc1", "hardware": "nvidia-gb10"}])
+def test_the_versioned_health_snapshot_passes_the_forced_command_unchanged(identity, capsys):
+    fixture = Path(__file__).parents[1] / "ragon-rs/node-monitor/tests/fixtures/health-v1.json"
+    text = fixture.read_text(encoding="utf-8").strip()
+    if identity:  # what a node knows about itself is optional in the same version
+        snapshot = json.loads(text)
+        snapshot["health"].update(identity)
+        text = json.dumps(snapshot)
+    _write_status().write_text(text, encoding="utf-8")
+    _write_config("[features]\nnode_health = true\n")
+    assert NodeServe.serve("monitor-status") == 0
+    out = capsys.readouterr().out
+    assert out == text + "\n"
+    assert json.loads(out)["health"]["version"] == 1
+
+
+@REQUIRES_POSIX
+@pytest.mark.parametrize(
+    "config",
+    [
+        None,
+        "",
+        "[features]\nnode_health = false\n",
+        '[features]\nnode_health = "true"\n',
+        "[features]\nnode_health = 1\n",
+        "node_health = true\n",
+        "features = true\n",
+        "[features]\nnode_health = true\n[broken",
+        "[features]\rnode_health = true\r",
+    ],
+)
+def test_a_health_snapshot_left_behind_is_not_served_once_reporting_is_off(config, capsys):
+    fixture = Path(__file__).parents[1] / "ragon-rs/node-monitor/tests/fixtures/health-v1.json"
+    text = fixture.read_text(encoding="utf-8")
+    status = _write_status(payload=text)
+    if config is not None:
+        _write_config(config)
+    # Exit 1 without output is what the primary reads as "no report", as for a missing file.
+    assert NodeServe.serve("monitor-status") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "health reporting is switched off" in captured.err
+    assert status.read_text(encoding="utf-8") == text + "\n", "a read removes nothing"
+    # The status without a version is older than the switch and is served as before.
+    _write_status()
+    assert NodeServe.serve("monitor-status") == 0
+    assert json.loads(capsys.readouterr().out) == SAMPLE_STATUS
+
+
+@REQUIRES_POSIX
+def test_the_switch_is_read_through_a_link_and_never_waited_for(tmp_path):
+    fixture = Path(__file__).parents[1] / "ragon-rs/node-monitor/tests/fixtures/health-v1.json"
+    _write_status(tmp_path, fixture.read_text(encoding="utf-8"))
+    config = tmp_path / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True)
+    program = (
+        "import sys; from pathlib import Path;"
+        "from dreamference.node.node_monitor_status import NodeMonitorStatus as status;"
+        "sys.exit(status.serve([], home=Path(sys.argv[1])))"
+    )
+
+    def serve() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-c", program, str(tmp_path)],
+            env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+
+    os.mkfifo(config)  # nobody writes to it: a plain open would not return
+    done = serve()
+    assert (done.returncode, done.stdout) == (1, ""), done.stderr
+    assert "health reporting is switched off" in done.stderr
+    config.unlink()
+    (tmp_path / "kept.toml").write_text("[features]\r\nnode_health = true\r\n", newline="")
+    config.symlink_to(tmp_path / "kept.toml")
+    done = serve()
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["health"]["version"] == 1
 
 
 @REQUIRES_POSIX

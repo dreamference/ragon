@@ -1,5 +1,6 @@
 //! The loop (§4.2): sleep until the earliest due time or until an edit wakes it, then tick.
-//! `ragon web` runs it on a node and `ragon-automations-serve` (a user unit) on a client.
+//! `ragon web` runs it on a node and `ragon-automations serve` or
+//! `ragon-automations-serve` (a user unit) on a client.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -9,7 +10,7 @@ use ragon_automations::AutomationStore;
 use tokio::sync::Notify;
 
 use crate::engine::{Control, MAX_SLEEP_MS, Scheduler, Settings};
-use crate::host::{HostMachine, runner_beside_launcher};
+use crate::host::{HostMachine, ModelHost, runner_beside_launcher};
 
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
@@ -43,7 +44,7 @@ pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> H
     handle
 }
 
-fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle) {
+fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle) -> tokio::task::JoinHandle<()> {
     let store = AutomationStore::new(codex_home);
     let lock_path = store.sidecars_root().join(".scheduler.lock");
     let inner = Arc::new(Mutex::new((Scheduler::new(store, settings), machine)));
@@ -85,12 +86,12 @@ fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachi
                 () = task.stop.notified() => break,
             }
         }
-    });
+    })
 }
 
 /// What `ragon web` and `ragon-automations-serve` share: the loop and the API handlers over the
 /// same store. `airgapped` says whether `/airgapped` is `on` (no notifications then, §4.10).
-pub fn start(codex_home: PathBuf, home: &Path, model_host: Option<String>, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> (Handle, Arc<crate::api::Api>) {
+pub fn start(codex_home: PathBuf, home: &Path, model_host: Option<ModelHost>, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> (Handle, Arc<crate::api::Api>) {
     let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
     let (scheduler, api) = prepare(codex_home, home.to_path_buf(), airgapped);
     (scheduler.start(machine), api)
@@ -101,7 +102,7 @@ pub fn start_with_runner(
     codex_home: PathBuf,
     home: &Path,
     ragon: &Path,
-    model_host: Option<String>,
+    model_host: Option<ModelHost>,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> (Handle, Arc<crate::api::Api>) {
     let (scheduler, api) = prepare(codex_home, home.to_path_buf(), airgapped);
@@ -119,9 +120,22 @@ pub struct PreparedScheduler {
 
 impl PreparedScheduler {
     /// Starts ticking with the sibling runner path already checked by the caller.
-    pub fn start_with_runner_path(self, runner: PathBuf, model_host: Option<String>) -> Handle {
+    pub fn start_with_runner_path(self, runner: PathBuf, model_host: Option<ModelHost>) -> Handle {
+        self.start_with_runner_and_socket(runner, model_host, None, None)
+    }
+
+    /// Starts ticking with the sibling runner path and an explicit shared `app-server` socket.
+    pub fn start_with_runner_and_socket(
+        self,
+        runner: PathBuf,
+        model_host: Option<ModelHost>,
+        app_server_socket: Option<PathBuf>,
+        connect_app_server: Option<crate::host::ConnectAppServer>,
+    ) -> Handle {
         let machine = HostMachine::new(&self.home, &self.codex_home)
             .with_model_host(model_host)
+            .with_app_server_socket(app_server_socket)
+            .with_app_server_connector(connect_app_server)
             .with_runner(vec![runner.into_os_string()]);
         self.start(machine)
     }
@@ -142,7 +156,7 @@ pub fn prepare(
     let handle = Handle::default();
     let waker = handle.clone();
     let machine = crate::host::machine_name(&home);
-    let settings = Settings::new(machine.clone(), crate::host::local_timezone());
+    let settings = Settings::load(&codex_home, machine.clone(), crate::host::local_timezone());
     let api = Arc::new(crate::api::Api::new(
         AutomationStore::new(codex_home.clone()),
         machine,
@@ -154,24 +168,62 @@ pub fn prepare(
     (PreparedScheduler { codex_home, home, settings, handle, api: api.clone() }, api)
 }
 
-/// Runs the client scheduler until the service manager stops the process or the user presses Ctrl-C.
-pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Option<String>) -> std::io::Result<()> {
-    #[cfg(unix)]
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let settings = Settings::new(crate::host::machine_name(home), crate::host::local_timezone());
+/// Runs the client scheduler until `stop` resolves. A service host that is not a signal (the
+/// Windows service control manager's stop request) passes its own future.
+pub async fn run_until_stopped<F>(codex_home: PathBuf, home: &Path, model_host: Option<ModelHost>, stop: F) -> std::io::Result<()>
+where
+    F: std::future::Future<Output = std::io::Result<()>>,
+{
     let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
+    run_machine_until_stopped(codex_home, home, machine, stop).await
+}
+
+async fn run_machine_until_stopped(
+    codex_home: PathBuf,
+    home: &Path,
+    machine: HostMachine,
+    stop: impl std::future::Future<Output = std::io::Result<()>>,
+) -> std::io::Result<()> {
+    let settings = Settings::load(&codex_home, crate::host::machine_name(home), crate::host::local_timezone());
     #[cfg(target_os = "linux")]
     machine.require_executable_runner()?;
-    let handle = spawn(codex_home, settings, machine);
-    #[cfg(unix)]
-    let result = tokio::select! {
-        result = tokio::signal::ctrl_c() => result,
-        _ = terminate.recv() => Ok(()),
-    };
-    #[cfg(not(unix))]
-    let result = tokio::signal::ctrl_c().await;
+    let handle = Handle::default();
+    let task = spawn_with_handle(codex_home, settings, machine, handle.clone());
+    let result = stop.await;
     handle.stop();
+    task.await.map_err(std::io::Error::other)?;
     result
+}
+
+/// Runs the client scheduler until the service manager stops the process or the user presses Ctrl-C.
+/// SIGTERM on Unix; on Windows also the console close and system shutdown events.
+pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Option<ModelHost>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    #[cfg(windows)]
+    let (mut close, mut shutdown) = (tokio::signal::windows::ctrl_close()?, tokio::signal::windows::ctrl_shutdown()?);
+    let stop = async {
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => result,
+                _ = terminate.recv() => Ok(()),
+            }
+        }
+        #[cfg(windows)]
+        {
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => result,
+                _ = close.recv() => Ok(()),
+                _ = shutdown.recv() => Ok(()),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            tokio::signal::ctrl_c().await
+        }
+    };
+    run_until_stopped(codex_home, home, model_host, stop).await
 }
 
 /// The handler `ragon web` installs for its automations routes.
@@ -181,3 +233,40 @@ pub fn web_handler(api: Arc<crate::api::Api>) -> Arc<WebHandler> {
 
 /// The shape of `ragon_web_server::automations::Handler`.
 pub type WebHandler = dyn Fn(&str, &str, &std::collections::HashMap<String, String>, &[u8]) -> Option<(u16, serde_json::Value)> + Send + Sync;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_service_stop_releases_the_instance_lock_before_returning() {
+        let _alone = crate::starts_programs();
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(stop_releases_the_lock());
+    }
+
+    async fn stop_releases_the_lock() {
+        let home = tempfile::TempDir::new().unwrap();
+        let codex = home.path().join(".ragon");
+        let runner = tempfile::NamedTempFile::new_in(home.path()).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            runner.as_file().set_permissions(std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let machine = HostMachine::new(home.path(), &codex).with_runner(vec![runner.path().into()]);
+        let lock = AutomationStore::new(codex.clone()).sidecars_root().join(".scheduler.lock");
+        let stop = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !lock.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.expect("loop started");
+            assert!(crate::host::acquire_instance_lock(&lock).is_none());
+            Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(5), run_machine_until_stopped(codex, home.path(), machine, stop))
+            .await.expect("loop stopped").unwrap();
+        assert!(crate::host::acquire_instance_lock(&lock).is_some());
+    }
+}

@@ -1,36 +1,11 @@
 /// <reference types="vitest/config" />
 // The Work window is bundled into ragon-app (tauri.conf.json `frontendDist`), never served from a
 // network: everything it loads is in dist/, as the window's CSP requires.
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
-import { defineConfig, normalizePath, type Plugin } from "vite";
-
-function workspaceStyles(): Plugin {
-  const entry = normalizePath(fileURLToPath(new URL("./src/styles.css", import.meta.url)));
-  const directory = new URL("./src/styles/", import.meta.url);
-  const prefix = normalizePath(fileURLToPath(directory));
-  const partName = /^p\d{2}-[a-z-]+\.css$/;
-
-  return {
-    name: "workspace-styles",
-    enforce: "pre",
-    load(id) {
-      if (id !== entry && id !== `${entry}?raw`) return;
-      // Join before parsing. A rule can span a boundary, and URL resolution stays relative to styles.css.
-      const css = readdirSync(directory).filter(name => partName.test(name)).sort().map(name => {
-        const part = new URL(name, directory);
-        this.addWatchFile(fileURLToPath(part));
-        return readFileSync(part, "utf8");
-      }).join("");
-      return id === entry ? css : `export default ${JSON.stringify(css)};`;
-    },
-    handleHotUpdate({ file, server }) {
-      if (!file.startsWith(prefix) || !partName.test(file.slice(prefix.length))) return;
-      return [...(server.moduleGraph.getModulesByFile(entry) ?? [])];
-    },
-  };
-}
+import { defineConfig } from "vite";
+import { workspaceStyles } from "./workspace-styles";
 
 export default defineConfig({
   plugins: [react(), workspaceStyles(), {

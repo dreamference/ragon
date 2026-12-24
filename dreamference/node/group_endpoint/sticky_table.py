@@ -1,151 +1,100 @@
-"""The group endpoint's sticky table: which node holds a session's cached prefix.
+"""The session table of the FrontDoor: which node holds a session's history.
 
-Soft state in the primary's memory (specs/DREAMFERENCE_SINGLE_ENDPOINT.md §2.1): an entry is
-kept for 2 hours idle, at most 100,000 entries, least recently used first out. Keys are scoped
-by user id, so two users never share an entry. A second map remembers response id to session
-key for 24 hours (the `previous_response_id` rule). Nothing here is wired in yet.
+Soft state in the primary's memory (specs/DREAMFERENCE_FRONTDOOR.md §2.4.4): empty after a restart
+(R68), one entry per user and session id, so two users never share one (R70). An entry has no age:
+it goes when its node reports that it dropped the history, or when the node is removed (R66). The
+table has a size, because not every engine reports what it dropped: a new entry in a full table
+takes the place of the one that has been idle longest.
 """
 
-import math
-import time
-from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Container
+from itertools import islice
 from typing import Final
 
-IDLE_EXPIRY_S: Final[float] = 2 * 3600.0
-MAX_ENTRIES: Final[int] = 100_000
-RESPONSE_ID_TTL_S: Final[float] = 24 * 3600.0
+# Far more histories than the nodes of a cluster hold at once.
+MAX_ENTRIES: Final[int] = 10_000
 
 
 class StickyTable:
-    """An in-memory LRU table of (user, key hash) to node id, with idle expiry."""
+    """An in-memory table of (user, session id) to home node."""
 
-    def __init__(
-        self,
-        clock: Callable[[], float] = time.monotonic,
-        idle_expiry_s: float = IDLE_EXPIRY_S,
-        max_entries: int = MAX_ENTRIES,
-        response_ttl_s: float = RESPONSE_ID_TTL_S,
-    ) -> None:
-        """Create an empty table.
-
-        Args:
-            clock: Seconds source; tests pass a fake.
-            idle_expiry_s: Idle time after which an entry is gone.
-            max_entries: Entry cap; the least recently used entry is evicted past it.
-            response_ttl_s: How long a response id keeps its session key.
-        """
-        self._clock = clock
-        self._idle = idle_expiry_s
-        self._max = max_entries
-        self._response_ttl = response_ttl_s
-        self._entries: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
-        self._entries_time_ordered = True
-        self._responses: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
+    def __init__(self, max_entries: int = MAX_ENTRIES) -> None:
+        """Create an empty table; more entries than ``max_entries`` stay only while all run."""
+        self._max_entries = max_entries
+        # In the order of their last use, the longest idle first.
+        self._homes: dict[tuple[str, str], tuple[str, int]] = {}
 
     def __len__(self) -> int:
-        """Return the number of live session entries."""
-        self._expire()
-        return len(self._entries)
+        """Return the number of sessions that have a home."""
+        return len(self._homes)
 
-    def get(self, user: str, key: str) -> str | None:
-        """Return the node id holding the key and refresh its idle clock, or None.
+    def get(self, user: str, session: str) -> str | None:
+        """Return the home node of a user's session, or None."""
+        entry = self._homes.get((user, session))
+        return None if entry is None else entry[0]
+
+    def put(
+        self,
+        user: str,
+        session: str,
+        node: str,
+        sent: int = 0,
+        running: Container[tuple[str, str | None]] = (),
+    ) -> None:
+        """Record that request number ``sent`` of the session went to the node; it moves this way.
+
+        When the table is full, the longest idle session that is not in ``running`` leaves it.
+        """
+        self._homes.pop((user, session), None)
+        self._shrink(self._max_entries - 1, running)
+        self._homes[user, session] = (node, sent)
+
+    def touch(
+        self, user: str, session: str, running: Container[tuple[str, str | None]] = ()
+    ) -> None:
+        """Record that a request of the session ended: it is idle from now on.
+
+        A table that grew over its size while sessions ran goes back to it: the longest idle
+        sessions that are not in ``running`` leave.
+        """
+        entry = self._homes.pop((user, session), None)
+        if entry is not None:
+            self._homes[user, session] = entry
+        self._shrink(self._max_entries, running)
+
+    def _shrink(self, size: int, running: Container[tuple[str, str | None]]) -> None:
+        excess = len(self._homes) - size
+        if excess > 0:
+            idle = (slot for slot in self._homes if slot not in running)
+            for slot in list(islice(idle, excess)):
+                del self._homes[slot]
+
+    def drop(self, user: str, session: str, node: str) -> bool:
+        """Forget a history the node reports as dropped.
 
         Args:
-            user: The user id the key is scoped to.
-            key: The session key hash.
+            user: The user the session belongs to.
+            session: The session id.
+            node: The node that dropped the history.
+
+        Returns:
+            True when the entry went. The report of a node the session has since moved away from
+            changes nothing: the entry already names the new home.
         """
-        slot = (user, key)
-        entry = self._entries.get(slot)
-        if entry is None:
-            return None
-        now = self._clock()
-        if now - entry[1] >= self._idle:
-            del self._entries[slot]
-            return None
-        self._record_entry(slot, entry[0], now)
-        return entry[0]
-
-    def put(self, user: str, key: str, node: str) -> None:
-        """Record or move a key's node, evicting the least recently used past the cap.
-
-        Args:
-            user: The user id the key is scoped to.
-            key: The session key hash.
-            node: The node id now holding the cached prefix.
-        """
-        self._expire()
-        self._record_entry((user, key), node, self._clock())
-        while len(self._entries) > self._max:
-            self._entries.popitem(last=False)
-
-    def drop(self, user: str, key: str) -> None:
-        """Forget a key (its node is no longer eligible)."""
-        self._entries.pop((user, key), None)
+        if self.get(user, session) != node:
+            return False
+        del self._homes[user, session]
+        return True
 
     def drop_node(self, node: str) -> int:
-        """Forget every key held by a node; return how many were dropped."""
-        doomed = [slot for slot, (held, _) in self._entries.items() if held == node]
+        """Forget every session of a removed node; return how many there were."""
+        return self.drop_where(node, lambda _user, _session, _sent: True)
+
+    def drop_where(self, node: str, gone: Callable[[str, str, int], bool]) -> int:
+        """Forget the sessions of a node that ``gone(user, session, sent)`` picks; return how many."""
+        doomed = [
+            slot for slot, (home, sent) in self._homes.items() if home == node and gone(*slot, sent)
+        ]
         for slot in doomed:
-            del self._entries[slot]
+            del self._homes[slot]
         return len(doomed)
-
-    def keys_of(self, user: str) -> list[tuple[str, str, float]]:
-        """List a user's live entries as (key, node, last-used time), oldest first."""
-        self._expire()
-        return [(key, node, at) for (who, key), (node, at) in self._entries.items() if who == user]
-
-    def remember_response(self, user: str, response_id: str, key: str) -> None:
-        """Map a response id to its session key for 24 hours."""
-        self._expire_responses()
-        slot = (user, response_id)
-        self._responses[slot] = (key, self._clock())
-        self._responses.move_to_end(slot)
-        while len(self._responses) > self._max:
-            self._responses.popitem(last=False)
-
-    def key_for_response(self, user: str, response_id: str) -> str | None:
-        """Return the session key a response id belongs to, or None when unknown or old."""
-        slot = (user, response_id)
-        entry = self._responses.get(slot)
-        if entry is None:
-            return None
-        if self._clock() - entry[1] >= self._response_ttl:
-            del self._responses[slot]
-            return None
-        return entry[0]
-
-    def _record_entry(self, slot: tuple[str, str], node: str, now: float) -> None:
-        """Record use at the end of the LRU and detect an injected clock going backwards."""
-        if not self._entries:
-            self._entries_time_ordered = not math.isnan(now)
-        elif self._entries_time_ordered:
-            newest = next(reversed(self._entries))
-            self._entries_time_ordered = now >= self._entries[newest][1]
-        self._entries[slot] = (node, now)
-        self._entries.move_to_end(slot)
-
-    def _expire(self) -> None:
-        """Drop idle entries from the oldest end while timestamps are ordered."""
-        now = self._clock()
-        if self._entries_time_ordered:
-            while self._entries:
-                slot = next(iter(self._entries))
-                if now - self._entries[slot][1] >= self._idle:
-                    del self._entries[slot]
-                else:
-                    break
-        else:
-            # An injected clock can put an older timestamp at the end of the LRU.
-            for slot in [s for s, (_, at) in self._entries.items() if now - at >= self._idle]:
-                del self._entries[slot]
-        self._expire_responses()
-
-    def _expire_responses(self) -> None:
-        """Drop response ids older than their time to live (insertion order is time order)."""
-        now = self._clock()
-        while self._responses:
-            slot = next(iter(self._responses))
-            if now - self._responses[slot][1] < self._response_ttl:
-                break
-            del self._responses[slot]

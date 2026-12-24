@@ -50,12 +50,12 @@ The owner approved every recommended answer of O1–O12 on 2026-11-08, and O13�
 - **O5.** The bundle command is `ragon-admin diag`, also `ragon diag`; there is no `support bundle` (§9); decided 2026-11-08.
 - **O6.** One Rust crate, `ragon-rs/logs`, serves `ragon logs` and `ragon diag`; the `ragon-admin` forms forward to it (§8.1); decided 2026-11-08.
 - **O7.** A paired device may view the Diagnostics page only; levels and bundles are changed and made on the node by its owner (§10); decided 2026-11-08.
-- **O8.** Codex's `logs_2.sqlite` keeps upstream's TRACE filter and retention; it is an artefact, bundled only as a re-redacted lifecycle extract (§3.4, §7.6); decided 2026-11-08.
+- **O8.** Codex's `logs_2.sqlite` keeps upstream's TRACE filter and retention, and since 0.9.12 only the size of any text (OBSERVABILITY O4, which supersedes this row there); it is an artefact, bundled only as a re-redacted lifecycle extract (§3.4, §7.6); decided 2026-11-08.
 - **O9.** A non-loopback address is `[addr]` at `info`, as is at `debug` and `trace`, and a pseudonym in every bundle (§5.3, §7.3); decided 2026-11-08.
 - **O10.** `--enable-log-requests --enable-log-outputs --max-log-len 2048` are removed from the vLLM launch builder in P0 (§13); decided 2026-11-08.
 - **O11.** Retention: files 10 MiB x 5 per component, compressed, at most 14 days, 256 MiB for the directory; containers 10 MiB x 3 (engine 20 MiB x 5); the last 20 start records per component; incident records 30 days, at most 50 files (§6); decided 2026-11-08.
 - **O12.** Ragon never changes journald's configuration; its writers limit their own rate (§6.2); decided 2026-11-08.
-- **O13.** One W3C `traceparent`-format id per request, made by the first Ragon process, strictly validated, logged as `trace_id`/`span_id`; no baggage, no tracing library (§5.3, §5.4); decided 2026-11-09 under the 12-hour rule.
+- **O13.** One W3C `traceparent`-format id per request, minted at the first trusted Ragon entry, strictly validated, logged as `trace_id`/`span_id`; no baggage (§5.3, §5.4); decided 2026-11-09 under the 12-hour rule. The 2026-12-21 observability ruling permits the OpenTelemetry library behind the typed writer while preserving the readable log.
 - **O14.** The incident ring also keeps `debug` lines (never `trace`) at the default `info` level, written only into incident records; 200 lines, 128 KiB (§6.4); decided 2026-11-09 under the 12-hour rule.
 - **O15.** Core dumps are off for Ragon's processes (`LimitCORE=0`, `--ulimit core=0`, no Windows local dumps); a developer opts in by hand; `diag` never reads a dump (§3.3, §6.3, §6.4, §9); decided 2026-11-09 under the 12-hour rule.
 - **O16.** A volatile journal is reported as `WARN` with the one-line fix in `logs list`, `diag` and the doctor; Ragon never creates `/var/log/journal` and has no file fallback (§3.1, §8.1); decided 2026-11-09 under the 12-hour rule.
@@ -146,6 +146,7 @@ The owner approved every recommended answer of O1–O12 on 2026-11-08, and O13�
 - Codex writes its `tracing` events to `~/.ragon/logs_2.sqlite`; patch 0014 moved the home there. The filter is `codex-rs/state/src/log_db.rs:61` `default_filter()`:
   - **TRACE for every target**;
   - except that the HTTP transport, the SSE targets and the TUI streaming targets (`codex_tui::markdown_stream` included, by patch 0037) are capped at DEBUG, so request bodies and the model's reply text stay out of the default store;
+  - of the fields and messages of a row only numbers, listed identifiers and listed messages are kept, and the size of anything else (patch 0037);
   - and `ragon exec` does not install the layer: the file is created but gets no rows.
 - Retention is `LOG_RETENTION_DAYS = 10` (`state/src/runtime/logs.rs:3`), pruned only by the startup maintenance; a long-lived app-server never prunes by age. Each partition is also capped at 10 MiB and 1,000 rows.
 - `ragon-admin logs mcp` (`cli/dreamference_cli_controller.py:4162`) reads the database read-only (`SELECT … ORDER BY rowid DESC LIMIT 8000`) and keeps MCP lifecycle lines.
@@ -156,7 +157,7 @@ The owner approved every recommended answer of O1–O12 on 2026-11-08, and O13�
   - 0015 sets `OtelExporter::None` and removes Statsig;
   - 0037 logs each submission by id and operation kind only (no prompt, shell command or tool response) and caps `codex_tui::markdown_stream` at DEBUG.
 
-- The audit of what the store records at TRACE (P7) found two content leaks, both closed by patch 0037: the submission's payload and the TUI's streamed reply; the owner's decision kept O8 (upstream's filter and retention). What it stores, its retention and how to re-run the audit after a Codex bump: `docs/dev/codex-log-store.md`.
+- The audit of what the store records at TRACE (P7) found two content leaks, both closed by patch 0037: the submission's payload and the TUI's streamed reply; the owner's decision kept O8 (upstream's filter and retention). A second audit (0.9.12) found more text at other targets; a row now has the size of a text in its place. What it stores, its retention and how to re-run the audit after a Codex bump: `docs/dev/codex-log-store.md`.
 
 ### 2.4 The engine (`ragon-engine/`, read-only here)
 
@@ -303,7 +304,7 @@ Help › Show Logs opens the new directory. The masking and loop-guard event fil
 
 A **component** is `[a-z][a-z0-9-]*`. One table, `ragon-rs/vectors/logging/components.txt`, lists them, and Python, Rust and the tests read it:
 
-`admin`, `launcher`, `app`, `app-server`, `web`, `engine`, `sglang`, `gate`, `night`, `job`, `swe-bench`, `forge`, `sync`, `chat`, `signal`, `matrix`, `remote`, `relay`, `monitor`, `code-index`, `docs-index`, `search`, `google`, `stt`, `images`, `fleet`, `gpu-holds`, `audit`, `mcp`, `installer`, `codex`.
+`admin`, `launcher`, `app`, `app-server`, `web`, `engine`, `sglang`, `gate`, `night`, `job`, `swe-bench`, `forge`, `sync`, `chat`, `signal`, `matrix`, `remote`, `relay`, `monitor`, `primary-watchdog`, `automations`, `code-index`, `docs-index`, `search`, `google`, `stt`, `images`, `fleet`, `gpu-holds`, `audit`, `mcp`, `installer`, `codex`.
 
 **The unit rule:**
 - A unit is named `ragon-<component>[-<part>]`, or `ragon-<component>@<instance>` for a template.
@@ -462,7 +463,7 @@ The writer API takes typed fields. The type decides how a value is written and r
 
 **Reserved keys.** These keys mean one thing in every component, and no call site uses them for anything else:
 - `session`, `req`, `job`, `run`: Ragon's own ids, of type `id`;
-- `trace_id`, `span_id`: the correlation ids of O13. The first Ragon process that sees a request makes a W3C Trace Context `traceparent` (version `00`, a random 16-byte trace id, an 8-byte span id) and passes it on in the `traceparent` header. A receiver accepts a header only if it matches the format exactly (lower-case hex, the right lengths, not all zeros) and otherwise makes its own. Lines carry `trace_id=` and `span_id=`. The id is random, carries nothing about the user, and needs no tracing library; no `baggage` header is read or sent;
+- `trace_id`, `span_id`: the correlation ids of O13. The first trusted Ragon entry mints the root after account authentication where applicable. Internal hops inherit version-00 trace context only from authenticated Ragon channels in the verified account scope. Validate the carrier against [OBSERVABILITY O2–O3 and §2.2](DREAMFERENCE_OBSERVABILITY.md#22-trace-context-and-content-vectors). Lines carry `trace_id=` and `span_id=`. The random IDs carry no user data. Discard separately supplied baggage and tracestate;
 - `count`: the number of lines a summary line stands for (§6.2, §6.4);
 - `truncated`: set by the writer (§5.1);
 - on the `start` line of every component: `version`, `git`, `pid` and `log_format=1`, the version of this grammar. A reader that meets a higher `log_format` says so instead of guessing.
@@ -480,7 +481,7 @@ ragon-serve is C++ in the engine repository. Its changes land there, through the
    - `flags`: the command-line flags plus every `RAGON_*` tuning variable that is set, with its value. All of these are numbers or names.
 
    The JSON file adds the plan (`plan_json`, today printed to stdout at `main.cpp:1944`) and the KV page pool, sessions and batch size from the start print. `serving <name> on <host>:<port>` becomes `listening addr=… port=…`, with the address under the `addr` rule.
-2. **The request log.** One line per finished request, `engine INFO request done …`, with today's counts and timings (§2.4). The session id is the engine's own short id, never a value the client sent; the one exception is a `trace_id` that passed the strict check of §5.3 (O13), which the engine logs as received. A refused request is `engine WARN request refused reason=<enum> mem_available_mb=… reserve_mb=…`.
+2. **The request log.** One line per finished request, `engine INFO request done …`, with today's counts and timings (§2.4). The session id is the engine's own short id, never a value the client sent; the one exception is a `trace_id` from authenticated internal context that passed the strict check of §5.3 (O13). A refused request is `engine WARN request refused reason=<enum> mem_available_mb=… reserve_mb=…`.
 3. **The step and perf stream.** `RAGON_STEP_TRACE` stays a JSON-lines file, because it is PROFILING's input (§12), with today's fields plus `ts` (UTC ISO) beside `t`. It is off unless set, and the product never sets it (§7.3).
 
 The node's starter (`server start`) reads the engine's start JSON from the container's stdout. It writes the start record, keeps the last 20 (§6.4), and is the only Python code that touches the engine's output.
@@ -687,7 +688,7 @@ A **log** describes what the software did, under §7.1.
 
 | Artefact | Why it is one |
 |---|---|
-| Codex rollouts (`~/.ragon/sessions/`) and the SQLite stores, `logs_2.sqlite` included (O8) | conversations; Codex's TRACE store holds tool names and paths, not prompts or reply text since patch 0037 (audited in `docs/dev/codex-log-store.md`) |
+| Codex rollouts (`~/.ragon/sessions/`) and the SQLite stores, `logs_2.sqlite` included (O8) | conversations; Codex's TRACE store holds ids, tool names and numbers, and the size of any text, since patch 0037 (audited in `docs/dev/codex-log-store.md`) |
 | Night Shift's `night/logs/<task>.*` | the agent's transcript, its test output, its diff |
 | Node jobs' `jobs/<id>/output.log` | the user's script's output |
 | SWE-bench run records and harness logs, `night-traces/`, `turn-end-compaction/` | benchmark transcripts |
@@ -865,6 +866,13 @@ The route is a `GET` that serves only these views. It goes into `ragon-rs/web/po
 - a pseudonym, stable for one salt and different for another.
 
 The fixtures use only the documentation addresses and placeholder names (ORGANISATION §7.8).
+
+For observability O2 and O4, use the [telemetry v1 vectors](../ragon-rs/vectors/logging/telemetry-v1.json)
+and the [typed telemetry schema](DREAMFERENCE_OBSERVABILITY.md#21-telemetry-schema-v1-o-a1).
+The traceparent cases apply the strict version-00 carrier profile in §5.3. Inject the
+shared synthetic prompt, code and file sentinels through each producer and verify the
+allowed metadata and absence of content. The existing fixtures above cover the readable
+line and its redactor.
 
 ### 11.2 The format test
 

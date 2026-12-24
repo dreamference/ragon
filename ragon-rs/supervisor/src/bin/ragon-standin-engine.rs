@@ -3,8 +3,9 @@
 //! (what the tool-call canary asks for) and 404 to anything else, and can be killed on demand
 //! (by pid, or `GET /exit` makes it exit with `--exit-code`).
 //!
-//! `ragon-standin-engine --port P [--pid-file F] [--exit-code N] [--exit-after-ms MS] [--refuse]`
-//! `--refuse` exits 3 at once (the "do not retry" code); `--exit-after-ms` exits on its own.
+//! `ragon-standin-engine --port P [--host H] [--pid-file F] [--exit-code N] [--exit-after-ms MS] [--refuse] [--print TEXT] [--read FILE]`
+//! `--refuse` exits 3 at once (the "do not retry" code); `--exit-after-ms` exits on its own;
+//! `--print` writes a line of text to stdout and to stderr; `--read` says whether its account may read FILE.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -13,6 +14,7 @@ use std::time::Duration;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut port = 0u16;
+    let mut host = "127.0.0.1".to_string();
     let mut pid_file = None;
     let mut exit_code = 1i32;
     let mut exit_after_ms = None;
@@ -21,9 +23,18 @@ fn main() {
         let value = it.clone().next().cloned().unwrap_or_default();
         match arg.as_str() {
             "--port" => port = value.parse().expect("--port needs a number"),
+            "--host" => host = value,
             "--pid-file" => pid_file = Some(value),
             "--exit-code" => exit_code = value.parse().expect("--exit-code needs a number"),
             "--exit-after-ms" => exit_after_ms = Some(value.parse::<u64>().expect("--exit-after-ms needs a number")),
+            "--print" => {
+                println!("out {value}");
+                eprintln!("err {value}");
+            }
+            "--read" => match std::fs::read(&value) {
+                Ok(_) => println!("allowed: read {value}"),
+                Err(e) => println!("denied: read {value}: {e}"),
+            },
             "--refuse" => std::process::exit(3),
             other => panic!("unknown argument {other}"),
         }
@@ -38,7 +49,7 @@ fn main() {
             std::process::exit(exit_code);
         });
     }
-    let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
+    let listener = TcpListener::bind((host.as_str(), port)).expect("bind");
     eprintln!("standin: listening on {} pid {}", listener.local_addr().unwrap(), std::process::id());
     for stream in listener.incoming().flatten() {
         if handle(stream) {

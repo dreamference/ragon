@@ -51,9 +51,19 @@ CASES = {
         0,
     ),
     "m4pro-24-macos15": ("client", "fc.client_os", 24, None, "fc.next_client", 0),
-    "m2ultra-128-macos26": ("full", "fc.full", 128, {}, "fc.next_node", 0),
-    "m2ultra-192-macos26": ("full", "fc.full", 192, {}, "fc.next_node", 0),
-    "m1-16-macos26": ("client", "fc.client_memory", 16, None, "fc.next_client", 0),
+    "m2ultra-128-macos26": ("client", "fc.client_chip_m3", 128, None, "fc.next_client", 0),
+    "m2ultra-192-macos26": ("client", "fc.client_chip_m3", 192, None, "fc.next_client", 0),
+    "m1-16-macos26": ("client", "fc.client_chip_m3", 16, None, "fc.next_client", 0),
+    "m3-16-macos27": ("client", "fc.client_memory", 16, None, "fc.next_client", 0),
+    "m3max-48-macos27": ("entry", "fc.entry_48", 48, {}, "fc.next_node", 0),
+    "m3max-64-macos27": ("entry", "fc.entry", 64, {}, "fc.next_node", 0),
+    "m3ultra-192-macos27": ("full", "fc.full", 192, {}, "fc.next_node", 0),
+    "m4-32-macos27": ("client", "fc.client_memory", 32, None, "fc.next_client", 0),
+    "m4pro-48-macos27": ("entry", "fc.entry_48", 48, {}, "fc.next_node", 0),
+    "m4pro-64-macos27": ("entry", "fc.entry", 64, {}, "fc.next_node", 0),
+    "m4max-128-macos27": ("full", "fc.full", 128, {}, "fc.next_node", 0),
+    "m5-32-macos27": ("client", "fc.client_memory", 32, None, "fc.next_client", 0),
+    "mac-intel-32-macos15": ("client", "fc.client_chip", 32, None, "fc.next_client", 0),
     "x86-linux-32": ("client", "fc.client_chip", 32, None, "fc.next_client", 0),
     "mac-96gb": ("entry", "fc.entry", 96, {}, "fc.next_node", 0),
     "disk-short": (
@@ -65,8 +75,14 @@ CASES = {
         150,
     ),
     "m5max-128-macos15": ("client", "fc.client_os", 128, None, "fc.next_client", 0),
-    "m5pro-48-macos26": ("client", "fc.client_memory_48", 48, None, "fc.next_client", 0),
+    "m5pro-48-macos26": ("entry", "fc.entry_48", 48, {}, "fc.next_node", 0),
 }
+
+# The one warning of a 48 GB Mac; install.sh says the same words (tests/test_install_mac_node.py).
+WARNING_48 = "This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
+CHIP_M3 = (
+    "A Mac node needs an Apple M3 or later chip; this Mac can use Ragon as a client of a node."
+)
 
 SHELLS = [s for s in ("sh", "dash") if shutil.which(s)]
 KEYS = ("read_tps", "write_tps", "first_token_2k_s", "conversations")
@@ -107,7 +123,10 @@ def test_the_json_answer_per_case(case, shell, tmp_path):
     assert got["schema"] == 1
     assert got["tier"] == tier
     assert got["reason_key"] == reason
-    assert ("warning" in got) == (case == "amd-gfx1151-linux-auto2")
+    if reason == "fc.entry_48":
+        assert got["warning"] == WARNING_48
+    else:
+        assert ("warning" in got) == (case == "amd-gfx1151-linux-auto2")
     assert got["facts"]["memory_gb"] == memory
     assert got["next_key"] == next_key
     assert got["disk_short_gb"] == short
@@ -177,11 +196,11 @@ def test_client_sentences(tmp_path):
         "macOS 27.2 or later; this Mac has macOS 15.4. After an update it runs Ragon as a full node."
         in (_run("m5max-128-macos15", tmp_path).stdout)
     )
-    assert "48 GB is under study" in _run("m5pro-48-macos26", tmp_path).stdout
     assert "macOS 27.2 or later" in _run("m4pro-24-macos15", tmp_path).stdout
-    assert "needs at least 48 GB" in _run("m1-16-macos26", tmp_path).stdout
-    slower = _run("m2ultra-192-macos26", tmp_path).stdout
-    assert "Supported, slower" in slower and "proven on M2 Ultra" in slower
+    assert "needs at least 48 GB" in _run("m3-16-macos27", tmp_path).stdout
+    slower = _run("m3ultra-192-macos27", tmp_path).stdout
+    assert "Supported, slower" in slower and "M3 and M4 with enough memory" in slower
+    assert "M2" not in slower
     assert "Supported, slower" not in _run("m5max-128-macos26", tmp_path).stdout
     assert "does not run on this chip yet" in _run("x86-linux-32", tmp_path).stdout
 
@@ -332,43 +351,85 @@ def test_a_reading_under_the_smallest_step_is_not_unknown_memory(tmp_path):
 
 def test_older_apple_silicon_below_the_floor_says_why_in_one_clean_sentence(tmp_path):
     gib = 1073741824
-    got = _variant("m1-16-macos26", tmp_path)
+    got = _variant("m3-16-macos27", tmp_path)
     assert (
         "16 GB is not enough to hold the model with room to work: older Apple silicon needs at "
         "least 48 GB for the full context. This Mac can use Ragon as a client of a node."
     ) in got["text"]
     # a known reading under the smallest step names the floor too
-    small = _variant("m1-16-macos26", tmp_path / "s", memsize=str(8 * gib) + "\n")
+    small = _variant("m3-16-macos27", tmp_path / "s", memsize=str(8 * gib) + "\n")
     assert small["json"]["facts"]["memory_gb"] == 0
     assert small["json"]["tier"] == "client"
     assert "needs at least 48 GB" in small["text"]
     # no reading at all keeps the unknown-memory reason, with no floor
-    none = _variant("m1-16-macos26", tmp_path / "n", memsize="\n")
+    none = _variant("m3-16-macos27", tmp_path / "n", memsize="\n")
     assert "could not be read" in none["text"]
     assert "needs at least" not in none["text"]
 
 
-def test_a_48_gb_mac_is_graded_the_same_on_every_apple_chip(tmp_path):
+def test_an_m1_or_m2_is_a_client_at_any_memory_and_macos(tmp_path):
+    """The release's engine does not start on M1 or M2: the installer refuses them at any memory."""
     gib = 1073741824
-    for i, chip in enumerate(("Apple M4 Pro", "Apple M5 Pro")):
+    i = 0
+    for chip in ("Apple M1", "Apple M1 Ultra", "Apple M2", "Apple M2 Max", "Apple M2 Ultra"):
+        for gb in (16, 48, 64, 192):
+            for macos in ("15.1", "27.2"):
+                i += 1
+                got = _variant(
+                    "m1-16-macos26",
+                    tmp_path / f"c{i}",
+                    cpu_brand=chip + "\n",
+                    memsize=str(gb * gib) + "\n",
+                    sw_vers=macos + "\n",
+                )
+                assert got["json"]["tier"] == "client", (chip, gb, macos)
+                assert got["json"]["reason_key"] == "fc.client_chip_m3", (chip, gb, macos)
+                assert CHIP_M3 in got["text"], (chip, gb, macos)
+                assert "After an update" not in got["text"], (chip, gb, macos)
+
+
+def test_a_48_gb_mac_is_a_node_with_the_same_warning_from_m3_on(tmp_path):
+    gib = 1073741824
+    for i, chip in enumerate(("Apple M3 Max", "Apple M4 Pro", "Apple M5 Pro", "Apple M6 Pro")):
         got = _variant(
-            "m1-16-macos26", tmp_path / f"c{i}", cpu_brand=chip + "\n", memsize=str(48 * gib) + "\n"
+            "m3-16-macos27", tmp_path / f"c{i}", cpu_brand=chip + "\n", memsize=str(48 * gib) + "\n"
         )
-        assert got["json"]["tier"] == "client", chip
-        assert "48 GB is under study" in got["text"], chip
+        assert got["json"]["tier"] == "entry", chip
+        assert got["json"]["warning"] == WARNING_48, chip
+        assert "Tier: entry node" in got["text"], chip
+        assert f"Warning: {WARNING_48}" in got["text"], chip
+        assert "Next: install the node" in got["text"], chip
+        assert "under study" not in got["text"] and "client" not in got["text"], chip
+
+
+def test_a_48_gb_mac_on_an_old_macos_hears_of_the_little_room_too(tmp_path):
+    got = _variant("m5pro-48-macos26", tmp_path, sw_vers="15.1\n")
+    assert got["json"]["reason_key"] == "fc.client_os"
+    assert (
+        "After an update it runs Ragon as an entry node, with little room for a long conversation."
+    ) in got["text"]
+
+
+def test_48_gb_that_is_not_a_mac_stays_a_client(tmp_path):
+    got = _variant(
+        "amd-gfx1151-linux-64", tmp_path, vram="0\n", meminfo=f"MemTotal: {48 * 1048576} kB\n"
+    )
+    assert got["json"]["facts"]["memory_gb"] == 48
+    assert got["json"]["reason_key"] == "fc.client_memory"
+    assert "This Mac" not in got["text"]
 
 
 def test_the_post_update_tier_follows_the_memory_floor(tmp_path):
     gib = 1073741824
-    old = _variant("m1-16-macos26", tmp_path / "a", sw_vers="15.1\n", memsize=str(24 * gib) + "\n")
+    old = _variant("m3-16-macos27", tmp_path / "a", sw_vers="15.1\n", memsize=str(24 * gib) + "\n")
     assert "After an update it can use Ragon as a client of a node." in old["text"]
-    big = _variant("m1-16-macos26", tmp_path / "b", sw_vers="15.1\n", memsize=str(64 * gib) + "\n")
+    big = _variant("m3-16-macos27", tmp_path / "b", sw_vers="15.1\n", memsize=str(64 * gib) + "\n")
     assert "After an update it runs Ragon as an entry node." in big["text"]
 
 
 def test_an_entry_node_on_older_silicon_does_not_claim_the_full_speed(tmp_path):
     gib = 1073741824
-    got = _variant("m1-16-macos26", tmp_path, memsize=str(64 * gib) + "\n")
+    got = _variant("m3-16-macos27", tmp_path, memsize=str(64 * gib) + "\n")
     assert got["json"]["tier"] == "entry"
     assert "at the slower speed of this chip" in got["text"]
     assert "the same speed per conversation as the 128 GB model" not in got["text"]

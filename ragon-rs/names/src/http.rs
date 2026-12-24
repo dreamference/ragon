@@ -1,8 +1,11 @@
-//! A small HTTP/1.1 server and client over `std::net`, plain HTTP, one request per connection.
-//! The TLS front of the service and a TLS client are a later row (they need a live certificate).
+//! A small HTTP/1.1 server and client over `std::net`, one request per connection: plain HTTP on
+//! loopback only, and HTTPS through rustls (the TLS front, [`serve_tls`], and the client's
+//! `https://` addresses, [`post`]).
 
 use crate::dns::DnsZone;
 use crate::service::{MAX_BODY, Request, Service};
+use crate::tls;
+use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, StreamOwned};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -156,6 +159,17 @@ pub fn serve_one<Z: DnsZone>(stream: TcpStream, svc: &Arc<Mutex<Service<Z>>>) {
     handle_stream(Deadline::new(stream, RealClock::start(), CONNECTION_DEADLINE), peer.ip(), svc);
 }
 
+/// Serves one TLS connection: the handshake (bounded, with the request, by the absolute [`CONNECTION_DEADLINE`]) must complete before
+/// a byte is read as HTTP; a failed handshake drops the connection with no answer.
+pub fn serve_tls_one<Z: DnsZone>(stream: TcpStream, cfg: &Arc<ServerConfig>, svc: &Arc<Mutex<Service<Z>>>) {
+    let Ok(peer) = stream.peer_addr() else { return };
+    let Ok(conn) = ServerConnection::new(cfg.clone()) else { return };
+    let guarded = Deadline::new(stream, RealClock::start(), CONNECTION_DEADLINE);
+    let mut tls_stream = handle_stream(StreamOwned::new(conn, guarded), peer.ip(), svc);
+    tls_stream.conn.send_close_notify();
+    let _ = tls_stream.flush();
+}
+
 struct Slot(Arc<AtomicUsize>);
 impl Slot {
     fn take(count: &Arc<AtomicUsize>) -> Option<Slot> {
@@ -199,12 +213,23 @@ pub fn serve<Z: DnsZone + 'static>(listener: TcpListener, svc: Arc<Mutex<Service
     if !is_loopback_listener(&listener) {
         return;
     }
-    let weak = Arc::downgrade(&svc);
+    sweep_in_background(&svc);
+    accept_loop(listener, move |s| serve_one(s, &svc));
+}
+
+/// Accepts TLS connections until the listener fails, on any address. The address the abuse counters
+/// see is the TCP peer.
+pub fn serve_tls<Z: DnsZone + 'static>(listener: TcpListener, cfg: Arc<ServerConfig>, svc: Arc<Mutex<Service<Z>>>) {
+    sweep_in_background(&svc);
+    accept_loop(listener, move |s| serve_tls_one(s, &cfg, &svc));
+}
+
+fn sweep_in_background<Z: DnsZone + 'static>(svc: &Arc<Mutex<Service<Z>>>) {
+    let weak = Arc::downgrade(svc);
     std::thread::spawn(move || sweep_on_ticks(weak, || {
         std::thread::sleep(Duration::from_secs(60));
         Some(now_secs())
     }));
-    accept_loop(listener, move |s| serve_one(s, &svc));
 }
 
 fn sweep_on_ticks<Z: DnsZone>(service: std::sync::Weak<Mutex<Service<Z>>>, mut tick: impl FnMut() -> Option<u64>) {
@@ -214,24 +239,89 @@ fn sweep_on_ticks<Z: DnsZone>(service: std::sync::Weak<Mutex<Service<Z>>>, mut t
     }
 }
 
-/// POSTs `body` to `http://host:port<path>`; returns the status and the body.
-pub fn post(base: &str, path: &str, body: &str) -> Result<(u16, String), String> {
-    let hostport = base.strip_prefix("http://").ok_or_else(|| {
-        if base.starts_with("https://") {
-            "https needs the TLS client (not in this build); use an http:// address".to_string()
-        } else {
-            "the service address must start with http://".to_string()
+/// Splits a service address into (tls, host, host:port); `http://` only for loopback.
+fn split_base(base: &str) -> Result<(bool, String, String), String> {
+    let (tls, rest) = if let Some(r) = base.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = base.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err("the service address must start with https://".to_string());
+    };
+    let rest = rest.trim_end_matches('/');
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ']) {
+        return Err("the service address must be a host and an optional port".to_string());
+    }
+    let default_port = if tls { 443 } else { 80 };
+    let bad_port = || "the service address has a bad port".to_string();
+    let (host, port) = if let Some(r) = rest.strip_prefix('[') {
+        let (h, after) = r.split_once(']').ok_or("the service address has a bad host")?;
+        match after {
+            "" => (h, default_port),
+            a => (h, a.strip_prefix(':').ok_or_else(bad_port)?.parse::<u16>().map_err(|_| bad_port())?),
         }
-    })?;
-    let hostport = hostport.trim_end_matches('/');
-    let stream = TcpStream::connect(hostport).map_err(|e| format!("cannot reach the name service: {e}"))?;
-    let mut s = Deadline::new(stream, RealClock::start(), CONNECTION_DEADLINE);
+    } else {
+        match rest.split_once(':') {
+            Some((h, p)) => (h, p.parse::<u16>().map_err(|_| bad_port())?),
+            None => (rest, default_port),
+        }
+    };
+    let host = host.to_string();
+    if host.is_empty() {
+        return Err("the service address has no host".to_string());
+    }
+    if !tls {
+        let loopback = host == "localhost" || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback());
+        if !loopback {
+            return Err("http:// is only for a service on this machine; use an https:// address".to_string());
+        }
+    }
+    let hostport = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    Ok((tls, host, hostport))
+}
+
+/// One spelling of a service address (scheme, lower-case host and port), so a saved record can be
+/// compared with the service a later command names.
+pub fn service_address(base: &str) -> Result<String, String> {
+    let (tls, _, hostport) = split_base(base)?;
+    Ok(format!("{}://{}", if tls { "https" } else { "http" }, hostport.to_ascii_lowercase()))
+}
+
+/// POSTs `body` to the service at `base`; returns the status and the body. `http://` is allowed
+/// for a loopback host only; `https://` is verified against the system's roots. No redirect is
+/// followed (a 3xx is returned as the status and the caller refuses it).
+pub fn post(base: &str, path: &str, body: &str) -> Result<(u16, String), String> {
+    let (tls_on, ..) = split_base(base)?;
+    let cfg = if tls_on { Some(tls::client_config(None)?) } else { None };
+    post_with(base, path, body, cfg.as_ref())
+}
+
+/// [`post`] with a caller's TLS configuration (a test injects its own root).
+pub fn post_with(base: &str, path: &str, body: &str, tls_cfg: Option<&Arc<ClientConfig>>) -> Result<(u16, String), String> {
+    let (tls_on, host, hostport) = split_base(base)?;
+    let secured = if tls_on {
+        let cfg = tls_cfg.ok_or("no TLS configuration for an https:// address")?;
+        let name = rustls::pki_types::ServerName::try_from(host).map_err(|_| "the service host is not a valid name".to_string())?;
+        Some(ClientConnection::new(cfg.clone(), name).map_err(|e| format!("TLS setup failed: {e}"))?)
+    } else {
+        None
+    };
+    let stream = TcpStream::connect(&hostport).map_err(|e| format!("cannot reach the name service: {e}"))?;
+    let stream = Deadline::new(stream, RealClock::start(), CONNECTION_DEADLINE);
+    match secured {
+        Some(conn) => exchange(StreamOwned::new(conn, stream), &hostport, path, body),
+        None => exchange(stream, &hostport, path, body),
+    }
+}
+
+fn exchange<S: Read + Write>(mut s: S, hostport: &str, path: &str, body: &str) -> Result<(u16, String), String> {
     write!(
         s,
         "POST {path} HTTP/1.1\r\nHost: {hostport}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| format!("cannot send to the name service: {e}"))?;
+    s.flush().map_err(|e| format!("cannot send to the name service: {e}"))?;
     read_response(s)
 }
 

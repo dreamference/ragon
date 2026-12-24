@@ -37,6 +37,41 @@
       "accept": true
     },
     {
+      "name": "password replacement carries both secrets",
+      "message": {"type": "account/replacePassword", "username": "ada", "password": "fixture-temporary", "newPassword": "fixture-new"},
+      "accept": true
+    },
+    {
+      "name": "password replacement needs a text replacement",
+      "message": {"type": "account/replacePassword", "username": "ada", "password": "fixture-temporary", "newPassword": ["fixture-new"]},
+      "accept": false
+    },
+    {
+      "name": "password replacement needs the current password",
+      "message": {"type": "account/replacePassword", "username": "ada", "newPassword": "fixture-new"},
+      "accept": false
+    },
+    {
+      "name": "password replacement needs the replacement password",
+      "message": {"type": "account/replacePassword", "username": "ada", "password": "fixture-temporary"},
+      "accept": false
+    },
+    {
+      "name": "password replacement needs the username",
+      "message": {"type": "account/replacePassword", "password": "fixture-temporary", "newPassword": "fixture-new"},
+      "accept": false
+    },
+    {
+      "name": "password replacement refuses control characters in the username",
+      "message": {"type": "account/replacePassword", "username": "bad\nname", "password": "fixture-temporary", "newPassword": "fixture-new"},
+      "accept": false
+    },
+    {
+      "name": "password replacement refuses a replacement longer than 1024 characters",
+      "message": {"type": "account/replacePassword", "username": "ada", "password": "fixture-temporary", "newPassword": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},
+      "accept": false
+    },
+    {
       "name": "a sign-in names its mode, user name and password",
       "message": {"type": "account/signIn", "mode": "signIn", "username": "ada", "password": "correct horse"},
       "accept": true
@@ -172,8 +207,48 @@
       "accept": false
     },
     {
+      "name": "whether Admin wants the password is asked with nothing else",
+      "message": {"type": "account/adminState"},
+      "accept": true
+    },
+    {
+      "name": "Admin's grant for the account signed in takes its password and what the question was about",
+      "message": {"type": "account/adminSignIn", "password": "sentinel-admin-password", "binding": "opaque"},
+      "accept": true
+    },
+    {
+      "name": "Admin's grant cannot name another account",
+      "message": {"type": "account/adminSignIn", "username": "other", "password": "sentinel-admin-password", "binding": "opaque"},
+      "accept": false
+    },
+    {
+      "name": "Admin's grant without a password is refused",
+      "message": {"type": "account/adminSignIn", "binding": "opaque"},
+      "accept": false
+    },
+    {
+      "name": "Admin's grant is refused when the password comes without what it was asked for",
+      "message": {"type": "account/adminSignIn", "password": "sentinel-admin-password"},
+      "accept": false
+    },
+    {
       "name": "a device session without an account is refused",
       "message": {"type": "account/deviceSession"},
+      "accept": false
+    },
+    {
+      "name": "trusting the primary that replaced the remembered one names its certificate",
+      "message": {"type": "account/trustPrimary", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "accept": true
+    },
+    {
+      "name": "trusting a primary without naming the certificate is refused",
+      "message": {"type": "account/trustPrimary"},
+      "accept": false
+    },
+    {
+      "name": "trusting a primary by its address is refused: only the certificate shown counts",
+      "message": {"type": "account/trustPrimary", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "host": "main-box"},
       "accept": false
     }
   ]

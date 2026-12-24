@@ -26,7 +26,9 @@ The accounts service enforces its expiry, and `ragon web` (`admin/keys.rs`) enfo
 - Minting (`admin.key.mint`) is a `danger` action: it needs step-up and, over the overlay, the second step.
 - The set holds only actions marked key-eligible below: never a `noKey` action, never one that can
   resolve to danger (a `danger` class, a `when` rule or an `inherit`), so never the pair codes,
-  `node.user.invite`, `node.user.key`, `node.join-code`, `remote.code`, `backup.destination` or `fleet.run`.
+  `node.user.invite`, `node.user.key`, `remote.code`, `backup.destination` or `fleet.run`.
+  A `when` rule with `keyRefused` keeps the action eligible: the call that it raises is refused to every
+  key, also one of the `admin` scope, before dispatch (`update.rollback` to a named version).
 - A key lives at most 90 days (`expires`, a duration up to `90d`).
 - A call whose resolved risk is danger is refused for a key even for an action in its set; a `risky`
   call is refused over the overlay (a key has no password for step-up); on the LAN and at the node it runs.
@@ -49,7 +51,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `status` | read | yes | none |
 | `endpoints` | read | yes | none |
 | `server.options` | read | yes | none |
-| `server.start` | risky | yes | `model`: `model?`; `port`: `port?`; `engine`: `pick:server.engines?`; `noGate`: `bool`; `draftModel`: `model?`; `numSpeculativeTokens`: `int:1..16?`; `hfToken`: `secret?`; `apiKey`: `secret?`; `tensorize`: `bool`; `dockerImage`: `pick:server.images?`; `diffusionModel`: `model?`; `diffusionPort`: `port?`; `noDiffusion`: `bool`; `quantization`: `pick:server.quantization?`; `attentionBackend`: `pick:server.attention-backend?`; `kvCacheDtype`: `pick:server.kv-cache-dtype?`; `moeBackend`: `pick:server.moe-backend?`; `toolCallParser`: `pick:server.tool-call-parser?`; `reasoningParser`: `pick:server.reasoning-parser?`; `guidedDecodingBackend`: `pick:server.guided-decoding-backend?`; `numSchedulerSteps`: `int:1..64?`; `maxNumBatchedTokens`: `int:256..1048576?`; `enableAutoToolChoice`: `bool` |
+| `server.start` | risky | yes | `model`: `model?`; `port`: `port?`; `engine`: `pick:server.engines?`; `noGate`: `bool`; `maxContext`: `int:256..4194304?`; `noDraft`: `bool?`; `draftModel`: `model?`; `numSpeculativeTokens`: `int:1..16?`; `hfToken`: `secret?`; `apiKey`: `secret?`; `tensorize`: `bool`; `dockerImage`: `pick:server.images?`; `diffusionModel`: `model?`; `diffusionPort`: `port?`; `noDiffusion`: `bool`; `quantization`: `pick:server.quantization?`; `attentionBackend`: `pick:server.attention-backend?`; `kvCacheDtype`: `pick:server.kv-cache-dtype?`; `moeBackend`: `pick:server.moe-backend?`; `toolCallParser`: `pick:server.tool-call-parser?`; `reasoningParser`: `pick:server.reasoning-parser?`; `guidedDecodingBackend`: `pick:server.guided-decoding-backend?`; `numSchedulerSteps`: `int:1..64?`; `maxNumBatchedTokens`: `int:256..1048576?`; `enableAutoToolChoice`: `bool` |
 | `server.stop` | risky | yes | `port`: `port?`; `diffusionPort`: `port?` |
 | `server.remove` | risky | yes | `port`: `port?`; `diffusionPort`: `port?` |
 | `server.logs` | read | yes | `port`: `port?`; `lines`: `int:10..5000` |
@@ -69,7 +71,6 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `peer.job-list` | read | yes | none |
 | `node.enable` | risky | yes | `noWeb`: `bool`; `noForge`: `bool` |
 | `node.disable` | danger | no (danger) | none |
-| `node.join-code` | danger | no (`noKey`) | `ttl`: `duration:1h`; `model`: `pick:model.list?` |
 | `node.add` | change | yes | none |
 | `node.remove` | danger | no (danger) | `name`: `pick:node.list`; `wipe`: `bool` |
 | `node.reboot` | danger | no (danger) | `name`: `pick:node.list`; `force`: `bool` |
@@ -96,6 +97,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `node.balancer.sessions` | read | yes | none |
 | `node.drain` | risky | yes | `name`: `pick:node.list` |
 | `node.undrain` | risky | yes | `name`: `pick:node.list` |
+| `node.upgrade` | change | yes | `name`: `pick:node.list` |
 | `node.service-key.rotate` | danger | no (danger) | none |
 | `node.promote` | danger | no (danger) | `name`: `pick:node.list` |
 | `node.user.list` | read | yes | `sessions`: `bool` |
@@ -165,7 +167,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `update.run` | risky | yes | none |
 | `update.restart` | risky | no (can resolve to danger) | `which`: `server|web|bridges` |
 | `update.roll` | risky | yes | `nodes`: `list:pick:node.list?` |
-| `update.rollback` | risky | yes | `nodes`: `list:pick:node.list?` |
+| `update.rollback` | risky | yes | `nodes`: `list:pick:node.list?`; `installed`: `id?`; `previous`: `id?` |
 | `update.full` | read | yes | `nodes`: `list:pick:node.list?`; `all`: `bool` |
 | `host.check` | read | yes | none |
 | `host.setup` | risky | yes | none |
@@ -249,6 +251,9 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `fleet.tag.set` | change | yes | `node`: `pick:node.list`; `tag`: `name` |
 | `fleet.tag.remove` | change | yes | `node`: `pick:node.list`; `tag`: `name` |
 | `fleet.run` | read | no (can resolve to danger) | `action`: `action:fleet`; `inputs`: `inputs`; `tag`: `name?`; `nodes`: `list:pick:node.list?` |
+| `fleet.nodes` | read | yes | none |
+| `fleet.cap.set` | change | yes | `node`: `pick:node.list`; `cap`: `int:1..1024?` |
+| `fleet.user-cap.set` | change | yes | `cap`: `int:1..1024?` |
 | `placement.show` | read | yes | none |
 | `placement.set` | change | yes | `node`: `pick:node.list`; `accepts`: `bool`; `reservedGroup`: `pick:node.group.list?`; `reservedUser`: `username?` |
 | `maintenance.on` | risky | yes | `message`: `text`; `countdown`: `duration:1d?` |
@@ -284,7 +289,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 
 The calls above are the catalogue actions. The v1 REST interface (`/api/admin/v1`, described by
 `reference/admin-rest-v1.openapi.json` and served at `GET /api/admin/v1/openapi.json`) has
-51 more operations that are not catalogue actions: the session, access, account, assistant and
+53 more operations that are not catalogue actions: the session, access, account, assistant and
 operation resources. The rows name the operation ID used in the description. "Credential" says
 whether the call needs one; a no is open to an unsigned caller.
 
@@ -296,12 +301,16 @@ whether the call needs one; a no is open to an unsigned caller.
 | `GET /nodes/{nodeId}/choices/{list}` | `choices` | yes | the values a `pick:` field offers (the list name is in the path) |
 | `GET /nodes/{nodeId}/removed-accounts` | `removedAccounts` | yes | accounts removed and still restorable |
 | `GET /nodes/{nodeId}/fleet-limits` | `fleetLimits` | yes | the per-node limits of the fleet |
+| `GET /nodes/{nodeId}/traces` | `localTraces` | yes | the traces, measurements and errors of the last `days` (1 to 14) on the primary; 404 while telemetry is off |
+| `GET /nodes/{nodeId}/traces/{id}` | `localTrace` | yes | one trace with its missing steps; 404 while telemetry is off |
 | `GET /nodes/{nodeId}/backups` | `listBackups` | yes | the backups a restore can pick from |
 | `GET /nodes/{nodeId}/regular-keys` | `regularKeys` | yes | the model keys of the node, without their secrets |
 | `GET /nodes/{nodeId}/forge/admin-link` | `forgeAdminLink` | yes | a one-time link into the forge admin |
 | `GET /nodes/{nodeId}/feedback` | `feedback` | yes | feedback sent from the node |
+| `GET /nodes/{nodeId}/pairing-requests` | `pairingRequests` | yes | secondaries that ask to join, with their comparison codes; 404 while `[features] node_pairing_v2` is off |
+| `POST /nodes/{nodeId}/pairing-requests/{id}:approve` | `approvePairing` | yes | approve one of them; an expired or decided request answers 404 `approval_refused` |
 | `GET /nodes/{nodeId}/operations` | `operations` | yes | the operations of the node, newest first |
-| `GET /nodes/{nodeId}/operations/{id}` | `getOperation` | yes | one operation: `state`, `result`, `error` |
+| `GET /nodes/{nodeId}/operations/{id}` | `getOperation` | yes | one operation: `state`, `result`, `error`; a failed `update.rollback` still has `result.changed` when the node knows whether its version changed |
 | `POST /nodes/{nodeId}/operations/{id}:cancel` | `cancelOperation` | yes | ask a cancellable operation to stop |
 | `GET /nodes/{nodeId}/operations/{id}/log` | `operationLog` | yes | the log of one operation |
 | `GET /nodes/{nodeId}/operations/{id}/artifact` | `operationArtifact` | yes | the file an operation produced |

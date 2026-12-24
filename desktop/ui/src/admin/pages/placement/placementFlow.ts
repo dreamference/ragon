@@ -7,7 +7,7 @@ export interface Skipped { node: string; why: string; text: string }
 export interface Placement {
   task: string; action: string; node: string | null; why: string; text: string; waitSeconds: number; skipped: Skipped[];
 }
-export interface PlacementView { nodes: NodeRule[]; recent: Placement[] }
+export interface PlacementView { nodes: NodeRule[]; recent: Placement[]; setAside?: true }
 
 /** Carries one admin action to the primary. The page never sees a node id, a token or a path. */
 export interface PlacementTransport {
@@ -21,17 +21,26 @@ const isRule = (v: unknown): v is NodeRule => !!v && typeof v === "object" && ty
 /** Reads `placement.show`; an answer of another shape is a failure, never a half-drawn page. */
 export async function loadPlacement(transport: PlacementTransport): Promise<Loaded> {
   try {
-    const raw = await transport.run("placement.show", {}) as { nodes?: unknown; recent?: unknown };
+    const raw = await transport.run("placement.show", {}) as { nodes?: unknown; recent?: unknown; setAside?: unknown };
     if (!Array.isArray(raw?.nodes) || !raw.nodes.every(isRule) || !Array.isArray(raw.recent)) return { phase: "failed" };
-    return { phase: "ready", view: { nodes: raw.nodes, recent: raw.recent as Placement[] } };
+    const view: PlacementView = { nodes: raw.nodes, recent: raw.recent as Placement[] };
+    if (raw.setAside) view.setAside = true;
+    return { phase: "ready", view };
   } catch { return { phase: "failed" }; }
 }
 
 /** The stored rule for a node; `null` reservedFor clears the reservation. */
-export async function setRule(transport: PlacementTransport, node: string, accepts: boolean, reservedFor: ReservedFor): Promise<boolean> {
+export async function setRule(
+  transport: PlacementTransport, node: string, accepts: boolean, reservedFor: ReservedFor, setAside?: () => void,
+): Promise<boolean> {
   const inputs: Inputs = { node, accepts };
   if (reservedFor) inputs[reservedFor.kind === "group" ? "reservedGroup" : "reservedUser"] = reservedFor.name;
-  try { await transport.run("placement.set", inputs); return true; } catch { return false; }
+  try {
+    // The primary says this once: the next `placement.show` no longer carries it.
+    const reply = await transport.run("placement.set", inputs) as { fields?: { setAside?: unknown } } | undefined;
+    if (reply?.fields?.setAside) setAside?.();
+    return true;
+  } catch { return false; }
 }
 
 /** Drain waits for sessions, so it only runs after the admin confirmed it. */

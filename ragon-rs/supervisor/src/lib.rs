@@ -7,34 +7,46 @@
 pub mod advisor_pair;
 pub mod canary;
 pub mod cli;
+#[cfg(unix)]
+pub mod common_folder;
+#[cfg(unix)]
+pub mod held_folder;
 pub mod confine;
 pub mod core;
 pub mod counters;
-pub mod distribution;
 pub mod firewall;
 pub mod fleet;
 pub mod host;
 pub mod host_watch;
 #[cfg(unix)]
 pub mod footprint;
+pub mod installed_node;
 pub mod job_cli;
 pub mod job_exec;
 pub mod job_runner;
+pub mod job_service;
 #[cfg(unix)]
 pub mod job_socket;
 pub mod jobs;
 pub mod json;
+pub mod line_word;
 #[cfg(target_os = "macos")]
 pub mod macos_guard;
 pub mod macos_launchd;
 pub mod macos_power;
 pub mod model_inbox;
+pub mod named_pipe;
+pub mod private_file;
 pub mod probe;
 pub mod process;
+pub mod public_service;
 pub mod sidecar;
 pub mod sidecar_log;
 pub mod sidecar_run;
 pub mod seatbelt;
+#[cfg(unix)]
+pub mod state_folder;
+pub mod telemetry;
 #[cfg(windows)]
 pub mod windows_job;
 #[cfg(windows)]

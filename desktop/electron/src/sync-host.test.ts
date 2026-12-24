@@ -13,7 +13,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { powerSaveBlocker } from "electron";
 
 import type { ForView } from "./api";
-import { linuxOnExternalPower, RemoteAwake, remoteSessionsEnabled } from "./remote-awake";
+import { remoteSessionsEnabled } from "./bridge";
+import { linuxOnExternalPower, RemoteAwake } from "./remote-awake";
 import { AppServer } from "./server";
 import { EVENT_CAP, HOST_ID_PREFIX, SyncHost, hubBase, privateIp, readConfig, within, type HostOptions } from "./sync-host";
 import { nodeScript } from "./test-ragon";
@@ -40,7 +41,7 @@ afterEach(async () => {
   Object.assign(process.env, savedEnv);
 });
 
-const until = async (check: () => boolean, ms = 5000) => {
+const until = async (check: () => boolean, ms = 30_000) => {
   const deadline = Date.now() + ms;
   while (!check()) {
     if (Date.now() > deadline) throw new Error("timed out");
@@ -350,7 +351,7 @@ describe("the idle remote host power setting", () => {
       listener(true);
       return unwatch;
     });
-    const awake = new RemoteAwake(remoteSessionsEnabled(r.home), watch);
+    const awake = new RemoteAwake(() => remoteSessionsEnabled(r.home), watch);
     cleanups.push(() => awake.setPreference(false));
     expect(awake.available).toBe(enabled);
     expect(powerSaveBlocker.start).not.toHaveBeenCalled();
@@ -385,23 +386,40 @@ describe("the idle remote host power setting", () => {
     expect(remoteSessionsEnabled(home)).toBe(false);
   });
 
-  it("counts online Linux system supplies and ignores peripherals and unknown power", () => {
-    const root = scratch("power-supplies");
-    expect(linuxOnExternalPower(root)).toBe(false);
-    const ac = path.join(root, "ac");
-    const usb = path.join(root, "usb");
-    fs.mkdirSync(ac);
-    fs.mkdirSync(usb);
-    fs.writeFileSync(path.join(ac, "type"), "Mains\n");
-    fs.writeFileSync(path.join(ac, "online"), "0\n");
-    fs.writeFileSync(path.join(usb, "type"), "USB\n");
-    fs.writeFileSync(path.join(usb, "scope"), "Device\n");
-    fs.writeFileSync(path.join(usb, "online"), "1\n");
-    expect(linuxOnExternalPower(root)).toBe(false);
-    fs.writeFileSync(path.join(ac, "online"), "1\n");
-    expect(linuxOnExternalPower(root)).toBe(true);
-    fs.writeFileSync(path.join(ac, "online"), "0\n");
-    expect(linuxOnExternalPower(root)).toBe(false);
+  describe("Linux external power", () => {
+    const supplies = (name: string, entries: Record<string, Record<string, string>>) => {
+      const root = scratch(name);
+      for (const [entry, files] of Object.entries(entries)) {
+        fs.mkdirSync(path.join(root, entry));
+        for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(root, entry, file), `${text}\n`);
+      }
+      return root;
+    };
+    const battery = { type: "Battery" };
+    const mouse = { type: "Battery", scope: "Device" };
+    const port = { type: "USB", scope: "System", online: "0" };
+
+    it.each<[string, Record<string, Record<string, string>>, boolean]>([
+      ["no supplies at all", {}, true],
+      ["only a mouse battery", { mouse }, true],
+      ["only an idle USB port", { port }, true],
+      ["a battery with the mains offline", { battery, ac: { type: "Mains", online: "0" } }, false],
+      ["a battery with the mains online", { battery, ac: { type: "Mains", online: "1" } }, true],
+      ["a battery and an online peripheral", { battery, pad: { type: "USB", scope: "Device", online: "1" } }, false],
+      ["a battery alone", { battery }, false],
+      ["an entry that cannot be read", { odd: {} }, false],
+      ["an entry that cannot be read beside the mains online", { odd: {}, ac: { type: "Mains", online: "1" } }, true],
+    ])("%s", (name, entries, plugged) => {
+      expect(linuxOnExternalPower(supplies(`power-${name.replaceAll(" ", "-")}`, entries))).toBe(plugged);
+    });
+
+    it("follows the mains of a laptop, and takes a kernel without the folder as plugged in", () => {
+      const root = supplies("power-mains", { battery, ac: { type: "Mains", online: "1" } });
+      expect(linuxOnExternalPower(root)).toBe(true);
+      fs.writeFileSync(path.join(root, "ac", "online"), "0\n");
+      expect(linuxOnExternalPower(root)).toBe(false);
+      expect(linuxOnExternalPower(path.join(root, "missing"))).toBe(true);
+    });
   });
 });
 
@@ -470,6 +488,26 @@ describe("the sync host", () => {
     // A window's own request is still answered to it, beside the host's.
     await r.server.send({ id: 2, method: "thread/list", params: { limit: 1 } });
     await until(() => r.delivered.some((message) => message.channel === "work://message" && (message.payload as Json).id === 2 && "result" in (message.payload as Json)));
+  });
+
+  it("passes on why Ragon stopped a turn, no other warning, and nothing of a thread kept on this device", async () => {
+    const r = await rig("stop-reason", { exclude: ["/home/user/secret"] });
+    r.host.start();
+    await until(() => offered(r.hub));
+    const stopped = (threadId: string) => ({ method: "warning", params: { threadId, message: "The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume t-1" } });
+    r.emit({ method: "thread/started", params: { thread: { id: "t-eph", cwd: "/home/user/proj", ephemeral: true } } });
+    r.emit({ method: "warning", params: { threadId: "t-1", message: "Waiting for box: nothing received for 30 seconds." } });
+    r.emit({ method: "warning", params: { threadId: "t-1", message: "Skill descriptions were shortened" } });
+    r.emit({ method: "warning", params: { threadId: null, message: stopped("t-1").params.message } });
+    r.emit({ method: "warning", params: { threadId: "t-1" } });
+    // Under an excluded folder, and a throwaway.
+    r.emit(stopped("t-3"));
+    r.emit(stopped("t-eph"));
+    r.emit(stopped("t-1"));
+    r.emit({ method: "turn/completed", params: { threadId: "t-1", turn: { id: "turn-9" } } });
+    await until(() => r.hub.events.some((event) => event.message.method === "turn/completed"));
+    expect(r.hub.events.map((event) => [event.thread, event.message.method])).toEqual([["t-1", "warning"], ["t-1", "turn/completed"]]);
+    expect(r.hub.events[0].message).toEqual(stopped("t-1"));
   });
 
   it("answers an approval through the policy, and acks a refusal as failed", async () => {

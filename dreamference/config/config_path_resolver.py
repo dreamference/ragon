@@ -53,9 +53,11 @@ class ConfigPathResolver:
         return LOCAL_DREAMFERENCE_CONFIG_PATH.resolve()
 
     @classmethod
-    def user_path(cls) -> Path:
-        """The user's own configuration file, `~/.config/dreamference/config.toml`."""
-        return GLOBAL_DREAMFERENCE_CONFIG_PATH
+    def user_path(cls, home: Path | None = None) -> Path:
+        """The user's own configuration file, relative to their home directory."""
+        if home is None:
+            return GLOBAL_DREAMFERENCE_CONFIG_PATH
+        return home / ".config" / "dreamference" / "config.toml"
 
     @classmethod
     def is_repository_file(cls, path: Path, custom_path: str | None = None) -> bool:

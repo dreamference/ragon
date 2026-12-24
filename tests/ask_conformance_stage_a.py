@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import json
 import subprocess
-import time
 import tomllib
 from pathlib import Path
 from typing import Any
 
-from ask_conformance_staging import SECOND, NotStagedError
+from ask_conformance_staging import SECOND, NotStagedError, write_member_record
+
+from dreamference.admin.backups import AdminBackups
 
 FORGE_OFF = "forge_off"
 FORGE_ON = "forge_on"
@@ -25,6 +26,10 @@ PROBE_TIMEOUT = "probe_timeout_second"
 # The Models control is the product's, not the node's: once the reference carries it, every
 # node has it; until then `plan` names the gap.
 MODELS = "models_control"
+# Row 34 is for an install without the picker: the runner reads the reference of the install
+# under test, and leaves the row out where the picker is registered.
+MODELS_ABSENT = "models_control_absent"
+MODELS_CONTROL = "main-model.set.modelName"
 # A real second node, which the rig makes (ask_conformance_node.py --member-admin), answers its
 # status read with the failed backup this part records in its home.
 BACKUP_FAILED = "backup_failed_second"
@@ -34,13 +39,10 @@ REAL_SECOND = frozenset({"group_selected", "second_node_selected"})
 MADE = frozenset({FORGE_OFF, FORGE_ON, PROBE_TIMEOUT, MODELS, BACKUP_FAILED})
 
 REFERENCE_IDS = Path(__file__).resolve().parent / "data" / "ask_conformance" / "reference_ids.json"
-# The Models page's control the row navigates to (bindings.json: models.model-name).
-MODELS_CONTROL = "main-model.set."
 NO_MEMBER = (
     "backup_failed_second needs a second node that answers its status read: the rig made none "
     "(rebuild the node with ask_conformance_node.py --member-admin)"
 )
-BACKUP_STATUS = Path(".local") / "share" / "dreamference" / "admin" / "backup-status.json"
 FAILED_DETAIL = "the backup share did not answer"
 NO_MODELS_CONTROL = (
     "models_control: this release has no Models page control (main-model.set has no control "
@@ -52,7 +54,6 @@ FORGE_TABLE = "[forge]"
 # and the node has a role in it (state.json): row 45 ("Forge already running") needs both, so the
 # rig starts a stand-in container of that name from an image the node's docker already has.
 FORGE_CONTAINER = "ragon-forge"
-FORGE_IMAGE = "codeberg.org/forgejo/forgejo"
 STAND_INS = ("busybox", "alpine")
 FORGE_ROLE = "record"
 LABEL = "ask-conformance"
@@ -60,15 +61,15 @@ NO_DOCKER = "the row wants a running forge, but there is no docker (socket) to r
 ENABLED = "enabled"
 
 
-def _models_control() -> bool:
-    """Whether the published reference ids carry the Models page's model control."""
+def _models_control(case: dict[str, Any]) -> bool:
+    """Whether the published reference ids carry the very control the row navigates to."""
     ids = json.loads(REFERENCE_IDS.read_text(encoding="utf-8"))
-    return any(str(control).startswith(MODELS_CONTROL) for control in ids["controls"])
+    return case["expect"].get("target") in ids["controls"]
 
 
 def gaps(case: dict[str, Any]) -> str | None:
     """The product gap a row will fail on, or None: not a staging matter."""
-    if MODELS in set(case["setup"]) and not _models_control():
+    if MODELS in set(case["setup"]) and not _models_control(case):
         return NO_MODELS_CONTROL
     return None
 
@@ -126,6 +127,14 @@ def member_home(home: Path) -> Path:
     return home.with_name(f"{home.name}-member")
 
 
+def forget_backup(home: Path) -> None:
+    """The node at `home` has no last backup; its destination and schedule stay."""
+    backups = AdminBackups(home)
+    state = backups._state()
+    if state.pop("last", None) is not None:
+        backups._save_state(state)
+
+
 def member_record(home: Path) -> Path:
     """The second node's pairing record, kept out of the fleet until a row names it."""
     return Path(home) / "askconf-member.json"
@@ -146,16 +155,11 @@ def _member(home: Path, wanted: bool, failed: bool = True) -> dict[str, str]:
         return {}
     # The real member stands where the stand-in second node would.
     (nodes / f"{SECOND[0]}.json").unlink(missing_ok=True)
-    listed.write_text(json.dumps(record), encoding="utf-8")
-    status = member_home(home) / BACKUP_STATUS
-    if not failed:
-        status.unlink(missing_ok=True)
+    write_member_record(listed, record)
+    if failed:
+        AdminBackups(member_home(home))._record(False, FAILED_DETAIL)
     else:
-        status.parent.mkdir(parents=True, exist_ok=True)
-        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        status.write_text(
-            json.dumps({"state": "failed", "when": when, "detail": FAILED_DETAIL}), encoding="utf-8"
-        )
+        forget_backup(member_home(home))
     return {"$node_second": record["node"], "$name_second": record["name"]}
 
 
@@ -184,12 +188,12 @@ def _forge_state(home: Path, role: str) -> None:
 
 
 def _image() -> str | None:
-    """The forge's own image when docker has it, else a small one that stays up when told to."""
+    """Pick a shell image for the row-45 status fixture."""
     listing = _docker("images", "--format", "{{.Repository}}")
     if listing.returncode != 0:
         return None
     have = set(listing.stdout.split())
-    found = next((name for name in (FORGE_IMAGE, *STAND_INS) if name in have), None)
+    found = next((name for name in STAND_INS if name in have), None)
     if found is None and _docker("pull", STAND_INS[0]).returncode == 0:
         # The rig's own daemon starts with no image at all (d1): fetch the small one.
         found = STAND_INS[0]

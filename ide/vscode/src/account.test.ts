@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { accountView, isGate } from "../../../desktop/ui/src/account";
+import { startPrimary, type Primary } from "../../../desktop/electron/e2e/replaced-primary";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS, type Requester } from "../../../desktop/shared/login";
 import { ChildProcess } from "../../../desktop/shared/server";
 import { AUTH_FILE, AccountGate, isAccountMessage, type AccountHost, type Watch } from "./account";
@@ -40,6 +41,7 @@ const SIGNED_OUT = {
   role: null,
   apiKey: false,
   error: null,
+  replaced: null,
 };
 
 /** A gate on stand-ins: `answer` is what the child answers a request with (a throw rejects it). */
@@ -69,7 +71,7 @@ function gate(options: { answer?: (call: Call) => unknown; status?: unknown; rag
 
 const signInMessage = (mode: string, password: string = SENTINEL) => ({ type: "account/signIn", mode, username: " ann ", password });
 // Messages in policy.json's `desktopAccount` that belong only to Electron (host-inventory.json `"ide": "none"`).
-const ELECTRON_ONLY = new Set(["account/companyStart", "account/companyCancel"]);
+const ELECTRON_ONLY = new Set(["account/adminState", "account/adminSignIn", "account/companyStart", "account/companyCancel", "account/replacePassword"]);
 
 describe("the panel's account messages (vectors/account.json)", () => {
   it("answers every accepted case and refuses every other before anything runs, naming no value it carried", async () => {
@@ -87,7 +89,7 @@ describe("the panel's account messages (vectors/account.json)", () => {
           expect(answer, testCase.name).toEqual({ [FAILED]: `Das Ragon-Panel kann ${String(message.type)} nicht senden.` });
         }
         const carried = message && typeof message === "object" && !Array.isArray(message) ? message : {};
-        for (const key of ["username", "password", "confirm"]) {
+        for (const key of ["username", "password", "confirm", "newPassword"]) {
           const value = carried[key];
           if (typeof value === "string" && value.length > 0) expect(JSON.stringify(answer).includes(value), `${testCase.name}: the refusal names ${key}`).toBe(false);
         }
@@ -107,14 +109,31 @@ describe("the panel's account messages (vectors/account.json)", () => {
         case "account/signOut":
           expect(requests, testCase.name).toEqual([{ method: "account/logout", params: undefined }]);
           break;
+        case "account/trustPrimary":
+          expect(requests, testCase.name).toEqual([]);
+          expect(runs.map((run) => run.args), testCase.name).toEqual([["login", "--reset-pin", "--certificate", message.certificate]]);
+          break;
         default:
           throw new Error(`${testCase.name}: a type the gate does not know`);
       }
     }
   });
 
+  it("stops the child once the replaced primary is trusted, and not when the launcher refuses", async () => {
+    const trust = { type: "account/trustPrimary", certificate: "0f".repeat(32) };
+    for (const [refused, stops] of [[false, 1], [true, 0]] as const) {
+      const stopServer = vi.fn();
+      const account = new AccountGate({
+        server: { request: async () => ({}) }, ragon: () => "ragon", locale: () => "en", env: {}, stopServer,
+        run: async () => { if (refused) throw new Error("another certificate now"); return ""; },
+      });
+      expect(await account.handle(trust)).toEqual(refused ? { ok: false, message: "another certificate now" } : { ok: true, message: null });
+      expect(stopServer).toHaveBeenCalledTimes(stops);
+    }
+  });
+
   it("tells the account messages from the protocol's", () => {
-    for (const type of ["account/state", "account/signIn", "account/signOut", "account/companyStart", "account/companyCancel"]) {
+    for (const type of ["account/state", "account/signIn", "account/signOut", ...ELECTRON_ONLY]) {
       expect(isAccountMessage({ type })).toBe(true);
     }
     expect(isAccountMessage({ type: "account/login/start" })).toBe(false);
@@ -555,7 +574,9 @@ function freePort(): Promise<number> {
 
 function makeFakeJwt(username: string, role: string): string {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
-  const payload = Buffer.from(JSON.stringify({ sub: username, preferred_username: username, role })).toString("base64url");
+  // The account service signs the role as the plan type (accounts_jwt.py); it sends no top-level role.
+  const claims = { sub: username, preferred_username: username, "https://api.openai.com/auth": { chatgpt_plan_type: role } };
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
   return `${header}.${payload}.sig`;
 }
 
@@ -886,4 +907,52 @@ realAccountDescribe("AccountGate against the built ragon app-server and login st
     },
     60_000,
   );
+});
+
+// Tracker #1108: the panel's gate and its child against the real launcher, at a primary that is replaced.
+realAccountDescribe("the panel at a primary whose certificate it remembers", () => {
+  it.skipIf(process.platform === "win32")("asks once when another primary holds the name, and starts again after the yes", async () => {
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-replaced-")));
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".ragon"), XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local/share"), LANG: "en_US.UTF-8", LANGUAGE: "en" };
+    delete env.DREAMFERENCE_RAGON_NODE;
+    fs.mkdirSync(env.CODEX_HOME!);
+    const stopServer = vi.fn();
+    const panel = new AccountGate({ server: { request: async () => ({}) }, ragon: () => REAL_RAGON, locale: () => "en", env, stopServer });
+    const face = async (primary: Primary) => {
+      env.DREAMFERENCE_VLLM_HOST = primary.url;
+      const state = await panel.handle({ type: "account/state" });
+      expect(isRefusal(state), JSON.stringify(state)).toBe(false);
+      return accountView(state as Parameters<typeof accountView>[0]);
+    };
+    /** The panel's child: what it says on stderr when it ends, or "" once it answers `initialize`. */
+    const child = () => new Promise<string>((resolve, reject) => {
+      const started = spawn(REAL_RAGON, [...APP_SERVER_ARGS], { env: childEnvironment(env), stdio: "pipe" });
+      let said = "";
+      const timer = setTimeout(() => { started.kill("SIGKILL"); reject(new Error(`no answer: ${said.slice(-600)}`)); }, 60_000);
+      started.stderr.on("data", (chunk) => { said += String(chunk); });
+      started.stdout.once("data", () => { clearTimeout(timer); started.removeAllListeners("close"); started.kill("SIGKILL"); resolve(""); });
+      started.once("close", () => { clearTimeout(timer); resolve(said || "ended without a word"); });
+      started.stdin.write(`${JSON.stringify({ id: 1, method: "initialize", params: { clientInfo: { name: "t", version: "1" }, capabilities: null } })}\n`);
+    });
+    let primary = await startPrimary(path.join(home, "first"), "t-first");
+    try {
+      env.DREAMFERENCE_VLLM_HOST = primary.url;
+      expect(await child()).toBe("");
+      expect((await face(primary)).kind).toBe("none");
+      expect(await child()).toBe("");
+      await primary.close();
+      primary = await startPrimary(path.join(home, "second"), "t-second");
+      const view = await face(primary);
+      expect(view).toMatchObject({ kind: "replaced", name: "localhost" });
+      expect(await child()).toContain("localhost was replaced");
+      const certificate = (view as { certificate: string }).certificate;
+      expect(await panel.handle({ type: "account/trustPrimary", certificate })).toEqual({ ok: true, message: null });
+      expect(stopServer).toHaveBeenCalledTimes(1);
+      expect((await face(primary)).kind).toBe("none");
+      expect(await child()).toBe("");
+    } finally {
+      await primary.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }, 300_000);
 });

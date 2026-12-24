@@ -1,6 +1,34 @@
 # Quick start
 
-Pick the path that matches what you have. The release installer covers DGX Spark, Linux on AMD Ryzen AI Max, Apple silicon Mac and Windows 11 nodes, plus Linux, macOS and Windows clients.
+Install Ragon, open a project and get an answer from the model on your node. A node is the machine that runs the model; a client is any computer that connects to it.
+
+## Install Ragon
+
+- **Setting up your first node?** [Check your machine](will-it-run.md), then copy the command for your platform from [Install a node](installation.md#install-node). The release installer covers DGX Spark, Linux on AMD Ryzen AI Max, Apple silicon Mac and Windows 11 nodes.
+- **Already have a node?** [Install the client](installation.md#install-a-release) on your Linux, macOS or Windows computer. See [Connect from another computer](../nodes/connect.md) for how the client finds the node on your network.
+
+The model weights are tens of gigabytes, so the first start of a node takes a while. On the node, check that the server is answering with `ragon-admin endpoints`; a client has no `ragon-admin`.
+
+## Get your first answer
+
+Open a terminal in an existing project folder and run:
+
+```bash
+cd ~/my-project
+ragon
+```
+
+Ragon first asks whether you trust the folder. Then, on the node, the first start shows the sign-in step: pick **Create an account**, and that first account is the node's administrator. On a client, you sign in if the node has accounts; until it has one, the session starts without sign-in. Later starts go straight in. [Accounts and signing in](../nodes/accounts.md) has the rest.
+
+Paste this into the session:
+
+> Explain what this project does and show me the files I should read first. Leave the files as they are.
+
+Ragon reads the project and replies in the terminal. Open one of the files it names to check the answer. To continue the same conversation later, run `ragon resume --last`.
+
+Next, follow [Your first coding task](first-task.md) to make a small change and review it.
+
+## Choose where to work
 
 <div class="grid cards" markdown>
 

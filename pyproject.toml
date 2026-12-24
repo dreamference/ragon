@@ -4,7 +4,7 @@
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py311"  # python_requires in setup.py
 src = ["."]
 # Python outside dreamference/ and tests/ is out of scope (spec, "Scope").
 extend-exclude = ["codex", "scratch", "desktop", "ragon-rs", "ragon-web-rs", "ragon-code-rs", "site"]
@@ -17,7 +17,7 @@ select = [
     "E", "W",          # pycodestyle (§3.1)
     "F",               # pyflakes (§3.7)
     "I",               # import order (§3.1)
-    "UP",              # modern syntax for 3.12 (§3.1)
+    "UP",              # modern syntax for 3.11 (§3.1)
     "N",               # names (§3.2)
     "A",               # builtins shadowed (§3.2)
     "D",               # docstrings, Google convention (§3.3)
@@ -65,7 +65,13 @@ convention = "google"
 # §3.9: `ragon-admin remote`'s commands are console-facing, like the CLI that calls them (decided).
 "dreamference/remote/remote_access.py" = ["T201"]
 "dreamference/remote/remote_public_route.py" = ["T201"]
+"dreamference/remote/remote_public_setup.py" = ["T201"]
 "dreamference/remote/remote_public_web_admin.py" = ["T201"]
+"dreamference/remote/remote_public_web_accounts.py" = ["T201"]
+"dreamference/remote/remote_public_web_enable.py" = ["T201"]
+"dreamference/remote/remote_public_web_first_notice.py" = ["T201"]
+"dreamference/remote/remote_public_web_name.py" = ["T201"]
+"dreamference/remote/remote_public_web_switch.py" = ["T201"]
 # §3.9: `ragon-admin forge`'s commands are console-facing, like the CLI that calls them.
 "dreamference/forge/**" = ["T201"]
 # §3.9: `ragon-admin node provision --role`'s steps are console-facing, like the provisioner they extend.
@@ -80,7 +86,7 @@ convention = "google"
 "tests/**" = ["D100", "D101", "D102", "D103", "D104", "D105", "D107", "PLR2004", "T201", "ANN401"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.11"
 files = ["dreamference"]
 # Phase 4 raises this package by package to `strict = true` (spec §3.8, §6).
 ignore_missing_imports = true
@@ -92,9 +98,11 @@ markers = [
     "installed_binary: the test runs the built `ragon` (and may reach the model server); everything else is offline by construction (tests/conftest.py)",
     "update_container: the test runs `ragon update` in a throwaway `docker run --rm` container (tests/test_release_install.py); skipped unless RAGON_E2E_UPDATE_BIN is set",
     "forge_container: the test runs a throwaway Forgejo in Docker (tests/test_forge_private.py); skipped unless RAGON_FORGE_CONTAINER_TESTS=1",
+    "matrix_container: the test runs a throwaway tuwunel in Docker (tests/test_matrix_homeserver_live.py); skipped unless RAGON_MATRIX_LIVE=1",
     "keycloak_container: the test runs a throwaway Keycloak in Docker (tests/test_accounts_enterprise_keycloak.py); skipped unless RAGON_KEYCLOAK_CONTAINER_TESTS=1",
     "overlay_containers: the test runs a throwaway NetBird overlay in Docker (tests/test_remote_overlay_live.py); skipped unless RAGON_OVERLAY_LIVE=1",
     "night_systemd_container: the test runs a throwaway Linux user systemd in Docker (tests/test_night_shift_timer.py, tests/test_night_shift_migrate.py); skipped unless RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS=1",
+    "own_lan_address: the test reaches a server it started at this machine's own network address (tests/test_web_signin_real.py); nothing leaves the machine",
     "sshd_container: the test runs a throwaway OpenSSH sshd in Docker on loopback (tests/test_node_pairing.py); skipped unless RAGON_SSHD_CONTAINER_TESTS=1",
     "remote_container: the test runs a throwaway NetBird overlay in Docker (tests/test_remote_revoke_wire.py); skipped unless RAGON_REMOTE_CONTAINER_TESTS=1",
 ]

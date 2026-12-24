@@ -22,6 +22,7 @@ from dreamference.accounts import (
     AccountsOauth,
     AccountsStore,
 )
+from dreamference.accounts.accounts_oauth import SIGNAL_PASSWORD_CAPABILITY
 from dreamference.accounts.accounts_service import AccountsService
 
 NODE = "0f8e1c52-aaaa-bbbb-cccc-123456789abc"
@@ -55,8 +56,36 @@ def world(store, oauth):
     return store.mint_key("alice", "k"), store.mint_key("bob", "k"), node["key"]
 
 
+# The passwords of the accounts whose Signal codes these tests ask for.
+PASSWORDS = {
+    "alice": "pw-alice-1",
+    "bob": "pw-bob-1",
+    "ordinary-first": "pw-ordinary-1",
+    "ordinary-second": "pw-ordinary-2",
+    "scoped-first": "pw-scoped-1",
+    "scoped-second": "pw-scoped-2",
+    "amb-first": "pw-amb-1",
+    "amb-second": "pw-amb-2",
+    "amb-scoped-first": "pw-amb-1",
+    "int-first": "pw-int-1",
+    "int-second": "pw-int-2",
+    "role-first": "pw-first",
+    "role-second": "pw-second",
+}
+
+
+def new_code(oauth, key, kind):
+    """The answer of a pairing-code request by the holder of KEY."""
+    fields = {"chat_kind": kind}
+    if kind == "signal":  # a Signal code takes the person's session and password
+        person = oauth.store.user_by_name(oauth.store.verify_key(key)["username"])
+        key = oauth.new_session(person, "ragon-cli", "test")["access_token"]
+        fields["password"] = PASSWORDS[person["username"]]
+    return call(oauth, "POST", "/ragon/v1/bindings", key, fields)
+
+
 def pair(oauth, alice, service, kind="telegram", identity="42"):
-    _, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": kind})
+    _, _, made = new_code(oauth, alice, kind)
     return call(
         oauth,
         "POST",
@@ -64,6 +93,88 @@ def pair(oauth, alice, service, kind="telegram", identity="42"):
         service,
         {"code": made["code"], "chat_kind": kind, "chat_identity": identity},
     )
+
+
+def test_signal_pairing_password_is_checked_on_a_standard_install(oauth, store, world):
+    alice = store.user_by_name("alice")
+    session = oauth.new_session(alice, "ragon-cli", "test")["access_token"]
+    methods = call(oauth, "GET", "/ragon/v1/users/me/sign-in-methods", session)[2]
+    assert methods[SIGNAL_PASSWORD_CAPABILITY] is True
+
+    # What an older launcher sends: no password. It is refused and told what to do.
+    status, _, answer = call(oauth, "POST", "/ragon/v1/bindings", session, {"chat_kind": "signal"})
+    assert status == 400
+    assert answer["error"]["code"] == "password_required"
+    assert "ragon update" in answer["error"]["message"]
+    assert store.db.execute("SELECT COUNT(*) FROM pairing_codes").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("password_fields", "expected_status", "expected_error"),
+    [
+        ({}, 400, "password_required"),
+        ({"password": ""}, 400, "password_required"),
+        ({"password": True}, 400, "password_required"),
+        ({"password": "pw-bob-1", "username": "bob"}, 403, "invalid_password"),
+        ({"password": "pw-alice-1"}, 200, None),
+    ],
+)
+def test_signal_pairing_primary_checks_the_signed_in_accounts_password(
+    oauth, store, world, password_fields, expected_status, expected_error
+):
+    alice = store.user_by_name("alice")
+    session = oauth.new_session(alice, "ragon-cli", "test")["access_token"]
+    methods = call(oauth, "GET", "/ragon/v1/users/me/sign-in-methods", session)[2]
+    assert methods[SIGNAL_PASSWORD_CAPABILITY] is True
+
+    fields = {"chat_kind": "signal", **password_fields}
+    status, _, answer = call(oauth, "POST", "/ragon/v1/bindings", session, fields)
+    assert status == expected_status
+    if expected_error is not None:
+        assert answer["error"]["code"] == expected_error
+        assert "code" not in answer
+        assert store.db.execute("SELECT COUNT(*) FROM pairing_codes").fetchone()[0] == 0
+    else:
+        redeemed = call(
+            oauth,
+            "POST",
+            "/ragon/v1/bindings/redeem",
+            world[2],
+            {"code": answer["code"], "chat_kind": "signal", "chat_identity": "+15550001"},
+        )
+        assert redeemed[0] == 200
+        assert redeemed[2]["username"] == "alice"
+
+
+def test_signal_pairing_rejects_keys_without_affecting_other_chat_kinds(oauth, world):
+    for key in (world[0], world[2]):
+        status, _, answer = call(
+            oauth,
+            "POST",
+            "/ragon/v1/bindings",
+            key,
+            {"chat_kind": "signal", "password": "pw-alice-1"},
+        )
+        assert status == 403
+        assert "code" not in answer
+
+    status, _, answer = call(
+        oauth, "POST", "/ragon/v1/bindings", world[0], {"chat_kind": "telegram"}
+    )
+    assert status == 200 and answer["code"]
+
+
+def test_signal_pairing_reuses_the_password_attempt_limit(oauth, store, world):
+    alice = store.user_by_name("alice")
+    session = oauth.new_session(alice, "ragon-cli", "test")["access_token"]
+    fields = {"chat_kind": "signal", "password": "incorrect"}
+    for _ in range(5):
+        assert call(oauth, "POST", "/ragon/v1/bindings", session, fields)[0] == 403
+    fields["password"] = "pw-alice-1"
+    status, _, answer = call(oauth, "POST", "/ragon/v1/bindings", session, fields)
+    assert status == 429
+    assert answer["error"]["code"] == "step_up_locked"
+    assert "code" not in answer
 
 
 def test_bindings_a_code_binds_one_chat_and_the_bridge_key_works(oauth, world):
@@ -113,6 +224,26 @@ def test_bindings_wechat_is_a_chat_kind_the_bridge_can_redeem(oauth, world):
     fields = {"code": made["code"], "chat_kind": "wechat", "chat_identity": "wxid_abc123"}
     status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, fields)
     assert status == 200 and bound["chat_kind"] == "wechat" and bound["key"]
+
+
+def test_wecom_pairing_requires_the_messenger_groups_switch(oauth, world, monkeypatch, tmp_path):
+    """The primary issues and redeems WeCom codes only after the owner enables the switch."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    alice, _, service = world
+    fields = {"chat_kind": "wecom"}
+    assert call(oauth, "POST", "/ragon/v1/bindings", alice, fields)[0] == 400
+    config = tmp_path / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text("[features]\nmessenger_groups = true\n")
+    status, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, fields)
+    assert status == 200 and made["chat_kind"] == "wecom"
+    redeem = {**fields, "code": made["code"], "chat_identity": "fixture_member"}
+    config.write_text("[features]\nmessenger_groups = false\n")
+    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, redeem)[0] == 400
+    config.write_text("[features]\nmessenger_groups = true\n")
+    status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, redeem)
+    assert status == 200 and bound["chat_kind"] == "wecom"
 
 
 def test_the_primarys_chat_kinds_are_the_bridges_pairable_kinds():
@@ -475,7 +606,7 @@ def test_legacy_binding_rebind_requires_explicit_retirement_with_rollback_safety
     me, redeem = "/ragon/v1/users/me", "/ragon/v1/bindings/redeem"
 
     assert store.verify_key(legacy)["user_id"] == first["user_id"]
-    _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second_key, {"chat_kind": kind})
+    _, _, code = new_code(oauth, second_key, kind)
     fields = {"code": code["code"], "chat_kind": kind, "chat_identity": identity}
 
     # Cross-account transfer refuses while first's legacy credential is still live.
@@ -506,7 +637,7 @@ def test_legacy_binding_rebind_requires_explicit_retirement_with_rollback_safety
     profile = call(oauth, "GET", me, issued["key"])[2]
     assert (profile["user_id"], profile["binding_verified"]) == (second["user_id"], True)
 
-    _, _, same_code = call(oauth, "POST", "/ragon/v1/bindings", first_key, {"chat_kind": kind})
+    _, _, same_code = new_code(oauth, first_key, kind)
     same_fields = {"code": same_code["code"], "chat_kind": kind, "chat_identity": same_identity}
     assert call(oauth, "POST", redeem, service, same_fields)[0] == 400
     store.revoke_key(first["username"], same_name)
@@ -642,7 +773,7 @@ def test_creation_base_expired_scoped_key_reuse_requires_retirement_before_succe
     assert call(oauth, "DELETE", f"/ragon/v1/bindings/{unbind_id}", first_key)[0] == 200
 
     assert call(oauth, "GET", me, legacy_rebind)[2]["binding_verified"] is False
-    _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second_key, {"chat_kind": kind})
+    _, _, code = new_code(oauth, second_key, kind)
     fields = {"code": code["code"], "chat_kind": kind, "chat_identity": rebind_chat}
     audit.clear()
     assert call(oauth, "POST", redeem, service, fields)[0] == 400
@@ -690,7 +821,7 @@ def test_older_unmarked_key_requires_explicit_rotation(oauth, store, world, tran
         store.db.execute("INSERT INTO bindings VALUES (?, ?, ?, 2)", (kind, chat, owner["user_id"]))
     original = call(oauth, "GET", bindings, first_key)[2]["bindings"]
     (binding,) = original
-    _, _, code = call(oauth, "POST", bindings, second_key, {"chat_kind": kind})
+    _, _, code = new_code(oauth, second_key, kind)
     fields = {"code": code["code"], "chat_kind": kind, "chat_identity": chat}
     if transition == "transfer":
         request = ("POST", f"{bindings}/redeem", service, fields)
@@ -794,7 +925,7 @@ def test_creation_base_ambiguous_post_binding_key_fails_closed_until_resolved(tm
         b["id"] for b in call(oauth, "GET", "/ragon/v1/bindings", first_key)[2]["bindings"]
     }
 
-    _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second_key, {"chat_kind": kind})
+    _, _, code = new_code(oauth, second_key, kind)
     fields = {"code": code["code"], "chat_kind": kind, "chat_identity": rebind_chat}
     audit.clear()
     status, _, err = call(oauth, "POST", redeem, service, fields)
@@ -959,7 +1090,7 @@ def _verify_refusal_and_resolution(
         b["id"] for b in call(oauth, "GET", "/ragon/v1/bindings", first_key)[2]["bindings"]
     }
 
-    _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second_key, {"chat_kind": kind})
+    _, _, code = new_code(oauth, second_key, kind)
     fields = {"code": code["code"], "chat_kind": kind, "chat_identity": rebind_chat}
     audit.clear()
     status, _, err = call(oauth, "POST", redeem, service, fields)
@@ -1283,7 +1414,7 @@ out_json.write_text(json.dumps({
         False,
     )
 
-    _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second_key, {"chat_kind": kind})
+    _, _, code = new_code(oauth, second_key, kind)
     fields = {"code": code["code"], "chat_kind": kind, "chat_identity": rebind_chat}
     audit.clear()
     status, _, err = call(oauth, "POST", redeem, service, fields)

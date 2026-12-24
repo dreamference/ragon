@@ -12,10 +12,16 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::LazyLock;
 use std::time::Duration;
+use std::time::Instant;
 
 use futures::SinkExt;
 use futures::StreamExt;
+use ragon_log::telemetry;
+use ragon_log::telemetry::Channel;
+use ragon_log::telemetry::TurnTraces;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -42,9 +48,28 @@ pub const FORBIDDEN_ERROR: &str = "ragon web on this machine does not serve this
 /// change, so the link is not left dead, but it does not loop either.
 pub const FORBIDDEN_RETRY: Duration = Duration::from_secs(600);
 
+/// When the bridge accepted a messenger's message, and as which component of the telemetry schema
+/// (specs/DREAMFERENCE_OBSERVABILITY.md §2.1): nothing of the message itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Accepted {
+    pub component: &'static str,
+    pub at: Instant,
+}
+
+/// The ways to the telemetry writer for the components this bridge speaks for.
+pub type Channels = Arc<[Channel; 2]>;
+
+/// Channels that follow the switch in the `config.toml` at `config`.
+pub fn channels(config: Option<PathBuf>) -> Channels {
+    Arc::new([Channel::new("chat", config.clone()), Channel::new("matrix", config)])
+}
+
+static CHANNELS: LazyLock<Channels> = LazyLock::new(|| channels(telemetry::default_config()));
+
 /// What the hub asks of the agent.
 pub enum AgentCommand {
-    Request { method: String, params: Value, reply: oneshot::Sender<Result<Value, String>> },
+    /// `accepted`: for a turn, the message it answers.
+    Request { method: String, params: Value, accepted: Option<Accepted>, reply: oneshot::Sender<Result<Value, String>> },
     Respond { id: Value, result: Value },
     /// An attachment into a thread's Ask folder (`/api/upload`, with the link's cookie).
     Upload { thread: String, name: String, image: bool, bytes: Vec<u8>, reply: oneshot::Sender<Result<Saved, String>> },
@@ -66,7 +91,27 @@ pub struct AgentHandle {
     tx: mpsc::UnboundedSender<AgentCommand>,
 }
 
+/// Names one link without keeping it open, so a revoked link still closes.
+#[derive(Clone)]
+pub(crate) struct LinkId(mpsc::WeakUnboundedSender<AgentCommand>);
+
+impl LinkId {
+    /// The link itself, while it is open.
+    pub(crate) fn handle(&self) -> Option<AgentHandle> {
+        self.0.upgrade().map(|tx| AgentHandle { tx })
+    }
+
+    /// Whether `other` is this same link (not just one with the same account).
+    pub(crate) fn is(&self, other: &AgentHandle) -> bool {
+        self.0.upgrade().is_some_and(|tx| tx.same_channel(&other.tx))
+    }
+}
+
 impl AgentHandle {
+    pub(crate) fn id(&self) -> LinkId {
+        LinkId(self.tx.downgrade())
+    }
+
     /// A handle and the receiving end the link (or a test's stand-in) serves.
     pub fn channel() -> (AgentHandle, mpsc::UnboundedReceiver<AgentCommand>) {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -75,9 +120,18 @@ impl AgentHandle {
 
     /// Sends a request to the app-server and waits for its result.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.ask(method, params, None).await
+    }
+
+    /// Starts a turn for the message `accepted` tells of.
+    pub async fn start_turn(&self, params: Value, accepted: Accepted) -> Result<Value, String> {
+        self.ask("turn/start", params, Some(accepted)).await
+    }
+
+    async fn ask(&self, method: &str, params: Value, accepted: Option<Accepted>) -> Result<Value, String> {
         let (reply, answer) = oneshot::channel();
         self.tx
-            .send(AgentCommand::Request { method: method.to_string(), params, reply })
+            .send(AgentCommand::Request { method: method.to_string(), params, accepted, reply })
             .map_err(|_| "the bridge to ragon web has stopped".to_string())?;
         answer.await.map_err(|_| "the connection to ragon web was lost".to_string())?
     }
@@ -201,6 +255,8 @@ struct Session {
     requests: HashMap<String, oneshot::Sender<Result<Value, String>>>,
     /// The call that carried each request: a refused `work/send` fails its request at once.
     acks: HashMap<u64, String>,
+    /// The traces of the turns sent here, per component; empty while telemetry is off.
+    traces: Vec<(&'static str, TurnTraces)>,
 }
 
 enum Frame {
@@ -244,18 +300,32 @@ impl Session {
     }
 
     /// Sends a JSON-RPC request; its response is matched by id when it arrives.
-    async fn request(&mut self, method: &str, params: Value, reply: oneshot::Sender<Result<Value, String>>) {
+    async fn request(&mut self, method: &str, params: Value, accepted: Option<Accepted>, reply: oneshot::Sender<Result<Value, String>>) {
         self.next_id += 1;
         let id = self.next_id;
         let message = json!({ "id": id, "method": method, "params": params });
-        match self.send_call(json!({ "type": "work/send", "message": message })).await {
+        let mut call = json!({ "type": "work/send", "message": message });
+        if let Some(accepted) = accepted
+            && let Some((_, traces)) = self.traces.iter_mut().find(|(component, _)| *component == accepted.component)
+            && let Some(forward) = traces.begin(&call["message"], accepted.at.elapsed(), None)
+        {
+            call["traceparent"] = json!(forward.header());
+        }
+        match self.send_call(call).await {
             Ok(call) => {
                 self.requests.insert(id.to_string(), reply);
                 self.acks.insert(call, id.to_string());
             }
             Err(err) => {
+                self.trace(|traces| traces.unsent(&json!(id)));
                 let _ = reply.send(Err(err));
             }
+        }
+    }
+
+    fn trace(&mut self, mut happened: impl FnMut(&mut TurnTraces)) {
+        for (_, traces) in &mut self.traces {
+            happened(traces);
         }
     }
 
@@ -291,6 +361,7 @@ impl Session {
                     && let Err(error) = &result
                     && let Some(reply) = self.requests.remove(&id)
                 {
+                    self.trace(|traces| traces.refused(&json!(id.parse::<u64>().unwrap_or_default())));
                     let _ = reply.send(Err(error.clone()));
                 }
                 if let Some(tx) = self.calls.remove(&call) {
@@ -301,6 +372,7 @@ impl Session {
                 true
             }
             Frame::Message(message) => {
+                self.trace(|traces| traces.message(&message));
                 let is_response = message.get("method").is_none() && message.get("id").is_some();
                 if is_response {
                     let key = message.get("id").map(|id| id.as_u64().map(|n| n.to_string()).unwrap_or_else(|| id.to_string())).unwrap_or_default();
@@ -332,23 +404,31 @@ impl Session {
     }
 }
 
-async fn connect(target: &WebTarget, events: &mpsc::UnboundedSender<Value>) -> Result<Session, String> {
+async fn connect(target: &WebTarget, events: &mpsc::UnboundedSender<Value>, channels: &Channels) -> Result<Session, String> {
     let (socket, port, cookie) = open(target).await?;
-    let mut session = Session { socket, port, cookie, next_call: 0, next_id: 0, calls: HashMap::new(), requests: HashMap::new(), acks: HashMap::new() };
+    let traces = channels.iter().filter_map(|c| Some((c.component(), c.turns("messenger.accept", "messenger.forward")?.without_sizes()))).collect();
+    let mut session = Session { socket, port, cookie, next_call: 0, next_id: 0, calls: HashMap::new(), requests: HashMap::new(), acks: HashMap::new(), traces };
     session.handshake_call(json!({ "type": "work/start" }), events).await?;
     let (tx, rx) = oneshot::channel();
-    let info = json!({ "clientInfo": { "name": "ragon-chat", "title": null, "version": env!("CARGO_PKG_VERSION") } });
-    session.request("initialize", info, tx).await;
+    // `thread/start` with a window tool (`dynamicTools`) is refused to a client that did not say this.
+    let info = json!({ "clientInfo": { "name": "ragon-chat", "title": null, "version": env!("CARGO_PKG_VERSION") },
+        "capabilities": { "experimentalApi": true } });
+    session.request("initialize", info, None, tx).await;
     session.wait(rx, events).await?;
     session.handshake_call(json!({ "type": "work/send", "message": { "method": "initialized" } }), events).await?;
     Ok(session)
 }
 
 /// Serves `commands` over `ragon web` until the hub drops its handle, reconnecting as needed.
-pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>) {
+pub async fn run_link(target: WebTarget, commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>) {
+    run_link_traced(target, commands, events, CHANNELS.clone()).await;
+}
+
+/// [`run_link`] with the telemetry of `channels`.
+pub async fn run_link_traced(target: WebTarget, mut commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>, channels: Channels) {
     let mut backoff = Duration::from_secs(1);
     loop {
-        let mut session = match connect(&target, &events).await {
+        let mut session = match connect(&target, &events, &channels).await {
             Ok(session) => session,
             Err(err) => {
                 // A keyed link that `ragon web` refuses with 403 serves another account: say so once to
@@ -394,7 +474,7 @@ pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<A
                         let _ = session.socket.close(None).await;
                         return;
                     }
-                    Some(AgentCommand::Request { method, params, reply }) => session.request(&method, params, reply).await,
+                    Some(AgentCommand::Request { method, params, accepted, reply }) => session.request(&method, params, accepted, reply).await,
                     Some(AgentCommand::Respond { id, result }) => {
                         let message = json!({ "id": id, "result": result });
                         if let Err(err) = session.send_call(json!({ "type": "work/send", "message": message })).await {

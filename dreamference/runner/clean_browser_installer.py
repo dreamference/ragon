@@ -2,8 +2,10 @@
 
 `ragon-admin browser install` downloads (or unpacks `--from <archive>`) a pinned Chrome for
 Testing build into `$CODEX_HOME/browser/bin`, checks its SHA-256 before extracting a single
-entry, and writes a stamp file beside a relative `chromium` link so `ragon-browser` launches a
-verified binary with its sibling libraries intact (`specs/DREAMFERENCE_RAGON_BROWSER_USE.md`
+entry, and writes a stamp file. On Unix it also creates a relative `chromium` link so
+`ragon-browser` launches the verified binary with its sibling libraries intact. Windows x64
+provisioning is opt-in via `RAGON_MANAGED_BROWSER_WINDOWS=1` and uses the installed executable
+directly (`specs/DREAMFERENCE_RAGON_BROWSER_USE.md`
 §§5.3, 5.4, 12.4 row BU31; `BU2` probe findings).
 
 On Ubuntu 24.04 and later (`kernel.apparmor_restrict_unprivileged_userns=1`), an unpacked
@@ -40,6 +42,10 @@ MAX_SYMLINK_TARGET_BYTES: Final[int] = 4096
 
 SYSTEM_LINUX: Final[str] = "linux"
 SYSTEM_DARWIN: Final[str] = "darwin"
+SYSTEM_WINDOWS: Final[str] = "win32"
+WINDOWS_MANAGED_BROWSER_ENV: Final[str] = "RAGON_MANAGED_BROWSER_WINDOWS"
+WINDOWS_MANAGED_BROWSER_ON: Final[str] = "1"
+WINDOWS_PIN_KEY: Final[str] = "win64"
 WINDOWS_OS_NAME: Final[str] = "nt"
 WIN_VERBATIM_PREFIX: Final[str] = "\\\\?\\"
 MAX_SYMLINK_HOPS: Final[int] = 40
@@ -87,6 +93,17 @@ PINS: Final[dict[tuple[str, str], dict[str, str]]] = {
             "chrome-mac-arm64/Google Chrome for Testing.app"
             "/Contents/MacOS/Google Chrome for Testing"
         ),
+    },
+    (SYSTEM_WINDOWS, ARCH_X86_64): {
+        "version": CHROME_FOR_TESTING_VERSION,
+        "platform_key": WINDOWS_PIN_KEY,
+        "archive_name": "chrome-win64.zip",
+        "url": (
+            f"{CHROME_FOR_TESTING_BASE_URL}/{CHROME_FOR_TESTING_VERSION}/win64/chrome-win64.zip"
+        ),
+        "sha256": "d0a7815ae8a34213d3ebf1a212f012b19465d85d2d1518158e3fe27126214337",
+        "top_dir": "chrome-win64",
+        "relative_executable": "chrome-win64/chrome.exe",
     },
 }
 
@@ -163,7 +180,7 @@ class CleanBrowserInstaller:
         """Return the pinned Chrome for Testing metadata for `(system, machine)`.
 
         Args:
-            system: Platform name (`linux`, `darwin`); `sys.platform` when omitted.
+            system: Platform name (`linux`, `darwin`, `win32`); `sys.platform` when omitted.
             machine: CPU architecture (`aarch64`, `x86_64`, `arm64`); `platform.machine()` when
                 omitted.
 
@@ -172,6 +189,11 @@ class CleanBrowserInstaller:
         """
         norm_system = cls._normalize_system(system or sys.platform)
         norm_machine = cls._normalize_machine(norm_system, machine or platform.machine())
+        if (
+            norm_system == SYSTEM_WINDOWS
+            and os.environ.get(WINDOWS_MANAGED_BROWSER_ENV) != WINDOWS_MANAGED_BROWSER_ON
+        ):
+            return None
         pin = PINS.get((norm_system, norm_machine))
         return dict(pin) if pin is not None else None
 
@@ -1112,12 +1134,13 @@ class CleanBrowserInstaller:
             top_root = staged_top.resolve(strict=False)
             if root_entries != [top_dir]:
                 return False
-            for dirpath, dirnames, filenames in staging_dir.walk(
-                on_error=cls._raise_os_error,
-                follow_symlinks=False,
+            for dirpath, dirnames, filenames in os.walk(
+                staging_dir,
+                onerror=cls._raise_os_error,
+                followlinks=False,
             ):
                 if not cls._entries_confined(
-                    dirpath, (*dirnames, *filenames), staged_top, top_root
+                    Path(dirpath), (*dirnames, *filenames), staged_top, top_root
                 ):
                     return False
         except (OSError, RuntimeError):
@@ -1262,11 +1285,13 @@ class CleanBrowserInstaller:
 
     @staticmethod
     def _write_link_and_stamp(bin_root: Path, pin: dict[str, str]) -> None:
-        temp_link = bin_root / f".{CHROMIUM_LINK_NAME}.new"
-        with contextlib.suppress(OSError):
-            temp_link.unlink()
-        temp_link.symlink_to(pin["relative_executable"])
-        temp_link.replace(bin_root / CHROMIUM_LINK_NAME)
+        # Windows can run chrome.exe in place with its DLLs and needs no symlink privilege.
+        if pin["platform_key"] != WINDOWS_PIN_KEY:
+            temp_link = bin_root / f".{CHROMIUM_LINK_NAME}.new"
+            with contextlib.suppress(OSError):
+                temp_link.unlink()
+            temp_link.symlink_to(pin["relative_executable"])
+            temp_link.replace(bin_root / CHROMIUM_LINK_NAME)
 
         temp_stamp = bin_root / f"{STAMP_FILE_NAME}.new"
         with contextlib.suppress(OSError):

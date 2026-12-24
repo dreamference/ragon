@@ -59,3 +59,20 @@ def test_downloading_a_model_that_is_not_release_hosted_fetches_and_writes_nothi
     monkeypatch.setattr("urllib.request.urlopen", refuse)
     assert ReleaseAssetDownloader.download("qwen3.8-27b-nvfp4-dflash2") is False
     assert not ModelDownloader.get_hf_cache_dir().exists()
+
+
+def test_a_plain_file_counts_only_with_the_pinned_bytes(monkeypatch):
+    """What Windows gets without the symlink privilege: a hard link, or a copy (bug #1380)."""
+    folder = _hosted(monkeypatch)
+    (folder / "blobs").mkdir(parents=True)
+    blob = folder / "blobs" / DIGEST
+    blob.write_bytes(DATA)
+    placed = folder / "snapshots" / REVISION / "w.bin"
+    placed.parent.mkdir(parents=True)
+    placed.hardlink_to(blob)
+    assert ReleaseAssetDownloader.is_present(REPO) is True
+    placed.unlink()
+    placed.write_bytes(DATA)
+    assert ReleaseAssetDownloader.is_present(REPO) is True
+    placed.write_bytes(DATA[:-1])
+    assert ReleaseAssetDownloader.is_present(REPO) is False

@@ -8,6 +8,10 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
+// Allow room for the JSON envelope, model metadata and HTTP framing around short advice.
+const MAX_REPLY_BYTES: u64 = 256 * 1024;
+const REPLY_TOO_LARGE: &str = "advisor reply exceeds the byte limit";
+
 #[derive(Debug, Clone)]
 pub struct Endpoint {
     pub host: String,
@@ -46,7 +50,7 @@ pub fn parse_url(url: &str, token: Option<String>) -> Option<Endpoint> {
 
 /// A loopback address literal: the one place plain `http` and a bare token are allowed, because
 /// nothing leaves the machine. A name is not trusted to mean loopback (a hosts file or a resolver
-/// decides what it means); locality of anything else comes from the pinned identity, not the name.
+/// decides what it means). The air gap's wider question, this machine or its LAN, is `lan::is_local`.
 pub fn is_loopback(host: &str) -> bool {
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
@@ -83,6 +87,16 @@ struct Response {
     body: String,
 }
 
+fn read_reply(reader: impl Read) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    // Read one extra byte to distinguish an exact-limit reply from a truncated one.
+    reader.take(MAX_REPLY_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_REPLY_BYTES {
+        return Err(REPLY_TOO_LARGE.into());
+    }
+    Ok(bytes)
+}
+
 fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> Result<Response, String> {
     let pem = ep.ca_pem.as_deref().ok_or("no pinned CA")?;
     let ca = reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|e| e.to_string())?;
@@ -105,7 +119,9 @@ fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, time
     }
     let response = call.send().map_err(|e| e.to_string())?;
     let status = response.status().as_u16();
-    Ok(Response { status, body: response.text().map_err(|e| e.to_string())? })
+    let bytes = read_reply(response)?;
+    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    Ok(Response { status, body: String::from_utf8_lossy(body).into_owned() })
 }
 
 fn request(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> Result<Response, String> {
@@ -132,8 +148,7 @@ fn request(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout:
         payload.len()
     );
     stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(payload.as_bytes())).map_err(|e| e.to_string())?;
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    let raw = read_reply(stream)?;
     parse_response(&raw)
 }
 
@@ -180,11 +195,11 @@ pub fn probe(ep: &Endpoint, timeout: Duration) -> Probe {
 
 /// One completion; blocks until the server answers (the caller owns the deadline).
 pub fn complete(ep: &Endpoint, model: &str, system: &str, user: &str, max_tokens: u32) -> Result<String, CallError> {
-    complete_with_timeout(ep, model, system, user, max_tokens, None)
+    complete_with_timeout(ep, model, system, user, max_tokens, "high", None)
 }
 
-pub(crate) fn complete_with_timeout(ep: &Endpoint, model: &str, system: &str, user: &str, max_tokens: u32, timeout: Option<Duration>) -> Result<String, CallError> {
-    let body = json!({"model": model, "max_tokens": max_tokens, "temperature": 0, "stream": false,
+pub(crate) fn complete_with_timeout(ep: &Endpoint, model: &str, system: &str, user: &str, max_tokens: u32, effort: &str, timeout: Option<Duration>) -> Result<String, CallError> {
+    let body = json!({"model": model, "reasoning_effort": effort, "max_tokens": max_tokens, "temperature": 0, "stream": false,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]});
     let response = request(ep, "POST", "/v1/chat/completions", Some(&body.to_string()), timeout).map_err(CallError::Failed)?;
     match response.status {
@@ -203,6 +218,59 @@ pub(crate) fn complete_with_timeout(ep: &Endpoint, model: &str, system: &str, us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_read_accepts_the_limit_and_stops_one_byte_past_it() {
+        use std::io::Cursor;
+
+        let exact = vec![b' '; MAX_REPLY_BYTES as usize];
+        assert_eq!(read_reply(exact.as_slice()).unwrap(), exact);
+
+        let mut longer = Cursor::new(vec![b' '; MAX_REPLY_BYTES as usize + 8]);
+        assert_eq!(read_reply(&mut longer).unwrap_err(), REPLY_TOO_LARGE);
+        assert_eq!(longer.position(), MAX_REPLY_BYTES + 1);
+    }
+
+    #[test]
+    fn loopback_probe_and_completion_reject_replies_over_the_byte_limit() {
+        use std::io::BufRead;
+        use std::net::{Ipv4Addr, TcpListener};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let ep = parse_url(&format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+        let server = std::thread::spawn(move || {
+            for mut body in [
+                br#"{"data":[{"id":"advisor-model"}]}"#.to_vec(),
+                br#"{"choices":[{"message":{"content":"advice"}}]}"#.to_vec(),
+            ] {
+                body.resize(MAX_REPLY_BYTES as usize, b' ');
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                // Consume each complete request so the socket closes cleanly.
+                let mut request = std::io::BufReader::new(&mut stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(request.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("Content-Length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                request.read_exact(&mut vec![0; length]).unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").unwrap();
+                let _ = stream.write_all(&body);
+            }
+        });
+
+        let probe = probe(&ep, Duration::from_secs(5));
+        let completion = complete(&ep, "advisor-model", "system", "user", 50);
+        server.join().unwrap();
+        assert!(matches!(probe, Probe::Down(reason) if reason == REPLY_TOO_LARGE));
+        assert!(matches!(completion, Err(CallError::Failed(reason)) if reason == REPLY_TOO_LARGE));
+    }
 
     #[test]
     fn a_chunk_size_with_a_sign_ends_the_body() {

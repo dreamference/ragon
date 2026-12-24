@@ -72,7 +72,7 @@ export function welcomedWithChat(home: string): SeededChat {
 }
 
 /** One turn in `chat.repo` through the bundled app-server, as the app's own chats are made. */
-function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
+export function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
   const ragon = path.join(path.dirname(packagedExe()), "resources", "ragon");
   const env = { ...process.env, ...homeEnv(chat.home), CODEX_HOME: path.join(chat.home, ".ragon"), ...appEnv(modelUrl) };
   const server = spawn(ragon, ["app-server"], { cwd: chat.repo, env, stdio: ["pipe", "pipe", "ignore"] });
@@ -97,13 +97,18 @@ function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
   }).finally(() => server.kill());
 }
 
+/** Switches the window to Work. */
+export async function workMode(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Mode", exact: true }).click({ timeout: 90_000 });
+  await page.getByRole("menuitemradio", { name: /^Work/ }).click();
+}
+
 /** Holds a saved chat in `chat.repo` on the real server, then opens it in the app's Work mode. Call once the app is up. */
 export async function openWorkChat(page: Page, modelUrl: string, chat: SeededChat): Promise<void> {
   await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 90_000 });
   await holdTurn(modelUrl, chat);
   await page.reload();
-  await page.getByRole("button", { name: "Mode", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: /^Work/ }).click();
+  await workMode(page);
   await page.locator(".thread", { hasText: chat.title }).click({ timeout: 60_000 });
   await expect(page.getByText("pong").first()).toBeVisible({ timeout: 60_000 });
 }
@@ -118,4 +123,30 @@ export function processesRunning(args: string): number {
       return false;
     }
   }).length;
+}
+
+/** The answers of a real app-server over `home`, started once the app is closed: a result, or null where it refused. */
+export async function serverAnswers(modelUrl: string, home: string, calls: { method: string; params: object }[]): Promise<(Record<string, unknown> | null)[]> {
+  const ragon = path.join(path.dirname(packagedExe()), "resources", "ragon");
+  const env = { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), ...appEnv(modelUrl) };
+  const server = spawn(ragon, ["app-server"], { cwd: home, env, stdio: ["pipe", "pipe", "ignore"] });
+  const lines = readline.createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+  const ask = async (id: number, method: string, params: object) => {
+    server.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+    for (;;) {
+      const { value, done } = await lines.next();
+      if (done) throw new Error(`the app-server ended before it answered ${method}`);
+      const message = JSON.parse(value) as { id?: number; method?: string; result?: Record<string, unknown> };
+      if (message.id === id && !message.method) return message.result ?? null;
+    }
+  };
+  try {
+    await ask(0, "initialize", { clientInfo: { name: "e2e", title: null, version: "0" } });
+    server.stdin.write(`${JSON.stringify({ method: "initialized" })}\n`);
+    const answers: (Record<string, unknown> | null)[] = [];
+    for (const [index, call] of calls.entries()) answers.push(await ask(index + 1, call.method, call.params));
+    return answers;
+  } finally {
+    server.kill();
+  }
 }

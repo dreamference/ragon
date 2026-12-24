@@ -83,6 +83,7 @@ These options come before the subcommand (`ragon-admin --agent cline run "…"`)
 | **`server start`** | Launch vLLM, plus the diffusion sidecar | many; see §4.6 |
 | **`server stop` / `remove`** | Stop / remove the vLLM and diffusion containers | `[--port 8000] [--diffusion-port 8001]` |
 | **`server logs`** / **`logs [server]`** | Tail the vLLM container | `[--port 8000]` |
+| **`diag`** | Write a support bundle on this machine, with secrets removed; nothing is sent | `[--out PATH] [--content-record ID]…` |
 | **`logs mcp`** | Codex MCP lifecycle lines from `~/.ragon/logs_2.sqlite` (or `$CODEX_HOME`) | — |
 | **`profile`** | Measure the running model server; forwards every argument to the `ragon-profile` binary (`benchmark_server` is retired: it prints a pointer and exits 2, for one release) | `[ragon-profile arguments]` |
 | **`codex build`** | Build `ragon` from the `codex/` submodule and `codex-patches/`, plus `ragon-search`, `ragon-fetch`, `ragon-code` and `ragon-docs`; then the egress audit | `[--force] [--no-audit]` |
@@ -253,6 +254,7 @@ ragon-admin server logs [--port 8000]
 
 - **`logs`, `logs server` and `server logs`:** tail `dreamference-vllm-<port>` (`show_request_logs`).
 - **`logs mcp`:** reads the Codex TUI's tracing database `~/.ragon/logs_2.sqlite` (`$CODEX_HOME` if set; not upstream Codex's `~/.codex`) read-only, and prints MCP server lifecycle lines. The TUI logs there, not to a file. Record them with `RUST_LOG=codex_mcp=trace ragon`.
+- **`diag`:** writes the bundle of the Admin's Host page to `~/.local/state/dreamference/diag/` or to a new file `--out`. `--content-record ID`, once for each, adds a record of `ragon content-debug` (OBSERVABILITY §2.4). `--hours`, `--component`, `--scrub` and `--print` of LOGGING §9 are not built.
 
 ---
 
@@ -676,6 +678,7 @@ A `sandbox = …` line left in an older file is ignored: the option was removed.
 | `DREAMFERENCE_RAGON_MASK` | off | Observation masking: old tool outputs replaced in the request by a placeholder naming a saved copy (patch `0021`, [RAGON_CONTEXT_BUDGET](./DREAMFERENCE_RAGON_CONTEXT_BUDGET.md)); also the config key `ragon_mask_tool_output`, with `[ragon_mask]` for the numbers |
 | `DREAMFERENCE_RAGON_TURN_END_COMPACTION` | on | Compaction at the end of a turn; `exec` is left alone unless its command line sets the threshold (SWE-bench's `--turn-end-compaction`). `0` switches it off. Also the config key `ragon_turn_end_compaction` (`ragon-rs/src/compaction.rs`) |
 | `DREAMFERENCE_RAGON_DROP_OLD_OUTPUTS` | off | Before a compaction summarises, drop older tool outputs first; also `ragon_drop_old_outputs`. SWE-bench's `--drop-old-outputs` sets it |
+| `DREAMFERENCE_RAGON_NETWORK_WAIT` | `600` | Seconds `ragon exec` waits for a node it cannot reach before it ends the turn with exit code 1; `0` waits without a limit. Night Shift and `swe-bench run` set `0` for their tasks: the end of the window and the task's time limit end those. In the config file: `ragon_network_wait_seconds` (`ragon-rs/src/node_silence.rs`). |
 | `DREAMFERENCE_RAGON_TEST_GUARD`, `DREAMFERENCE_RAGON_FINISH_CHECK` | off | The guards (`ragon-rs/src/guard.rs`, [RAGON_SWE_BENCH §29](./DREAMFERENCE_RAGON_SWE_BENCH.md)): a change that weakens an existing test is pointed out and the first stop while it stands held once; the first stop after a source change no test has run on, one mid-work, and one calling failures pre-existing with no run on the unchanged code held once each. Also `ragon_test_guard`, `ragon_finish_check`. SWE-bench's `--test-guard`, `--finish-check` set them |
 | `DREAMFERENCE_RAGON_COMPACT_SUMMARY_WORDS` | `800` | Length bound of a compaction summary in words; `0` is off (`ragon-rs/src/summary_cap.rs`) |
 | `DREAMFERENCE_RAGON_APPLY_PATCH`, `DREAMFERENCE_RAGON_EXEC_TOOL` | the launcher's choice | How `apply_patch` (`off`, `function`, `freeform`) and Code Mode's `exec` (`function`, `freeform`) are offered; for benchmark arms (`swe-bench run --apply-patch`, `--exec-tool`) |

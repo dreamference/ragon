@@ -31,9 +31,12 @@ pub mod automations;
 pub mod chat_repos;
 pub mod chat_settings;
 pub mod desk_path;
+pub mod desk_phone;
 pub mod cli;
 pub mod devices;
 pub mod documents;
+#[cfg(unix)]
+pub mod door;
 pub mod enterprise;
 pub mod forge;
 pub mod ide_bridge;
@@ -41,18 +44,25 @@ pub mod monitor_status;
 pub mod night_phone;
 pub mod node_sidecars;
 pub mod node_tls;
+pub mod phone;
+pub mod phone_browser;
 pub mod limits;
 pub mod ocr;
+pub mod old_servers;
 pub mod policy;
 pub mod public;
 pub mod public_cert;
 mod public_restart;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code, reason = "the rule is tested everywhere, used on Windows"))]
+mod windows_access;
 pub mod public_wiring;
 pub mod public_names;
 pub mod primary_only;
 pub mod project_folders;
 pub mod prompts;
 pub mod public_limits;
+pub mod public_serve;
 pub mod public_session;
 pub mod public_signin;
 pub mod public_front;

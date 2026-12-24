@@ -5,7 +5,7 @@ Use your node from anywhere: laptop, phone or another site, without opening a po
 ```bash
 ragon-admin remote setup <the relay box's DNS name>     # on the DGX Spark, once
 ragon-admin remote code                                 # on the DGX Spark: prints a code
-ragon node remote join --code <the eight digits>        # on the laptop, same network
+ragon node remote join --code <the full code>           # on the laptop, same network
 ```
 
 By default your DGX Spark is reachable only on your own network. Remote access lets your laptop, your
@@ -25,6 +25,9 @@ end to end.
       may edit that zone's DNS.
 
 ## How do I set it up?
+
+If you have a [cluster](one-address.md), do this on its primary only. Away from home you use the primary as
+you do at home, and the primary reaches the other nodes itself.
 
 On the DGX Spark, once:
 
@@ -107,16 +110,19 @@ silently.
 Join is for computers that run `ragon`. On the DGX Spark, on your home network:
 
 ```bash
-ragon-admin remote code          # prints an eight-digit code and waits for one computer
+ragon-admin remote code          # prints a pairing code and waits for one computer
 ```
 
 On the computer, on the same network:
 
 ```bash
-ragon node remote join --code <the eight digits>
+ragon node remote join --code <the full code>
 ```
 
-It finds the DGX Spark, proves the code both ways without sending it, installs NetBird and the
+Copy the whole code, with the part after the dot. Both computers need the same Ragon version or a newer
+one; if one is older, the join stops and says which to update.
+
+It finds the DGX Spark, checks that it is the one that made the code, installs NetBird and the
 certificate it needs, and joins. The code works for ten minutes and for one computer. From then
 on `ragon` reaches the DGX Spark by its overlay name from anywhere. If several nodes answer, add
 `--node <name>`.
@@ -162,6 +168,8 @@ only into your own terminals.
 
 A new DGX Spark joined this way can then be set up from your DGX Spark over the overlay, as in
 [Setting up a node from far away](connect.md#setting-up-a-node-from-far-away).
+Ragon 0.9.12 also has [two new ways to pair a node](connect.md#pairing-by-request), off by default. A node
+that asks for the pairing itself can name the primary by its overlay name.
 
 ## Checking that a device reaches the DGX Spark {#how-do-i-check-that-a-device-reaches-the-gb10}
 
@@ -183,8 +191,26 @@ points at `ragon-admin remote status`. A node that never ran `ragon-admin remote
 
 ## Running sessions from another computer
 
-Running and steering sessions on your nodes from another computer is coming; see
-[Sessions on other nodes](remote-sessions.md).
+Running and steering sessions on your primary from another computer is coming; see
+[Sessions on the primary](remote-sessions.md).
+
+**Voice in shared remote sessions** is off until you name a realtime provider that runs on the
+primary itself. It needs two settings on the primary. Turn on
+[the `remote_sessions` switch](remote-sessions.md#what-the-remote_sessions-switch-covers), and name the
+provider's port in your own configuration file, `~/.config/dreamference/config.toml`:
+
+```toml
+[remote_sessions]
+realtime_port = 8166
+```
+
+`realtime_port` is the port on which the provider listens on `127.0.0.1` (8166 is only an example;
+Ragon does not start a provider). The same setting in a project's `dreamference.toml` or on a secondary
+node has no effect. The switch and the port are read when the server starts, so after a change run
+`ragon server stop` and then `ragon server start` on the primary. This also restarts the shared session
+server, which ends the sessions it holds. A value that is not a port number (1 to 65535, without
+quotes) leaves voice off; `ragon server start` then prints a line with the wrong value, and the client
+shows "Remote realtime is disabled".
 
 ## What if it does not work?
 
@@ -231,19 +257,21 @@ still answers; `--force` overrides that. It checks the plug's state after each s
 cannot switch the plug back on, says so loudly so that you can do it by hand. The plug and node names
 are kept in `~/.config/dreamference/node-power.json`.
 
-## Cloud tasks on your nodes
+## Cloud tasks on your primary
 
-`ragon cloud` runs background coding tasks as isolated jobs on your own nodes rather than on a
-vendor's servers. Turn cloud tasks on and register an environment on the primary:
+`ragon cloud` runs background coding tasks as isolated jobs on your own primary rather than on
+a vendor's servers. The other nodes only compute the model and refuse a task. Tasks need a Linux
+primary: one on macOS or Windows refuses a task when you submit it, because the sandbox there is not proven yet. See [what the primary needs](#what-the-primary-needs-for-cloud-tasks) first. Then build
+the image tasks run in, turn cloud tasks on and register an environment on the primary:
 
 ```bash
+ragon-admin cloud image
 ragon-admin cloud on
 ragon-admin cloud environments add my-app https://forge.local/team/my-app.git
 ragon-admin cloud status
 ```
 
-Turn cloud tasks on on each secondary node (`ragon-admin cloud on`) so its gate accepts jobs placed
-by the primary. `cloud on` also starts a small timer that picks up placed jobs and resends finished
+`cloud on` also starts a small timer that picks up waiting jobs and hands over finished
 results every 15 seconds: a user timer (`ragon-cloud-consumer.timer`) on Linux, a launchd agent
 (`ai.ragon.cloud-consumer`) on a Mac. `ragon-admin cloud tick` does one round by hand. From any signed-in client, submit a task, close the client, and inspect or apply
 the diff when you return:
@@ -254,13 +282,91 @@ ragon cloud list
 ragon apply <task_id>
 ```
 
+To run several attempts of a cloud task or to include uncommitted changes, turn on
+[the `remote_sessions` switch](remote-sessions.md#what-the-remote_sessions-switch-covers) on the
+primary. While it is off, a task with uncommitted changes is refused with a message that says so; it
+never starts without them.
+
+`ragon cloud exec --attempts 2` runs the task twice, up to four times. `ragon cloud` opens the task
+list; in a task with several attempts, Tab and Shift+Tab move between them. While the switch is off,
+only the first attempt is shown.
+
+Set `CODEX_STARTING_DIFF` to a Git patch against the target branch when running
+`ragon cloud exec`. The patch can be up to 128 KiB within the request size limit. The primary applies
+it in the isolated checkout before setup and execution. The returned diff contains the changes made
+after that starting patch. If the task also edits a file you changed locally, stage your local
+version before using `ragon apply` so Git's three-way apply can use it.
+
 When a messenger bridge is enabled (`sync_notices_to`), a short notice arrives when the task
 finishes.
 
-On a Linux node each task gets a network namespace whose only way out is the primary's gate. The
-node needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the node install sets) and IPv6
-available in the kernel: the host side of each task's link has IPv6 switched off, and a node where
-either switch cannot be set or read back refuses the task rather than running it unfenced.
+Each member's stored tasks, prompts and results together, are limited to 16 MB. The member's oldest
+finished tasks are dropped to make room; a result too large to fit ends the task as failed.
+
+No task starts while the primary is under maintenance. A task that a node still held when the primary
+was upgraded finishes there and is reported as before.
+
+### What the primary needs for cloud tasks
+
+A task runs in a container, started by the account Ragon runs under: no root, no system service and
+no sudo rule. The primary needs:
+
+- a container runtime that account can use. Ragon takes `podman` when it answers, and otherwise the
+  Docker that Ragon's own containers use, so a DGX Spark needs nothing more. Where neither is usable,
+  an administrator installs podman once with `sudo apt install podman`; it runs without root.
+  Ubuntu 24.04 lets a program make user namespaces only with an AppArmor profile for it
+  (`kernel.apparmor_restrict_unprivileged_userns` is `1`). Podman's profile comes with Ubuntu, and
+  Docker needs none: leave that setting on;
+- the task image. `ragon-admin cloud image` builds it from the installed `ragon`, and downloads
+  Ubuntu 24.04 and a few packages for it. This is the only step that uses the internet; `--base`
+  names another base image, for example one from your own registry. Build it again after an update of
+  Ragon, so that tasks run the new version.
+
+`ragon-admin cloud on` tries all of this with a trial container. If something is missing, it says what
+and leaves cloud tasks off. While they are on, `ragon-admin cloud status` does the same check and
+lists what is missing under `missing`; while they are off it starts nothing, and `missing` is `null`.
+If the runtime or the image is gone when a task arrives, the task ends at once and says what to do.
+
+Each task gets a container of its own, with no network at all: it cannot reach the internet, your
+network or the primary's other services, so a setup script cannot download packages. Its only way
+out is a relay to the primary's gate, and there only the model calls. The relay signs them in with a
+token made for that one task: the token stops working when the task ends or reaches its time limit,
+and works for nothing but model calls. The task itself gets neither that token nor the primary's own
+credentials. Where its container cannot be started, the task fails: it never runs on the primary
+itself.
+
+A step of a task may take 30 minutes and print 16 MB. If the primary restarts during a task, the timer
+ends what is left of it, removes its files and marks the task as failed. Each running task keeps 16 MB
+of disk space free for its result, so that a full disk does not lose a finished diff. If there is no
+room for that, the task does not start and says that the disk is full. A task's files stay until its
+container is gone and its result is stored; the timer tries again until then. A diff of up to 8 MB can
+still be too large for the task's report: the task then ends as failed, and the primary keeps the diff
+as a file for at least 7 days from the moment the task shows as failed. If a result cannot even be
+written to the disk, the task ends as failed too, and its checkout stays for 7 days. The task's error
+message names the file or the checkout.
+
+### From a phone
+
+The primary's web server has a small page for a phone: it lists your sessions, attaches to one,
+answers its approvals and starts a cloud task. It is off until you switch it on, on the primary:
+
+```bash
+ragon web phone on      # switch the page on and show where to open it; `off` switches it off
+```
+
+Open `/phone` at the address of your [Web UI](../apps/web.md) and sign in with your Ragon account. To
+start a cloud task, enter the environment's id from `ragon-admin cloud environments list` and run `ragon login`
+on the primary once with the same account: the page sends the task with the primary's own sign-in, not
+with the phone's, and the primary renews that sign-in when it has expired.
+
+Over the internet the page stays closed unless you also create `~/.ragon/web/phone-internet`. Anyone
+who can sign in to your account can then do from there what they can do at home, approvals included.
+
+If the primary's gate does not listen on port 8000, name its address on that machine:
+
+```bash
+ragon web phone on --primary 127.0.0.1:8100     # `--primary default` goes back to port 8000
+```
 
 ## What does this change about privacy?
 

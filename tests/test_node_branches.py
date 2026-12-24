@@ -495,7 +495,7 @@ def test_adapters_go_only_to_a_paired_node_and_to_the_address_given(monkeypatch)
     monkeypatch.setattr(
         NodeAdapterSync,
         "send",
-        classmethod(lambda cls, record, key: sent.append(record) or (0, [])),
+        classmethod(lambda cls, record, key, **_: sent.append(record) or (0, [])),
     )
     monkeypatch.setattr(NodePairing, "find", classmethod(lambda cls, name, browse=True: None))
     assert NodeAdapterSync.send_to("house-2", "m") == (1, ["❌ house-2 is not a paired node."])
@@ -634,6 +634,7 @@ def test_pairing_over_a_session_stops_when_ssh_keygen_cannot_make_the_key(monkey
 def test_a_confirmed_unpairing_forgets_the_node_without_a_warning(monkeypatch, capsys):
     record = {"node": PAIRING_NODE, "name": "spark-1", "address": "192.0.2.7", "user": "owner"}
     NodePairing._save(record)
+    NodePairing.known_hosts().touch()
     monkeypatch.setattr(
         NodePairing, "run", classmethod(lambda cls, record, request, **_: pairing_answer(0))
     )

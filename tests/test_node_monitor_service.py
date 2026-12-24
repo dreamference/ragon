@@ -15,7 +15,7 @@ def test_the_unit_is_a_bounded_notify_service_with_a_watchdog_logging_to_the_jou
         "MemoryMax=64M",
         "MemoryHigh=48M",
         "CPUQuota=5%",
-        "TasksMax=32",
+        "TasksMax=48",
         "StandardOutput=journal",
         "Restart=on-failure",
         "RestartMaxDelaySec=10min",

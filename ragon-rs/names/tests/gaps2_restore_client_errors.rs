@@ -85,6 +85,9 @@ impl Script {
     }
 }
 impl Transport for Script {
+    fn service(&self) -> Result<String, String> {
+        Ok("https://names.test:443".into())
+    }
     fn post(&self, path: &str, _body: &str) -> Result<(u16, String), String> {
         self.paths.borrow_mut().push(path.to_string());
         self.answers.borrow_mut().pop().expect("an unexpected extra call")
@@ -201,13 +204,11 @@ fn the_command_line_reports_missing_arguments_and_bad_addresses() {
 }
 
 #[test]
-fn the_service_address_must_be_plain_http_and_reachable() {
+fn the_service_address_must_name_a_scheme_and_be_reachable() {
     let t = |b: &str| HttpTransport { base: b.into() };
-    assert!(t("names.example:80").post("/v1/claim", "{}").unwrap_err().contains("must start with http://"));
-    assert!(t("ftp://names.example").post("/v1/claim", "{}").unwrap_err().contains("must start with http://"));
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = l.local_addr().unwrap();
-    drop(l);
-    let e = t(&format!("http://{addr}/")).post("/v1/claim", "{}").unwrap_err();
+    assert!(t("names.example:80").post("/v1/claim", "{}").unwrap_err().contains("must start with https://"));
+    assert!(t("ftp://names.example").post("/v1/claim", "{}").unwrap_err().contains("must start with https://"));
+    // Port 1: no test beside this one can be given it, so the connection is refused.
+    let e = t("http://127.0.0.1:1/").post("/v1/claim", "{}").unwrap_err();
     assert!(e.contains("cannot reach the name service"), "{e}");
 }

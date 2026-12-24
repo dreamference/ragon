@@ -1855,6 +1855,11 @@ pub fn valid_worktree_rel_path(rel: &str) -> bool {
 
 /// Resolves `(device_label, nonce_caller_id)` and refuses any `watch`-scoped device with 403.
 fn require_control_caller_with_session(server: &Server, headers: &HeaderMap) -> Result<(String, String), Response> {
+    // A phone's `/push` and `/merge`: the chat bridge's binding key, verified by the guard, acts for
+    // the account this node serves, as its owner would at the keyboard.
+    if server.binding_caller(headers) {
+        return Ok(("phone-bridge".to_string(), server.binding_caller_id(headers)));
+    }
     if server.owner_session(headers) {
         let session_tok = server.session_token(headers).unwrap_or("");
         let session_id = format!("session:{}", auth::sha256_hex(session_tok));
@@ -3052,7 +3057,7 @@ async fn repo_current(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    if !server.bridge_session(&headers) {
+    if !server.bridge_session(&headers) && !server.binding_caller(&headers) {
         return json_response(
             StatusCode::FORBIDDEN,
             json!({ "error": "only ragon chat may query the current repository" }),
@@ -5914,6 +5919,10 @@ mod tests {
     }
 
     fn test_server(dir: &Path, forge_url: Option<String>, write_token: bool) -> (Arc<Server>, Arc<StubProbe>) {
+        test_server_with_accounts(dir, forge_url, write_token, "127.0.0.1:9".to_string())
+    }
+
+    fn test_server_with_accounts(dir: &Path, forge_url: Option<String>, write_token: bool, accounts_addr: String) -> (Arc<Server>, Arc<StubProbe>) {
         let codex_home = dir.join("home");
         let state_dir = auth::state_dir(&codex_home);
         std::fs::create_dir_all(&state_dir).unwrap();
@@ -5938,7 +5947,7 @@ mod tests {
             },
             images_dir: dir.join("images"),
             speech_addr: "127.0.0.1:9".to_string(),
-            accounts_addr: "127.0.0.1:9".to_string(),
+            accounts_addr,
             user_config: Some(user_config),
             forge_url,
             phone_admin: None,
@@ -10463,6 +10472,182 @@ mod tests {
             .next()
             .unwrap()
             .to_string()
+    }
+
+    /// An accounts service that attests `sk-ragon-bk1` as the phone bridge's binding key of user 7
+    /// and refuses every other token.
+    async fn binding_key_accounts() -> String {
+        use tokio::io::AsyncReadExt;
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !String::from_utf8_lossy(&raw).contains("\r\n\r\n") {
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    let (status, answer) = if text.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk1") {
+                        (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
+                    } else {
+                        (401, json!({ "error": "invalid_token" }))
+                    };
+                    let payload = answer.to_string();
+                    let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    }
+
+    /// What a phone's `/push` and `/merge` send on an accounts node (audit row 24): the chat
+    /// bridge's binding key as a Bearer, no cookie. `current`, `state`, `push` and `merge` must work for
+    /// it end to end: the confirmed commit lands in the bare repository and the forge is told to merge it.
+    #[tokio::test]
+    async fn a_binding_key_pushes_and_merges_a_chats_checkout_on_an_accounts_node() {
+        let s = scratch("binding-push-merge");
+        let bare = make_bare_repo(&s.dir, "org/widget");
+        let (forge_url, forge, _forge_task) = start_fake_forge_with_state(json!([
+            {
+                "full_name": "org/widget",
+                "default_branch": "main",
+                "private": true,
+                "archived": false,
+                "mirror": false,
+                "updated_at": "2015-10-20T12:00:00Z",
+                "permissions": { "push": true },
+                "clone_url": format!("file://{}", bare.display())
+            }
+        ]))
+        .await;
+        let (server, _probe) = test_server_with_accounts(&s.dir, Some(forge_url), true, binding_key_accounts().await);
+        std::fs::write(s.dir.join("user/.gitconfig"), "[user]\n\tname = owner\n\temail = owner@127.0.0.1\n").unwrap();
+        let owner = owner_cookie(&server).await;
+        let (_, open, _) = post_json(&server, &owner, "/api/repos/open", json!({ "repo": "org/widget", "bridge": "telegram", "chat": "chat42" })).await;
+        let thread = open["thread"].as_str().unwrap().to_string();
+        let wt = PathBuf::from(open["cwd"].as_str().unwrap());
+        let branch = format!("phone/{thread}");
+        let remote_ref = format!("refs/heads/{branch}");
+        let commit = |text: &'static str| {
+            let server = server.clone();
+            let owner = owner.clone();
+            let thread = thread.clone();
+            let wt = wt.clone();
+            async move {
+                std::fs::write(wt.join("feature.txt"), text).unwrap();
+                let nonce = get_nonce(&server, &owner, &thread, "commit").await;
+                let (st, _, body) = post_json(&server, &owner, "/api/repos/commit", json!({ "thread": thread, "message": "change", "confirm": nonce })).await;
+                assert_eq!(st, StatusCode::OK, "{body}");
+            }
+        };
+        commit("one\n").await;
+        let pr_nonce = get_nonce(&server, &owner, &thread, "pr").await;
+        let (st, _, body) = post_json(&server, &owner, "/api/repos/pr", json!({ "thread": thread, "confirm": pr_nonce })).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        commit("two\n").await;
+        let head = git_stdout(&wt, &["rev-parse", "HEAD"]).trim().to_string();
+        assert_ne!(git_stdout(&bare, &["rev-parse", &remote_ref]).trim(), head, "the second commit is not pushed yet");
+
+        // A Signal bridge's device cookie is a credential the guard still admits on `/api/repos/`: with
+        // control scope it is let through (the control); watch-scoped it is refused at the handler, with
+        // or without a client-made marker header.
+        let (_, bridge_token) = auth::add_device_of(&server.config.state_dir, "signal-bridge", auth::DeviceKind::Bridge).unwrap();
+        let device_state = |marker: bool| {
+            let mut builder = Request::builder()
+                .method("GET")
+                .uri(format!("/api/repos/state?thread={thread}&intent=push"))
+                .header(header::HOST, HOST)
+                .header(header::COOKIE, format!("{}={bridge_token}", auth::DEVICE_COOKIE));
+            if marker {
+                builder = builder.header("x-ragon-binding-caller", "guess");
+            }
+            builder.body(Body::empty()).unwrap()
+        };
+        let (st, body) = call(&server, device_state(false)).await;
+        assert_eq!(st, StatusCode::OK, "control-scoped bridge device: {body}");
+        auth::set_scope(&server.config.state_dir, "signal-bridge", auth::Scope::Watch).unwrap();
+        for marker in [false, true] {
+            let (st, body) = call(&server, device_state(marker)).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "watch device, marker {marker}: {body}");
+            assert!(body.contains("watch scope only"), "{body}");
+        }
+
+        // From here the node has an account, and the bridge speaks only as its binding key.
+        std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id": "7", "username": "ann"}"#).unwrap();
+        let bearer = |method: &str, uri: &str, key: &str, body: Option<Value>| {
+            let mut builder = Request::builder()
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0))))
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, HOST)
+                .header(header::AUTHORIZATION, format!("Bearer {key}"));
+            if method != "GET" {
+                builder = builder.header(header::ORIGIN, ORIGIN).header(header::CONTENT_TYPE, "application/json");
+            }
+            builder.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap()
+        };
+        let key = "sk-ragon-bk1";
+        let send = |method: &'static str, uri: String, body: Option<Value>| {
+            let server = server.clone();
+            async move {
+                let (st, text) = call(&server, bearer(method, &uri, key, body)).await;
+                (st, serde_json::from_str::<Value>(&text).unwrap_or(Value::Null), text)
+            }
+        };
+        let (st, _, _) = call_status(&server, bearer("GET", "/api/repos/current?bridge=telegram&chat=chat42", "sk-ragon-own", None)).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "a key that is no binding is refused");
+
+        let (st, current, body) = send("GET", "/api/repos/current?bridge=telegram&chat=chat42&repo=org/widget".into(), None).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(current["checkout"]["thread"], json!(thread), "{body}");
+        assert_eq!(current["checkout"]["branch"], json!(branch), "{body}");
+        assert_eq!(current["checkout"]["base"], "main", "{body}");
+        assert_eq!(current["checkout"]["repo"], "org/widget", "{body}");
+
+        let (st, state, body) = send("GET", format!("/api/repos/state?thread={thread}&intent=push"), None).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert!(state["confirm"].as_str().is_some_and(|c| c.len() == 32 && c.bytes().all(|b| b.is_ascii_hexdigit())), "{body}");
+        assert_eq!(state["unpushed"], 1, "{body}");
+        assert_eq!(state["head"], json!(head), "{body}");
+        let (st, pushed, body) = send("POST", "/api/repos/push".into(), Some(json!({ "thread": thread, "confirm": state["confirm"] }))).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(pushed["pushed"], 1, "{body}");
+        assert_eq!(git_stdout(&bare, &["rev-parse", &remote_ref]).trim(), head, "the bare repository holds the pushed commit");
+
+        forge.set_status(&head, "success", 1);
+        forge.set_mergeable(1, true);
+        let (st, state, body) = send("GET", format!("/api/repos/state?thread={thread}&intent=merge"), None).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert!(state["ahead"].as_u64().is_some_and(|n| n > 0), "{body}");
+        let (st, merged, body) = send("POST", "/api/repos/merge".into(), Some(json!({ "thread": thread, "confirm": state["confirm"] }))).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(merged["merged"], true, "{body}");
+        assert_eq!(merged["branch"], json!(branch), "{body}");
+        assert_eq!(merged["into"], "main", "{body}");
+        assert!(
+            forge.requests.lock().unwrap().iter().any(|(method, path, body)| {
+                method == "POST" && path == "/api/v1/repos/org/widget/pulls/1/merge" && body["head_commit_id"] == json!(head)
+            }),
+            "the forge was not told to merge the pushed commit"
+        );
+
+        // The routes a binding key does not open stay closed, with a real checkout behind them.
+        let (st, _, _) = send("POST", "/api/repos/commit".into(), Some(json!({ "thread": thread, "message": "x", "confirm": "0" }))).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+
+    async fn call_status(server: &Arc<Server>, req: Request<Body>) -> (StatusCode, Value, String) {
+        let (st, text) = call(server, req).await;
+        (st, serde_json::from_str(&text).unwrap_or(Value::Null), text)
     }
 
     #[tokio::test]

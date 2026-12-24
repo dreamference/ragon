@@ -10,10 +10,11 @@ use serde_json::json;
 
 #[test]
 fn the_scope_has_night_shifts_limits_and_node_jobs_task_limit() {
+    // 30 minutes of work, 30 of waiting for a seat (ragon-tracker #1111) and the grace.
     let argv = Limits::new(None, None).scope_prefix("ragon-automation-r1");
     assert_eq!(&argv[..5], ["systemd-run", "--user", "--scope", "--quiet", "--collect"]);
     assert!(argv.contains(&"--unit=ragon-automation-r1".to_owned()));
-    for prop in ["MemoryMax=8G", "MemorySwapMax=0", "CPUQuota=400%", "TasksMax=4096", "RuntimeMaxSec=1920"] {
+    for prop in ["MemoryMax=8G", "MemorySwapMax=0", "CPUQuota=400%", "TasksMax=4096", "RuntimeMaxSec=3720"] {
         assert!(argv.windows(2).any(|w| w[0] == "-p" && w[1] == prop), "{prop} in {argv:?}");
     }
     assert_eq!(argv.last().unwrap(), "--");
@@ -35,7 +36,7 @@ fn the_command_is_wrapped_only_where_a_scope_exists() {
     let limits = Limits::new(Some(5), None);
     let program = Path::new("install/ragon");
     let wrapped = app_server_command(program, &limits, Some("ragon-automation-r"));
-    assert!(wrapped.iter().any(|arg| arg == "RuntimeMaxSec=420"));
+    assert!(wrapped.iter().any(|arg| arg == "RuntimeMaxSec=2220"));
     let bare = app_server_command(program, &limits, None);
     assert_eq!(bare.len(), 2);
     assert_eq!(bare[0], program.as_os_str());
@@ -80,6 +81,8 @@ fn the_environment_names_the_codex_home_and_the_model_server() {
     assert!(env.contains(&("DREAMFERENCE_VLLM_HOST".to_owned(), "10.0.0.2:8000".to_owned())));
     assert!(env.contains(&("RAGON_AUTOMATION_ID".to_owned(), "a-1".to_owned())));
     assert!(env.contains(&("DREAMFERENCE_RAGON_AIRGAPPED".to_owned(), "on".to_owned())));
+    // Nobody waits for a run: its requests go after those of people (ragon-tracker #1111).
+    assert!(env.contains(&("DREAMFERENCE_RAGON_CLASS".to_owned(), "background".to_owned())));
     let env = run_env(Path::new("/h"), "a", None, false);
     assert!(env.iter().all(|(k, _)| k != "DREAMFERENCE_RAGON_AIRGAPPED"));
     assert!(env.contains(&("DREAMFERENCE_VLLM_HOST".to_owned(), "127.0.0.1".to_owned())));
@@ -173,4 +176,233 @@ fn the_browser_declaration_names_the_server_the_mode_and_the_home_before_app_ser
     assert_eq!(argv[9], "app-server");
     // No flags: exactly the plain command, so an airgapped run has no browser.
     assert_eq!(app_server_command_with(program, &[], &limits, None), app_server_command(program, &limits, None));
+}
+
+#[test]
+fn air_gap_level_fails_closed_for_a_run() {
+    use ragon_airgapped::{FileRead, resolve_read};
+    use ragon_automations_runner::run::level_counts_as_on;
+    use std::path::PathBuf;
+    let cfg = |text: FileRead| vec![(PathBuf::from("config.toml"), text)];
+    // Nothing set: off.
+    assert!(!level_counts_as_on(&resolve_read(None, None, &[])));
+    assert!(!level_counts_as_on(&resolve_read(None, Some("off"), &[])));
+    assert!(!level_counts_as_on(&resolve_read(None, None, &cfg(Ok("ragon_airgapped = \"off\"\n".into())))));
+    // On.
+    assert!(level_counts_as_on(&resolve_read(None, Some("on"), &[])));
+    assert!(level_counts_as_on(&resolve_read(None, None, &cfg(Ok("ragon_airgapped = \"on\"\n".into())))));
+    // Unreadable or invalid: on.
+    assert!(level_counts_as_on(&resolve_read(None, None, &cfg(Err("permission denied".into())))));
+    assert!(level_counts_as_on(&resolve_read(None, Some("maybe"), &[])));
+    assert!(level_counts_as_on(&resolve_read(Some(&Err("io".into())), Some("off"), &[])));
+}
+
+#[test]
+fn contained_sandbox_needs_the_network_off() {
+    use ragon_automations_runner::permissions::policy_is_contained;
+    use serde_json::json;
+    assert!(policy_is_contained(&json!({"type": "workspaceWrite", "networkAccess": false})));
+    assert!(policy_is_contained(&json!({"type": "readOnly"})));
+    assert!(!policy_is_contained(&json!({"type": "workspaceWrite", "networkAccess": true})));
+    assert!(!policy_is_contained(&json!({"type": "workspaceWrite"})));
+    assert!(!policy_is_contained(&json!({"type": "readOnly", "networkAccess": true})));
+    assert!(!policy_is_contained(&json!({"type": "dangerFullAccess"})));
+}
+
+#[test]
+fn the_production_air_gap_reader_refuses_invalid_or_unbounded_inputs() {
+    use ragon_automations_runner::run::{Host, SystemHost};
+    use std::ffi::OsStr;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::Duration;
+
+    const CHILD: &str = "RAGON_AUTOMATION_READER_FIXTURE";
+    if let Some(expected) = std::env::var_os(CHILD) {
+        assert_eq!(SystemHost.airgapped_on(Path::new(".")), expected == "on");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let check = |environment: Option<&OsStr>, expected: &str| {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "the_production_air_gap_reader_refuses_invalid_or_unbounded_inputs",
+        ])
+        .current_dir(dir.path())
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env(CHILD, expected);
+        if let Some(value) = environment {
+            cmd.env(ragon_airgapped::ENV_VAR, value);
+        }
+        let child = ragon_safegit::run(cmd, Duration::from_secs(3))
+            .expect("the reader must return promptly");
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+    };
+    check(None, "off");
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        check(Some(OsStr::from_bytes(&[0xff])), "on");
+    }
+    check(Some(OsStr::new(&" ".repeat(257))), "on");
+    let path = dir.path().join("dreamference.toml");
+    let mut text = String::from("ragon_airgapped = \"off\"\n#");
+    text.push_str(&" ".repeat(ragon_airgapped::AUTOMATION_CONFIG_LIMIT - text.len()));
+    std::fs::write(&path, &text).unwrap();
+    check(None, "off");
+    text.push(' ');
+    std::fs::write(&path, text).unwrap();
+    check(None, "on");
+    check(Some(OsStr::new("off")), "off");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    check(None, "on");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, [0xff]).unwrap();
+    check(None, "on");
+    std::fs::remove_file(&path).unwrap();
+    #[cfg(unix)]
+    {
+        let other = dir.path().join("other.toml");
+        std::fs::write(&other, "ragon_airgapped = \"off\"").unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        // A linked configuration is read like any other.
+        check(None, "off");
+        std::fs::write(&other, "ragon_airgapped = \"on\"").unwrap();
+        check(None, "on");
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        check(None, "on");
+        std::fs::remove_file(&path).unwrap();
+        // A link to nothing is a tier that exists and cannot be read, not an absent one:
+        // the file itself, or a folder on the way to it.
+        let missing = dir.path().join("missing");
+        std::os::unix::fs::symlink(&missing, &path).unwrap();
+        check(None, "on");
+        std::fs::remove_file(&path).unwrap();
+        check(None, "off");
+        std::os::unix::fs::symlink(&missing, dir.path().join(".config")).unwrap();
+        check(None, "on");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_reached_through_a_link_is_the_owners_and_a_second_one_is_not() {
+    use ragon_automations_runner::appserver::{candidate_sockets, is_owner_home};
+
+    const CHILD: &str = "RAGON_TEST_LINKED_HOME";
+    if let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) {
+        // The shared socket is in `XDG_RUNTIME_DIR`, which this process was started with.
+        let shared = dir.join("run/ragon/app-server.sock");
+        assert_eq!(candidate_sockets(&dir.join("user/.ragon"), Some(&dir.join("link")), None)[0], shared);
+        assert_ne!(candidate_sockets(&dir.join("user/other"), Some(&dir.join("link")), None)[0], shared);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (home, link) = (dir.path().join("user"), dir.path().join("link"));
+    std::fs::create_dir(&home).unwrap();
+    std::os::unix::fs::symlink(&home, &link).unwrap();
+    // Before the first start `.ragon` is not there, afterwards it is.
+    for made in [false, true] {
+        if made {
+            std::fs::create_dir_all(home.join(".ragon/users/7")).unwrap();
+        }
+        assert!(is_owner_home(&home.join(".ragon"), &link), "made: {made}");
+        assert!(is_owner_home(&link.join(".ragon"), &home), "made: {made}");
+        assert!(!is_owner_home(&home.join(".ragon/users/7"), &link), "made: {made}");
+        assert!(!is_owner_home(&home.join("other"), &link), "made: {made}");
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_home_reached_through_a_link_is_the_owners_and_a_second_one_is_not"])
+        .env(CHILD, dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path().join("run"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn candidate_sockets_never_share_the_owner_socket_with_a_second_home() {
+    use ragon_automations_runner::appserver::candidate_sockets;
+
+    let home = Path::new("/tmp/test-home");
+    let owner_codex = home.join(".ragon");
+    let other_codex = home.join(".local/share/dreamference/users/7");
+
+    let other_sockets = candidate_sockets(&other_codex, Some(home), None);
+    assert_eq!(
+        other_sockets,
+        vec![
+            other_codex.join("web/run/app-server.sock"),
+            other_codex.join("app-server-control/app-server-control.sock"),
+        ]
+    );
+    let explicit = candidate_sockets(&owner_codex, Some(home), Some(Path::new("/tmp/custom.sock")));
+    assert_eq!(explicit, vec![PathBuf::from("/tmp/custom.sock")]);
+}
+
+#[test]
+fn the_production_air_gap_reader_reads_the_chats_own_level() {
+    use ragon_automations_runner::run::{Host, SystemHost};
+    use std::path::Path;
+    use std::process::Command;
+
+    const CHILD: &str = "RAGON_AUTOMATION_CHAT_READER_FIXTURE";
+    if let Some(expected) = std::env::var_os(CHILD) {
+        assert_eq!(SystemHost.airgapped_in_thread("thr-x", Path::new(".")), expected == "on");
+        // The folder's own answer never looks at a chat.
+        assert!(!SystemHost.airgapped_on(Path::new(".")));
+        return;
+    }
+    // (the chat's level file, the environment, what the turn runs at)
+    for (level, environment, expected) in [
+        (Some("on"), None, "on"),
+        (Some("on"), Some("off"), "on"),
+        (Some("not a level"), None, "on"),
+        (Some(""), None, "on"),
+        (Some("off"), None, "off"),
+        (None, None, "off"),
+        (None, Some("off"), "off"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-home");
+        let file = home.join(ragon_airgapped::SESSION_DIR).join("thr-x");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        if let Some(level) = level {
+            std::fs::write(&file, level).unwrap();
+        }
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "the_production_air_gap_reader_reads_the_chats_own_level"])
+            .current_dir(dir.path())
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("CODEX_HOME", &home)
+            .env(CHILD, expected);
+        if let Some(value) = environment {
+            cmd.env(ragon_airgapped::ENV_VAR, value);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{level:?} {environment:?}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
 }

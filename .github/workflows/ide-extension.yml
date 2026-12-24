@@ -22,7 +22,9 @@ on:
       - "ide/vscode/**"
       - "desktop/shared/**"
       - "desktop/electron/src/**"
-      - "desktop/ui/src/account.ts"
+      # The panel is built from it (scripts/panel.mjs).
+      - "desktop/ui/**"
+      - "ragon-rs/web/static/design.css"
       - "ragon-rs/web/policy.json"
       - "ragon-rs/web/vectors/**"
       - ".github/workflows/ide-extension.yml"
@@ -32,7 +34,9 @@ on:
       - "ide/vscode/**"
       - "desktop/shared/**"
       - "desktop/electron/src/**"
-      - "desktop/ui/src/account.ts"
+      # The panel is built from it (scripts/panel.mjs).
+      - "desktop/ui/**"
+      - "ragon-rs/web/static/design.css"
       - "ragon-rs/web/policy.json"
       - "ragon-rs/web/vectors/**"
       - ".github/workflows/ide-extension.yml"
@@ -79,6 +83,12 @@ permissions:
   contents: read
   actions: read
 
+# One push run per branch at a time; the newest waits. A manual run and a call from the release
+# (which sees the caller's name and ref) have their own group, so no push can replace them.
+concurrency:
+  group: ide-extension-${{ github.workflow == 'IDE extension' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.workflow == 'IDE extension' && github.event_name == 'pull_request' }}
+
 jobs:
   vsix:
     if: ${{ !inputs.publish }}
@@ -96,6 +106,9 @@ jobs:
           node-version: "24"
       # Dev tools only (the bundle test refuses a runtime package); no install scripts run.
       - run: npm ci --ignore-scripts
+      # The panel in the package is built from desktop/ui; packaging fails without it.
+      - run: npm ci --ignore-scripts
+        working-directory: desktop/ui
       - name: Typecheck
         run: npm run typecheck
       # Packs ragon-vscode-<version>.vsix and runs the whole suite against the packed archive.

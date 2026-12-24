@@ -18,6 +18,8 @@ import { expect, test } from "vitest";
 import { checkCompat, PROTOCOL } from "../src/compat";
 import { extensionReleaseVersion } from "../src/session";
 import { contentSecurityPolicy, webviewHtml } from "../src/webview";
+import { panelProblems } from "../scripts/panel.mjs";
+import { panelNetworkCode } from "./panel-network";
 
 const ROOT = join(__dirname, "..");
 
@@ -33,6 +35,16 @@ const URL_ALLOWLIST: ReadonlySet<string> = new Set([
   "http://schemas.openxmlformats.org/package/2006/content-types",
   "http://schemas.microsoft.com/developer/vsx-schema/2011",
   "http://schemas.microsoft.com/developer/vsx-schema-design/2011",
+]);
+
+/** The minified desktop/ui panel, in the tree or in the archive: built by scripts/panel.mjs, never a tracked file. */
+const PANEL = /^(?:extension\/)?media\/main\.js$/;
+
+/** XML namespace names React compares elements against, allowed in the panel alone. They are names, never addresses it opens. */
+const PANEL_NAMESPACES: ReadonlySet<string> = new Set([
+  "http://www.w3.org/1998/Math/MathML",
+  "http://www.w3.org/1999/xlink",
+  "http://www.w3.org/XML/1998/namespace",
 ]);
 
 /** Runtime dependencies allowed in the manifest: none. The extension bundles only its own code. */
@@ -678,7 +690,7 @@ export function foreignUrls(entries: Entry[]): string[] {
     for (const source of decodedCandidates(name, text)) {
       for (const match of source.matchAll(URL_PATTERN)) {
         const url = match[0].replace(/[.:]+$/, "");
-        if (!URL_ALLOWLIST.has(url) && !seen.has(url)) {
+        if (!URL_ALLOWLIST.has(url) && !(PANEL.test(name) && PANEL_NAMESPACES.has(match[0])) && !seen.has(url)) {
           seen.add(url);
           found.push(`${name}: ${url}`);
         }
@@ -705,6 +717,7 @@ function isAllowedSpecifier(name: string, specifier: string): boolean {
 
 /** Every import outside the allowlist and every network API in a file, over its lexical tokens. */
 export function networkCode(name: string, text: string): string[] {
+  if (PANEL.test(name)) return panelNetworkCode(name, text);
   // The guess between a regex and a division after `)` or `}` cannot be settled lexically, so the
   // code is read both ways and every finding of either reading counts.
   return [...new Set([false, true].flatMap((regexAfterClose) => networkCodeOf(name, text, regexAfterClose)))];
@@ -885,6 +898,25 @@ test.skipIf(!liveVsix && !vsixRequired())(
   () => {
     const vsix = requirePackedVsix(readdirSync(ROOT), process.env);
     auditPackedVsix(readFileSync(vsix));
+    const packed = new Map(zipEntries(readFileSync(vsix)).map((entry) => [entry.name, entry.text]));
+    expect(panelProblems((name) => packed.get(`extension/media/${name}`))).toEqual([]);
+  },
+  60_000, // unpacks and reads the whole package: over 5 seconds on a busy machine
+);
+
+test.skipIf(!process.env.RAGON_VERSION || !process.env.RAGON_PACKAGED_RELEASE)(
+  "a release VSIX reserves distinct store versions for its stable patch releases",
+  () => {
+    const vsix = requirePackedVsix(readdirSync(ROOT), process.env);
+    const archive = zipEntries(readFileSync(vsix));
+    const [release, prerelease] = process.env.RAGON_PACKAGED_RELEASE!.split("-");
+    const [major, minor, train, revision] = release.split(".");
+    const slot = revision === undefined ? 0 : Number(revision) + 1;
+    const storePatch = (Number(train) + 1) * 1000 + slot;
+    const expected = `${major}.${minor}.${storePatch}${prerelease ? `-${prerelease}` : ""}`;
+    expect(packedManifest(archive).version).toBe(expected);
+    const identity = archive.find((entry) => entry.name === "extension.vsixmanifest")?.text;
+    expect(identity?.match(/<Identity\b[^>]*\bVersion="([^"]+)"/)?.[1]).toBe(expected);
   },
 );
 
@@ -900,12 +932,13 @@ test.skipIf(packagedRelease === undefined)("the packaged release drives the sess
     if (metadata) writeFileSync(join(unpacked, "dist", "release-version.txt"), metadata.text);
     const own = extensionReleaseVersion(unpacked, manifestVersion);
     expect(own).toBe(packagedRelease);
-    const hotfix = /^(\d+\.\d+\.\d+)\.\d+(-.*)?$/.exec(packagedRelease ?? "");
+    const hotfix = /^(\d+\.\d+\.\d+)\.(\d+)(-.*)?$/.exec(packagedRelease ?? "");
     if (hotfix) {
-      expect(manifestVersion).toBe(hotfix[1] + (hotfix[2] ?? ""));
       const range = { ...PROTOCOL, own: own! };
       expect(checkCompat(`ragon ${packagedRelease}`, range)).toEqual({ level: "ok", message: null });
-      expect(checkCompat(`ragon ${manifestVersion}`, range).level).toBe("warn");
+      const unpatchedRelease = hotfix[1] + (hotfix[3] ?? "");
+      const level = Number(hotfix[2]) === 0 ? "ok" : "warn";
+      expect(checkCompat(`ragon ${unpatchedRelease}`, range).level).toBe(level);
     }
   } finally {
     rmSync(unpacked, { recursive: true, force: true });
@@ -1147,6 +1180,89 @@ test("the network code check catches what it is for, including comment-separated
   expect(networkCode("src/ipc.ts", 'import * as net from "node:net";')).toEqual([]);
   expect(networkCode("src/ok.ts", 'const m = await import("vscode"); const n = require("node:path");')).toEqual([]);
   expect(networkCode("src/ok.ts", 'import * as vscode from "vscode"; import { a } from "./a";')).toEqual([]);
+});
+
+test("the panel's reader catches every way to the network, by name, through an alias and by a computed name", () => {
+  const cases = [
+    'fetch("https://x.invalid")',
+    'window["fetch"]("https://x.invalid")',
+    'const g = globalThis; g.fetch("https://x.invalid")',
+    "const g = globalThis; const f = g.fetch; f(u)",
+    "const { fetch: f } = window; f(u)",
+    "const { fetch } = window; fetch(u)",
+    'const { ["fe" + "tch"]: f } = window; f(u)',
+    "new XMLHttpRequest()",
+    'new WebSocket("wss://x.invalid")',
+    'new EventSource("https://x.invalid")',
+    'navigator.sendBeacon("https://x.invalid", d)',
+    'const n = navigator; n["sendBeacon"](u, d)',
+    'import("https://x.invalid/a.js")',
+    'import x from "https://x.invalid/a.js"; x()',
+    'new Worker("https://x.invalid/w.js")',
+    "new window.SharedWorker(u)",
+    "navigator.serviceWorker.register(u)",
+    "importScripts(u)",
+    'require("node:https")',
+    'eval("1")',
+    'new Function("return 1")()',
+    'fe\\u0074ch("https://x.invalid")',
+    // What the tree cannot tell fails too.
+    "window[name](u)",
+    'window["fe" + "tch"](u)',
+    "const g = document.defaultView || window; g[name](u)",
+    "let k = `fe`; k += `tch`; self[k](u)",
+    "const where = () => window; where()[name](u)",
+    "((w, n) => w[n](u))(window, name)",
+    "function go(w, n) { return w[n](u); } go(globalThis, name)",
+    "Reflect.get(window, name)(u)",
+    "this[name](u)",
+    "let k = name; const g = window; for (k = 0; k < 2; k++) {} g[k](u)",
+    "let k = 0; const g = window; for (k = 0; k < 2; k++) { k = name; g[k](u); }",
+    "const u = `",
+  ];
+  for (const text of cases) {
+    expect(networkCode("media/main.js", text), text).not.toEqual([]);
+    expect(networkCode("extension/media/main.js", text), text).not.toEqual([]);
+  }
+  // What React and the panel do write.
+  for (const text of [
+    "for (let i = 0; i < window.frames.length; i++) { const f = [window][i]; f.focus(); }",
+    'const key = "__reactFiber$" + Math.random(); const at = document.defaultView || window; at[key] = 1;',
+    "let k = name; let g = window; g = list; for (k = 0; k < g.length; k++) use(g[k]);",
+    'const words = { fetch: "Fetch a page", from: "?" }; show(words.from);',
+    'if ("TextEvent" in window) window.addEventListener("focus", f);',
+    "const r = (a + b) / 2; const s = /[\"'`]/.test(q) ? `from` : 'import';",
+  ]) expect(networkCode("media/main.js", text), text).toEqual([]);
+  // The reader is the panel's alone, and so are React's namespace names, each as a whole.
+  expect(networkCode("media/other.js", "const m = require;")).not.toEqual([]);
+  const xlink = 'const n = "http://www.w3.org/1999/xlink";';
+  expect(foreignUrls([{ name: "media/main.js", text: xlink }])).toEqual([]);
+  for (const [name, text] of [
+    ["media/preload.js", xlink],
+    ["dist/extension.js", xlink],
+    ["media/main.js", 'const n = "http://www.w3.org/1999/xlink/x";'],
+    ["media/main.js", 'const n = "http://www.w3.org/1999/xlink.";'],
+    ["media/main.js", 'const n = "http://www.w3.org/1998/Math/MathML:";'],
+    ["media/main.js", 'const n = "https://github.com/markedjs/marked.git";'],
+    ["media/main.js", 'const n = "https://react.dev/errors/";'],
+    ["media/main.js", 'const n = "http://" + host;'],
+  ]) expect(foreignUrls([{ name, text }]), `${name}: ${text}`).not.toEqual([]);
+});
+
+test("a panel that is missing, the old placeholder or without its fonts is named", () => {
+  const whole: Record<string, string> = {
+    "main.js": `${"x;".repeat(150_000)}document.getElementById("root")`,
+    "main.css": `${"a{b:c}".repeat(5_000)}@font-face{src:url(./fonts/inter.woff2)}`,
+    "fonts/inter.woff2": "font",
+  };
+  const problems = (changes: Record<string, string | undefined>) => panelProblems((name) => ({ ...whole, ...changes })[name]);
+  expect(problems({})).toEqual([]);
+  expect(problems({ "main.js": undefined })).toEqual(["media/main.js is missing"]);
+  expect(problems({ "main.js": "/* The panel's bundle goes here. */" })[0]).toMatch(/is not the panel/);
+  expect(problems({ "main.js": "x;".repeat(150_000) })[0]).toMatch(/#root/);
+  expect(problems({ "main.css": "/* The panel's styles go here. */" })[0]).toMatch(/is not the panel's/);
+  expect(problems({ "fonts/inter.woff2": undefined })).toEqual(["media/fonts/inter.woff2 is missing"]);
+  expect(problems({ "main.css": whole["main.css"].replace("./fonts/inter.woff2", "data:font/woff2;base64,AA") })[0]).toMatch(/may not load/);
 });
 
 test("the webview's policy has no connect-src and loads only from the extension", () => {

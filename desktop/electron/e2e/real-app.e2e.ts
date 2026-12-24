@@ -13,16 +13,16 @@
 //                        so the sandbox is the one the user's install has.
 // Sign-in and Admin mode stay with the gate's specs (gate-signin.e2e.ts, node-pieces.e2e.ts), which run
 // the same packaged app against a real node; this build has no accounts service to sign in to.
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { closeDriven, launchOverCdp, stopApp, type DrivenApp } from "./debug-port";
+import { appVersionLine, closeDriven, launchOverCdp, stopApp, type DrivenApp } from "./debug-port";
 import { binName, homeEnv, readConfigFromRealAppServer, writeBin } from "./node-bin";
-import { startStub, type Stub } from "./real-stub";
+import { startStub, userTexts, type Stub } from "./real-stub";
 
 const out = path.join(__dirname, "..", "out");
 /** The packaged executable: RAGON_GATE_APP, else the Linux build `npm run package` left. */
@@ -375,6 +375,9 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
   });
 });
 
+const languagePicker = (page: Page) =>
+  page.locator(".settings-page select").filter({ has: page.locator('option[value="pt"]') });
+
 test.describe("packaged desktop languages", () => {
   let app: DrivenApp | null = null;
   let stub: Stub;
@@ -426,7 +429,8 @@ test.describe("packaged desktop languages", () => {
     const work = await openWork(running);
     await expect(work.locator(".new-thread-button")).toHaveText("New chat");
     await appearance(page);
-    const languages = page.locator(".settings-page select").first();
+    const languages = languagePicker(page);
+    await expect(languages).toHaveCount(1);
     await expect(languages.locator("option")).toHaveCount(21, { timeout: 5_000 });
     expect(await languages.locator("option").evaluateAll(options =>
       options.slice(0, 3).map(option => (option as HTMLOptionElement).value))).toEqual(["", "en", "pt"]);
@@ -444,6 +448,231 @@ test.describe("packaged desktop languages", () => {
     await expect(work.locator(".work")).toHaveAttribute("lang", "pt");
   });
 
+  test("labels the composer of a running turn in the chosen language", async () => {
+    let finish = () => {};
+    const held = new Promise<string>(resolve => { finish = () => resolve("pong"); });
+    await stub.close();
+    stub = await startStub(() => held);
+    try {
+      const { page } = await start(true);
+      await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+      await page.reload();
+      await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+      const box = page.getByRole("textbox", { name: "Mensagem", exact: true });
+      await box.fill("ping");
+      await box.press("Enter");
+      const steer = page.locator(".composer-actions .steer");
+      const other = page.locator(".composer-actions .other-follow-up");
+      // One of the two is the button and the other the link beside it, whichever the preference picks.
+      await expect(steer).toHaveText(/^(Pôr em fila|Orientar)$/, { timeout: 60_000 });
+      await expect(other).toHaveText(/^(pôr em fila|orientar)$/);
+      await expect(steer).toHaveAttribute("title", / para uma nova linha\)$/);
+      await expect(other).toHaveAttribute("title", /^(Enviar antes para o turno em curso|Esperar antes pelo próximo turno)$/);
+      await expect(box).toHaveAttribute("placeholder", /^(Coloque em fila uma mensagem para o próximo turno…|Oriente o turno em curso…)$/);
+      expect(await page.locator(".composer-card").innerText()).not.toMatch(/\b(queue|steer)\b/i);
+      finish();
+      await expect(steer).toHaveCount(0, { timeout: 60_000 });
+    } finally {
+      finish();
+    }
+  });
+
+  test("translates the start screens of Ask and Work with their menus and tooltips", async () => {
+    const running = await start(true);
+    const { page } = running;
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+    const work = await openWork(running);
+    await expect(work.locator(".new-thread-button")).toHaveText("Nova conversa");
+
+    for (const window of [page, work]) {
+      await expect(window.locator(".sidebar-toggle")).toHaveAttribute("title", /^Ocultar barra lateral \(/);
+      await expect(window.locator(".nav-button").first()).toHaveAttribute("title", /^Voltar \(/);
+      const steps = window.getByRole("region", { name: "Primeiros passos" });
+      await expect(steps).toContainText("0 de 3");
+      await expect(steps).toContainText("Deixe o Ragon trabalhar numa pasta");
+      await expect(window.locator(".sidebar-foot")).toHaveAttribute("aria-label", "Estado do nó");
+      await window.locator(".add-button").click();
+      await expect(window.getByRole("menuitem", { name: "Arquivos e pastas" })).toBeVisible();
+      await window.keyboard.press("Escape");
+      await window.locator(".model-chip").click();
+      await expect(window.getByRole("menu", { name: "Modelo e esforço" })).toContainText("Selecionar modelo");
+      await window.keyboard.press("Escape");
+    }
+
+    await expect(page.locator(".quick-ask")).toHaveAttribute("title", /^Perguntar sem guardar a conversa \(/);
+    await expect(work.locator(".new-tab > button")).toHaveAttribute("title", "Nova aba");
+    await expect(work.locator(".quick-ask")).toHaveAttribute("title", /^Pergunta rápida \(/);
+    await work.locator(".project-chip").click();
+    await expect(work.getByRole("searchbox", { name: "Pesquisar projetos" })).toBeVisible();
+    await expect(work.getByRole("menuitem", { name: "Novo projeto" })).toBeVisible();
+    await work.keyboard.press("Escape");
+    await expect(work.locator(".project-chip")).toHaveText("Escolher projeto");
+    await work.locator(".location-chip").click();
+    await expect(work.getByRole("menu", { name: "Trabalhar em" })).toContainText("Este computador");
+    await work.keyboard.press("Escape");
+    await expect(work.locator(".permission-chip")).toHaveText("Pedir aprovação");
+    await work.locator(".permission-chip").click();
+    const permissions = work.getByRole("menu", { name: "Alterar permissões" });
+    await expect(permissions).toContainText("O que o agente pode fazer?");
+    await expect(permissions.getByRole("menuitemradio")).toHaveText([/^Pedir aprovação/, /^Acesso total/, /^Somente leitura/]);
+    await work.keyboard.press("Escape");
+
+    const english = /Hide sidebar|First steps|Choose project|Ask for approval|Add files|Quick question|Node status|Model and effort|Change permissions/;
+    for (const window of [page, work]) {
+      const shown = await window.locator("body").evaluate((body) => (body as HTMLElement).innerText + [...body.querySelectorAll("[title], [aria-label]")].map((node) => `\n${node.getAttribute("title")}\n${node.getAttribute("aria-label")}`).join(""));
+      expect(shown).not.toMatch(english);
+    }
+  });
+
+  test("translates every Settings page and the avatar menu", async () => {
+    const { page } = await start(true);
+    const read = async () => {
+      await page.locator(".avatar-button").click();
+      const items = page.locator('[role="menu"] [role="menuitem"]');
+      await items.and(page.locator("[aria-haspopup]")).click();
+      const menu = await items.allInnerTexts();
+      await items.filter({ hasText: /^(Settings|Configurações)/ }).click();
+      const entries = page.locator(".settings-nav button");
+      await expect(entries).not.toHaveCount(0);
+      const pages: string[][] = [menu.map(text => text.trim())];
+      for (let index = 0; index < await entries.count(); index++) {
+        // An event, not a click: in a hidden window each click waits two seconds for its frames.
+        await entries.nth(index).dispatchEvent("click");
+        await expect(entries.nth(index)).toHaveAttribute("aria-current", "page");
+        await expect(page.locator(".settings-page h2, .settings-page h3").first()).toBeVisible();
+        pages.push((await page.locator(".settings-view").innerText()).split("\n").map(text => text.trim()));
+      }
+      return pages;
+    };
+    const english = await read();
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+    const portuguese = await read();
+    expect(portuguese).toHaveLength(english.length);
+    expect(portuguese[0]).toEqual(expect.arrayContaining(["Ajuda", "Guia do usuário"]));
+    // Sentences cannot be the same in both; single words and names (Git, Hooks, a font) can.
+    portuguese.forEach((texts, index) => {
+      const before = new Set(english[index].filter(text => text.split(" ").length > 3));
+      expect(texts.filter(text => before.has(text)), `page ${index}`).toEqual([]);
+    });
+    expect(portuguese.flat()).toEqual(expect.arrayContaining(["Voz", "Programação", "Árvores de trabalho"]));
+  });
+
+  test("translates the command menu, the menu names, dictation and the answers of /status, /advisor and /airgapped", async () => {
+    const { page } = await start(true);
+    // A recording needs a microphone: this one is a silent stream of the page's own.
+    await page.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+    });
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+
+    if (process.platform !== "darwin") {
+      await expect(page.getByRole("menubar", { name: "Menu da aplicação" }).getByRole("menuitem")).toHaveText(["Arquivo", "Editar", "Exibir", "Ajuda"]);
+    }
+    await expect(page.locator(".airgap-mark")).toHaveText("Isolado da rede");
+    await expect(page.locator(".advisor-line")).toHaveText(/^Conselheiro: (desligado|ligado|desconhecido)/);
+
+    await page.keyboard.press("ControlOrMeta+K");
+    const palette = page.getByRole("dialog", { name: "Menu de comandos" });
+    await expect(palette.getByPlaceholder("Digite um comando, uma conversa ou um projeto")).toBeFocused();
+    await expect(palette.locator(".command-label").first()).toHaveText("Abrir uma nova janela");
+    const rows = await palette.locator("li").evaluateAll((items) => items.map((item) => ["kind", "command-label", "command-detail"].map((name) => item.querySelector(`.${name}`)?.textContent ?? "")));
+    expect(rows.length).toBe(60);
+    expect(rows.flat().filter((text) => /^(Command|Chats?|Project|Settings|General|Input|Workspace)$|^(Open|Go|Toggle|Show|Close|Copy|Find|Switch|Focus|Make|Start|Mark) /.test(text))).toEqual([]);
+    await palette.getByRole("textbox").fill("barra lateral");
+    await expect(palette.locator(".command-label")).toHaveText(["Mostrar ou ocultar a barra lateral"]);
+    await page.keyboard.press("Escape");
+
+    const mic = page.locator(".icon.mic");
+    await mic.click();
+    await expect(mic).toHaveAttribute("title", "Parar e escrever o que você disse");
+    await expect(mic).toHaveAttribute("aria-label", "Parar de ditar");
+    await mic.click();
+    await expect(mic).toHaveAttribute("aria-label", "Ditar", { timeout: 60_000 });
+
+    const box = page.getByRole("textbox", { name: "Mensagem", exact: true });
+    const answer = async (command: string, title: string) => {
+      await box.fill(command);
+      await box.press("Enter");
+      const panel = page.getByRole("region", { name: title, exact: true });
+      await expect(panel).toBeVisible({ timeout: 30_000 });
+      const text = await panel.innerText();
+      await panel.getByRole("button", { name: "Fechar" }).click();
+      await expect(panel).toHaveCount(0);
+      return text;
+    };
+    const status = await answer("/status", "Estado");
+    for (const label of ["Modelo", "Permissões", "Pasta", "Isolamento da rede", "Conselheiro", "Contexto", "nenhum turno ainda", "Mensagens seguintes", "Conversa"]) expect(status).toContain(label);
+    expect(status).not.toMatch(/Permissions|Folder|Follow-ups|none yet|no turn yet|unknown/);
+    expect(await answer("/advisor", "Conselheiro")).toContain("Pergunte algo: /advisor <question>. Conselheiro: ");
+    expect(await answer("/airgapped", "Isolamento da rede")).toMatch(/O isolamento da rede está (on|off) \(/);
+  });
+
+  test("gives the place and the refused permission in the chosen language", async () => {
+    test.setTimeout(120_000);
+    const running = await start(true);
+    const { page } = running;
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+    const box = page.getByRole("textbox", { name: "Mensagem", exact: true });
+    await box.fill("/airgapped default on");
+    await box.press("Enter");
+    await expect(page.getByRole("region", { name: "Isolamento da rede", exact: true })).toBeVisible({ timeout: 30_000 });
+    const work = await openWork(running);
+    await expect(work.locator(".new-thread-button")).toHaveText("Nova conversa");
+    // A worktree is offered only in a Git project: the folder the app proposes is made one.
+    const folder = path.join(fs.realpathSync(running.home), "Documents", "Ragon");
+    fs.mkdirSync(folder, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: folder });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "start"], { cwd: folder });
+    await work.locator(".project-chip").click();
+    await work.getByRole("menuitem", { name: "Nova tarefa numa pasta…" }).click();
+    await work.getByRole("dialog").getByRole("button", { name: /^Use / }).click();
+    await work.locator(".location-chip").click();
+    await work.getByRole("menuitemradio", { name: "Árvore de trabalho" }).click();
+    await expect(work.locator(".location-chip")).toHaveText("Árvore de trabalho");
+    await work.locator(".permission-chip").click();
+    const refused = work.getByRole("menuitemradio", { name: /^Acesso total/ });
+    await expect(refused).toBeDisabled({ timeout: 30_000 });
+    await expect(refused).toContainText("o isolamento da rede está ligado, e o Acesso total executa comandos sem a proteção que lhes retira a rede");
+  });
+
+  /** Every word of the Keyboard shortcuts page: its text, and the names and hints of its buttons. */
+  async function shortcutsPage(page: DrivenApp["page"], name: string) {
+    const row = page.locator(".settings-nav").getByRole("button", { name, exact: true });
+    await expect(row).toBeVisible();
+    await row.click();
+    const main = page.locator("main.settings-page");
+    await expect(main.locator("h3")).toHaveText(name);
+    return main.evaluate((body) => (body as HTMLElement).innerText + [...body.querySelectorAll("[title], [aria-label], [placeholder]")]
+      .map((node) => ["title", "aria-label", "placeholder"].map((attribute) => `\n${node.getAttribute(attribute) ?? ""}`).join("")).join(""));
+  }
+
+  test("translates Settings › Keyboard shortcuts with its search and its refusal", async () => {
+    const { page } = await start(true);
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+    await page.locator(".avatar-button").click();
+    await page.locator(".avatar-menu").getByRole("menuitem").first().click();
+    const shown = await shortcutsPage(page, "Atalhos de teclado");
+    for (const words of ["Mostra ou oculta a lista de conversas.", "Limpar o terminal — terminal", "Pesquisar atalhos", "Gravar teclas", "Adicionar uma tecla"]) expect(shown).toContain(words);
+    expect(shown).not.toMatch(/\b(Search|Record|Reset|Edit|Delete|Shows|Opens|Moves|Copies|Goes|chat|composer|approval|preview)\b/);
+    const main = page.locator("main.settings-page");
+    await main.getByRole("searchbox", { name: "Pesquisar atalhos" }).fill("barra lateral");
+    await expect(main.locator(".setting-title")).toHaveText(["Mostrar ou ocultar a barra lateral"]);
+    await main.getByRole("button", { name: "Adicionar uma tecla" }).click();
+    await expect(main.locator(".key-line .recording")).toHaveText("Pressione as novas teclas…");
+    await page.keyboard.press("ControlOrMeta+Shift+KeyV");
+    await expect(main.locator(".notice")).toHaveText(/^\S+ já está em uso: Ditar$/);
+  });
+
   test("keeps English and hides the picker with the switch omitted", async () => {
     const running = await start(false);
     const { page } = running;
@@ -452,8 +681,170 @@ test.describe("packaged desktop languages", () => {
     await page.reload();
     await expect(page.locator(".new-question")).toHaveText("New question");
     await appearance(page);
-    await expect(page.locator(".settings-page select")).toHaveCount(0);
+    // The page is drawn, and none of its lists (the two fonts have one each) offers a language.
+    await expect(page.locator(".settings-page select").first()).toBeVisible();
+    await expect(languagePicker(page)).toHaveCount(0);
+    const shortcuts = await shortcutsPage(page, "Keyboard shortcuts");
+    for (const words of ["Toggle sidebar", "Shows or hides the list of chats.", "Clear terminal — terminal", "Search shortcuts", "Record keys"]) expect(shortcuts).toContain(words);
     const work = await openWork(running);
     await expect(work.locator(".new-thread-button")).toHaveText("New chat");
+  });
+});
+
+const approvalReviewSwitch = (enabled: boolean) => async () => {
+  test.setTimeout(240_000);
+  const safeCommand = process.platform === "win32" ? "Get-Location" : "pwd";
+  const rationale = "This command only reports the working directory.";
+  const reviewRequests: string[] = [];
+  let requestNumber = 0;
+  let nextCommand: string | null = safeCommand;
+  let asked = "";
+  const responder = await startStub((body) => {
+    const id = `approval-fixture-${++requestNumber}`;
+    const input = JSON.stringify(body.input ?? []);
+    const message = (text: string) => ({
+      type: "message", id, role: "assistant", content: [{ type: "output_text", text }],
+    });
+    if ([body.instructions, body.text].some((value) => JSON.stringify(value)?.includes("risk_level"))) {
+      reviewRequests.push(input);
+      return message(JSON.stringify({ risk_level: "low", user_authorization: "high", outcome: "allow", rationale }));
+    }
+    // Only the turn of this chat takes the command: the app's memory agent asks the same model on its own,
+    // in its own folder and never with an approval, and can come first.
+    const command = userTexts(body).at(-1) === asked ? nextCommand : null;
+    if (!command) return message("The command turn finished.");
+    nextCommand = null;
+    const tools = body.tools as { name?: string }[] | undefined;
+    const unified = tools?.some((tool) => tool.name === "exec_command");
+    return {
+      type: "function_call", id, call_id: id,
+      name: unified ? "exec_command" : "shell_command",
+      arguments: JSON.stringify({
+        [unified ? "cmd" : "command"]: command,
+        ...(command !== safeCommand ? { sandbox_permissions: "require_escalated", justification: "The fixture requests execution outside the sandbox." } : {}),
+      }),
+    };
+  });
+  let launched: DrivenApp | null = null;
+  try {
+    expect(exe, "no packaged app: run npm run package first").not.toBeNull();
+    launched = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: responder.url, RAGON_HIDDEN: "1" }, 90_000, (home) => {
+      const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
+      fs.mkdirSync(prefs, { recursive: true });
+      fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
+      const ragon = path.join(home, ".ragon");
+      fs.mkdirSync(path.join(ragon, "rules"), { recursive: true });
+      fs.writeFileSync(path.join(ragon, "config.toml"), `[features]
+approve_for_me = ${enabled}
+code_mode = false
+`);
+      fs.writeFileSync(path.join(ragon, "rules", "default.rules"), `prefix_rule(pattern=[${JSON.stringify(safeCommand)}], decision="prompt", justification="The fixture asks before inspecting the folder.")
+`);
+    }, (home) => ["--work", "--cwd", home]);
+    const { page } = launched;
+    const permissions = page.getByRole("button", { name: /^Change permissions/ });
+    await permissions.click();
+    const auto = page.getByRole("menuitemradio", { name: /^Approve for me/ });
+    if (enabled) {
+      await expect(auto).toBeEnabled();
+      await auto.click();
+    } else {
+      await expect(page.getByRole("menuitemradio", { name: /^Ask for approval/ })).toBeVisible();
+      await expect(auto).toHaveCount(0);
+      await page.keyboard.press("Escape");
+    }
+    const composer = page.getByRole("textbox", { name: "Message", exact: true });
+    const send = async (prompt: string) => {
+      asked = prompt;
+      await composer.fill(prompt);
+      await page.keyboard.press("Enter");
+    };
+    // The card in the chat. (`data-approval-requested` on the page only says that a notification opened this window.)
+    const approval = page.locator(".approval").filter({ hasText: "Run this command?" });
+    await send("Report the fixture's working directory.");
+    if (!enabled) {
+      await expect(approval).toBeVisible({ timeout: 60_000 });
+      await expect(approval.locator("pre")).toContainText(safeCommand);
+      await expect(approval.getByRole("button", { name: "Allow once" })).toBeEnabled();
+      expect(reviewRequests).toHaveLength(0);
+      return;
+    }
+    await expect(page.getByRole("status").filter({ hasText: rationale })).toContainText(/approved.*low risk/i, { timeout: 60_000 });
+    await expect(page.getByText("The command turn finished.", { exact: true })).toBeVisible();
+    await expect(approval).toHaveCount(0);
+    expect(reviewRequests).toHaveLength(1);
+    expect(responder.requests.some((body) => (body.input as { type: string; output?: unknown }[] | undefined)?.some((item) =>
+      item.type === "function_call_output" && JSON.stringify(item.output).includes(path.basename(launched!.home))))).toBe(true);
+    nextCommand = process.platform === "win32" ? "Write-Output approval-fixture" : "echo approval-fixture";
+    await send("Request the fixture command with elevated permissions.");
+    await expect(approval).toBeVisible({ timeout: 60_000 });
+    await expect(approval.locator("pre")).toContainText("approval-fixture");
+    await expect(approval.getByText("The fixture requests execution outside the sandbox.")).toBeVisible();
+    expect(reviewRequests).toHaveLength(1);
+  } finally {
+    await closeDriven(launched);
+    await responder.close();
+  }
+};
+test("packaged approval review switch off", approvalReviewSwitch(false));
+test("packaged approval review switch on", approvalReviewSwitch(true));
+
+test.describe("desktop update notice", () => {
+  const available = "999.0.0";
+  const versionPath = "/ragon/v1/version";
+  let node: Stub | undefined;
+  let app: DrivenApp | null = null;
+
+  test.afterEach(async () => {
+    await closeDriven(app);
+    app = null;
+    await node?.close();
+    node = undefined;
+  });
+
+  async function launch(version: string, enabled?: boolean, executable = exe!) {
+    node = await startStub("pong", "ci", version);
+    app = await launchOverCdp(executable, { DREAMFERENCE_VLLM_HOST: node.url, RAGON_HIDDEN: "1" }, 60_000, (home) => {
+      const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
+      const config = path.join(home, ".ragon");
+      fs.mkdirSync(prefs, { recursive: true });
+      fs.mkdirSync(config, { recursive: true });
+      fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
+      if (enabled !== undefined) {
+        fs.writeFileSync(path.join(config, "config.toml"), `[features]\ndesktop_update_notice = ${enabled}\n`);
+      }
+    });
+    await expect(app.page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 60_000 });
+    return app.page;
+  }
+
+  test("asks the selected node and offers the update command when enabled", async () => {
+    const page = await launch(available, true);
+    await expect(page.getByText(`Ragon ${available} is available.`, { exact: false })).toBeVisible({ timeout: 10_000 });
+    expect(node?.versionRequests).toEqual([versionPath]);
+    const action = page.getByRole("button", { name: "Copy update command" });
+    await expect(action).toHaveCount(1);
+    await action.click();
+    await expect(page.getByText("Update command copied.")).toBeVisible();
+  });
+
+  async function expectQuiet(enabled?: boolean): Promise<void> {
+    const page = await launch(available, enabled);
+    expect(node?.versionRequests).toEqual([]);
+    await expect(page.getByRole("button", { name: "Copy update command" })).toHaveCount(0);
+  }
+
+  test("stays quiet with the switch unset", () => expectQuiet());
+  test("stays quiet with the switch off", () => expectQuiet(false));
+
+  test("clears the notice when the installed app reaches the node version", async () => {
+    // When supplied, this is a second package with the same code and a newer version stamp.
+    const updated = process.env.RAGON_UPDATED_GATE_APP;
+    const executable = updated ?? exe!;
+    const version = appVersionLine(executable).replace(/^Ragon /, "");
+    if (updated) expect(appVersionLine(exe!)).not.toBe(appVersionLine(updated));
+    const page = await launch(version, true, executable);
+    expect(node?.versionRequests).toEqual([versionPath]);
+    await expect(page.getByRole("button", { name: "Copy update command" })).toHaveCount(0);
   });
 });

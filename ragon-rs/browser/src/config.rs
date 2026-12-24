@@ -23,7 +23,7 @@ pub enum ApprovalLifetime {
 
 #[derive(Default, Deserialize)]
 struct UserDocument {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_user_features")]
     features: Features,
     #[serde(default)]
     browser_use: UserConfig,
@@ -40,12 +40,21 @@ struct RequirementsDocument {
 
 #[derive(Default, Deserialize)]
 struct Features {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[serde(default, deserialize_with = "deserialize_optional_switch")]
+    browser_airgap_layers: Option<bool>,
     browser_use: Option<bool>,
+    bridge_browser: Option<bool>,
+    remote_browser_approvals: Option<bool>,
     browser_idle_close: Option<bool>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    browser_firefox: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_user_rules: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_summaries: Option<bool>,
+    #[cfg(any(windows, test))]
+    browser_attach_windows: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -137,11 +146,17 @@ impl OriginAccessTiers {
     }
 }
 
+/// Set to `1` by a chat's own settings (web/policy.json `browserThreadConfig`) on that chat's browser
+/// server: the user named `@Browser` in it while their settings have browser use off (tracker #526).
+pub const CHAT_ON_ENV: &str = "RAGON_BROWSER_CHAT_ON";
+
 /// A snapshot of the user configuration and managed requirements.
 #[derive(Default)]
 pub struct BrowserConfig {
     user: UserDocument,
     managed: RequirementsDocument,
+    /// This process serves a chat that was switched on by name ([`CHAT_ON_ENV`]).
+    chat_on: bool,
 }
 
 impl BrowserConfig {
@@ -151,17 +166,44 @@ impl BrowserConfig {
         Ok(Self {
             user: read_document(&codex_home.join("config.toml"))?,
             managed: read_document(requirements_file)?,
+            chat_on: std::env::var_os(CHAT_ON_ENV).is_some_and(|value| value == "1"),
         })
     }
 
+    /// Whether browser use is on: a managed requirement decides first, then the chat this process
+    /// serves, then the user's settings.
     pub fn enabled(&self) -> bool {
         self.managed.allow_browser_and_computer_use != Some(false)
             && self
                 .managed
                 .features
                 .browser_use
+                .or(self.chat_on.then_some(true))
                 .or(self.user.features.browser_use)
                 .unwrap_or(true)
+    }
+
+    /// Whether an unattended run may browse (BR-2): off unless configured, and requirements can forbid it.
+    pub(crate) fn bridge_browser_enabled(&self) -> bool {
+        self.user.features.bridge_browser == Some(true)
+            && self.managed.features.bridge_browser != Some(false)
+    }
+
+    /// Whether the user's own Firefox may be paired and used through the Ragon extension (BX1):
+    /// off unless configured, and requirements can forbid it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn browser_firefox_enabled(&self) -> bool {
+        self.enabled()
+            && self.managed.features.browser_firefox != Some(false)
+            && self.user.features.browser_firefox == Some(true)
+    }
+
+    /// Whether a turn sent from a phone may browse, its approvals asked on the phone (BR-8): off
+    /// unless configured, and requirements can forbid it.
+    pub fn remote_browser_approvals(&self) -> bool {
+        self.enabled()
+            && self.user.features.remote_browser_approvals == Some(true)
+            && self.managed.features.remote_browser_approvals != Some(false)
     }
 
     /// Enables the BU29 memory scope, host-safety checks and idle close.
@@ -190,6 +232,14 @@ impl BrowserConfig {
             .browser_summaries
             .or(self.user.features.browser_summaries)
             .unwrap_or(false)
+    }
+
+    /// Whether Windows may attach to a user's browser. A managed denial takes precedence.
+    #[cfg(any(windows, test))]
+    pub(crate) fn windows_attach_enabled(&self) -> bool {
+        self.enabled()
+            && self.managed.features.browser_attach_windows != Some(false)
+            && self.user.features.browser_attach_windows == Some(true)
     }
 
     pub fn allow_history_access(&self) -> bool {
@@ -288,6 +338,24 @@ impl BrowserConfig {
     }
 }
 
+/// Reads the clean browser's opt-in startup setting from the Ragon home.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn browser_airgap_layers(codex_home: &Path) -> io::Result<bool> {
+    let user: UserDocument = read_document(&codex_home.join("config.toml"))?;
+    Ok(user.features.browser_airgap_layers.unwrap_or(false))
+}
+
+/// Whether that setting is there and is no boolean, which leaves the layers off.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn browser_airgap_layers_damaged(codex_home: &Path) -> bool {
+    read_document::<toml::Table>(&codex_home.join("config.toml")).is_ok_and(|document| {
+        document
+            .get("features")
+            .and_then(|features| features.get("browser_airgap_layers"))
+            .is_some_and(|value| !value.is_bool())
+    })
+}
+
 /// The other spelling of a domain origin: the host with its one trailing dot removed, or with
 /// one added. `None` for an IP literal.
 pub(crate) fn dot_twin(origin: &str) -> Option<String> {
@@ -318,6 +386,39 @@ fn deny_wins(own: Option<Access>, twin: Option<Access>) -> Option<Access> {
     } else {
         own
     }
+}
+
+/// A switch that only adds something: a value that is no boolean counts as not set, so it does not
+/// make the whole file unreadable.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn deserialize_optional_switch<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(toml::Value::deserialize(deserializer)?.as_bool())
+}
+
+/// The switches that are off unless the user turns them on.
+const OPT_IN_SWITCHES: [&str; 5] = [
+    "browser_idle_close",
+    "browser_firefox",
+    "browser_user_rules",
+    "browser_summaries",
+    "browser_attach_windows",
+];
+
+/// The user's `[features]`: one of [`OPT_IN_SWITCHES`] that is no boolean counts as not set, so it
+/// does not make the whole file unreadable. In the requirements file such a value stays an error:
+/// there it may be a denial.
+fn deserialize_user_features<'de, D>(deserializer: D) -> Result<Features, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let mut features = toml::Table::deserialize(deserializer)?;
+    features.retain(|key, value| value.is_bool() || !OPT_IN_SWITCHES.contains(&key));
+    toml::Value::Table(features)
+        .try_into()
+        .map_err(de::Error::custom)
 }
 
 fn deserialize_origins<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
@@ -397,7 +498,7 @@ fn read_document<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> io::Res
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid browser configuration"))
 }
 
-pub(crate) fn system_requirements_file() -> PathBuf {
+pub fn system_requirements_file() -> PathBuf {
     #[cfg(windows)]
     {
         windows_program_data_dir()
@@ -410,16 +511,27 @@ pub(crate) fn system_requirements_file() -> PathBuf {
 
 #[cfg(windows)]
 fn windows_program_data_dir() -> Option<PathBuf> {
+    windows_known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
+}
+
+/// The user's `LocalAppData` folder, where browsers on Windows keep their user-data directories.
+#[cfg(windows)]
+pub(crate) fn windows_local_app_data_dir() -> Option<PathBuf> {
+    windows_known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
+}
+
+#[cfg(windows)]
+fn windows_known_folder(folder: &windows_sys::core::GUID) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
 
     let mut path = std::ptr::null_mut::<u16>();
     // SAFETY: path is a valid out pointer. The API returns a NUL-terminated
     // UTF-16 string on success and requires freeing any returned allocation.
     unsafe {
-        let result = SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, 0, &mut path);
+        let result = SHGetKnownFolderPath(folder, 0, 0, &mut path);
         if path.is_null() {
             return None;
         }
@@ -461,8 +573,31 @@ mod tests {
             let config = BrowserConfig {
                 user: toml::from_str(user).unwrap(),
                 managed: toml::from_str(managed).unwrap(),
+                chat_on: false,
             };
             assert_eq!(config.summaries_enabled(), expected, "{user:?} {managed:?}");
+        }
+    }
+
+    #[test]
+    fn a_chat_switched_on_by_name_beats_the_users_setting_and_never_a_requirement() {
+        let off = "[features]\nbrowser_use = false";
+        for (user, managed, chat_on, expected) in [
+            (off, "", false, false),
+            (off, "", true, true),
+            ("", "", true, true),
+            (off, off, true, false),
+            ("", off, true, false),
+            (off, "[feature_requirements]\nbrowser_use = false", true, false),
+            (off, "allow_browser_and_computer_use = false", true, false),
+            (off, "allow_browser_and_computer_use = false\n[features]\nbrowser_use = true", true, false),
+        ] {
+            let config = BrowserConfig {
+                user: toml::from_str(user).unwrap(),
+                managed: toml::from_str(managed).unwrap(),
+                chat_on,
+            };
+            assert_eq!(config.enabled(), expected, "{user:?} {managed:?} {chat_on}");
         }
     }
 
@@ -803,6 +938,56 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+    }
+
+    #[test]
+    fn a_quoted_opt_in_switch_counts_as_off_and_leaves_the_rest_of_the_file() {
+        let files = tempfile::tempdir().unwrap();
+        let home = files.path();
+        let user = home.join("config.toml");
+        let requirements = home.join("requirements.toml");
+        for switch in OPT_IN_SWITCHES {
+            for value in ["\"true\"", "\"false\"", "1", "[]"] {
+                let text = format!(
+                    "[features]\n{switch} = {value}\nbridge_browser = true\n[browser_use.default_origin_policy]\naccess = 'deny'\n"
+                );
+                std::fs::write(&user, &text).unwrap();
+                let config = BrowserConfig::load(home, &requirements)
+                    .unwrap_or_else(|error| panic!("{switch} = {value}: {error}"));
+                assert!(config.bridge_browser_enabled(), "{switch} = {value}");
+                let access = config.origin_policy("https://example.com").access;
+                assert_eq!(access, Some(Access::Deny), "{switch} = {value}");
+                assert!(!config.idle_close_enabled(), "{switch} = {value}");
+                assert!(!config.windows_attach_enabled(), "{switch} = {value}");
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    assert!(!config.browser_firefox_enabled(), "{switch} = {value}");
+                    assert!(!config.browser_user_rules_enabled(), "{switch} = {value}");
+                    assert!(!config.summaries_enabled(), "{switch} = {value}");
+                }
+            }
+        }
+        // What decides whether browsing is on at all is still checked.
+        std::fs::write(&user, "[features]\nbrowser_use = \"false\"\n").unwrap();
+        assert!(BrowserConfig::load(home, &requirements).is_err());
+    }
+
+    #[test]
+    fn a_quoted_switch_in_the_requirements_is_no_permission() {
+        let files = tempfile::tempdir().unwrap();
+        let home = files.path();
+        let requirements = home.join("requirements.toml");
+        std::fs::write(
+            home.join("config.toml"),
+            "[features]\nbrowser_idle_close = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &requirements,
+            "[features]\nbrowser_idle_close = \"false\"\n",
+        )
+        .unwrap();
+        assert!(BrowserConfig::load(home, &requirements).is_err());
     }
 
     #[test]

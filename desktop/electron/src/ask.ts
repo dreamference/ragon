@@ -47,9 +47,10 @@ export function canonicalRoot(root: string): string {
 }
 
 /** Creates a new, empty folder for one Ask thread. */
-export function newFolder(root: string): string {
+export function newFolder(root: string, prefix = "q"): string {
+  if (!/^[a-z]+$/.test(prefix)) throw new Error("invalid scratch folder prefix");
   privateDir(root);
-  const folder = path.join(root, `q-${randomBytes(8).toString("hex")}`);
+  const folder = path.join(root, `${prefix}-${randomBytes(8).toString("hex")}`);
   fs.mkdirSync(folder, { mode: 0o700 });
   if (process.platform !== "win32") fs.chmodSync(folder, 0o700);
   return fs.realpathSync(folder);
@@ -109,6 +110,32 @@ export function linkThread(root: string, threadId: string, folder: string): void
   else fs.symlinkSync(path.basename(folder), link);
 }
 
+/**
+ * Whether the launcher left its note that browser use is off only in the user's settings, so one
+ * thread may switch it on: `$CODEX_HOME/browser/switchable.json`, a regular file (never a link).
+ */
+export function browserSwitchableIn(home: string, pid: number | undefined): boolean {
+  if (pid === undefined) return false;
+  const dir = path.join(home, "browser");
+  const marker = path.join(dir, "switchable.json");
+  try {
+    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(marker).isFile()) return false;
+    const fd = fs.openSync(marker, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      if (!fs.fstatSync(fd).isFile()) return false;
+      const buffer = Buffer.alloc(128);
+      const size = fs.readSync(fd, buffer);
+      if (size === buffer.length) return false;
+      const note = JSON.parse(buffer.toString("utf8", 0, size)) as { pid?: number; switchable?: boolean } | null;
+      return note?.pid === pid && note.switchable === true;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 /** The policy's view of the Ask folders while one message is vetted, with the prompt composed beforehand. */
 export class MessagePrompts implements PromptSource {
   /** The folder a vetted `thread/start` created, if it created one. */
@@ -121,6 +148,8 @@ export class MessagePrompts implements PromptSource {
     private readonly airgapped = false,
     /** The desk PATH for a folder, asked of the launcher before the message was vetted (desk-path.ts). */
     private readonly deskPaths: ReadonlyMap<string, string> = new Map(),
+    /** The launcher's note says browser use is off only in the user's settings (`browserSwitchable`). */
+    private readonly browserOffBySettings = false,
   ) {}
 
   /** The PATH of a thread in `cwd` when the launcher said it is a desk folder; the window's view choice was part of that question. */
@@ -128,14 +157,23 @@ export class MessagePrompts implements PromptSource {
     return this.deskPaths.get(cwd) ?? null;
   }
 
+  /**
+   * `@Browser` may switch browser use on for one thread (BROWSER_USE §10.3) only when the launcher
+   * said that the user's own settings have it off, and the air gap is not `on`; a managed
+   * requirement or a flag never leaves the note.
+   */
+  browserSwitchable(): boolean {
+    return this.browserOffBySettings && !this.airgapped;
+  }
+
   composed(name: string): string {
     if (this.prompt && this.prompt.name === name) return this.prompt.text;
     throw new Error(`the prompt ${name} could not be composed`);
   }
 
-  newScratchFolder(): string {
+  newScratchFolder(prefix?: string): string {
     try {
-      this.created = newFolder(this.root);
+      this.created = newFolder(this.root, prefix);
     } catch (error) {
       throw new Error(`could not create an Ask folder: ${error instanceof Error ? error.message : String(error)}`);
     }

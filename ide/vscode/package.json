@@ -12,7 +12,7 @@
   "main": "./dist/extension.js",
   "activationEvents": [],
   "scripts": {
-    "build": "tsc --noEmit -p . && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --external:./ipc --alias:smol-toml=./node_modules/smol-toml --outfile=dist/extension.js && esbuild src/ipc.ts src/context.ts --platform=node --format=cjs --target=node20 --outdir=dist",
+    "build": "tsc --noEmit -p . && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --external:./ipc --alias:smol-toml=./node_modules/smol-toml --outfile=dist/extension.js && esbuild src/ipc.ts src/context.ts --platform=node --format=cjs --target=node20 --outdir=dist && node scripts/panel.mjs",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
     "package": "bash scripts/package.sh",
@@ -61,17 +61,43 @@
       },
       {
         "command": "ragon.openNativeDiff",
-        "title": "Ragon: Open native diff"
+        "title": "%ragon.openNativeDiff%"
       },
       {
         "command": "ragon.undoTurnChanges",
-        "title": "Ragon: Undo turn’s changes"
+        "title": "%ragon.undoTurnChanges%"
+      },
+      {
+        "command": "ragon.acceptDiff",
+        "title": "%ragon.acceptDiff%",
+        "category": "Ragon",
+        "icon": "$(check)"
+      },
+      {
+        "command": "ragon.declineDiff",
+        "title": "%ragon.declineDiff%",
+        "category": "Ragon",
+        "icon": "$(close)"
       }
     ],
     "menus": {
       "commandPalette": [
         { "command": "ragon.openNativeDiff", "when": "ragon.nativeDiffs" },
-        { "command": "ragon.undoTurnChanges", "when": "ragon.nativeDiffs" }
+        { "command": "ragon.undoTurnChanges", "when": "ragon.nativeDiffs" },
+        { "command": "ragon.acceptDiff", "when": "ragon.nativeDiffs && ragon.approvalPending" },
+        { "command": "ragon.declineDiff", "when": "ragon.nativeDiffs && ragon.approvalPending" }
+      ],
+      "editor/title": [
+        {
+          "command": "ragon.acceptDiff",
+          "group": "navigation@1",
+          "when": "ragon.approvalPending && resourceScheme =~ /^(ragon-proposed|multi-diff-editor)$/"
+        },
+        {
+          "command": "ragon.declineDiff",
+          "group": "navigation@2",
+          "when": "ragon.approvalPending && resourceScheme =~ /^(ragon-proposed|multi-diff-editor)$/"
+        }
       ]
     },
     "configuration": {

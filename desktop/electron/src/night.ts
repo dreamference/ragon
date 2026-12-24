@@ -97,6 +97,18 @@ function run(ragon: string, args: string[], cwd: string): Promise<string> {
   });
 }
 
+function runStdout(program: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const started = command(program, args);
+    execFile(started.file, started.args, { cwd, env, timeout: 30_000, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
+      const out = String(stdout ?? "").trim();
+      const err = String(stderr ?? "").trim();
+      if (error) reject(new Error(err || out || error.message));
+      else resolve(out);
+    });
+  });
+}
+
 /**
  * A node's name as `ragon node list` shows it (the launcher's own rule, ragon-rs/src/night.rs
  * `node_name`), and never an address: a node is found by its name when the task is handed over.
@@ -113,8 +125,8 @@ export function nodeName(value: unknown): string | null {
 export const MAX_BEST_OF = 9;
 
 /**
- * Queues a task for tonight in `repo` (`ragon night add [--test <cmd>] [--on <node>] [--best-of N] <task>`);
- * resolves with what it printed. A node works a task sent to it once, so `on` and `bestOf` exclude
+ * Queues a task for tonight in `repo` (`ragon night add [--test <cmd>] [--on <primary>] [--best-of N] <task>`);
+ * resolves with what it printed. The primary works a task sent to it once, so `on` and `bestOf` exclude
  * each other, as the launcher says.
  */
 export async function addTask(ragon: string, repo: unknown, task: unknown, test: unknown, on: unknown = null, bestOf: unknown = null): Promise<string> {
@@ -170,18 +182,57 @@ async function automationWindow(codexHome: string): Promise<{ active: boolean; w
   return { active: status === "ACTIVE", window };
 }
 
+export interface NightStatusAnswer {
+  timer: "on" | "off" | "unsupported";
+  window: string | null;
+}
+
+/** Parses one JSON object from `ragon-admin night status --json`; refuses a missing or renamed `timer` key. */
+function parseNightStatusJson(raw: string): NightStatusAnswer {
+  const line = raw.split("\n").map((entry) => entry.trim()).filter((entry) => entry.startsWith("{")).pop();
+  if (!line) throw new Error("ragon-admin night status --json returned no JSON object");
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  const timer = parsed.timer;
+  if (timer !== "on" && timer !== "off" && timer !== "unsupported") {
+    throw new Error("ragon-admin night status --json: missing or invalid timer status");
+  }
+  const window = typeof parsed.window === "string" && /^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(parsed.window.trim())
+    ? parsed.window.trim()
+    : null;
+  return { timer, window: timer === "on" ? window : null };
+}
+
+/** Whether an installed `ragon-admin` older than `night status --json` refused the flag (its argparse message). */
+function lacksJsonStatus(error: unknown): boolean {
+  return error instanceof Error && /error: unrecognized arguments: --json\s*$/.test(error.message);
+}
+
 /**
- * Whether Night Shift runs by itself, and in which window: the `night-shift` automation
- * `ragon-admin night enable` writes (dreamference/night_shift/night_shift_scheduler.py), else the
- * older `ragon-night.timer` unit file a node not yet migrated still has, as the launcher's
- * `/night list` reads them. Nothing is run. Elsewhere than Linux there is no timer.
+ * Whether Night Shift runs by itself, and in which window: on Linux with `ragon-admin` present,
+ * `ragon-admin night status --json` (dreamference/night_shift/night_shift_scheduler.py); without
+ * `ragon-admin` (a client-only install), or with one too old to know `--json`, the `night-shift`
+ * automation or legacy `ragon-night.timer` file directly. Elsewhere than Linux there is no timer.
  */
 export async function nightStatus(
   home: string,
   platform: NodeJS.Platform = process.platform,
   codexHome: string = process.env.CODEX_HOME || path.join(home, ".ragon"),
-): Promise<{ timer: "on" | "off" | "unsupported"; window: string | null }> {
+  admin: string | null = null,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<NightStatusAnswer> {
   if (platform !== "linux") return { timer: "unsupported", window: null };
+  if (admin) {
+    const raw = await runStdout(admin, ["night", "status", "--json"], home, {
+      ...env,
+      HOME: home,
+      USERPROFILE: home,
+      CODEX_HOME: codexHome,
+    }).catch((error: unknown) => {
+      if (lacksJsonStatus(error)) return null;
+      throw error;
+    });
+    if (raw !== null) return parseNightStatusJson(raw);
+  }
   const automation = await automationWindow(codexHome);
   if (automation) return automation.active ? { timer: "on", window: automation.window } : { timer: "off", window: null };
   let unit: string;

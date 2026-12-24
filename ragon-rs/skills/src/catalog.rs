@@ -51,10 +51,19 @@ pub enum Scope {
     Builtin,
     /// In the repository being worked in, and only when the user trusts it (spec §8.5).
     Repository,
+    /// In the Claude Code plugins the caller names (`Machine::plugin_skills`).
+    Plugins,
 }
 
 /// The id `ragon skill source` takes for both repository folders.
 pub const REPOSITORY_SOURCE: &str = "repo";
+
+impl Agent {
+    /// The id its folder is switched off under: a plugin's skills go with Claude Code's others.
+    pub fn source(&self) -> &'static str {
+        if self.scope == Scope::Plugins { "claude" } else { self.id }
+    }
+}
 
 /// Foreign skills that `ragon` never links into its own sessions
 /// (`specs/DREAMFERENCE_RAGON_CLAUDE_PLUGIN.md` §4.3): `delegate` is the Claude Code
@@ -86,6 +95,14 @@ pub const AGENTS: &[Agent] = &[
         product: "Claude Code",
         remove_hint: "delete its folder under ~/.claude/skills, or /plugin uninstall in Claude Code",
         scope: Scope::Home,
+    },
+    // Switched with `claude`: a session that takes over Claude Code's files names them.
+    Agent {
+        id: "claude-plugins",
+        folder: ".claude/plugins",
+        product: "Claude Code plugins",
+        remove_hint: "/plugin uninstall in Claude Code",
+        scope: Scope::Plugins,
     },
     Agent {
         id: "gemini",
@@ -120,7 +137,7 @@ pub const AGENTS: &[Agent] = &[
 ];
 
 pub fn agent(id: &str) -> Option<&'static Agent> {
-    AGENTS.iter().find(|agent| agent.id == id)
+    AGENTS.iter().find(|agent| agent.id == id && agent.source() == id)
 }
 
 /// The agents `ragon skill source <id>` switches: one, or both repository folders for `repo`.
@@ -245,6 +262,9 @@ pub struct Machine {
     /// The context window the launcher advertises for the served model; `None` when it is not
     /// known (a `ragon skill list` with no model server), which leaves the budget out.
     pub context_window: Option<u64>,
+    /// The skill folders of the Claude Code plugins that are switched on, under
+    /// `~/.claude/plugins`; empty unless the session takes over Claude Code's files.
+    pub plugin_skills: Vec<PathBuf>,
 }
 
 impl Machine {
@@ -289,7 +309,7 @@ impl Plan {
             .map(|agent| LinkSet {
                 agent: agent.id.to_string(),
                 source: match agent.scope {
-                    Scope::Home => Source::Folder(home.join(agent.folder)),
+                    Scope::Home | Scope::Plugins => Source::Folder(home.join(agent.folder)),
                     Scope::Builtin => Source::Folder(self.builtin_folder.clone()),
                     Scope::Repository => Source::AnyRepository(agent.folder),
                 },
@@ -447,18 +467,33 @@ fn foreign_repository(machine: &Machine) -> Option<Repository> {
 /// it belongs to (which is the key Codex records). It is the code index's rule (spec §8.5):
 /// nothing inside the repository can grant it, since a clone or the agent could write it there.
 pub fn is_trusted(codex_home: &Path, root: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(codex_home.join("config.toml")) else { return false };
-    let Ok(table) = text.parse::<toml::Table>() else { return false };
-    let Some(projects) = table.get("projects").and_then(toml::Value::as_table) else { return false };
+    let folders: Vec<PathBuf> = std::iter::once(root.to_path_buf()).chain(main_worktree(root)).collect();
+    trust_levels(codex_home, &folders).iter().any(|level| level == "trusted")
+}
+
+/// Whether the user has marked the project of a session in `cwd`, in the repository at `root`, as
+/// `untrusted`, which is more than not having trusted it: Codex then reads no `AGENTS.md` there.
+/// The folder's own entry decides before the repository's, as in Codex.
+pub fn is_marked_untrusted(codex_home: &Path, cwd: &Path, root: &Path) -> bool {
+    let folders: Vec<PathBuf> = [cwd, root].into_iter().map(Path::to_path_buf).chain(main_worktree(root)).collect();
+    trust_levels(codex_home, &folders).first().is_some_and(|level| level == "untrusted")
+}
+
+/// The `trust_level`s recorded in `$CODEX_HOME/config.toml` for `folders`, in their order.
+fn trust_levels(codex_home: &Path, folders: &[PathBuf]) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(codex_home.join("config.toml")) else { return Vec::new() };
+    let Ok(table) = text.parse::<toml::Table>() else { return Vec::new() };
+    let Some(projects) = table.get("projects").and_then(toml::Value::as_table) else { return Vec::new() };
     let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut roots = vec![canonical(root)];
-    if let Some(main) = main_worktree(root) {
-        roots.push(canonical(&main));
-    }
-    projects.iter().any(|(path, entry)| {
-        roots.contains(&canonical(Path::new(path)))
-            && entry.get("trust_level").and_then(toml::Value::as_str) == Some("trusted")
-    })
+    let entries: Vec<(PathBuf, &str)> = projects
+        .iter()
+        .filter_map(|(path, entry)| Some((canonical(Path::new(path)), entry.get("trust_level")?.as_str()?)))
+        .collect();
+    folders
+        .iter()
+        .map(|folder| canonical(folder))
+        .flat_map(|folder| entries.iter().filter(move |(path, _)| *path == folder).map(|(_, level)| level.to_string()))
+        .collect()
 }
 
 /// For a linked worktree, whose `.git` is a file saying `gitdir: <main>/.git/worktrees/<name>`,
@@ -502,6 +537,7 @@ pub fn plan(machine: &Machine, settings: &Settings) -> Plan {
     for agent in AGENTS {
         match agent.scope {
             Scope::Home => add(skill_dirs(&machine.home.join(agent.folder), FOREIGN_SCAN_DEPTH), Origin::Linked(agent)),
+            Scope::Plugins => add(machine.plugin_skills.clone(), Origin::Linked(agent)),
             Scope::Builtin => add(skill_dirs(&crate::builtin::folder(&machine.codex_home), 1), Origin::Linked(agent)),
             // An untrusted repository's skills are not even read: the plan shows the folder as
             // waiting for trust, not its skills.
@@ -529,7 +565,7 @@ pub fn plan(machine: &Machine, settings: &Settings) -> Plan {
         let status = match &skill.frontmatter {
             Err(error) => Status::Unreadable(error.clone()),
             Ok(_) if Settings::names(&settings.disabled, &skill.name, &paths) => Status::Disabled,
-            Ok(_) if matches!(&skill.origin, Origin::Linked(agent) if settings.sources_off.contains(agent.id)) => {
+            Ok(_) if matches!(&skill.origin, Origin::Linked(agent) if settings.sources_off.contains(agent.source())) => {
                 Status::SourceOff
             }
             Ok(_)
@@ -746,6 +782,29 @@ mod tests {
     }
 
     #[test]
+    fn a_plugins_skills_are_linked_after_claudes_own_and_switched_with_them() {
+        let fixture = Fixture::new("catalog-plugins");
+        let plugin = ".claude/plugins/cache/market/tools/1.0/skills";
+        fixture.skill(".claude/skills/a", "a", "");
+        let dirs = vec![
+            fixture.skill(&format!("{plugin}/a"), "a", ""),
+            fixture.skill(&format!("{plugin}/b"), "b", ""),
+            fixture.skill(&format!("{plugin}/delegate"), "delegate", ""),
+        ];
+        let bare = plan(&fixture.machine(), &Settings::default());
+        assert!(bare.find("b").is_none(), "a plugin the caller does not name is not looked for");
+        let machine = Machine { plugin_skills: dirs.clone(), ..fixture.machine() };
+        let built = plan(&machine, &Settings::default());
+        let links = |plan: &Plan| plan.link_sets(&fixture.home).into_iter().find(|set| set.agent == "claude-plugins").unwrap();
+        let set = links(&built);
+        assert_eq!(set.links.into_iter().collect::<Vec<_>>(), vec![("b".to_string(), dirs[1].clone())]);
+        assert!(set.source.holds(&dirs[1]));
+        let off = plan(&machine, &Settings { sources_off: ["claude".to_string()].into(), ..Settings::default() });
+        assert!(links(&off).links.is_empty());
+        assert!(sources("claude-plugins").is_empty(), "it has no switch of its own");
+    }
+
+    #[test]
     fn linked_skills_are_left_out_from_the_last_source_until_the_catalogue_fits() {
         let fixture = Fixture::new("catalog-budget");
         fixture.skill(".ragon/skills/mine", "mine", "");
@@ -896,6 +955,29 @@ mod tests {
         let off = plan(&fixture.machine(), &settings);
         assert_eq!(off.find("review").map(|entry| entry.status.clone()), Some(Status::SourceOff));
         assert_eq!(off.find("release").map(|entry| entry.skill.origin.label()), Some("Claude Code".to_string()));
+    }
+
+    #[test]
+    fn a_project_marked_untrusted_is_told_from_one_never_asked_about() {
+        let fixture = Fixture::new("catalog-untrusted");
+        let root = fixture.home.join("repo");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mark = |entries: &[(&Path, &str)]| {
+            let text: String = entries
+                .iter()
+                .map(|(path, level)| format!("[projects.{:?}]\ntrust_level = \"{level}\"\n", path.display().to_string()))
+                .collect();
+            std::fs::write(fixture.codex_home.join("config.toml"), text).unwrap();
+            (is_marked_untrusted(&fixture.codex_home, &sub, &root), is_trusted(&fixture.codex_home, &root))
+        };
+        assert!(!is_marked_untrusted(&fixture.home.join("none"), &sub, &root), "no config file");
+        assert_eq!(mark(&[]), (false, false), "never asked about");
+        assert_eq!(mark(&[(root.as_path(), "untrusted")]), (true, false));
+        assert_eq!(mark(&[(root.as_path(), "trusted")]), (false, true));
+        assert_eq!(mark(&[(root.as_path(), "untrusted"), (sub.as_path(), "trusted")]), (false, false), "the folder's own entry decides");
+        assert_eq!(mark(&[(root.as_path(), "trusted"), (sub.as_path(), "untrusted")]), (true, true));
+        assert_eq!(mark(&[(fixture.home.as_path(), "untrusted")]), (false, false), "another folder's entry");
     }
 
     #[test]

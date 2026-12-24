@@ -3,10 +3,11 @@
 //!
 //! The service runs as the virtual account `NT SERVICE\ragon-node`: not an administrator, no
 //! password to keep, its own SID for file permissions (the state directory is granted to it at
-//! install). Installing needs an administrator once; the installing user is then granted start,
-//! stop and query on the service itself, so day-to-day `server start|stop|status` needs no
-//! elevation. A supervisor that dies is restarted by the service manager (failure actions), and
-//! the engine dies with it through the Job Object (src/windows_job.rs).
+//! install, and nobody else but SYSTEM and the administrators may change that). Installing needs an
+//! administrator once; the installing user is then granted start, stop and query on the service
+//! itself, so day-to-day `server start|stop|status` needs no elevation. A supervisor that dies is
+//! restarted by the service manager (failure actions), and the engine dies with it through the Job
+//! Object (src/windows_job.rs).
 
 use std::ffi::OsStr;
 use std::io;
@@ -33,7 +34,7 @@ use windows_sys::Win32::System::Services::{
     SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_SHUTDOWN,
     SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
     SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONFIG_SERVICE_SID_INFO, SERVICE_CONTROL_INTERROGATE,
-    SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL,
+    SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL,
     SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_SID_INFO,
     SERVICE_SID_TYPE_UNRESTRICTED, SERVICE_START, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP,
     SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
@@ -129,6 +130,15 @@ fn query_handle(service: &Sc) -> io::Result<Query> {
 /// The account the installed service runs as (its configuration's start name, `NT SERVICE\<name>`
 /// for the install's default); `Ok(None)` when it is not installed.
 pub fn account(name: &str) -> io::Result<Option<String>> {
+    config_text(name, |config| config.lpServiceStartName)
+}
+
+/// The command line the installed service is started with; `Ok(None)` when it is not installed.
+pub fn command_line(name: &str) -> io::Result<Option<String>> {
+    config_text(name, |config| config.lpBinaryPathName)
+}
+
+fn config_text(name: &str, field: impl FnOnce(&QUERY_SERVICE_CONFIGW) -> *mut u16) -> io::Result<Option<String>> {
     let Some(service) = open(name, SERVICE_QUERY_CONFIG)? else { return Ok(None) };
     // SAFETY: the first call asks the size; the second fills a buffer of that size, aligned for
     // the structure (u64 words), whose string pointers point inside the same buffer.
@@ -143,7 +153,7 @@ pub fn account(name: &str) -> io::Result<Option<String>> {
         if QueryServiceConfigW(service.0, config, (buf.len() * 8) as u32, &mut needed) == 0 {
             return Err(last_error("QueryServiceConfigW"));
         }
-        let text = (*config).lpServiceStartName;
+        let text = field(&*config);
         if text.is_null() {
             return Ok(Some(String::new()));
         }
@@ -359,16 +369,7 @@ pub fn install(name: &str, account: &str, command_line: &str, state_dir: &Path) 
             }
         }
         set_security(&service, &service_sddl(&current_user_sid()?))?;
-        std::fs::create_dir_all(state_dir)?;
-        let grant = format!("{account}:(OI)(CI)M");
-        let out = std::process::Command::new("icacls").arg(state_dir).args(["/grant", &grant]).output()?;
-        if !out.status.success() {
-            return Err(io::Error::other(format!(
-                "icacls {} /grant {grant}: {}",
-                state_dir.display(),
-                String::from_utf8_lossy(&out.stdout).trim()
-            )));
-        }
+        crate::sidecar_run::close_state_dir(state_dir, account).map_err(io::Error::other)?;
         Ok(())
     };
     if let Err(e) = configure() {
@@ -377,6 +378,46 @@ pub fn install(name: &str, account: &str, command_line: &str, state_dir: &Path) 
         return Err(e);
     }
     Ok(())
+}
+
+/// Creates the service that runs the node's jobs (src/job_service.rs): `account` without a password,
+/// started on demand by the node's service, whose SID `node` may start, stop and query it.
+pub fn install_jobs(name: &str, account: &str, command_line: &str, node: &str) -> io::Result<()> {
+    let scm = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
+    let (wname, wdisplay, wcmd, waccount) = (wide(name), wide("Ragon node jobs"), wide(command_line), wide(account));
+    // SAFETY: all strings are NUL-terminated and outlive the call.
+    let h = unsafe {
+        CreateServiceW(
+            scm.0,
+            wname.as_ptr(),
+            wdisplay.as_ptr(),
+            SERVICE_ALL_ACCESS,
+            SERVICE_WIN32_OWN_PROCESS,
+            SERVICE_DEMAND_START,
+            SERVICE_ERROR_NORMAL,
+            wcmd.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            waccount.as_ptr(),
+            std::ptr::null(),
+        )
+    };
+    if h == 0 {
+        return Err(last_error(&format!("CreateService {name}")));
+    }
+    let service = Sc(h);
+    let mut description = wide("Runs the jobs of the Ragon node under an account of their own. The node's service starts and stops it.");
+    let info = SERVICE_DESCRIPTIONW { lpDescription: description.as_mut_ptr() };
+    // SAFETY: the structure and the string it points to outlive the call.
+    let described =
+        unsafe { ChangeServiceConfig2W(service.0, SERVICE_CONFIG_DESCRIPTION, (&info as *const SERVICE_DESCRIPTIONW).cast()) } != 0;
+    let done = if described { set_security(&service, &service_sddl(node)) } else { Err(last_error("ChangeServiceConfig2(description)")) };
+    if done.is_err() {
+        // SAFETY: valid handle with DELETE access (SERVICE_ALL_ACCESS).
+        unsafe { DeleteService(service.0) };
+    }
+    done
 }
 
 /// How long `uninstall` waits for the service to stop: the supervisor stops the engine first,

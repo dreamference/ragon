@@ -1,11 +1,17 @@
 //! Edge cases the other test files leave out: the answer schema, the state file across restarts and
 //! from older shapes, the log and call record, the gate's exhausted branch and the rollout reader.
-use ragon_advise::gate::{Consult, stuck};
+use ragon_advise::gate::{self, Consult};
 use ragon_advise::hook::Level;
 use ragon_advise::resolve::{hook_registration, parse_level, status, status_message, Peer, Resolved, Source};
-use ragon_advise::rollout::{Item, parse};
+use ragon_advise::rollout::{Item, Rollout, parse};
 use ragon_advise::schema::{Verdict, parse as parse_answer};
 use ragon_advise::store::{CommandState, State, Store, iso, slot};
+
+/// The gate for commands that ended in the order they were called.
+fn stuck(items: &[Item], state: &State) -> Option<Consult> {
+    let rollout = Rollout { items: items.to_vec(), ended: (0..items.len()).collect(), ..Rollout::default() };
+    gate::stuck(&rollout, items.len().checked_sub(1)?, state)
+}
 
 fn dir(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("advise-gaps-{name}-{}", std::process::id()));
@@ -76,7 +82,7 @@ fn a_state_file_from_an_older_shape_loads_with_defaults_and_a_new_run_resumes_it
     std::fs::write(d.join("s1.state.json"), r#"{"head":"abc","commands":{"make":{"rounds":1,"advice":"x"}},"blocked_turns":[2,"no",3]}"#).unwrap();
     let state = Store::new(&d).load("s1").unwrap();
     assert_eq!((state.head.as_str(), state.consult_at, state.diff_hash.as_str()), ("abc", 0, ""));
-    assert_eq!(state.commands["make"], CommandState { rounds: 1, at: 0, advice: "x".into(), told: false });
+    assert_eq!(state.commands["make"], CommandState { rounds: 1, at: 0, advice: "x".into(), told: false, ..CommandState::default() });
     assert_eq!(state.blocked_turns, vec![2, 3], "an entry that is not a number is skipped");
     assert_eq!(state.pending, None);
     std::fs::write(d.join("s2.state.json"), r#"{"pending":{"call":"c","key":"make"}}"#).unwrap();
@@ -84,7 +90,9 @@ fn a_state_file_from_an_older_shape_loads_with_defaults_and_a_new_run_resumes_it
     std::fs::write(d.join("s3.state.json"), r#"{"pending":{"key":"make"}}"#).unwrap();
     assert_eq!(Store::new(&d).load("s3").unwrap().pending, None, "a pending entry without its call id is not kept");
     std::fs::write(d.join("s4.state.json"), "[1,2]").unwrap();
-    assert_eq!(Store::new(&d).load("s4"), Some(State::default()), "valid JSON of the wrong shape is an empty state");
+    let odd = Store::new(&d).load("s4").unwrap();
+    assert_ne!(odd.untimed_until_ms, 0, "it does not say when an answer was over, so it goes by when it was written");
+    assert_eq!(State { untimed_until_ms: 0, ..odd }, State::default(), "valid JSON of the wrong shape is an empty state");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -93,11 +101,11 @@ fn a_long_session_id_is_cut_at_eighty_characters_and_a_second_store_sees_the_fir
     let d = dir("long");
     let id = "a".repeat(120);
     let first = Store::new(&d);
-    first.save(&id, &State { consult_at: 4, ..State::default() });
+    first.update(&id, "", |saved| *saved = State { consult_at: 4, ..State::default() });
     assert!(d.join(format!("{}.state.json", "a".repeat(80))).exists());
     let second = Store::new(&d);
     assert_eq!(second.load(&"a".repeat(80)).unwrap().consult_at, 4, "a restart finds the state under the cut name");
-    assert_eq!(second.load("../..").map(|s| s.consult_at), None, "an id of only separators falls back to the fixed name, which was never saved");
+    assert_eq!(second.load("../..").unwrap_err().kind(), std::io::ErrorKind::NotFound, "an id of only separators falls back to the fixed name, which was never saved");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -125,7 +133,7 @@ fn the_log_and_the_call_record_append_across_restarts_without_content() {
 #[test]
 fn a_spent_command_is_told_once_and_a_passing_last_item_never_consults() {
     let mut state = State::default();
-    state.commands.insert(slot("make"), CommandState { rounds: 2, at: 0, advice: "a".into(), told: false });
+    state.commands.insert(slot("make"), CommandState { rounds: 2, at: 0, advice: "a".into(), told: false, ..CommandState::default() });
     let items = [cmd("make", 1)];
     assert_eq!(stuck(&items, &state), Some(Consult::Exhausted { key: "make".into() }));
     state.commands.get_mut(&slot("make")).unwrap().told = true;
@@ -133,7 +141,7 @@ fn a_spent_command_is_told_once_and_a_passing_last_item_never_consults() {
     state.commands.get_mut(&slot("make")).unwrap().told = false;
     assert_eq!(stuck(&[cmd("make", 1), cmd("make", 0)], &state), None, "the last run passed");
     let mut second = State::default();
-    second.commands.insert(slot("make"), CommandState { rounds: 1, at: 0, advice: "try X".into(), told: false });
+    second.commands.insert(slot("make"), CommandState { rounds: 1, at: 0, advice: "try X".into(), told: false, ..CommandState::default() });
     assert_eq!(
         stuck(&items, &second),
         Some(Consult::Stuck { key: "make".into(), round: 2, prior: Some("try X".into()) }),
@@ -158,18 +166,18 @@ fn the_rollout_reader_skips_what_it_cannot_use() {
         r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"other","output":"orphan"}}"#.to_string(),
         r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"w","output":{"exit":1}}}"#.to_string(),
     ];
-    let items = parse(&lines.join("\n"));
+    let items = parse(&lines.join("\n")).items;
     assert_eq!(items.len(), 2, "{items:?}");
     assert_eq!(items[0], Item::User("a\nb".into()), "parts without text are dropped");
     assert_eq!(items[1], Item::Command { id: "w".into(), command: "git status".into(), output: Some(r#"{"exit":1}"#.into()) });
-    assert_eq!(parse(""), Vec::<Item>::new());
+    assert_eq!(parse("").items, Vec::<Item>::new());
 }
 
 #[test]
 fn an_output_goes_to_the_latest_call_with_its_id_and_a_later_call_does_not_get_an_earlier_output() {
     let call = |id: &str, c: &str| format!(r#"{{"type":"response_item","payload":{{"type":"function_call","call_id":"{id}","arguments":"{{\"cmd\":\"{c}\"}}"}}}}"#);
     let out = |id: &str, o: &str| format!(r#"{{"type":"response_item","payload":{{"type":"custom_tool_call_output","call_id":"{id}","output":"{o}"}}}}"#);
-    let items = parse(&[call("1", "a"), call("1", "b"), out("1", "done")].join("\n"));
+    let items = parse(&[call("1", "a"), call("1", "b"), out("1", "done")].join("\n")).items;
     let outputs: Vec<Option<&str>> = items.iter().map(|i| if let Item::Command { output, .. } = i { output.as_deref() } else { None }).collect();
     assert_eq!(outputs, vec![None, Some("done")]);
 }

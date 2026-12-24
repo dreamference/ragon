@@ -532,6 +532,6 @@ def test_install_never_follows_a_link_to_hand_a_folder_over(tmp_path):
             tmp_path / "data",
             tmp_path / "log",
             owner="_ragon",
-            chown=lambda fd: owned.append(fd),
+            chown=lambda fd: owned.append(os.fstat(fd).st_ino),
         )
     assert (tmp_path / "elsewhere").stat().st_ino not in owned

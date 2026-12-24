@@ -45,10 +45,11 @@ if [ -n "$SOURCE" ]; then SRC="$SOURCE"; else
     step clone ok "$BRANCH $(git -C "$SRC" rev-parse --short HEAD)"
   else step clone fail "see $WORK/clone.log: $(tail -n 2 "$WORK/clone.log")"; exit 1; fi
 fi
-# the crate takes serde_json from its workspace (the codex tree the launcher builds in): a one-member
-# workspace around a copy of it builds the same code without that tree
-mkdir -p "$WORK/ws" && cp -R "$SRC/ragon-rs/advise" "$WORK/ws/advise" && rm -rf "$WORK/ws/advise/target"
-printf '[workspace]\nmembers = ["advise"]\nresolver = "2"\n[workspace.dependencies]\nserde_json = "1"\n' >"$WORK/ws/Cargo.toml"
+# the crate takes serde_json, toml and reqwest from its workspace (the codex tree the launcher builds
+# in): a one-member workspace around a copy of it builds the same code without that tree. safegit, the
+# hardened git it runs, is its path dependency and a workspace of its own
+mkdir -p "$WORK/ws" && cp -R "$SRC/ragon-rs/advise" "$SRC/ragon-rs/safegit" "$WORK/ws/" && rm -rf "$WORK/ws/advise/target" "$WORK/ws/safegit/target"
+printf '[workspace]\nmembers = ["advise"]\nexclude = ["safegit"]\nresolver = "2"\n[workspace.dependencies]\nserde_json = "1"\ntoml = "0.9"\nreqwest = { version = "0.12", default-features = false }\nsha2 = "0.10"\n' >"$WORK/ws/Cargo.toml"
 if (cd "$WORK/ws" && CARGO_TARGET_DIR="$WORK/target" cargo build --release -p ragon-advise --bins >"$WORK/build.log" 2>&1); then
   step build ok "ragon-advise-stub and ragon-advise-probe"
 else step build fail "$(tail -n 3 "$WORK/build.log" | cut -c1-200)"; exit 1; fi

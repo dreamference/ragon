@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { RpcClient } from "../../../desktop/ui/src/rpc";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
 import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, window as editorWindow, workspace } from "../test/mocks/vscode";
+import { ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND } from "./approvals";
 import { BEFORE_SCHEME, diffPathKey, OPEN_DIFF_COMMAND, PROPOSED_SCHEME, UNDO_TURN_COMMAND } from "./diff";
 import type { Watch } from "./account";
 import {
@@ -20,7 +21,7 @@ import {
 import { INSTALL_COMMAND } from "./container";
 import { HOST_ID_PREFIX } from "./node";
 import { ContextSocket } from "./ipc";
-import { NATIVE_STRINGS, STRINGS, stringsFor } from "./strings";
+import { fillText, STRINGS, stringsFor } from "./strings";
 import { contentSecurityPolicy } from "./webview";
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -45,6 +46,7 @@ const SIGNED_OUT = {
   role: null,
   apiKey: false,
   error: null,
+  replaced: null,
 };
 
 const SIGNED_IN_ADA = {
@@ -76,10 +78,17 @@ test("the manifest names the extension and its floor", () => {
 test("the manifest declares the view and the command that activation registers", () => {
   const views = Object.values(manifest.contributes.views).flat() as { id: string; type: string }[];
   expect(views).toEqual([expect.objectContaining({ id: VIEW_ID, type: "webview" })]);
-  expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toEqual([OPEN_TAB_COMMAND, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND]);
+  expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toEqual([
+    OPEN_TAB_COMMAND, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND, ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND,
+  ]);
   expect(manifest.contributes.menus.commandPalette).toEqual([
     { command: OPEN_DIFF_COMMAND, when: "ragon.nativeDiffs" },
     { command: UNDO_TURN_COMMAND, when: "ragon.nativeDiffs" },
+    { command: ACCEPT_DIFF_COMMAND, when: "ragon.nativeDiffs && ragon.approvalPending" },
+    { command: DECLINE_DIFF_COMMAND, when: "ragon.nativeDiffs && ragon.approvalPending" },
+  ]);
+  expect(manifest.contributes.menus["editor/title"].map((c: { command: string }) => c.command)).toEqual([
+    ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND,
   ]);
 });
 
@@ -116,15 +125,38 @@ test("the CSP is default-src 'none' with no connect-src and only the resource sc
   expect(csp).not.toMatch(/unsafe|https?:|\*/);
 });
 
-test("the bundle is empty and the page has no inline script or handler", () => {
+test("the page loads the bridge, then the panel, and has no inline script or handler", () => {
   activate(context, { env: {}, dirExists: () => false });
   const view = { webview: new FakeWebview() };
   (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
   expect(view.webview.html).not.toMatch(/<script>|\son\w+=/);
-  for (const file of ["main.js", "main.css"]) {
-    const text = readFileSync(new URL(`../media/${file}`, import.meta.url), "utf8");
-    expect(text.replace(/\/\*[\s\S]*?\*\//g, "").trim()).toBe("");
-  }
+  expect([...view.webview.html.matchAll(/<script\b[^>]*>/g)].map(([tag]) => tag)).toEqual([
+    '<script src="vscode-resource:/ext/media/preload.js">',
+    '<script src="vscode-resource:/ext/media/main.js">',
+  ]);
+});
+
+test("the panel's preferences are kept in the editor's global state, for every panel", async () => {
+  const kept = new Map<string, unknown>();
+  const globalState = { get: (key: string) => kept.get(key), update: async (key: string, value: unknown) => void kept.set(key, value) };
+  activate({ ...(context as object), globalState } as never, { env: {}, dirExists: () => false });
+  const open = () => {
+    const view = { webview: new FakeWebview() };
+    (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+    return view.webview;
+  };
+  const first = open();
+  first.receive({ ragonRequest: 1, message: { type: "prefs/read" } });
+  first.receive({ ragonRequest: 2, message: { type: "prefs/write", values: { fontScale: 1.1 } } });
+  await vi.waitFor(() => expect(first.posted).toContainEqual({ ragonReply: 2, result: { fontScale: 1.1 } }));
+  expect(first.posted).toContainEqual({ ragonReply: 1, result: {} });
+  first.receive({ ragonRequest: 3, message: { type: "prefs/write", values: { sidebarHidden: true } } });
+  await vi.waitFor(() => expect(first.posted).toContainEqual({ ragonReply: 3, result: { fontScale: 1.1, sidebarHidden: true } }));
+  first.receive({ ragonRequest: 4, message: { type: "prefs/write", values: [] } });
+  await vi.waitFor(() => expect(first.posted).toContainEqual({ ragonReply: 4, error: expect.stringMatching(/changed values/) }));
+  const second = open();
+  second.receive({ ragonRequest: 1, message: { type: "prefs/read" } });
+  await vi.waitFor(() => expect(second.posted).toContainEqual({ ragonReply: 1, result: { fontScale: 1.1, sidebarHidden: true } }));
 });
 
 const nls = JSON.parse(readFileSync(new URL("../package.nls.json", import.meta.url), "utf8"));
@@ -788,6 +820,7 @@ describe("native IDE diffs and undo", () => {
     let executable = "/test/first/ragon";
     activate(context, {
       ...harness.options,
+      locale: () => registered.language,
       workspaceFolder: () => root,
       findRagon: () => ({ path: executable, via: "path" }),
     });
@@ -798,7 +831,7 @@ describe("native IDE diffs and undo", () => {
     const child = harness.children[0];
     const emit = (method: string, params: object) => child.emit({ method, params });
     return {
-      root, temp, child, view, emit,
+      root, temp, child, view, emit, bridge,
       children: harness.children,
       restart(replace: boolean) {
         if (replace) executable = "/test/replacement/ragon";
@@ -816,6 +849,14 @@ describe("native IDE diffs and undo", () => {
       item(changes: object[], done: boolean, threadId = "thread", turnId = "turn") {
         emit(done ? "item/completed" : "item/started", {
           threadId, turnId, item: { id: "patch", type: "fileChange", status: done ? "completed" : "inProgress", changes },
+        });
+      },
+      /** What the agent sends after each patch: one header per file, `[from, to, made]` with `made` for a new file. */
+      turnDiff(...files: [from: string, to: string, made?: boolean][]) {
+        emit("turn/diff/updated", {
+          threadId: "thread", turnId: "turn",
+          diff: files.map(([from, to, made]) =>
+            `diff --git a/${from} b/${to}\n${made ? "new file mode 100644\n" : ""}index 1..2\n--- x\n+++ y\n@@ -1 +1 @@\n-a\n+b\n`).join(""),
         });
       },
       finish(status = "completed", threadId = "thread", turnId = "turn") {
@@ -852,6 +893,246 @@ describe("native IDE diffs and undo", () => {
       }
     },
   );
+
+  describe("approvals and unsaved edits", () => {
+    const ask = (fixture: ReturnType<typeof withSurface>, id: number | string = 7, extra: object = {}, itemId = "patch") =>
+      fixture.child.emit({
+        id, method: "item/fileChange/requestApproval",
+        params: { threadId: "thread", turnId: "turn", itemId, startedAtMs: 1, ...extra },
+      });
+    const reply = (fixture: ReturnType<typeof withSurface>, decision: string, id: number | string = 7) =>
+      fixture.bridge.sendMessageFromView({ type: "work/send", message: { id, result: { decision } } });
+    const answers = (child: { written: Record<string, unknown>[] }) => child.written.filter((frame) => !("method" in frame));
+    const run = (id: string, ...args: unknown[]) => registered.commands.get(id)!(...args);
+    const pendingKey = () => registered.executions.filter(({ id, args }) => id === "setContext" && args[0] === "ragon.approvalPending").at(-1)?.args[1];
+    const local = (fixture: { root: string }, name: string, text = "before\n") => {
+      const file = path.join(fixture.root, name);
+      fs.writeFileSync(file, text);
+      return file;
+    };
+
+    async function surface(check: (fixture: ReturnType<typeof withSurface>) => Promise<void>, setting: string | null = enabled) {
+      const fixture = withSurface(setting);
+      try {
+        await check(fixture);
+      } finally {
+        fixture.dispose();
+      }
+    }
+
+    test("off: the panel's answer goes out as before and no title-bar command exists", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.open("file.txt", "before\n").type("unsaved");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      expect(registered.commands.has(ACCEPT_DIFF_COMMAND)).toBe(false);
+      expect(registered.commands.has(DECLINE_DIFF_COMMAND)).toBe(false);
+      await reply(fixture, "accept");
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+      fixture.item([update("file.txt")], true);
+      expect(registered.warnings).toEqual([]);
+      expect(pendingKey()).toBeUndefined();
+    }, null));
+
+    test.each(["accept", "acceptForSession", "somethingNew"])("the panel's %s waits for unsaved edits, Decline does not", (decision) =>
+      surface(async (fixture) => {
+        const file = local(fixture, "file.txt");
+        const editor = fixture.open("file.txt", "before\n");
+        fixture.start();
+        fixture.item([update("file.txt")], false);
+        ask(fixture);
+        editor.type("unsaved");
+        await expect(reply(fixture, decision)).rejects.toThrow(fillText(STRINGS.approvalDirty, { file }));
+        expect(answers(fixture.child)).toEqual([]);
+        expect(editor.document.getText()).toBe("unsaved");
+        await reply(fixture, "decline");
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
+      }));
+
+    test("the panel's Accept passes once the file is saved, and for unsaved edits elsewhere", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      local(fixture, "other.txt");
+      const editor = fixture.open("file.txt", "before\n");
+      fixture.open("other.txt", "before\n").type("unsaved");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      editor.type("saved\n");
+      await expect(reply(fixture, "accept")).rejects.toThrow("Save or revert");
+      editor.save();
+      await reply(fixture, "accept");
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+    }));
+
+    test("a move target, a linked name, a notebook tab and an unknown change are guarded too", () => surface(async (fixture) => {
+      const real = local(fixture, "real.txt");
+      fs.symlinkSync(real, path.join(fixture.root, "link.txt"));
+      const target = local(fixture, "target.txt");
+      const notebook = local(fixture, "book.ipynb");
+      fixture.start();
+      const cases: [object[] | null, string, () => () => void][] = [
+        [[{ ...update("a.txt"), kind: { type: "update", move_path: "target.txt" } }], target, () => {
+          const editor = fixture.open("target.txt", "before\n");
+          editor.type("unsaved");
+          return () => editor.save();
+        }],
+        [[update("link.txt")], real, () => {
+          const editor = fixture.open("real.txt", "before\n");
+          editor.type("unsaved");
+          return () => editor.save();
+        }],
+        [[update("book.ipynb")], notebook, () => {
+          registered.tabs = [{ isDirty: true, input: { uri: Uri.file(notebook) } }];
+          return () => { registered.tabs = []; };
+        }],
+        [null, target, () => {
+          const editor = registered.editors[0];
+          editor.type("unsaved again");
+          return () => editor.save();
+        }],
+      ];
+      for (const [index, [changes, file, open]] of cases.entries()) {
+        const itemId = `item-${index}`;
+        if (changes) fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { id: itemId, type: "fileChange", changes } });
+        ask(fixture, index, {}, itemId);
+        const save = open();
+        await expect(reply(fixture, "accept", index)).rejects.toThrow(fillText(STRINGS.approvalDirty, { file }));
+        save();
+        await reply(fixture, "accept", index);
+      }
+      expect(answers(fixture.child).map(({ id }) => id)).toEqual([0, 1, 2, 3]);
+    }));
+
+    test("the diff answers the request it shows, and closes; the panel's later answer is refused", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      await run(OPEN_DIFF_COMMAND);
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(answers(fixture.child)).toEqual([]);
+      expect(registered.warnings).toEqual([STRINGS.approvalGone]);
+      ask(fixture, "seven");
+      expect(pendingKey()).toBe(true);
+      const [, right] = registered.executions.find(({ id }) => id === "vscode.diff")!.args;
+      registered.tabs.push({ isDirty: false, input: { uri: Uri.file("/elsewhere.txt") } });
+      await run(ACCEPT_DIFF_COMMAND, right);
+      expect(answers(fixture.child)).toEqual([{ id: "seven", result: { decision: "accept" } }]);
+      expect(registered.tabs).toHaveLength(1);
+      expect(pendingKey()).toBe(false);
+      await expect(reply(fixture, "decline", "seven")).rejects.toThrow();
+      await run(DECLINE_DIFF_COMMAND, right);
+      expect(answers(fixture.child)).toHaveLength(1);
+    }));
+
+    test("an answer in the panel, or elsewhere, closes the diff", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      for (const settle of [
+        () => reply(fixture, "decline"),
+        async () => fixture.emit("serverRequest/resolved", { threadId: "thread", requestId: 7 }),
+      ]) {
+        ask(fixture);
+        await run(OPEN_DIFF_COMMAND);
+        expect(registered.tabs).toHaveLength(1);
+        await settle();
+        expect(registered.tabs).toEqual([]);
+        expect(pendingKey()).toBe(false);
+      }
+    }));
+
+    test("the diff's Accept waits for unsaved edits and follows the saved file", () => surface(async (fixture) => {
+      const file = local(fixture, "file.txt", "before\nend\n");
+      const editor = fixture.open("file.txt", "before\nend\n");
+      fixture.start();
+      fixture.item([{ ...update("file.txt"), diff: "@@ -1,2 +1,2 @@\n-before\n+after\n end\n" }], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      editor.type("before\nend\nmine\n");
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(registered.warnings).toEqual([fillText(STRINGS.approvalDirty, { file })]);
+      expect(answers(fixture.child)).toEqual([]);
+      editor.save();
+      const right = registered.tabs[0].input.modified!;
+      expect(registered.providers.get(PROPOSED_SCHEME)!.provideTextDocumentContent(right)).toBe("after\nend\nmine\n");
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+    }));
+
+    test("a diff that is out of date is redrawn, not answered", () => surface(async (fixture) => {
+      const file = local(fixture, "file.txt", "before\nend\n");
+      fixture.start();
+      fixture.item([{ ...update("file.txt"), diff: "@@ -1,2 +1,2 @@\n-before\n+after\n end\n" }], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      fs.writeFileSync(file, "before\nend\nby another program\n");
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(registered.warnings).toEqual([STRINGS.approvalGone]);
+      expect(answers(fixture.child)).toEqual([]);
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(answers(fixture.child)).toHaveLength(1);
+    }));
+
+    test("one file's diff asks before it accepts the request's other files or a write grant", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      local(fixture, "hidden.txt");
+      fixture.start();
+      fixture.item([update("file.txt"), update("hidden.txt")], false);
+      ask(fixture, 7, { grantRoot: "/granted" });
+      registered.quickPick = 1;
+      await run(OPEN_DIFF_COMMAND);
+      registered.confirm = false;
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(registered.warnings).toEqual([STRINGS.approvalWhole]);
+      expect(answers(fixture.child)).toEqual([]);
+      registered.confirm = true;
+      // The change is replaced while the question is open.
+      registered.beforeConfirm = async () => {
+        registered.beforeConfirm = undefined;
+        fixture.item([update("file.txt", "before", "different"), update("hidden.txt")], false);
+      };
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(registered.warnings.at(-1)).toBe(STRINGS.approvalGone);
+      expect(answers(fixture.child)).toEqual([]);
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+    }));
+
+    test("a restarted child's request with the same id is not answered by the old diff", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      const old = registered.tabs[0].input.modified;
+      await fixture.restart(true);
+      expect(pendingKey()).toBe(false);
+      const next = fixture.children[1];
+      next.emit({ id: 7, method: "item/fileChange/requestApproval", params: { threadId: "thread", turnId: "turn", itemId: "patch" } });
+      await run(ACCEPT_DIFF_COMMAND, old);
+      expect(answers(fixture.child)).toEqual([]);
+      expect(answers(next)).toEqual([]);
+      expect(registered.warnings).toEqual([STRINGS.approvalGone]);
+    }));
+
+    test("a change that lands under unsaved edits warns, keeps them and compares with the disk", () => surface(async (fixture) => {
+      const file = local(fixture, "file.txt");
+      const editor = fixture.open("file.txt", "before\n");
+      editor.type("unsaved");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      expect(registered.warnings).toEqual([]);
+      fs.writeFileSync(file, "after\n");
+      fixture.item([update("file.txt")], true);
+      await vi.waitFor(() => expect(registered.executions.some(({ id }) => id === "vscode.diff")).toBe(true));
+      expect(registered.warnings).toEqual([fillText(STRINGS.dirtyLanded, { files: file })]);
+      const [disk, buffer] = registered.executions.find(({ id }) => id === "vscode.diff")!.args as Uri[];
+      expect(registered.providers.get(BEFORE_SCHEME)!.provideTextDocumentContent(disk)).toBe("after\n");
+      expect(buffer.fsPath).toBe(file);
+      expect(editor.document.getText()).toBe("unsaved");
+    }));
+  });
 
   test("opens two read-only proposed sides, refreshes the stream, and rejects unissued URIs", async () => {
     const fixture = withSurface(enabled);
@@ -941,7 +1222,7 @@ describe("native IDE diffs and undo", () => {
       const dirty = fixture.open("dirty.txt", "after\n");
       dirty.type("unsaved");
       const changed = fixture.open("changed.txt", "after\n");
-      const moved = fixture.open("moved.txt", "after\n");
+      fixture.open("moved.txt", "after\n");
       fixture.start();
       fixture.item([
         update(outside), update("../outside.txt"), update("link.txt"), update("ok.txt"), update("closed.txt"), update("background.txt"),
@@ -950,6 +1231,7 @@ describe("native IDE diffs and undo", () => {
         { path: "deleted.txt", kind: { type: "delete" }, diff: "deleted contents\r\n" },
         { ...update("old.txt"), kind: { type: "update", move_path: "moved.txt" } },
       ], true);
+      fixture.turnDiff(["added.txt", "added.txt", true], ["old.txt", "moved.txt"]);
       fixture.finish();
       fs.writeFileSync(local("changed.txt"), "after\nadditional edit\n");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
@@ -961,21 +1243,48 @@ describe("native IDE diffs and undo", () => {
       expect(fs.readFileSync(local("background.txt"), "utf8")).toBe("after\n");
       expect(dirty.document.getText()).toBe("unsaved");
       expect(changed.document.getText()).toBe("after\n");
-      expect(moved.document.getText()).toBe("after\n");
-      expect(registered.edits).toEqual([]);
       expect(fs.readFileSync(outside, "utf8")).toBe("after\n");
-      expect(fs.readFileSync(local("added.txt"), "utf8")).toBe("after\n");
-      expect(fs.existsSync(local("old.txt"))).toBe(false);
-      expect(fs.existsSync(local("deleted.txt"))).toBe(false);
-      for (const name of ["outside", "link", "dirty", "changed", "added", "deleted", "old", "moved"]) {
+      // The file the turn made is gone, the one it deleted is back byte for byte, and the moved one has
+      // its name again, with its edit undone in the editor for review.
+      expect(fs.existsSync(local("added.txt"))).toBe(false);
+      expect(fs.readFileSync(local("deleted.txt"), "utf8")).toBe("deleted contents\r\n");
+      expect(fs.existsSync(local("moved.txt"))).toBe(false);
+      expect(fs.readFileSync(local("old.txt"), "utf8")).toBe("after\n");
+      const old = registered.editors.find(({ document }) => document.uri.fsPath === local("old.txt"));
+      expect(old?.document.getText()).toBe("before\n");
+      for (const name of ["outside", "link", "dirty", "changed"]) {
         expect(registered.warnings.at(-1)).toContain(name + ".txt");
       }
       const warning = registered.warnings.at(-1);
       expect(warning).not.toContain("closed.txt");
       expect(warning).not.toContain("background.txt");
-      expect(warning).toContain(`dirty.txt (${NATIVE_STRINGS.nativeUndoDirty})`);
-      expect(warning).toContain(`changed.txt (${NATIVE_STRINGS.nativeUndoChanged})`);
-      expect(warning).toContain(`moved.txt (${NATIVE_STRINGS.nativeUndoResource})`);
+      for (const name of ["added", "deleted", "old", "moved"]) expect(warning).not.toContain(name + ".txt");
+      expect(warning).toContain(`dirty.txt (${STRINGS.nativeUndoDirty})`);
+      expect(warning).toContain(`changed.txt (${STRINGS.nativeUndoChanged})`);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("undo asks, skips and reports in the editor's language", async () => {
+    registered.language = "de";
+    const german = stringsFor("de");
+    const fixture = withSurface(enabled);
+    try {
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(registered.warnings.at(-1)).toBe(german.nativeUndoUnavailable);
+      // A name with a placeholder in it is a name.
+      const name = "{files}.txt";
+      const file = path.join(fixture.root, name);
+      fs.writeFileSync(file, "after\n");
+      fixture.start();
+      fixture.item([update(name)], true);
+      fixture.finish();
+      fs.writeFileSync(file, "later\n");
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      const [asked, told] = registered.warnings.slice(-2);
+      expect(asked).toMatch(new RegExp(`^${german.nativeUndoTurn.replace("?", "\\?").replace("{id}", ".+")}$`));
+      expect(told).toBe(german.nativeUndoSkipped.replace("{files}", () => `${name} (${german.nativeUndoChanged})`));
     } finally {
       fixture.dispose();
     }
@@ -993,12 +1302,12 @@ describe("native IDE diffs and undo", () => {
       registered.configuration.set("files.autoSave", "afterDelay");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.getText()).toBe("after\n");
-      expect(registered.warnings.at(-1)).toContain(`file.txt (${NATIVE_STRINGS.nativeUndoAutoSave})`);
+      expect(registered.warnings.at(-1)).toContain(`file.txt (${STRINGS.nativeUndoAutoSave})`);
       registered.configuration.set("files.autoSave", "off");
       editor.beforeApply = () => editor.type("new editor text\n");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.getText()).toBe("new editor text\n");
-      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeUndoFailed);
+      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoFailed);
       expect(registered.edits).toEqual([]);
       expect(fs.readFileSync(file, "utf8")).toBe("after\n");
     } finally {
@@ -1027,9 +1336,9 @@ describe("native IDE diffs and undo", () => {
         expect(registered.editors[0].document.getText()).toBe("after\n");
         expect(registered.editors[0].document.isDirty).toBe(false);
         const reason = {
-          "disk changed": NATIVE_STRINGS.nativeUndoChanged,
-          "child replaced": NATIVE_STRINGS.nativeUndoInterrupted,
-          "Auto Save enabled": NATIVE_STRINGS.nativeUndoAutoSave,
+          "disk changed": STRINGS.nativeUndoChanged,
+          "child replaced": STRINGS.nativeUndoInterrupted,
+          "Auto Save enabled": STRINGS.nativeUndoAutoSave,
         }[change];
         expect(registered.warnings.at(-1)).toContain(`file.txt (${reason})`);
       } finally {
@@ -1039,29 +1348,166 @@ describe("native IDE diffs and undo", () => {
     },
   );
 
+  test("undo leaves created, deleted and moved files that changed since the turn", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const local = (file: string) => path.join(fixture.root, file);
+      for (const file of ["added.txt", "open.txt", "moved.txt", "taken-new.txt"]) fs.writeFileSync(local(file), "after\n");
+      const open = fixture.open("open.txt", "after\n");
+      fixture.start();
+      fixture.item([
+        { path: "added.txt", kind: { type: "add" }, diff: "after\n" },
+        { path: "open.txt", kind: { type: "add" }, diff: "after\n" },
+        { path: "deleted.txt", kind: { type: "delete" }, diff: "old\n" },
+        { ...update("old.txt"), kind: { type: "update", move_path: "moved.txt" } },
+        { ...update("taken.txt"), kind: { type: "update", move_path: "taken-new.txt" } },
+      ], true);
+      fixture.turnDiff(["added.txt", "added.txt", true], ["open.txt", "open.txt", true],
+        ["old.txt", "moved.txt"], ["taken.txt", "taken-new.txt"]);
+      fixture.finish();
+      fs.writeFileSync(local("added.txt"), "mine\n");
+      open.type("unsaved");
+      fs.writeFileSync(local("deleted.txt"), "mine\n");
+      fs.writeFileSync(local("moved.txt"), "mine\n");
+      fs.writeFileSync(local("taken.txt"), "mine\n");
+      const files = () => Object.fromEntries(fs.readdirSync(fixture.root).map((file) => [file, fs.readFileSync(local(file), "utf8")]));
+      const before = files();
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(files()).toEqual(before);
+      expect(registered.edits).toEqual([]);
+      const warning = registered.warnings.at(-1);
+      for (const file of ["added.txt", "deleted.txt", "old.txt", "moved.txt", "taken.txt", "taken-new.txt"]) {
+        expect(warning).toContain(`${file} (${STRINGS.nativeUndoChanged})`);
+      }
+      expect(warning).toContain(`open.txt (${STRINGS.nativeUndoDirty})`);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("undo of a move with an edit needs Auto Save off before it touches the file; a plain move does not", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const local = (file: string) => path.join(fixture.root, file);
+      fixture.start();
+      const moves = [
+        { ...update("edited.txt"), kind: { type: "update", move_path: "edited-new.txt" } },
+        { path: "plain.txt", kind: { type: "update", move_path: "plain-new.txt" }, diff: "\n\nMoved to: plain-new.txt" },
+      ];
+      // The turn's diff says nothing about a plain move: that its target was free is seen before the move.
+      fixture.item(moves, false);
+      fs.writeFileSync(local("edited-new.txt"), "after\n");
+      fs.writeFileSync(local("plain-new.txt"), "same\n", { mode: 0o755 });
+      fixture.item(moves, true);
+      fixture.finish();
+      registered.configuration.set("files.autoSave", "afterDelay");
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(fs.readdirSync(fixture.root).sort()).toEqual(["edited-new.txt", "plain.txt"]);
+      expect(fs.statSync(local("plain.txt")).mode & 0o777).toBe(0o755);
+      expect(registered.warnings.at(-1)).toContain(`edited.txt (${STRINGS.nativeUndoAutoSave})`);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
   test.each([
-    ["before\r\n", "after\n", "@@ -1 +1 @@\n-before\r\n+after\n"],
-    ["before\nend\r\n", "after\nend\n", "@@ -1,2 +1,2 @@\n-before\n-end\r\n+after\n+end\n"],
-  ])("native preview and undo decline incompatible line endings", async (before, after, diff) => {
+    ["the turn's diff shows the earlier text", true, STRINGS.nativeUndoReplaced],
+    ["nothing shows whether they were there", false, STRINGS.nativeUndoMaybeReplaced],
+  ])("undo keeps files the agent added or moved over: %s", async (_name, shown, reason) => {
+    const fixture = withSurface(enabled);
+    try {
+      const local = (file: string) => path.join(fixture.root, file);
+      // The working folder is below the repository, and the diff names files from the repository.
+      fs.mkdirSync(path.join(fixture.temp, ".git"));
+      fs.writeFileSync(local("notes.txt"), "mine\n");
+      fs.writeFileSync(local("target.txt"), "mine too\n");
+      const changes = [
+        { path: "notes.txt", kind: { type: "add" }, diff: "after\n" },
+        { ...update("source.txt"), kind: { type: "update", move_path: "target.txt" } },
+        { path: "made.txt", kind: { type: "add" }, diff: "after\n" },
+      ];
+      fixture.start();
+      fixture.item(changes, false);
+      for (const file of ["notes.txt", "target.txt", "made.txt"]) fs.writeFileSync(local(file), "after\n");
+      fixture.item(changes, true);
+      if (shown) {
+        fixture.turnDiff(["workspace/notes.txt", "workspace/notes.txt"], ["workspace/source.txt", "workspace/source.txt"],
+          ["workspace/target.txt", "workspace/target.txt"], ["workspace/made.txt", "workspace/made.txt", true]);
+      }
+      fixture.finish();
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(fs.readdirSync(fixture.root).sort()).toEqual(["notes.txt", "target.txt"]);
+      expect(fs.readFileSync(local("notes.txt"), "utf8")).toBe("after\n");
+      expect(fs.readFileSync(local("target.txt"), "utf8")).toBe("after\n");
+      const warning = registered.warnings.at(-1);
+      expect(warning).toContain(`notes.txt (${reason})`);
+      expect(warning).toContain(`target.txt (${reason})`);
+      expect(warning).toContain(`source.txt (${STRINGS.nativeUndoLinked})`);
+      expect(warning).not.toContain("made.txt");
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("undo says so when the editor does not apply a file change", async () => {
+    const fixture = withSurface(enabled);
+    const spy = vi.spyOn(workspace, "applyEdit").mockResolvedValue(false);
+    try {
+      fs.writeFileSync(path.join(fixture.root, "added.txt"), "after\n");
+      fixture.start();
+      fixture.item([{ path: "added.txt", kind: { type: "add" }, diff: "after\n" }], true);
+      fixture.turnDiff(["added.txt", "added.txt", true]);
+      fixture.finish();
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoFailed);
+    } finally {
+      spy.mockRestore();
+      fixture.dispose();
+    }
+  });
+
+  test.each([
+    ["every line", "before\r\n", "after\n", "@@ -1 +1 @@\n-before\r\n+after\n"],
+    ["one line", "a\r\nb\r\nc\r\n", "a\r\nB\nc\r\n", "@@ -1,3 +1,3 @@\n a\r\n-b\r\n+B\n c\r\n"],
+    ["a streamed chunk", "a\r\nb\r\nc\r\n", "a\r\nB\nc\r\n", "@@ -1,3 +1,3 @@\n a\r\n-b\r\n+B\n c\r\n", "@@ a\n-b\n+B\n c\n"],
+  ])("preview and undo keep a CRLF file the agent wrote LF lines into (%s)", async (_name, before, after, diff, streamed) => {
     const fixture = withSurface(enabled);
     try {
       const file = path.join(fixture.root, "file.txt");
       const change = { ...update("file.txt"), diff };
       fs.writeFileSync(file, before);
       fixture.start();
-      fixture.item([change], false);
+      fixture.item([{ ...change, diff: streamed ?? diff }], false);
       await registered.commands.get(OPEN_DIFF_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeDiffUnavailable);
-      expect(registered.executions.some(({ id }) => id === "vscode.diff")).toBe(false);
+      const [left, right] = registered.executions.find(({ id }) => id === "vscode.diff")!.args as Uri[];
+      expect(registered.providers.get(BEFORE_SCHEME)?.provideTextDocumentContent(left)).toBe(before);
+      expect(registered.providers.get(PROPOSED_SCHEME)?.provideTextDocumentContent(right)).toBe(after);
       fs.writeFileSync(file, after);
-      const editor = fixture.open("file.txt", after);
+      // The editor opens a file of mixed endings with the one most lines have.
+      const editor = fixture.open("file.txt", after.includes("\r\n") ? after.replace(/\r?\n/g, "\r\n") : after);
       fixture.item([change], true);
       fixture.finish();
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toContain(`file.txt (${NATIVE_STRINGS.nativeUndoLineEndings})`);
-      expect(editor.document.getText()).toBe(after);
-      expect(editor.document.isDirty).toBe(false);
+      expect(editor.document.getText()).toBe(before);
+      expect(editor.document.isDirty).toBe(true);
       expect(fs.readFileSync(file, "utf8")).toBe(after);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("undo declines a file whose original mixed its line endings", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const file = path.join(fixture.root, "file.txt");
+      fs.writeFileSync(file, "after\nend\n");
+      const editor = fixture.open("file.txt", "after\nend\n");
+      fixture.start();
+      fixture.item([{ ...update("file.txt"), diff: "@@ -1,2 +1,2 @@\n-before\n-end\r\n+after\n+end\n" }], true);
+      fixture.finish();
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(registered.warnings.at(-1)).toContain(`file.txt (${STRINGS.nativeUndoLineEndings})`);
+      expect(editor.document.isDirty).toBe(false);
     } finally {
       fixture.dispose();
     }
@@ -1180,7 +1626,7 @@ describe("native IDE diffs and undo", () => {
       expect(editor.document.getText()).toBe("after\n");
       registered.beforeConfirm = undefined;
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeUndoUnavailable);
+      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoUnavailable);
     } finally {
       fixture.dispose();
     }
@@ -1200,9 +1646,9 @@ describe("native IDE diffs and undo", () => {
       fixture.emit("item/fileChange/patchUpdated", {
         threadId: "thread", turnId: "turn", itemId: "patch", changes: [update("file.txt")],
       });
-      expect(provider.provideTextDocumentContent(right)).toBe(NATIVE_STRINGS.nativeDiffUnavailable);
+      expect(provider.provideTextDocumentContent(right)).toBe(STRINGS.nativeDiffUnavailable);
       await registered.commands.get(OPEN_DIFF_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeDiffUnavailable);
+      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeDiffUnavailable);
     } finally {
       fixture.dispose();
     }
@@ -1222,7 +1668,7 @@ describe("native IDE diffs and undo", () => {
       });
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.getText()).toBe("after\n");
-      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeUndoUnavailable);
+      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoUnavailable);
     } finally {
       fixture.dispose();
     }

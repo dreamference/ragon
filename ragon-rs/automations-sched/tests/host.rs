@@ -1,5 +1,7 @@
 //! The real machine's probes.
 
+mod common;
+
 use ragon_automations_sched::host;
 
 #[cfg(target_os = "linux")]
@@ -14,13 +16,7 @@ fn a_held_lock_is_seen_without_taking_it() {
     assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
     assert_eq!(host::lock_held(&path), Some(true));
     drop(file);
-    // A sibling test thread may fork between our flock and drop; that child holds the shared lock
-    // until its exec closes the descriptor, so the release is awaited briefly.
-    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while host::lock_held(&path) != Some(false) && std::time::Instant::now() < give_up {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_eq!(host::lock_held(&path), Some(false));
+    assert!(common::soon(|| host::lock_held(&path) == Some(false)));
 }
 
 #[cfg(unix)]
@@ -31,7 +27,7 @@ fn only_one_scheduler_holds_a_store() {
     let first = host::acquire_instance_lock(&path).expect("the first takes it");
     assert!(host::acquire_instance_lock(&path).is_none(), "a second loop on the store waits");
     drop(first);
-    assert!(host::acquire_instance_lock(&path).is_some());
+    assert!(common::soon(|| host::acquire_instance_lock(&path).is_some()));
 }
 
 #[test]
@@ -61,7 +57,7 @@ fn the_model_probe_uses_the_port_in_the_configured_url() {
             assert_eq!(request.trim_end(), "GET /health HTTP/1.1");
             socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n").unwrap();
         });
-        assert!(host::model_answers(&format!("http://{address}"), 1));
+        assert!(host::model_answers(&format!("http://{address}"), 1, &[]));
         server.join().unwrap();
     });
 }
@@ -69,6 +65,36 @@ fn the_model_probe_uses_the_port_in_the_configured_url() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_launched_scheduler_retains_a_due_occurrence_until_the_sibling_is_executable() {
+    the_launched_scheduler_runs_a_due_occurrence(Primary::Configured);
+}
+
+/// A client with nothing configured: its automations call the primary it remembers, by address
+/// (ragon-tracker #1111). Before, they called this computer's own port 8000, where nothing listens.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clients_automations_call_the_primary_it_remembers() {
+    the_launched_scheduler_runs_a_due_occurrence(Primary::Remembered);
+}
+
+/// A client that remembers none, started from a session of `ragon`: the launcher picked the primary
+/// for that session, and nothing else names it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clients_automations_call_the_primary_of_the_session() {
+    the_launched_scheduler_runs_a_due_occurrence(Primary::OfTheSession);
+}
+
+/// What tells the scheduler where the model is.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq)]
+enum Primary {
+    Configured,
+    Remembered,
+    OfTheSession,
+}
+
+#[cfg(target_os = "linux")]
+fn the_launched_scheduler_runs_a_due_occurrence(primary: Primary) {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{Ipv4Addr, TcpListener};
     use std::os::unix::fs::PermissionsExt;
@@ -118,21 +144,26 @@ updated_at = {created}
     let scheduler_binary = dir.path().join("ragon-automations-serve");
     std::fs::copy(env!("CARGO_BIN_EXE_ragon-automations-serve"), &scheduler_binary).unwrap();
     let runner = dir.path().join(host::RUNNER_NAME);
-    std::fs::write(
-        &runner,
-        r#"#!/bin/sh
+    common::script(&runner, 0o644, r#"#!/bin/sh
 set -eu
+printf '%s' "$DREAMFERENCE_VLLM_HOST" > "$CODEX_HOME/called"
 run_file="$CODEX_HOME/ragon-automations/$RAGON_AUTOMATION_ID/runs/$1.json"
 sed 's/"state"[[:space:]]*:[[:space:]]*"starting"/"state": "done"/' "$run_file" > "$run_file.tmp"
 mv "$run_file.tmp" "$run_file"
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o644)).unwrap();
+"#);
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
+    let node = format!(r#"{{"node": "n", "address": "{}", "model_port": {}}}"#, address.ip(), address.port());
+    let named = match primary {
+        Primary::Configured => Some(("DREAMFERENCE_VLLM_HOST", format!("http://{address}/"))),
+        Primary::Remembered => {
+            std::fs::write(codex_home.join("node.json"), node).unwrap();
+            None
+        }
+        Primary::OfTheSession => Some(("RAGON_SESSION_NODE", node)),
+    };
     // The copy above leaves a write descriptor open for a moment; a fork in a sibling test thread
     // can carry it across exec, so a spawn of the fresh binary may see ETXTBSY. Retry briefly.
     let launch = || {
@@ -142,7 +173,7 @@ mv "$run_file.tmp" "$run_file"
                 .env_clear()
                 .env("HOME", dir.path())
                 .env("CODEX_HOME", &codex_home)
-                .env("DREAMFERENCE_VLLM_HOST", format!("http://{address}"))
+                .envs(named.clone())
                 .env("PATH", "/usr/bin:/bin")
                 .spawn()
             {
@@ -211,6 +242,9 @@ mv "$run_file.tmp" "$run_file"
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(runs[0].state, RunState::Done);
     assert_eq!(runs[0].scheduled_at_ms, due);
+    let slash = if primary == Primary::Configured { "/" } else { "" };
+    let expected = format!("http://{address}{slash}");
+    assert_eq!(std::fs::read_to_string(codex_home.join("called")).unwrap(), expected);
 }
 
 #[test]
@@ -247,7 +281,6 @@ fn a_missing_project_is_named() {
 #[cfg(unix)]
 #[test]
 fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slot() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
     use ragon_automations::{
@@ -263,32 +296,21 @@ fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slo
 
     let ragon_stub = dir.path().join("ragon-stub");
     let ragon_log = dir.path().join("ragon-calls.log");
-    std::fs::write(
-        &ragon_stub,
-        format!(
+    common::script(&ragon_stub, 0o755, &format!(
             "#!/bin/sh\nset -eu\nprintf '%s|' \"$(pwd)\" >> '{}'\nprintf '%s\\n' \"$*\" >> '{}'\necho 'Queued 20261205-0100-abc on branch night/20261205-0100-abc, from deadbeef.'\n",
             ragon_log.display(),
             ragon_log.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&ragon_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ));
 
     let admin_stub = dir.path().join("admin-stub");
     let admin_log = dir.path().join("admin-calls.log");
-    std::fs::write(
-        &admin_stub,
-        format!(
+    common::script(&admin_stub, 0o755, &format!(
             "#!/bin/sh\nset -eu\nprintf '%s|%s|%s\\n' \"$*\" \"${{RAGON_AUTOMATION_ID:-}}\" \"${{RAGON_AUTOMATION_RUN_ID:-}}\" > '{}'\nsleep 0.2\n",
             admin_log.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&admin_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ));
 
     let cron_runner = dir.path().join("cron-stub");
-    std::fs::write(&cron_runner, "#!/bin/sh\nsleep 0.2\n").unwrap();
-    std::fs::set_permissions(&cron_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::script(&cron_runner, 0o755, "#!/bin/sh\nsleep 0.2\n");
 
     let mut machine = host::HostMachine::new(dir.path(), &codex_home)
         .with_runner(vec![cron_runner.into_os_string()])
@@ -378,4 +400,647 @@ fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slo
     let settled_win = store.load_run("night-shift", "run-win-1").unwrap();
     assert_eq!(settled_win.state, RunState::Done);
     assert!(settled_win.archived);
+}
+
+#[test]
+fn the_lsof_answer_of_a_mac_is_read_without_taking_the_lock() {
+    // A process id on stdout is a holder; exit 1 and nothing is "nobody has it open"; anything else cannot tell.
+    assert_eq!(host::lsof_lock_state(Some(0), "4242\n"), Some(true));
+    assert_eq!(host::lsof_lock_state(Some(0), "4242\n77\n"), Some(true));
+    assert_eq!(host::lsof_lock_state(Some(1), ""), Some(false));
+    assert_eq!(host::lsof_lock_state(Some(1), "\n"), Some(false));
+    assert_eq!(host::lsof_lock_state(Some(0), ""), None);
+    assert_eq!(host::lsof_lock_state(Some(0), "lsof: WARNING: can't stat() fuse\n"), None);
+    assert_eq!(host::lsof_lock_state(Some(2), "4242\n"), None);
+    assert_eq!(host::lsof_lock_state(Some(127), ""), None);
+    assert_eq!(host::lsof_lock_state(None, "4242\n"), None);
+}
+
+#[test]
+fn a_mac_also_watches_the_older_lock_file_its_bench_scripts_take() {
+    let home = std::path::Path::new("/home/u");
+    assert_eq!(host::gpu_lock_files(home, false), vec![home.join(".ragon-gpu.lock")]);
+    assert_eq!(host::gpu_lock_files(home, true), vec![home.join(".ragon-gpu.lock"), home.join("ragon-gpu.lock")]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn probing_a_free_lock_leaves_it_free_for_a_real_holder() {
+    use std::os::unix::io::AsRawFd;
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join(".ragon-gpu.lock");
+    std::fs::File::create(&path).unwrap();
+    for _ in 0..50 {
+        assert_eq!(host::lock_held(&path), Some(false));
+        let holder = std::fs::File::open(&path).unwrap();
+        // SAFETY: flock on a descriptor this test owns.
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0, "a probe must never make a real `flock -n` fail");
+        // Closing is not enough: a child another test starts right now has a copy of the descriptor until its exec.
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_UN) }, 0);
+    }
+}
+
+#[test]
+fn a_bounded_read_keeps_a_body_at_the_limit_and_refuses_one_past_it() {
+    assert_eq!(host::read_bounded(&b"abcd"[..], 4).as_deref(), Some("abcd"));
+    assert_eq!(host::read_bounded(&b"abcde"[..], 4), None);
+    assert_eq!(host::read_bounded(&[0xff, 0xfe][..], 4), None, "not text");
+}
+
+#[cfg(unix)]
+#[test]
+fn host_machine_heartbeat_admission_checks_mid_turn_owner_remote_session_and_thread_slot() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore,
+        RunRecord, Sidecar,
+    };
+    use ragon_automations_sched::engine::Machine;
+    use serde_json::{Value, json};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    std::fs::create_dir_all(codex_home.join("web")).unwrap();
+    std::fs::write(
+        codex_home.join("web/served-account.json"),
+        r#"{"user_id": "acct-owner"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/node-id"), "node-a\n").unwrap();
+
+    // Seed an archived rollout and a foreign sync-hub rollout.
+    std::fs::create_dir_all(codex_home.join("archived_sessions")).unwrap();
+    std::fs::write(
+        codex_home.join("archived_sessions/rollout-2026-12-06T10-00-00-thr-archived.jsonl"),
+        "{}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(codex_home.join("sync/hub/rollouts")).unwrap();
+    std::fs::write(
+        codex_home.join("sync/hub/rollouts/r1.json"),
+        r#"{"thread": "thr-foreign-sync", "device": "laptop-b", "length": 10}"#,
+    )
+    .unwrap();
+
+    // Stand-in WebSocket app-server on a Unix socket.
+    let sock_path = dir.path().join("app-server.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(Mutex::new(false));
+    let stop_bg = stop.clone();
+    let codex_home_bg = codex_home.clone();
+    let ws_thread = std::thread::spawn(move || {
+        while !*stop_bg.lock().unwrap() {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            };
+            // BSD and macOS hand the accepted socket the listener's non-blocking mode; Linux does not.
+            stream.set_nonblocking(false).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let _ = writer.write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+            );
+            let _ = writer.flush();
+
+            loop {
+                let mut h = [0u8; 2];
+                if reader.read_exact(&mut h).is_err() {
+                    break;
+                }
+                let opcode = h[0] & 0x0f;
+                let masked = (h[1] & 0x80) != 0;
+                let mut len = (h[1] & 0x7f) as usize;
+                if len == 126 {
+                    let mut ext = [0u8; 2];
+                    if reader.read_exact(&mut ext).is_err() {
+                        break;
+                    }
+                    len = u16::from_be_bytes(ext) as usize;
+                }
+                let mut mask = [0u8; 4];
+                if masked && reader.read_exact(&mut mask).is_err() {
+                    break;
+                }
+                let mut payload = vec![0u8; len];
+                if reader.read_exact(&mut payload).is_err() {
+                    break;
+                }
+                if masked {
+                    for (i, b) in payload.iter_mut().enumerate() {
+                        *b ^= mask[i & 3];
+                    }
+                }
+                if opcode == 0x8 {
+                    break;
+                }
+                let Ok(msg) = serde_json::from_slice::<Value>(&payload) else { continue };
+                let Some(id) = msg.get("id").cloned() else { continue };
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                let resp = match method {
+                    "initialize" => json!({"id": id, "result": {"userAgent": "ws-stub"}}),
+                    "thread/read" => {
+                        let tid = msg.pointer("/params/threadId").and_then(Value::as_str).unwrap_or("");
+                        match tid {
+                            "thr-active" => json!({
+                                "id": id,
+                                "result": {"thread": {"id": tid, "status": {"type": "active", "activeFlags": []}}}
+                            }),
+                            "thr-remote" => json!({
+                                "id": id,
+                                "result": {"thread": {
+                                    "id": tid,
+                                    "status": {"type": "idle"},
+                                    "environments": [{"environmentId": "remote-box", "cwd": "/repo", "runtimeWorkspaceRoots": []}]
+                                }}
+                            }),
+                            "thr-other-user" => json!({
+                                "id": id,
+                                "result": {"thread": {
+                                    "id": tid,
+                                    "status": {"type": "idle"},
+                                    "owner": "acct-intruder"
+                                }}
+                            }),
+                            "thr-outside-path" => json!({
+                                "id": id,
+                                "result": {"thread": {
+                                    "id": tid,
+                                    "status": {"type": "idle"},
+                                    "path": "/tmp/other-user/.ragon/sessions/rollout-thr.jsonl"
+                                }}
+                            }),
+                            "thr-ok" => json!({
+                                "id": id,
+                                "result": {"thread": {
+                                    "id": tid,
+                                    "status": {"type": "idle"},
+                                    "owner": "acct-owner",
+                                    "environments": [{"environmentId": "local", "cwd": "/repo", "runtimeWorkspaceRoots": []}],
+                                    "path": codex_home_bg.join("sessions/2026/12/06/rollout-thr-ok.jsonl")
+                                }}
+                            }),
+                            _ => json!({"id": id, "error": {"code": -32000, "message": "thread not found"}}),
+                        }
+                    }
+                    _ => json!({"id": id, "result": {}}),
+                };
+                let bytes = resp.to_string().into_bytes();
+                let mut frame = vec![0x81u8];
+                if bytes.len() < 126 {
+                    frame.push(bytes.len() as u8);
+                } else {
+                    frame.push(126);
+                    frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+                }
+                frame.extend_from_slice(&bytes);
+                let _ = writer.write_all(&frame);
+                let _ = writer.flush();
+            }
+        }
+    });
+
+    let runner_stub = dir.path().join("hb-runner");
+    common::script(&runner_stub, 0o755, "#!/bin/sh\nsleep 0.25\n");
+
+    let mut machine = host::HostMachine::new(&home, &codex_home)
+        .with_app_server_socket(Some(sock_path))
+        .with_runner(vec![runner_stub.into_os_string()]);
+
+    let hb_for = |id: &str, tid: &str| {
+        AutomationFile::new(
+            AutomationCreate {
+                id: Some(id.to_string()),
+                kind: AutomationKind::Heartbeat,
+                name: id.to_string(),
+                prompt: "Check thread.".to_string(),
+                status: AutomationStatus::Active,
+                rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: Some(tid.to_string()),
+                destination: Some("thread".to_string()),
+                extra: Default::default(),
+            },
+            1_796_000_000_000,
+        )
+        .unwrap()
+    };
+
+    assert!(machine.thread_mid_turn("thr-active"));
+    assert!(!machine.thread_mid_turn("thr-ok"));
+    assert_eq!(
+        machine.launch_blocker(&hb_for("hb1", "thr-archived"), &Sidecar::default()).as_deref(),
+        Some("target thread is archived")
+    );
+    assert!(
+        machine
+            .launch_blocker(&hb_for("hb2", "thr-foreign-sync"), &Sidecar::default())
+            .as_deref()
+            .is_some_and(|m| m.contains("owned by another device"))
+    );
+    assert!(
+        machine
+            .launch_blocker(&hb_for("hb3", "thr-remote"), &Sidecar::default())
+            .as_deref()
+            .is_some_and(|m| m.contains("remote-session"))
+    );
+    assert!(
+        machine
+            .launch_blocker(&hb_for("hb4", "thr-other-user"), &Sidecar::default())
+            .as_deref()
+            .is_some_and(|m| m.contains("owner mismatch"))
+    );
+    assert!(
+        machine
+            .launch_blocker(&hb_for("hb5", "thr-outside-path"), &Sidecar::default())
+            .as_deref()
+            .is_some_and(|m| m.contains("outside this user's home"))
+    );
+    assert!(
+        machine
+            .launch_blocker(
+                &hb_for("hb6", "thr-ok"),
+                &Sidecar { node: Some("node-b".to_string()), ..Sidecar::default() }
+            )
+            .as_deref()
+            .is_some_and(|m| m.contains("owned by node-b"))
+    );
+    assert!(machine.launch_blocker(&hb_for("hb-ok", "thr-ok"), &Sidecar::default()).is_none());
+
+    // Starting a heartbeat tracks `thread_running("thr-ok")` until the child exits.
+    let store = AutomationStore::new(&codex_home);
+    let ok_file = hb_for("hb-ok", "thr-ok");
+    store.create(&ok_file, None).unwrap();
+    let rec = RunRecord::starting("run-hb-1", "hb-ok", 100, 100, Some("node-a".to_string()));
+    store.save_run(&rec).unwrap();
+    machine.start(&ok_file, &Sidecar::default(), &rec).unwrap();
+    assert!(machine.thread_running("thr-ok"));
+    assert!(!machine.thread_running("thr-other"));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while machine.thread_running("thr-ok") && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        machine.refresh();
+    }
+    assert!(!machine.thread_running("thr-ok"));
+
+    *stop.lock().unwrap() = true;
+    let _ = ws_thread.join();
+}
+
+#[test]
+fn host_machine_heartbeat_skips_with_no_live_app_server_when_the_socket_is_absent_or_stale() {
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, Sidecar,
+    };
+    use ragon_automations_sched::engine::Machine;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/node-id"), "node-a\n").unwrap();
+
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("hb-nosock".to_string()),
+            kind: AutomationKind::Heartbeat,
+            name: "hb".to_string(),
+            prompt: "Check thread.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thr-ok".to_string()),
+            destination: Some("thread".to_string()),
+            extra: Default::default(),
+        },
+        1_796_000_000_000,
+    )
+    .unwrap();
+
+    // Absent socket.
+    let absent = dir.path().join("absent.sock");
+    let machine = host::HostMachine::new(&home, &codex_home).with_app_server_socket(Some(absent));
+    assert_eq!(
+        machine.launch_blocker(&file, &Sidecar::default()).as_deref(),
+        Some("no live app-server")
+    );
+    assert!(!machine.thread_mid_turn("thr-ok"));
+
+    // Stale socket: the file exists, nobody listens.
+    let stale = dir.path().join("stale.sock");
+    #[cfg(unix)]
+    drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+    // Off Unix the file holds the loopback port, beside its token.
+    #[cfg(not(unix))]
+    {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        std::fs::write(&stale, port.to_string()).unwrap();
+        std::fs::write(stale.with_extension("token"), "t").unwrap();
+    }
+    assert!(stale.exists());
+    let machine = host::HostMachine::new(&home, &codex_home).with_app_server_socket(Some(stale));
+    assert_eq!(
+        machine.launch_blocker(&file, &Sidecar::default()).as_deref(),
+        Some("no live app-server")
+    );
+}
+
+#[test]
+fn heartbeat_blocker_pauses_a_heartbeat_whose_thread_was_archived_outside_the_web_server() {
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, Sidecar,
+    };
+    use ragon_automations_sched::engine::Machine;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    std::fs::create_dir_all(codex_home.join("archived_sessions")).unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/node-id"), "node-a\n").unwrap();
+    std::fs::write(
+        codex_home.join("archived_sessions/rollout-2026-12-06T10-00-00-thr-gone.jsonl"),
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thr-gone\"}}\n",
+    )
+    .unwrap();
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("hb-gone".to_string()),
+            kind: AutomationKind::Heartbeat,
+            name: "hb-gone".to_string(),
+            prompt: "Check thread.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thr-gone".to_string()),
+            destination: Some("thread".to_string()),
+            extra: Default::default(),
+        },
+        1_796_000_000_000,
+    )
+    .unwrap();
+    let store = AutomationStore::new(&codex_home);
+    store.create(&file, None).unwrap();
+
+    let machine = host::HostMachine::new(&home, &codex_home);
+    assert_eq!(
+        machine.launch_blocker(&file, &Sidecar::default()).as_deref(),
+        Some("target thread is archived")
+    );
+    let saved = store.load("hb-gone").unwrap().file.unwrap();
+    assert_eq!(saved.status, AutomationStatus::Paused);
+}
+
+#[test]
+fn a_node_of_a_primary_starts_no_automation_and_still_works_off_its_night_window() {
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, Sidecar, SidecarKind,
+    };
+    use ragon_automations_sched::engine::Machine;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    let config = home.join(".config/dreamference");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let file = |id: &str, kind: AutomationKind| {
+        let heartbeat = kind == AutomationKind::Heartbeat;
+        AutomationFile::new(
+            AutomationCreate {
+                id: Some(id.to_string()),
+                kind,
+                name: id.to_string(),
+                prompt: "Check.".to_string(),
+                status: AutomationStatus::Active,
+                rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: heartbeat.then(|| "thr-live".to_string()),
+                destination: heartbeat.then(|| "thread".to_string()),
+                extra: Default::default(),
+            },
+            1_796_000_000_000,
+        )
+        .unwrap()
+    };
+    let cron = file("cron", AutomationKind::Cron);
+    let heartbeat = file("beat", AutomationKind::Heartbeat);
+    let night = |role| Sidecar { kind: Some(SidecarKind::Night), role: Some(role), ..Sidecar::default() };
+    let refused = |file: &AutomationFile, sidecar: &Sidecar| {
+        host::HostMachine::new(&home, &codex_home).launch_blocker(file, sidecar).is_some_and(|reason| reason.contains("run on the primary, primary-id,"))
+    };
+
+    // The user's own computer, the primary and an unreadable role are not nodes.
+    let role = config.join("node-advertise.json");
+    for text in [None, Some("{\"auth\":\"primary\"}"), Some("{\"primary\":\" \"}"), Some("not json")] {
+        if let Some(text) = text {
+            std::fs::write(&role, text).unwrap();
+        }
+        assert!(!refused(&cron, &Sidecar::default()), "{text:?}");
+        assert!(!refused(&heartbeat, &Sidecar::default()), "{text:?}");
+    }
+
+    std::fs::write(&role, "{\"primary\":\"primary-id\"}").unwrap();
+    assert!(refused(&cron, &Sidecar::default()));
+    assert!(refused(&heartbeat, &Sidecar::default()));
+    assert!(refused(&cron, &night(NightRole::Template)), "a nightly template queues new work");
+    assert!(!refused(&cron, &night(NightRole::Window)), "the window finishes the tasks the node holds");
+}
+
+/// `ragon-admin node agent-run` as a script: it writes down what it is asked and what it is told.
+#[cfg(target_os = "linux")]
+fn place_rig(answer: &str) -> (tempfile::TempDir, host::HostMachine, ragon_automations::AutomationFile, impl Fn() -> String) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let log = dir.path().join("log");
+    let script = |name: &str, text: String| {
+        let path = dir.path().join(name);
+        common::script(&path, 0o755, &format!("#!/bin/sh\n{text}\n"));
+        path.into_os_string()
+    };
+    let told = format!("said=closed; read -r said; echo \"told $said\" >> '{}'", log.display());
+    let admin = script("admin", format!("echo \"$*\" >> '{}'\n{}", log.display(), answer.replace("TOLD", &told)));
+    let runner = script("runner", format!("echo ran >> '{}'\nsleep 0.2", log.display()));
+    let machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_runner(vec![runner]).with_night_admin(vec![admin]);
+    let file = ragon_automations::AutomationFile::new(
+        ragon_automations::AutomationCreate {
+            id: Some("watch".to_string()),
+            kind: ragon_automations::AutomationKind::Cron,
+            name: "watch".to_string(),
+            prompt: "Look.".to_string(),
+            status: ragon_automations::AutomationStatus::Active,
+            rrule: "RRULE:FREQ=DAILY".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        0,
+    )
+    .unwrap();
+    (dir, machine, file, move || std::fs::read_to_string(&log).unwrap_or_default())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_queue_is_held_until_the_runner_exists_and_then_told_so() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let (_dir, mut machine, file, log) = place_rig("echo start\nTOLD");
+    assert_eq!(machine.place("run-1"), Place::Start);
+    assert_eq!(log(), "node agent-run --start=run-1\n", "told nothing before the start");
+    let record = ragon_automations::RunRecord::starting("run-1", "watch", 0, 0, None);
+    machine.start(&file, &Default::default(), &record).unwrap();
+    assert!(log().contains("told started"), "{}", log());
+    assert_eq!(machine.running(false), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_place_that_is_not_used_is_given_back() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let (_dir, mut machine, _file, log) = place_rig("echo start\nTOLD");
+    assert_eq!(machine.place("run-1"), Place::Start);
+    machine.refresh();
+    assert!(log().ends_with("told \n"), "the pipe is closed without a word: {}", log());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_machine_says_wait_and_a_helper_that_fails_starts_nothing() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let (_dir, mut machine, _file, log) = place_rig("[ \"$3\" = --leave=run-1 ] || echo wait");
+    assert_eq!(machine.place("run-1"), Place::Wait);
+    machine.leave("run-1");
+    assert_eq!(log(), "node agent-run --start=run-1\nnode agent-run --leave=run-1\n");
+    let (_dir, mut machine, _file, _log) = place_rig("exit 2");
+    assert!(matches!(machine.place("run-1"), Place::Unknown(_)));
+}
+
+#[test]
+fn a_client_without_ragon_admin_has_no_queue() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path("");
+    assert_eq!(machine.place("run-1"), Place::Start);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_ragon_admin_that_is_only_on_the_path_keeps_the_queue() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let dir = tempfile::TempDir::new().unwrap();
+    let folder = dir.path().join("opt/bin");
+    std::fs::create_dir_all(&folder).unwrap();
+    let admin = folder.join("ragon-admin");
+    common::script(&admin, 0o755, "#!/bin/sh\necho wait\n");
+    let path = std::env::join_paths([dir.path().join("empty"), folder]).unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
+    assert_eq!(machine.place("run-1"), Place::Wait);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_on_the_path_that_cannot_run_does_not_hide_the_ragon_admin_behind_it() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let dir = tempfile::TempDir::new().unwrap();
+    let folders = ["first", "second"].map(|name| dir.path().join(name));
+    for (folder, mode) in folders.iter().zip([0o644, 0o755]) {
+        std::fs::create_dir_all(folder).unwrap();
+        let admin = folder.join("ragon-admin");
+        common::script(&admin, mode, "#!/bin/sh\necho wait\n");
+    }
+    let path = std::env::join_paths(&folders).unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
+    assert_eq!(machine.place("run-1"), Place::Wait);
+}
+
+/// Starts a Night Window with a `ragon-admin` that cannot run in `first` and one that can in `second`,
+/// both under the home folder, and returns what the second one was asked.
+#[cfg(unix)]
+fn night_window_with_two_admins(first: &str, second: &str) -> String {
+    use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, RunRecord, Sidecar, SidecarKind};
+    use ragon_automations_sched::engine::Machine;
+    let dir = tempfile::TempDir::new().unwrap();
+    let log = dir.path().join("log");
+    let folders = [first, second].map(|name| dir.path().join(name));
+    for (folder, mode) in folders.iter().zip([0o644, 0o755]) {
+        std::fs::create_dir_all(folder).unwrap();
+        let admin = folder.join("ragon-admin");
+        common::script(&admin, mode, &format!("#!/bin/sh\necho \"$*\" > '{}'\n", log.display()));
+        assert_eq!(host::runner_is_executable(&admin), mode == 0o755);
+    }
+    let path = std::env::join_paths(&folders).unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("night-shift".to_string()),
+            kind: AutomationKind::Cron,
+            name: "Night Shift".to_string(),
+            prompt: "Run the queue.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=DAILY;BYHOUR=1;BYMINUTE=0".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        0,
+    )
+    .unwrap();
+    let window = Sidecar { kind: Some(SidecarKind::Night), role: Some(NightRole::Window), ..Sidecar::default() };
+    machine.start(&file, &window, &RunRecord::starting("run-1", "night-shift", 0, 0, None)).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while machine.running(true) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        machine.refresh();
+    }
+    std::fs::read_to_string(&log).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_night_window_takes_the_first_ragon_admin_on_the_path_that_can_run() {
+    assert_eq!(night_window_with_two_admins("first", "second"), "night run\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_ragon_admin_of_the_home_folder_that_cannot_run_does_not_hide_one_that_can() {
+    assert_eq!(night_window_with_two_admins(".local/bin", "second"), "night run\n");
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_machine_that_is_no_primary_starts_its_automations_as_before() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let dir = tempfile::TempDir::new().unwrap();
+    let absent = dir.path().join("ragon-admin").into_os_string();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_night_admin(vec![absent]);
+    assert_eq!(machine.place("run-1"), Place::Start);
 }

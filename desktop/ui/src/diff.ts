@@ -275,6 +275,16 @@ export interface RevertedTurn {
 }
 
 /**
+ * A `fileChange` item's change as diff lines. The server sends a unified diff only for an edited file; for a
+ * file it added or deleted, `diff` is the file's whole text, where a list's "- " is not a line taken away.
+ */
+export function changeDiff(change: { kind: { type: string }; diff: string }): string {
+  const sign = change.kind.type === "add" ? "+" : change.kind.type === "delete" ? "-" : "";
+  if (!sign || !change.diff) return change.diff;
+  return change.diff.replace(/\n$/, "").split("\n").map((line) => sign + line).join("\n");
+}
+
+/**
  * Revert's question for `turns[index]`, which removes it and every later turn and undoes its diff.
  * The diff holds only the edits the agent made with its own tools: what a shell command it ran
  * wrote is in no diff, so the question says so when any removed turn ran one (`commandExecution`).

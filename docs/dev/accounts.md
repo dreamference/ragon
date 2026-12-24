@@ -22,11 +22,29 @@ It runs beside the model gate, not in it: the user unit `ragon-accounts.service`
 
 ## Lockout and rate limits
 
-`accounts_limiter.py` (in memory; a restart clears it) holds every limit of the enterprise sign-in specification §6.1; `accounts_limit_routes.py` wires it to the routes and `accounts_source.py` says where a request came from. The service sits behind the gate, so the address is never the peer: the gate drops a client's copies and sets `X-Ragon-Local` for a caller on the node, else `X-Ragon-Source`; `ragon web` names its browser in `X-Ragon-Peer`. A secondary adds the address it saw and its node key (`X-Ragon-Client-Address`, `X-Ragon-Node-Key`); the primary counts by it only for a node it has paired whose key is live, else by the secondary's own address. The primary's own loopback is never refused a password. `ragon-admin accounts unlock <user>` writes a count in the store that the running service sees; `GET`/`DELETE /internal/admin/locks` is the Admin screen's view. Company sign-in asks through `accounts_enterprise_rate.py`: starts (linking and the first sign-in step included) and callbacks share 30 a minute per source; a limited call answers `retry_after` with `Retry-After`, and a limited callback consumes nothing.
+The primary reads `[accounts] shared_throttle` from its user-level `config.toml` when the accounts service starts. It defaults to off and is listed in Admin Labs. Turn it on and restart the primary accounts service to use the same SQLite counters across web, desktop and every other OAuth password client. Wrong passwords delay the next attempt for that account and address, and ten failures lock that pair for 15 minutes. Over 50 remote failures in one hour pause remote sign-in for that account. The primary's loopback bypasses both limits, and existing sessions and refreshes continue. The counters survive restarts. Admin lists active address and hourly locks. The Admin unlock action and `ragon-admin accounts unlock <user>` clear both limits.
+
+`accounts_limiter.py` keeps the legacy non-browser password limits and the account creation, pairing, device code and enterprise request limits in memory. `accounts_limit_routes.py` wires those limits to the routes. `accounts_source.py` uses the caller address set by the gate or web relay. The gate replaces incoming source headers, and forwarded addresses from a secondary count only when its key belongs to a paired node. Company sign-in starts and callbacks share 30 requests a minute per source. Limited answers include `Retry-After`.
 
 ## The launcher half (Rust, `ragon-rs/src/auth/`)
 
-`mod.rs::start` runs at every start: it asks the gate who it is (`/ragon/v1/info`), pins the node's CA at first contact (`pin.rs`), marks the primary's entry active (`switcher.rs`) and sets the environment every Codex process inherits. Against a node with no gate it does nothing. `screen.rs` is the sign-in screen, `commands.rs` the `login`, `logout` and `sessions` forms, `slash.rs` the account slash commands, `signin_rpc.rs` the app-server request, `strings.rs` the five-language table. It writes `auth.json` only through Codex's `save_auth`; the `active` marker is the one thing it edits directly.
+`mod.rs::start` runs at every start: it asks the gate who it is (`/ragon/v1/info`), pins the node's CA at first contact (`pin.rs`), marks the primary's entry active (`switcher.rs`) and sets the environment every Codex process inherits. Against a node with no gate it does nothing.
+
+**One pin store, one rule** (`pin.rs`). The terminal, the desktop app and the editor extension all reach the primary through this launcher, so the pins under `$CODEX_HOME/nodes` are the only ones. What is pinned is the cluster's authority (`/ragon/v1/ca.pem`), by the primary's id, plus the id last trusted at each name (`nodes/.names`). The first connect remembers it silently, before the wait for the model (`trust_pinned_ca`). A certificate renewed by the same authority is no change. Another authority, or another primary at a remembered name, is `pin::Replaced`: the start stops at once and asks once. The terminal asks on its own line (`ask_replaced`), the two windows draw `replaced` from `ragon login status --json`, and a command without a terminal ends with the line that names `ragon login --reset-pin`. A yes pins the new authority, and a remembered node that was the old primary becomes the new one.
+
+`screen.rs` is the sign-in screen, `commands.rs` the `login`, `logout` and `sessions` forms, `slash.rs` the account slash commands, `signin_rpc.rs` the app-server request, `strings.rs` the five-language table. It writes `auth.json` only through Codex's `save_auth`; the `active` marker is the one thing it edits directly.
+
+## Managed settings for one account's remote sessions
+
+With `[features] remote_sessions = true` in the primary's `~/.ragon/config.toml`, the operator can give an account Codex settings for its remote sessions: `~/.local/state/dreamference/model-gate/managed-config/<account id>.toml`, at most 64 KiB (`ragon-admin node user export` shows the id). `dreamference/vllm_server/model_gate_managed.py` reads the file once per attach and adds the settings to `thread/start`, `thread/resume` and `thread/fork` of that connection, as Codex's `config` overrides. The shared app-server checks them like any other setting; its own login plays no part, so two accounts on one node never see each other's settings.
+
+- They are defaults: a setting that the client sends itself stays, and a thread that is already loaded keeps what it runs with.
+- A change, a new file and the switch count from the next attach. An account without a file is carried byte for byte.
+- A file that is not usable (not TOML, too large, a date in it) refuses that account's attach with 500 `managed_config_unavailable`; other accounts are not affected.
+- A session that goes to the account's own linked computer (remote control) does not get them.
+- `GET /backend-api/wham/config/bundle` answers the same file in Codex's bundle format to the signed-in account, `{}` without a file and the old 404 with the switch off. Ragon's own client does not ask for it.
+
+The test with a real app-server runs with `RAGON_MANAGED_CONFIG_TEST_BIN=<built ragon> pytest tests/test_model_gate_managed.py`.
 
 ## The first account (AUTH §8.6)
 

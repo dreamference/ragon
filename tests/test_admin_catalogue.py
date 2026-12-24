@@ -67,7 +67,6 @@ NO_KEY = (
     "fleet.run",
     "node.user.invite",
     "node.user.key",
-    "node.join-code",
     "remote.code",
     "signal.pair-code",
     "chat.pair-code",
@@ -196,7 +195,11 @@ def test_action_safe_offers_no_action_that_grants_access_or_can_reach_danger():
                 SECTION,
             )
     for name, action in actions.items():
-        refused = action["risk"] == "danger" or action.get("noKey") or action.get("when")
+        rules = action.get("when", [])
+        # Such a rule refuses the call that it raises to every key, so the others may stay in a key.
+        raised = [rule for rule in rules if not rule.get("keyRefused")]
+        assert all(rule["risk"] == "danger" for rule in rules if rule.get("keyRefused")), name
+        refused = action["risk"] == "danger" or action.get("noKey") or raised
         refused = refused or action.get("inherit")
         inputs = {"name": "monitor", "actions": [name], "expires": "1d"}
         if refused:
@@ -206,10 +209,9 @@ def test_action_safe_offers_no_action_that_grants_access_or_can_reach_danger():
             catalogue.vet_action_inputs("admin.key.mint", inputs, None, SECTION)
 
 
-@pytest.mark.parametrize("name", ["node.join-code", "remote.code"])
-def test_the_codes_that_let_a_device_in_are_danger_and_never_in_a_key(name):
-    assert SECTION["actions"][name]["risk"] == "danger"
-    assert SECTION["actions"][name]["noKey"] is True
+def test_the_code_that_lets_a_device_in_is_danger_and_never_in_a_key():
+    assert SECTION["actions"]["remote.code"]["risk"] == "danger"
+    assert SECTION["actions"]["remote.code"]["noKey"] is True
 
 
 def test_text_refuses_a_leading_dash_and_text_n_still_works():

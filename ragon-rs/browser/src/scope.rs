@@ -32,6 +32,7 @@ pub const ALLOWED_CDP_METHODS: &[&str] = &[
     "DOM.getBoxModel",
     "DOM.getDocument",
     "DOM.scrollIntoViewIfNeeded",
+    "DOMSnapshot.captureSnapshot",
     "Fetch.continueRequest",
     "Fetch.continueResponse",
     "Fetch.enable",
@@ -80,6 +81,7 @@ pub const ATTACHED_ALLOWED_CDP_METHODS: &[&str] = &[
     "DOM.getBoxModel",
     "DOM.getDocument",
     "DOM.scrollIntoViewIfNeeded",
+    "DOMSnapshot.captureSnapshot",
     "Fetch.continueRequest",
     "Fetch.continueResponse",
     "Fetch.enable",
@@ -214,7 +216,7 @@ impl TargetScope {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn open_for_framing_tests() -> Self {
         Self {
             open: true,
@@ -250,7 +252,7 @@ impl TargetScope {
         self.sessions.contains_key(session_id)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn own_session(&mut self, session: &str, target: &str) {
         self.sessions.insert(session.to_owned(), target.to_owned());
     }

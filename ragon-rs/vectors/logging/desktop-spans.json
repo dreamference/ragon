@@ -1,0 +1,73 @@
+[
+  {
+    "schema_version": 1,
+    "ts": 1800000000000000000,
+    "component": "app",
+    "operation": "desktop.ipc",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0303030303030303",
+    "parent_span_id": "0202020202020202",
+    "outcome": "ok",
+    "duration_ns": 20000000
+  },
+  {
+    "schema_version": 1,
+    "ts": 1799999999995000000,
+    "component": "app",
+    "operation": "desktop.send",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0202020202020202",
+    "outcome": "ok",
+    "duration_ns": 3025000000,
+    "bytes": 106,
+    "count": 3
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000003020000000,
+    "component": "app",
+    "operation": "desktop.ipc",
+    "trace_id": "04040404040404040404040404040404",
+    "span_id": "0606060606060606",
+    "parent_span_id": "0505050505050505",
+    "outcome": "ok",
+    "duration_ns": 1000000
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000003020000000,
+    "component": "app",
+    "operation": "desktop.send",
+    "trace_id": "04040404040404040404040404040404",
+    "span_id": "0505050505050505",
+    "outcome": "cancelled",
+    "duration_ns": 3000000,
+    "bytes": 5,
+    "count": 1
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000003023000000,
+    "component": "app",
+    "operation": "desktop.ipc",
+    "trace_id": "07070707070707070707070707070707",
+    "span_id": "0909090909090909",
+    "parent_span_id": "0808080808080808",
+    "outcome": "error",
+    "error_kind": "invalid_request",
+    "duration_ns": 4000000
+  },
+  {
+    "schema_version": 1,
+    "ts": 1800000003023000000,
+    "component": "app",
+    "operation": "desktop.send",
+    "trace_id": "07070707070707070707070707070707",
+    "span_id": "0808080808080808",
+    "outcome": "error",
+    "error_kind": "invalid_request",
+    "duration_ns": 4000000,
+    "bytes": 5,
+    "count": 1
+  }
+]

@@ -64,7 +64,7 @@ const METADATA_VERSION: u32 = 1;
 #[cfg(unix)]
 const MAX_TRACKED_TASKS: usize = 4096;
 const CLI_USAGE: &str =
-    "Usage: ragon desk undo [-C <folder> | --folder <folder>] [--change <N> | --task] [--list] [--json]";
+    "Usage: ragon desk undo [-C <folder> | --folder <folder>] [--change <N> | --task | --latest-for-task <ID>] [--list] [--json]";
 
 /// Size and retention bounds for a folder's snapshot store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +117,10 @@ pub struct SnapshotRecord {
     pub empty_dirs: Vec<String>,
     #[serde(default)]
     pub oversized: Vec<OversizedFile>,
+    /// Set when a `--latest-for-task` undo took this snapshot: the snapshot it went back to. The next
+    /// one goes on from there, one change further back, instead of bringing this state back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stepped_to: Option<u64>,
 }
 
 /// Result of recording a snapshot before a tool call.
@@ -146,8 +150,12 @@ impl SnapshotOutcome {
 /// Which snapshot `ragon desk undo` restores.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndoTarget {
-    /// Restore the most recent snapshot (`ragon desk undo`).
+    /// Restore the latest task's newest snapshot that differs from the folder (`ragon desk undo`).
+    /// Run again, it brings the undone state back.
     Latest,
+    /// Go one change further back in this task on every call, only while it owns the newest history
+    /// (`--latest-for-task <ID>`, the Work view's "Undo this change").
+    LatestForTask(String),
     /// Restore snapshot `N` (`ragon desk undo --change N`).
     Change(u64),
     /// Restore the initial snapshot of the current/latest task, or of a specific task id (`--task`).
@@ -175,6 +183,7 @@ pub enum UndoError {
     InvalidPath(String),
     Git(String),
     NothingToUndo,
+    NoDifferentSnapshot,
     SnapshotNotFound(u64),
     TaskNotFound(String),
     StoreCapExceeded { bytes: u64, max_bytes: u64 },
@@ -190,6 +199,7 @@ impl fmt::Display for UndoError {
             }
             Self::Git(msg) => write!(f, "{msg}"),
             Self::NothingToUndo => write!(f, "Nothing to undo in this folder yet."),
+            Self::NoDifferentSnapshot => write!(f, "There is no saved change to undo."),
             Self::SnapshotNotFound(id) => write!(
                 f,
                 "Snapshot #{id} is not available in this folder's undo history."
@@ -244,9 +254,15 @@ struct DraftReceipt {
     stamp: workspace::Stamp,
 }
 
+/// Said by `ragon desk undo` and by the snapshot hook. Windows is the only target without a store:
+/// it needs one that is private by ACL and reaches the folder by handle, so that a link or junction
+/// cannot lead it outside.
+#[cfg(any(test, not(unix)))]
+const NO_UNDO_HERE: &str = "Undo is not available on Windows yet: Ragon keeps no earlier versions of your files there.";
+
 #[cfg(any(test, not(unix)))]
 fn unsupported_store() -> UndoError {
-    UndoError::UnsafeStore("Desk undo requires verified private storage permissions and handle-relative workspace access on this platform.".into())
+    UndoError::UnsafeStore(NO_UNDO_HERE.into())
 }
 
 /// Private bare-git snapshot store for one desk folder (`~/.ragon/desk/undo/<folder id>/`).
@@ -490,6 +506,7 @@ impl SnapshotStore {
             label: label.map(printable),
             empty_dirs: walk.empty_dirs,
             oversized: walk.oversized,
+            stepped_to: None,
         };
         meta.snapshots.push(record.clone());
 
@@ -532,26 +549,28 @@ impl SnapshotStore {
         let _lock = StoreLock::acquire(&self.store_dir)?;
         ensure_bare_repo(&self.store_dir)?;
         let mut meta = self.load_metadata()?;
-        if meta.snapshots.is_empty() {
+        let latest_task = &meta.snapshots.last().ok_or(UndoError::NothingToUndo)?.task_id;
+        if let UndoTarget::LatestForTask(task) = &target
+            && task != latest_task
+        {
             return Err(UndoError::NothingToUndo);
         }
 
-        let target_record = select_target(&meta.snapshots, &target)?;
-        if !tree_exists(&self.store_dir, target_record.id) {
-            return Err(UndoError::SnapshotNotFound(target_record.id));
-        }
-
-        // Snapshot present state before touching the folder so this undo can itself be undone.
+        // Select against the same captured state that will be saved for redo, under the store lock.
         let present_walk = self
             .workspace
             .capture(&self.store_dir, self.limits.max_file_bytes, SnapshotKind::BeforeUndo)?;
+        let target_record = select_target(&self.store_dir, &meta.snapshots, &target, &present_walk)?;
+        if !tree_exists(&self.store_dir, target_record.id) {
+            return Err(UndoError::SnapshotNotFound(target_record.id));
+        }
         let present_id = meta.next_id;
         meta.next_id = id_after(meta.next_id)?;
         let present_tree = write_snapshot_tree(&self.store_dir, present_id, &present_walk.entries)?;
 
         git_store::sync_recovery(&self.store_dir, present_id)?;
 
-        let saved_present = SnapshotRecord {
+        let mut saved_present = SnapshotRecord {
             id: present_id,
             tree: present_tree,
             created_at: now_secs,
@@ -561,6 +580,7 @@ impl SnapshotStore {
             label: Some(format!("before undo to #{}", target_record.id)),
             empty_dirs: present_walk.empty_dirs.clone(),
             oversized: present_walk.oversized.clone(),
+            stepped_to: None,
         };
 
         meta.snapshots.push(saved_present.clone());
@@ -580,13 +600,24 @@ impl SnapshotStore {
 
         // A recovery ID must be selectable after reopening even if cleanup or blob I/O fails.
         self.save_metadata(&meta)?;
-        let preserved_oversized = self.workspace.restore(
+        let (preserved_oversized, changed) = self.workspace.restore(
             &self.store_dir,
             &target_record,
             present_walk,
             self.limits.max_file_bytes,
         )?;
         let _ = sync_index_to_snapshot(&self.store_dir, target_record.id);
+        if !changed && matches!(target, UndoTarget::Latest | UndoTarget::LatestForTask(_)) {
+            return Err(UndoError::NoDifferentSnapshot);
+        }
+        // Only a restore that worked is a step: a failed one must not offer to bring anything back.
+        if matches!(target, UndoTarget::LatestForTask(_)) {
+            saved_present.stepped_to = Some(target_record.id);
+            if let Some(last) = meta.snapshots.last_mut() {
+                last.stepped_to = saved_present.stepped_to;
+            }
+            self.save_metadata(&meta)?;
+        }
 
         Ok(UndoOutcome {
             restored: target_record,
@@ -805,14 +836,37 @@ fn normalize_task_id(task_id: Option<&str>) -> String {
 
 #[cfg(unix)]
 fn select_target(
+    store_dir: &Path,
     snapshots: &[SnapshotRecord],
     target: &UndoTarget,
+    present: &workspace::Scan,
 ) -> Result<SnapshotRecord, UndoError> {
     match target {
-        UndoTarget::Latest => snapshots
-            .last()
-            .cloned()
-            .ok_or(UndoError::NothingToUndo),
+        UndoTarget::Latest | UndoTarget::LatestForTask(_) => {
+            let latest = snapshots.last().ok_or(UndoError::NothingToUndo)?;
+            let stepping = matches!(target, UndoTarget::LatestForTask(_));
+            let mut newest = u64::MAX;
+            // Stop at the task boundary: restoring an older state would roll back another task.
+            for record in snapshots.iter().rev().take_while(|r| r.task_id == latest.task_id) {
+                if record.id > newest {
+                    continue;
+                }
+                // An earlier step left the folder at `id`: what came after it is already undone.
+                if let Some(id) = record.stepped_to.filter(|_| stepping) {
+                    newest = id;
+                    continue;
+                }
+                if !tree_exists(store_dir, record.id) {
+                    return Err(UndoError::SnapshotNotFound(record.id));
+                }
+                if read_snapshot_tree(store_dir, record.id)? != present.entries
+                    || present.folders_differ(record)?
+                {
+                    return Ok(record.clone());
+                }
+            }
+            Err(UndoError::NoDifferentSnapshot)
+        }
         UndoTarget::Change(id) => snapshots
             .iter()
             .find(|s| s.id == *id)
@@ -1004,6 +1058,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
     let mut folder: Option<PathBuf> = None;
     let mut change: Option<u64> = None;
     let mut task = false;
+    let mut latest_for_task = None;
     let mut list = false;
     let mut json = false;
     let mut i = 0;
@@ -1015,6 +1070,13 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
             "--json" => json = true,
             "--list" => list = true,
             "--task" => task = true,
+            "--latest-for-task" => {
+                i += 1;
+                let Some(id) = args.get(i).filter(|id| !id.trim().is_empty() && !id.starts_with('-')) else {
+                    return Err(format!("missing task id after '{arg}'\n{CLI_USAGE}"));
+                };
+                latest_for_task = Some(id.clone());
+            }
             "-C" | "--folder" => {
                 i += 1;
                 let Some(val) = args.get(i).filter(|v| !v.is_empty()) else {
@@ -1050,6 +1112,11 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
         i += 1;
     }
 
+    if latest_for_task.is_some() && (list || change.is_some() || task) {
+        return Err(format!(
+            "'--latest-for-task' cannot be combined with '--list', '--change' or '--task'\n{CLI_USAGE}"
+        ));
+    }
     if list && (change.is_some() || task) {
         return Err(format!(
             "'--list' cannot be combined with '--change' or '--task'\n{CLI_USAGE}"
@@ -1063,7 +1130,9 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
     if list {
         return Ok(CliAction::List { folder, json });
     }
-    let target = if let Some(id) = change {
+    let target = if let Some(id) = latest_for_task {
+        UndoTarget::LatestForTask(id)
+    } else if let Some(id) = change {
         UndoTarget::Change(id)
     } else if task {
         UndoTarget::Task(None)
@@ -1300,8 +1369,24 @@ mod private_store_gate {
         let documents = Path::new("");
         let result = SnapshotStore::open(home, documents);
         assert!(
-            matches!(result, Err(UndoError::UnsafeStore(message)) if message.contains("verified private storage"))
+            matches!(result, Err(UndoError::UnsafeStore(message)) if message == NO_UNDO_HERE)
         );
+    }
+
+    /// The command as typed, for the restore and for the list: the plain sentence and exit 1.
+    #[cfg(windows)]
+    #[test]
+    fn the_undo_command_says_that_windows_has_no_undo() {
+        let temp = tempfile::tempdir().unwrap();
+        for args in [vec![], vec!["--list".to_string()], vec!["--task".to_string()]] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = run_cli_with_io(
+                &args, Some(temp.path()), None, Some(temp.path()), None, Some("t1"), &mut out, &mut err,
+            );
+            assert_eq!(code, 1, "{args:?}");
+            assert!(out.is_empty());
+            assert_eq!(String::from_utf8(err).unwrap().trim_end(), NO_UNDO_HERE);
+        }
     }
 
     #[test]
@@ -1316,7 +1401,9 @@ mod private_store_gate {
                 fs::create_dir(&home).unwrap();
             }
             let result = refuse_unverified_store(&home, &folder, Limits::default(), None);
-            assert!(matches!(result, Err(UndoError::UnsafeStore(_))));
+            let error = result.unwrap_err();
+            assert!(matches!(error, UndoError::UnsafeStore(_)));
+            assert_eq!(error.to_string(), "Undo is not available on Windows yet: Ragon keeps no earlier versions of your files there.");
             #[cfg(not(unix))]
             assert!(matches!(
                 SnapshotStore::open(&home, &folder),

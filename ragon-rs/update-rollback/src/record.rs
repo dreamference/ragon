@@ -1,0 +1,210 @@
+use crate::{Layout, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// The spec fixes the field names only when R1 to R3 are closed, so this is a draft: no released version reads
+/// or writes it, and a record with any other format starts nothing.
+pub const FORMAT: u32 = 0;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Generation {
+    pub id: String,
+    pub version: String,
+    /// SHA-256 of the sealed manifest. Empty while the folder is still being built.
+    pub manifest: String,
+}
+
+impl Generation {
+    /// The number by which the watchdog names an installed version in its ledger.
+    pub fn number(&self) -> Option<u64> {
+        u64::from_str_radix(self.manifest.get(..16)?, 16).ok()
+    }
+}
+
+/// The one rollback that the watchdog may ask for after an update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attempt {
+    /// The time read before it was claimed.
+    pub at: u64,
+    /// It is the operation that is running. Otherwise it is spent.
+    pub running: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// Rollback is being set up; the old paths are what runs.
+    Adopting,
+    /// The set-up is being undone; the old paths are what runs.
+    Leaving,
+    Stable,
+    Claimed,
+    Held,
+    Checking,
+    Repair,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Operation {
+    Update,
+    Rollback,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub format: u32,
+    pub state: State,
+    pub installed: Generation,
+    pub previous: Option<Generation>,
+    /// [`crate::Host::now`] when `installed` was committed; 0 if the time was not known.
+    pub activated: u64,
+    pub operation: Option<Operation>,
+    pub target: Option<Generation>,
+    pub operation_id: String,
+    pub asked_by: String,
+    /// Whether the installed generation answered its checks when the operation started.
+    pub was_healthy: bool,
+    /// The operation failed and is on its way back to `installed`.
+    pub returning: bool,
+    pub retries: u32,
+    pub result: String,
+    /// Generation folders that the clean-up still has to delete.
+    pub leftovers: Vec<String>,
+    /// While `Adopting`: the boot in which the last step before the restart was done.
+    pub boot: Option<String>,
+    /// Since `installed` was committed.
+    pub watchdog: Option<Attempt>,
+}
+
+impl Record {
+    /// `None` when this machine was never adopted.
+    pub fn read(layout: &Layout) -> Result<Option<Self>> {
+        let path = layout.record();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(format!(
+                    "the update record {} cannot be read: {error}",
+                    path.display()
+                ));
+            }
+        };
+        let record: Self = serde_json::from_slice(&bytes).map_err(|error| {
+            format!(
+                "the update record {} cannot be read: {error}",
+                path.display()
+            )
+        })?;
+        if record.format != FORMAT {
+            return Err(format!(
+                "the update record {} has the unknown format {}",
+                path.display(),
+                record.format
+            ));
+        }
+        for generation in [
+            Some(&record.installed),
+            record.previous.as_ref(),
+            record.target.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            check_id(&generation.id)?;
+        }
+        record.leftovers.iter().try_for_each(|id| check_id(id))?;
+        let busy = matches!(record.state, State::Claimed | State::Held | State::Checking);
+        if busy != (record.operation.is_some() && record.target.is_some()) {
+            return Err(format!(
+                "the update record {} contradicts itself",
+                path.display()
+            ));
+        }
+        Ok(Some(record))
+    }
+}
+
+/// A generation is named by one plain folder name, so a record can never point elsewhere.
+pub(crate) fn check_id(id: &str) -> Result<()> {
+    let plain = id
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+    if id.is_empty() || id.len() > 128 || id.starts_with('.') || !plain {
+        return Err(format!(
+            "'{}' is not a generation name",
+            id.escape_default()
+        ));
+    }
+    Ok(())
+}
+
+/// What an adopted machine may start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// The programs at the old paths, while rollback is set up or that is undone.
+    Old,
+    /// The programs in this generation folder.
+    Generation(PathBuf),
+}
+
+/// What a guarded entry may start, or why it starts nothing.
+pub fn entry(layout: &Layout) -> Result<Entry> {
+    let record =
+        Record::read(layout)?.ok_or("the update record is missing, so nothing is started")?;
+    match record.state {
+        State::Adopting | State::Leaving => Ok(Entry::Old),
+        State::Stable | State::Claimed => {
+            Ok(Entry::Generation(layout.generation(&record.installed.id)))
+        }
+        State::Held | State::Checking => {
+            Err("an update or rollback is unfinished; run ragon-rescue --resume".into())
+        }
+        State::Repair => Err("the installation needs repair, so nothing is started".into()),
+    }
+}
+
+/// The program that a service entry starts. `part` is a name of [`Layout::old`] and `file` a path below
+/// it, for example `node` and `bin/ragon.exe`; empty when the part is itself the file.
+pub fn program(layout: &Layout, part: &str, file: &str) -> Result<PathBuf> {
+    let old = layout.old.iter().find(|old| old.name == part);
+    let path = match entry(layout)? {
+        Entry::Generation(folder) => folder.join(part),
+        Entry::Old => old
+            .map(|old| old.path.clone())
+            .ok_or_else(|| format!("{part} is not installed, so nothing is started"))?,
+    };
+    Ok(below(path, Path::new(file)))
+}
+
+/// Joining an empty path would add a separator, and a file cannot be opened with one.
+fn below(part: PathBuf, file: &Path) -> PathBuf {
+    if file.as_os_str().is_empty() {
+        part
+    } else {
+        part.join(file)
+    }
+}
+
+/// What a program at an old path does first, the desktop app included: `None`, it goes on itself;
+/// otherwise it starts the returned program in its place. Without a record rollback was never set up.
+pub fn hand_over(layout: &Layout, own: &Path) -> Result<Option<PathBuf>> {
+    let found = layout
+        .old
+        .iter()
+        .find_map(|old| Some((old, own.strip_prefix(&old.path).ok()?)));
+    let Some((old, file)) = found else {
+        return Ok(None);
+    };
+    if Record::read(layout)?.is_none() {
+        return Ok(None);
+    }
+    match entry(layout)? {
+        Entry::Old => Ok(None),
+        Entry::Generation(folder) => Ok(Some(below(folder.join(&old.name), file))),
+    }
+}

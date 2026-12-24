@@ -2,7 +2,7 @@
 // patch; the split view's rows; the comments sent to the composer.
 import { describe, expect, it } from "vitest";
 
-import { commentsMessage, editPatch, editable, zeroContext, filePatch, fingerprint, hunkNewText, hunkPatch, parseDiff, revertQuestion, splitRows, underDirectory } from "./diff";
+import { changeDiff, commentsMessage, editPatch, editable, zeroContext, filePatch, fingerprint, hunkNewText, hunkPatch, parseDiff, revertQuestion, splitRows, underDirectory } from "./diff";
 
 const GIT = `diff --git a/a.txt b/a.txt
 index 1111111..2222222 100644
@@ -176,5 +176,20 @@ describe("an edit in the review pane (item 16)", () => {
     const [noNewline] = parseDiff(["diff --git a/y b/y", "--- a/y", "+++ b/y", "@@ -1 +1 @@", "-old", "+new", "\\ No newline at end of file"].join("\n"));
     expect(editable(noNewline, 0)).toBe(false);
     expect(editPatch(noNewline, 0, "newer")).toBeNull();
+  });
+});
+
+describe("changeDiff", () => {
+  const text = "# Commands\n- Test: pytest\n\n---\n";
+
+  it("shows every line of an added file as added and of a deleted one as deleted, a list's dash included", () => {
+    expect(changeDiff({ kind: { type: "add" }, diff: text })).toBe("+# Commands\n+- Test: pytest\n+\n+---");
+    expect(changeDiff({ kind: { type: "delete" }, diff: text })).toBe("-# Commands\n-- Test: pytest\n-\n----");
+  });
+
+  it("leaves an edited file's unified diff and an empty file as they are", () => {
+    const edit = "@@ -1 +1 @@\n-a\n+b\n";
+    expect(changeDiff({ kind: { type: "update" }, diff: edit })).toBe(edit);
+    expect(changeDiff({ kind: { type: "add" }, diff: "" })).toBe("");
   });
 });

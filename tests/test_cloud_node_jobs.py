@@ -1,21 +1,36 @@
 """Cloud tasks as node jobs (remote sessions RS4, spec 7.5, RS-1): the whole flow on stand-ins."""
 
 import asyncio
+import contextlib
+import ctypes
+import functools
 import json
+import os
+import secrets
+import shutil
+import socket
 import stat
+import subprocess
 import sys
+import threading
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Final, NamedTuple
 
 import pytest
 
 from dreamference.remote import cloud_task_platform as plat
 from dreamference.remote.cloud_node_job import NodeJob
+from dreamference.remote.cloud_task_egress import TaskEgress
 from dreamference.remote.cloud_task_isolation import Isolation
+from dreamference.remote.cloud_task_outcome import Outcome
 from dreamference.remote.cloud_task_result import Result
-from dreamference.remote.cloud_task_rules import repo_url_ok
-from dreamference.remote.cloud_task_sandbox import Sandbox
+from dreamference.remote.cloud_task_rules import IMAGE, repo_url_ok
+from dreamference.remote.cloud_task_sandbox import MODEL_ENDPOINT, Sandbox
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
+EXEC = ["ragon", "exec", "--sandbox", "danger-full-access", "-"]
 REPO = "https://forge.example/acme/repo.git"
 DIFF = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n x\n+y\n"
 
@@ -85,7 +100,7 @@ def node(tmp_path, platform="linux", runner=None, namespaces=None):
     runner = runner or Runner()
     sandbox = Sandbox(
         platform,
-        {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"},
+        {MODEL_ENDPOINT: "https://primary:8000", "AWS_TOKEN": "x"},
         ragon="C:/tools/ragon.exe" if platform == "win32" else "ragon",
         exists=lambda path: True,
         which=lambda tool: f"/bin/{tool}",
@@ -153,7 +168,7 @@ def test_a_shared_or_foreign_jobs_root_is_refused(tmp_path):
     assert jobs.isolation.create("task_a")
 
 
-def test_the_container_gets_only_the_task_folders_and_its_own_namespace(tmp_path):
+def test_the_container_gets_only_the_task_folders_and_no_network(tmp_path):
     jobs, runner, spaces = node(tmp_path)
     jobs.run(job("task_a"), lambda doc: True)
     jobs.run(job("task_b"), lambda doc: True)
@@ -166,10 +181,10 @@ def test_the_container_gets_only_the_task_folders_and_its_own_namespace(tmp_path
             m.startswith((f"{jobs.isolation.root}/", f"{jobs.isolation.root}\\")) for m in mounts
         )
         assert "--cap-drop=all" in argv and "--rm" in argv
-        assert any(a.startswith("--network=ns:/run/netns/ragon-task-") for a in argv)
-        assert "--privileged" not in argv and "--network=host" not in argv
-    nets = {a for argv in boxed for a in argv if a.startswith("--network=")}
-    assert len(nets) == 2 and spaces.made == ["ragon-task-task_a", "ragon-task-task_b"]
+        assert [a for a in argv if a.startswith("--net")] == ["--network=none"]
+        assert "--privileged" not in argv
+    names = {argv[argv.index("--name") + 1] for argv in boxed}
+    assert len(names) == 2 and spaces.made == ["ragon-task-task_a", "ragon-task-task_b"]
     assert spaces.live == set()
     assert not list(jobs.isolation.root.iterdir())
 
@@ -184,7 +199,7 @@ def test_the_environment_is_scrubbed_and_homes_differ(tmp_path, monkeypatch):
     assert len(homes) == 2 and "/the/nodes/home" not in homes
     for call in runner.calls:
         assert "RAGON_NODE_TOKEN" not in call["env"] and "AWS_TOKEN" not in call["env"]
-        assert call["env"]["RAGON_API_BASE"] == "https://primary:8000"
+        assert call["env"][MODEL_ENDPOINT] == "https://primary:8000"
         assert "node-secret" not in json.dumps(call["argv"])
         assert "s3cret" not in json.dumps(call)  # the report secret never reaches a task process
 
@@ -222,11 +237,7 @@ def test_the_job_clones_sets_up_runs_and_reports_the_diff(tmp_path):
     assert clone[0] == "git" and clone[-3:] == ["--", REPO, "."] and "--no-local" in clone
     assert "core.hooksPath=/dev/null" in clone
     assert runner.calls[2]["stdin"] == "make deps"  # the script goes on stdin, never into an argv
-    assert runner.calls[3]["stdin"] == "add y" and runner.calls[3]["argv"][-3:] == [
-        "ragon",
-        "exec",
-        "-",
-    ]
+    assert runner.calls[3]["stdin"] == "add y" and runner.calls[3]["argv"][-5:] == EXEC
 
 
 @pytest.mark.parametrize("fail_on", ["clone", "sh -s", "ragon exec", "add -A", "diff"])
@@ -473,7 +484,10 @@ def test_no_node_means_failed_not_silently_local(tmp_path):
     assert not asyncio.run(tasks.dispatch("alice", task_id, never, launch))
     detail = tasks.answer("alice", "GET", f"wham/tasks/{task_id}", {}, b"")[1]
     assert detail["current_assistant_turn"]["turn_status"] == "failed"
-    assert detail["current_assistant_turn"]["error"]["message"] == "No node took the job."
+    assert (
+        detail["current_assistant_turn"]["error"]["message"]
+        == "The primary could not take the job."
+    )
 
 
 def test_a_node_that_refuses_the_job_or_a_bad_node_id_fails_it(tmp_path):
@@ -683,6 +697,9 @@ def test_diff_includes_committed_and_pending_changes(tmp_path):
     import subprocess
 
     def runner(argv, *, cwd, **kwargs):
+        if argv[0] == "podman":
+            cwd = Path(cwd) / "work"  # what the container has as its folder
+
         def git(*args):
             ran = subprocess.run(
                 [
@@ -833,3 +850,818 @@ def test_a_folder_that_cannot_be_removed_still_reports_the_finished_task(tmp_pat
     outcome = jobs.run(job(), lambda document: sent.append(document) or True)
     assert sent == [outcome.document()]
     assert outcome.document()["status"] == "completed"
+
+
+# -- the real `ip netns` fence (TG160-1) ---------------------------------------------------------
+# Live kernel tests require explicit opt-in (`RAGON_NETNS_FENCE_TESTS=1`) and fail closed (never
+# silently skip) when opted in or under `RAGON_RELEASE_GATE=1`. Each test stands on a network of its
+# own (`_live_fence_test`), so two pytest workers, or a node's own cloud tasks, never share a slot, a
+# veth name or an nft table with it. Release builds run them as root (release-build.yml).
+
+FENCE_OPT_IN_ENV: Final[str] = "RAGON_NETNS_FENCE_TESTS"
+RELEASE_GATE_ENV: Final[str] = "RAGON_RELEASE_GATE"
+FENCE_TOOLS: Final[tuple[str, ...]] = ("ip", "nft", "sysctl", "mount", "git")
+PEER_SLOTS: Final[int] = 64
+CLONE_NEWNS: Final[int] = 0x00020000
+CLONE_NEWNET: Final[int] = 0x40000000
+LIVE_FENCE_TESTS: Final[list[str]] = []
+
+# Exit codes:
+#   0 -> TCP connect succeeded (and optional expected banner matched)
+#   2 -> invalid host/port argument or unexpected non-refusal error
+#   3 -> TCP connect refused / timed out / unreachable at `create_connection`
+#   4 -> TCP connect succeeded, but post-connect banner read failed or mismatched
+PROBE: Final[str] = (
+    "import errno,ipaddress,socket,sys\n"
+    "REFUSED={errno.EACCES,errno.ECONNREFUSED,errno.EHOSTDOWN,errno.EHOSTUNREACH,"
+    "errno.ENETDOWN,errno.ENETUNREACH,errno.EPERM,errno.ETIMEDOUT}\n"
+    "if len(sys.argv)<3:\n"
+    "    sys.exit(2)\n"
+    "try:\n"
+    "    host=str(ipaddress.ip_address(sys.argv[1]))\n"
+    "    port=int(sys.argv[2])\n"
+    "except ValueError:\n"
+    "    sys.exit(2)\n"
+    "if not 1<=port<=65535:\n"
+    "    sys.exit(2)\n"
+    "expect=sys.argv[3] if len(sys.argv)>3 else ''\n"
+    "try:\n"
+    "    sock=socket.create_connection((host,port),timeout=1.5)\n"
+    "except TimeoutError:\n"
+    "    sys.exit(3)\n"
+    "except OSError as exc:\n"
+    "    sys.exit(3 if exc.errno in REFUSED else 2)\n"
+    "with sock:\n"
+    "    if not expect:\n"
+    "        sys.exit(0)\n"
+    "    try:\n"
+    "        banner=sock.recv(64).decode('utf-8',errors='replace').strip()\n"
+    "    except OSError:\n"
+    "        sys.exit(4)\n"
+    "    if banner!=expect:\n"
+    "        sys.exit(4)\n"
+    "    sys.stdout.write(banner+'\\n')\n"
+)
+
+PEER_SERVER: Final[str] = (
+    "import socket,sys\n"
+    "banner=sys.argv[2].encode('utf-8')+b'\\n' if len(sys.argv)>2 else None\n"
+    "srv=socket.socket()\n"
+    "srv.bind((sys.argv[1],0))\n"
+    "srv.listen(16)\n"
+    "sys.stdout.write(f'{srv.getsockname()[1]}\\n')\n"
+    "sys.stdout.flush()\n"
+    "held=[]\n"
+    "while True:\n"
+    "    conn,_=srv.accept()\n"
+    "    if banner is not None:\n"
+    "        try:\n"
+    "            conn.sendall(banner)\n"
+    "        except OSError:\n"
+    "            pass\n"
+    "        conn.close()\n"
+    "    else:\n"
+    "        held.append(conn)\n"
+    "        if len(held)>32:\n"
+    "            held.pop(0).close()\n"
+)
+
+FAKE_CLOUD_TASK: Final[str] = (
+    "import json,os,pathlib,subprocess,sys,urllib.parse\n"
+    "PROBE=" + repr(PROBE) + "\n"
+    "def run_probe(host,port,expect=''):\n"
+    "    argv=[sys.executable,'-c',PROBE,str(host),str(port)]\n"
+    "    if expect:\n"
+    "        argv.append(expect)\n"
+    "    ran=subprocess.run(argv,capture_output=True,text=True,timeout=15,check=False)\n"
+    "    return [ran.returncode,ran.stdout.strip()]\n"
+    "assert 'AWS_TOKEN' not in os.environ\n"
+    "(pathlib.Path(os.environ['HOME'])/'.task_home_ok').write_text('ok\\n',encoding='utf-8')\n"
+    "targets=json.loads(sys.stdin.read())\n"
+    "api=urllib.parse.urlsplit(os.environ['DREAMFERENCE_VLLM_HOST'])\n"
+    "seen={\n"
+    "    'gate':run_probe(api.hostname,api.port,'gate'),\n"
+    "    'non-gate':run_probe(targets['non_gate'][0],targets['non_gate'][1]),\n"
+    "    'routed':run_probe(targets['routed'][0],targets['routed'][1]),\n"
+    "}\n"
+    "payload=json.dumps(seen,sort_keys=True)\n"
+    "(pathlib.Path.cwd()/'probe.json').write_text(payload+'\\n',encoding='utf-8')\n"
+    "sys.stdout.write(payload+'\\n')\n"
+    "ok=seen['gate']==[0,'gate'] and seen['non-gate'][0]==3 and seen['routed'][0]==3\n"
+    "sys.exit(0 if ok else 1)\n"
+)
+
+
+def _fence_missing(
+    platform: str | None = None,
+    euid: int | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+) -> str:
+    """Why the real `ip netns` fence cannot run here, or an empty string when ready."""
+    active_platform = sys.platform if platform is None else platform
+    if not active_platform.startswith("linux"):
+        return "needs Linux"
+    active_euid = getattr(os, "geteuid", lambda: -1)() if euid is None else euid
+    if active_euid != 0:
+        return "needs root for ip netns"
+    missing = [tool for tool in FENCE_TOOLS if not which(tool)]
+    if missing:
+        return f"needs {', '.join(missing)}"
+    return ""
+
+
+def _require_netns_fence(
+    env: dict[str, str] | None = None,
+    missing_reason: str | None = None,
+) -> None:
+    """Skip unless opted in; fail closed when opted in or under `RAGON_RELEASE_GATE=1`."""
+    active_env = os.environ if env is None else env
+    if active_env.get(FENCE_OPT_IN_ENV) != "1":
+        if active_env.get(RELEASE_GATE_ENV) == "1":
+            pytest.fail(
+                f"{RELEASE_GATE_ENV}=1 but {FENCE_OPT_IN_ENV} is not 1: "
+                "live ip netns fence tests would not run"
+            )
+        pytest.skip(f"set {FENCE_OPT_IN_ENV}=1 to run live ip netns fence tests")
+    reason = _fence_missing() if missing_reason is None else missing_reason
+    if reason:
+        pytest.fail(f"{FENCE_OPT_IN_ENV}=1 cannot run live ip netns fence tests: {reason}")
+
+
+def _enter_private_network() -> None:
+    """Move the calling thread, and all it starts, into a new network with its own `/run/netns`."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.unshare(CLONE_NEWNS | CLONE_NEWNET) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, f"unshare: {os.strerror(code)}")
+    for argv in (
+        ["mount", "--make-rprivate", "/"],
+        ["mount", "-t", "tmpfs", "none", "/run"],  # `ip netns` keeps its names here
+        ["sysctl", "-q", "-w", "net.ipv4.ip_forward=1"],
+        ["ip", "link", "set", "lo", "up"],
+    ):
+        subprocess.run(argv, check=True, capture_output=True, text=True)
+
+
+def _live_fence_test(test: Callable[[Path], None]) -> Callable[[Path], None]:
+    """Run `test` on a private network, in a thread whose end gives that network up."""
+    LIVE_FENCE_TESTS.append(test.__name__)
+
+    @functools.wraps(test)
+    def isolated(tmp_path: Path) -> None:
+        _require_netns_fence()
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(_enter_private_network).result()
+            pool.submit(test, tmp_path).result()
+
+    return isolated
+
+
+@contextlib.contextmanager
+def _tcp_listener(host: str, banner: bytes | None) -> Iterator[int]:
+    """Bind a TCP listener on `host`; send `banner` on accept, or stay silent when `None`."""
+    server = socket.socket()
+    server.bind((host, 0))
+    server.listen(16)
+    held: list[socket.socket] = []
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            if banner is None:
+                held.append(conn)
+            else:
+                with conn, contextlib.suppress(OSError):
+                    conn.sendall(banner)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield server.getsockname()[1]
+    finally:
+        with contextlib.suppress(OSError):
+            server.shutdown(socket.SHUT_RDWR)  # wakes the blocked accept(), which close() does not
+        server.close()
+        thread.join(timeout=2)
+        for conn in held:
+            with contextlib.suppress(OSError):
+                conn.close()
+
+
+def _run_probe(netns: str | None, address: str, port: int, expect: str = "") -> tuple[int, str]:
+    argv = [sys.executable, "-c", PROBE, address, str(port)]
+    if expect:
+        argv.append(expect)
+    if netns is not None:
+        argv = ["ip", "netns", "exec", netns, *argv]
+    ran = subprocess.run(argv, capture_output=True, text=True, timeout=15, check=False)
+    return ran.returncode, ran.stdout.strip()
+
+
+def _netns_names() -> set[str]:
+    out = subprocess.run(
+        ["ip", "-j", "netns", "list"], capture_output=True, text=True, check=True
+    ).stdout
+    rows = json.loads(out) if out.strip() else []
+    return {
+        row["name"] for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str)
+    }
+
+
+def _link_ifindices() -> dict[str, int]:
+    out = subprocess.run(
+        ["ip", "-j", "link", "show"], capture_output=True, text=True, check=True
+    ).stdout
+    rows = json.loads(out) if out.strip() else []
+    return {
+        row["ifname"]: row["ifindex"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("ifname"), str)
+        and type(row.get("ifindex")) is int
+    }
+
+
+def _task_veth_ifindices(slot: int) -> dict[str, int]:
+    """The ifindex of both ends of a live task's veth, as the host side sees them."""
+    host_dev, task_dev = TaskEgress.devices(slot)
+    out = subprocess.run(
+        ["ip", "-j", "link", "show", "dev", host_dev], capture_output=True, text=True, check=True
+    ).stdout
+    row = json.loads(out)[0]
+    return {host_dev: row["ifindex"], task_dev: row["link_index"]}
+
+
+def _nft_table_handles() -> dict[tuple[str, str], int]:
+    out = subprocess.run(
+        ["nft", "-j", "-a", "list", "tables"], capture_output=True, text=True, check=True
+    ).stdout
+    data = json.loads(out) if out.strip() else {}
+    return {
+        (row["table"]["family"], row["table"]["name"]): row["table"]["handle"]
+        for row in data.get("nftables", [])
+        if isinstance(row, dict)
+        and isinstance(row.get("table"), dict)
+        and isinstance(row["table"].get("family"), str)
+        and isinstance(row["table"].get("name"), str)
+        and type(row["table"].get("handle")) is int
+    }
+
+
+def _assert_links_gone(owned: dict[str, int]) -> None:
+    """No interface we made is left; the kernel never gives an ifindex to a second interface."""
+    links = _link_ifindices()
+    assert [name for name, ifindex in owned.items() if links.get(name) == ifindex] == []
+
+
+def _assert_owned_task_slot_released(
+    expected_netns: str,
+    slot: int,
+    owned_links: dict[str, int],
+    owned_table_handle: int,
+) -> None:
+    """Assert our task's namespace, veth ends and nft table are gone.
+
+    Links and the table are compared by kernel identity (`ifindex`, table `handle`), not by their
+    slot-derived names: the slot is free after `TaskEgress.drop`, so a new owner may already have
+    made its own `rth<slot>`, `rtc<slot>` and `ragon_task_<slot>`.
+    """
+    assert expected_netns not in _netns_names()
+    _assert_links_gone(owned_links)
+    assert _nft_table_handles().get(("ip", f"ragon_task_{slot}")) != owned_table_handle
+
+
+class _Peer(NamedTuple):
+    """One claimed peer slot; `netns_fd` keeps the namespace's inode from being reused."""
+
+    netns: str
+    host_veth: str
+    peer_veth: str
+    host_addr: str
+    peer_addr: str
+    netns_fd: int
+
+
+def _claim_peer_slot() -> _Peer:
+    """Claim the first free slot; `ip netns add` fails on a name that exists, so one caller wins."""
+    for slot in range(PEER_SLOTS):
+        peer_ns = f"ragon-peer-{slot}"
+        added = subprocess.run(
+            ["ip", "netns", "add", peer_ns], capture_output=True, text=True, check=False
+        )
+        if added.returncode == 0:
+            return _Peer(
+                peer_ns,
+                f"rph{slot}",
+                f"rpc{slot}",
+                f"198.18.0.{slot * 4 + 1}",
+                f"198.18.0.{slot * 4 + 2}",
+                os.open(f"/run/netns/{peer_ns}", os.O_RDONLY),
+            )
+    raise RuntimeError("no free routed peer slot in 198.18.0.0/24")
+
+
+def _assert_owned_peer_released(peer: _Peer, owned_links: dict[str, int]) -> None:
+    """Assert this peer's own namespace and veth ends are gone, whoever has its slot now."""
+    try:
+        named = Path(f"/run/netns/{peer.netns}").stat()
+    except FileNotFoundError:
+        pass
+    else:
+        assert not os.path.samestat(named, os.fstat(peer.netns_fd)), f"{peer.netns} leaked"
+    _assert_links_gone(owned_links)
+
+
+@contextlib.contextmanager
+def _routed_peer(
+    fail_after_link_step: int | None = None,
+    after_release: Callable[[], object] | None = None,
+) -> Iterator[tuple[str, int, str, int, int]]:
+    """Create a disposable routed peer namespace + veth and verify unfenced reachability first.
+
+    Returns `(peer_addr, gate_port, host_addr, other_port, routed_port)` so `TaskEgress` points at
+    the routed `peer_addr:gate_port` endpoint (exercising production FORWARD allow + primary-only
+    masquerade), while `host_addr:other_port` exercises host INPUT denial and
+    `peer_addr:routed_port` exercises routed FORWARD denial.
+
+    `after_release` runs once the slot is free and before the leak check. A leak fails the caller
+    on every path, also when the set-up or the body raised.
+    """
+    peer = _claim_peer_slot()
+    peer_ns, host_veth, peer_veth, host_addr, peer_addr, _ = peer
+    gate_proc: subprocess.Popen[str] | None = None
+    routed_proc: subprocess.Popen[str] | None = None
+    owned_links: dict[str, int] = {}
+    try:
+        for index, argv in enumerate(
+            (
+                ["ip", "link", "add", host_veth, "type", "veth", "peer", "name", peer_veth],
+                ["ip", "link", "set", peer_veth, "netns", peer_ns],
+                ["ip", "addr", "add", f"{host_addr}/30", "dev", host_veth],
+                ["sysctl", "-q", "-w", f"net.ipv6.conf.{host_veth}.disable_ipv6=1"],
+                ["ip", "link", "set", host_veth, "up"],
+                [
+                    "ip",
+                    "netns",
+                    "exec",
+                    peer_ns,
+                    "ip",
+                    "addr",
+                    "add",
+                    f"{peer_addr}/30",
+                    "dev",
+                    peer_veth,
+                ],
+                ["ip", "netns", "exec", peer_ns, "ip", "link", "set", "lo", "up"],
+                ["ip", "netns", "exec", peer_ns, "ip", "link", "set", peer_veth, "up"],
+                ["ip", "netns", "exec", peer_ns, "ip", "route", "add", "default", "via", host_addr],
+            )
+        ):
+            subprocess.run(argv, check=True, capture_output=True, text=True)
+            if index == 0:
+                links = _link_ifindices()
+                owned_links = {name: links[name] for name in (host_veth, peer_veth)}
+            if fail_after_link_step == index:
+                raise RuntimeError(f"injected-peer-setup-error-{index}")
+        with _tcp_listener(host_addr, b"other\n") as other_port:
+            gate_proc = subprocess.Popen(
+                [
+                    "ip",
+                    "netns",
+                    "exec",
+                    peer_ns,
+                    sys.executable,
+                    "-c",
+                    PEER_SERVER,
+                    peer_addr,
+                    "gate",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            routed_proc = subprocess.Popen(
+                ["ip", "netns", "exec", peer_ns, sys.executable, "-c", PEER_SERVER, peer_addr],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            assert gate_proc.stdout is not None and routed_proc.stdout is not None
+            gate_port = int(gate_proc.stdout.readline().strip())
+            routed_port = int(routed_proc.stdout.readline().strip())
+            assert gate_port != routed_port
+            # Unfenced host control: all three endpoints must answer before testing the fence.
+            assert _run_probe(None, peer_addr, gate_port, "gate") == (0, "gate")
+            assert _run_probe(None, host_addr, other_port) == (0, "")
+            assert _run_probe(None, peer_addr, routed_port) == (0, "")
+            yield peer_addr, gate_port, host_addr, other_port, routed_port
+    finally:
+        for proc in (gate_proc, routed_proc):
+            if proc is not None:
+                proc.kill()
+                proc.wait(timeout=5)
+        subprocess.run(["ip", "link", "delete", host_veth], capture_output=True, check=False)
+        subprocess.run(["ip", "netns", "delete", peer_ns], capture_output=True, check=False)
+        try:
+            if after_release is not None:
+                after_release()
+            _assert_owned_peer_released(peer, owned_links)
+        finally:
+            os.close(peer.netns_fd)
+
+
+def _local_git_fixture(root: Path) -> Path:
+    repo = root / "origin-repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    if (repo / ".git").exists():
+        return repo
+    for argv in (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "config", "user.name", "test"],
+        ["git", "config", "user.email", "test@example.invalid"],
+    ):
+        subprocess.run(argv, cwd=repo, check=True, capture_output=True, text=True)
+    (repo / "README.md").write_text("cloud task fixture\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True, capture_output=True)
+    return repo
+
+
+def _delete_forward_gate_allow(slot: int, gate_addr: str, gate_port: int) -> None:
+    """Delete only the primary-gate `accept` rule from `ragon_task_<slot>` chain `forward`."""
+    table_name = f"ragon_task_{slot}"
+    shown = subprocess.run(
+        ["nft", "-a", "list", "chain", "ip", table_name, "forward"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    target_handles = [
+        line.rsplit("handle ", 1)[1].strip()
+        for line in shown.splitlines()
+        if f"ip daddr {gate_addr}" in line
+        and f"tcp dport {gate_port}" in line
+        and "accept" in line
+        and "handle " in line
+    ]
+    assert len(target_handles) == 1, shown
+    subprocess.run(
+        ["nft", "delete", "rule", "ip", table_name, "forward", "handle", target_handles[0]],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _clone_fixture_repo(
+    fixture_repo: Path, cwd: str, env: dict[str, str], timeout: float
+) -> Result:
+    cloned = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "clone",
+            "--quiet",
+            "--branch",
+            "main",
+            str(fixture_repo),
+            ".",
+        ],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    return Result(cloned.returncode, cloned.stdout, cloned.stderr)
+
+
+def _run_fenced_node_job(
+    tmp_path: Path,
+    endpoints: tuple[str, int, str, int, int],
+    tamper: Callable[[str, int], object] | None = None,
+    after_drop: Callable[[int], None] | None = None,
+    fail_in_runner: bool = False,
+) -> tuple[Outcome, dict[str, list[object]]]:
+    """Execute one real `NodeJob.run` + `Isolation` + `Sandbox` + `TaskEgress` lifecycle."""
+    gate_addr, gate_port, host_addr, other_port, routed_port = endpoints
+    fixture_repo = _local_git_fixture(tmp_path)
+    task_script = tmp_path / "fake_ragon_task.py"
+    task_script.write_text(FAKE_CLOUD_TASK, encoding="utf-8")
+    task_id = f"fence296_{os.getpid()}_{secrets.token_hex(4)}"
+    expected_netns = f"ragon-task-{task_id}"
+    api_base = f"http://{gate_addr}:{gate_port}/v1"
+    jobs_root = tmp_path / f"jobs_{task_id}"
+    egress = TaskEgress(gate_addr, gate_port)
+    observed: list[tuple[int, dict[str, int], int]] = []
+    tampered = False
+
+    def drop_and_hook(netns_name: str) -> None:
+        egress.drop(netns_name)
+        if after_drop is not None and observed:
+            after_drop(observed[0][0])
+
+    def runner(argv, *, cwd, env, stdin, timeout) -> Result:
+        nonlocal tampered
+        assert stat.S_IMODE(Path(cwd).stat().st_mode) == 0o700
+        assert stat.S_IMODE(Path(env["HOME"]).stat().st_mode) == 0o700
+        assert "AWS_TOKEN" not in env and env.get(MODEL_ENDPOINT) == api_base
+        if argv[0] != "podman":
+            assert "clone" in argv
+            return _clone_fixture_repo(fixture_repo, cwd, env, timeout)
+        assert "--network=none" in argv and expected_netns in argv
+        slot = egress.slots[expected_netns]
+        if not observed:
+            handle = _nft_table_handles()[("ip", f"ragon_task_{slot}")]
+            observed.append((slot, _task_veth_ifindices(slot), handle))
+        if fail_in_runner:
+            raise RuntimeError("injected-runner-crash")
+        if tamper is not None and not tampered:
+            tampered = True
+            tamper(expected_netns, slot)
+        inner = list(argv[argv.index(IMAGE) + 1 :])
+        if inner == EXEC:
+            inner = [sys.executable, str(task_script)]
+        ran = subprocess.run(
+            ["ip", "netns", "exec", expected_netns, *inner],
+            cwd=Path(cwd) / "work",  # what the container has as its folder
+            env=env,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return Result(ran.returncode, ran.stdout, ran.stderr)
+
+    isolation = Isolation(str(jobs_root), egress.make, drop_and_hook)
+    sandbox = Sandbox(
+        "linux",
+        {MODEL_ENDPOINT: api_base, "AWS_TOKEN": "host-secret"},
+        which=lambda tool: shutil.which("ip") if tool == "podman" else shutil.which(tool),
+    )
+    sent: list[dict[str, object]] = []
+    prompt = json.dumps(
+        {"non_gate": [host_addr, other_port], "routed": [gate_addr, routed_port]}, sort_keys=True
+    )
+    outcome = NodeJob(isolation, sandbox, runner).run(
+        job(
+            task_id=task_id,
+            setup_script="test -f README.md && ip link show lo >/dev/null",
+            prompt=prompt,
+        ),
+        lambda doc: sent.append(doc) is not False,  # type: ignore[func-returns-value]
+    )
+    assert sent == [outcome.document()]
+    assert not (jobs_root / task_id).exists() and not isolation.live and not egress.slots
+    assert len(observed) == 1
+    _assert_owned_task_slot_released(expected_netns, *observed[0])
+    return outcome, (json.loads(outcome.turns[-1]["text"]) if outcome.turns else {})
+
+
+def test_netns_fence_opt_in_skips_by_default_and_fails_closed_when_gated() -> None:
+    all_tools = lambda tool: f"/sbin/{tool}"  # noqa: E731
+
+    assert _fence_missing("darwin", 0, all_tools) == "needs Linux"
+    assert _fence_missing("linux", 1000, all_tools) == "needs root for ip netns"
+    assert (
+        _fence_missing("linux", 0, lambda tool: None if tool == "nft" else "/bin/x") == "needs nft"
+    )
+    assert _fence_missing("linux", 0, all_tools) == ""
+
+    # Unopted default skips even when root prerequisites are present (never mutates live host).
+    with pytest.raises(pytest.skip.Exception, match=FENCE_OPT_IN_ENV):
+        _require_netns_fence({}, missing_reason="")
+    # Release-gate mode fails closed rather than skipping when opt-in is missing.
+    with pytest.raises(pytest.fail.Exception, match=RELEASE_GATE_ENV):
+        _require_netns_fence({RELEASE_GATE_ENV: "1"}, missing_reason="")
+    # Explicit opt-in fails closed rather than skipping when prerequisites are missing.
+    with pytest.raises(pytest.fail.Exception, match="needs root for ip netns"):
+        _require_netns_fence({FENCE_OPT_IN_ENV: "1"}, missing_reason="needs root for ip netns")
+    # Explicit opt-in with satisfied prerequisites proceeds.
+    _require_netns_fence({FENCE_OPT_IN_ENV: "1", RELEASE_GATE_ENV: "1"}, missing_reason="")
+
+
+def test_netns_fence_probe_separates_connect_refusal_from_post_connect_and_arg_errors() -> None:
+    with socket.socket() as closed_sock:
+        closed_sock.bind(("127.0.0.1", 0))
+        closed_port = closed_sock.getsockname()[1]
+
+    with (
+        _tcp_listener("127.0.0.1", b"gate\n") as gate_port,
+        _tcp_listener("127.0.0.1", b"other\n") as other_port,
+        _tcp_listener("127.0.0.1", None) as silent_port,
+    ):
+        # Connect-only against a silent client-speaks-first server succeeds (0), never false-3.
+        assert _run_probe(None, "127.0.0.1", silent_port) == (0, "")
+        assert _run_probe(None, "127.0.0.1", gate_port, "gate") == (0, "gate")
+        # Post-connect banner mismatch or read timeout exits 4 (non-0 and non-3).
+        assert _run_probe(None, "127.0.0.1", other_port, "gate") == (4, "")
+        assert _run_probe(None, "127.0.0.1", silent_port, "gate") == (4, "")
+        # Genuine connect-level refusal exits 3.
+        assert _run_probe(None, "127.0.0.1", closed_port) == (3, "")
+        # Invalid host or port arguments exit 2, never 3.
+        assert _run_probe(None, "256.256.256.256", 443) == (2, "")
+        assert _run_probe(None, "127.0.0.1", 70000) == (2, "")
+
+
+@_live_fence_test
+def test_task_runs_under_the_real_netns_fence(tmp_path: Path) -> None:
+    with _routed_peer() as endpoints:
+        outcome, seen = _run_fenced_node_job(tmp_path, endpoints)
+        assert outcome.status == "completed", outcome.document()
+        assert "probe.json" in outcome.diff
+        assert seen == {"gate": [0, "gate"], "non-gate": [3, ""], "routed": [3, ""]}
+
+        # Defense-in-depth: even if inside-netns nft rules are flushed, host input+forward drop.
+        outcome_host_only, seen_host_only = _run_fenced_node_job(
+            tmp_path,
+            endpoints,
+            tamper=lambda netns, _slot: subprocess.run(
+                ["ip", "netns", "exec", netns, "nft", "flush", "ruleset"], check=True
+            ),
+        )
+        assert outcome_host_only.status == "completed", outcome_host_only.document()
+        assert seen_host_only == {"gate": [0, "gate"], "non-gate": [3, ""], "routed": [3, ""]}
+
+
+@_live_fence_test
+def test_the_fence_probe_fails_when_the_fence_is_not_applied(tmp_path: Path) -> None:
+    with _routed_peer() as endpoints:
+        gate_addr, gate_port, _, _, _ = endpoints
+
+        # 1. Both inside rules and host table flushed (with postrouting NAT kept so routed
+        #    private-source replies return): BOTH non-gate (input) and routed (forward) must
+        #    individually connect (exit 0), and NodeJob.run must fail closed and clean up.
+        def flush_both(netns: str, slot: int) -> None:
+            subprocess.run(["ip", "netns", "exec", netns, "nft", "flush", "ruleset"], check=True)
+            subprocess.run(
+                ["nft", "flush", "chain", "ip", f"ragon_task_{slot}", "input"], check=True
+            )
+            subprocess.run(
+                ["nft", "flush", "chain", "ip", f"ragon_task_{slot}", "forward"], check=True
+            )
+
+        unfenced_outcome, unfenced_seen = _run_fenced_node_job(tmp_path, endpoints, flush_both)
+        assert unfenced_outcome.status == "failed"
+        assert unfenced_outcome.error == "ragon exec failed."
+        assert unfenced_seen["gate"] == [0, "gate"], unfenced_seen
+        assert unfenced_seen["non-gate"] == [0, ""], unfenced_seen
+        assert unfenced_seen["routed"] == [0, ""], unfenced_seen
+
+        # 2. Breaking only host `input` (with inside flushed) opens non-gate and fails the task.
+        def flush_input_only(netns: str, slot: int) -> None:
+            subprocess.run(["ip", "netns", "exec", netns, "nft", "flush", "ruleset"], check=True)
+            subprocess.run(
+                ["nft", "flush", "chain", "ip", f"ragon_task_{slot}", "input"], check=True
+            )
+
+        input_outcome, input_seen = _run_fenced_node_job(tmp_path, endpoints, flush_input_only)
+        assert input_outcome.status == "failed"
+        assert input_seen == {"gate": [0, "gate"], "non-gate": [0, ""], "routed": [3, ""]}
+
+        # 3. Breaking only host `forward` (with inside flushed) opens routed and fails the task.
+        def flush_forward_only(netns: str, slot: int) -> None:
+            subprocess.run(["ip", "netns", "exec", netns, "nft", "flush", "ruleset"], check=True)
+            subprocess.run(
+                ["nft", "flush", "chain", "ip", f"ragon_task_{slot}", "forward"], check=True
+            )
+
+        forward_outcome, forward_seen = _run_fenced_node_job(
+            tmp_path, endpoints, flush_forward_only
+        )
+        assert forward_outcome.status == "failed"
+        assert forward_seen == {"gate": [0, "gate"], "non-gate": [3, ""], "routed": [0, ""]}
+
+        # 4. Omitting the routed primary-gate FORWARD allow rule breaks gate reachability (exit 3)
+        #    and fails the task while both non-gate and routed denials stay closed.
+        def drop_routed_gate_allow(_netns: str, slot: int) -> None:
+            _delete_forward_gate_allow(slot, gate_addr, gate_port)
+
+        no_gate_outcome, no_gate_seen = _run_fenced_node_job(
+            tmp_path, endpoints, drop_routed_gate_allow
+        )
+        assert no_gate_outcome.status == "failed"
+        assert no_gate_outcome.error == "ragon exec failed."
+        assert no_gate_seen == {"gate": [3, ""], "non-gate": [3, ""], "routed": [3, ""]}
+
+
+def _assert_the_check_sees_a_live_task(
+    netns: str, slot: int, links: dict[str, int], handle: int
+) -> None:
+    """Control: the release check fails while the namespace, the veth or the table exists."""
+    for name, owned_links, owned_handle in (
+        (netns, {}, -1),
+        ("ragon-task-gone", links, -1),
+        ("ragon-task-gone", {}, handle),
+    ):
+        with pytest.raises(AssertionError):
+            _assert_owned_task_slot_released(name, slot, owned_links, owned_handle)
+
+
+@_live_fence_test
+def test_netns_fence_teardown_is_safe_when_a_new_owner_has_the_slot(tmp_path: Path) -> None:
+    """A neighbour holds slot 0 throughout, so the job gets slot 1 and its successor slot 1 again."""
+    with _routed_peer() as endpoints:
+        egress = TaskEgress(*endpoints[:2])
+        run_id = f"{os.getpid()}_{secrets.token_hex(4)}"
+        neighbour, successor = f"ragon-task-first_{run_id}", f"ragon-task-next_{run_id}"
+        released: list[int] = []
+
+        def claim_released_slot(slot: int) -> None:
+            released.append(slot)
+            egress.make(successor)
+
+        def identity(name: str) -> tuple[int, dict[str, int], int]:
+            slot = egress.slots[name]
+            handle = _nft_table_handles()[("ip", f"ragon_task_{slot}")]
+            return slot, _task_veth_ifindices(slot), handle
+
+        assert egress.make(neighbour) is True
+        neighbour_before = identity(neighbour)
+        try:
+            outcome, seen = _run_fenced_node_job(
+                tmp_path, endpoints, after_drop=claim_released_slot
+            )
+            assert outcome.status == "completed"
+            assert seen == {"gate": [0, "gate"], "non-gate": [3, ""], "routed": [3, ""]}
+            assert (egress.slots, released) == ({neighbour: 0, successor: 1}, [1])
+            # The job's teardown left the other two owners' resources alone.
+            assert identity(neighbour) == neighbour_before
+            successor_owned = identity(successor)
+            _assert_the_check_sees_a_live_task(successor, *successor_owned)
+        finally:
+            egress.drop(successor)
+            egress.drop(neighbour)
+        _assert_owned_task_slot_released(successor, *successor_owned)
+        _assert_owned_task_slot_released(neighbour, *neighbour_before)
+
+        # Runner crash during task execution also fails closed and releases task slot + folders.
+        crash_outcome, crash_seen = _run_fenced_node_job(tmp_path, endpoints, fail_in_runner=True)
+        assert crash_outcome.status == "failed"
+        assert crash_seen == {}
+
+
+def _peer_answers(endpoints: tuple[str, int, str, int, int]) -> bool:
+    return _run_probe(None, endpoints[0], endpoints[1], "gate") == (0, "gate")
+
+
+def _fail_a_peer_whose_slot_is_taken_at_once(fail_step: int | None) -> None:
+    """Raise in the peer's set-up, or in its body, and let a new owner take its slot 1 (198.18.0.6)."""
+    new_owner: list[tuple[str, int, str, int, int]] = []
+    error = "boom-in-peer-body" if fail_step is None else f"setup-error-{fail_step}"
+    with contextlib.ExitStack() as others:
+        with (
+            pytest.raises(RuntimeError, match=error),
+            _routed_peer(
+                fail_step,
+                after_release=lambda: new_owner.append(others.enter_context(_routed_peer())),
+            ),
+        ):
+            assert fail_step is None, "the set-up should have raised"
+            raise RuntimeError("boom-in-peer-body")
+        assert [endpoints[0] for endpoints in new_owner] == ["198.18.0.6"]
+        assert _peer_answers(new_owner[0])
+
+
+@_live_fence_test
+def test_fence_peer_cleanup_on_errors_checks_only_its_own_resources(tmp_path: Path) -> None:
+    del tmp_path
+    with _routed_peer() as neighbour:  # slot 0, held throughout
+        for fail_step in (0, 2, 8, None):
+            _fail_a_peer_whose_slot_is_taken_at_once(fail_step)
+            assert _peer_answers(neighbour)
+
+        # Control: the check fails while the namespace, or a link, is really still there.
+        leaked = _claim_peer_slot()
+        with pytest.raises(AssertionError, match="leaked"):
+            _assert_owned_peer_released(leaked, {})
+        subprocess.run(["ip", "netns", "delete", leaked.netns], check=True, capture_output=True)
+        _assert_owned_peer_released(leaked, {})
+        with pytest.raises(AssertionError):
+            _assert_owned_peer_released(leaked, {"lo": _link_ifindices()["lo"]})
+        os.close(leaked.netns_fd)
+
+
+def test_the_release_build_runs_every_live_fence_test_as_root() -> None:
+    root = Path(__file__).resolve().parent.parent
+    text = (root / ".github" / "workflows" / "release-build.yml").read_text(encoding="utf-8")
+    start = text.index("- name: Cloud task fence tests, as root")
+    step = text[start : text.index("\n      - name:", start)]
+    for part in (
+        "sudo env",
+        f"{FENCE_OPT_IN_ENV}=1",
+        "RAGON_REQUIRE_NETNS=1",
+        "tests/test_cloud_node_jobs.py tests/test_cloud_task_fence_real.py",
+        "-k fence ",
+        "set -o pipefail",
+        "if grep -i skipped",
+    ):
+        assert part in step, part
+    assert len(LIVE_FENCE_TESTS) == 4
+    assert all("fence" in name for name in LIVE_FENCE_TESTS)

@@ -14,6 +14,8 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { Icon } from "./icons";
+import type { AdminLocale } from "./i18n";
+import { desktopLabel, useDesktopText } from "./i18n/desktop";
 import { ImportPanel } from "./ImportPanel";
 import { McpBundles } from "./McpBundles";
 import { mcpBundles, mcpSignin } from "./bridge";
@@ -26,10 +28,13 @@ import type { HookMetadata } from "./protocol/v2/HookMetadata";
 import { offeredServers } from "./mcprecommended";
 import { RULE_LABELS, ruleEdits, toolRules, type ToolRule } from "./mcptools";
 import { bundleRemoval } from "./mcpbundleform";
-import { configured, removable, serverEnabled, serverForm, serverValue, startupLabel, type McpServerForm, type Startup } from "./mcpservers";
+import { configured, removable, serverEnabled, serverForm, serverValue, signInLabel, startupLabel, type McpServerForm, type Startup } from "./mcpservers";
 import { McpServerAdd } from "./McpServerAdd";
+import { PageSide, PageSideEntry } from "./PageSide";
+import { installedPlugins } from "./plugins";
 import { friendlyName, oneLine, splitSkills } from "./skillcards";
 import { PluginsTab } from "./PluginsTab";
+import { useDismiss } from "./SidebarParts";
 import type { HooksListEntry } from "./protocol/v2/HooksListEntry";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import type { SkillMetadata } from "./protocol/v2/SkillMetadata";
@@ -61,8 +66,9 @@ export function hookNeedsReview(hook: Pick<HookMetadata, "trustStatus">): boolea
 }
 
 /** A hook's trust state, in words. */
-export function hookTrustLabel(hook: Pick<HookMetadata, "trustStatus">): string {
-  return { managed: "managed", trusted: "trusted", untrusted: "not trusted yet: skipped", modified: "changed since it was trusted: skipped" }[hook.trustStatus] ?? hook.trustStatus;
+export function hookTrustLabel(hook: Pick<HookMetadata, "trustStatus">, locale: AdminLocale | null = null): string {
+  const label = ({ managed: "hookManaged", trusted: "hookTrusted", untrusted: "hookUntrusted", modified: "hookModified" } as const)[hook.trustStatus];
+  return label ? desktopLabel(label, locale) : hook.trustStatus;
 }
 
 /** What a hook runs: its command, the MCP tool it calls, or its kind. */
@@ -88,7 +94,18 @@ export function hookEnabledEdit(key: string, enabled: boolean): ConfigBatchWrite
   return { edits: [{ keyPath: "hooks.state", value: { [key]: { enabled } }, mergeStrategy: "upsert" }], filePath: null, expectedVersion: null, reloadUserConfig: true };
 }
 
-export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean }) {
+/** What the Skills page shows while there are none: what a skill is, over the outline of the cards to come. */
+function NoSkills() {
+  return (
+    <>
+      <div className="skills-promo"><strong>No skills yet</strong><p>A skill is a folder with a SKILL.md that says how to do one kind of task. Import the ones you have, or ask Ragon to write one.</p></div>
+      <div className="card-grid" aria-hidden="true">{[0, 1, 2, 3].map((each) => <div key={each} className="skeleton-card" />)}</div>
+    </>
+  );
+}
+
+export function ExtensionsView(props: { /** The app's place for this page's own sidebar (PageSide.tsx). */ sidebar?: HTMLElement | null; client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean; /** Opens Settings › Import. */ onImport?: () => void; noteHidden?: boolean; onHideNote?: () => void }) {
+  const { locale, text: t, line } = useDesktopText();
   const { client, cwd, notice } = props;
   const [skills, setSkills] = useState<SkillMetadata[] | null>(null);
   const [servers, setServers] = useState<McpServer[] | null>(null);
@@ -109,6 +126,11 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
   const [authBusy, setAuthBusy] = useState<string | null>(null);
   const [awaitingBrowser, setAwaitingBrowser] = useState<string | null>(null);
   const [toolsOf, setToolsOf] = useState<string | null>(null);
+  /** The page header's tools: the search over the plugins, and the Add menu with the marketplace form it opens. */
+  const [search, setSearch] = useState("");
+  const [addMenu, setAddMenu] = useState(false);
+  const [addingMarket, setAddingMarket] = useState(false);
+  const addRef = useDismiss(addMenu, () => setAddMenu(false));
 
   const loadServers = useCallback(() => {
     return client.request("mcpServerStatus/list", {})
@@ -223,68 +245,74 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
   const inPlugins = props.tab === "plugins" || props.tab === "mcp" || props.tab === "apps";
   const content = (
     <>
-        {changed ? <div className="notice">Saved to config.toml: new chats use it; a running chat keeps what it started with.</div> : null}
+        {changed ? <div className="notice">{t("savedToConfig")}</div> : null}
         {props.tab === "import" ? <ImportPanel client={client} listen={props.listen} cwd={cwd} notice={notice} onImported={() => { setChanged(true); load(); }} /> : null}
         {props.tab === "skills" ? (
           <>
-            <p className="dialog-note">Skills{cwd ? ` for ${cwd}` : ""}: type $ in the composer to use one. Skills of other agents are linked in at every start (~/.ragon/skills/from-…).</p>
-            {skills === null ? <p className="empty small">…</p> : skills.length === 0 ? <p className="empty small">No skills.</p> : (() => {
+            {props.onImport && !props.noteHidden ? (
+              <aside className="page-banner" aria-label="Skills you already have">
+                <span className="page-banner-icon" aria-hidden="true"><Icon name="terminal" size={20} /></span>
+                <div><strong>Use the skills you already have</strong><p>Bring them over from another agent, then type $ in a chat to use one.</p></div>
+                <button className="page-add" onClick={props.onImport}>Import skills</button>
+                <button className="icon" aria-label="Dismiss the import card" title="Dismiss" onClick={props.onHideNote}><Icon name="x" size={16} /></button>
+              </aside>
+            ) : null}
+            {skills === null ? <p className="empty small">…</p> : skills.length === 0 ? <NoSkills /> : (() => {
               const { installed, system } = splitSkills(skills);
               return (
                 <>
-                  {installed.length ? <><h3>Installed</h3><div className="card-grid">{installed.map((skill) => (
-                <div key={skill.path} className={`card skill-card${skill.enabled ? "" : " off"}`}>
-                  <span className="card-badge" aria-hidden="true"><Icon name="terminal" size={16} /></span>
-                  <span className="card-title" title={"$" + skill.name}>{friendlyName(skill.name)}</span>
-                  <span className="card-text" title={skill.shortDescription || skill.description}>{oneLine(skill.shortDescription || skill.description)}</span>
-                  <span className="card-action">
-                    <button className={`card-button${skill.enabled ? " on" : ""}`} aria-pressed={skill.enabled} aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${friendlyName(skill.name)}`} title={`${skill.enabled ? "On" : "Off"} · ${skillSource(skill)}`}
-                      onClick={() => void act("skills/config/write", { path: skill.path, enabled: !skill.enabled })}>{skill.enabled ? <Icon name="check" size={16} /> : "Off"}</button>
-                  </span>
-                </div>
-              ))}</div></> : null}
-                  {system.length ? <><h3>System</h3><div className="card-grid">{system.map((skill) => (
-                <div key={skill.path} className={`card skill-card${skill.enabled ? "" : " off"}`}>
-                  <span className="card-badge" aria-hidden="true"><Icon name="terminal" size={16} /></span>
-                  <span className="card-title" title={"$" + skill.name}>{friendlyName(skill.name)}</span>
-                  <span className="card-text" title={skill.shortDescription || skill.description}>{oneLine(skill.shortDescription || skill.description)}</span>
-                  <span className="card-action">
-                    <button className={`card-button${skill.enabled ? " on" : ""}`} aria-pressed={skill.enabled} aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${friendlyName(skill.name)}`} title={`${skill.enabled ? "On" : "Off"} · ${skillSource(skill)}`}
-                      onClick={() => void act("skills/config/write", { path: skill.path, enabled: !skill.enabled })}>{skill.enabled ? <Icon name="check" size={16} /> : "Off"}</button>
-                  </span>
-                </div>
-              ))}</div></> : null}
+                  {([["Installed", installed], ["System", system]] as const).map(([name, group]) => group.length ? (
+                    <details key={name} className="card-section" open>
+                      <summary><h3>{name}</h3><Icon name="chevronRight" size={16} /></summary>
+                      <div className="card-grid">
+                        {group.map((skill) => (
+                          <div key={skill.path} className={`card skill-card${skill.enabled ? "" : " off"}`}>
+                            <span className="card-badge" aria-hidden="true"><Icon name="terminal" size={18} /></span>
+                            <span className="card-title" title={"$" + skill.name}>{friendlyName(skill.name)}</span>
+                            <span className="card-text" title={skill.shortDescription || skill.description}>{oneLine(skill.shortDescription || skill.description) || skillSource(skill)}</span>
+                            <span className="card-action">
+                              <button className={`card-button${skill.enabled ? " on" : ""}`} aria-pressed={skill.enabled} aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${friendlyName(skill.name)}`} title={`${skill.enabled ? "On" : "Off"} · ${skillSource(skill)}`}
+                                onClick={() => void act("skills/config/write", { path: skill.path, enabled: !skill.enabled })}><Icon name={skill.enabled ? "check" : "plus"} size={16} /></button>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  ) : null)}
                 </>
               );
             })()}
           </>
         ) : null}
-        {props.tab === "plugins" ? <PluginsTab client={client} marketplaces={marketplaces} focusPlugin={props.focusPlugin} act={act} writeConfig={writeHooks} notice={notice} /> : null}
+        {props.tab === "plugins" ? <PluginsTab client={client} marketplaces={marketplaces} focusPlugin={props.focusPlugin} search={search} adding={addingMarket} onCloseAdd={() => setAddingMarket(false)} act={act} writeConfig={writeHooks} notice={notice} /> : null}
         {props.tab === "hooks" ? (
           <>
-            <p className="dialog-note">Hooks run at points of a turn, as you and outside the sandbox. One that is not managed runs only once you trust it as it is now, and again after it changes; Ragon's own ledger hook is among them.</p>
+            <div className="page-subtitle">
+              <p className="dialog-note">{t("hooksNote")}</p>
+              <button onClick={load}>{t("reloadHooks")}</button>
+            </div>
             {waiting.length ? (
               <div className="notice" role="status">
-                {waiting.length === 1 ? "One hook is" : `${waiting.length} hooks are`} skipped until you review and trust {waiting.length === 1 ? "it" : "them"}.
-                {waiting.length > 1 ? <> <button className="link-button" onClick={() => trust(waiting)}>Trust all {waiting.length}…</button></> : null}
+                {waiting.length === 1 ? t("oneHookSkipped") : line("hooksSkipped", { n: waiting.length })}
+                {waiting.length > 1 ? <> <button className="link-button" onClick={() => trust(waiting)}>{line("trustAll", { n: waiting.length })}</button></> : null}
               </div>
             ) : null}
-            {hooks === null ? <p className="empty small">…</p> : listedHooks.length === 0 ? <p className="empty small">No hooks.</p> : (
-              <table className="shortcut-table">
+            {hooks === null ? <p className="empty small">…</p> : listedHooks.length === 0 ? <div className="setting-rows table-card"><p className="empty small">{t("noHooks")}</p></div> : (
+              <div className="setting-rows table-card"><table className="shortcut-table">
                 <tbody>
                   {listedHooks.map((hook) => (
                     <tr key={hook.key} className={hookNeedsReview(hook) ? "hook-review" : undefined}>
                       <td><code>{hook.eventName}</code>{hook.matcher ? <span className="planned-note"> {hook.matcher}</span> : null}</td>
-                      <td><code>{hookHandler(hook)}</code><div className="planned-note" title={hook.sourcePath}>{hook.pluginId ? `plugin ${hook.pluginId}` : hook.sourcePath}</div></td>
-                      <td className="planned-note">{hook.enabled ? "on" : "off"} · {hookTrustLabel(hook)}</td>
+                      <td><code>{hookHandler(hook)}</code><div className="planned-note" title={hook.sourcePath}>{hook.pluginId ? line("fromPlugin", { name: hook.pluginId }) : hook.sourcePath}</div></td>
+                      <td className="planned-note">{hook.enabled ? t("stateOn") : t("stateOff")} · {hookTrustLabel(hook, locale)}</td>
                       <td>
-                        {hookNeedsReview(hook) ? <button onClick={() => trust([hook])} aria-label={`Trust ${hookHandler(hook)}`}>Trust…</button> : null}
-                        {hook.isManaged ? null : <button onClick={() => void writeHooks(hookEnabledEdit(hook.key, !hook.enabled))}>{hook.enabled ? "Turn off" : "Turn on"}</button>}
+                        {hookNeedsReview(hook) ? <button onClick={() => trust([hook])} aria-label={line("trustHook", { hook: hookHandler(hook) })}>{t("trust")}</button> : null}
+                        {hook.isManaged ? null : <button onClick={() => void writeHooks(hookEnabledEdit(hook.key, !hook.enabled))}>{hook.enabled ? t("turnOff") : t("turnOn")}</button>}
                       </td>
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             )}
           </>
         ) : null}
@@ -302,7 +330,7 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
                       )}</td>
                       <td className="planned-note">
                         {startupLabel(server, serverEnabled(config, server.name) && server.runtimeStatus !== "disabled", startups[server.name])}
-                        {signinEnabled && server.authStatus === "oAuth" ? <div>{server.toolsError || !serverEnabled(config, server.name) ? "Signed in" : "Connected"}</div> : null}
+                        {signinEnabled && server.authStatus === "oAuth" ? <div>{signInLabel(server, serverEnabled(config, server.name) && server.runtimeStatus !== "disabled", startups[server.name])}</div> : null}
                         {signinEnabled && authError?.name === server.name ? <div role="alert">{authError.message}</div> : null}
                         {signinEnabled && awaitingBrowser === server.name ? <div role="status">Finish signing in in your browser.</div> : null}
                       </td>
@@ -401,11 +429,39 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
   );
   // Hooks and Import live in Settings now (owner answer 8): the same panes, without the dialog around them.
   if (props.embedded) return <div className="extensions-embedded">{content}</div>;
+  const plugins = installedPlugins(marketplaces ?? []);
+  const ownSkills = splitSkills(skills ?? []).installed;
   return (
     <>
+      <PageSide host={props.sidebar} title="Customize">
+        <button className={`nav-row${inPlugins ? " selected" : ""}`} aria-current={inPlugins ? "page" : undefined} onClick={() => props.setTab("plugins")}><Icon name="plug" />Plugins</button>
+        <button className={`nav-row${props.tab === "skills" ? " selected" : ""}`} aria-current={props.tab === "skills" ? "page" : undefined} onClick={() => props.setTab("skills")}><Icon name="terminal" />Skills</button>
+        <h3 className="section-label">Installed</h3>
+        {marketplaces !== null && skills !== null && plugins.length + ownSkills.length === 0 ? <p className="empty no-projects">Nothing is installed</p> : null}
+        {plugins.map(({ plugin }) => <PageSideEntry key={plugin.id} icon="plug" name={plugin.name} onClick={() => props.setTab("plugins")} />)}
+        {ownSkills.map((skill) => <PageSideEntry key={skill.path} icon="terminal" name={friendlyName(skill.name)} onClick={() => props.setTab("skills")} />)}
+      </PageSide>
       <section className="page extensions-page" aria-label="Skills and tools">
         <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
-        <header className="page-title"><h2>{props.tab === "skills" ? "Skills" : "Plugins"}</h2><p>{props.tab === "skills" ? "Give Ragon the know-how for a kind of task." : "Add what Ragon can reach: plugins, servers and apps."}</p></header>
+        <header className="page-title">
+          <div><h2>{props.tab === "skills" ? "Skills" : "Plugins"}</h2><p>{props.tab === "skills" ? "Give Ragon the know-how for a kind of task." : "Add what Ragon can reach: plugins, servers and apps."}</p></div>
+          <div className="page-tools">
+            {props.tab === "plugins" ? <input type="search" aria-label="Search plugins" placeholder="Search plugins" value={search} onChange={(event) => setSearch(event.target.value)} /> : null}
+            <button className="icon" aria-label="Refresh" title="Refresh" onClick={load}><Icon name="refresh" size={16} /></button>
+            {props.onImport ? <button className="icon" aria-label="Import settings" title="Import settings" onClick={props.onImport}><Icon name="settings" size={16} /></button> : null}
+            {inPlugins ? (
+              <span className="menu-anchor" ref={addRef}>
+                <button className="page-add" aria-label="Add a plugin or a server" aria-haspopup="menu" aria-expanded={addMenu} onClick={() => setAddMenu(!addMenu)}>Add<Icon name="chevronDown" size={14} /></button>
+                {addMenu ? (
+                  <span className="menu" role="menu" aria-label="Add a plugin or a server" onKeyDown={(event) => event.key === "Escape" && setAddMenu(false)} onClick={() => setAddMenu(false)}>
+                    <button role="menuitem" autoFocus onClick={() => { props.setTab("plugins"); setAddingMarket(true); }}>Add a marketplace</button>
+                    <button role="menuitem" onClick={() => { props.setTab("mcp"); setAdding((form) => form ?? serverForm()); }}>Add an MCP server</button>
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+          </div>
+        </header>
         <nav className="review-scopes" aria-label="Kinds">
           {(["skills", "plugins"] as const).map((tab) => (
             <button key={tab} className={(tab === "plugins" ? inPlugins : props.tab === tab) ? "selected" : ""} aria-pressed={tab === "plugins" ? inPlugins : props.tab === tab} onClick={() => props.setTab(tab)}>

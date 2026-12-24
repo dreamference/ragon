@@ -351,7 +351,7 @@ async fn no_route_lets_a_browser_in_without_an_account() {
                     let name = cookie.split('=').next().unwrap_or_default();
                     let emptied = cookie.contains("Max-Age=0");
                     assert!(
-                        emptied || (name != BROWSER_COOKIE && name != auth::SESSION_COOKIE && name != auth::DEVICE_COOKIE),
+                        emptied || (!name.starts_with(BROWSER_COOKIE) && name != auth::SESSION_COOKIE && name != auth::DEVICE_COOKIE),
                         "{what} handed out {name}"
                     );
                 }
@@ -482,6 +482,74 @@ async fn the_apps_session_opens_the_apps_own_calls_only() {
         }
     }
     assert!(compared > 160, "compared only {compared} requests");
+}
+
+/// `[features] scheduled_view` opens the runs and their actions to the app's session on this machine,
+/// and nothing beside them; off, missing or unreadable, every one of them stays closed.
+#[tokio::test]
+async fn the_apps_session_opens_runs_only_with_scheduled_view_on() {
+    let (scratch, server) = node("app-runs");
+    scheduler(&server);
+    let app = cookie_for(&server, Credential::App).await;
+    let runs = [
+        ("GET", "/api/automations/runs"),
+        ("GET", "/api/automations/runs?archived=false"),
+        ("GET", "/api/automations/reports?after=0&desktop=1"),
+        ("GET", "/api/automations/runs/r1/diff"),
+        ("POST", "/api/automations/runs/r1/read"),
+        ("POST", "/api/automations/runs/r1/archive"),
+        ("POST", "/api/automations/runs/r1/pin"),
+        ("POST", "/api/automations/runs/r1/apply"),
+        ("POST", "/api/automations/runs/r1/discard"),
+        ("POST", "/api/automations/a1/run"),
+        ("POST", "/api/automations/owners/other/entries"),
+        ("PATCH", "/api/automations/owners/other/entries/a1"),
+        ("DELETE", "/api/automations/owners/other/entries/a1"),
+        ("POST", "/api/automations/owners/other%20one/entries/a1/run"),
+    ];
+    // The switch is in the Codex home, where the app reads it; the node's own file does not carry it.
+    std::fs::write(scratch.dir.join("config.toml"), "[features]\nscheduled_view = true\n").unwrap();
+    std::fs::create_dir_all(&server.config.codex_home).unwrap();
+    let config = server.config.codex_home.join("config.toml");
+    for off in [None, Some(""), Some("[features]\nscheduled_view = false\n"), Some("[features]\nscheduled_view = \"true\"\n"), Some("[features\nscheduled_view = true\n")] {
+        if let Some(text) = off {
+            std::fs::write(&config, text).unwrap();
+        }
+        for (method, path) in runs {
+            let (status, _, body) = call(&server, from(request(method, path, app.as_deref()), LOCAL)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{off:?} {method} {path}: {body}");
+        }
+    }
+
+    std::fs::write(&config, "[features]\nscheduled_view = true\n").unwrap();
+    for (method, path) in runs {
+        let (status, _, body) = call(&server, from(request(method, path, app.as_deref()), LOCAL)).await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {path}: {body}");
+        let (status, _, _) = call(&server, from(request(method, path, app.as_deref()), "192.168.1.20")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} from another machine");
+        let (status, _, _) = call(&server, from(request(method, path, None), LOCAL)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} without the session");
+    }
+    for (method, path) in [
+        ("GET", "/api/automations/index"),
+        ("GET", "/api/automations/runs/r1"),
+        ("DELETE", "/api/automations/runs/r1"),
+        ("POST", "/api/automations/runs/r1/other"),
+        ("POST", "/api/automations/runs/r1/apply/x"),
+        ("POST", "/api/automations/runs/r.1/apply"),
+        ("POST", "/api/automations/reports/run"),
+        ("POST", "/api/automations/owners/run"),
+        ("GET", "/api/automations/owners/other/entries"),
+        ("POST", "/api/automations/owners/../entries"),
+        ("POST", "/api/automations/owners/a%2Fb/entries/a1/run"),
+        ("GET", "/api/admin/status"),
+        ("GET", "/api/threads"),
+    ] {
+        let (bare, _, _) = call(&server, from(request(method, path, None), LOCAL)).await;
+        let (with_app, _, body) = call(&server, from(request(method, path, app.as_deref()), LOCAL)).await;
+        assert_eq!(with_app, bare, "{method} {path}: the app's session changed the answer: {body}");
+        assert!(matches!(bare, StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND), "{method} {path}: {bare}");
+    }
 }
 
 fn scheduler(server: &Server) {

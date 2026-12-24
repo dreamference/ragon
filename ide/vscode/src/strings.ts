@@ -23,32 +23,6 @@ import tr from "./i18n/tr.json";
 
 export const STRINGS = en;
 
-/** The native diff and undo texts, English only: not yet part of the 20 language files. */
-export const NATIVE_STRINGS = {
-  nativeDiffAll: "Open all available diffs",
-  nativeDiffProposed: "Proposed change",
-  nativeDiffCompleted: "Completed change",
-  nativeDiffUnavailable: "No native diff is available. The changes card can still show the patch text.",
-  nativeUndoUnavailable: "There is no completed turn available to undo.",
-  nativeUndoTurn: (id: string) => `Undo changes from turn ${id}?`,
-  nativeUndoDetail: "Undo opens updated files and edits them with Auto Save off. Review the changes in the editor before saving.",
-  nativeUndoConfirm: "Undo changes",
-  nativeUndoFailed: "The editor could not complete every edit. Review the affected files.",
-  nativeUndoSkipped: (files: string[]) => `Undo skipped ${files.join("; ")}.`,
-  nativeUndoSkipDetail: (file: string, reason: string) => `${file} (${reason})`,
-  nativeUndoIncomplete: "change did not complete",
-  nativeUndoUnsafePath: "path is outside the workspace or invalid",
-  nativeUndoUnverified: "file or patch could not be verified",
-  nativeUndoLineEndings: "reconstructing the patch would change line endings",
-  nativeUndoResource: "creating, deleting or moving files is unsupported",
-  nativeUndoInterrupted: "the workspace or turn is no longer active",
-  nativeUndoChanged: "file changed since the turn",
-  nativeUndoEditor: "could not open the file in an editor",
-  nativeUndoDirty: "editor has unsaved changes",
-  nativeUndoAutoSave: "Auto Save is on",
-} as const;
-
-
 /** Shell commands, the same in every language. */
 export const INSTALL_COMMANDS = {
   posix: "bash install.sh",
@@ -79,4 +53,9 @@ export function languageOf(id: string | undefined): Language {
 /** The strings for a VS Code UI language id. */
 export function stringsFor(id: string | undefined): Strings {
   return TABLES[languageOf(id)];
+}
+
+/** `text` with each `{name}` replaced by its value, in one pass: a value that holds braces stays as it is. */
+export function fillText(text: string, values: Record<string, string>): string {
+  return text.replace(/\{(\w+)\}/g, (all, name: string) => values[name] ?? all);
 }

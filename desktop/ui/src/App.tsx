@@ -13,25 +13,27 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, type Attached } from "./ask";
 import * as bridge from "./bridge";
-import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
+import { mayLackLocalNetwork, modelWait, needsNodeChoice, otherNodeChoices, pickable, primaryWait } from "./nodechoice";
 import { copyText } from "./clipboard";
-import { StartRow, type StartNode } from "./StartRow";
-import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
+import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList, type StartNode } from "./StartRow";
+import { TitleRow } from "./TitleRow";
+import { Composer, PermissionPicker, permissionText, type ComposerAttachment } from "./ComposerView";
 import { advisorLine } from "./advisor";
-import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
+import { PromptHistory, browserMentioned, browserState, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
-import { revertQuestion, underDirectory } from "./diff";
+import { changeDiff, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
-import { DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
+import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
 import { deskViewField, folderViewMode, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
-import { ThreadLoader } from "./loader";
+import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
-import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, shortcutLabel } from "./keymap";
+import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
 import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
 import { theme, useShownTheme } from "./theme";
 import { RpcClient, type ParamsOf } from "./rpc";
+import { AdvisorAnswers } from "./AdvisorAnswers";
 import type { FuzzyFileSearchResult } from "./protocol/FuzzyFileSearchResult";
 import type { ServerNotification } from "./protocol/ServerNotification";
 import type { ServerRequest } from "./protocol/ServerRequest";
@@ -43,6 +45,7 @@ import type { Thread } from "./protocol/v2/Thread";
 import type { Turn } from "./protocol/v2/Turn";
 import type { ThreadGoal } from "./protocol/v2/ThreadGoal";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
+import type { ThreadResumeResponse } from "./protocol/v2/ThreadResumeResponse";
 import type { UserInput } from "./protocol/v2/UserInput";
 import type { Project } from "./protocol/v2/Project";
 import {
@@ -64,13 +67,16 @@ import { continueInProject, continueTargets, type ContinueTarget } from "./conti
 import { artifactKind, createdArtifacts } from "./artifacts";
 import { keptQuestions, transcript } from "./recall";
 import { FileSearch } from "./FileSearch";
-import { TabArea } from "./TabArea";
+import { NewTabMenu, TabArea, type NewTabChoices } from "./TabArea";
 import { PR_TAB, REVIEW_TAB, fileTab, previewTab, surfaceOf, tabbedTerminals, terminalTab, withTab, withoutTab, type WorkspaceTab } from "./tabs";
 import { TerminalView } from "./TerminalView";
 import { PreviewTab } from "./PreviewTab";
 import { PullRequestsTab } from "./PullRequestsTab";
 import { pullRequestDescription } from "./prtext";
 import { SubagentsPanel } from "./SubagentsPanel";
+import { AutomationRunBanner } from "./AutomationRunBanner";
+import { badgeRuns, resolveAutomationPermissions, scheduledViewOn, type AutomationRun, type AutomationView } from "./automations";
+import { AutomationsPanel, SavedAutomationsNote } from "./AutomationsPanel";
 import { ScheduledView } from "./ScheduledView";
 import { markRead, prunedNight, unreadRuns } from "./nightinbox";
 import { SyncedView, useSynced } from "./SyncedView";
@@ -82,7 +88,8 @@ import { formatViewResponse, isAutomationThreadSource, isAutomationTool, isPhone
 import { predict } from "./suggestions";
 import { MessageBoardView } from "./MessageBoardView";
 import { boardOn, sqliteHome } from "./board";
-import { DesktopLanguage, desktopLabel, desktopLanguagesEnabled, useDesktopLanguage } from "./i18n/desktop";
+import { commandText } from "./i18n/commandText";
+import { DesktopLanguage, desktopLabel, desktopLanguagesEnabled, useDesktopLanguage, useDesktopText, withParts } from "./i18n/desktop";
 import { adminLocale, adminLocaleAttributes, createAdminI18n } from "./i18n";
 import { SettingsDialog, settingsNavigation, settingsPageOf, type SettingsPage } from "./SettingsDialog";
 import { SideChat } from "./SideChat";
@@ -97,11 +104,13 @@ import { chronological, moveToSection, nextAttention, pinnedFirst, readThreadPag
 import { TerminalHub, decode, terminalMessage, type TerminalSession } from "./terminal";
 import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
+import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
-import { blocks, stepsLabel, workedFor } from "./steps";
+import { blocks, isResult, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
 import { PositionRail } from "./PositionRail";
+import { deskFeatures, fileChangePaths, plainApproval } from "./desk-approvals";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
 import { OutputView } from "./OutputView";
 import { attachVisibilityResume } from "./resume";
@@ -124,14 +133,17 @@ import {
 } from "./repos";
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
+import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
+import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
+import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, chipText, isGate, type AccountState } from "./account";
-import { AccountGate } from "./AccountGate";
+import { accountView, chipText, isGate, nodeName, type AccountState, type AdminState } from "./account";
+import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
 import { slowerModeLabel } from "./slowerMode";
-import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
+import { ActivitySidebar, AvatarMenu, FirstSteps, ModeSwitch as AskWorkSwitch, RowPreview, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { AdminConnecting, AdminShell, ModeSwitch } from "./admin/AdminShell";
 import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAdminRoute } from "./admin/navigation";
 import { connectAdmin, webAdminMessage } from "./admin/production";
@@ -156,7 +168,7 @@ import { elicitationAnswer, shownElicitation } from "./elicitation";
 import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, repoRoot, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
-import { commitMessage, dropQueued, forkAt, forkThread, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
+import { commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
 
 /** When a thread that came back from a pause is read again: the router answers once its held input is delivered. */
 const REREAD_DELAYS_MS = [1000, 3000, 8000, 20000];
@@ -177,12 +189,24 @@ const ASKED = new Set<ServerRequest["method"]>([
 type View = "ask" | "work";
 
 const HOST = bridge.host();
+/** The editor's panel shows Work alone (IDE_EXTENSION §3.3): no rail, no Ask, no Settings, Scheduled or Customize. */
+const IN_EDITOR = HOST === "ide";
 /** Whether `[features] desktop_review_settings` is on: Command review is the desktop app's alone. */
 const reviewSettingsOn = (config: Record<string, unknown> | null): boolean =>
   HOST === "electron" && (config?.features as Record<string, unknown> | undefined)?.desktop_review_settings === true;
 
 function initialView(): View {
-  return typeof location !== "undefined" && (location.hash === "#work" || location.hash.startsWith("#popout=") || location.hash.startsWith("#pane=")) ? "work" : "ask";
+  return IN_EDITOR || typeof location !== "undefined" && (location.hash === "#work" || location.hash.startsWith("#popout=") || location.hash.startsWith("#pane=")) ? "work" : "ask";
+}
+
+/** The state of a page the editor's panel does not have: there, opening it says where it is instead. */
+function useAppPage<T>(closed: T, say: { readonly current: (words: string) => void }): [T, (next: T | ((now: T) => T)) => void] {
+  const [page, setPage] = useState<T>(closed);
+  const open = useCallback((next: T | ((now: T) => T)) => {
+    if (!IN_EDITOR) return setPage(next);
+    if ((typeof next === "function" ? (next as (now: T) => T)(closed) : next) !== closed) say.current("That page is in the Ragon app.");
+  }, [closed, say]);
+  return [page, open];
 }
 
 /** A pop-out window's thread (`#popout=<id>`, DESKTOP_PARITY §2.1): that thread alone, no sidebar. */
@@ -227,17 +251,33 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [servedModel, setServedModel] = useState<string | null>(null);
   const servedModelRef = useRef(servedModel);
   servedModelRef.current = servedModel;
+  /** Threads in Plan mode (§2.3); "" stands for the next new thread. */
+  const [planning, setPlanning] = useState<Set<string>>(new Set());
+  /** Threads the server holds, or held, in Plan mode: their turns say which mode they want (composer.ts `collaborationMode`). */
+  const planned = useRef(new Set<string>());
   // Threads are read to be viewed and resumed only when a request needs them loaded (loader.ts).
   const loader = useMemo(() => {
     const threads = new ThreadLoader((threadId) => client.request("thread/resume", { threadId, model: servedModelRef.current }));
     client.beforeRequest = (method, params) => threads.before(method, params);
-    client.afterResponse = (method, result) => threads.after(method, result);
+    client.afterResponse = (method, result) => {
+      threads.after(method, result);
+      // A thread that resumes in Plan mode (set before a reload, or in another client) shows it.
+      const resumed = method === "thread/resume" ? (result as Partial<ThreadResumeResponse> | null) : null;
+      const id = resumed?.collaborationMode?.mode === "plan" ? resumed.thread?.id : undefined;
+      if (!id || planned.current.has(id)) return;
+      planned.current.add(id);
+      setPlanning((set) => new Set([...set, id]));
+    };
     return threads;
   }, [client]);
   const [askRoot, setAskRoot] = useState<string | null>(null);
+  /** The chats were read once: until then the sidebar draws the outline of its rows. */
+  const [chatsRead, setChatsRead] = useState(false);
   const [slowerMode, setSlowerMode] = useState<string | null>(null);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
+  const [approveForMe, setApproveForMe] = useState(false);
   const [airgap, setAirgap] = useState<bridge.Airgapped | null>(null);
   // The Advisor line (advisor.ts): `ragon advise --status`, read when the server is ready and after a consult; "waiting" while one runs.
   const [advisor, setAdvisor] = useState<bridge.AdvisorStatus | null>(null);
@@ -259,7 +299,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [account, setAccount] = useState<AccountState | null>(null);
   const [accountPutAway, setAccountPutAway] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const [webAccount, setWebAccount] = useState<Session | null>(null);
+  const [webAccount, setWebAccount] = useState<Session | "refused" | null>(null);
   const [accountResolved, setAccountResolved] = useState(false);
   const adminSearch = useSyncExternalStore(watchAdminRoute, adminLocation, () => "");
   const adminOpen = readAdminRoute(adminSearch) !== null;
@@ -291,12 +331,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     window.addEventListener("storage", refresh);
     return () => { ++accountRead.current; window.clearInterval(timer); window.removeEventListener("storage", refresh); };
   }, [readAccount]);
-  const adminSession = HOST === "web" ? webAccount : account;
+  const webSignInRequired = HOST === "web" && webAccount === "refused";
+  const adminSession = HOST === "web" ? (webAccount === "refused" ? null : webAccount) : account;
   const allowed = !POPOUT && canAdmin(adminSession);
+  const canOpenAdmin = allowed || webSignInRequired;
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
   const [connectAttempt, setConnectAttempt] = useState(0);
-  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; ask?: AskPorts; lastSuccess?: number }>();
+  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; ask?: AskPorts; lastSuccess?: number; state?: AdminState | null }>();
   const attempted = connectedAdmin?.principal === principal && connectedAdmin?.attempt === connectAttempt;
   const adminTransport = previewTransport ?? (attempted ? connectedAdmin?.transport : undefined);
   // The Ask ports are built once per connection, beside the transport: a new object per render would
@@ -308,10 +350,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const changed = principalChanged(previousPrincipal.current, principal);
     previousPrincipal.current = principal;
     if (changed) setConnectedAdmin(undefined);
-    if ((changed || (accountResolved && !allowed)) && readAdminRoute(adminSearch)) {
+    if (!webSignInRequired && (changed || (accountResolved && !allowed)) && readAdminRoute(adminSearch)) {
       navigateAdmin(null, "replace");
     }
-  }, [accountResolved, adminSearch, allowed, principal]);
+  }, [accountResolved, adminSearch, allowed, principal, webSignInRequired]);
   useEffect(() => {
     if (!adminOpen || !principal || adminPreview || !readAdminRoute(adminLocation())) return;
     let active = true;
@@ -320,14 +362,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // The host's send goes to connectAdmin alone: its gate is then on every Admin message, Ask's included.
     void connectAdmin(HOST === "electron" ? bridge.adminMessage : webAdminMessage, adminAccounts === true)
       .then(transport => { if (active) setConnectedAdmin({ principal, attempt: connectAttempt, transport, ask: connectAsk(transport), lastSuccess: Date.now() }); })
-      .catch(() => {
+      .catch(async () => {
+        // After a restart or a sign-in in the terminal the app has no Admin grant yet: ask for the password, not for a retry.
+        const state = HOST === "electron" && adminAccounts === true
+          ? await bridge.account.adminState().catch(() => null) : null;
         if (active) setConnectedAdmin(previous => ({
-          principal, attempt: connectAttempt, transport: null,
+          principal, attempt: connectAttempt, transport: null, state,
           lastSuccess: previous?.principal === principal ? previous.lastSuccess : undefined,
         }));
       });
     return () => { active = false; };
   }, [adminOpen, principal, adminAccounts, adminPreview, connectAttempt]);
+  // The question is about one node, account and session, which the name shown does not tell apart: when
+  // another one is active at the next account read, what was typed goes and Admin asks for that one.
+  const askedBinding = attempted && connectedAdmin?.transport === null && connectedAdmin.state?.wants ? connectedAdmin.state.binding : null;
+  useEffect(() => {
+    if (!askedBinding) return;
+    let active = true;
+    void bridge.account.adminState().then(state => {
+      if (active && (state.wants ? state.binding : null) !== askedBinding) setConnectAttempt(attempt => attempt + 1);
+    }, () => undefined);
+    return () => { active = false; };
+  }, [account, askedBinding]);
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
@@ -382,8 +438,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [picker, setPicker] = useState<"closed" | "open" | "recent">("closed");
   const [skills, setSkills] = useState<Record<string, SkillMetadata[]>>({});
   const [info, setInfo] = useState<Info | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsPage, setSettingsPage] = useState<SettingsPage>("general");
+  const sayRef = useRef<(words: string) => void>(() => {});
+  const [settingsOpen, setSettingsOpen] = useAppPage(false, sayRef);
+  const [settingsPage, changeSettingsPage] = useState<SettingsPage>("general");
+  const [connection, setConnection] = useState<bridge.LinkTarget["connection"]>();
+  const setSettingsPage = useCallback((page: SettingsPage) => {
+    setConnection(undefined);
+    changeSettingsPage(page);
+  }, []);
   const [menuOpen, setMenuOpen] = useState<false | "all" | "projects">(false);
   const [rowMenu, setRowMenu] = useState<string | null>(null);
   // Projects (projects.ts): the server's, the dialog that makes or edits one, the project a new thread
@@ -404,6 +466,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [pathMenu, setPathMenu] = useState<PathMenuState | null>(null);
   /** The first-run page (DESKTOP §16 B6), decided once the threads and preferences are read. */
   const [welcome, setWelcome] = useState(false);
+  const [installAsk, setInstallAsk] = useState<bridge.InstallQuestion | null>(null);
+  /** Its page was left with a primary chosen: not again before the next start, whatever reconnects. */
+  const installPutOff = useRef(false);
   /** Files from answers (DESKTOP §16 B30): the list of what Ask's questions' folders hold. */
   const [askFilesOpen, setAskFilesOpen] = useState(false);
   /** The plugin a `ragon://plugins/<id>` link named, shown first in Skills and tools › Plugins (DESKTOP §16 B19). */
@@ -423,11 +488,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [findAt, setFindAt] = useState(0);
   const [findCount, setFindCount] = useState(0);
   const [onTop, setOnTop] = useState(false);
-  /** Threads in Plan mode (§2.3); "" stands for the next new thread. */
-  const [planning, setPlanning] = useState<Set<string>>(new Set());
   const [planAvailable, setPlanAvailable] = useState(false);
-  const [extensions, setExtensions] = useState<ExtensionsTab | null>(null);
-  const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [extensions, setExtensions] = useAppPage<ExtensionsTab | null>(null, sayRef);
+  const [scheduledOpen, setScheduledOpen] = useAppPage(false, sayRef);
+  /** Where an open page draws its own sidebar (PageSide.tsx). */
+  const [pageSide, setPageSide] = useState<HTMLElement | null>(null);
   const [userConfig, setUserConfig] = useState<Record<string, unknown> | null>(null);
   const language = useDesktopLanguage(HOST === "electron" && desktopLanguagesEnabled(userConfig));
   // Admin takes some strings when its modules load. Refresh that route like Admin's own language setting does.
@@ -436,6 +501,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [adminOpen, allowed, language.locale]);
   const desktopText = (key: Parameters<typeof desktopLabel>[0]) => desktopLabel(key, language.locale);
   const sharedText = createAdminI18n(language.locale ?? "en").t;
+  useEffect(() => {
+    if (HOST === "electron") bridge.appLanguage(language.locale).catch(() => {});
+  }, [language.locale]);
   const [configRequirements, setConfigRequirements] = useState<{ allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null>(null);
   /** The bell's activity view in the sidebar (R13), and the search palette (R14). */
   const [activitySide, setActivitySide] = useState(false);
@@ -455,6 +523,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The agent message board (Phase 3 item 10): whether config.toml has it on, and its view. */
   const [board, setBoard] = useState<{ on: boolean; sqliteHome: string | null }>({ on: false, sqliteHome: null });
   const [reviewSettings, setReviewSettings] = useState(false);
+  /** Automations in Scheduled (`[features] scheduled_view`): the switch, what a link asked for, the run shown in Work, and the unread ones. */
+  const [scheduledView, setScheduledView] = useState(false);
+  const [automationAsked, setAutomationAsked] = useState<{ run: string | null } | null>(null);
+  const [automationRun, setAutomationRun] = useState<{ run: AutomationRun; automation: AutomationView | null } | null>(null);
+  const [automationsUnread, setAutomationsUnread] = useState<readonly AutomationRun[]>([]);
   /** The configuration this connection read; a new task waits for it (`commandReviewFields`), and a failed read is made again. */
   const configRead = useRef<Promise<Record<string, unknown> | null> | null>(null);
   const readUserConfig = useCallback((): Promise<Record<string, unknown> | null> => {
@@ -462,6 +535,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const read = client.request("config/read", {}).then((answer) => {
       const config = (answer as { config?: Record<string, unknown> }).config ?? null;
       setReviewSettings(reviewSettingsOn(config));
+      setScheduledView(scheduledViewOn(config, HOST));
       return config;
     });
     configRead.current = read;
@@ -552,7 +626,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   const [tasks, setTasks] = useState<TaskView[]>([]);
   const [wtSettings, setWtSettings] = useState<WorktreeSettings>(worktreeSettings(null));
-  const [newChoice, setNewChoice] = useState<NewThreadChoice>({ mode: "local", base: null, withChanges: true, environment: null });
+  const [newChoice, setNewChoice] = useState<NewThreadChoice>({ mode: "local", base: null, withChanges: true, environment: null, cloudEnvironment: null });
+  const [cloudEnvs, setCloudEnvs] = useState<bridge.CloudEnvironment[]>([]);
+  const [cloudTasks, setCloudTasks] = useState<CloudTaskList>(NO_CLOUD_TASKS);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
   const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
   const [envs, setEnvs] = useState<{ project: string; found: bridge.LocalEnvironment[]; problems: string[] } | null>(null);
   const [newEnvs, setNewEnvs] = useState<bridge.LocalEnvironment[]>([]);
@@ -583,14 +661,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [dictation, setDictation] = useState<"idle" | "recording" | "transcribing">("idle");
   const canDictate = useMemo(() => bridge.canRecord(), []);
   const notice = useCallback((error: unknown) => dispatch({ type: "notice", message: error instanceof Error ? error.message : String(error) }), []);
+  sayRef.current = notice;
   /** Shows Ask or Work: the view buttons, and in the app its menu. */
   const showView = useCallback((next: View) => {
+    if (IN_EDITOR && next !== "work") return notice("Ask is in the Ragon app.");
     if (typeof window !== "undefined" && readAdminRoute(adminLocation())) navigateAdmin(null);
     setView(next);
     setSearch("");
     dispatch({ type: "select", threadId: null });
     if (typeof window !== "undefined") window.history.replaceState(null, "", next === "work" ? "#work" : "#");
-  }, []);
+  }, [notice]);
   /** Preselected `<org>/<repo>` from `?open=repo:<org>/<repo>` (CHAT_REPOS §12.4 G3/G4). */
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
   const [reposOpen, setReposOpen] = useState(false);
@@ -664,6 +744,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     listQueue(client, threadId).then((items) => dispatch({ type: "queue", threadId, items })).catch(() => {});
   }, [client]);
 
+  /** The link the window was opened with is followed once: a server started again leaves the user where they are. */
+  const linkFollowed = useRef(false);
   const connect = useCallback(async () => {
     dispatch({ type: "server", status: "starting" });
     try {
@@ -671,15 +753,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setServedModel(started.served_model);
       setAskRoot(started.ask_root ?? null);
       setSlowerMode(started.slower_mode ?? null);
+      if (started.update_version) setUpdateVersion(started.update_version);
       await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
       await client.initialized();
       // The launcher has written (or removed) the node's label by now; the answer to `start` came before.
-      bridge.startServer().then((again) => setSlowerMode(again.slower_mode ?? null)).catch(() => {});
+      bridge.startServer().then((again) => {
+        setSlowerMode(again.slower_mode ?? null);
+        setApproveForMe(again.approve_for_me === true);
+      }).catch(() => setApproveForMe(false));
       // Asked before the window can send: the first task needs it. A reconnect reads it afresh.
       configRead.current = null;
       const configured = readUserConfig();
       dispatch({ type: "server", status: "ready" });
-      const [list, permissions, level, target, stored] = await Promise.all([
+      const [list, permissions, level, launchTarget, stored] = await Promise.all([
         client.request("thread/list", { limit: 200 }),
         client.request("permissionProfile/list", {}),
         bridge.airgapped(null),
@@ -687,7 +773,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         loadPrefs(),
       ]);
       dispatch({ type: "threads", list: list.data });
-      if (showsWelcome(stored.welcomed, list.data.length, !POPOUT)) setWelcome(true);
+      setChatsRead(true);
+      const firstStart = showsWelcome(stored.welcomed, list.data.length, !POPOUT);
+      if (firstStart || (stored.installJoin && !POPOUT)) {
+        // A Mac or Windows node whose installer had nobody to ask (FRONTDOOR R2): its question comes first.
+        const question = HOST === "electron" ? await bridge.nodes.installQuestion().catch(() => null) : null;
+        // A join chosen earlier brings it back at each start until the machine is paired.
+        if (question?.ask && !installPutOff.current) setInstallAsk(question);
+        else if (question && !question.ask && stored.installJoin) void savePrefs(stored, { installJoin: false }).catch(notice);
+        if (firstStart) setWelcome(true);
+      }
       // The rest of the list, page by page (DESKTOP §16 B10): an older project no longer vanishes.
       if (list.nextCursor) {
         const first = list.nextCursor;
@@ -707,7 +802,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         const desktop = (config as { desktop?: Record<string, unknown> | null } | null)?.desktop;
         setWtSettings(worktreeSettings(desktop));
         // Local or Worktree for new threads: the user's choice, shared with `/worktree on|off`.
-        setNewChoice((choice) => ({ ...choice, mode: defaultCheckout(desktop) }));
+        setNewChoice((choice) => (choice.mode === "cloud" ? choice : { ...choice, mode: defaultCheckout(desktop) }));
         setBoard({ on: boardOn(config), sqliteHome: sqliteHome(config) });
       }).catch(() => {});
       client.request("configRequirements/read", undefined).then((answer) => {
@@ -718,7 +813,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // The catalog the launcher wrote: one served model, with the efforts it allows.
       client.request("model/list", {}).then((answer) => setModels((answer as { data?: Model[] }).data ?? [])).catch(() => setModels([]));
       // A browser has no launch target: `ragon web` answers null.
+      const target = linkFollowed.current ? null : launchTarget;
       if (target?.cwd) setNewCwd(target.cwd);
+      if (target?.page === "settings") linkRef.current(target);
+      // The window opened for an automation's run (a notification, with every window closed).
+      if (!POPOUT && target?.automationRun !== undefined) linkRef.current(target);
       // Several windows (§13): who holds which composer, and every terminal tab of the app.
       if (bridge.windows.available()) {
         bridge.windows.state().then(setWindowsState).catch(() => {});
@@ -729,7 +828,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
       // Deep links (`?open=repos|repo:<org>/<repo>|thread:<id>&approval=1`, CHAT_REPOS §12.4 G3),
       // read only after the launch check has passed and the page has its session.
-      const deepLink = bridge.openTarget();
+      const deepLink = linkFollowed.current ? null : bridge.openTarget();
       let deepLinkThread: string | null = null;
       bridge.applyOpenTarget(deepLink, {
         openRepos,
@@ -748,6 +847,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (POPOUT) setView(isAskThread(resumed.thread, started.ask_root ?? null) ? "ask" : "work");
         else if (deepLinkThread) setView("work");
       }
+      linkFollowed.current = true;
     } catch (error) {
       notice(error);
     }
@@ -759,6 +859,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // The bridge's events, then the server; once, for the life of the window.
   const connected = useRef(false);
   useEffect(() => {
+    client.onAdvisorProgress = (progress) => dispatch({ type: "advisorProgress", progress });
     client.onNotification = (notification) => {
       // A terminal's output goes to its tab, not to the store.
       if (hub.deliver(notification)) return;
@@ -816,11 +917,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }),
       message: (message) => client.receive(message),
       stderr: (line) => dispatch({ type: "stderr", line }),
+      desktopUpdate: setUpdateVersion,
       protocolError: (line) => dispatch({ type: "protocolError", line }),
       exit: (code) => {
+        setUpdateVersion(null);
         client.fail(`${SERVER_EXITED}${code === null ? "" : ` with code ${code}`}`);
         loader.reset();
         dispatch({ type: "server", status: "exited" });
+        // A replaced primary ends the server: the question then stands over the screen that says so.
+        void readAccountRef.current(true);
       },
     }).then((unlisten) => {
       stop = unlisten;
@@ -928,6 +1033,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return () => clearInterval(every);
   }, [state.server, prefsIn, prefs.nightSeen, prefs.nightRead]);
 
+  // The unread runs of automations, on Scheduled's badge; none while `ragon web` does not answer.
+  useEffect(() => {
+    if (state.server !== "ready" || !scheduledView || POPOUT) return;
+    const look = () => bridge.automations.runs("inbox").then((answer) => setAutomationsUnread(badgeRuns(answer.runs))).catch(() => setAutomationsUnread([]));
+    void look();
+    const every = setInterval(() => void look(), 60_000);
+    return () => clearInterval(every);
+  }, [state.server, scheduledView]);
+  const automationRunsChanged = useCallback((runs: readonly AutomationRun[]) => setAutomationsUnread(badgeRuns(runs)), []);
+  const automationPermissions = useCallback(async (cwd: string | null) => {
+    const [config, requirements] = await Promise.all([
+      client.request("config/read", cwd ? { cwd } : {}),
+      client.request("configRequirements/read", undefined).catch(() => null),
+    ]);
+    return resolveAutomationPermissions({ config: config as Record<string, unknown>, requirements: requirements as Record<string, unknown> | null, airgappedOn: airgap?.level === "on" });
+  }, [client, airgap?.level]);
+  useEffect(() => { if (!scheduledOpen) setAutomationAsked(null); }, [scheduledOpen]);
+
   // Earlier questions for the agent (DESKTOP_PARITY_CLAUDE §4.4): while Settings › Memories has it on,
   // each Ask question of the user's (never an incognito one) is kept as the Markdown the agent's
   // earlier-questions skill searches: all of them when the app starts or it is turned on, one after
@@ -1003,7 +1126,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!before || before.id === incognitoShown?.id) return;
     const active = stateRef.current.threads[before.id]?.activeTurnId;
     void (async () => {
-      if (active) await client.request("turn/interrupt", { threadId: before.id, turnId: active }).catch(() => {});
+      if (active) await client.interruptTurn(before.id, active).catch(() => {});
       await client.request("thread/unsubscribe", { threadId: before.id }).catch(() => {});
       await bridge.incognito.forget(before.id);
       setTabs((list) => list.filter((tab) => !(tab.kind === "file" && insideFolder(tab.path, before.cwd))));
@@ -1046,13 +1169,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (state.server !== "ready") return;
     let current = true;
     bridge.airgapped(state.selected).then((level) => current && setAirgap(level)).catch(notice);
-    bridge.advisorStatus().then((status) => current && setAdvisor(status)).catch(() => current && setAdvisor(null));
     return () => {
       current = false;
     };
   }, [state.selected, state.server, notice]);
 
-  const choices = permissionChoices(profiles, airgap?.level === "on");
+  const choices = permissionChoices(profiles, airgap?.level === "on", view === "work" && approveForMe);
   useEffect(() => {
     const current = choices.find((choice) => choice.id === profile);
     if (!current || current.disabled) setProfile(":workspace");
@@ -1083,8 +1205,40 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     };
   }, [search, view, askRoot, state.server, client, notice]);
 
+  const [browserNote, setBrowserNote] = useState<BrowserFirstRun | null>(null);
+  const [browserComposer, setBrowserComposer] = useState<boolean | null>(null);
+  const [browserChats, setBrowserChats] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    setBrowserNote(null);
+    setBrowserComposer(null);
+    setBrowserChats(new Set());
+    if (HOST !== "electron" || state.server !== "ready" || !askRoot) return;
+    let current = true;
+    const codexHome = askRoot.replace(/[\\/]+ask[\\/]*$/, "");
+    const read = (path: string) => client.request("fs/readFile", { path })
+      .then((answer) => decodeFirstRun(answer.dataBase64), () => null);
+    void Promise.all([read(switchablePath(codexHome)), read(firstRunPath(codexHome))]).then(([status, note]) => {
+      if (!current) return;
+      setBrowserComposer(parseBrowserComposer(status));
+      setBrowserNote(parseFirstRun(note));
+    });
+    return () => {
+      current = false;
+    };
+  }, [state.server, askRoot, client]);
+  const browserCard = browserComposer !== null && browserNote ? firstRunToShow(browserNote, prefs.browserFirstRunSeen) : null;
+  const browserSwitchable = browserComposer === true && airgap?.level === "off";
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
   const composeRoot = view === "work" ? (selected?.thread.cwd ?? (newCwd.trim() || null)) : (selected?.thread.cwd ?? null);
+  // Asked for the chat in front and its folder: at that chat's or that project's `/airgapped on` the launcher looks for no node.
+  useEffect(() => {
+    if (state.server !== "ready") return;
+    let current = true;
+    bridge.advisorStatus(composeRoot, state.selected).then((status) => current && setAdvisor(status)).catch(() => current && setAdvisor(null));
+    return () => {
+      current = false;
+    };
+  }, [composeRoot, state.selected, state.server]);
   // The tabs beside the thread are one list; each view shows its own part of it: Ask the files of the
   // question in front (DESKTOP_PARITY_CLAUDE §4.1), Work everything else.
   const askFolder = view === "ask" ? (selected?.thread.cwd ?? null) : null;
@@ -1115,24 +1269,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const openThread = async (threadId: string) => {
     setReposOpen(false);
+    setActiveCloudTask(null);
     dispatch({ type: "select", threadId });
     if (prefsRef.current.unreadThreads.includes(threadId)) updatePrefs({ unreadThreads: prefsRef.current.unreadThreads.filter((id) => id !== threadId) });
     setDrawer(false);
     setInfo(null);
     try {
-      // Read, not resumed: resuming writes to the thread's rollout, which `thread/list` then reports
-      // as activity. A thread loaded already, or running (from another client too), is resumed, so
-      // its events stream here.
-      const known = state.threads[threadId]?.thread;
-      const live = loader.isLoaded(threadId) || known?.status.type === "active";
-      if (live) {
-        const resumed = await client.request("thread/resume", { threadId, model: servedModel });
-        loader.markLoaded(threadId);
-        dispatch({ type: "opened", thread: resumed.thread });
-      } else {
-        const read = await client.request("thread/read", { threadId, includeTurns: true });
-        dispatch({ type: "opened", thread: read.thread });
-      }
+      const live = loader.isLoaded(threadId) || state.threads[threadId]?.thread.status.type === "active";
+      await readThread(client, loader, dispatch, threadId, live, servedModel);
       refreshQueue(threadId);
       client.request("thread/goal/get", { threadId }).then((answer) => dispatch({ type: "goal", threadId, goal: (answer as { goal: ThreadGoal | null }).goal })).catch(() => {});
     } catch (error) {
@@ -1208,7 +1352,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const selectMode = (mode: View | "admin") => {
     if (mode === "admin") {
-      if (allowed && !adminOpen) {
+      if (canOpenAdmin && !adminOpen) {
         setConnectAttempt(attempt => attempt + 1);
         navigateAdmin({ area: "dashboard" });
       }
@@ -1244,7 +1388,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   // A second send while the first one's thread is still starting starts no second thread.
   const startingThread = useRef(false);
-  const startThread = async (): Promise<Thread | null> => {
+  const startThread = async (browserUse = false): Promise<Thread | null> => {
     if (startingThread.current) return null;
     const cwd = (startingProject ? primaryFolder(startingProject) : null) ?? newCwd.trim();
     if (startingProject && !primaryFolder(startingProject)) {
@@ -1258,10 +1402,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     dispatch({ type: "dropNotice", message: NAME_THE_FOLDER });
     startingThread.current = true;
     try {
-      if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd);
+      if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, browserUse);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
       const reviewFields = await commandReviewFields();
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...reviewFields } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
+      if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -1285,10 +1430,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
-  const startInWorktree = async (cwd: string): Promise<Thread> => {
+  const startInWorktree = async (cwd: string, browserUse = false): Promise<Thread> => {
     const reviewFields = await commandReviewFields();
     const created = await bridge.worktrees.create(cwd, newChoice.base, newChoice.withChanges && !newChoice.base, wtSettings.root);
-    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...reviewFields } as ParamsOf<"thread/start">);
+    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
+    if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
     setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
     dispatch({ type: "opened", thread: started.thread });
@@ -1368,6 +1514,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const newQuestion = () => {
+    setActiveCloudTask(null);
     dispatch({ type: "select", threadId: null });
     setDrawer(false);
   };
@@ -1375,6 +1522,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // New thread, like Ctrl+N, only clears the selection: the thread starts with its first message
   // (`sendWork`), so a click never leaves an empty "(new thread)" behind.
   const newThread = () => {
+    setActiveCloudTask(null);
     dispatch({ type: "select", threadId: null });
     setDrawer(false);
   };
@@ -1488,14 +1636,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return effortFor(model, prefs.effort);
   })();
 
-  const sendsAsAsk = view === "ask" || startsWithoutFolder({ view, hasThread: selected !== null, newCwd, project: startingProject });
+  const startingInCloud = view === "work" && !selected && HOST === "electron" && newChoice.mode === "cloud" && Boolean(newChoice.cloudEnvironment);
+  const sendsAsAsk = view === "ask" || (!startingInCloud && startsWithoutFolder({ view, hasThread: selected !== null, newCwd, project: startingProject }));
   const { count: contextCount, messageForSend } = usePromptEstimate(selected?.usage ?? null, draft, pending, effort, !sendsAsAsk);
 
   /** The thread's collaboration mode for its next turn: Plan when it (or, for a new thread, the composer) is in Plan mode. */
   const planFor = (threadId: string) => {
     const inPlan = planning.has(threadId) || (planning.has("") && !selected);
     if (inPlan && !planning.has(threadId)) setPlanning((set) => new Set([...[...set].filter((id) => id !== ""), threadId]));
-    return collaborationMode(inPlan ? "plan" : "default", chosenModel ?? servedModel ?? pickerModels[0]?.id ?? null, effort);
+    if (inPlan) planned.current.add(threadId);
+    return collaborationMode(inPlan ? "plan" : planned.current.has(threadId) ? "default" : null, chosenModel ?? servedModel ?? pickerModels[0]?.id ?? null, effort);
   };
   const planKey = selected?.thread.id ?? "";
   const togglePlan = () => setPlanning((set) => {
@@ -1529,6 +1679,36 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const sendWork = async (message: string, mode: "default" | "steer" | "queue") => {
+    if (startingInCloud && newChoice.cloudEnvironment) {
+      // The task takes text only: a long paste goes into it as in a local chat, an image is refused here.
+      if (pending.some((item) => item.kind === "image")) return notice("A cloud task takes text only. Remove the image to send it.");
+      const promptText = messageForSend(message).trim();
+      if (!promptText) return;
+      const from = draftKeyRef.current;
+      const files = pending;
+      const branch = (newChoice.cloudBranch ?? newBranches?.current ?? "main").trim() || "main";
+      const env = newChoice.cloudEnvironment;
+      setSending(true);
+      setDraftFor(from, "");
+      setPending([]);
+      try {
+        const created = await bridge.cloud.create({
+          environmentId: env.id,
+          environmentLabel: env.label,
+          branch,
+          prompt: promptText,
+        });
+        setActiveCloudTask(created);
+        promptHistory.push(message);
+      } catch (error) {
+        setDraftFor(from, message);
+        setPending(files);
+        notice(error);
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
     // The draft this message came from: a new thread's is cleared, not the thread's it starts.
     // No folder to start in (APP_UI_MATCH Q1): the first message runs as a chat with no workspace.
     if (sendsAsAsk) {
@@ -1537,7 +1717,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     const from = draftKeyRef.current;
     const starting = !selected;
-    const target = selected?.thread ?? (await startThread());
+    // `@Browser` in a new chat turns browser use on for that chat when only the user's own settings had it off (§10.3).
+    const target = selected?.thread ?? (await startThread(browserSwitchable && browserNote === null && browserMentioned(message)));
     if (!target) return;
     // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
     let images: string[];
@@ -1673,7 +1854,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const stop = () => {
     if (!selected?.activeTurnId || !composerHere) return;
-    client.request("turn/interrupt", { threadId: selected.thread.id, turnId: selected.activeTurnId }).catch(notice);
+    interruptTurn(client, dispatch, selected.thread.id, selected.activeTurnId).catch(notice);
   };
 
   const setName = async (threadId: string, name: string) => {
@@ -2099,18 +2280,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The command menu's entries: the commands above, the threads, the project folders, the settings pages. */
   const menuEntries = (): MenuEntry[] => {
     const entries: MenuEntry[] = effectiveKeymap().filter((action) => commands[action.id] && action.id !== "commandMenu")
-      .map((action) => ({ id: action.id, kind: "command", label: action.label, detail: action.group, shortcut: action.keys[0] ?? null }));
+      .map((action) => {
+        const words = commandText(action, language.locale);
+        return { id: action.id, kind: "command", label: words.label, detail: words.group, shortcut: action.keys[0] ?? null };
+      });
     for (const entry of Object.values(state.threads)) {
       const thread = entry.thread;
       if (thread.ephemeral || thread.parentThreadId) continue;
-      entries.push({ id: thread.id, kind: "thread", label: thread.name || thread.preview || "(new chat)", detail: isAskThread(thread, askRoot) ? "Ask" : thread.cwd, shortcut: null });
+      entries.push({ id: thread.id, kind: "thread", label: thread.name || thread.preview || desktopText("unnamedChat"), detail: isAskThread(thread, askRoot) ? "Ask" : thread.cwd, shortcut: null });
     }
     for (const project of projects(state, askRoot, (thread) => projectFolder(thread, links))) {
       entries.push({ id: project.cwd, kind: "project", label: project.cwd.split(/[\\/]/).filter(Boolean).pop() ?? project.cwd, detail: project.cwd, shortcut: null });
     }
     // Every Settings page is in the palette (R17).
     for (const { pages } of settingsNavigation("", bridge.git.available(), language.locale, reviewSettings)) {
-      for (const page of pages) entries.push({ id: page.id, kind: "settings", label: page.label, detail: "Settings", shortcut: page.id === "general" ? shortcutLabel("settings") : page.id === "shortcuts" ? shortcutLabel("shortcuts") : null });
+      for (const page of pages) entries.push({ id: page.id, kind: "settings", label: page.label, detail: desktopText("settings"), shortcut: page.id === "general" ? shortcutLabel("settings") : page.id === "shortcuts" ? shortcutLabel("shortcuts") : null });
     }
     return entries;
   };
@@ -2182,7 +2366,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     sideRef.current = null;
     setSide(null);
     const active = stateRef.current.threads[open.id]?.activeTurnId;
-    if (active) await client.request("turn/interrupt", { threadId: open.id, turnId: active }).catch(() => {});
+    if (active) await client.interruptTurn(open.id, active).catch(() => {});
     await client.request("thread/unsubscribe", { threadId: open.id }).catch(() => {});
     dispatch({ type: "archived", threadId: open.id });
   };
@@ -2255,6 +2439,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** What a `ragon://` link names (DESKTOP_PARITY §2.20). */
   const linkRef = useRef<(target: bridge.LinkTarget) => void>(() => {});
+  const openAutomationRun = (run: AutomationRun, automation: AutomationView | null) => {
+    setScheduledOpen(false);
+    setAutomationRun({ run, automation });
+    showView("work");
+    if (run.thread_id) void openThread(run.thread_id);
+  };
   linkRef.current = (target) => {
     if (target.thread) {
       const known = state.threads[target.thread]?.thread;
@@ -2277,11 +2467,26 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     if (target.page === "settings") {
       const page = settingsPageOf(target.settingsPage, reviewSettings) ?? "general";
-      setSettingsPage(page);
+      changeSettingsPage(page);
+      setConnection(target.connection);
       return setSettingsOpen(true);
     }
     if (target.page === "skills") return setExtensions("skills");
-    if (target.page === "night") return setScheduledOpen(true);
+    if (target.page === "night") {
+      const asked = target.automationRun;
+      if (asked === undefined) return setScheduledOpen(true);
+      void readUserConfig().catch(() => null).then(async (config) => {
+        if (scheduledViewOn(config, HOST)) {
+          const [ran, listed] = asked === null ? [null, null] : await Promise.all([bridge.automations.runs().catch(() => null), bridge.automations.list().catch(() => null)]);
+          const run = ran?.runs.find((entry) => entry.run_id === asked);
+          if (run && !run.read) bridge.automations.mark(run.run_id, "read", true).catch(() => {});
+          if (run?.thread_id) return openAutomationRun({ ...run, read: true }, listed?.automations.find((entry) => entry.id === run.automation_id) ?? null);
+          setAutomationAsked({ run: asked });
+        }
+        setScheduledOpen(true);
+      });
+      return;
+    }
     if (target.page === "plugins") {
       setPluginFocus(target.plugin ?? null);
       return setExtensions("plugins");
@@ -2548,6 +2753,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const deskRoot = view === "work" && selected ? workFolder : null;
   const deskMode = folderViewMode(deskRoot, prefs.folderViews);
   const plainWork = deskMode === "files";
+  const desk = deskFeatures(userConfig, plainWork, bridge.deskUndo.available() && composerHere);
   const detailsOpen = plainWork && deskDetails === selected?.thread.id;
   const showWorkspaceTabs = tabsShown && (!plainWork || detailsOpen);
   const showDeskWorkspace = plainWork && !showWorkspaceTabs;
@@ -2575,9 +2781,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * told of it, and of its exit, which the server answers to this window alone.
    */
   const openTerminal = (title = "Terminal", script: string | null = null, place: Prefs["terminalPlace"] = prefsRef.current.terminalPlace) => {
+    if (IN_EDITOR) return notice("Use the editor's own terminal.");
     const cwd = workFolder ?? (view === "work" ? newCwd.trim() || null : null);
     if (!cwd) return notice("Open a chat in a project, or name a project folder, to open a terminal there.");
-    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
+    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile: profile === ":approve-for-me" ? ":workspace" : profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
       (processId, code, error) => {
         setTerminals((list) => list.map((entry) => (entry.processId === processId ? { ...entry, exitCode: code, error } : entry)));
         if (bridge.terminals.available()) bridge.terminals.publish({ ...session, exitCode: code, error }).catch(() => {});
@@ -2795,9 +3002,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }
           return togglePlan();
         case "permissions":
-          return setInfo({ title: "Permissions", body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> });
-        case "status":
-          return setInfo({ title: "Status", body: <StatusInfo model={chosenModel ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? models[0] ?? null)} advisor={advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(threadId ?? ""))} profile={choices.find((choice) => choice.id === profile)?.label ?? profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
+          return setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> });
+        case "status": {
+          const chosen = choices.find((choice) => choice.id === profile);
+          return setInfo({ title: desktopText("status"), body: <StatusInfo model={chosenModel ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? models[0] ?? null)} advisor={advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(threadId ?? ""), desktopText)} profile={chosen ? permissionText(chosen, desktopText).label : profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
+        }
         case "skills":
           return setExtensions("skills");
         case "apps":
@@ -2883,14 +3092,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           setSettingsPage("hooks");
           return setSettingsOpen(true);
         case "advisor": {
-          if (!args) return setInfo({ title: "Advisor", body: <p>Ask it something: <code>/advisor &lt;question&gt;</code>. Advisor: {advisorLine(advisor, false).text}.</p> });
+          if (!args) return setInfo({ title: desktopText("advisor"), body: <p>{withParts(desktopText("advisorHow"), { command: <code>/advisor &lt;question&gt;</code>, state: advisorLine(advisor, false, desktopText).text })}</p> });
           setAdvising(true);
           try {
-            const answer = await bridge.advise(args, selected?.thread.cwd ?? composeRoot);
-            return setInfo({ title: "Advisor", body: answer.ok ? <pre className="info-pre">{answer.text}</pre> : <p>{answer.reason}</p> });
+            const answer = await bridge.advise(args, composeRoot, threadId);
+            return setInfo({ title: desktopText("advisor"), body: answer.ok ? <pre className="info-pre">{answer.text}</pre> : <p>{answer.reason}</p> });
           } finally {
             setAdvising(false);
-            bridge.advisorStatus().then(setAdvisor).catch(() => setAdvisor(null));
+            bridge.advisorStatus(composeRoot, threadId).then(setAdvisor).catch(() => setAdvisor(null));
           }
         }
         case "airgapped": {
@@ -2898,12 +3107,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           if (words[0] === "default" && (words[1] === "on" || words[1] === "off")) {
             const lines = await bridge.airgappedDefault(words[1]);
             setAirgap(await bridge.airgapped(threadId));
-            return setInfo({ title: "Airgapped", body: <pre className="info-pre">{lines}</pre> });
+            return setInfo({ title: desktopText("airgapped"), body: <pre className="info-pre">{lines}</pre> });
           }
-          if (words.length) return setInfo({ title: "Airgapped", body: <p>In the app a chat's level follows the default; set it with <code>/airgapped default on</code> or <code>off</code>, or inside a <code>ragon</code> session.</p> });
+          if (words.length) return setInfo({ title: desktopText("airgapped"), body: <p>{withParts(desktopText("airgappedHow"), { on: <code>/airgapped default on</code>, off: <code>off</code>, ragon: <code>ragon</code> })}</p> });
           const level = await bridge.airgapped(threadId);
           setAirgap(level);
-          return setInfo({ title: "Airgapped", body: <p>Airgapped is <strong>{level.level}</strong> ({level.source}).</p> });
+          return setInfo({ title: desktopText("airgapped"), body: <p>{withParts(desktopText("airgappedLevel"), { level: <strong>{level.level}</strong>, source: level.source })}</p> });
         }
       }
     } catch (error) {
@@ -3152,6 +3361,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       event.preventDefault();
       setSettingsPage("general");
       setSettingsOpen((open) => !open);
+    } else if (event.key === "Escape" && event.defaultPrevented) {
+      // A menu over the page took it: the page stays.
     } else if (event.key === "Escape" && escapeLayerOpen) {
       closeEscapeLayers();
     } else if (event.key === "Escape" && choice.ids.length) {
@@ -3213,20 +3424,63 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const findNodes = () => {
     if (HOST !== "electron") return;
     bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
+    const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+    void Promise.all([
+      bridge.cloud.environments().catch((error) => ({ enabled: true, environments: [], error: reason(error) })),
+      bridge.cloud.tasks().catch((error) => ({ enabled: true, ...NO_CLOUD_TASKS, error: reason(error) })),
+    ]).then(([envs, tasks]) => {
+      setCloudEnvs(envs.enabled ? envs.environments : []);
+      setCloudTasks(tasks.enabled ? tasks : NO_CLOUD_TASKS);
+      setCloudError(
+        envs.enabled && envs.error ? `Cloud is not available: ${envs.error}` : tasks.enabled && tasks.error ? `Earlier cloud tasks could not be read: ${tasks.error}` : null,
+      );
+      if (!envs.enabled) {
+        setNewChoice((current) => (current.mode === "cloud" ? { ...current, mode: "local", cloudEnvironment: null } : current));
+      }
+    });
   };
+  const olderCloudTasks = (cursor: string) => {
+    const failed = (reason: string) => setCloudError(`Earlier cloud tasks could not be read: ${reason}`);
+    bridge.cloud.tasks(cursor).then((more) => {
+      if (more.error) return failed(more.error);
+      setCloudError(null);
+      setCloudTasks((list) => (more.enabled ? withOlderTasks(list, cursor, more) : NO_CLOUD_TASKS));
+    }).catch((error) => failed(error instanceof Error ? error.message : String(error)));
+  };
+  /** Opens an earlier cloud task: read first, so the view never shows an empty answer for a finished one. */
+  const openCloudTask = (row: bridge.CloudTaskRow) => {
+    bridge.cloud.task({ id: row.id, environmentId: "", environmentLabel: row.environmentLabel, branch: "", prompt: row.title }).then(setActiveCloudTask).catch(notice);
+  };
+  if (adminOpen && webSignInRequired) {
+    return <main className="startup">
+      <RagonMark size={24} />
+      <h1>Sign in</h1>
+      <a href="/signin?reauth=1">Sign in with your Ragon account</a>
+      <button type="button" onClick={() => navigateAdmin(null)}>Back to chat</button>
+    </main>;
+  }
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
       return <AdminConnecting failed={adminTransport === null} modes={modes}
+        state={adminTransport === null ? connectedAdmin?.state : null} signIn={bridge.account.adminSignIn}
         lastSuccess={connectedAdmin?.principal === principal ? connectedAdmin?.lastSuccess : undefined}
         retry={() => setConnectAttempt(attempt => attempt + 1)} />;
     }
     return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} ask={adminAsk} />;
   }
 
+  const replacedDialog = accountGate && accountFace.kind === "replaced" ? (
+    <ReplacedDialog key={accountFace.certificate} state={accountGate} view={accountFace} trust={bridge.account.trustPrimary}
+      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => setAccountPutAway(true)} />
+  ) : null;
   if (state.server !== "ready" && !lost) {
-    return <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices} onRetry={connect}
-      modes={allowed ? <ModeSwitch view={view} admin select={selectMode} /> : null} />;
+    return <>
+      <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices}
+        onRetry={() => { void readAccount(); void connect(); }}
+        modes={canOpenAdmin ? <ModeSwitch view={view} admin select={selectMode} /> : null} />
+      {replacedDialog}
+    </>;
   }
 
   // The latest /review's findings, shown on their lines in the review pane (DESKTOP §16 B12).
@@ -3283,6 +3537,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const sectioned = new Set(prefs.sections.flatMap((section) => section.threads));
   const workLabel = (thread: Thread) => thread.name || thread.preview || "(new chat)";
   const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
+  /** Where a chat is: its project's name, or its folder's; an Ask chat outside a project is just in Ask. */
+  const chatPlace = (thread: Thread) => serverProjects.find((project) => project.id === thread.projectId)?.name ?? (isAskThread(thread, askRoot) ? "Ask" : folderName(projectFolder(thread, links)));
+  /** A heading of the sidebar that folds what is under it. */
+  const foldedHead = (name: string, open: boolean, toggle: () => void) => (
+    <h2 className="section-label"><button className="section-toggle" aria-expanded={open} onClick={toggle}>{name}<Icon name={open ? "chevronDown" : "chevronRight"} size={14} /></button></h2>
+  );
+  const projectsHead = foldedHead(desktopText("projects"), prefs.projectsOpen, () => updatePrefs({ projectsOpen: !prefs.projectsOpen }));
+  /** The outline of a list still being read. */
+  const readingRows = chatsRead ? null : <div className="skeleton-rows" aria-hidden="true">{[70, 52, 84].map((width) => <span key={width} style={{ width: `${width}%` }} />)}</div>;
 
   /** A project in the sidebar: its name (a click makes it where the next thread or question starts), its menu, its threads. */
   const projectSection = (project: Project, threads: Thread[], where: "ask" | "work") => (
@@ -3325,7 +3588,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     ) : (
       <div key={thread.id} data-thread-id={thread.id} className={`thread-row${thread.id === state.selected ? " selected" : ""}${unread.has(thread.id) ? " unread" : ""}${chosen.has(thread.id) ? " chosen" : ""}`}
         onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setRowMenu(rowMenu === thread.id ? null : thread.id); }}>
-        <button className="thread" onClick={(event) => { if (chooseRow(event)) return; if (chosen.size) setChoice(NO_CHOICE); void openThread(thread.id); }} title={summaryShown(thread) ? `${label}\n${summaryShown(thread)}` : label}>
+        <button className="thread" onClick={(event) => { if (chooseRow(event)) return; if (chosen.size) setChoice(NO_CHOICE); void openThread(thread.id); }} >
           <span className="thread-label">{prefs.pinnedThreads.includes(thread.id) ? <Icon name="pin" size={12} /> : null}{label}</span>
           {snippets.get(thread.id) ? <span className="snippet">{snippets.get(thread.id)}</span> : null}
           {found && summaryShown(thread) ? <span className="snippet thread-summary">{summaryShown(thread)}</span> : null}
@@ -3334,11 +3597,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {unread.has(thread.id) && !waiting.has(thread.id) ? <span className="unread-dot" aria-label="unread" /> : null}
         {subagents(state, thread.id).filter((agent) => isWorking(state, agent.id)).slice(0, 3).map((agent) => <AgentMark key={agent.id} id={agent.id} label={`Subagent ${agent.agentNickname || agent.name || ""} working`.replace("  ", " ")} />)}
         <RowMark view={state.threads[thread.id]} listed={thread} />
-        <span className="age" title={new Date(thread.updatedAt * 1000).toLocaleString()}>{age(thread.updatedAt)}</span>
         <span className="row-actions">
           <button className="icon" title={prefs.pinnedThreads.includes(thread.id) ? "Unpin" : "Pin"} aria-label={prefs.pinnedThreads.includes(thread.id) ? "Unpin" : "Pin"} onClick={() => pin(thread.id)}><Icon name="pin" size={14} /></button>
           <button className="icon" title="Archive" aria-label="Archive" onClick={() => void archive(thread.id)}><Icon name="archive" size={14} /></button>
         </span>
+        <RowPreview title={label} age={age(thread.updatedAt)} when={new Date(thread.updatedAt * 1000).toLocaleString()} place={chatPlace(thread)} summary={summaryShown(thread)} />
       {rowMenu === thread.id ? (
         <span className="menu" role="menu" aria-label="Chat" onClick={() => setRowMenu(null)}>
           <button role="menuitem" onClick={() => setRenaming({ id: thread.id, name: renameStart(thread) })}>Rename</button>
@@ -3378,8 +3641,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // Every unread mark, and Night Shift's finished tasks counted as seen now.
     updatePrefs({ unreadThreads: [], ...(nightUnseen ? { nightSeen: new Date().toISOString(), nightRead: [] } : {}) });
     setNightUnseen(0);
+    if (automationsUnread.length) {
+      setAutomationsUnread([]);
+      void Promise.all(automationsUnread.map((run) => bridge.automations.mark(run.run_id, "read", true))).catch(notice);
+    }
   };
+  const scheduledUnread = nightUnseen + automationsUnread.length;
   /** The rail's places: each one closes the others, so Back returns to where the window was. */
+  const pageOpen = !POPOUT && (scheduledOpen || extensions !== null);
   const openSpace = (space: "scheduled" | "customize" | "activity" | null) => {
     setScheduledOpen(space === "scheduled");
     setActivityOpen(space === "activity");
@@ -3404,25 +3673,43 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     ...(!POPOUT && synced.status ? [{ id: "synced", label: "Other devices", icon: "monitor" as const, open: () => setSyncedOpen(true), badge: synced.count }] : []),
     ...(HOST === "web" ? [{ id: "repos", label: "Repositories", icon: "gitFork" as const, open: () => openRepos(selectedRepo) }] : []),
     ...(forge ? [{ id: "forge", label: "Code", icon: "code" as const, open: () => { window.location.href = "/forge/"; } }] : []),
-  ];
+  ].map((space) => ({ ...space, open: () => { setSettingsOpen(false); space.open(); } }));
+  const newTab: NewTabChoices = { terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null };
   const nodeLine = (() => {
     const load = workingCount(state);
-    const slower = slowerModeLabel(slowerMode);
-    const parts = [monitor && monitor.state !== "unknown" && monitor.state !== "off" ? `Node ${monitor.state}` : null, servedModel, slower?.text ?? null, load ? `${load} working` : monitor || servedModel ? "idle" : null].filter((part): part is string => Boolean(part));
+    const slower = slowerModeLabel(slowerMode, language.locale && language.locale !== "en" ? desktopText : undefined);
+    const parts = [monitor && monitor.state !== "unknown" && monitor.state !== "off" ? desktopText(monitor.state === "ok" ? "nodeOk" : monitor.state === "degraded" ? "nodeDegraded" : "nodeDown") : null, servedModel, slower?.text ?? null, load ? desktopText("workingCount").replace("{count}", String(load)) : monitor || servedModel ? desktopText("idle") : null].filter((part): part is string => Boolean(part));
     if (!parts.length) return null;
-    return { text: parts.join(" · "), tone: (!monitor || monitor.state === "ok" || monitor.state === "unknown" || monitor.state === "off" ? "ok" : "warn") as "ok" | "warn", detail: [monitor?.lines.join("\n") || "The node this window works with", slower?.detail].filter(Boolean).join("\n") };
+    return { text: parts.join(" · "), tone: (!monitor || monitor.state === "ok" || monitor.state === "unknown" || monitor.state === "off" ? "ok" : "warn") as "ok" | "warn", detail: [monitor?.lines.join("\n") || desktopText("nodeOfWindow"), slower?.detail].filter(Boolean).join("\n") };
   })();
 
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */
   const overlayOpen = settingsOpen || menuOpen !== false || fileSearch !== null || scheduledOpen || extensions !== null || editingEnv || activityOpen || boardOpen || linkAsked !== null || continuing !== null || outputTarget !== null;
   const title = incognitoShown ? "Incognito question" : selected ? selected.thread.name || selected.thread.preview || (view === "ask" ? desktopText("newQuestion") : desktopText("newChat")) : view === "ask" ? (incognitoNext ? "New incognito question" : desktopText("newQuestion")) : "Ragon";
+  /** What the header says: an open chat's name. The home screens have none, except that incognito always says so. */
+  const headerTitle = selected || (view === "ask" && incognitoNext) ? title : null;
   const canCompose = canComposeHere({ view, hasThread: selected !== null, newCwd, project: startingProject });
   const placeholder = selected?.activeTurnId
-    ? prefs.followUp === "queue" ? "Queue a follow-up for the next turn…" : "Steer the running turn…"
+    ? desktopText(prefs.followUp === "queue" ? "queueFollowUp" : "steerTurn")
     : view === "ask" ? desktopText("askPlaceholder") : desktopText("workPlaceholder");
+
+  /** The desktop app's main windows have a row of their own over everything (TitleRow.tsx); a pop-out, a browser and the phone keep these in the header. */
+  const titleRow = HOST === "electron" && !POPOUT;
+  const navButtons = (
+    <>
+      {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={desktopText(prefs.sidebarHidden ? "showSidebar" : "hideSidebar")} title={`${desktopText(prefs.sidebarHidden ? "showSidebar" : "hideSidebar")} (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={16} /></button>}
+      <button className="icon nav-button" aria-label={desktopText("back")} title={`${desktopText("back")} (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
+      <button className="icon nav-button" aria-label={desktopText("forward")} title={`${desktopText("forward")} (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
+    </>
+  );
 
   return (
     <DesktopLanguage.Provider value={language.locale}>
+    {titleRow ? (
+      <TitleRow mac={macKeys()} onMenu={(name, x, y) => void bridge.appMenu(name, x, y).catch(notice)} onMaximize={() => void bridge.windowControl("maximize").catch(() => {})}>
+        {navButtons}
+      </TitleRow>
+    ) : null}
     <div {...(language.locale ? adminLocaleAttributes(language.locale) : {})} className={`work view-${view}${POPOUT ? " popout sidebar-hidden" : ""}${drawer ? " drawer-open" : ""}${showWorkspaceTabs ? (prefs.layout === "tabs" ? " review-open tabs-full" : " review-open") : ""}${prefs.sidebarHidden ? " sidebar-hidden" : ""}${showDeskWorkspace ? " plain-work" : ""}`} data-selected-repo={selectedRepo ?? undefined} data-approval-requested={approvalRequested ? "1" : undefined} onContextMenu={(event) => {
       // In the desktop app the context menu is native, drawn by the main process
       // (desktop/electron/src/shell.ts); a browser keeps its own, which a phone needs to copy.
@@ -3440,21 +3727,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
       <aside className="sidebar" aria-label={desktopText("chats")}>
-        <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen}
+        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!settingsOpen && !scheduledOpen && extensions === null && !activityOpen} scheduledActive={!settingsOpen && scheduledOpen} customizeActive={!settingsOpen && !scheduledOpen && extensions !== null}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
-          onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={nightUnseen}
+          onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={scheduledUnread}
           avatar={POPOUT ? null : (
             <AvatarMenu label={sharedText("admin.shell.en.name")} initial={accountFace.kind === "signedIn" ? accountFace.user.slice(0, 1).toUpperCase() || "R" : "R"}
-              line={account && accountFace.kind === "signedIn" ? chipText(account, accountFace) : desktopText("notSignedIn")}
+              name={account && accountFace.kind === "signedIn" ? accountFace.user : desktopText("notSignedIn")}
+              line={account && accountFace.kind === "signedIn" && accountFace.role ? chipText(account, accountFace) : null}
               settingsKey={shortcutLabel("settings")} shortcutsKey={shortcutLabel("shortcuts")}
               onSettings={() => setSettingsOpen(true)} onShortcuts={commands.shortcuts} busy={signingOut} shownTheme={shownTheme} onToggleTheme={toggleTheme}
               onWhatsNew={() => window.open(`${DOCS_URL}releases/release-notes/`, "_blank", "noopener")} onGuide={() => window.open(DOCS_URL, "_blank", "noopener")}
               onLogOut={account && accountFace.kind === "signedIn" ? signOutNow : null} />
-          )} />
-        <div className="sidebar-body">
+          )} />}
+        {pageOpen ? <div className="sidebar-body" ref={setPageSide} /> : null}
+        <div className="sidebar-body" hidden={pageOpen}>
         <div className="sidebar-header">
-          <AskWorkSwitch view={view} onPick={showView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />
-          {allowed ? <button className="admin-enter" onClick={() => selectMode("admin")}>{sharedText("mode.admin")}</button> : null}
+          {IN_EDITOR ? null : <AskWorkSwitch view={view} onPick={showView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />}
+          {canOpenAdmin ? <button className="admin-enter" onClick={() => selectMode("admin")}>{sharedText("mode.admin")}</button> : null}
           <span className="spacer" />
           <TipButton label={desktopText(activitySide ? "hideActivity" : "viewActivity")} keys={shortcutLabel("activityView")} pressed={activitySide} icon="bell" className="bell-button" onClick={commands.activityView} />
           <TipButton label={sharedText("admin.audit.auditText.search")} keys={shortcutLabel("searchChats")} icon="search" onClick={() => setSearchOpen(true)} />
@@ -3470,7 +3759,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {activitySide ? (
           <>
             <button className="nav-row new-thread-button" onClick={view === "ask" ? newQuestion : newThread}><Icon name="squarePen" />{view === "ask" ? desktopText("newQuestion") : desktopText("newChat")}</button>
-            <ActivitySidebar entries={attentionEntries} pinned={workThreads.filter((thread) => prefs.pinnedThreads.includes(thread.id))} scheduled={nightUnseen} hidden={prefs.activityHidden}
+            <ActivitySidebar entries={attentionEntries} pinned={workThreads.filter((thread) => prefs.pinnedThreads.includes(thread.id))} scheduled={scheduledUnread} hidden={prefs.activityHidden}
               label={(thread) => (isAskThread(thread, askRoot) ? askTitle(thread) : workLabel(thread))}
               onToggleSection={(id) => updatePrefs({ activityHidden: prefs.activityHidden.includes(id) ? prefs.activityHidden.filter((entry) => entry !== id) : [...prefs.activityHidden, id] })}
               onOpen={(threadId) => {
@@ -3483,7 +3772,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           </>
         ) : view === "ask" ? (
           <>
-            <button className="nav-row new-question" onClick={newQuestion}><Icon name="squarePen" />{desktopText("newQuestion")}</button>
+            <div className="nav-line">
+              <button className="nav-row new-question" onClick={newQuestion}><Icon name="squarePen" />{desktopText("newQuestion")}</button>
+              {bridge.incognito.available() ? <button className="icon quick-ask" aria-label={desktopText("askNotKept")} title={`${desktopText("askNotKept")} (${shortcutLabel("temporaryChat")})`} onClick={commands.temporaryChat}><Icon name="eyeOff" size={16} /></button> : null}
+            </div>
             {!found && pinnedHere.length ? (
               <>
                 <h2 className="section-label">{desktopText("pinned")}</h2>
@@ -3491,14 +3783,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               </>
             ) : null}
             <h2 className="section-label">{desktopText("questions")}</h2>
-            {asks.length === 0 ? <p className="empty small">{desktopText(found ? "noMatches" : "noQuestions")}</p> : null}
+            {readingRows}
+            {chatsRead && asks.length === 0 ? <p className="empty small">{desktopText(found ? "noMatches" : "noQuestions")}</p> : null}
             {asks.filter((thread) => found || !prefs.pinnedThreads.includes(thread.id)).map((thread) => threadRow(thread, askTitle(thread)))}
-            {found ? null : listedProjects.map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
-            {found ? null : <button className="nav-row new-project-button" onClick={() => setProjectDialog({ project: null })}><Icon name="folderTree" />{sharedText("app.projectText.newTitle")}</button>}
+            {found ? null : (
+              <div className="section-head">
+                {projectsHead}
+                <button className="icon new-project-button" aria-label={sharedText("app.projectText.newTitle")} title={sharedText("app.projectText.newTitle")} onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
+              </div>
+            )}
+            {!found && prefs.projectsOpen && listedProjects.length === 0 ? <p className="empty no-projects">{desktopText("noProjects")}</p> : null}
+            {found || !prefs.projectsOpen ? null : listedProjects.map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
           </>
         ) : (
           <>
-            <button className="nav-row new-thread-button" onClick={newThread}><Icon name="squarePen" />{desktopText("newChat")}</button>
+            <div className="nav-line">
+              <button className="nav-row new-thread-button" onClick={newThread}><Icon name="squarePen" />{desktopText("newChat")}</button>
+              <button className="icon quick-ask" aria-label={desktopText("quickQuestion")} title={`${desktopText("quickQuestion")} (${shortcutLabel("quickChat")})`} onClick={commands.quickChat}><Icon name="messageSquare" size={16} /></button>
+            </div>
             <DrawerFiles
               host={HOST}
               open={drawer && narrow}
@@ -3545,24 +3847,25 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             )}
             {!found && prefs.threadOrder === "chronological" ? (
               <section className="project chronological">
-                <h2>By date</h2>
+                <h2>{desktopText("byDate")}</h2>
                 {chronological(workThreads.filter((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id))).map((thread) => threadRow(thread, `${workLabel(thread)} · ${folderName(projectFolder(thread, links))}`))}
               </section>
             ) : null}
             {found ? null : (
               <div className="section-head">
-                <h2 className="section-label">{desktopText("projects")}</h2>
-                <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"} aria-label="Chronological"
-                  title={prefs.threadOrder === "chronological" ? "List chats by project" : "List every chat by date, across projects"}
+                {projectsHead}
+                <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"} aria-label={desktopText("chronological")}
+                  title={desktopText(prefs.threadOrder === "chronological" ? "listByProject" : "listByDate")}
                   onClick={() => updatePrefs({ threadOrder: prefs.threadOrder === "chronological" ? "projects" : "chronological" })}><Icon name="clock" size={14} /></button>
-                <button className="icon" aria-label="Add new project" title="Add new project" onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
+                <button className="icon" aria-label={desktopText("addProject")} title={desktopText("addProject")} onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
               </div>
             )}
+            {readingRows}
             {sshProjectsEnabled && !found ? (
               <button className="nav-row new-project-button" onClick={() => setSshProjectOpen(true)}><Icon name="folderTree" />Open SSH project</button>
             ) : null}
-            {found || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workThreads.filter((thread) => thread.projectId === project.id && !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)), "work"))}
-            {found || prefs.threadOrder === "chronological" ? null : pinnedFirst(folderGroups.map((group) => ({ ...group, threads: group.threads.filter((thread) => !inProject(thread)) })), prefs.pinnedProjects, (project) => project.cwd)
+            {found || !prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workThreads.filter((thread) => thread.projectId === project.id && !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)), "work"))}
+            {found || !prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : pinnedFirst(folderGroups.map((group) => ({ ...group, threads: group.threads.filter((thread) => !inProject(thread)) })), prefs.pinnedProjects, (project) => project.cwd)
               .filter((project) => project.threads.some((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)) || prefs.pinnedProjects.includes(project.cwd)).map((project) => (
               <section key={project.cwd} className="project">
                 <h2 title={project.cwd} {...dragHeader(`folder:${project.cwd}`)} onClick={() => { setNewProject(null); setNewCwd(project.cwd); }}>
@@ -3577,11 +3880,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             ))}
             {found ? null : (
             <section className="project recents">
-              <h2 title="The most recent chats of every project">
+              <div className="section-head">
+                <h2 title={desktopText("recentsHint")}>
                   <button className="section-toggle" aria-expanded={prefs.recentsOpen} onClick={() => updatePrefs({ recentsOpen: !prefs.recentsOpen })}>
-                    <Icon name={prefs.recentsOpen ? "chevronDown" : "chevronRight"} size={12} />{desktopText("recents")}
+                    {desktopText("recents")}<Icon name={prefs.recentsOpen ? "chevronDown" : "chevronRight"} size={14} />
                   </button>
                 </h2>
+                <button className="icon" aria-label={desktopText("addChat")} title={desktopText("addChat")} onClick={newThread}><Icon name="plus" size={14} /></button>
+              </div>
               {prefs.recentsOpen ? recentThreads(workThreads, 5).map((thread) => threadRow(thread, workLabel(thread))) : null}
             </section>
             )}
@@ -3598,8 +3904,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           </section>
         ) : null}
         <span className="sidebar-spacer" />
+        {chatsRead && !POPOUT && !prefs.firstStepsHidden && allThreads.length < 5 ? (
+          <FirstSteps onClose={() => updatePrefs({ firstStepsHidden: true })} steps={[
+            { id: "ask", label: desktopText("stepAsk"), done: allThreads.some((thread) => isAskThread(thread, askRoot)), run: () => { showView("ask"); newQuestion(); } },
+            { id: "work", label: desktopText("stepWork"), done: workThreads.length > 0, run: () => { showView("work"); newThread(); } },
+            { id: "project", label: desktopText("stepProject"), done: serverProjects.length > 0, run: () => setProjectDialog({ project: null }) },
+          ]} />
+        ) : null}
         {HOST === "web" ? <a className="devices-link" href="/devices">Pair a phone or another device</a> : null}
-        <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? "")) : null}>
+        <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? ""), desktopText) : null}>
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
             nextPrompt: contextCount,
@@ -3612,12 +3925,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
       <main className={`thread-pane${!selected && canCompose ? " home" : ""}${incognitoShown || (view === "ask" && !selected && incognitoNext) ? " incognito" : ""}`}>
         <header className="bar" onDoubleClick={() => HOST === "electron" && bridge.windowControl("maximize").catch(() => {})}>
-          <button className="icon menu-toggle" aria-label={desktopText("chats")} onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} strokeWidth={1.75} /></button>
-          {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} strokeWidth={1.75} /></button>}
-          <button className="icon nav-button" aria-label="Back" title={`Back (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
-          <button className="icon nav-button" aria-label="Forward" title={`Forward (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
-          <span className="title">{title}</span>
-          {selected && view === "work" ? <span className="cwd">{selected.thread.cwd}</span> : null}
+          <button className="icon menu-toggle" aria-label={desktopText("chats")} onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} /></button>
+          {titleRow ? null : navButtons}
+          {selected && !incognitoShown ? <span className="title-icon" title={view === "work" ? selected.thread.cwd || undefined : undefined}><Icon name="folder" size={16} /></span> : null}
+          {headerTitle ? <span className="title">{headerTitle}</span> : null}
           <span className="spacer" />
           {POPOUT ? <button className={`icon bar-action${onTop ? " active" : ""}`} aria-pressed={onTop} title="Keep this window above the others" aria-label="Always on top" onClick={() => void bridge.alwaysOnTop(!onTop).then(setOnTop).catch(notice)}><Icon name="pin" size={16} /></button> : null}
           {askFolder ? (
@@ -3667,7 +3978,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               },
             })} />
           ) : null}
-          {view === "work" && !plainWork ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`Review: the repository's changes (${shortcutLabel("reviewTab")})`} aria-label="Review" aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
+          {view === "work" && !plainWork ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`${desktopText("reviewHint")} (${shortcutLabel("reviewTab")})`} aria-label={desktopText("review")} aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
+          {!selected && canCompose && !incognitoShown && !showWorkspaceTabs && !POPOUT && !IN_EDITOR ? <NewTabMenu {...newTab} iconSize={16} /> : null}
         </header>
         {HOST === "web" && view === "work" && selectedChatRepoThread && chatRepoState ? (
           <GitBar key={selectedChatRepoThread} thread={selectedChatRepoThread} cwd={workFolder} state={chatRepoState}
@@ -3676,7 +3988,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {lost ? (
           <div className="unreachable" role="alert">
             <Icon name="info" size={14} />
-            <span>{state.server === "starting" ? "Reconnecting to the node…" : "Can't reach the node. Your chats are kept; they come back when it answers."}</span>
+            <span>{state.server === "starting" ? primaryWait(state.stderr) ?? "Reconnecting to the node…" : "Can't reach the node. Your chats are kept; they come back when it answers."}</span>
             {state.server === "exited" ? <button className="link-button" onClick={() => void connect()}>Try again</button> : null}
           </div>
         ) : null}
@@ -3691,6 +4003,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           />
         ) : null}
 
+        {HOST === "electron" && updateVersion && !POPOUT ? (
+          <div className="notice restore-notice" role="status">
+            Ragon {updateVersion} is available. Quit Ragon, then run <code>ragon update</code> in a terminal.
+            <button type="button" className="link-button" onClick={() => void copyText("ragon update").then((copied) => {
+              if (copied) notice("Update command copied.");
+            })}>Copy update command</button>
+          </div>
+        ) : null}
         <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 
@@ -3749,7 +4069,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : null}
           {info ? (
             <section className="info-panel" aria-label={info.title}>
-              <header><strong>{info.title}</strong><button className="icon" aria-label="Close" onClick={() => setInfo(null)}><Icon name="x" size={14} /></button></header>
+              <header><strong>{info.title}</strong><button className="icon" aria-label={desktopText("close")} onClick={() => setInfo(null)}><Icon name="x" size={14} /></button></header>
               {info.body}
             </section>
           ) : null}
@@ -3786,9 +4106,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 onOpen={(id) => void openThread(id)} onEdit={() => setProjectDialog({ project: startingProject })} onLeave={() => setNewProject(null)} />
             ) : <div className="empty ask-empty">
               <RagonMark size={56} />
-              <h1>{sharedText("admin.ask.title")}</h1>
-              <p>{desktopText(airgap?.level === "on" ? "askWithoutProjectOffline" : "askWithoutProject")}</p>
+              <h1 title={desktopText(airgap?.level === "on" ? "askWithoutProjectOffline" : "askWithoutProject")}>{sharedText("admin.ask.title")}</h1>
             </div>
+          ) : activeCloudTask ? (
+            <CloudTaskView
+              task={activeCloudTask}
+              onUpdate={setActiveCloudTask}
+              onNewChat={newThread}
+              notice={notice}
+            />
           ) : (
             <div className="empty ask-empty work-empty">
               <RagonMark size={56} />
@@ -3796,6 +4122,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               {startingProject ? <p>{startingProject.name}{primaryFolder(startingProject) ? ` (${primaryFolder(startingProject)})` : ""}</p> : newCwd.trim() ? <p>{newCwd.trim()}</p> : null}
             </div>
           )}
+          {automationRun && view === "work" && selected?.thread.id === automationRun.run.thread_id ? (
+            <AutomationRunBanner key={automationRun.run.run_id} run={automationRun.run} automation={automationRun.automation} cwd={workFolder} notice={notice}
+              onRunUpdated={(run) => setAutomationRun((shown) => (shown?.run.run_id === run.run_id ? { ...shown, run } : shown))}
+              onOpenScheduled={() => setScheduledOpen(true)} onDismiss={() => setAutomationRun(null)} />
+          ) : null}
           {selected && view === "work" && bridge.host() === "electron" ? (
             <NightCards key={selected.thread.id} ids={tasksOf(prefs.nightThreads, selected.thread.id)} cwd={workFolder} notice={notice}
               onOpenResult={(id) => { setScheduledRun(id); setScheduledOpen(true); }} />
@@ -3804,33 +4135,45 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           {otherRequests > 0 ? <div className="notice">{otherRequests} other chat(s) are waiting for an answer.</div> : null}
         </div>
         {/* Approvals sit above the composer, outside the scrolling stream (spec R27), where the reader is looking. */}
-        {threadRequests.map((request) => (
-          // Mirrored read-only while another window holds the thread's composer: that window answers.
-          <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
-            <Approval
-              request={request}
-              airgappedOn={airgap?.level === "on"}
-              defaultCwd={state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null}
-              userConfig={userConfig}
-              requirements={configRequirements}
-              phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
-              browserCards={HOST !== "web" && view !== "ask"}
-              offerDeny={prefs.shellApprovalDeny}
-              onAnswer={(result) => answer(request, result)}
-            />
-          </div>
-        ))}
+        {threadRequests.map((request) => {
+          // The plain view words Codex's own command and file approvals; every other request keeps the developer card.
+          const phoneRepo = HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null);
+          // A phone checkout keeps the developer card: it offers only once-only answers there.
+          const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", { undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
+          return (
+            // Mirrored read-only while another window holds the thread's composer: that window answers.
+            <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
+              {plain ? <DeskApprovalCard view={plain} onAnswer={(decision) => answer(request, { decision })} /> : (
+                <Approval
+                  request={request}
+                  airgappedOn={airgap?.level === "on"}
+                  defaultCwd={state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null}
+                  userConfig={userConfig}
+                  requirements={configRequirements}
+                  phoneRepo={phoneRepo}
+                  browserCards={HOST !== "web" && view !== "ask"}
+                  offerDeny={prefs.shellApprovalDeny}
+                  onAnswer={(result) => answer(request, result)}
+                />
+              )}
+            </div>
+          );
+        })}
         <PositionRail container={turnsRef} count={selected ? selected.turns.reduce((sum, turn) => sum + turn.items.filter((item) => item.type === "userMessage").length, 0) : 0} chat={selected?.thread.id ?? null} />
         </OpenFileContext.Provider>
 
-        {view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? (
-          newChoice.mode === "worktree" ? <NewThreadOptions hideMode choice={newChoice} onChange={setNewChoice} branches={newBranches} environments={newEnvs} /> : null
+        {view === "work" && !selected && !activeCloudTask && HOST === "electron" ? (
+          newChoice.mode === "worktree" && newBranches && bridge.git.available() ? (
+            <NewThreadOptions hideMode choice={newChoice} onChange={setNewChoice} branches={newBranches} environments={newEnvs} />
+          ) : newChoice.mode === "cloud" ? (
+            <NewThreadOptions hideMode choice={newChoice} onChange={setNewChoice} branches={newBranches} environments={newEnvs} cloudEnvironments={cloudEnvs} />
+          ) : null
         ) : null}
         {selected && !agentsHidden ? (
           <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
             onOpen={(id) => void openThread(id)} onStop={(id) => {
               const active = state.threads[id]?.activeTurnId;
-              if (active) client.request("turn/interrupt", { threadId: id, turnId: active }).catch(notice);
+              if (active) interruptTurn(client, dispatch, id, active).catch(notice);
               else notice("Open the subagent to stop it: this window has not seen its turn start.");
             }} onClose={() => setAgentsHidden(true)} />
         ) : null}
@@ -3843,7 +4186,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           if (view !== "work" || HOST !== "electron" || !bridge.git.available()) return null;
           const others = busyHere(state, links, workFolder, selected?.thread.id ?? null);
           if (!others.length) return null;
-          const inWorktree = selected ? selectedLink?.location === "worktree" : newChoice.mode === "worktree";
+          const inWorktree = selected ? selectedLink?.location === "worktree" : newChoice.mode === "worktree" || newChoice.mode === "cloud";
           if (inWorktree) return null;
           const first = state.threads[others[0]].thread;
           return (
@@ -3864,9 +4207,29 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <GoalRow key={selected.thread.id} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
             onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
         ) : null}
-        {canCompose && !selected ? (
-          <StartRow mode={view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? newChoice.mode : null}
-            onMode={(mode) => setNewChoice({ ...newChoice, mode })} nodes={otherNodes} onLocation={findNodes}
+        {view === "work" && browserCard ? (
+          <BrowserFirstRunCard note={browserCard} onDismiss={() => updatePrefs({ browserFirstRunSeen: withSeen(prefs.browserFirstRunSeen, browserCard.key) })} />
+        ) : null}
+        {canCompose && !selected && !(view === "work" && activeCloudTask) ? (
+          <StartRow
+            mode={view === "work" && !selected && HOST === "electron" && (Boolean(newBranches && bridge.git.available()) || cloudEnvs.length > 0 || newChoice.mode === "cloud") ? newChoice.mode : null}
+            worktree={Boolean(view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available())}
+            onMode={(mode) => setNewChoice({ ...newChoice, mode, cloudEnvironment: null })}
+            cloudEnvironments={view === "work" && HOST === "electron" ? cloudEnvs : []}
+            cloudEnvironment={newChoice.mode === "cloud" ? newChoice.cloudEnvironment ?? null : null}
+            cloudTasks={view === "work" && HOST === "electron" ? cloudTasks.tasks : []}
+            onCloudTask={openCloudTask}
+            onMoreCloudTasks={view === "work" && HOST === "electron" && cloudTasks.cursor !== null ? () => olderCloudTasks(cloudTasks.cursor!) : null}
+            cloudError={view === "work" && HOST === "electron" ? cloudError : null}
+            onCloudEnvironment={(env) =>
+              setNewChoice((current) => ({
+                ...current,
+                mode: "cloud",
+                cloudEnvironment: env,
+              }))
+            }
+            nodes={otherNodes}
+            onLocation={findNodes}
             onNode={(choice) => void bridge.nodes.use(choice).then(() => bridge.relaunchApp()).catch(notice)}
             projects={listedProjects.map((project) => ({ id: project.id, name: project.name, hasFolder: primaryFolder(project) !== null }))}
             project={startingProject ? { id: startingProject.id, name: startingProject.name, hasFolder: primaryFolder(startingProject) !== null } : null}
@@ -3897,13 +4260,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <button className="link-button" onClick={() => void bridge.windows.showThread(selected.thread.id).catch(notice)}>Go to that window</button>
             <button className="primary" onClick={() => void bridge.windows.take(selected.thread.id).then(setWindowsState).catch(notice)}>Use the composer here</button>
           </div>
-        ) : canCompose ? (
+        ) : canCompose && !(view === "work" && !selected && activeCloudTask) ? (
           <Composer
             draft={draft} setDraft={setDraft} placeholder={placeholder}
             prediction={selected && !selected.activeTurnId ? suggestions[selected.thread.id]?.[0] ?? null : null}
             running={Boolean(selected?.activeTurnId)} sending={sending}
             enterBehaviour={prefs.enterBehaviour} followUp={prefs.followUp}
             root={view === "work" ? composeRoot : null}
+            browser={view === "work" && browserComposer !== null ? browserState(browserNote !== null, browserSwitchable, selected?.thread.id ?? null, browserChats, sendsAsAsk) : null}
             context={{ view, hasThread: selected !== null }} contextCount={contextCount}
             history={promptHistory} threadTexts={userTexts(selected)}
             attachments={attachments} onRemoveAttachment={removeFile}
@@ -3939,7 +4303,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             }} />
             {view === "ask" ? null : (
               <PermissionPicker choices={choices} value={profile} onChange={setProfile}
-                onLearn={() => setInfo({ title: "Permissions", body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> })} />
+                onLearn={() => setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> })} />
             )}
             </>}
             incognito={view === "ask" && !selected && bridge.incognito.available() ? { on: incognitoNext, toggle: () => setIncognitoNext((on) => !on) } : null}
@@ -3949,10 +4313,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             {canDictate ? (
               <button className={`icon mic${dictation === "recording" ? " recording" : ""}`} onClick={() => void toggleDictation()}
                 disabled={dictation === "transcribing"} aria-pressed={dictation === "recording"}
-                title={dictation === "recording" ? "Stop and write down what you said" : dictation === "transcribing" ? "Writing it down…" : "Dictate (speech-to-text on this machine)"}
-                aria-label={dictation === "recording" ? "Stop dictation" : "Dictate"}>{dictation === "transcribing" ? "…" : <Icon name="mic" size={18} />}</button>
+                title={dictation === "recording" ? desktopText("dictationStop") : dictation === "transcribing" ? desktopText("writingDown") : desktopText("dictateHint")}
+                aria-label={dictation === "recording" ? desktopText("stopDictation") : desktopText("dictate")}>{dictation === "transcribing" ? "…" : <Icon name="mic" size={18} strokeWidth={2.25} />}</button>
             ) : null}
             </>}
+            onVoice={canDictate && dictation === "idle" ? () => void toggleDictation() : null}
             models={pickerModels} model={chosenModel ?? servedModel} effort={effort} recentModels={prefs.recentModels}
             picker={picker} setPicker={setPicker} onPick={pickModel}
             plan={planAvailable ? planning.has(planKey) : null} onTogglePlan={togglePlan}
@@ -3985,13 +4350,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             setDeskDetails(detailsOpen ? null : selected.thread.id);
           }}
           onMention={(path) => setDraft((text) => `${text}${text && !text.endsWith(" ") ? " " : ""}@${path} `)}
+          undoAvailable={desk.undo && !selected.activeTurnId}
           onOpenTerminal={bridge.git.available() ? () => openTerminal("Terminal", null, "panel") : null} />
       ) : null}
       {taskFolderOpen && view === "work" && !selected ? (
         <TaskFolderDialog client={client} notice={notice} onClose={() => setTaskFolderOpen(false)}
           onPick={(folder) => {
             setNewProject(null);
-            setNewChoice({ ...newChoice, mode: "local" });
+            setNewChoice({ ...newChoice, mode: "local", cloudEnvironment: null });
             setNewCwd(folder);
             setTaskFolderOpen(false);
             document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
@@ -4004,7 +4370,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           if (tab?.kind === "terminal") closeTerminal(tab.processId);
           closeTabKey(key);
         }}
-          onNewTab={{ terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null }}
+          onNewTab={newTab}
           workspaceLayout={prefs.layout} setWorkspaceLayout={(layout) => updatePrefs({ layout })}
           treeShown={paneTree} onToggleTree={composeRoot ? () => (view === "ask" ? setAskTree : setTreeShown)((shown) => !shown) : null}
           tree={paneTree && composeRoot ? (
@@ -4018,7 +4384,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               describe={(root, title, diff) => pullRequestDescription(client, listen, root, chosenModel ?? servedModel, diff, title, prefs.pullRequestPrompt ?? undefined)}
               onCompose={(text) => setDraft((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))} />
           ) : tab.kind === "preview" ? (
-            <PreviewTab id={tab.id} url={tab.url} thread={selected?.thread.id ?? null} devTools={prefs.previewDevTools}
+            <PreviewTab id={tab.id} url={tab.url} thread={selected?.thread.id ?? null} cwd={composeRoot} devTools={prefs.previewDevTools}
               visible={tabsShown && tab.key === paneActive?.key && !overlayOpen}
               layoutKey={`${prefs.layout}|${prefs.sidebarHidden}|${prefs.fontScale}|${treeShown}|${prefs.bottomPanel}|${tabs.length}`}
               onTitle={(title, url) => setTabs((list) => list.map((entry) => (entry.key === tab.key && entry.kind === "preview" ? { ...entry, title, url: url || entry.url } : entry)))}
@@ -4066,20 +4432,26 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             bridge.openWebLink(url, thread).catch((error: unknown) => notice(`The link was not opened: ${error instanceof Error ? error.message : String(error)}`));
           }} />
       ) : null}
-      {settingsOpen ? <SettingsDialog reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} prefs={prefs} onChange={updatePrefs} onClose={() => setSettingsOpen(false)} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
+      {settingsOpen ? <SettingsDialog projectFolders={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd).filter(Boolean)} profile={account && accountFace.kind === "signedIn" ? { name: accountFace.user, line: chipText(account, accountFace) } : null} reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} connection={connection} setConnection={setConnection} prefs={prefs} onChange={updatePrefs} onClose={() => { setConnection(undefined); setSettingsOpen(false); }} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
         listArchived={listArchived} unarchive={unarchiveThread} notice={notice}
         removedProjects={serverProjects.filter(isRemoved)} restoreProject={(project) => void setProjectMetadata(project, { [REMOVED_KEY]: null }, `Restore ${project.name}`)}
         readConfig={readConfig} writeConfig={async (keyPath, value) => {
           await writeConfig(keyPath, value);
+          if (keyPath === "features.desk_work") readConfig().then(setUserConfig).catch(() => setUserConfig(null));
           if (keyPath === "features.agent_message_board" || keyPath === "features.multi_agent_v2") readConfig().then((config) => setBoard({ on: boardOn(config), sqliteHome: sqliteHome(config) })).catch(() => {});
         }}
         memoryStatus={memoryStatus} resetMemories={resetMemories} /> : null}
       {scheduledOpen ? (
-        <ScheduledView projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)} defaultProject={workFolder ?? null}
+        <ScheduledView sidebar={pageSide} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)} defaultProject={workFolder ?? null}
           seen={prefs.nightSeen} onSeen={(at) => { updatePrefs({ nightSeen: at, nightRead: [] }); setNightUnseen(0); }}
           read={prefs.nightRead} onRead={(id) => { if (!prefsRef.current.nightRead.includes(id)) updatePrefs({ nightRead: markRead(prefsRef.current.nightRead, id) }); }} onClose={() => { setScheduledOpen(false); setScheduledRun(null); }} notice={notice}
           fromThread={selected && view === "work" ? { title: workLabel(selected.thread), context: threadContext(selected) } : null}
           onOpenThread={(threadId) => { showView("work"); void openThread(threadId); }}
+          automations={scheduledView ? (
+            <AutomationsPanel key={automationAsked ? `asked-${automationAsked.run ?? ""}` : "panel"} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)}
+              defaultProject={workFolder ?? null} openCreate={automationAsked?.run === null} openRun={automationAsked?.run}
+              permissions={automationPermissions} onOpenRun={openAutomationRun} onRuns={automationRunsChanged} notice={notice} />
+          ) : /Linux/.test(navigator.userAgent) ? null : <SavedAutomationsNote />}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}
       {syncedOpen && synced.status ? <SyncedView status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}
@@ -4092,12 +4464,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             void openThread(thread).then(() => openFile(path));
           }} />
       ) : null}
-      {accountGate ? (
+      {replacedDialog}
+      {accountGate && !replacedDialog ? (
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
+          replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
           onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => setAccountPutAway(true)} />
       ) : null}
-      {welcome && !accountGate ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} onChoose={chooseWelcome} /> : null}
+      {!accountGate && installAsk ? (
+        <InstallQuestionPage question={installAsk} list={bridge.nodes.list}
+          save={(kind) => bridge.nodes.saveInstallKind(kind).then(() => undefined, notice)}
+          onDone={() => { setInstallAsk(null); if (prefs.installJoin) updatePrefs({ installJoin: false }); }}
+          onJoin={() => { installPutOff.current = true; setInstallAsk(null); updatePrefs({ installJoin: true }); }} />
+      ) : null}
+      {welcome && !accountGate && !installAsk ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} model={account ? { node: nodeName(account) || null, here: account.local } : undefined} onChoose={chooseWelcome} /> : null}
       {pathMenu ? (
         <PathMenu menu={pathMenu} canAttach={view === "work" && canCompose} canReveal={HOST === "electron"} onClose={closePathMenu}
           onAction={(action) => void pathAction(action, pathMenu.path)} />
@@ -4121,11 +4501,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       ) : null}
       {searchOpen ? (
         <SearchPalette
-          chats={sidebarThreads().map((chat, index) => ({ id: chat.id, title: isAskThread(chat, askRoot) ? askTitle(chat) : workLabel(chat), key: index < 9 ? shortcutLabel(`goToChat${index + 1}`) : null, summary: summaryShown(chat) || undefined }))}
+          chats={sidebarThreads().map((chat, index) => ({ id: chat.id, title: isAskThread(chat, askRoot) ? askTitle(chat) : workLabel(chat), key: index < 9 ? shortcutLabel(`goToChat${index + 1}`) : null, summary: summaryShown(chat) || undefined, project: chatPlace(chat) }))}
           actions={[
-            { id: "newChat", label: "New chat", icon: "squarePen", run: goHome },
-            ...(HOST === "electron" || HOST === "web" ? [{ id: "openFolder", label: "Open folder", icon: "folder" as const, run: () => void openFolderDialog() }] : []),
-            { id: "activity", label: "Activity", icon: "activity", run: () => openSpace("activity") },
+            { id: "newChat", label: "New chat", icon: "squarePen", key: shortcutLabel("newChat"), run: goHome },
+            ...(HOST === "electron" || HOST === "web" ? [{ id: "openFolder", label: "Open folder", icon: "folder" as const, key: shortcutLabel("openFolder"), run: () => void openFolderDialog() }] : []),
+            { id: "activity", label: "Activity", icon: "activity", key: shortcutLabel("activityView"), run: () => openSpace("activity") },
           ]}
           onOpenChat={(threadId) => {
             const thread = state.threads[threadId]?.thread;
@@ -4134,7 +4514,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }}
           onSettings={() => setSettingsOpen(true)} onClose={() => setSearchOpen(false)} />
       ) : null}
-      {extensions ? <ExtensionsView thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onClose={() => { setExtensions(null); setPluginFocus(null); }} notice={notice} focusPlugin={pluginFocus} /> : null}
+      {extensions ? <ExtensionsView sidebar={scheduledOpen ? null : pageSide} thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onImport={() => { setSettingsPage("import"); setSettingsOpen(true); }}
+        noteHidden={prefs.skillsNoteHidden} onHideNote={() => updatePrefs({ skillsNoteHidden: true })} onClose={() => { setExtensions(null); setPluginFocus(null); }} notice={notice} focusPlugin={pluginFocus} /> : null}
       {fileSearch !== null && composeRoot ? (
         <FileSearch root={composeRoot} search={searchFiles} initial={fileSearch}
           front={paneActive?.kind === "file" && tabsShown ? paneActive.path : null}
@@ -4155,13 +4536,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               pinned: new Set(prefs.pinnedThreads),
               isAsk: (thread) => isAskThread(thread, askRoot),
             }),
-            scheduled: nightUnseen,
+            scheduled: scheduledUnread,
             label: (thread) => (isAskThread(thread, askRoot) ? askTitle(thread) : workLabel(thread)),
-            onMarkAllRead: () => {
-              // Every unread mark, and Night Shift's finished tasks counted as seen now.
-              updatePrefs({ unreadThreads: [], ...(nightUnseen ? { nightSeen: new Date().toISOString(), nightRead: [] } : {}) });
-              setNightUnseen(0);
-            },
+            onMarkAllRead: markAllRead,
             onOpenScheduled: () => setScheduledOpen(true),
           }}
           onOpen={(threadId) => {
@@ -4205,28 +4582,33 @@ function editableFocus(): boolean {
 }
 
 function PermissionsInfo(props: { choices: ReturnType<typeof permissionChoices>; profile: string; onChoose: (id: string) => void }) {
+  const { text } = useDesktopText();
   return (
     <div className="info-list">
-      {props.choices.map((choice) => (
-        <button key={choice.id} disabled={choice.disabled} className={choice.id === props.profile ? "selected" : ""} title={choice.reason ?? undefined} onClick={() => props.onChoose(choice.id)}>
-          {choice.label}{choice.id === props.profile ? " (in use)" : ""}{choice.reason ? ` — ${choice.reason}` : ""}
-        </button>
-      ))}
+      {props.choices.map((choice) => {
+        const { label, reason } = permissionText(choice, text);
+        return (
+          <button key={choice.id} disabled={choice.disabled} className={choice.id === props.profile ? "selected" : ""} title={reason ?? undefined} onClick={() => props.onChoose(choice.id)}>
+            {label}{choice.id === props.profile ? ` (${text("inUse")})` : ""}{reason ? ` — ${reason}` : ""}
+          </button>
+        );
+      })}
     </div>
   );
 }
 
 function StatusInfo(props: { model: string | null; effort: string | null; hasEffort?: boolean; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; advisor: { state: string; text: string }; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
+  const { text } = useDesktopText();
   const rows: [string, string][] = [
-    ["Model", props.model ?? "unknown"],
-    ...(props.hasEffort === false ? [] : [["Reasoning effort", props.effort ?? "the model's default"] as [string, string]]),
-    ["Permissions", props.profile],
-    ["Folder", props.cwd ?? "none yet"],
-    ["Airgapped", props.airgap ? `${props.airgap.level} (${props.airgap.source})` : "unknown"],
-    ["Advisor", props.advisor.text],
-    ["Context", props.usage ? `${props.usage.percent}% (${props.usage.used.toLocaleString()} of ${props.usage.window.toLocaleString()} tokens)` : "no turn yet"],
-    ["Follow-ups", props.followUp === "queue" ? "queue for the next turn" : "steer the running turn"],
-    ["Chat", props.threadId ?? "none yet"],
+    [text("model"), props.model ?? text("unknown")],
+    ...(props.hasEffort === false ? [] : [[text("reasoningEffort"), props.effort ?? text("modelDefault")] as [string, string]]),
+    [text("permissions"), props.profile],
+    [text("folder"), props.cwd ?? text("noneYet")],
+    [text("airgapped"), props.airgap ? `${props.airgap.level} (${props.airgap.source})` : text("unknown")],
+    [text("advisor"), props.advisor.text],
+    [text("contextWindow"), props.usage ? text("contextTokens").replace("{percent}", String(props.usage.percent)).replace("{used}", props.usage.used.toLocaleString()).replace("{window}", props.usage.window.toLocaleString()) : text("noTurnYet")],
+    [text("followUps"), text(props.followUp === "queue" ? "followUpQueue" : "followUpSteer")],
+    [text("chat"), props.threadId ?? text("noneYet")],
   ];
   return <dl className="info-rows">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
 }
@@ -4273,6 +4655,9 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void 
 
 export function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void }) {
   const log = [...props.stderr, ...props.protocolErrors, ...props.notices];
+  const waits = props.state === "exited" ? null : primaryWait(props.stderr);
+  const { text, line } = useDesktopText();
+  const model = modelWait(props.stderr);
   return (
     <main className="startup">
       {props.modes}
@@ -4280,9 +4665,10 @@ export function StartupScreen(props: { modes: ReactNode; state: string; stderr: 
       <h1>{props.state === "exited" ? "The agent's server stopped" : "Starting Ragon…"}</h1>
       <p>{props.state === "exited"
         ? "ragon app-server exited. Its last messages are below."
-        : "ragon app-server is waiting for the model server. A cold load takes a few minutes; `ragon-admin server start` starts it if it is stopped."}</p>
+        : waits ?? (model?.here ? text("startWaitsHere") : model ? line("startWaitsThere", { node: model.node }) : text("startWaits"))}</p>
+      {mayLackLocalNetwork(props.stderr) ? <p>{text("startNoLan")}</p> : null}
       <pre className="log">{log.join("\n") || "…"}</pre>
-      {props.state === "exited" && needsNodeChoice(log) ? <NodePicker /> : null}
+      {waits || (props.state === "exited" && needsNodeChoice(log)) ? <NodePicker /> : null}
       {props.state === "exited" ? <button className="primary" onClick={props.onRetry}>Start again</button> : null}
     </main>
   );
@@ -4325,29 +4711,58 @@ function NodePicker() {
   );
 }
 
-function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert: () => void; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
+/** One turn of a chat: the message, what the agent did, the answer and its buttons. */
+export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert: () => void; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
   const { turn } = props;
   const firstMessage = turn.items.find((item) => item.type === "userMessage")?.id;
   /** The reply's words, for the Copy button under it. */
   const lastReply = [...turn.items].reverse().find((item) => item.type === "agentMessage" && item.text);
   const reply = lastReply?.type === "agentMessage" ? lastReply.text : "";
   const worked = turn.status === "completed" ? workedFor(turn.durationMs) : null;
+  const all = blocks(turn.items);
+  // What the turn did before its answer, under a "Worked for" row that folds it (tracker #977); open unless
+  // Settings folds command output, and as the user left it after a click. The answer itself never folds.
+  const work = worked && lastReply ? workBlocks(all, lastReply.id) : new Set<string>();
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const workOpen = choice ?? props.commandOutput !== "collapsed";
+  /** Thinking without words draws nothing. */
+  const silent = (block: Block) => block.kind === "item" && block.item.type === "reasoning" && !block.item.summary.length && !block.item.content.length;
+  const drawn = (block: Block): ReactNode[] => {
+    if (silent(block)) return [];
+    if (block.kind === "steps") return props.plain || props.commandOutput === "hidden" ? [] : [<Steps key={block.id} items={block.items} folded={props.commandOutput === "collapsed"} onOpenOutput={props.onOpenOutput} />];
+    const item = block.item;
+    if (props.plain && item.type !== "userMessage" && item.type !== "agentMessage") return [];
+    return [
+      <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} onUndo={props.last && turn.status === "completed" ? props.onRevert : undefined} />,
+      item.id === firstMessage && props.versions ? <VersionSwitch key={`${item.id}-versions`} versions={props.versions} onVersion={props.onVersion} /> : null,
+    ];
+  };
+  const idOf = (block: Block) => (block.kind === "steps" ? block.id : block.item.id);
+  const under = all.filter((block) => work.has(idOf(block)));
+  // Folded, the files and pictures the turn made stay in view; with nothing else to fold the row is a line.
+  const made = under.filter(isResult).flatMap(drawn);
+  const row = !worked ? null : under.some((block) => !isResult(block) && drawn(block).some(Boolean)) ? (
+    <button key="worked" type="button" className="worked-for" aria-expanded={workOpen} onClick={() => setChoice(!workOpen)}>
+      <span>{worked}</span><Icon name={workOpen ? "chevronDown" : "chevronRight"} size={14} />
+    </button>
+  ) : <div key="worked" className="worked-for">{worked}</div>;
+  const shown = all.flatMap((block) => {
+    if (work.has(idOf(block))) return [];
+    return lastReply && idOf(block) === lastReply.id ? [row, ...(workOpen ? under.flatMap(drawn) : made), ...drawn(block)] : drawn(block);
+  });
   return (
     <section className={`turn turn-${turn.status}`}>
-      {blocks(turn.items).flatMap((block) => {
-        if (block.kind === "steps") return props.plain || props.commandOutput === "hidden" ? [] : [<Steps key={block.id} items={block.items} folded={props.commandOutput === "collapsed"} onOpenOutput={props.onOpenOutput} />];
-        const item = block.item;
-        if (props.plain && item.type !== "userMessage" && item.type !== "agentMessage") return [];
-        return [
-          worked && item.id === lastReply?.id ? <div key={`${item.id}-worked`} className="worked-for">{worked}</div> : null,
-          <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} onUndo={props.last && turn.status === "completed" ? props.onRevert : undefined} />,
-          item.id === firstMessage && props.versions ? <VersionSwitch key={`${item.id}-versions`} versions={props.versions} onVersion={props.onVersion} /> : null,
-        ];
-      })}
-      {turn.status === "inProgress" ? <span className="typing" aria-hidden="true"><i /><i /><i /></span> : null}
+      {shown}
+      <AdvisorAnswers entries={turn.advisor} />
+      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting} /> : null}
+      {Object.entries(turn.approvalReviews ?? {}).map(([id, { review, action }]) => (
+        <div key={id} className="turn-note" role="status">
+          {action.type === "command" ? <><code>{action.command}</code>{" · "}</> : null}Local review {review.status}{review.riskLevel ? ` (${review.riskLevel} risk)` : ""}. {review.rationale}
+        </div>
+      ))}
       {!props.plain && turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turnErrorText(turn.error.message)}</div> : null}
-      {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
+      {turn.stopped ? <div className="turn-note" role="status">{turn.stopped}</div> : turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
       {!props.plain && turn.diff ? (
         <details className="turn-diff">
           <summary>Changes in this turn</summary>
@@ -4357,11 +4772,11 @@ function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert:
       {turn.status !== "inProgress" && (props.last || props.onFork || reply) ? (
         <span className="turn-actions">
           {reply ? <CopyButton text={reply} /> : null}
-          {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" size={14} /><span className="label">Fork from here</span></button> : null}
+          {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" /><span className="label">Fork from here</span></button> : null}
+          {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" /><span className="label">Edit</span></button> : null}
           {turn.at ? <time className="turn-time" dateTime={new Date(turn.at * 1000).toISOString()} title={new Date(turn.at * 1000).toLocaleString()}>{new Date(turn.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time> : null}
-          {props.last ? <button className="icon revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" size={14} /><span className="label">Revert</span></button> : null}
-          {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" size={14} /><span className="label">Edit</span></button> : null}
-          {props.onFork ? <button className="icon edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" size={14} /><span className="label">Edit in a new chat</span></button> : null}
+          {props.last ? <button className="icon second revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" /><span className="label">Revert</span></button> : null}
+          {props.onFork ? <button className="icon second edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" /><span className="label">Edit in a new chat</span></button> : null}
         </span>
       ) : null}
     </section>
@@ -4376,6 +4791,11 @@ function RowMark({ view, listed }: { view: ThreadView | undefined; listed: Threa
   if (mark === "paused") return <span className="stop-mark paused" aria-label="paused" title={pauseLine(view)?.message} />;
   if (mark === "stopped") return <span className="stop-mark" aria-label="stopped" title={pauseLine(view)?.message ?? "Stopped: open it to see why"} />;
   return null;
+}
+
+/** Under a running turn: that it works, or its place in the queue while all seats are taken. */
+export function TurnProgress({ waiting }: { waiting?: string | null }) {
+  return waiting ? <span className="typing" role="status">{waiting}</span> : <span className="typing" aria-hidden="true">Working</span>;
 }
 
 /** Under the open thread's turns: why it stands still (a paused session's reason and since when, S25). */
@@ -4519,13 +4939,13 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
       const edited = files?.ask ? item.changes.filter((change) => change.kind.type !== "add") : item.changes;
       return (
         <div className={`item files status-${item.status}`}>
-          {made.map((change) => <MadeFile key={change.path} path={change.path} diff={change.diff} onOpen={() => files?.open(at(change.path), null)} />)}
+          {made.map((change) => <MadeFile key={change.path} path={change.path} diff={changeDiff(change)} onOpen={() => files?.open(at(change.path), null)} />)}
           {edited.map((change) => (
             <details key={change.path}>
-              <summary><Icon name="fileDiff" size={14} />{change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Edited"} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={change.diff} />
+              <summary><Icon name="fileDiff" size={14} />{change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Edited"} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
                 {files && change.kind.type !== "delete" ? (
                   <button className="icon open-file" title="Open in a tab" aria-label={`Open ${change.path} in a tab`}
-                    onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={13} /></button>
+                    onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={14} /></button>
                 ) : null}
                 {onUndo || files?.viewChanges ? (
                   <span className="edit-card-actions">
@@ -4534,7 +4954,7 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
                   </span>
                 ) : null}
               </summary>
-              <Diff text={change.diff} />
+              <Diff text={changeDiff(change)} />
             </details>
           ))}
         </div>

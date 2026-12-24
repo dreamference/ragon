@@ -1,6 +1,6 @@
 /** A recording stand-in for the editor API: the tests never touch a real editor. */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 export interface MockPanel {
   viewType: string;
@@ -12,6 +12,12 @@ export interface MockPanel {
   dispose(): void;
 }
 
+/** The newest tab is the active one; `vscode.diff` and `vscode.changes` open one, as in the editor. */
+export interface MockTab {
+  isDirty: boolean;
+  input: { uri?: Uri; original?: Uri; modified?: Uri; textDiffs?: { original: Uri; modified: Uri }[] };
+}
+
 interface ContentProvider {
   provideTextDocumentContent(uri: Uri): string;
   onDidChange?: (listener: (uri: Uri) => unknown) => { dispose(): void };
@@ -21,7 +27,9 @@ export const registered = {
   messages: [] as { message: string; actions: string[] }[],
   clipboard: [] as string[],
   views: [] as { id: string; provider: unknown; options: unknown }[],
-  commands: new Map<string, () => unknown>(),
+  commands: new Map<string, (...args: unknown[]) => unknown>(),
+  tabs: [] as MockTab[],
+  saved: undefined as unknown as EventEmitter<TextEditor["document"]>,
   executions: [] as { id: string; args: unknown[] }[],
   providers: new Map<string, ContentProvider>(),
   editors: [] as TextEditor[],
@@ -141,6 +149,12 @@ export class TextEditor {
     this.document.version += 1;
   }
 
+  save(): void {
+    writeFileSync(this.document.uri.fsPath, this.text);
+    this.document.isDirty = false;
+    registered.saved.fire(this.document);
+  }
+
   async edit(build: (edit: {
     replace(range: Range, text: string): void;
     setEndOfLine(eol: number): void;
@@ -179,7 +193,10 @@ export const env = {
   },
 };
 
+registered.saved = new EventEmitter();
+
 export const workspace = {
+  onDidSaveTextDocument: (listener: (document: TextEditor["document"]) => unknown) => registered.saved.event(listener),
   get textDocuments() {
     return [...registered.editors, ...registered.backgroundEditors].map(({ document }) => document);
   },
@@ -196,6 +213,25 @@ export const workspace = {
   },
   async applyEdit(edit: WorkspaceEdit): Promise<boolean> {
     registered.edits.push(edit);
+    // Like the editor's own file edits: on disk at once, and never over a file that is there.
+    for (const [kind, uri, ...rest] of edit.operations as [string, Uri, ...unknown[]][]) {
+      if (kind === "create") {
+        if (existsSync(uri.fsPath)) return false;
+        writeFileSync(uri.fsPath, (rest[0] as { contents: Uint8Array }).contents);
+      } else if (kind === "delete") {
+        if (!existsSync(uri.fsPath)) return false;
+        rmSync(uri.fsPath);
+      } else if (kind === "rename") {
+        const to = rest[0] as Uri;
+        if (existsSync(to.fsPath)) return false;
+        renameSync(uri.fsPath, to.fsPath);
+        for (const list of [registered.editors, registered.backgroundEditors]) {
+          for (const [index, { document }] of list.entries()) {
+            if (document.uri.fsPath === uri.fsPath) list[index] = new TextEditor(to, document.getText());
+          }
+        }
+      } else return false;
+    }
     return true;
   },
   get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {
@@ -217,6 +253,14 @@ export const workspace = {
 };
 
 export const window = {
+  tabGroups: {
+    get all() { return [{ tabs: [...registered.tabs] }]; },
+    get activeTabGroup() { return { activeTab: registered.tabs.at(-1) }; },
+    async close(tabs: MockTab[]): Promise<boolean> {
+      registered.tabs = registered.tabs.filter((tab) => !tabs.includes(tab));
+      return true;
+    },
+  },
   get visibleTextEditors() { return registered.editors; },
   async showTextDocument(document: TextEditor["document"]): Promise<TextEditor> {
     const existing = registered.editors.find((editor) => editor.document === document);
@@ -228,7 +272,8 @@ export const window = {
     return editor;
   },
   async showQuickPick<T>(items: readonly T[]): Promise<T | undefined> { return items[registered.quickPick]; },
-  async showWarningMessage(message: string, _options?: unknown, choice?: string): Promise<string | undefined> {
+  async showWarningMessage(message: string, ...rest: unknown[]): Promise<string | undefined> {
+    const choice = rest.find((item) => typeof item === "string");
     registered.warnings.push(message);
     if (choice) await registered.beforeConfirm?.();
     return registered.confirm ? choice : undefined;
@@ -270,9 +315,15 @@ export const window = {
 export const commands = {
   async executeCommand(id: string, ...args: unknown[]): Promise<unknown> {
     registered.executions.push({ id, args });
-    return registered.commands.get(id)?.();
+    if (id === "vscode.diff") {
+      registered.tabs.push({ isDirty: false, input: { original: args[0] as Uri, modified: args[1] as Uri } });
+    } else if (id === "vscode.changes") {
+      const textDiffs = (args[1] as [Uri, Uri, Uri][]).map(([, original, modified]) => ({ original, modified }));
+      registered.tabs.push({ isDirty: false, input: { textDiffs } });
+    }
+    return registered.commands.get(id)?.(...args);
   },
-  registerCommand(id: string, callback: () => unknown) {
+  registerCommand(id: string, callback: (...args: unknown[]) => unknown) {
     registered.commands.set(id, callback);
     return { dispose: () => { registered.commands.delete(id); } };
   },
@@ -284,6 +335,8 @@ export function reset(): void {
   registered.clipboard.length = 0;
   registered.commands.clear();
   registered.executions.length = 0;
+  registered.tabs = [];
+  registered.saved.dispose();
   registered.providers.clear();
   registered.editors.length = 0;
   registered.backgroundEditors.length = 0;

@@ -3,17 +3,21 @@
 #
 # By hand, or called from the release workflow. Nothing is uploaded unless `upload` is true; the
 # default is a dry run that builds, packages, smoke-tests and prints what the upload would send
-# (scripts/jetbrains_package.py publish). The upload job needs the `release` environment, which holds
+# (scripts/jetbrains_package.py publish). Uploads use the `release` environment, which holds
 # JETBRAINS_MARKETPLACE_TOKEN and, for signing, JETBRAINS_CERTIFICATE_CHAIN, JETBRAINS_PRIVATE_KEY and
 # JETBRAINS_PRIVATE_KEY_PASSWORD (owner step: the vendor `dreamference` on the JetBrains Marketplace
-# and a signing certificate). Without the signing secrets the zip is built unsigned.
+# and a signing certificate). The upload signs and verifies the smoke-tested zip. A calling workflow
+# must pass the four secrets by name: one it does not pass reads as empty here, without an error.
+#
+# The plugin carries the release's version unchanged, a fourth number (0.9.12.1) included. That is not
+# SemVer, so the plugin's "SemVer Only" option on the Marketplace has to be off (owner step).
 name: JetBrains plugin
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version the plugin must carry (gradle.properties pluginVersion), e.g. 0.9.11 or 0.9.11-rc.1"
+        description: "Release version the plugin must carry, e.g. 0.9.12, 0.9.12.1 or 0.9.12-rc.1"
         type: string
         required: true
       upload:
@@ -28,6 +32,15 @@ on:
       upload:
         type: boolean
         default: false
+    secrets:
+      JETBRAINS_MARKETPLACE_TOKEN:
+        required: false
+      JETBRAINS_CERTIFICATE_CHAIN:
+        required: false
+      JETBRAINS_PRIVATE_KEY:
+        required: false
+      JETBRAINS_PRIVATE_KEY_PASSWORD:
+        required: false
 
 permissions:
   contents: read
@@ -36,8 +49,33 @@ concurrency:
   group: jetbrains-plugin-${{ inputs.version }}
   cancel-in-progress: false
 
+# A skipped job skips everything after it, not only the jobs that name it in `needs`, unless their
+# `if` has a status function. The token check is skipped in a dry run, so each later job has one.
 jobs:
+  marketplace-token:
+    if: ${{ inputs.upload }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    outputs:
+      available: ${{ steps.token.outputs.available }}
+    steps:
+      - name: Check whether Marketplace upload is configured
+        id: token
+        shell: bash
+        env:
+          JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
+        run: |
+          if [[ -z "${JETBRAINS_MARKETPLACE_TOKEN//[[:space:]]/}" ]]; then
+            echo "::notice::Skipping JetBrains Marketplace upload because JETBRAINS_MARKETPLACE_TOKEN is missing."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: marketplace-token
+    if: ${{ !cancelled() && (!inputs.upload || needs.marketplace-token.outputs.available == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -49,10 +87,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: The plugin version is the release version
+      - name: Check the release version
         env:
           VERSION: ${{ inputs.version }}
-        run: python3 scripts/jetbrains_package.py version "$VERSION"
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::JetBrains plugin version must be a release version such as 0.9.12 or 0.9.12.1."
+            exit 1
+          fi
       - name: The Gradle wrapper jar is the pinned one
         working-directory: ide/jetbrains
         run: sha256sum -c gradle/wrapper/gradle-wrapper.jar.sha256
@@ -61,7 +103,9 @@ jobs:
         run: ./gradlew --no-daemon :core:test
       - name: Build the plugin
         working-directory: ide/jetbrains
-        run: ./gradlew --no-daemon :plugin:buildPlugin
+        env:
+          VERSION: ${{ inputs.version }}
+        run: ./gradlew --no-daemon :plugin:buildPlugin -PpluginVersion="$VERSION"
       - name: Package and verify
         shell: bash
         env:
@@ -75,6 +119,7 @@ jobs:
 
   smoke:
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +143,7 @@ jobs:
 
   # A dry run needs no secret and no approval: it prints what the upload would send.
   publish-dry-run:
-    if: ${{ !inputs.upload }}
+    if: ${{ !cancelled() && !inputs.upload && needs.build.result == 'success' && needs.smoke.result == 'success' }}
     needs: [build, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -118,7 +163,7 @@ jobs:
 
   # Only a real upload enters the release environment (the token and the approval live there).
   publish:
-    if: ${{ inputs.upload }}
+    if: ${{ !cancelled() && inputs.upload && needs.build.result == 'success' && needs.smoke.result == 'success' }}
     needs: [build, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 20

@@ -4,12 +4,14 @@
 // The Unix release gate requires a launcher from RAGON_REAL_BIN, RAGON_BIN, or PATH.
 
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
+import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { approvalOf, approveAsk, awaitCommand, emptyLive, foldLive, hub, sendAsk } from "../../ui/src/sync";
@@ -203,6 +205,10 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     cleanups.push(() => mock.close());
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-sync-real-")));
     cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const bin = path.join(root, "bin");
+    fs.mkdirSync(bin);
+    const systemctlCalls = path.join(root, "systemctl-called");
+    fs.writeFileSync(path.join(bin, "systemctl"), '#!/bin/sh\nprintf "%s\n" "$*" >> "$SYNC_TEST_SYSTEMCTL_CALLS"\nexit 1\n', { mode: 0o700 });
     const projectDir = path.join(root, "project");
     fs.mkdirSync(projectDir);
     const port = await freePort();
@@ -224,6 +230,8 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
         RAGON_BIN: ragon as string,
         DREAMFERENCE_VLLM_HOST: mock.url,
         DREAMFERENCE_RAGON_DOCS: "0",
+        PATH: [bin, process.env.PATH].filter(Boolean).join(path.delimiter),
+        SYNC_TEST_SYSTEMCTL_CALLS: systemctlCalls,
       });
       return env;
     }
@@ -244,6 +252,31 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     };
 
     run(nodeEnv, "sync", "enable", "--no-unit", "--port", String(port));
+    expect(fs.existsSync(path.join(nodeEnv.HOME!, ".config/systemd/user/ragon-sync.service"))).toBe(false);
+    expect(fs.existsSync(systemctlCalls)).toBe(false);
+
+    const state = nodeEnv.CODEX_HOME!;
+    const localDevice = parseToml(fs.readFileSync(path.join(state, "sync/device.toml"), "utf8"));
+    expect(Object.keys(localDevice).sort()).toEqual(["device", "local", "name", "port", "secret"]);
+    expect(localDevice.local).toBe(true);
+    expect(localDevice.port).toBe(port);
+    if (typeof localDevice.secret !== "string") throw new Error("sync device secret is missing");
+    const hubConfig = JSON.parse(fs.readFileSync(path.join(state, "sync/hub/hub.json"), "utf8"));
+    expect(hubConfig).toEqual({ enabled: true, changed: expect.any(Number) });
+    const registered = JSON.parse(fs.readFileSync(path.join(state, "web/devices.json"), "utf8"));
+    expect(registered).toHaveLength(1);
+    expect(Object.keys(registered[0]).sort()).toEqual(["created", "id", "kind", "last_used", "name", "scope", "token_sha256"]);
+    expect(registered[0].id).toBe(localDevice.device);
+    expect(registered[0].name).toBe(localDevice.name);
+    expect(registered[0].kind).toBe("sync");
+    expect(registered[0].scope).toBe("control");
+    expect(registered[0].token_sha256 === createHash("sha256").update(localDevice.secret).digest("hex")).toBe(true);
+
+    const syncStatus = JSON.parse(run(nodeEnv, "sync", "status", "--json"));
+    expect(syncStatus.hub).toMatchObject({ enabled: true, devices: 1 });
+    expect(syncStatus.device).toEqual({ device: localDevice.device, name: localDevice.name, local: true, port });
+    expect(syncStatus.agent.running).toBe(false);
+
     await startWeb(nodeEnv, port);
     const pair = (env: NodeJS.ProcessEnv, name: string) => {
       const code = run(nodeEnv, "web", "pair").match(/type this code: (\d{4} \d{4})/)?.[1];

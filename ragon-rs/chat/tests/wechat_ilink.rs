@@ -18,6 +18,11 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use ragon_chat::agent::AgentCommand;
 use ragon_chat::agent::AgentHandle;
+use ragon_chat::bindings::Binding;
+use ragon_chat::bindings::Bindings;
+use ragon_chat::cli::Environment;
+use ragon_chat::cli::SupervisedDirs;
+use ragon_chat::cli::run_cli_supervised;
 use ragon_chat::hub::Hub;
 use ragon_chat::hub::HubConfig;
 use ragon_chat::hub::Inbound;
@@ -371,7 +376,7 @@ async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     log.lock().unwrap().push((method.clone(), params.clone()));
                     let _ = reply.send(script(&method, &params));
                 }
@@ -400,7 +405,7 @@ async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
     let api = IlinkApi::new(&root, TOKEN).with_cdn(&format!("{root}/c2c"));
     let shared: wechat_ilink::SharedRef = Arc::default();
     let shared_out = shared.clone();
-    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_typing_every(Duration::from_millis(30)).run(out_rx));
+    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_accounts(accounts).with_typing_every(Duration::from_millis(30)).run(out_rx));
     let poller = Poller::new(api, &cfg, dir.clone(), hub_in.clone(), shared).with_accounts(accounts);
     Rig { stand, dir, poller, events, hub_in, agent_log, responses, root, shared: shared_out, uploads }
 }
@@ -447,7 +452,11 @@ async fn started_wechat_adapter_routes_a_turn_through_the_hub() {
     let (turn_tx, mut turn_started) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
-            if let AgentCommand::Request { method, params, reply } = command {
+            // `ragon web` says the thread is not air-gapped: asked before an answer leaves the machine.
+            if let AgentCommand::Web { path, reply, .. } = command {
+                let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default();
+                let _ = reply.send(Ok(json!({ "thread": thread, "level": "off" })));
+            } else if let AgentCommand::Request { method, params, reply, .. } = command {
                 let response = match method.as_str() {
                     "thread/start" => json!({ "thread": { "id": "thread-1" } }),
                     "turn/start" => {
@@ -593,8 +602,10 @@ async fn on_a_node_with_accounts_only_a_bound_identity_talks() {
 }
 
 async fn open_approval(rig: &mut Rig, task_id: u64, request_id: u64) -> String {
+    // Wait for a new turn: an earlier turn of the same test already satisfies "any turn started".
+    let before = rig.turn_starts().len();
     rig.poll(batch(&format!("t{task_id}"), vec![msg(task_id, USER, "do something", &format!("ctx-{task_id}"))])).await;
-    until("the thread", || !rig.turn_starts().is_empty()).await;
+    until("the thread", || rig.turn_starts().len() > before).await;
     rig.events.send(json!({ "id": request_id, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm -rf build", "reason": "clean", "cwd": "/w" } })).unwrap();
     until("the approval text", || rig.stand.sent_texts().iter().any(|t| t.contains("Reply YES or NO (code "))).await;
     let text = rig.stand.sent_texts().into_iter().find(|t| t.contains("Reply YES or NO (code ")).unwrap();
@@ -616,6 +627,33 @@ async fn an_approval_is_asked_in_text_and_answered_by_yes() {
     // The reply is a reply: the conversation token of the message that answered it.
     let last = rig.stand.calls_to("/ilink/bot/sendmessage").pop().unwrap();
     assert_eq!(last.body["msg"]["context_token"], "ctx-2");
+}
+
+#[tokio::test]
+async fn the_acceptance_sequence_ping_pong_approve_then_decline() {
+    let mut rig = rig("acceptance", false, false).await;
+    rig.poll(batch("c1", vec![msg(1, USER, "ping", "ctx-1")])).await;
+    until("the agent got ping", || !rig.turn_starts().is_empty()).await;
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "ping");
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "pong", "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    until("pong", || rig.stand.sent_texts().iter().any(|t| t == "pong")).await;
+
+    let first = open_approval(&mut rig, 2, 61).await;
+    assert_eq!(first.len(), 4);
+    rig.poll(batch("a1", vec![msg(3, USER, "YES", "ctx-3")])).await;
+    until("approved", || rig.responses.lock().unwrap().len() == 1).await;
+    assert_eq!(rig.responses.lock().unwrap()[0].1["decision"], "accept");
+    until("the phone reads Approved.", || rig.stand.sent_texts().iter().any(|t| t == "Approved.")).await;
+
+    rig.events.send(json!({ "id": 62, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm -rf build", "reason": "clean", "cwd": "/w" } })).unwrap();
+    until("the second approval text", || rig.stand.sent_texts().iter().filter(|t| t.contains("Reply YES or NO (code ")).count() == 2).await;
+    rig.poll(batch("a2", vec![msg(4, USER, "NO", "ctx-4")])).await;
+    until("declined", || rig.responses.lock().unwrap().len() == 2).await;
+    let responses = rig.responses.lock().unwrap().clone();
+    assert_eq!((responses[0].0.clone(), responses[1].0.clone()), (json!(61), json!(62)));
+    assert_eq!(responses[1].1["decision"], "decline");
+    until("the phone reads Declined.", || rig.stand.sent_texts().iter().any(|t| t == "Declined.")).await;
 }
 
 #[tokio::test]
@@ -979,6 +1017,22 @@ fn out_renderer(rig: &Rig) -> Renderer {
 }
 
 #[tokio::test]
+async fn renderer_rechecks_revoked_wechat_recipients_before_sending() {
+    let mut rig = rig("late-wechat-reply", false, false).await;
+    rig.poll(batch("c1", vec![msg(1, USER, "/help", "reply-context")])).await;
+    until("the help reply", || !rig.stand.sent_texts().is_empty()).await;
+    let mut renderer = out_renderer(&rig);
+    let send = |text: &str| Outbound::Message { chat: chat(), markdown: text.to_string() };
+    renderer.render(send("initial reply")).await;
+    assert!(rig.stand.sent_texts().iter().any(|text| text == "initial reply"));
+    let mut current = config(&rig.root);
+    current.users.clear();
+    current.save(&rig.dir).unwrap();
+    renderer.render(send("late reply")).await;
+    assert!(!rig.stand.sent_texts().iter().any(|text| text == "late reply"));
+}
+
+#[tokio::test]
 async fn an_image_and_a_file_reach_the_session_byte_identical_with_their_caption() {
     let mut rig = rig("media-in", false, false).await;
     let (image, pdf) = (png(), b"%PDF-1.4 a report".to_vec());
@@ -1339,4 +1393,37 @@ async fn latency_the_answer_is_sent_soon_after_the_turn_completes_and_typing_sto
         assert_eq!(rig.stand.calls_to("/ilink/bot/sendtyping").len(), count);
     }
     assert!(best < BOUND, "turn end -> answer sent took {best:?}, budget {BOUND:?}");
+}
+
+#[tokio::test]
+async fn wechat_off_deletes_the_token_the_cursor_and_its_bindings_and_stops_the_bridge_for_good() {
+    let mut rig = rig("cli-off", false, true).await;
+    let mut bindings = Bindings::default();
+    bindings.bind("wechat", USER, Binding { username: "ada".into(), key: "sk-ada".into(), chat: format!("wechat:{USER}") });
+    bindings.bind("telegram", "42", Binding { username: "bob".into(), key: "sk-bob".into(), chat: "telegram:42".into() });
+    bindings.save(&rig.dir).unwrap();
+    rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
+    until("task", || !rig.turn_starts().is_empty()).await;
+    assert!(WechatState::path(&rig.dir).is_file(), "the poll left a cursor to delete");
+
+    // The command the user types, on the running poller's own folder. Homes are scratch folders.
+    let home = scratch("cli-off-home");
+    let environment = Environment { codex_home: home.join(".ragon"), home: home.clone(), ragon: home.join("no-ragon"), accounts: Some(true) };
+    let dirs = SupervisedDirs { chat_dir: Some(rig.dir.clone()), node_dir: None, state_dir: None };
+    let args = ["wechat", "off"].map(str::to_owned);
+    assert_eq!(run_cli_supervised(&args, environment.clone(), dirs.clone()).await, 0);
+
+    assert!(!WechatConfig::path(&rig.dir).exists(), "the bot token is gone");
+    assert!(!WechatState::path(&rig.dir).exists(), "the cursor is gone");
+    let left = Bindings::load(&rig.dir);
+    assert!(left.identities("wechat").is_empty(), "the WeChat pairing is gone");
+    assert_eq!(left.identities("telegram"), vec!["42".to_string()], "another messenger's pairing stays");
+
+    let polls = rig.stand.calls_to("/ilink/bot/getupdates").len();
+    assert_eq!(rig.poller.step().await, Step::Stop);
+    assert_eq!(rig.stand.calls_to("/ilink/bot/getupdates").len(), polls, "no request after off");
+    // Started again, the bridge finds no WeChat: with nothing else set up it refuses to run.
+    let restarted = tokio::time::timeout(Duration::from_secs(10), run_cli_supervised(&["serve".to_string()], environment, dirs)).await;
+    assert_eq!(restarted.expect("the bridge started a WeChat that was turned off"), 1);
+    let _ = std::fs::remove_dir_all(&home);
 }

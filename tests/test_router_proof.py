@@ -26,6 +26,8 @@ spec = importlib.util.spec_from_file_location("router_proof", SCRIPT)
 proof = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proof)
 
+HELD = "S-held"
+
 
 class ThreadAppServer(RpcAppServer):
     """Keeps threads and their user inputs (a restart keeps them, like the real rollout files)."""
@@ -102,11 +104,11 @@ def routed_cluster(tmp_path, monkeypatch):
 
 
 def route_on(c):
-    """The router on (the default with peers) and P serves only `m-p`, so `m-s` places on S."""
+    """The router on (the default with peers), and S holds a thread from before."""
+    c.nodes["S"]["app"].threads = {HELD: ["an older question"]}
     path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
     document = json.loads(path.read_text())
     document.pop("router")
-    document["models"] = ["m-p"]
     path.write_text(json.dumps(document))
 
 
@@ -116,7 +118,7 @@ async def proved(c, hooks, wait_s=30.0):
         link, _ = await proof.attach(address, "localhost", c.cas["P"], ALICE)
         return proof.Client(link)
 
-    return await proof.prove(open_client, hooks, "m-s", wait_s)
+    return await proof.prove(open_client, hooks, HELD, wait_s)
 
 
 def test_the_proof_passes_through_an_outage_of_the_secondary(tmp_path, monkeypatch, capsys):
@@ -150,16 +152,16 @@ def test_the_proof_passes_through_an_outage_of_the_secondary(tmp_path, monkeypat
     assert [line for line in lines if "FAIL" in line] == []
     assert passed is True
     assert calls == ["break", "paused", "mend"]
-    # each thread stays on its node; the fork of the S thread is made on S
-    assert list(on_s) == ["S-t1", "S-t2"] and list(on_p) == ["P-t1"]
-    held = [t for t in on_s["S-t1"] if " S held: " in t]
+    # each thread stays on its node, and S gets no new one
+    assert list(on_s) == [HELD] and list(on_p) == ["P-t1"]
+    held = [t for t in on_s[HELD] if " S held: " in t]
     assert len(held) == 1  # delivered once, after the mend
     for check in (
         "paused: retrying line",
         "list: name says Paused since",
         "held: no answer",
         "delivered: one answer",
-        "t17 fork of the S thread",
+        "t17 fork of the S thread is refused",
         "kept: every proof thread is listed",
         "kept: the input is in the thread once",
     ):
@@ -188,7 +190,7 @@ def test_a_secondary_that_never_returns_fails_the_proof_and_keeps_its_thread(
     out = capsys.readouterr().out
     assert passed is False
     assert "PROOF FAIL delivered: the held turn/start is answered" in out
-    assert list(on_s) == ["S-t1", "S-t2"]  # paused, never deleted
+    assert list(on_s) == [HELD]  # paused, never deleted
 
 
 def test_a_refused_attach_names_the_status_and_never_prints_the_bearer(tmp_path, monkeypatch):
@@ -220,8 +222,8 @@ def test_the_command_line_needs_the_bearer_in_its_variable(monkeypatch, capsys):
             "/nonexistent",
             "--token-env",
             "PROOF_TOKEN",
-            "--model",
-            "m",
+            "--thread",
+            "t",
         ]
     )
     assert code == 2
@@ -229,7 +231,7 @@ def test_the_command_line_needs_the_bearer_in_its_variable(monkeypatch, capsys):
 
 
 def test_a_hook_is_a_shell_command_and_reports_its_exit():
-    assert asyncio.run(proof.shell_hook("true")()) is True
+    assert asyncio.run(proof.shell_hook("exit 0")()) is True
     assert asyncio.run(proof.shell_hook("exit 3")()) is False
     assert proof.shell_hook(None) is None
 
@@ -282,8 +284,8 @@ def test_run_sh_leaves_the_nodes_alone_when_its_preflight_fails(tmp_path):
             "p.example",
             "--secondary",
             "s.example",
-            "--model",
-            "m",
+            "--thread",
+            "t",
         ],
         capture_output=True,
         text=True,

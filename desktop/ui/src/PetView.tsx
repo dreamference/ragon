@@ -130,6 +130,23 @@ export function PetView() {
   );
 }
 
+/** Settings > Mini & Pets: the companion as it looks now, at rest, in a card (tracker #977). */
+export function PetPreview({ size, image, label = "Preview of the pet" }: { size: PetState["size"]; image: string | null; label?: string }) {
+  // The settings hold the picture's path; the app gives the picture itself with the pet's state.
+  const [picture, setPicture] = useState<string | null>(null);
+  useEffect(() => {
+    let gone = false;
+    setPicture(null);
+    if (image) send<PetState>({ type: "pet/state" }).then((state) => { if (!gone) setPicture(state.image); }).catch(() => {});
+    return () => { gone = true; };
+  }, [image]);
+  return (
+    <div className={`pet-preview size-${size}`} role="img" aria-label={label}>
+      <span className="pet-preview-pet mood-resting">{picture ? <img src={picture} alt="" draggable={false} /> : <PetMark />}</span>
+    </div>
+  );
+}
+
 /** Ragon's mark without its wordmark (icons.tsx `RagonMark`): its wing flaps and its eye blinks. */
 function PetMark() {
   return (

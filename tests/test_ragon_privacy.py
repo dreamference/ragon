@@ -15,9 +15,15 @@ import pytest
 from dreamference.runner.codex_branded_builder import CODEX_SUBMODULE_DIR, CodexBrandedBuilder
 
 SUBMODULE_PRESENT = pathlib.Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
+# The release job that has the submodule sets this: there a missing source is a failure, so a
+# dropped patch cannot hide behind a skip.
+SOURCE_REQUIRED = os.environ.get("RAGON_REQUIRE_CODEX_SOURCE") == "1"
+needs_source = pytest.mark.skipif(
+    not SUBMODULE_PRESENT and not SOURCE_REQUIRED, reason="codex submodule not checked out"
+)
 
 
-@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+@needs_source
 def test_the_analytics_client_is_never_enabled(tmp_path):
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     client = (tmp_path / "src" / "codex-rs" / "analytics" / "src" / "client.rs").read_text(
@@ -29,7 +35,7 @@ def test_the_analytics_client_is_never_enabled(tmp_path):
     assert "queue: (analytics_enabled != Some(false))" not in client
 
 
-@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+@needs_source
 def test_ragon_uses_its_own_home_before_codex_reads_one(tmp_path):
     # Patch 0014: the first statement of Codex's main() switches CODEX_HOME to ~/.ragon, before
     # arg0 loads `.env` from the home folder, so upstream's ~/.codex -- and its ChatGPT login --
@@ -54,7 +60,7 @@ def test_the_python_side_reads_the_same_home(monkeypatch):
     assert CodexInstaller.home_dir() == "/elsewhere"
 
 
-@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+@needs_source
 def test_no_statsig_metrics_or_openai_plugin_sync(tmp_path):
     # A traced `ragon exec`, with no ChatGPT login anywhere, still contacted
     # ab.chatgpt.com (OTEL metrics to Statsig, on by default in release builds),
@@ -76,7 +82,7 @@ def test_no_statsig_metrics_or_openai_plugin_sync(tmp_path):
     assert "no announcement fetch from raw.githubusercontent.com" in tips
 
 
-@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+@needs_source
 def test_doctor_checks_that_reach_openai_or_github_are_switched_off(tmp_path):
     # `ragon doctor` checked sign-in, looked for updates on api.github.com, Homebrew and OpenAI's
     # desktop feed, and probed chatgpt.com and the provider (api.openai.com when no config loads).
@@ -97,7 +103,7 @@ def test_doctor_checks_that_reach_openai_or_github_are_switched_off(tmp_path):
     assert body.index("if super::RAGON_DOCTOR_OFFLINE {") < body.index("\n}\n")
 
 
-@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+@needs_source
 def test_pets_are_hidden_because_their_art_comes_from_openai(tmp_path):
     # /pets and a configured pet download art from persistent.oaistatic.com (OpenAI's CDN). Patch
     # 0010 hides the command; the launcher drops a `tui.pet` left in the config.
@@ -117,7 +123,7 @@ def test_pets_are_hidden_because_their_art_comes_from_openai(tmp_path):
     assert 'doc["check_for_update_on_startup"] = value(false);' in launcher
 
 
-@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+@needs_source
 def test_tips_naming_codex_chatgpt_or_openai_are_never_shown(tmp_path):
     # The session header and the turn tips showed Codex's own tips ("*New* Build faster with
     # Codex.", "run `codex resume`", the Codex forum, the ChatGPT desktop app). Patch 0015 drops

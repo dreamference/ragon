@@ -8,8 +8,10 @@ anything on this machine:
 
 - `service_config`: the file the service host reads (the ssh argv with the forwards, the loopback
   listener's bind);
-- `install_script`, `uninstall_script`: the PowerShell the administrator runs once (the account's
-  directory is locked before the key is made, so the key is never readable by anyone else);
+- `install_script`, `uninstall_script`: the PowerShell the administrator runs once. The state
+  directory is created closed to everyone but the administrators, and one that exists already is used
+  again only when nobody else has or had a way in: otherwise the script stops before it makes the key.
+  The install script and the key purge are made only while `[features] public_web` is on;
 - `key_acl_violations`: reads `icacls` output for the private key and the state directory and names
   every principal that is not the service account or the administrators;
 - `listening_sockets`, `scan_violations`: read `netstat -ano` output, the Windows form of the PW-9
@@ -20,9 +22,11 @@ Every input is validated before it reaches a script that runs as an administrato
 never a pass.
 """
 
+import hashlib
 import ipaddress
 import json
 import re
+import struct
 from typing import Final
 
 from dreamference.remote.remote_public_route import (
@@ -35,15 +39,17 @@ from dreamference.remote.remote_windows_socket import Socket
 
 SERVICE_NAME: Final[str] = "ragon-public-web"
 SERVICE_ACCOUNT: Final[str] = f"NT SERVICE\\{SERVICE_NAME}"
-# Well-known SIDs: the local administrators group and the system account. icacls prints names; the
-# script grants by SID so the group's localized name never matters.
-ADMINS_SID: Final[str] = "*S-1-5-32-544"
+# Well-known SIDs: the local administrators group and the system account. The scripts name accounts by
+# SID, so a localized group name never matters.
+ADMINS_SID: Final[str] = "S-1-5-32-544"
+SYSTEM_SID: Final[str] = "S-1-5-18"
+TRUSTED_INSTALLER: Final[str] = "TrustedInstaller"
+FAILURE_ACTIONS: Final[str] = "restart/10000/restart/10000/restart/60000"
 STATE_DIR_DEFAULT: Final[str] = "C:\\ProgramData\\Ragon\\public-web"
 SSH_DEFAULT: Final[str] = "C:\\Windows\\System32\\OpenSSH\\ssh.exe"
 LOOPBACK: Final[str] = "127.0.0.1"
 # The only rights the service account has on its key and directory: read and execute for the
 # directory, read for the key. Administrators have full control.
-FAILURE_ACTIONS: Final[str] = "restart/10000/restart/10000/restart/60000"
 
 # What an administrator-run script may be given. Paths: a drive letter, backslashes, no quote, no
 # shell metacharacter, no control character, no `..` step.
@@ -87,8 +93,167 @@ def _quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+_SERVICE_STEP: Final[str] = "# The service: automatic start (boot), the virtual account."
+_SWITCH_OFF: Final[str] = (
+    "the Windows public web service is off: set `public_web = true` under `[features]` in "
+    "~/.config/dreamference/config.toml first"
+)
+_ONLY_ONE: Final[str] = r"""
+$mutex = New-Object Threading.Mutex($false, 'Global\ragon-public-web-install')
+if (-not $mutex.WaitOne(0)) { throw 'an install or a purge of the service is running' }
+""".strip()
+# Undoes this run and nothing older: what it says it made is what it made.
+_ROLLBACK: Final[str] = r"""
+$createdDir = $false; $madeKey = $false; $created = $false; $wrote = $false; $before = $null
+function Undo-Install {
+  $left = @()
+  if ($created) {
+    Stop-Service -Name $name -Force -ErrorAction SilentlyContinue
+    & sc.exe delete $name | Out-Null
+    if ($LASTEXITCODE -ne 0) { $left += "the service $name" }
+  }
+  $mine = @()
+  if ($madeKey) { $mine += @($key, "$key.pub") }
+  if ($wrote -and $null -eq $before) { $mine += $record }
+  foreach ($path in $mine) {
+    if (Test-Path -LiteralPath $path) {
+      try { Remove-Item -LiteralPath $path -Force -ErrorAction Stop } catch { $left += $path }
+    }
+  }
+  if ($wrote -and $null -ne $before) {
+    try { [IO.File]::WriteAllBytes($record, $before) } catch { $left += "the new $record" }
+  }
+  if ($createdDir -and @(Get-ChildItem -Force -LiteralPath $dir).Count -eq 0) {
+    try { Remove-Item -LiteralPath $dir -Force -ErrorAction Stop } catch { $left += $dir }
+  }
+  if ($left.Count -gt 0) { Write-Warning ('could not undo: ' + ($left -join '; ')) }
+}
+""".strip()
+# Everything is checked before the first change, so a refused purge leaves the service running.
+_PURGE: Final[str] = r"""
+$files = @('tunnel_ed25519', 'tunnel_ed25519.pub', 'known_hosts')
+$record = Join-Path $dir 'service.json'
+function Assert-Record {
+  if (@(Get-ChildItem -Force -LiteralPath $dir).Count -eq 0) { return }
+  $ours = $false
+  try {
+    $read = Get-Content -Raw -LiteralPath $record | ConvertFrom-Json
+    $words = @($read.tunnel)
+    $ours = $read.service -eq $name -and $words -contains (Join-Path $dir $files[0]) -and
+      $words -contains ('UserKnownHostsFile=' + (Join-Path $dir $files[2]))
+  } catch { $ours = $false }
+  if (-not $ours) { throw "$dir is not this service's state directory; nothing was removed" }
+}
+try {
+  $there = Test-Path -LiteralPath $dir
+  if ($there) {
+    Assert-Parents
+    Assert-Closed
+    Assert-Record
+  }
+  if (Get-Service -Name $name -ErrorAction SilentlyContinue) {
+    Stop-Service -Name $name -Force
+    & sc.exe delete $name | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'sc.exe delete failed' }
+  }
+  if ($there) {
+    $left = @()
+    foreach ($file in $files) {
+      $path = Join-Path $dir $file
+      if (Test-Path -LiteralPath $path) {
+        try { Remove-Item -LiteralPath $path -Force -ErrorAction Stop } catch { $left += $path }
+      }
+    }
+    if ($left.Count -gt 0) { throw ('could not remove: ' + ($left -join '; ')) }
+    # The configuration goes last: while it is there, the purge can be run again.
+    $others = @(Get-ChildItem -Force -LiteralPath $dir | Where-Object { $_.Name -ne 'service.json' })
+    if ($others.Count -gt 0) {
+      throw ('the key is gone; files the service did not make stay: ' + ($others.Name -join '; '))
+    }
+    if (Test-Path -LiteralPath $record) { Remove-Item -LiteralPath $record -Force }
+    Remove-Item -LiteralPath $dir -Force
+  }
+} finally { $mutex.ReleaseMutex() }
+""".strip()
+# The checks of the install script. A folder or file somebody else owns or can open is refused, never
+# taken over: whoever made it may still hold a handle to it, and a key they could read is not secret.
+_CHECKS: Final[str] = r"""
+function Get-Problems([string]$path) {
+  $sid = [Security.Principal.SecurityIdentifier]
+  $item = Get-Item -Force -LiteralPath $path
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return "$path is a link" }
+  $acl = Get-Acl -LiteralPath $path
+  $owner = $acl.GetOwner($sid).Value
+  if (@($admins, $system) -notcontains $owner) { "$path is owned by $owner" }
+  foreach ($ace in $acl.GetAccessRules($true, $true, $sid)) {
+    $who = $ace.IdentityReference.Value
+    if (@($admins, $serviceSid) -notcontains $who) { "$who has access to $path" }
+  }
+}
+function Assert-Closed {
+  $found = @(Get-Problems $dir)
+  if ($found.Count -eq 0) {
+    if (-not (Get-Acl -LiteralPath $dir).AreAccessRulesProtected) {
+      $found += "$dir takes access from the folder above it"
+    }
+    foreach ($child in @(Get-ChildItem -Force -LiteralPath $dir)) {
+      if ($child.PSIsContainer) { $found += "$($child.FullName) is a folder" }
+      else { $found += @(Get-Problems $child.FullName) }
+    }
+  }
+  if ($found.Count -gt 0) {
+    throw ('others could reach the state directory: ' + ($found -join '; ') +
+      '. Remove or move it away (do not take it over), then run this again')
+  }
+}
+function Assert-Parents {
+  for ($up = Split-Path -Parent $dir; $up; $up = Split-Path -Parent $up) {
+    if (-not (Test-Path -LiteralPath $up)) { throw "$up does not exist" }
+    $item = Get-Item -Force -LiteralPath $up
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$up is a link" }
+    $owner = (Get-Acl -LiteralPath $up).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if (@($admins, $system, $installer) -notcontains $owner) {
+      throw "$up is owned by $owner, who could swap the state directory"
+    }
+  }
+}
+function New-ClosedDirectory {
+  $security = New-Object Security.AccessControl.DirectorySecurity
+  $security.SetAccessRuleProtection($true, $false)
+  $who = New-Object Security.Principal.SecurityIdentifier $admins
+  $security.SetOwner($who)
+  $full = @($who, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+  $security.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule $full))
+  # The first is Windows PowerShell 5.1, the second PowerShell 7; both create it with these rights.
+  $takes = [type[]]@([string], [Security.AccessControl.DirectorySecurity])
+  if ([IO.Directory].GetMethod('CreateDirectory', $takes)) {
+    [IO.Directory]::CreateDirectory($dir, $security) | Out-Null
+  } else {
+    [IO.FileSystemAclExtensions]::CreateDirectory($security, $dir) | Out-Null
+  }
+}
+function Invoke-Tool([string]$tool) {
+  & $tool @args | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "$tool failed: $args" }
+}
+""".strip()
+
+
 class RemoteWindowsService:
     """Generators and checkers for the Windows serving path."""
+
+    @staticmethod
+    def service_sid(name: str) -> str:
+        """The SID Windows derives from a service's name; it is the same before the service exists.
+
+        Args:
+            name: The service's name.
+
+        Returns:
+            str: `S-1-5-80-` and the five words of the SHA-1 of the name in upper-case UTF-16.
+        """
+        digest = hashlib.sha1(name.upper().encode("utf-16-le"), usedforsecurity=False).digest()
+        return "S-1-5-80-" + "-".join(str(word) for word in struct.unpack("<5I", digest))
 
     @staticmethod
     def validate(dns_name: str, tunnel_user: str, state_dir: str, ssh: str, ragon: str) -> None:
@@ -191,7 +356,35 @@ class RemoteWindowsService:
         """
         _path(ragon, "ragon.exe")
         _path(state_dir, "the state directory")
-        return f'"{ragon}" web public-service --config "{state_dir}\\service.json"'
+        return f'"{ragon}" server public-service --config "{state_dir}\\service.json"'
+
+    @staticmethod
+    def _require_switch() -> None:
+        """Refuses while `[features] public_web` is off (the default)."""
+        from dreamference.node.node_settings import NodeSettings
+
+        if not NodeSettings.public_web():
+            raise WindowsServiceError(_SWITCH_OFF)
+
+    @classmethod
+    def _preamble(cls, state_dir: str) -> list[str]:
+        """The start of the install and the purge: administrator, names, checks, one at a time."""
+        return [
+            "$ErrorActionPreference = 'Stop'",
+            "Set-StrictMode -Version 2",
+            "$id = [Security.Principal.WindowsIdentity]::GetCurrent()",
+            "if (-not (New-Object Security.Principal.WindowsPrincipal $id).IsInRole("
+            "[Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'run as an administrator' }",
+            f"$name = {_quote(SERVICE_NAME)}",
+            f"$account = {_quote(SERVICE_ACCOUNT)}",
+            f"$admins = {_quote(ADMINS_SID)}",
+            f"$system = {_quote(SYSTEM_SID)}",
+            f"$installer = {_quote(cls.service_sid(TRUSTED_INSTALLER))}",
+            f"$serviceSid = {_quote(cls.service_sid(SERVICE_NAME))}",
+            f"$dir = {_quote(state_dir)}",
+            *_CHECKS.split("\n"),
+            *_ONLY_ONE.split("\n"),
+        ]
 
     @classmethod
     def install_script(
@@ -212,75 +405,71 @@ class RemoteWindowsService:
             ragon: The node's `ragon.exe`.
 
         Returns:
-            str: PowerShell that locks the directory before the key exists, makes the key, writes the
-            configuration, creates the service under the virtual account, checks the rights it set
-            and starts it. Any failing step stops it (`$ErrorActionPreference = 'Stop'`).
+            str: PowerShell that creates the state directory closed, or checks that the one there is
+            closed, and only then makes the key, writes the configuration, creates the service under
+            the virtual account, reads every right back and starts it. A step that fails stops it
+            and undoes what this run made; a key, a file or a service from before stays.
+
+        Raises:
+            WindowsServiceError: When `[features] public_web` is off, or a value is not plain.
         """
         cls.validate(dns_name, tunnel_user, state_dir, ssh, ragon)
+        cls._require_switch()
         config = cls.service_config(dns_name, tunnel_user, state_dir, ssh)
-        grant = f"{SERVICE_ACCOUNT}:(OI)(CI)(RX)"
         lines = [
             "# Written by `ragon web public setup` (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md PW-65).",
-            "$ErrorActionPreference = 'Stop'",
-            "Set-StrictMode -Version 2",
-            "$id = [Security.Principal.WindowsIdentity]::GetCurrent()",
-            "if (-not (New-Object Security.Principal.WindowsPrincipal $id).IsInRole("
-            "[Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'run as an administrator' }",
-            f"$name = {_quote(SERVICE_NAME)}",
-            f"$account = {_quote(SERVICE_ACCOUNT)}",
-            f"$dir = {_quote(state_dir)}",
+            *cls._preamble(state_dir),
             f"$ssh = {_quote(ssh)}",
+            *_ROLLBACK.split("\n"),
             "if (-not (Test-Path -LiteralPath $ssh)) { throw 'the OpenSSH client is not installed' }",
-            "if (Get-Service -Name $name -ErrorAction SilentlyContinue) {"
-            " throw 'the service exists; uninstall it first' }",
-            "# The directory is locked before anything secret is put in it.",
-            "New-Item -ItemType Directory -Force -Path $dir | Out-Null",
-            f"& icacls.exe $dir /inheritance:r /grant:r {_quote(ADMINS_SID + ':(OI)(CI)(F)')}",
-            "if ($LASTEXITCODE -ne 0) { throw 'icacls failed on the state directory' }",
             "$key = Join-Path $dir 'tunnel_ed25519'",
-            "if (-not (Test-Path -LiteralPath $key)) {",
-            "  & (Join-Path (Split-Path -Parent $ssh) 'ssh-keygen.exe') -q -t ed25519 -N ''"
-            " -C ragon-public-web -f $key",
-            "  if ($LASTEXITCODE -ne 0) { throw 'ssh-keygen failed' }",
-            "}",
-            f"& icacls.exe $key /inheritance:r /grant:r {_quote(ADMINS_SID + ':(F)')}",
-            "if ($LASTEXITCODE -ne 0) { throw 'icacls failed on the key' }",
-            "$config = @'",
+            "$record = Join-Path $dir 'service.json'",
+            "try {",
+            "  if (Get-Service -Name $name -ErrorAction SilentlyContinue) {"
+            " throw 'the service exists; uninstall it first' }",
+            "  # Nothing secret is written before the directory is known to be closed.",
+            "  Assert-Parents",
+            "  if (-not (Test-Path -LiteralPath $dir)) { New-ClosedDirectory; $createdDir = $true }",
+            "  Assert-Closed",
+            "  if (-not (Test-Path -LiteralPath $key)) {",
+            "    # One string: Windows PowerShell drops an empty argument, and the passphrase is empty.",
+            "    $words = '-q -t ed25519 -N \"\" -C ragon-public-web -f \"' + $key + '\"'",
+            "    $keygen = Join-Path (Split-Path -Parent $ssh) 'ssh-keygen.exe'",
+            "    $madeKey = $true",
+            "    $made = Start-Process -FilePath $keygen -ArgumentList $words -NoNewWindow -Wait -PassThru",
+            "    if ($made.ExitCode -ne 0) { throw 'ssh-keygen failed' }",
+            "  }",
+            "  if (Test-Path -LiteralPath $record) { $before = [IO.File]::ReadAllBytes($record) }",
+            "  $wrote = $true",
+            "  $config = @'",
             *config.rstrip("\n").split("\n"),
             "'@",
-            "Set-Content -LiteralPath (Join-Path $dir 'service.json') -Value $config -Encoding ascii",
-            "# The service: automatic start (boot), the virtual account, no extra privileges.",
-            f"$bin = {_quote(cls.command_line(ragon, state_dir))}",
-            "$empty = New-Object System.Security.SecureString",
-            "$credential = New-Object System.Management.Automation.PSCredential($account, $empty)",
-            "New-Service -Name $name -BinaryPathName $bin -DisplayName 'Ragon public web page' "
-            "-StartupType Automatic -Credential $credential | Out-Null",
-            "& sc.exe sidtype $name unrestricted | Out-Null",
-            "& sc.exe privs $name SeChangeNotifyPrivilege | Out-Null",
-            f"& sc.exe failure $name reset= 86400 actions= {FAILURE_ACTIONS} | Out-Null",
-            "# The virtual account exists once the service does: only then is it granted its rights.",
-            f"& icacls.exe $dir /grant:r {_quote(grant)}",
-            "if ($LASTEXITCODE -ne 0) { throw 'icacls failed granting the directory' }",
-            f"& icacls.exe $key /grant:r {_quote(SERVICE_ACCOUNT + ':(R)')}",
-            "if ($LASTEXITCODE -ne 0) { throw 'icacls failed granting the key' }",
-            "# Fail closed: read the rights back; anyone but the service account and the administrators",
-            "# on the key or the directory removes the service again.",
-            "$allowed = @($account, 'BUILTIN\\Administrators')",
-            "foreach ($item in @($dir, $key)) {",
-            "  foreach ($ace in (Get-Acl -LiteralPath $item).Access) {",
-            "    if ($ace.IsInherited -or ($allowed -notcontains $ace.IdentityReference.Value)) {",
-            "      & sc.exe delete $name | Out-Null",
-            "      throw ('unexpected access on ' + $item + ': ' + $ace.IdentityReference.Value)",
-            "    }",
-            "  }",
-            "}",
-            "foreach ($item in @($dir, $key)) {",
-            "  if ((Get-Acl -LiteralPath $item).Owner -ne 'BUILTIN\\Administrators') {",
-            "    & sc.exe delete $name | Out-Null",
-            "    throw ('unexpected owner on ' + $item)",
-            "  }",
-            "}",
-            "Start-Service -Name $name",
+            "  Set-Content -LiteralPath $record -Value $config -Encoding ascii",
+            "  # ssh-keygen gives its files entries of their own, for the person running this too: drop them.",
+            "  Invoke-Tool icacls.exe (Join-Path $dir '*') /setowner ('*' + $admins) /Q",
+            "  Invoke-Tool icacls.exe (Join-Path $dir '*') /reset /Q",
+            "  Invoke-Tool icacls.exe $key /inheritance:r /grant:r ('*' + $admins + ':(F)') /Q",
+            "  Assert-Closed",
+            f"  {_SERVICE_STEP}",
+            f"  $bin = {_quote(cls.command_line(ragon, state_dir))}",
+            "  New-Service -Name $name -BinaryPathName $bin -DisplayName 'Ragon public web page' "
+            "-StartupType Automatic | Out-Null",
+            "  $created = $true",
+            "  # The account by sc.exe, before the first start: New-Service sends an empty password with it,",
+            "  # and Windows takes a virtual account with no password only.",
+            "  Invoke-Tool sc.exe config $name obj= $account",
+            "  Invoke-Tool sc.exe sidtype $name unrestricted",
+            "  Invoke-Tool sc.exe privs $name SeChangeNotifyPrivilege",
+            f"  Invoke-Tool sc.exe failure $name reset= 86400 actions= {FAILURE_ACTIONS}",
+            "  Invoke-Tool icacls.exe $dir /grant:r ('*' + $serviceSid + ':(OI)(CI)(RX)') /Q",
+            "  Invoke-Tool icacls.exe $key /grant:r ('*' + $serviceSid + ':(R)') /Q",
+            "  # Fail closed: read every right back before the service may start.",
+            "  Assert-Closed",
+            "  Start-Service -Name $name",
+            "} catch {",
+            "  Undo-Install",
+            "  throw",
+            "} finally { $mutex.ReleaseMutex() }",
             "Write-Output 'ragon-public-web-ready'",
             "Write-Output (Get-Content -LiteralPath ($key + '.pub'))",
             "",
@@ -293,12 +482,22 @@ class RemoteWindowsService:
 
         Args:
             state_dir: The service's state directory.
-            purge_key: Whether the key and the directory are deleted too (the default keeps them).
+            purge_key: Also delete the key, the configuration and the directory.
 
         Returns:
-            str: PowerShell that stops and deletes the service; the key stays unless purged.
+            str: PowerShell that stops and deletes the service; the key stays. With `purge_key` it
+            then deletes the files the service has, by name, in a directory that is closed and whose
+            configuration is this service's; otherwise it refuses before it changes anything.
+
+        Raises:
+            WindowsServiceError: When the directory is not plain, or a purge is asked for while
+                `[features] public_web` is off.
         """
         _path(state_dir, "the state directory")
+        if purge_key:
+            cls._require_switch()
+            done = ["Write-Output 'ragon-public-web-purged'", ""]
+            return "\r\n".join([*cls._preamble(state_dir), *_PURGE.split("\n"), *done])
         lines = [
             "$ErrorActionPreference = 'Stop'",
             f"$name = {_quote(SERVICE_NAME)}",
@@ -309,10 +508,6 @@ class RemoteWindowsService:
             "  if ($LASTEXITCODE -ne 0) { throw 'sc.exe delete failed' }",
             "}",
         ]
-        if purge_key:
-            lines.append(
-                "Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue"
-            )
         lines += ["Write-Output 'ragon-public-web-removed'", ""]
         return "\r\n".join(lines)
 

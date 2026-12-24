@@ -21,6 +21,13 @@ from typing import Any, ClassVar, Final
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.fleet import Fleet
 from dreamference.admin.fleet_file import ACCOUNTS, FleetFile
+from dreamference.admin.fleet_nodes import (
+    FLEET_CAP_SET,
+    NODE_DRAIN,
+    NODE_UNDRAIN,
+    NODE_UPGRADE,
+    FleetNodes,
+)
 from dreamference.admin.fleet_routes import FleetRoutes
 from dreamference.admin.fleet_transport import FleetTransport
 from dreamference.config.admin_settings import SECTIONS, AdminSettings
@@ -30,6 +37,8 @@ from dreamference.config.file_lock import FileLock
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
+from dreamference.vllm_server.model_gate_placement import MAINTENANCE_FILE, PLACEMENT_FILE
+from dreamference.vllm_server.model_gate_settings import GateSettings
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
 
@@ -40,6 +49,7 @@ INDEX_BUDGET: Final[str] = "index.budget"
 ALERTS_SET: Final[str] = "alerts.set"
 FLEET_RUN: Final[str] = "fleet.run"
 PLACEMENT_SET: Final[str] = "placement.set"
+USER_CAP_KEY: Final[str] = "userCap"
 MAINTENANCE_ON: Final[str] = "maintenance.on"
 MAINTENANCE_OFF: Final[str] = "maintenance.off"
 FLEET_EXPORT: Final[str] = "fleet.export"
@@ -50,8 +60,6 @@ NODE_GROUP_LIST_NAME: Final[str] = "node.group.list"
 INDEX_DIRS_LIST: Final[str] = "index.dirs"
 STATE_REL: Final[str] = ".local/state/dreamference"
 ALERTS_FILE: Final[str] = "admin-alerts.json"
-PLACEMENT_FILE: Final[str] = "placement.json"
-MAINTENANCE_FILE: Final[str] = "maintenance.json"
 PAUSE_MARKER_NAME: Final[str] = "index-paused"
 CONTEXT_REGISTRY_DIR: Final[str] = "context-workspaces"
 INDEX_SLICE_UNIT: Final[str] = "ragon-index.slice"
@@ -59,7 +67,6 @@ BUDGET_KEY: Final[str] = "code_index_memory_ceiling_mb"
 MIN_MEMORY_MB: Final[int] = 256
 MAX_MEMORY_MB: Final[int] = 65536
 DEFAULT_MEMORY_MB: Final[int] = 40960
-DEFAULT_PLACEMENT_CAPACITY: Final[int] = 12
 MAX_MAINTENANCE_SECONDS: Final[int] = 86400
 PRIVATE_DIR_MODE: Final[int] = 0o700
 PRIVATE_FILE_MODE: Final[int] = 0o600
@@ -127,6 +134,7 @@ class AdminClusterIndexActions:
             MAINTENANCE_OFF: cls.maintenance_off,
             FLEET_EXPORT: cls.fleet_export,
             FLEET_IMPORT: cls.fleet_import,
+            **FleetNodes.runner_handlers(),
         }
 
     @staticmethod
@@ -142,6 +150,23 @@ class AdminClusterIndexActions:
     @staticmethod
     def _config_dir() -> Path:
         return ConfigPathResolver.user_path().parent
+
+    @staticmethod
+    def _gate_settings() -> GateSettings:
+        """The settings the gate reads, with an older release's files set aside first."""
+        settings = GateSettings()
+        settings.set_aside_legacy()
+        return settings
+
+    @staticmethod
+    def _told(settings: GateSettings, name: str, reply: dict[str, Any]) -> dict[str, Any]:
+        """The reply, saying once what an upgrade set aside for this file."""
+        note = settings.set_aside_note(name)
+        if note:
+            reply["summary"] = f"{reply['summary']} {note}"
+            reply["fields"]["setAside"] = note
+            settings.acknowledge_set_aside(name)
+        return reply
 
     @classmethod
     def _pause_marker(cls) -> Path:
@@ -504,26 +529,16 @@ class AdminClusterIndexActions:
         )
         if res_user is not None and res_group is not None:
             return cls._refused("A node can be reserved for a user or a group, not both.")
-        place_path = cls._state_dir() / PLACEMENT_FILE
-        doc = cls._read_json_dict(place_path)
-        own_id = NodeIdentity.read() or target_node
-        if not doc.get("node_id"):
-            doc = {
-                "node_id": own_id,
-                "role": "primary",
-                "capacity": DEFAULT_PLACEMENT_CAPACITY,
-                "peers": [],
-            }
-        raw_rules = doc.get("rules")
-        rules = dict(raw_rules) if isinstance(raw_rules, Mapping) else {}
-        rule = {
-            "accepts": accepts,
-            "reservedUser": res_user,
-            "reservedGroup": res_group,
-        }
-        rules[target_node] = rule
-        doc["rules"] = rules
-        cls._write_private_json(place_path, doc)
+        try:
+            settings = cls._gate_settings()
+            settings.set_rule(target_node, accepts, res_user, res_group, NodeIdentity.read())
+            applied = settings.applied_rules().get(target_node, {})
+        except (OSError, ValueError) as err:
+            return cls._refused(str(err))
+        # Clearing Admin's rule can leave one of `placement.json`: report what the gate applies.
+        accepts = applied.get("accepts", accepts)
+        res_user = applied.get("reservedUser", res_user)
+        res_group = applied.get("reservedGroup", res_group)
         reserved_for = (
             {"kind": "user", "name": res_user}
             if res_user
@@ -531,18 +546,22 @@ class AdminClusterIndexActions:
             if res_group
             else None
         )
-        return {
-            "ok": True,
-            "summary": f"Placement rule updated for {target_node}.",
-            "fields": {
-                "node": target_node,
-                "accepts": accepts,
-                "reservedUser": res_user,
-                "reservedGroup": res_group,
-                "reservedFor": reserved_for,
-                "changed": True,
+        return cls._told(
+            settings,
+            PLACEMENT_FILE,
+            {
+                "ok": True,
+                "summary": f"Placement rule updated for {target_node}.",
+                "fields": {
+                    "node": target_node,
+                    "accepts": accepts,
+                    "reservedUser": res_user,
+                    "reservedGroup": res_group,
+                    "reservedFor": reserved_for,
+                    "changed": True,
+                },
             },
-        }
+        )
 
     @staticmethod
     def _parse_duration_seconds(raw: object) -> int | None:
@@ -574,31 +593,45 @@ class AdminClusterIndexActions:
             "startedAt": now,
             "expiresAt": expires_at,
         }
-        cls._write_private_json(cls._state_dir() / MAINTENANCE_FILE, payload)
-        return {
-            "ok": True,
-            "summary": f"Maintenance mode enabled: {message}",
-            "fields": {
-                "active": True,
-                "message": message,
-                "countdownSeconds": seconds or None,
-                "expiresAt": expires_at,
-                "changed": True,
+        try:
+            settings = cls._gate_settings()
+            settings.set_maintenance(payload)
+        except OSError as err:
+            return cls._refused(f"Maintenance mode was not saved: {err}")
+        return cls._told(
+            settings,
+            MAINTENANCE_FILE,
+            {
+                "ok": True,
+                "summary": f"Maintenance mode enabled: {message}",
+                "fields": {
+                    "active": True,
+                    "message": message,
+                    "countdownSeconds": seconds or None,
+                    "expiresAt": expires_at,
+                    "changed": True,
+                },
             },
-        }
+        )
 
     @classmethod
     def maintenance_off(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`maintenance.off`: clears maintenance mode so new sessions can attach again."""
         del inputs
-        maint_path = cls._state_dir() / MAINTENANCE_FILE
-        existed = maint_path.is_file()
-        maint_path.unlink(missing_ok=True)
-        return {
-            "ok": True,
-            "summary": "Maintenance mode turned off.",
-            "fields": {"active": False, "changed": existed},
-        }
+        try:
+            settings = cls._gate_settings()
+            existed = settings.clear_maintenance()
+        except OSError as err:
+            return cls._refused(f"Maintenance mode was not turned off: {err}")
+        return cls._told(
+            settings,
+            MAINTENANCE_FILE,
+            {
+                "ok": True,
+                "summary": "Maintenance mode turned off.",
+                "fields": {"active": False, "changed": existed},
+            },
+        )
 
     # ---- fleet.run --------------------------------------------------------------------------
 
@@ -692,10 +725,10 @@ class AdminClusterIndexActions:
 
     @classmethod
     def _collect_placement(cls) -> dict[str, Any]:
-        doc = cls._read_json_dict(cls._state_dir() / PLACEMENT_FILE)
-        raw_rules = doc.get("rules")
-        rules = dict(raw_rules) if isinstance(raw_rules, Mapping) else {}
-        return {"rules": rules}
+        settings = cls._gate_settings()
+        doc = settings.read()
+        caps = {nid: e["cap"] for nid, e in doc["nodes"].items() if e.get("cap")}
+        return {"rules": settings.rules(), "caps": caps, USER_CAP_KEY: doc["user_cap"]}
 
     @classmethod
     def _collect_accounts(cls) -> str:
@@ -812,17 +845,19 @@ class AdminClusterIndexActions:
                             else None
                         ),
                     }
-        place_path = cls._state_dir() / PLACEMENT_FILE
-        doc = cls._read_json_dict(place_path)
-        if not doc.get("node_id"):
-            doc = {
-                "node_id": NodeIdentity.read() or "primary",
-                "role": "primary",
-                "capacity": DEFAULT_PLACEMENT_CAPACITY,
-                "peers": [],
-            }
-        doc["rules"] = rules
-        cls._write_private_json(place_path, doc)
+        raw_caps = payload.get("caps")
+        caps = (
+            {str(n): c for n, c in raw_caps.items() if type(c) is int and c >= 1}
+            if isinstance(raw_caps, Mapping)
+            else None
+        )
+        user_cap = payload.get(USER_CAP_KEY)
+        # An explicit null is a fleet that had no cap; a file without the key says nothing.
+        clear_user_cap = USER_CAP_KEY in payload and user_cap is None
+        settings = cls._gate_settings()
+        user_cap = user_cap if type(user_cap) is int and user_cap >= 1 else None
+        own_id = NodeIdentity.read() or "primary"
+        settings.replace(rules, caps, user_cap, own_id, clear_user_cap)
 
     @classmethod
     def _apply_accounts(cls, payload: object) -> None:
@@ -878,5 +913,9 @@ class AdminClusterIndexActions:
                 if tagged not in known:
                     known.append(tagged)
             resolved.setdefault(NODE_LIST_NAME, known)
+        if action in (FLEET_CAP_SET, NODE_DRAIN, NODE_UNDRAIN, NODE_UPGRADE):
+            from dreamference.admin.local_reads import AdminLocalReads
+
+            resolved.setdefault(NODE_LIST_NAME, AdminLocalReads.known_node_ids())
         if action.startswith("index."):
             resolved.setdefault(INDEX_DIRS_LIST, cls.index_dirs())

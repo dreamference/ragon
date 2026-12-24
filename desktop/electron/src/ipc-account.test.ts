@@ -21,14 +21,17 @@ function setup() {
   const opened: string[] = [];
   const signIn = vi.fn(async () => ({ ok: true as const, username: "ada", role: "user", mustChangePassword: false }));
   const clear = vi.fn();
+  const state = vi.fn(async () => ({ wants: "password" as const, binding: "asked-1", account: "ada", node: "box" }));
+  const adminSignIn = vi.fn(async () => ({ ok: true as const }));
   const ipc: AccountIpc = {
     server,
     ragon: () => null,
     locale: () => "en-US",
-    session: { signIn, clear },
+    session: { signIn, state, adminSignIn, clear },
     companyLogin: new CompanyLogin(async (url) => void opened.push(url)),
+    stopServer: vi.fn(),
   };
-  return { calls, opened, signIn, clear, ipc };
+  return { calls, opened, signIn, adminSignIn, clear, ipc };
 }
 
 describe("the account router", () => {
@@ -44,12 +47,31 @@ describe("the account router", () => {
     expect(ipc.companyLogin.waiting).toBe(false);
   });
 
+  it("keeps the server when a replaced primary was not trusted", async () => {
+    const { ipc } = setup();
+    // No ragon here, so nothing can be trusted; main-router.test.ts runs the yes.
+    await expect(accountMessage({ type: "account/trustPrimary", certificate: "a".repeat(64) }, ipc)).resolves.toMatchObject({ ok: false });
+    await expect(accountMessage({ type: "account/trustPrimary" }, ipc)).rejects.toThrow();
+    expect(ipc.stopServer).not.toHaveBeenCalled();
+  });
+
   it("signs out: forgets the admin session, ends a waiting company login, asks the server to log out", async () => {
     const { calls, clear, ipc } = setup();
     await accountMessage({ type: "account/companyStart" }, ipc);
     await expect(accountMessage({ type: "account/signOut" }, ipc)).resolves.toEqual({ ok: true, message: null });
     expect(clear).toHaveBeenCalledTimes(1);
     expect(calls.map((c) => c.method)).toEqual(["account/login/start", "account/login/cancel", "account/logout"]);
+  });
+
+  it("asks Admin's session about the password and hands it that password with what it was asked for", async () => {
+    const { calls, adminSignIn, ipc } = setup();
+    await expect(accountMessage({ type: "account/adminState" }, ipc)).resolves.toEqual({ wants: "password", binding: "asked-1", account: "ada", node: "box" });
+    await expect(accountMessage({ type: "account/adminSignIn", password: "pw", binding: "asked-1" }, ipc)).resolves.toEqual({ ok: true });
+    expect(adminSignIn).toHaveBeenCalledWith("pw", "asked-1");
+    await expect(accountMessage({ type: "account/adminSignIn", password: "pw" }, ipc)).rejects.toThrow();
+    await expect(accountMessage({ type: "account/adminSignIn", username: "ada", password: "pw", binding: "asked-1" }, ipc)).rejects.toThrow();
+    expect(adminSignIn).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
   });
 
   it("passes a sign-in's fields on only after the shared policy has vetted them", async () => {
@@ -60,6 +82,16 @@ describe("the account router", () => {
     await expect(accountMessage({ type: "account/signIn", mode: "root", username: "ada", password: "x" }, ipc)).rejects.toThrow();
     await expect(accountMessage({ type: "account/signIn", mode: "signIn", username: "ada", password: "x", admin: true }, ipc)).rejects.toThrow();
     expect(signIn).not.toHaveBeenCalled();
+  });
+
+  it("routes a replacement only after vetting its fields", async () => {
+    const { signIn, ipc } = setup();
+    const message = { type: "account/replacePassword", username: "ada", password: "fixture-temporary" };
+    await expect(accountMessage(message, ipc)).rejects.toThrow();
+    expect(signIn).not.toHaveBeenCalled();
+
+    await accountMessage({ ...message, newPassword: "fixture-new" }, ipc);
+    expect(signIn).toHaveBeenCalledExactlyOnceWith(ipc.server, "signIn", "ada", "fixture-temporary", "fixture-new");
   });
 
   it("says so when ragon is not installed, and refuses a message it does not route", async () => {

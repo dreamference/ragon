@@ -1,6 +1,8 @@
-//! The agent as a host (specs/DREAMFERENCE_RAGON_SYNC.md §18), end to end: a real `ragon web`
-//! hub on loopback, a stand-in app-server on a scratch Unix socket that this test answers itself,
-//! and a phone that follows a turn and answers it. No real `ragon`, no real network.
+//! The agent as a host (specs/DREAMFERENCE_RAGON_SYNC.md §18), end to end:
+//! - protocol and policy edge cases against a stand-in socket and a real `ragon web` hub on
+//!   loopback; and
+//! - the real `ragon-sync` `Agent` + live `Host` against a real `ragon web` hub and a real `ragon
+//!   app-server` backed by an in-process loopback `MockModel` (#38).
 
 // The stand-in app-server listens on a Unix socket: nothing here runs on Windows.
 #![cfg(unix)]
@@ -244,13 +246,22 @@ async fn a_phone_follows_a_turn_on_the_laptop_answers_its_approval_steers_and_st
     let stop = heard(&mut heard_rx, |v| v["method"] == "turn/interrupt").await;
     assert_eq!(stop["params"]["turnId"], "turn-1");
     assert_eq!(state_of(&base, &phone, sent["command"]["id"].as_u64().unwrap()).await["state"], "done");
+    // Ragon stopped the turn: the phone is told why, once, and nothing of the excluded thread's.
+    let reason = |thread: &str| json!({ "method": "warning", "params": { "threadId": thread, "message": format!("The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume {thread}") } });
+    say.send(reason(HIDDEN)).unwrap();
+    say.send(reason(T)).unwrap();
     // When the turn ends, the next message starts a turn, with the model chosen.
     say.send(json!({ "method": "turn/completed", "params": { "threadId": T, "turn": { "id": "turn-1" } } })).unwrap();
     for _ in 0..50 {
-        if follow(&base, &phone, 0).await["running"] == false {
+        seen = follow(&base, &phone, 0).await;
+        if seen["running"] == false {
             break;
         }
     }
+    let told: Vec<&Value> = seen["events"].as_array().unwrap().iter().map(|e| &e["message"]).filter(|m| m["method"] == "warning").collect();
+    assert_eq!(told, [&reason(T)]);
+    // Asked of the hub itself: its route answers nothing for a thread it does not store.
+    assert!(server.sync_live().unwrap().follow(HIDDEN, 0).events.is_empty(), "the stop reason of a thread kept on its device");
     let (_, sent) = command(&base, &phone, json!({ "kind": "send", "thread": T, "text": "now the docs", "model": "fake-model" })).await;
     let start = heard(&mut heard_rx, |v| v["method"] == "turn/start").await;
     assert_eq!((start["params"]["model"].as_str(), start["params"]["threadId"].as_str()), (Some("fake-model"), Some(T)));
@@ -427,4 +438,626 @@ async fn an_approval_is_accept_or_decline_of_a_command_or_a_file_change_and_answ
     assert_eq!(carry(json!({ "kind": "send", "thread": T, "text": "go on" })).await, Ok(Some(T.to_string())));
     let after: Vec<Value> = heard_so_far(&mut heard_rx);
     assert!(after.iter().all(|v| v.get("result").is_none()), "answered once: {after:?}");
+}
+
+#[cfg(unix)]
+mod real_app_server {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex;
+
+    use ragon_sync::agent::Agent;
+    use ragon_sync::config::DeviceFile;
+    use ragon_web_server::app_server::AppServer;
+    use ragon_web_server::app_server::Launch;
+    use ragon_web_server::app_server::server_args;
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    use super::*;
+
+    fn is_executable(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+    }
+
+    /// What the approved command prints. The command's own text does not hold it, so finding it in a
+    /// tool output proves that the command ran.
+    const APPROVED_OUTPUT: &str = "approved-by-phone";
+    const APPROVED_COMMAND: &str = "printf 'approved-by-%s' phone";
+
+    /// The tool calls whose output, as the model received it, is the approved command's.
+    fn approved_calls(request: &Value) -> std::collections::BTreeSet<String> {
+        request["input"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| item["type"].as_str().is_some_and(|kind| kind.ends_with("call_output")))
+            .filter(|item| item["output"].to_string().contains(APPROVED_OUTPUT))
+            .filter_map(|item| item["call_id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Finds the built `ragon` binary: `RAGON_REAL_BIN` / `RAGON_BIN`, else the workspace export's
+    /// sibling `codex`/`ragon` next to this test binary, else `PATH`. Under a release gate an installed
+    /// `ragon` from `PATH` is not taken, and a missing build fails.
+    fn real_ragon() -> Option<PathBuf> {
+        let required = std::env::var("RAGON_REQUIRE_REAL").is_ok_and(|v| v == "1")
+            || std::env::var("RAGON_RELEASE_GATE").is_ok_and(|v| v == "1");
+        for var in ["RAGON_REAL_BIN", "RAGON_BIN"] {
+            if let Ok(raw) = std::env::var(var) {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    let path = PathBuf::from(trimmed);
+                    assert!(is_executable(&path), "{var}={} is not an executable file", path.display());
+                    return Some(path);
+                }
+            }
+        }
+        if let Some(target_dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().and_then(Path::parent).map(Path::to_path_buf)) {
+            for name in ["ragon", "codex"] {
+                let candidate = target_dir.join(name);
+                if is_executable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        assert!(!required, "RAGON_REQUIRE_REAL/RAGON_RELEASE_GATE is set, but no built ragon binary was found");
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join("ragon");
+                if is_executable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    struct MockModel {
+        url: String,
+        requests: Arc<Mutex<Vec<Value>>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for MockModel {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    fn sse(events: &[Value]) -> String {
+        events
+            .iter()
+            .map(|event| {
+                let kind = event["type"].as_str().unwrap_or("message");
+                format!("event: {kind}\ndata: {event}\n\n")
+            })
+            .collect()
+    }
+
+    fn model_sse_for(request: &Value, seq: u64) -> String {
+        let items = request.get("input").and_then(Value::as_array);
+        let last_user = items.and_then(|list| list.iter().rposition(|item| item.get("role").and_then(Value::as_str) == Some("user")));
+        let last_output = items.and_then(|list| {
+            list.iter()
+                .rposition(|item| item.get("type").and_then(Value::as_str).is_some_and(|kind| kind.ends_with("call_output")))
+        });
+        let resp_id = format!("resp-{seq}");
+        let usage = json!({
+            "input_tokens": 1,
+            "input_tokens_details": null,
+            "output_tokens": 1,
+            "output_tokens_details": null,
+            "total_tokens": 2
+        });
+        let item = if last_output.is_some_and(|out_i| last_user.is_none_or(|user_i| out_i > user_i)) {
+            json!({
+                "type": "message",
+                "role": "assistant",
+                "id": format!("msg-{seq}"),
+                "content": [{ "type": "output_text", "text": "approval round-trip complete" }]
+            })
+        } else if last_user.is_some_and(|user_i| items.unwrap()[user_i].to_string().contains("needs-approval")) {
+            let tools: Vec<&str> = request
+                .get("tools")
+                .and_then(Value::as_array)
+                .map(|list| list.iter().filter_map(|tool| tool.get("name").and_then(Value::as_str)).collect())
+                .unwrap_or_default();
+            let (name, args) = if tools.contains(&"exec_command") {
+                (
+                    "exec_command",
+                    json!({
+                        "cmd": APPROVED_COMMAND,
+                        "sandbox_permissions": "require_escalated",
+                        "justification": "Phone approval round trip"
+                    }),
+                )
+            } else {
+                (
+                    "shell_command",
+                    json!({
+                        "command": APPROVED_COMMAND,
+                        "sandbox_permissions": "require_escalated",
+                        "justification": "Phone approval round trip"
+                    }),
+                )
+            };
+            json!({
+                "type": "function_call",
+                "id": format!("fc-{seq}"),
+                "call_id": format!("call-{seq}"),
+                "name": name,
+                "arguments": args.to_string()
+            })
+        } else {
+            json!({
+                "type": "message",
+                "role": "assistant",
+                "id": format!("msg-{seq}"),
+                "content": [{ "type": "output_text", "text": "ready" }]
+            })
+        };
+        sse(&[
+            json!({ "type": "response.created", "response": { "id": resp_id } }),
+            json!({ "type": "response.output_item.done", "item": item }),
+            json!({ "type": "response.completed", "response": { "id": resp_id, "usage": usage } }),
+        ])
+    }
+
+    async fn start_mock_model() -> MockModel {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let recorded = requests.clone();
+        let counter = Arc::new(AtomicU64::new(0));
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let recorded = recorded.clone();
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 8192];
+                    let header_end = loop {
+                        let Ok(n) = stream.read(&mut buf).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                    let first_line = head.lines().next().unwrap_or_default();
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default();
+                    let raw_path = parts.next().unwrap_or_default().split('?').next().unwrap_or_default().trim_end_matches('/');
+                    let content_len = head
+                        .lines()
+                        .find_map(|line| {
+                            let (name, val) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length").then(|| val.trim().parse::<usize>().ok()).flatten()
+                        })
+                        .unwrap_or(0);
+                    let body_start = header_end + 4;
+                    while raw.len() < body_start + content_len {
+                        let Ok(n) = stream.read(&mut buf).await else { break };
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let body_slice = &raw[body_start..raw.len().min(body_start + content_len)];
+                    let (status, content_type, body) = match (method, raw_path) {
+                        ("GET", "/v1/models") => (
+                            "200 OK",
+                            "application/json",
+                            json!({
+                                "object": "list",
+                                "data": [{ "id": "mock-model", "object": "model", "owned_by": "ragon", "max_model_len": 32768 }]
+                            })
+                            .to_string(),
+                        ),
+                        ("POST", "/v1/responses") => {
+                            let parsed: Value = serde_json::from_slice(body_slice).unwrap_or_else(|_| json!({}));
+                            recorded.lock().unwrap_or_else(|p| p.into_inner()).push(parsed.clone());
+                            let seq = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                            ("200 OK", "text/event-stream", model_sse_for(&parsed, seq))
+                        }
+                        _ => ("404 Not Found", "application/json", "{}".to_string()),
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        MockModel { url: format!("http://127.0.0.1:{port}"), requests, task }
+    }
+
+    struct ChildGuard(std::process::Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    async fn follow_thread(base: &str, cookie: &str, thread: &str, after: u64) -> Value {
+        reqwest::Client::new()
+            .get(format!("{base}/api/sync/live/{thread}?after={after}&wait=1"))
+            .header("Cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    async fn next_matching(
+        stream: &mut ragon_web_server::app_server::Upstream,
+        seen: &mut Vec<Value>,
+        matches: impl Fn(&Value) -> bool,
+    ) -> Value {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let frame = stream.next().await.expect("app-server stream open").expect("ws frame");
+                let Message::Text(text) = frame else { continue };
+                let value: Value = serde_json::from_str(&text).unwrap();
+                seen.push(value.clone());
+                if matches(&value) {
+                    return value;
+                }
+            }
+        })
+        .await
+        .expect("expected message from real ragon app-server")
+    }
+
+    #[tokio::test]
+    async fn live_host_and_real_app_server_with_mock_model_stream_turns_and_answer_approvals() {
+        let Some(ragon) = real_ragon() else {
+            eprintln!("skipping real app-server sync live test: no built ragon binary");
+            return;
+        };
+        let scratch = scratch("real-live");
+        let mock = start_mock_model().await;
+        let (server, base) = hub(&scratch.0).await;
+        let hub_port: u16 = base.rsplit_once(':').unwrap().1.parse().unwrap();
+
+        let state = &server.config.state_dir;
+        let (laptop, secret) = auth::add_device_of(state, "laptop", auth::DeviceKind::Sync).unwrap();
+        let (_phone_id, phone_token) = auth::add_device(state, "signal-phone").unwrap();
+        let phone = format!("{}={phone_token}", auth::DEVICE_COOKIE);
+
+        let laptop_user = scratch.0.join("laptop-user");
+        let laptop_home = laptop_user.join(".ragon");
+        let project_raw = scratch.0.join("project");
+        std::fs::create_dir_all(&laptop_home).unwrap();
+        std::fs::create_dir_all(&project_raw).unwrap();
+        let project = std::fs::canonicalize(&project_raw).unwrap();
+        let project_str = project.to_str().unwrap().to_string();
+
+        let socket = laptop_home.join("app-server-control").join("app-server-control.sock");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listen = format!("unix://{}", socket.display());
+        let mut cmd = std::process::Command::new(&ragon);
+        cmd.args(server_args(&socket, &listen))
+            .env("HOME", &laptop_user)
+            .env("USERPROFILE", &laptop_user)
+            .env("CODEX_HOME", &laptop_home)
+            .env("DREAMFERENCE_VLLM_HOST", &mock.url)
+            .env("RUST_LOG", "warn")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        for removed in [
+            "DREAMFERENCE_RAGON_AIRGAPPED",
+            "DREAMFERENCE_CONFIG_PATH",
+            "DREAMFERENCE_RAGON_NODE",
+            "RAGON_UPSTREAM_TESTS",
+            "RAGON_APP_AUDIT",
+        ] {
+            cmd.env_remove(removed);
+        }
+        let mut child = ChildGuard(cmd.spawn().expect("spawn real ragon app-server"));
+
+        let connector = AppServer::new(
+            socket.clone(),
+            Launch { ragon: PathBuf::new(), env: Vec::new(), log: PathBuf::new() },
+        );
+        let mut tui = tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                if let Some(status) = child.0.try_wait().unwrap() {
+                    let mut err = String::new();
+                    if let Some(mut stderr) = child.0.stderr.take() {
+                        use std::io::Read;
+                        let _ = stderr.read_to_string(&mut err);
+                    }
+                    panic!("real ragon app-server exited early ({status}): {err}");
+                }
+                if let Ok(stream) = connector.connect_once().await {
+                    return stream;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("real ragon app-server did not listen on control socket in time");
+
+        let mut tui_seen = Vec::new();
+        tui.send(Message::Text(
+            json!({
+                "id": 1,
+                "method": "initialize",
+                "params": { "clientInfo": { "name": "tui-test", "title": null, "version": "0.1.0" } }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        next_matching(&mut tui, &mut tui_seen, |v| v.get("id") == Some(&json!(1))).await;
+        tui.send(Message::Text(json!({ "method": "initialized" }).to_string().into())).await.unwrap();
+
+        // Open a real thread and materialize its rollout before Host::look attaches, so Host must
+        // discover it through `thread/loaded/list`'s `data` array.
+        tui.send(Message::Text(
+            json!({
+                "id": 2,
+                "method": "thread/start",
+                "params": {
+                    "cwd": project_str,
+                    "sandbox": "workspace-write",
+                    "approvalPolicy": "on-request"
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let started = next_matching(&mut tui, &mut tui_seen, |v| v.get("id") == Some(&json!(2))).await;
+        let tid = started
+            .pointer("/result/thread/id")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("thread/start returned no thread id: {started}"))
+            .to_string();
+
+        tui.send(Message::Text(
+            json!({
+                "id": 3,
+                "method": "turn/start",
+                "params": {
+                    "threadId": tid,
+                    "input": [{ "type": "text", "text": "hello", "text_elements": [] }]
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        next_matching(
+            &mut tui,
+            &mut tui_seen,
+            |v| v["method"] == "turn/completed" && v.pointer("/params/threadId").and_then(Value::as_str) == Some(tid.as_str()),
+        )
+        .await;
+
+        // Publish the real rollout file written by `ragon app-server` to the real `ragon web` hub.
+        DeviceFile {
+            device: laptop.clone(),
+            name: "laptop".to_string(),
+            secret: secret.clone(),
+            port: hub_port,
+            local: true,
+        }
+        .save(&laptop_home)
+        .unwrap();
+        let hub_client = Arc::new(HubClient::new(&base, &secret).unwrap());
+        let mut sync_agent = Agent::load(&laptop_home, &ragon, Settings::default()).unwrap();
+        let report = sync_agent.cycle(&hub_client).await;
+        assert!(report.errors.is_empty(), "sync agent upload failed: {:?}", report.errors);
+
+        let threads: Value = reqwest::Client::new()
+            .get(format!("{base}/api/sync/threads"))
+            .header("Cookie", &phone)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            threads["threads"].as_array().is_some_and(|list| list.iter().any(|t| t["thread"] == tid)),
+            "published thread {tid} missing on hub: {threads}"
+        );
+
+        // Attach the live Host: requires `thread/loaded/list` to return `{"data": [tid, ...]}`.
+        let (host, mut incoming) = Host::new(&laptop_home);
+        host.look(std::slice::from_ref(&socket), &Settings::default()).await;
+        assert!(host.attached());
+
+        let pub_task = {
+            let (host, hub_client) = (host.clone(), hub_client.clone());
+            tokio::spawn(async move {
+                loop {
+                    let _ = host.publish(&hub_client, &mut incoming).await;
+                }
+            })
+        };
+        let poll_task = {
+            let (host, hub_client) = (host.clone(), hub_client.clone());
+            tokio::spawn(async move {
+                loop {
+                    if host.wait_for_commands(&hub_client, 1).await.is_err() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+            })
+        };
+
+        let mut laptop_status = Value::Null;
+        for _ in 0..80 {
+            let status: Value = reqwest::Client::new()
+                .get(format!("{base}/api/sync/status"))
+                .header("Cookie", &phone)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if let Some(dev) = status["devices"].as_array().and_then(|d| d.iter().find(|d| d["id"] == laptop))
+                && dev["online"] == true
+            {
+                laptop_status = dev.clone();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(laptop_status["online"], true, "laptop host never came online: {laptop_status}");
+        assert!(
+            laptop_status["projects"].as_array().is_some_and(|p| p.iter().any(|c| c == &project_str)),
+            "Host failed to populate projects from thread/loaded/list 'data': {laptop_status}"
+        );
+
+        // 1. A turn started on the laptop streams live to the phone and pauses on approval.
+        tui.send(Message::Text(
+            json!({
+                "id": 4,
+                "method": "turn/start",
+                "params": {
+                    "threadId": tid,
+                    "input": [{ "type": "text", "text": "needs-approval from laptop", "text_elements": [] }]
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+        let mut seen = json!({});
+        for _ in 0..100 {
+            seen = follow_thread(&base, &phone, &tid, 0).await;
+            if seen["pending"].as_array().is_some_and(|p| !p.is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(seen["running"], true, "phone never saw live turn from loaded thread: {seen}");
+        assert_eq!(seen["pending"][0]["method"], "item/commandExecution/requestApproval", "{seen}");
+        let req_1 = seen["pending"][0]["id"].clone();
+
+        let (code, sent) = command(
+            &base,
+            &phone,
+            json!({ "kind": "approve", "thread": tid, "request": req_1, "decision": "accept" }),
+        )
+        .await;
+        assert_eq!(code, 200, "{sent}");
+        assert_eq!(state_of(&base, &phone, sent["command"]["id"].as_u64().unwrap()).await["state"], "done");
+
+        for _ in 0..100 {
+            seen = follow_thread(&base, &phone, &tid, 0).await;
+            if seen["running"] == false
+                && seen["events"]
+                    .as_array()
+                    .is_some_and(|ev| ev.iter().any(|e| e.to_string().contains("approval round-trip complete")))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(seen["running"], false, "first turn did not finish after phone approval: {seen}");
+        next_matching(
+            &mut tui,
+            &mut tui_seen,
+            |v| v["method"] == "turn/completed" && v.pointer("/params/threadId").and_then(Value::as_str) == Some(tid.as_str()),
+        )
+        .await;
+
+        // 2. A turn started from the paired phone shows on the laptop client, and its approval
+        // answered on the phone reaches the real app-server and MockModel (b-sync-03).
+        let cursor = seen["next"].as_u64().unwrap_or(0);
+        tui_seen.clear();
+        let (code, sent) = command(
+            &base,
+            &phone,
+            json!({ "kind": "send", "thread": tid, "text": "needs-approval from phone" }),
+        )
+        .await;
+        assert_eq!(code, 200, "{sent}");
+        assert_eq!(state_of(&base, &phone, sent["command"]["id"].as_u64().unwrap()).await["state"], "done");
+
+        next_matching(
+            &mut tui,
+            &mut tui_seen,
+            |v| v["method"] == "turn/started" && v.pointer("/params/threadId").and_then(Value::as_str) == Some(tid.as_str()),
+        )
+        .await;
+
+        let mut phone_live = json!({});
+        for _ in 0..100 {
+            phone_live = follow_thread(&base, &phone, &tid, cursor).await;
+            if phone_live["pending"].as_array().is_some_and(|p| !p.is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(phone_live["pending"][0]["method"], "item/commandExecution/requestApproval", "{phone_live}");
+        let req_2 = phone_live["pending"][0]["id"].clone();
+
+        let (code, approved) = command(
+            &base,
+            &phone,
+            json!({ "kind": "approve", "thread": tid, "request": req_2, "decision": "accept" }),
+        )
+        .await;
+        assert_eq!(code, 200, "{approved}");
+        assert_eq!(state_of(&base, &phone, approved["command"]["id"].as_u64().unwrap()).await["state"], "done");
+
+        next_matching(
+            &mut tui,
+            &mut tui_seen,
+            |v| v["method"] == "turn/completed" && v.pointer("/params/threadId").and_then(Value::as_str) == Some(tid.as_str()),
+        )
+        .await;
+        assert!(
+            tui_seen.iter().any(|v| v["method"] == "serverRequest/resolved"),
+            "laptop client did not see approval resolved: {tui_seen:?}"
+        );
+
+        for _ in 0..100 {
+            phone_live = follow_thread(&base, &phone, &tid, cursor).await;
+            if phone_live["running"] == false
+                && phone_live["events"]
+                    .as_array()
+                    .is_some_and(|ev| ev.iter().any(|e| e.to_string().contains("approval round-trip complete")))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(phone_live["running"], false, "phone-started turn did not finish: {phone_live}");
+
+        let recorded = mock.requests.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert!(
+            recorded.iter().any(|r| r.to_string().contains("needs-approval from phone")),
+            "MockModel never saw the phone's prompt"
+        );
+        let approved = recorded.last().map(approved_calls).unwrap_or_default();
+        assert_eq!(approved.len(), 2, "both approved commands must have run and answered the model: {approved:?}");
+
+        pub_task.abort();
+        poll_task.abort();
+    }
 }

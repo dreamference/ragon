@@ -1,9 +1,9 @@
 import { askAnchor } from "../../ask/anchors";
-import { Confirmation, submit } from "../../ActionForm";
+import { Confirmation, OnceValueRow, submit } from "../../ActionForm";
 import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
 import { parseRootHelperStatus } from "../host/host";
 import { createElement as h, useEffect, useState } from "react";
-import { powerRefusal, requestPower, type PowerKind, type PowerState } from "./powerFlow";
+import { POWER_COMMANDS, powerRefusal, requestPower, type PowerKind, type PowerState } from "./powerFlow";
 import { powerText } from "./text";
 
 /** The Power page body: the three buttons, the force box and the last answer. Behaviour lives in powerFlow. */
@@ -36,9 +36,18 @@ export function PowerPage(props: PowerProps) {
   }, [node.id, transport, restart?.id]);
   return <>
     {restart && <ServiceRestart {...props} action={restart} services={services} />}
-    {actions.some(a => a.id === "node.reboot" || a.id === "node.shutdown") && <MachinePower {...props} />}
+    {actions.some(a => a.id === "node.reboot" || a.id === "node.shutdown")
+      ? <MachinePower {...props} /> : <PowerCommands node={node.name} />}
   </>;
 }
+
+/** The two commands to type on the node, where the web server does not run them itself. */
+export const PowerCommands = ({ node }: { node: string }) => <section className="admin-power">
+  <h2>{powerText.title}</h2>
+  <p>{powerText.cuts} {powerText.onTheNode(node)}</p>
+  <OnceValueRow label={powerText.reboot} value={POWER_COMMANDS.reboot} />
+  <OnceValueRow label={powerText.shutdown} value={POWER_COMMANDS.shutdown} />
+</section>;
 
 function ServiceRestart({ action, services, node, session, transport, openJob }: PowerProps & { action: Action; services: string[] }) {
   const [service, setService] = useState("");

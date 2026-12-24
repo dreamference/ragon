@@ -172,6 +172,19 @@ def test_the_second_node_is_refused_unless_its_name_starts_askconf(tmp_path, mon
     assert not member.exists()
 
 
+def test_rig_pairing_rejects_authorization_without_a_wipe_token(tmp_path, monkeypatch):
+    keys = tmp_path / "member" / ".ssh" / "authorized_keys"
+    keys.parent.mkdir(parents=True)
+    keys.touch()
+    (tmp_path / "admin").touch()
+    monkeypatch.setattr(NODE["NodePairing"], "ensure_key", lambda: "fixture-public-key")
+    monkeypatch.setattr(NODE["NodeAdminRuntime"], "pairing_key", lambda key, node: key)
+    monkeypatch.setattr(NODE["NodeAdminRuntime"], "choose_primary", lambda node: None)
+    monkeypatch.setattr(NODE["NodeServe"], "authorize", lambda key: True)
+    with pytest.raises(RuntimeError, match="did not issue a wipe token"):
+        NODE["authorize"](tmp_path / "home", tmp_path / "member", tmp_path / "admin", "a", "b")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the second node needs a POSIX sshd")
 @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
 def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet(

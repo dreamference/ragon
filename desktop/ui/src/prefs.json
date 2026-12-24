@@ -1,6 +1,10 @@
 {
   "comment": "The window's own preferences (DESKTOP_PARITY \u00a72.15: settings the CLI does not share). The desktop app's main process keeps them in prefs.json under its data folder (desktop/electron/src/prefs.ts) and refuses a key or a value this file does not describe; a browser keeps them in localStorage. Agent settings live in ~/.ragon/config.toml, written through config/value/write, never here.",
   "keys": {
+    "sshConnections": {
+      "default": {},
+      "type": "object"
+    },
     "enterBehaviour": {
       "default": "enter",
       "enum": [
@@ -124,6 +128,18 @@
       "default": false,
       "type": "boolean"
     },
+    "projectsOpen": {
+      "default": true,
+      "type": "boolean"
+    },
+    "firstStepsHidden": {
+      "default": false,
+      "type": "boolean"
+    },
+    "skillsNoteHidden": {
+      "default": false,
+      "type": "boolean"
+    },
     "pinnedSpaces": {
       "default": [],
       "type": "strings"
@@ -173,7 +189,8 @@
       "type": "boolean"
     },
     "shellApprovalDeny": {
-      "default": false,
+      "default": true,
+      "unreadable": false,
       "type": "boolean"
     },
     "quickEntry": {
@@ -189,6 +206,10 @@
       "type": "boolean"
     },
     "welcomed": {
+      "default": false,
+      "type": "boolean"
+    },
+    "installJoin": {
       "default": false,
       "type": "boolean"
     },
@@ -261,6 +282,10 @@
       "default": null,
       "type": "string",
       "nullable": true
+    },
+    "browserFirstRunSeen": {
+      "default": [],
+      "type": "strings"
     },
     "nightRead": {
       "default": [],

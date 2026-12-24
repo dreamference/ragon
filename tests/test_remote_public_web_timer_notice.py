@@ -2,6 +2,8 @@
 
 import subprocess
 
+import pytest
+
 from dreamference.remote import remote_public_web_timer as timer_mod
 from dreamference.remote.remote_public_web_notice import TEXT_LIMIT, PublicWebNotice
 from dreamference.remote.remote_public_web_timer import (
@@ -10,6 +12,8 @@ from dreamference.remote.remote_public_web_timer import (
     TIMER_UNIT,
     PublicWebTimer,
 )
+
+pytestmark = pytest.mark.usefixtures("systemd_page")
 
 
 def _done(argv, code=0, out=""):

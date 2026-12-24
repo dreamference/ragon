@@ -13,6 +13,20 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Reads the opt-in for same-machine chat heartbeat dispatch from the owner's config.
+pub fn chat_heartbeats_enabled(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|config| {
+            config
+                .get("features")?
+                .get("chat_heartbeats")?
+                .as_bool()
+        })
+        .unwrap_or(false)
+}
+
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_ID_LEN: usize = 128;
 pub const HEARTBEAT_ENVELOPE_LIMIT: usize = 3_600;
@@ -32,6 +46,8 @@ pub const NO_FINDINGS_SENTINEL: &str = "NO_FINDINGS";
 pub const THREAD_SOURCE_AUTOMATION: &str = "automation";
 pub const TURN_TRIGGER_CRON: &str = "automation_cron_scheduled";
 pub const TURN_TRIGGER_HEARTBEAT: &str = "automation_heartbeat_scheduled";
+/// Reserved client message IDs distinguish scheduled input from arbitrary user text.
+pub const HEARTBEAT_CLIENT_ID_PREFIX: &str = "ragon-heartbeat:";
 pub const ADDITIONAL_CONTEXT_KEY: &str = "automation_info";
 
 pub type Result<T> = std::result::Result<T, AutomationError>;
@@ -369,6 +385,13 @@ pub struct RunRecord {
     pub machine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// The app-server turn owned by this heartbeat, for clients that join mid-turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// Turns of the chat that a person's client answers, claimed while this heartbeat had not said
+    /// yet which turn is its own, each with the token of the claim. The run never answers in them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub person_turns: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,6 +437,8 @@ impl RunRecord {
             state: RunState::Starting,
             machine,
             thread_id: None,
+            turn_id: None,
+            person_turns: BTreeMap::new(),
             worktree: None,
             branch: None,
             diff_stat: None,
@@ -447,6 +472,8 @@ impl RunRecord {
             state: RunState::Skipped,
             machine,
             thread_id: None,
+            turn_id: None,
+            person_turns: BTreeMap::new(),
             worktree: None,
             branch: None,
             diff_stat: None,
@@ -479,6 +506,8 @@ impl RunRecord {
             state: RunState::Missed,
             machine,
             thread_id: None,
+            turn_id: None,
+            person_turns: BTreeMap::new(),
             worktree: None,
             branch: None,
             diff_stat: None,
@@ -752,6 +781,37 @@ impl AutomationStore {
 
     pub fn save_run(&self, record: &RunRecord) -> Result<()> {
         crate::standin::store_save_run(self, record)
+    }
+
+    /// Claims `turn_id` for the run and saves the record; `false`, with nothing written, when a
+    /// person's client has the turn. Exactly one of this and [`Self::claim_turn_for_person`] wins.
+    pub fn claim_turn(&self, record: &mut RunRecord, turn_id: &str) -> Result<bool> {
+        crate::standin::store_claim_turn(self, record, turn_id)
+    }
+
+    /// Claims `turn_id` for a person's client; `false`, with nothing written, when the run has it.
+    pub fn claim_turn_for_person(
+        &self,
+        automation_id: &str,
+        run_id: &str,
+        turn_id: &str,
+    ) -> Result<bool> {
+        self.give_turn_to_person(&[(automation_id, run_id)], turn_id, "", || true)
+    }
+
+    /// Claims `turn_id` for a person's client in all these runs (automation id, run id), then hands
+    /// it over with `deliver`. `false` when a run has the turn, or when `deliver` says nobody got it:
+    /// the claims written here are then taken back, unless another client took them meanwhile. The
+    /// store stays locked throughout, so no run sees a claim that is taken back; `deliver` must not
+    /// write to the store. `token` is this claim's own.
+    pub fn give_turn_to_person(
+        &self,
+        runs: &[(&str, &str)],
+        turn_id: &str,
+        token: &str,
+        deliver: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        crate::standin::store_give_turn_to_person(self, runs, turn_id, token, deliver)
     }
 
     pub fn load_run(&self, automation_id: &str, run_id: &str) -> Result<RunRecord> {

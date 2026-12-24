@@ -17,6 +17,11 @@ class Settings:
             raise self.error
         return self.value
 
+    def recorded_on(self):
+        return (
+            False  # nothing for `/airgapped on` to close: test_remote_public_web_switch.py has that
+        )
+
 
 class Certificate:
     def __init__(self, report=None, outcome="kept", sent_error=None):

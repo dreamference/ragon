@@ -8,5 +8,12 @@
 <label id="new-password-row" hidden><span data-i18n="access.login.newPassword">New password</span> <input id="new-password" type="password" autocomplete="new-password"></label>
 <button class="primary" id="do-signin" type="submit" data-admin-control="access-signin" data-i18n="access.login.signIn">Sign in</button>
 </form>
+<p id="company-box" hidden><button id="do-company" type="button">Sign in with company account</button></p>
+<div id="home-box" hidden>
+<p id="home-code" role="status" aria-live="polite"></p>
+<p id="home-wait"></p>
+<p><a id="home-open" href="#" target="_blank" rel="noopener noreferrer">Open page</a></p>
+<button id="home-cancel" type="button">Cancel</button>
+</div>
 </section>
 <script src="/signin.js" defer></script>

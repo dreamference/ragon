@@ -13,6 +13,7 @@ from test_accounts_store import empty_password_account
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.accounts.accounts_jwt import ACCESS_LIFETIME_S
+from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 
 # Codex's own client id and the claim it reads its account from (login/src/token_data.rs).
 CODEX_CLIENT: str = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -315,6 +316,27 @@ def test_me_profile_userinfo_and_an_api_key(oauth, users, store):
     key = store.mint_key("t-bob")
     status, _, me = oauth.handle("GET", "/ragon/v1/users/me", {"api-key": key}, b"")
     assert status == 200 and me["username"] == "t-bob"
+
+
+def test_userinfo_can_return_the_callers_current_placement_group(oauth, users, store):
+    group_path = store.path.with_name(GROUPS_FILE)
+    groups = AccountsGroups(group_path)
+    groups.set_group("render", ["t-alice"])
+    session = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    key = store.mint_key("t-bob")
+    path = "/oauth/userinfo?include=placement_group"
+
+    assert "placement_group" not in call(oauth, "GET", "/oauth/userinfo", session)[2]
+    assert call(oauth, "GET", path, session)[2]["placement_group"] == "render"
+    assert call(oauth, "GET", path, key)[2]["placement_group"] is None
+
+    groups.set_group("render", ["t-bob"])
+    assert call(oauth, "GET", path, session)[2]["placement_group"] is None
+    assert call(oauth, "GET", path, key)[2]["placement_group"] == "render"
+
+    group_path.write_text("{", encoding="utf-8")
+    status, _, info = call(oauth, "GET", path, key)
+    assert status == 200 and "placement_group" not in info
 
 
 @pytest.mark.parametrize(

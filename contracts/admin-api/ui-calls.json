@@ -57,12 +57,17 @@
   }
  ],
  "other": {
-  "/ragon/v1/info, /ragon/v1/setup, /ragon/v1/users/me": "the page's sign-in check before Admin: access surfaces of #637"
+  "admin/public/authority, /ragon/v1/ca.pem": "the primary's public certificate authority for Admin's download (FrontDoor OP21): no Admin call, served without a sign-in",
+  "/ragon/v1/info, /ragon/v1/setup, /ragon/v1/users/me": "the page's sign-in check before Admin: access surfaces of #637",
+  "/ragon/v1/control/pair/claim, /ragon/v1/control/hosts": "the desktop pairs with and lists other computers through the gate's remote control (#872): no Admin call, and no v1 operation replaces it",
+  "/ragon/v1/users/me/sign-in-methods": "the desktop app asks the gate, not Admin, whether the signed-in account has a password, before it asks for one"
  },
  "legacy_references": {
   "desktop/ui/src/admin/help/helpText.ts": 1,
-  "desktop/ui/src/admin/production.ts": 9,
+  "desktop/ui/src/admin/production.ts": 10,
   "desktop/ui/src/admin/transport.ts": 2,
-  "desktop/electron/src/admin-forward.ts": 17
+  "desktop/electron/src/admin-forward.ts": 18,
+  "desktop/electron/src/remote-sessions.ts": 3,
+  "desktop/electron/src/admin-connection.ts": 1
  }
 }

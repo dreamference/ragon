@@ -459,7 +459,8 @@ class NodeAdminHop:
         The primary lets go of its own lock for a member job once the member has started it,
         because it may not read the job's end; the job's record holds the node here until it ends,
         whatever happens to `ragon web` or the connection. Read actions and the primary's node
-        steps (`move-primary.*`, the primary's job holds every node's lock) pass unchecked.
+        steps (`move-primary.*`, the primary's job holds every node's lock) pass unchecked, and so
+        does a reboot or shutdown the admin forced (RQ-30.2).
 
         Args:
             envelope: The checked envelope.
@@ -468,10 +469,15 @@ class NodeAdminHop:
         Returns:
             dict: The carried answer, or the refusal that names who holds the node.
         """
+        from dreamference.admin import catalogue
         from dreamference.admin.jobs import AdminJobs
 
-        action = envelope["action"]
-        if cls.hop_step(action) or not cls.hop_changing(action, envelope.get("inputs", {})):
+        action, inputs = envelope["action"], envelope.get("inputs", {})
+        if (
+            cls.hop_step(action)
+            or not cls.hop_changing(action, inputs)
+            or catalogue.forced_power(action, inputs)
+        ):
             return carry(envelope)
         with AdminJobs.change_lock() as held:
             if not held:
@@ -590,7 +596,7 @@ class NodeAdminHop:
             before_unit: Commits the request's receipt once the record exists, before the unit.
         """
         from dreamference.admin import catalogue
-        from dreamference.admin.jobs import NO_CANCEL_ACTIONS, AdminJobs
+        from dreamference.admin.jobs import AdminJobs
 
         action = envelope["action"]
         refusal = cls.hop_start_vet(action)
@@ -610,7 +616,7 @@ class NodeAdminHop:
                 "secret_fields": [
                     n for n, kind in entry["inputs"].items() if str(kind).startswith("secret")
                 ],
-                "cancellable": action not in NO_CANCEL_ACTIONS,
+                "cancellable": AdminJobs.may_cancel(action, envelope.get("inputs", {})),
             },
             NodeServe.admin_executable(),
             before_unit=before_unit,

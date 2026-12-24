@@ -3,6 +3,8 @@
 // model's text. An id that does not resolve here gets the unavailable state, not a link or a card.
 import { areas, type Area } from "../english";
 import { inputRisk, type Action, type AdminTransport, type Inputs, type NodeInfo } from "../transport";
+import { askCatalogueFormIsTarget, isModelsCatalogueAction } from "../production";
+import { classify } from "./registrations";
 import { nodeSourceCapability } from "../pages/developer/developer";
 import { byteLength } from "./session";
 import type { AskProposal, AskTarget } from "./port";
@@ -18,7 +20,8 @@ export interface ResolvedTarget {
 const isArea = (value: unknown): value is Area => typeof value === "string" && Object.hasOwn(areas, value);
 
 function controlLabel(transport: AdminTransport, node: NodeInfo, area: Area, control: string): string | undefined {
-  const actions = transport.catalogue(node.id).filter(action => action.area === area);
+  const actions = transport.catalogue(node.id).filter(action => action.area === area
+    && (!action.catalogueForm || askCatalogueFormIsTarget(action)));
   const whole = actions.find(action => action.id === control);
   if (whole) return whole.label;
   for (const action of actions) {
@@ -44,10 +47,14 @@ export function resolveTarget(transport: AdminTransport, target: AskTarget, curr
   // The Developer tools build from the source checkout: a node known to have none has no such place (r7 row 62).
   const developer = target.area === "developer" || (typeof target.control === "string" && /^settings\.developer(\.|$)/.test(target.control));
   if (developer && nodeSourceCapability(transport, node)?.hasSource === false) return null;
+  // The Traces page is there only while the primary has telemetry on.
+  if (target.area === "traces" && transport.telemetry?.() !== true) return null;
   if (target.control === undefined) return { area: target.area, node, place: areas[target.area] };
   const control = target.control;
   if (typeof control !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(control)) return null;
-  const label = controlLabel(transport, node, target.area, control) ?? known?.(target.area, control);
+  const action = target.area === "models" ? classify(control).action : undefined;
+  const liveOnly = action !== undefined && isModelsCatalogueAction(action);
+  const label = controlLabel(transport, node, target.area, control) ?? (liveOnly ? undefined : known?.(target.area, control));
   if (!label) return null;
   return { area: target.area, node, control, place: `${areas[target.area]} → ${label}` };
 }
@@ -143,6 +150,9 @@ export function resolveProposal(transport: AdminTransport, proposal: AskProposal
   const resolved = resolveAction(transport, proposal);
   if (!resolved.ok) return resolved;
   const { node, action } = resolved;
+  if (action.area === "models" && action.catalogueForm && !askCatalogueFormIsTarget(action)) {
+    return { ok: false, reason: "action", node };
+  }
   if (action.risk === "read") return { ok: false, reason: "read", node, action };
   const given = proposal.inputs && typeof proposal.inputs === "object" && !Array.isArray(proposal.inputs) ? proposal.inputs : {};
   const inputs: Inputs = {};

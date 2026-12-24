@@ -1,6 +1,7 @@
 """The Ragon-branded Codex is built from a patched *copy* of the submodule, and is the only Codex the runner uses."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -126,6 +127,14 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
     assert ".map(tokio_tungstenite::Connector::Rustls)" in remote
     assert "/*disable_nagle*/ false,\n            connector," in remote
     assert "connect_async_with_config(" not in remote
+    # Both Noise rendezvous dialers trust the same CA; unset, they dial as before (0052).
+    exec_server = tmp_path / "src" / "codex-rs" / "exec-server" / "src"
+    dialer = (exec_server / "client_transport.rs").read_text(encoding="utf-8")
+    assert "maybe_build_rustls_client_config_with_custom_ca()" in dialer
+    assert "new_with_tls_mode(&http_client_factory, tls_mode)" in dialer
+    executor = (exec_server / "remote.rs").read_text(encoding="utf-8")
+    assert "client_transport::rendezvous_tls_mode()" in executor
+    assert "TungsteniteDefault" not in executor
     assert "codex-http-client = { workspace = true }" in (client / "Cargo.toml").read_text(
         encoding="utf-8"
     )
@@ -258,12 +267,13 @@ def test_the_export_builds_from_the_committed_lockfile(stand_in_codex, tmp_path,
         CodexBrandedBuilder.prepare_source(str(stand_in_codex / "export"))
 
 
-def test_experimental_protocol_snapshot_is_exported_and_keys_the_build(
-    stand_in_codex, tmp_path, monkeypatch
+@pytest.mark.parametrize("name", ["experimental", "stable"])
+def test_a_protocol_snapshot_is_exported_and_keys_the_build(
+    name, stand_in_codex, tmp_path, monkeypatch
 ):
-    snapshot = tmp_path / "app-server-exports-experimental.json.zst"
+    snapshot = tmp_path / f"app-server-exports-{name}.json.zst"
     snapshot.write_bytes(b"snapshot one")
-    monkeypatch.setattr(builder_module, "EXPERIMENTAL_PROTOCOL_EXPORT", snapshot)
+    monkeypatch.setattr(builder_module, f"{name.upper()}_PROTOCOL_EXPORT", snapshot)
     first = CodexBrandedBuilder.build_key()
 
     snapshot.write_bytes(b"snapshot two")
@@ -320,11 +330,54 @@ def _third_party_dependencies(manifest):
             yield spec.get("package", name)
 
 
+def test_shipped_launcher_code_uses_no_codex_crate_that_only_its_tests_depend_on():
+    """A crate under dev-dependencies compiles in the tests and is unknown to the shipped library."""
+    crate = Path(RAGON_CRATE_DIR)
+    data = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+    tables = [data, *data.get("target", {}).values()]
+    shipped = {name.replace("-", "_") for table in tables for name in table.get("dependencies", {})}
+    test_only = {
+        name.replace("-", "_") for table in tables for name in table.get("dev-dependencies", {})
+    } - shipped
+    texts = {path: path.read_text(encoding="utf-8") for path in (crate / "src").rglob("*.rs")}
+    test_modules = {
+        name
+        for text in texts.values()
+        for name in re.findall(r"#\[cfg\(test\)\]\s*(?:pub(?:\(crate\))? )?mod (\w+);", text)
+    }
+    tests_start = re.compile(
+        r"^#\[cfg\((?:test|all\(test\b.*)\)\]\n(?:#\[.*\]\n)*mod \w+ \{", flags=re.M
+    )
+    used = {}
+    for path, text in texts.items():
+        if test_modules & {path.stem, *path.relative_to(crate / "src").parts[:-1]}:
+            continue
+        code = tests_start.split(text)[0]
+        code = re.sub(r"//.*", "", code)
+        for name in re.findall(r"\b(codex_\w+)::", code):
+            if name in test_only:
+                used.setdefault(name, set()).add(path.name)
+    assert not used
+
+
 def test_all_launcher_test_binaries_use_the_private_home_harness():
     crate = Path(RAGON_CRATE_DIR)
     integration = crate / "tests"
     targets = [crate / "src/lib.rs", *integration.glob("*.rs"), *integration.glob("*/main.rs")]
+    # Proofs on the built ragon, which the environment names. The macro would drop that name and turn them
+    # into skips, and two of them are also compiled alone with rustc (scripts/qa/post_build_*.sh), without the
+    # macro crate. Each gives ragon a home of its own instead.
+    own_home = {
+        integration / "no_codex_signin.rs": '.env("HOME", &home)',
+        integration / "airgapped_sandbox_network.rs": '.env("HOME", &home)',
+        integration / "sandbox_workspace_write.rs": '.env("HOME", user_home)',
+    }
+    for proof, sets_home in own_home.items():
+        text = proof.read_text(encoding="utf-8")
+        assert sets_home in text and "env::var" in text and "RAGON_" in text, proof
     for target in targets:
+        if target in own_home:
+            continue
         assert "extern crate ragon_test_home_macros;" in target.read_text(encoding="utf-8"), target
     for folder in (crate / "src", integration):
         for source in folder.rglob("*.rs"):
@@ -536,15 +589,100 @@ def test_the_patches_stay_small():
     # bytes, 0006 removed) on top of 0007's re-pointing (129,686 before it); 132,485 after.
     # Added 1,929 bytes for 0050's default-off direct exec-server feature and guard.
     # A24-F1 explicitly adds 832 bytes to 0042 for the sign-in issuer and verified node id.
+    # 6 bytes more: its reload is awaited (`.await`), without which it never ran (#67).
+    # Tracker #310 adds another 579 bytes to 0042 for the optional replacement password.
     # Keep the allowance specific to 0042 so it gives the rest of the series no extra room.
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
-    assert sign_in_growth <= 832
+    assert sign_in_growth <= 1_417
+    # #878: 0049 also keeps both cloud task loggers' file under CODEX_HOME, out of the user's checkout.
+    log_growth = max(0, sizes["0049-ragon-cloud-tasks-primary-host.patch"] - 3_345)
+    assert log_growth <= 714
     # BU25 adds only a terminal history hook. Its implementation and tests are in ragon-rs.
     assert sizes.pop("0050-browser-history.patch", 0) <= 857
     # 0051 is the default-off direct exec-server feature and its guard.
     assert sizes.pop("0051-direct-remote-sessions.patch", 0) <= 1_929
-    assert sum(sizes.values()) - sign_in_growth < 132_500
+    # 0052 (the Noise rendezvous dialers trust CODEX_CA_CERTIFICATE, 3,020 bytes) has its own
+    # allowance, so it gives the rest of the series no extra room.
+    assert sizes.pop("0052-rendezvous-ca-certificate.patch") <= 3_020
+    # #891 alone (owner, 2026-12-22): the shared realtime hook is allowed past the cap by its
+    # size, 5,699 bytes. No other patch can use these bytes.
+    assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
+    # #885 alone (owner, 2026-12-22): the shared local daemon goes past the cap by its size.
+    assert sizes.pop("0053-ragon-implicit-daemon.patch") <= 5_216
+    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
+    assert sizes.pop("0056-turn-trace.patch") <= 1_337
+    # 0054 keeps a cloud attempt's number when an earlier attempt has no patch.
+    assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_290
+    # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
+    # has its own allowance, so it gives the rest of the series no extra room.
+    assert sizes.pop("0057-fork-in-thread-list.patch") <= 4_074
+    # Tracker #389: 0058 withholds the managed network proxy from every command started while
+    # air-gapped (shell snapshot, sandbox transform, Linux helper, Windows elevated sandbox and
+    # `codex sandbox`). Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0058-airgapped-managed-network.patch") <= 10_001
+    # 0059 hands ragon-rs/queue the wait for a model request (1,129 bytes; #1112). Its allowance
+    # is its own size and gives the rest no extra room.
+    assert sizes.pop("0059-queue-place.patch") <= 1_129
+    # Tracker #1323: 0060 starts the launcher's own Windows hooks without PowerShell. Its allowance
+    # is its own size and gives the rest no extra room.
+    assert sizes.pop("0060-hooks-without-shell.patch") <= 1_762
+    # Tracker #1356: 0061 lets the launcher send Windows PowerShell to a hook's folder when its name
+    # has brackets. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0061-hooks-in-bracket-folders.patch") <= 939
+    # Tracker #1260: 0063 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
+    # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
+    assert sizes.pop("0063-node-silence-in-transcript.patch") <= 397
+    assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
+
+
+# A Rust source naming a file by include_str!, include_bytes! or CARGO_MANIFEST_DIR plus a path.
+NAMED_FILE = re.compile(
+    r'include_(?:str|bytes)!\s*\(\s*"(?P<beside>[^"]+)"'
+    r'|CARGO_MANIFEST_DIR"\s*\)[^;"]{0,60}"/?(?P<crate>\.\./[^"]*)"'
+)
+# These two look for a file of the checkout and pass without it.
+SKIP_IN_THE_EXPORT = {"ragon-rs/desk/src/folder.rs", "ragon-rs/log/tests/telemetry.rs"}
+
+
+def _files_missing_from_the_export(repo: Path) -> list[str]:
+    exported = (repo / "ragon-rs", repo / "contracts" / "ragon-rs-automations" / "v1")
+    missing = []
+    for source in sorted((repo / "ragon-rs").rglob("*.rs")):
+        name = source.relative_to(repo).as_posix()
+        if "target" in source.parts or not source.is_file() or name in SKIP_IN_THE_EXPORT:
+            continue
+        crate = next(folder for folder in source.parents if (folder / "Cargo.toml").is_file())
+        for match in NAMED_FILE.finditer(source.read_text(encoding="utf-8")):
+            base = source.parent if match["beside"] else crate
+            path = (base / (match["beside"] or match["crate"])).resolve()
+            # A name that is no file here is one of Codex's own sources, beside the crates there.
+            if path.is_file() and not any(path.is_relative_to(root) for root in exported):
+                missing.append(f"{name}: {match['beside'] or match['crate']}")
+    return missing
+
+
+def test_no_crate_reads_a_file_that_the_export_leaves_out(tmp_path):
+    # The release runs the crates' tests in the export, which holds ragon-rs and one contract. A test
+    # reading another file of the repository passes in a checkout and stops the release (#354, #1259).
+    assert _files_missing_from_the_export(Path(builder_module.REPO_ROOT).resolve()) == []
+
+    crate = tmp_path / "ragon-rs" / "one"
+    (crate / "tests").mkdir(parents=True)
+    (crate / "Cargo.toml").touch()
+    for name in ("tests/data/a.json", "ragon-rs/vectors/b.json", "docs/c.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    (crate / "tests" / "a.rs").write_text(
+        'let a = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/data/a.json");\n'
+        'let b = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vectors/b.json");\n'
+        'let c = include_str!("../../../docs/c.md");\n'
+        'let d = include_str!("../../../tui/src/lib.rs");\n'
+    )
+    assert _files_missing_from_the_export(tmp_path) == [
+        "ragon-rs/one/tests/a.rs: ../../tests/data/a.json",
+        "ragon-rs/one/tests/a.rs: ../../../docs/c.md",
+    ]
 
 
 def test_remote_control_is_shown_and_its_host_check_takes_only_the_pinned_primary():
@@ -559,10 +697,13 @@ def test_remote_control_is_shown_and_its_host_check_takes_only_the_pinned_primar
         line for line in text.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")
     ]
     assert not any("hide" in line for line in changed)
-    assert [line for line in changed if not line.lstrip("+ ").startswith("//")] == [
+    assert (
         '+        "https" if std::env::var("RAGON_PRIMARY_HOST").ok().as_deref()'
         " == remote_control_url.host_str() => {}"
-    ]
+    ) in changed
+    assert '+    if std::env::var_os("RAGON_DESKTOP_REMOTE").is_some() {' in changed
+    assert "+        if is_allowed_remote_control_chatgpt_host(&host) {" in changed
+    assert '+        remote_control_url.set_path("/backend-api/desktop/");' in changed
     auth = Path(RAGON_CRATE_DIR, "src", "auth", "mod.rs").read_text()
     assert 'pub const PRIMARY_HOST_ENV: &str = "RAGON_PRIMARY_HOST";' in auth
 
@@ -846,11 +987,14 @@ def test_the_build_compiles_the_exported_copy_not_the_submodule(tmp_path):
 def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -868,11 +1012,14 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
 def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -890,11 +1037,14 @@ def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, mo
 def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -912,11 +1062,14 @@ def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path
 def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -941,11 +1094,14 @@ def test_the_delegate_binary_is_installed_beside_ragon_and_linked_onto_path():
 def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1354,6 +1510,25 @@ def test_a_windows_checkout_keeps_the_patches_and_shell_scripts_as_lf():
     )
     assert "*.patch -text" in rules
     assert "*.sh text eol=lf" in rules
+
+
+def test_a_windows_checkout_keeps_the_bytes_of_the_signed_file(tmp_path):
+    """The signatures of the Signal bridge's tests are over the committed bytes (tracker #1341)."""
+    repo = Path(__file__).resolve().parent.parent
+    signed = "ragon-rs/signal/testdata/payload.txt"
+    for name in (".gitattributes", signed):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes((repo / name).read_bytes())
+
+    def git(*args):
+        # core.autocrlf=true is the default of Git for Windows.
+        subprocess.run(["git", "-c", "core.autocrlf=true", *args], cwd=tmp_path, check=True)
+
+    git("init", "--quiet")
+    git("add", ".")
+    (tmp_path / signed).unlink()
+    git("checkout-index", "--all")
+    assert (tmp_path / signed).read_bytes() == (repo / signed).read_bytes()
 
 
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
@@ -1886,11 +2061,14 @@ def test_the_build_key_changes_when_a_launcher_file_is_renamed(tmp_path, monkeyp
 def _installed_ragon(tmp_path, monkeypatch, key="k"):
     """`ragon` and its code-mode host installed under a stamp for `key`, nothing else required."""
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: key))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -2131,6 +2309,7 @@ def _codex_build(tmp_path, monkeypatch, **steps):
     result = {**defaults, **steps}
     monkeypatch.setattr(builder_module, "BUILD_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path / "install"))
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", True)

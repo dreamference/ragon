@@ -156,3 +156,11 @@ def test_cli_check_reports_the_pinned_tarball_and_refuses_a_tampered_one(staged_
     tarball.write_bytes(tarball.read_bytes() + b"x")
     with pytest.raises(SystemExit, match="the pin is"):
         stage.main(["--pin", str(pin_path), "check", str(tarball)])
+
+
+def test_a_missing_subcommand_or_pin_is_refused(tmp_path):
+    with pytest.raises(SystemExit) as no_cmd:
+        stage.main([])
+    assert no_cmd.value.code == 2
+    with pytest.raises((SystemExit, FileNotFoundError)):
+        stage.main(["--pin", str(tmp_path / "none.json"), "decide", "--version", VERSION])

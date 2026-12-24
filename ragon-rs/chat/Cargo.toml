@@ -22,7 +22,11 @@ rand = "0.9"
 tempfile = "3"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 md-5 = "0.10"
+png = "0.18"
+qrcodegen = "1.8"
 ragon-airgapped = { path = "../airgapped" }
+# One trace per accepted message, behind `[features] telemetry`.
+ragon-log = { path = "../log" }
 ragon-node-locator = { path = "../node-locator" }
 ragon-web-server = { path = "../web" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
@@ -38,9 +42,18 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 libc = "0.2.182"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console"] }
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
+ragon-signal = { path = "../signal" }
 tokio = { version = "1", features = ["test-util"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }

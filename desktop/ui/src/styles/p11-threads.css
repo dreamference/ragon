@@ -2,7 +2,7 @@
 .thread-row.unread .thread-label { font-weight: 600; color: var(--text); }
 /* Several threads chosen at once (DESKTOP §16 B36): the rows marked, a bar over the list. */
 .thread-row.chosen { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
-.selection-bar { display: flex; align-items: center; gap: 4px; margin: 6px 8px 2px; padding: 4px 4px 4px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); font-size: 12.5px; }
+.selection-bar { display: flex; align-items: center; gap: 4px; margin: 6px 8px 2px; padding: 4px 4px 4px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); font-size: 12px; }
 .selection-bar > button, .selection-bar .menu-anchor > button { padding: 3px 8px; }
 .selection-count { flex: 1; font-weight: 600; white-space: nowrap; }
 .menu > button.danger-item { color: var(--danger); }
@@ -11,27 +11,26 @@
 .stop-mark { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--muted); box-sizing: border-box; flex: none; margin: 0 6px; }
 .stop-mark.paused { background: var(--muted); }
 .thread-paused { color: var(--muted); margin: 8px 0; }
-.attention { flex: none; min-width: 16px; height: 16px; border-radius: var(--radius-pill); background: var(--danger); color: var(--on-danger); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; margin: 0 4px; }
+.attention { flex: none; min-width: 16px; height: 16px; border-radius: var(--radius-pill); background: var(--danger); color: var(--on-danger); font-size: 12px; font-weight: 600; line-height: 16px; text-align: center; margin: 0 4px; }
 .project.recents h2 { cursor: pointer; }
 .project-action.on { opacity: 1; color: var(--accent-text); }
 .row-actions .menu, .thread-row > .menu { right: 0; top: calc(100% + 2px); }
 /* The selected row shows no Pin and Archive (APP_UI_MATCH R27). */
 .thread-row.selected .row-actions, .thread-row.selected:hover .row-actions, .thread-row.selected:focus-within .row-actions { display: none; }
-.thread-row.selected:hover .age, .thread-row.selected:focus-within .age { display: inline; }
 .find-bar { display: flex; align-items: center; gap: 6px; margin: 4px auto 0; padding: 4px 8px; width: min(var(--column), calc(100% - 32px)); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow); }
 .find-bar input { flex: 1; border: none; background: none; }
 .find-bar input:focus-visible { box-shadow: none; }
 .find-count { color: var(--muted); font-size: 12px; min-width: 56px; text-align: right; }
-::highlight(find) { background-color: var(--accent-soft); }
+::highlight(find) { background-color: var(--accent-soft); color: var(--text); }
 ::highlight(find-current) { background-color: var(--accent); color: var(--on-accent); }
 .work.popout .bar .sidebar-toggle, .work.popout .bar .nav-button { display: none; }
 
 .ask-empty { max-width: 520px; margin: 14vh auto 0; text-align: center; }
-.ask-empty .mark { display: block; margin: 0 auto 18px; }
-.ask-empty h1 { color: var(--text); font-size: 24px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 10px; }
-.ask-empty p { line-height: 1.6; }
+.ask-empty .mark { display: block; margin: 0 auto 24px; }
+.ask-empty h1 { color: var(--text); font-size: 28px; font-weight: 400; line-height: 33.6px; letter-spacing: normal; margin: 0 0 10px; }
+.ask-empty p { line-height: 1.54; }
 
 .startup { max-width: var(--column); margin: 60px auto; padding: 0 24px; }
-.startup h1 { font-size: 22px; font-weight: 600; }
+.startup h1 { font-size: 24px; font-weight: 600; }
 .startup .log { background: var(--code-bg); border: 1px solid var(--line); padding: 12px; border-radius: var(--radius-md); max-height: 50vh; overflow: auto; }
 

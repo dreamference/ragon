@@ -1,6 +1,6 @@
 # Codex's log store, `logs_2.sqlite`
 
-An audit (LOGGING §13 P7) of the SQLite log store that Codex keeps in `CODEX_HOME`, which for `ragon` is `~/.ragon/logs_2.sqlite`: what it stores, for how long, and whether a secret reaches it. It covers `ragon` 0.9.1, built on the pinned `rust-v0.158.0`. Re-run it after a Codex bump (see "Method" below).
+An audit (LOGGING §13 P7) of the SQLite log store that Codex keeps in `CODEX_HOME`, which for `ragon` is `~/.ragon/logs_2.sqlite`: what it stores, for how long, and whether a secret reaches it. It covers `ragon` 0.9.1 and 0.9.12, both built on the pinned `rust-v0.158.0`. Re-run it after a Codex bump (see "Method" below).
 
 ## What writes it
 
@@ -28,42 +28,50 @@ As a result, full HTTP request and response bodies and per-chunk SSE events stay
 
 The file is created with the umask (0644 here); `~/.ragon` itself is 0700.
 
-## What reaches it
+## What a row keeps
 
-**Two leaks, both fixed by patch `0037`:**
+A row has its time, level, target, module, file and line, thread and process, which name the message in the source. Of the event and of the spans around it, patch `0037` keeps only:
 
-1. **Every submission's payload.** `codex_core::session::handlers` logged `debug!(?sub, "Submission")` for every operation except elicitation answers. That Debug-prints the whole operation into the store:
-   - the user's prompt text and image references;
-   - `!` shell commands and dynamic tool responses;
-   - answers to user-input requests;
-   - review requests and inter-agent messages;
-   - realtime audio and text.
+- **numbers and booleans;**
+- **identifiers:** the fields listed in `IDENTIFIERS` in `ragon-rs/src/codex_log_rows.rs` (`thread_id`, `turn_id`, `call_id`, `tool_name`, `server_name`, `model`, `operation` and others like them), when the value has the form of an identifier and at most 128 characters;
+- **the messages listed in `MESSAGES`,** which hold no value.
 
-   A secret pasted into a prompt therefore landed in the store.
-2. **The model's reply, in the TUI.** `codex_tui::markdown_stream` traces every streamed delta (`push_delta: "…"`) and the finished message at TRACE. The reply is split across rows, so a scan of single rows misses a secret the reply repeats. A model that echoes a file's content (a token read with `cat`) puts it in the store this way.
+Of every other field and message it keeps the size: `message=[60 bytes]`. A field that a later Codex adds is therefore a size until somebody reads its source and lists it.
 
-**What does not reach it:**
+There is no switch for this. The text of turns has its own store, `ragon content-debug` (OBSERVABILITY §2.4), which is off until the user turns it on.
 
-- **Tool calls** are logged by name, call id and duration only, not by arguments or output. A file's content read by a tool reached the store only through the reply (leak 2). The app-server runs, scanned with the reply split-aware as below, stored nothing of it.
-- **The environment** never appeared. A variable set for the session did not appear in the store under the default filter or with `RUST_LOG=trace`.
-- **Auth** is logged as presence flags (`feedback_tags`), not as values. A real store had no line naming an account or an email address.
-- **HTTP** logs URLs and response headers at DEBUG; the bodies are capped as above.
-- **Cwd and paths** are stored: the working directory, home-relative paths and the sandbox policy appear in the feedback tags and span fields. That is expected for a diagnostic store; it is private and stays in `~/.ragon`.
+## What used to reach it
 
-**The other stores in `~/.ragon` hold the conversation by design and are not logs:** the rollout files under `sessions/`, `state_5.sqlite`, `thread_history_1.sqlite` and the TUI's `history.jsonl`. This audit leaves them alone.
+The first audit (0.9.1) found two leaks, the submission's payload and the reply in `codex_tui::markdown_stream`. `0037` closed both at their source: the Submission line logs the id and the operation's kind, and `default_filter()` caps `codex_tui::markdown_stream` at DEBUG.
+
+The second audit (0.9.12) went through the log calls of the same Codex that pass `default_filter()` and found more text, which the rule above now replaces by its size:
+
+| Where | What it logged |
+|---|---|
+| `codex_core::spawn` (TRACE) | the arguments and the environment of each child process |
+| the app-server's process and command execution (DEBUG) | the command |
+| `codex_app_server::outgoing_message` (INFO) | responses and notifications to the client, with their content |
+| realtime (DEBUG, TRACE) | the text sent, and payloads of the connection |
+| `codex_core::event_mapping` (WARN) | an output text found in a user message |
+| MCP clients (INFO and up) | what a server writes to stderr and its log messages |
+| Code Mode and the exec-server | the stderr of the host |
+| the rollout reader | a line of a session that is not valid JSON |
+| `apply_patch` and tools (ERROR, WARN) | error texts, with file content, paths and commands in them |
+| feedback tags and spans | the working directory and other paths |
+
+Capping targets one by one would have to be repeated for every new event, and would lose the rows. The rule keeps the rows and fails closed.
+
+**What this costs:** the message of an error is no longer in the store. Its row still names the file and line and has the ids and numbers. `ragon-admin logs mcp` works as before: it needs the server's name and the listed messages.
+
+**The other stores in `~/.ragon` hold the conversation by design and are not logs:** the rollout files under `sessions/`, `state_5.sqlite`, `thread_history_1.sqlite` and the TUI's `history.jsonl`.
 
 ## The patch
 
-`codex-patches/0037-submission-log-without-payload.patch` makes two changes:
+`codex-patches/0037-submission-log-without-payload.patch` has one hook in `log_db.rs`, which takes the formatter of rows from `ragon-rs/src/codex_log_rows.rs`, and the two changes of the first audit. Codex's own unit tests of the store read back the texts they log, so in `cfg(test)` of `codex-state` the file gives them Codex's formatter. `ragon-rs/tests/codex_log_store.rs` tests the product's: it opens the real store with the real filter, logs a sentinel at the places of the table and looks for it in every row and every byte of the files.
 
-- **handlers.rs:** the Submission line logs only the submission id and the operation kind, for every operation, as upstream already did for elicitations.
-- **log_db.rs:** `default_filter()` caps `codex_tui::markdown_stream` at DEBUG, as upstream already caps the other streaming targets. The DEBUG line that gives the reply's lengths stays; the text goes.
+Subscribers on stderr (`RUST_LOG=trace`) still see text, as documented in LOGGING §2.3.
 
-**Checked with the patched build:** the TUI and app-server canaries, run again with the binary that `ragon-admin codex test` builds from the patched tree, left no canary in the store. The Submission row held only the id and `operation="turn_input"`, and no `codex_tui::markdown_stream` row was written at TRACE. This held even though the TUI's reply quoted the file's token on screen.
-
-Explicit TRACE subscribers on stderr (`RUST_LOG=trace`) still see reply text, as documented in LOGGING §2.3.
-
-**The patch does not scrub existing stores.** Rows already written go when the startup maintenance next runs, 10 days after they were written, and their text can survive in free pages after that. To clear an old store, delete `~/.ragon/logs_2.sqlite*` while no `ragon` process runs; Codex recreates it.
+**The patch does not scrub existing stores.** Rows an older version wrote go when the startup maintenance next runs, 10 days after they were written, and their text can survive in free pages after that. They leave the machine by no way Ragon has: a support bundle takes no database, and the logs page of the Admin and `ragon-admin logs mcp` show only server names and the listed states. To clear an old store, delete `~/.ragon/logs_2.sqlite*` while no `ragon` process runs; Codex recreates it.
 
 ## Method
 
@@ -77,11 +85,4 @@ These canary runs, each in a temporary `CODEX_HOME` against the local model serv
 
 **Not exercised:** the desktop app's renderer (it uses the same app-server) and MCP servers that log their own arguments. MCP targets are capped at INFO.
 
-## Notes for the spec
-
-Two lines in `specs/DREAMFERENCE_LOGGING.md` predate this audit and should follow it the next time the spec is edited:
-
-- §2.3 (Codex's TRACE store);
-- the line that calls the store's tool payloads "unaudited".
-
-O8 kept upstream's filter and retention. The patch adds one target cap to that filter, in upstream's own style, and changes no retention; the owner was asked whether to keep the cap.
+**0.9.12, with the rule of "What a row keeps":** the app-server ran one turn against a scripted model on loopback, with tokens in the prompt, in the command the model called, in the file it read and in the environment. The store got 103 rows, with the Submission row among them, and no token was in a row, the WAL or the shared-memory file; with `ragon content-debug on` too, where only that turn's record and the conversation's own stores held them. The TUI was not run again; it opens the same store with the same layer.

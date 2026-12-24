@@ -8,7 +8,7 @@
 // thread's latest messages (tonight.ts). Since DESKTOP §16 B41: each finished run is unread until it is
 // opened, with Mark all as read (nightinbox.ts), and the archive is searched (NightArchive.tsx).
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 
 import * as bridge from "./bridge";
 import { type Cadence, cadenceWords, toggleDay, WEEKDAYS } from "./cadence";
@@ -18,7 +18,11 @@ import { NIGHT_TEMPLATES, type NightTemplate } from "./nighttemplates";
 import { NightArchive } from "./NightArchive";
 import { INBOX_STATUSES, isUnread, unreadRuns } from "./nightinbox";
 import { NightRunDetails } from "./NightRunDetails";
+import { PageSide, PageSideEntry } from "./PageSide";
+import { nightTimerChip, timerWords } from "./nighttimer";
 import { withThreadContext } from "./tonight";
+
+export { timerWords };
 
 /** Statuses of a task that has run (the runner's words, ragon-rs/src/night.rs), as the inbox lists them (nightinbox.ts). */
 export const FINISHED = INBOX_STATUSES;
@@ -31,11 +35,17 @@ export function unseen(tasks: bridge.NightTask[], seen: string | null, read: rea
 /** The attempt counts the Queue form offers (`--best-of`); the launcher takes any count of 1 or more. */
 export const BEST_OF = [1, 2, 3, 4, 5];
 
-/** Whether Night Shift runs by itself, in words, for the top of Scheduled. */
-export function timerWords(status: { timer: "on" | "off" | "unsupported"; window: string | null }): string {
-  if (status.timer === "on") return status.window ? `Night Shift is on: it works through the queue every night, ${status.window}.` : "Night Shift is on: it works through the queue every night.";
-  if (status.timer === "off") return "Night Shift is off: queued tasks wait until Run now, or until it is turned on with ragon-admin night enable.";
-  return "Night Shift has no timer on this computer: queued tasks run on Run now, or on the node that takes them.";
+/** The page's picture: a clock at ten past ten in colours of its own. */
+function ClockFace() {
+  return (
+    <svg className="clock-face" width={54} height={54} viewBox="0 0 54 54" fill="none" strokeLinecap="round">
+      <circle className="clock-rim" cx="27" cy="27" r="25" />
+      <circle className="clock-dial" cx="27" cy="27" r="19.5" />
+      <path className="clock-marks" d="M27 11v2.5M43 27h-2.5M27 43v-2.5M11 27h2.5" strokeWidth="2" />
+      <path className="clock-hands" d="M19 20.5 27 27l9-6.5" strokeWidth="3" strokeLinejoin="round" />
+      <circle className="clock-pin" cx="27" cy="27" r="2.2" />
+    </svg>
+  );
 }
 
 export function ScheduledView(props: {
@@ -52,6 +62,10 @@ export function ScheduledView(props: {
   openRun?: string | null;
   /** DESKTOP §16 B40: a task queued for tonight with the thread's context, and what `ragon night add` said: the thread keeps it as a card. */
   onQueued?: (said: string) => void;
+  /** The app's place for this page's own sidebar (PageSide.tsx). */
+  sidebar?: HTMLElement | null;
+  /** The automations (AutomationsPanel.tsx), with `[features] scheduled_view` on. */
+  automations?: ReactNode;
 }) {
   const { notice } = props;
   const [data, setData] = useState<{ tasks: bridge.NightTask[]; reports: { name: string; modified: number }[] } | null>(null);
@@ -91,6 +105,8 @@ export function ScheduledView(props: {
   const waiting = data?.tasks.filter((entry) => !FINISHED.includes(entry.status)) ?? [];
   const name = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
   const unread = finished.filter((entry) => isUnread(entry, props.seen, props.read ?? [])).length;
+  /** Which of the upcoming tasks the sidebar lists. */
+  const [shownTasks, setShownTasks] = useState<"all" | "queued" | "repeating">("all");
   const openThread = props.onOpenThread ? (threadId: string) => { props.onClose(); props.onOpenThread?.(threadId); } : undefined;
 
   const create = () => {
@@ -164,11 +180,11 @@ export function ScheduledView(props: {
             </label>
             {repeat === "once" ? (
               <>
-                <label className="schedule-row"><span>On a node</span>
-                  <input value={node} placeholder="optional" aria-label="Node" title="Hand the task to another node, by the name ragon node list shows; it works it once" onChange={(event) => setNode(event.target.value)} />
+                <label className="schedule-row"><span>Primary</span>
+                  <input value={node} placeholder="optional" aria-label="Primary" title="On a computer with no Night Shift of its own: the primary that runs the task, by the name ragon node list shows; it works it once" onChange={(event) => setNode(event.target.value)} />
                 </label>
                 <label className="schedule-row"><span>Attempts</span>
-                  <select value={bestOf ?? ""} aria-label="Attempts" disabled={!!node.trim()} title={node.trim() ? "A node works a task sent to it once" : "How many attempts Night Shift makes; it keeps the best"} onChange={(event) => setBestOf(event.target.value ? Number(event.target.value) : null)}>
+                  <select value={bestOf ?? ""} aria-label="Attempts" disabled={!!node.trim()} title={node.trim() ? "The primary works a task sent to it once" : "How many attempts Night Shift makes; it keeps the best"} onChange={(event) => setBestOf(event.target.value ? Number(event.target.value) : null)}>
                     <option value="">As set</option>
                     {BEST_OF.map((count) => <option key={count} value={count}>{count === 1 ? "1 attempt" : `Best of ${count}`}</option>)}
                   </select>
@@ -188,24 +204,54 @@ export function ScheduledView(props: {
     </div>
   );
 
+  /** What is still to run, as the sidebar lists it: tonight's queue, then what repeats. */
+  const upcoming = [
+    ...waiting.map((entry) => ({ id: entry.id, task: entry.task, line: `${name(entry.repo)} · ${entry.on ? `on ${entry.on}` : entry.status}`, repeats: false })),
+    ...(repeating ?? []).map((entry) => ({ id: entry.id, task: entry.task, line: `${name(entry.repo)} · ${cadenceWords(entry)}`, repeats: true })),
+  ];
+
+  const runNowTitle = `Starts the queue at once, if the machine is free.${status ? ` ${timerWords(status)}` : ""}`;
+  const runNow = () => void bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice);
+  const listed = upcoming.filter((entry) => shownTasks === "all" || entry.repeats === (shownTasks === "repeating"));
+
   return (
     <>
+      <PageSide host={props.sidebar} title="Scheduled">
+        <button className="nav-row" onClick={() => compose()}><Icon name="plus" />New task</button>
+        <button className="nav-row" title={runNowTitle} onClick={runNow}><Icon name="moon" />Run now</button>
+        <div className="page-side-head">
+          <h3 className="section-label">Upcoming</h3>
+          <select aria-label="Filter upcoming tasks" value={shownTasks} onChange={(event) => setShownTasks(event.target.value as typeof shownTasks)}>
+            <option value="all">All</option>
+            <option value="queued">Queued</option>
+            <option value="repeating">Repeating</option>
+          </select>
+        </div>
+        {data !== null && repeating !== null && listed.length === 0 ? <p className="empty no-projects">{upcoming.length === 0 ? "Nothing is queued" : "No task of this kind"}</p> : null}
+        {listed.map((entry) => (
+          <PageSideEntry key={`${entry.repeats}-${entry.id}`} icon={entry.repeats ? "refresh" : "clock"} name={entry.task.split("\n")[0]} line={entry.line}
+            onClick={() => document.getElementById(`night-row-${entry.id}`)?.scrollIntoView({ block: "center" })} />
+        ))}
+      </PageSide>
       <section className="page scheduled-page" aria-label="Scheduled">
+        {/* Shown only where there is no rail to leave by: a popped-out chat and a narrow window. */}
         <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
         <div className="page-hero">
-          <span className="page-hero-icon" aria-hidden="true"><Icon name="clock" size={36} strokeWidth={1.5} /></span>
+          <span className="page-hero-icon" aria-hidden="true"><ClockFace /></span>
           <h2>Schedule a task</h2>
-          <p>Night Shift works through your tasks at night, each in its own worktree and branch; nothing is merged or pushed.</p>
+          <p title="Each task has its own worktree and branch; nothing is merged or pushed.">Night Shift works through your tasks at night.</p>
           <div className="page-hero-actions">
-            <button className="pill primary" onClick={() => compose()}>New task</button>
-            <button className="pill" title="Starts the queue at once, if the machine is free" onClick={() => bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice)}>Run now</button>
+            <button className="pill" onClick={() => compose()}>New task</button>
+            <button className="pill" title={runNowTitle} onClick={runNow}>Run now</button>
           </div>
-          {status ? <p className={`night-timer ${status.timer}`} role="status">{timerWords(status)}</p> : null}
+          {/* Only a timer that will not start the queue is worth a line here; Run now's tooltip has the words for one that will. */}
+          {status && status.timer !== "on" ? (() => { const chip = nightTimerChip(status); return <p className={chip.className} role="status">{chip.text}</p>; })() : null}
         </div>
+        {props.automations}
         <div className="template-grid" role="list" aria-label="Templates">
           {NIGHT_TEMPLATES.map((entry) => (
             <button key={entry.id} role="listitem" className="template-card" onClick={() => compose(entry)}>
-              <span className="template-icon" aria-hidden="true"><Icon name={entry.icon} size={20} /></span>
+              <span className={`template-icon template-${entry.icon}`} aria-hidden="true"><Icon name={entry.icon} size={36} /></span>
               <span className="template-title">{entry.title}</span>
               <span className="template-text">{entry.description}</span>
             </button>
@@ -245,7 +291,7 @@ export function ScheduledView(props: {
           <table className="shortcut-table">
             <tbody>
               {repeating.map((entry) => (
-                <tr key={entry.id}>
+                <tr key={entry.id} id={`night-row-${entry.id}`}>
                   <td>{entry.task.split("\n")[0]}{entry.test ? <span className="planned-note"> · test: {entry.test}</span> : null}</td>
                   <td className="planned-note">{name(entry.repo)} · {cadenceWords(entry)}{entry.lastQueued ? ` · last queued ${entry.lastQueued}` : ""}{entry.lastError ? ` · not queued: ${entry.lastError}` : ""}</td>
                   <td className="shortcut-actions"><button className="link-button" onClick={() => bridge.night.dropRepeating(entry.id).then(load).catch(notice)}>Stop</button></td>
@@ -259,7 +305,7 @@ export function ScheduledView(props: {
           <table className="shortcut-table">
             <tbody>
               {waiting.map((entry) => (
-                <tr key={entry.id}>
+                <tr key={entry.id} id={`night-row-${entry.id}`}>
                   <td>{entry.task}{entry.test ? <span className="planned-note"> · test: {entry.test}</span> : null}</td>
                   <td className="planned-note">{name(entry.repo)}{entry.on ? ` · on ${entry.on}` : ""}</td>
                   <td><span className={`night-status ${entry.status}`}>{entry.status}</span></td>

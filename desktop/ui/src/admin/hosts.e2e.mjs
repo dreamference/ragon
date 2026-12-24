@@ -2,7 +2,7 @@
 // Electron development dependencies installed. Only the renderer runs.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -96,6 +96,8 @@ async function answerWeb(fixture, request) {
   // The Jobs dialog polls one job after its test has finished; the fixture knows no such job, and an
   // assertion thrown here would surface after the test ended (Node 22 fails the whole file for it).
   if (request.method() === "GET" && /^\/nodes\/[^/]+\/operations(\/[^/]+)?$/.test(path)) return refused(404, "not_found");
+  // The fixture's primary has pairing off (tracker #369): no such page, and Nodes shows no queue.
+  if (request.method() === "GET" && /^\/nodes\/[^/]+\/pairing-requests$/.test(path)) return refused(404, "unknown_url");
   const { ADMIN_ROUTES } = await server.ssrLoadModule("/src/admin/generated/routes.ts");
   const node = decodeURIComponent(path.split("/")[2]);
   const [action, route] = Object.entries(ADMIN_ROUTES).find(([, found]) => found.binding === "catalogue"
@@ -203,8 +205,8 @@ for (const host of ["web", "electron"]) {
       await dialog.getByText("Stop the model server on port 9000 on Primary. Running sessions will end.").waitFor();
       await dialog.getByText("Your connection to Primary will drop. The page reconnects when it is back.").waitFor();
       const box = await dialog.boundingBox();
-      assert.equal(box.width, 390);
-      assert.equal(box.height, 800);
+      assert.equal(Math.round(box.width), 390);
+      assert.equal(Math.round(box.height), 800);
       await dialog.getByRole("button", { name: "Stop server on Primary" }).click();
       await dialog.getByText("Stopping the sample server.").waitFor();
       await button("Cancel job").click();
@@ -216,14 +218,11 @@ for (const host of ["web", "electron"]) {
       await button("Areas").click();
       await link("Server").click();
       await page.getByText("sample-member", { exact: true }).waitFor();
-      for (const verb of ["Start", "Restart"]) {
-        await button(`${verb} server`).click();
-        await dialog.getByText(verb === "Start" ? "Start the model server on Member with its configured options."
-          : "Restart the model server on Member with its configured options. Running sessions will end.").waitFor();
-        await dialog.getByRole("button", { name: `${verb} server on Member`, exact: true }).click();
-      }
-      await page.getByText("The host safety check refused to load the model.").nth(1).waitFor();
-      assert.equal(await page.getByText("The host safety check refused to load the model.").count(), 2);
+      // The web server refuses `server.start` (tracker #1164): the page shows what to type on the node, and no button.
+      await page.getByText(/^ragon-admin server start( --port \d+)?$/).waitFor();
+      await page.getByText(/^ragon-admin server stop( --port \d+)? && ragon-admin server start( --port \d+)?$/).waitFor();
+      assert.equal(await page.getByText("The web server cannot do this. Type the command in a terminal on Member.").count(), 2);
+      for (const verb of ["Start", "Restart"]) assert.equal(await button(`${verb} server`).count(), 0);
       assert.equal(await dialog.count(), 0);
       await button("Areas").click();
       await link("Jobs").click();
@@ -458,9 +457,13 @@ for (const host of ["web", "electron"]) {
       await page.getByText("member-holder", { exact: true }).waitFor();
       await page.getByText("256 of 1,024 pages free", { exact: true }).waitFor();
       await page.getByText("Server ran out of memory", { exact: true }).waitFor();
-      for (const label of ["Start server", "Stop server", "Restart server"]) {
-        assert.equal(await page.getByRole("button", { name: label, exact: true }).isEnabled(), false);
+      assert.equal(await page.getByRole("button", { name: "Stop server", exact: true }).isEnabled(), false);
+      // The web server refuses `server.start` (tracker #1164): the page shows what to type on the node instead.
+      for (const label of ["Start server", "Restart server"]) {
+        assert.equal(await page.getByRole("button", { name: label, exact: true }).count(), 0);
+        await page.getByRole("button", { name: `Copy ${label}`, exact: true }).waitFor();
       }
+      await page.getByText("ragon-admin server start --port 8001", { exact: true }).waitFor();
       await target.selectOption(PRIMARY);
       await page.getByText("primary-holder", { exact: true }).waitFor();
       await page.getByText(/Server restarted/).waitFor();
@@ -2348,7 +2351,9 @@ for (const host of ["web", "electron"]) {
       assert.equal(await button("Start Google service").isDisabled(), true);
       assert.equal(await button("Set up code index tools").isDisabled(), true);
       assert.equal(await button("Set up local file index").isDisabled(), true);
-      assert.equal(await button("Install desktop prerequisites").isDisabled(), true);
+      // The web server refuses `desktop.install` (tracker #1164): the card shows what to type on the node.
+      assert.equal(await button("Install desktop prerequisites").count(), 0);
+      await page.getByText("ragon-admin desktop install", { exact: true }).waitFor();
       await page.getByText("This node is air-gapped.").first().waitFor();
 
       // Local non-Net sidecar (`voice.start`) still starts a job while air-gapped.
@@ -2973,6 +2978,75 @@ for (const host of ["web", "electron"]) {
     }
   });
 }
+
+test("Usage export downloads the report the page shows (tracker 714)", async () => {
+  const context = await browser.newContext({ bypassCSP: true, acceptDownloads: true });
+  const page = await context.newPage();
+  page.setDefaultTimeout(25000);
+  const origin = new URL(server.resolvedUrls.local[0]).origin;
+  const rows = [
+    { key: "ana", devices: 2, sessions: 1, tokens: 1500, keys: 1 },
+    { key: "=cmd|calc", devices: 0, sessions: 0, tokens: 7, keys: 0 },
+  ];
+  const asked = [];
+  const fixture = { answer(message) {
+    if (message.type === "admin/nodes") {
+      return { status: 200, body: { primary: PRIMARY, nodes: [{ id: PRIMARY, name: "Primary", state: "online" }] } };
+    }
+    if (message.type === "admin/catalogue") {
+      return { status: 200, body: { actions: { "node.user.usage": { risk: "read" } } } };
+    }
+    if (message.type === "admin/run" && message.action === "node.user.usage") {
+      asked.push(message.inputs);
+      return { status: 200, body: { ok: true, result: { summary: JSON.stringify({ rows }) } } };
+    }
+    return { status: 404, body: {} };
+  } };
+  try {
+    await page.route("**/*", async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "sample-account" } });
+      if (url.pathname.startsWith("/api/admin/")) {
+        const { status, body } = await answerWeb(fixture, route.request());
+        return route.fulfill({ status, json: body });
+      }
+      if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+      return route.continue();
+    });
+    await page.addInitScript(() => {
+      window.ragonWindowType = "web";
+      localStorage.setItem("ragon.account.token", "sample-session");
+      localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+      window.electronBridge = { async sendMessageFromView(message) {
+        if (message.type === "prefs/read") return { welcomed: true };
+        if (message.type === "account/state") return { reachable: true, accounts: true,
+          signedIn: true, user: "sample-account", role: "admin", local: false,
+          apiKey: false, lang: "en", text: {} };
+        if (message.type === "work/start") return { started: true, served_model: null };
+      } };
+    });
+    await page.goto(origin);
+    await page.getByRole("button", { name: "Admin", exact: true }).click();
+    await page.getByRole("navigation", { name: "Areas" }).getByRole("link", { name: "Usage", exact: true }).click();
+    const exportButton = page.getByRole("button", { name: "Export CSV", exact: true });
+    assert.equal(await exportButton.isDisabled(), true, "nothing to export before a report is shown");
+    await page.getByLabel("From").fill("2026-12-01");
+    await page.getByLabel("To", { exact: true }).fill("2026-12-03");
+    await page.getByRole("button", { name: "Show usage", exact: true }).click();
+    await page.getByRole("table").getByText("ana", { exact: true }).waitFor();
+    assert.deepEqual(asked, [{ from: "2026-12-01", to: "2026-12-03", by: "user" }]);
+    const [download] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
+    assert.equal(download.suggestedFilename(), "usage-2026-12-01-2026-12-03-user.csv");
+    assert.equal(await readFile(await download.path(), "utf8"),
+      "User,Signed-in devices,Running sessions,Tokens,API keys\r\n"
+      + "ana,2,1,1500,1\r\n"
+      + "'=cmd|calc,0,0,7,0\r\n");
+  } finally {
+    await context.close();
+  }
+});
+
 for (const host of ["web", "electron"]) {
   test(`#430 Admin API key mint in the ${host} renderer`, async () => {
     const page = await browser.newPage({ bypassCSP: true });

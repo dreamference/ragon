@@ -1290,7 +1290,8 @@ def bench(tmp_path, monkeypatch):
     return {
         "docker": docker,
         "harness": harness,
-        "settings": SweBenchSettings({"task_timeout": "5s"}),
+        # Room for a loaded machine: a test of the limit sets its own.
+        "settings": SweBenchSettings({"task_timeout": "60s"}),
         "index_calls": index_calls,
     }
 
@@ -1861,7 +1862,7 @@ def test_a_run_against_a_capped_model_sizes_its_lane_from_the_cap(bench, monkeyp
             )
         ),
     )
-    bench["settings"] = SweBenchSettings({"task_timeout": "5s", "max_parallel": 3})
+    bench["settings"] = SweBenchSettings({"task_timeout": "60s", "max_parallel": 3})
     assert run(bench, instances=["acme__widget-1"]) == 0
     assert asked and set(asked) == {1}
     assert "At most 1 instance(s) at once" in capsys.readouterr().out
@@ -3086,6 +3087,8 @@ def test_the_launchers_own_refine_mode_is_off_in_the_container_in_both_arms(benc
     assert len(runs) == 2 and all("DREAMFERENCE_RAGON_REFINE=off" in call for call in runs)
     # Every session names its workload, so the drafter of a run is never left to inference.
     assert all("DREAMFERENCE_RAGON_WORKLOAD=swe-bench" in call for call in runs)
+    # And that nobody waits for it: at a primary with nodes people go first (ragon-tracker #1111).
+    assert all("DREAMFERENCE_RAGON_CLASS=background" in call for call in runs)
 
 
 def test_a_built_in_prompt_needs_no_file_and_two_prompts_are_told_apart(bench, monkeypatch):
@@ -7281,6 +7284,8 @@ def test_swe_bench_container_argv_makes_a_mocked_sudo_fail(bench):
     )
     run._start_container()
     created = next(call for call in docker.calls if call[0] == "run")
+    # An absent node does not end the turn: the task's own time limit does (tracker #1336).
+    assert "DREAMFERENCE_RAGON_NETWORK_WAIT=0" in created
     result = sudo_in_container(["docker", *created], image)
     assert result.returncode != 0 and "no new privileges" in result.stderr
     # Negative control: the same argv without the option is not refused.

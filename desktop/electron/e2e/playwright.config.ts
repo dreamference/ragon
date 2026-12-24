@@ -12,12 +12,19 @@ export default defineConfig({
   testDir: ".",
   // The MCP proof has its own opt-in and does not change the release's real-app test count.
   testMatch: process.env.RAGON_MCP_SIGNIN_E2E === "1" ? /mcp-signin\.e2e\.ts$/ : /^(?!.*mcp-signin\.e2e\.ts$).*\.e2e\.ts$/,
-  // The packaged-app specs (real-*.e2e.ts) run in their own step with RAGON_REAL_E2E=1; in the stand-in
-  // run they would only be reported as skipped, and the release build fails a run with a skipped spec.
-  // real-command-review.e2e.ts has its own opt-in and is not part of that count.
+  // The packaged-app specs (real-*.e2e.ts, os-menu.e2e.ts) run in their own steps with their own variable;
+  // in the stand-in run they would only be reported as skipped, and the release build fails a run with a
+  // skipped spec. real-command-review.e2e.ts and real-node.e2e.ts have their own opt-in and are not part of
+  // the RAGON_REAL_E2E count.
   testIgnore: [
-    ...(process.env.RAGON_REAL_E2E === "1" ? [] : [/real-(?!command-review\.).*\.e2e\.ts$/]),
+    ...(process.env.RAGON_REAL_E2E === "1" ? [] : [/real-(?!command-review\.|node\.).*\.e2e\.ts$/]),
     ...(process.env.RAGON_REVIEW_E2E_APP ? [] : [/real-command-review\.e2e\.ts$/]),
+    ...(process.env.RAGON_E2E_REAL_NODE === "1" ? [] : [/real-node\.e2e\.ts$/]),
+    ...(process.env.RAGON_E2E_DEB ? [] : [/os-menu\.e2e\.ts$/]),
+    // Pictures for the documentation, taken by hand.
+    ...(process.env.RAGON_DOCS_PICTURES ? [] : [/docs-pictures\.e2e\.ts$/]),
+    // Admin entry has its own step with a disposable primary.
+    ...(process.env.RAGON_GATE_ADMIN_CASE ? [] : [/admin-entry\.e2e\.ts$/]),
   ],
   outputDir: "results",
   timeout: 120_000,

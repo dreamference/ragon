@@ -18,7 +18,11 @@ use std::time::Instant;
 
 use axum::body::Body;
 use axum::body::Bytes;
+use futures::SinkExt;
+use futures::StreamExt;
 use serde_json::Value;
+use serde_json::json;
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::server::Server;
 
@@ -33,6 +37,13 @@ const ACCOUNTS_VARIABLE: &str = "DREAMFERENCE_ACCOUNTS_ENABLED";
 /// The claim of an access token that names its session: a number the accounts service never gives
 /// twice (`dreamference/accounts/accounts_jwt.py`; vectors/access-token.json).
 const SESSION_CLAIM: &str = "https://ragon.dev/auth";
+
+/// The session `access_token` belongs to: the same through all its renewals. Read, not checked: only
+/// the accounts service can say whether the token is good.
+pub(crate) fn session_of(access_token: &str) -> Option<u64> {
+    let claims: Value = serde_json::from_slice(&crate::telegram_app::base64url_decode(access_token.split('.').nth(1)?)?).ok()?;
+    claims.get(SESSION_CLAIM)?.get("sid")?.as_u64()
+}
 
 /// Whether accounts are on, as the node reads it (`NodeSettings.accounts_enabled`): the variable
 /// wins unless it is empty, then `[accounts] enabled`, and accounts are on when neither says so or
@@ -53,6 +64,17 @@ pub fn accounts_on(config: Option<&Path>) -> bool {
     accounts_mode(std::env::var(ACCOUNTS_VARIABLE).ok().as_deref(), text.as_deref())
 }
 
+/// `[features] scheduled_view` in `<codex_home>/config.toml`, read now: the runs in the desktop
+/// app's Scheduled, off unless it says `true` (desktop/electron/src/automations.ts
+/// `scheduledViewEnabled` reads the same file). Not `Config::user_config`, which is the node's.
+pub(crate) fn scheduled_view_on(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+        .and_then(|table| table.get("features")?.get("scheduled_view")?.as_bool())
+        .unwrap_or(false)
+}
+
 /// Whose session it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Holder {
@@ -64,15 +86,53 @@ pub(crate) enum Holder {
 
 /// The home's active sign-in in `auth.json` as it stands on disk, with its access token. Only the
 /// accounts service can say whether it is good ([`holder`]).
-fn recorded_sign_in(codex_home: &Path) -> Option<(Holder, String)> {
+pub(crate) fn recorded_sign_in(codex_home: &Path) -> Option<(Holder, String)> {
     let auth: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).ok()?).ok()?;
     let tokens = auth.get("entries")?.get(auth.get("active")?.as_str()?)?.get("tokens")?;
     let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string);
     let user_id = text(tokens.get("account_id"))?;
     let token = text(tokens.get("access_token"))?;
-    let claims: Value = serde_json::from_slice(&crate::telegram_app::base64url_decode(token.split('.').nth(1)?)?).ok()?;
-    let sid = claims.get(SESSION_CLAIM)?.get("sid")?.as_u64()?;
+    let sid = session_of(&token)?;
     Some((Holder::SignIn { user_id, sid }, token))
+}
+
+/// How long the app-server may take to start and to renew the home's sign-in.
+const RENEWAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Has the app-server renew the home's recorded sign-in, when it is one of the served account.
+/// The refresh token in `auth.json` is Codex's: its processes share the file, look there for a
+/// newer one before they spend it, and write the successor back. This server therefore never
+/// presents it. True when the app-server answered; the file then says what there is.
+pub(crate) async fn renew_recorded(server: &Server) -> bool {
+    if !recorded_sign_in(&server.config.codex_home).is_some_and(|(holder, _)| serves(server, &holder)) {
+        return false;
+    }
+    tokio::time::timeout(RENEWAL_TIMEOUT, async {
+        let (mut upstream, _) = server.app_server.connect().await.ok()?;
+        let info = json!({ "clientInfo": { "name": "ragon-web-sign-in", "title": null, "version": env!("CARGO_PKG_VERSION") } });
+        ask(&mut upstream, "ragon-web-sign-in-1", "initialize", info).await?;
+        upstream.send(Message::Text(json!({ "method": "initialized" }).to_string().into())).await.ok()?;
+        let answer = ask(&mut upstream, "ragon-web-sign-in-2", "account/read", json!({ "refreshToken": true })).await?;
+        let _ = upstream.close(None).await;
+        answer.get("error").is_none().then_some(())
+    })
+    .await
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+/// One request to the app-server and its answer, skipping the notifications between.
+pub(crate) async fn ask(upstream: &mut crate::app_server::Upstream, id: &str, method: &str, params: Value) -> Option<Value> {
+    upstream.send(Message::Text(json!({ "id": id, "method": method, "params": params }).to_string().into())).await.ok()?;
+    while let Some(Ok(frame)) = upstream.next().await {
+        let Message::Text(text) = frame else { continue };
+        let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+        if value.get("id").and_then(Value::as_str) == Some(id) && value.get("method").is_none() {
+            return Some(value);
+        }
+    }
+    None
 }
 
 /// Who the app is by this machine's own files; nothing is asked of the accounts service.

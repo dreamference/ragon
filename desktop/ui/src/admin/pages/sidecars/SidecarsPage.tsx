@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Confirmation, submit } from "../../ActionForm";
+import { Confirmation, NodeCommand, submit } from "../../ActionForm";
+import { nodeCommand } from "../../nodeCommands";
 import { en } from "../../english";
 import { askAnchor } from "../../ask/anchors";
 import { typedNodeName, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Session } from "../../transport";
@@ -410,7 +411,10 @@ export function renderSidecarCard({
     case "desktop": {
       const install = actionsById.get("desktop.install");
       const c = text.cards.desktop;
-      if (install) { plain("install", install, c.installLabel); relabelled(install, c.restartLabel); commandOf(install); }
+      const typed = install && nodeCommand(install);
+      if (install && typed) {
+        add("install", <NodeCommand key="install" action={install} label={c.installLabel} node={node} command={typed} />, install.id);
+      } else if (install) { plain("install", install, c.installLabel); relabelled(install, c.restartLabel); commandOf(install); }
       if (airgapped) blocked("net");
       break;
     }

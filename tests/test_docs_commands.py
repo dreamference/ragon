@@ -1,17 +1,30 @@
 """Every ``ragon-admin <group> <sub>`` named in the docs exists in the argparse tree."""
 
 import argparse
+import os
 import re
+import sys
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 from dreamference.vllm_server.model_gate_compat import SANITIZED_PATHS
 
 ROOT: Final[Path] = Path(__file__).resolve().parent.parent
+README: Final[Path] = ROOT / "README.md"
 COMMAND: Final[re.Pattern[str]] = re.compile(
     r"(?<!unrelated to `)ragon-admin ([a-z][a-z0-9-]*)(?: ([a-z][a-z0-9-]*))?(?![\w./-])"
 )
+
+
+@pytest.fixture(autouse=True)
+def _pairing_by_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The docs also describe the commands that exist only with this switch on."""
+    features = {**NodeSettings.features(), NODE_PAIRING_V2: True}
+    monkeypatch.setattr(NodeSettings, "features", lambda: features)
 
 
 def _choices(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser] | None:
@@ -23,8 +36,8 @@ def _choices(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentPars
 
 
 def _doc_files() -> list[Path]:
-    """Return AGENTS.md and every Markdown file under docs/."""
-    return [ROOT / "AGENTS.md", *sorted((ROOT / "docs").rglob("*.md"))]
+    """Return AGENTS.md, README.md and every Markdown file under docs/."""
+    return [ROOT / "AGENTS.md", README, *sorted((ROOT / "docs").rglob("*.md"))]
 
 
 def _mentions() -> list[tuple[str, str, str | None]]:
@@ -32,7 +45,7 @@ def _mentions() -> list[tuple[str, str, str | None]]:
     found = []
     for path in _doc_files():
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            where = f"{path.relative_to(ROOT)}:{number}"
+            where = f"{os.path.relpath(path, ROOT)}:{number}"
             found.extend((where, *match.groups()) for match in COMMAND.finditer(line))
     return found
 
@@ -84,7 +97,7 @@ def _flag_problems() -> tuple[int, list[str]]:
         flags = FLAG.findall(rest)
         checked += len(flags)
         bad += [
-            f"{path.relative_to(ROOT)}:{number}: ragon-admin {group} {sub or ''} {flag}"
+            f"{os.path.relpath(path, ROOT)}:{number}: ragon-admin {group} {sub or ''} {flag}"
             for flag in flags
             if flag not in known
         ]
@@ -107,6 +120,22 @@ def test_the_parser_has_commands_to_check() -> None:
 def test_every_documented_ragon_admin_command_exists() -> None:
     """A command removed from the parser must also leave the docs."""
     assert _problems() == []
+
+
+def test_a_wrong_command_or_flag_in_the_readme_is_caught(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = tmp_path / "README.md"
+    copy.write_text(
+        README.read_text(encoding="utf-8")
+        + "\n```bash\nragon-admin server frobnicate\nragon-admin server start --no-such-flag\n```\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "README", copy)
+    (command,) = _problems()
+    assert command.endswith("ragon-admin server frobnicate")
+    (flag,) = _flag_problems()[1]
+    assert flag.endswith("ragon-admin server start --no-such-flag")
 
 
 def test_the_wechat_addon_page_opens_with_the_warning_and_is_linked_after_the_official_routes():

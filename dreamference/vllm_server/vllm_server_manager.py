@@ -13,15 +13,19 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, ClassVar, Final, TypeVar
 
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.dreamference_config import (
     DEFAULT_GUIDED_DECODING_BACKEND,
 )
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import DEFAULT_MODEL_PORT, DEFAULT_VLLM_HOST
+from dreamference.config.setup_logging import telemetry_enabled
 from dreamference.hardware.gpu_platform import (
     PLATFORM_STRIX_HALO_LINUX,
     STRIX_MIN_CONTEXT,
@@ -31,6 +35,7 @@ from dreamference.hardware.gpu_platform import (
     kfd_has_svm,
     platform_ragon_plan,
     read_strix_memory,
+    smallest_context,
     strix_memory_verdict,
     strix_stuck_gpu_memory,
 )
@@ -47,6 +52,8 @@ from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 from dreamference.vllm_server.ragon_serve_launch_builder import (
     RAGON_SERVE_PROGRAM,
+    TELEMETRY_FLAG,
+    TELEMETRY_SOCKET,
     RagonServeLaunchBuilder,
 )
 from dreamference.vllm_server.sglang_launch_builder import SGLangLaunchBuilder
@@ -66,6 +73,15 @@ def _say(*parts: object) -> None:
 
 
 DEFAULT_MAX_MODEL_LEN: Final[int] = 16384
+SPECULATIVE_CONFIG_KEY: Final[str] = "speculative_config"
+# Told the context (tokens) a start settles on, and None whenever it is not known: the Admin job
+# keeps the last word in its record, so that a retry never has to read it back from a log that is cut.
+CONTEXT_SINK: Final[ContextVar[Callable[[int | None], None] | None]] = ContextVar(
+    "vllm_start_context_sink", default=None
+)
+# Longest process line a refused start prints: ten full command lines can push the refusal itself
+# out of the 16 KiB the Admin page reads its cause from.
+PROCESS_LINE_MAX: Final[int] = 200
 DEFAULT_GPU_MEMORY_UTILIZATION: Final[float] = 0.50
 # Memory held back from the vLLM container so the host keeps a responsive desktop and enough
 # page cache to stream weights. On unified memory every byte vLLM pins is a byte the compositor,
@@ -741,6 +757,7 @@ class VLLMServerManager:
         serve_adapters: bool = True,
         engine: str | None = None,
         ragon_sessions: int | None = None,
+        no_draft: bool = False,
     ) -> list[str]:
         """Constructs the shell command array to launch vLLM OpenAI API server.
 
@@ -758,7 +775,7 @@ class VLLMServerManager:
             port (int): Port number for server.
             quantization (Optional[str]): Quantization method. Suppressed for checkpoints that declare
                 their own format (NVFP4, AWQ, …), which vLLM auto-detects.
-            max_model_len (Optional[int]): Context length limit.
+            max_model_len (Optional[int]): Context length limit, never above the recipe's own.
             gpu_memory_utilization (Optional[float]): Memory allocation fraction.
             draft_model (Optional[str]): Speculative decoding draft model.
             num_speculative_tokens (int): Proposed draft tokens per iteration.
@@ -793,6 +810,8 @@ class VLLMServerManager:
                 `server_engine` in the config); None is the model's default recipe's.
             ragon_sessions (int | None): Fewer ragon-serve sessions than the recipe's, when `start_server`
                 cut them to fit the memory available; the batch follows (never above the sessions).
+            no_draft (bool): Leave the recipe's drafter out (a retry after a failed start), not
+                just unnamed.
 
         Returns:
             List[str]: Complete executable command list.
@@ -814,21 +833,30 @@ class VLLMServerManager:
         # public server itself, on every interface (image search and the benchmark's containers reach it
         # from Docker's networks).
         from dreamference.vllm_server.model_gate import (
+            CONTAINER_TELEMETRY_DIR,
             ENGINE_BIND_ADDRESS,
-            PUBLIC_BIND_ADDRESS,
             ModelGate,
         )
 
-        engine_host = ENGINE_BIND_ADDRESS if gate else PUBLIC_BIND_ADDRESS
+        engine_host = ENGINE_BIND_ADDRESS if gate else ModelGate.public_address()
         engine_port = ModelGate.engine_port(port) if gate else port
 
         recipe = get_model_launch_overrides(model, engine)
+        if max_model_len is not None:
+            # Part of the recipe before the platform cuts it, as in start_server's memory check;
+            # applied afterwards it would undo the cut that check sized.
+            recipe = self.with_context_cap(recipe, max_model_len)
+            max_model_len = None
         # The platform cuts the registry's recipe, as start_server's check did; cutting the already
         # reduced one again keeps the recipe's pool per session and drops 3 sessions to 1.
         if RagonServeLaunchBuilder.is_ragon(recipe):
             recipe = self.with_platform_plan(recipe) or recipe
         if ragon_sessions:
             recipe = self.with_ragon_sessions(recipe, ragon_sessions)
+        if no_draft:
+            # A retry after a failed start: the recipe's drafter is left out, not just unnamed.
+            recipe = ModelMatrixRegistry.without_drafter(recipe)
+            draft_model = None
 
         def resolved(value: _T | None, key: str, fallback: _T) -> _T:
             """Explicit caller argument wins; otherwise the model recipe; otherwise the module default."""
@@ -892,6 +920,12 @@ class VLLMServerManager:
             # No HuggingFace token: the weights are fetched on the host before the launch, and the
             # engine never reaches the Hub.
             cmd = self._docker_run_prefix(port, gpu_memory_utilization, recipe, None)
+            telemetry = (
+                ModelGate.telemetry_volumes()
+                if RagonServeLaunchBuilder.takes_telemetry(docker_image)
+                else []
+            )
+            cmd.extend(telemetry)
             cmd.append(docker_image)
             cmd.extend(
                 RagonServeLaunchBuilder.server_args(
@@ -902,6 +936,8 @@ class VLLMServerManager:
                     host=engine_host,
                 )
             )
+            if telemetry:
+                cmd.extend([TELEMETRY_FLAG, f"{CONTAINER_TELEMETRY_DIR}/{TELEMETRY_SOCKET}"])
             # Installed adapters, for a build that lists the feature: the key it is given guards
             # only the load routes and only the gate holds it (the caller's key stays refused).
             from dreamference.vllm_server.adapter_serving import AdapterServing
@@ -1083,7 +1119,11 @@ class VLLMServerManager:
         if quantization:
             cmd.extend(["--quantization", quantization])
 
-        speculative = self.resolve_speculative_config(model, draft_model, num_speculative_tokens)
+        speculative = (
+            None
+            if no_draft
+            else self.resolve_speculative_config(model, draft_model, num_speculative_tokens)
+        )
         if speculative:
             cmd.extend(["--speculative-config", json.dumps(speculative)])
 
@@ -1165,8 +1205,7 @@ class VLLMServerManager:
             "--ipc=host",
             "--network",
             "host",
-            "--restart",
-            "unless-stopped",
+            *ContainerRestart.args(),
             "--name",
             f"dreamference-vllm-{port}",
             *gpu_docker_args(),
@@ -1898,6 +1937,54 @@ class VLLMServerManager:
         return cleared
 
     @staticmethod
+    def context_of(recipe: dict[str, Any]) -> int:
+        """The context, in tokens, a recipe is launched with."""
+        return int(
+            recipe.get("max_model_len")
+            or (
+                QWEN38_RAGON_FLAT_CONTEXT
+                if RagonServeLaunchBuilder.is_ragon(recipe)
+                else DEFAULT_MAX_MODEL_LEN
+            )
+        )
+
+    @classmethod
+    def with_context_cap(cls, recipe: dict[str, Any], cap: int) -> dict[str, Any]:
+        """Copies a recipe with at most `cap` tokens of context; a cap above the recipe's limit changes nothing.
+
+        Raises:
+            ValueError: The cap is not positive. An engine would read 0 or -1 in its own way.
+        """
+        if cap < 1:
+            raise ValueError(f"a context of {cap} tokens cannot be served")
+        return {**recipe, "max_model_len": min(cap, cls.context_of(recipe))}
+
+    @staticmethod
+    def _tell_context(tokens: int | None) -> None:
+        """Hands the context this start settled on, or None for unknown, to whoever runs it."""
+        sink = CONTEXT_SINK.get()
+        if sink is not None:
+            sink(tokens)
+
+    @classmethod
+    def planned_context(cls, plan: dict[str, int], recipe: dict[str, Any]) -> int:
+        """The context the engine's plan serves, never above the recipe's."""
+        return min(int(plan["max_context"]), cls.context_of(recipe))
+
+    @staticmethod
+    def refuse_small_context(max_context: int | None) -> None:
+        """Ends a start that asks for less context than this machine serves.
+
+        Raises:
+            SystemExit: `max_context` is below the platform's smallest (32,768 on Strix Halo).
+        """
+        if max_context is not None and max_context < smallest_context():
+            raise SystemExit(
+                f"❌ A context of {max_context:,} tokens is below the {smallest_context():,} this "
+                "machine serves at least. Nothing was started."
+            )
+
+    @staticmethod
     def platform_plan_of(recipe: dict[str, Any]) -> tuple[int, int, int] | None:
         """The (sessions, KV pool MiB, context) the platform's GPU memory allows the recipe, if it cuts."""
         return platform_ragon_plan(
@@ -1945,6 +2032,7 @@ class VLLMServerManager:
         recipe: dict[str, Any],
         available_gb: float,
         extra_gb: float,
+        planned: int,
     ) -> int | None:
         """Finds the most sessions below the recipe's that fit, and warns that it cut them.
 
@@ -1954,21 +2042,29 @@ class VLLMServerManager:
             recipe: The model's `engine: ragon` recipe.
             available_gb: MemAvailable now.
             extra_gb: What a start needs beside the plan: the engine's reserve, the load peak, side services.
+            planned: The context of the recipe's own plan, which did not fit.
 
         Returns:
             int | None: The session count to start with, or None when not even one fits (or no plan).
         """
+        refused = [planned]
         for n in range(QWEN38_RAGON_SESSIONS - 1, 0, -1):
             plan = self.ragon_serve_plan(docker_image, model, self.with_ragon_sessions(recipe, n))
             if plan is None:
+                self._tell_context(None)
                 return None
+            # Fewer sessions may come with another context: the start's is the one it launches with,
+            # or the smallest that did not fit.
+            refused.append(self.planned_context(plan, recipe))
             if available_gb >= self.host_plan_gb(plan) + extra_gb:
                 sys.stdout.write(
                     f"⚠️  Only {n} of {QWEN38_RAGON_SESSIONS} sessions fit in the memory available "
                     f"({available_gb:.1f} GB). Starting with {n}; close other programs and "
                     f"restart the server to get all {QWEN38_RAGON_SESSIONS}.\n"
                 )
+                self._tell_context(refused[-1])
                 return n
+        self._tell_context(min(refused))
         return None
 
     @staticmethod
@@ -2088,6 +2184,8 @@ class VLLMServerManager:
         docker_image: str | None = None,
         gate: bool = True,
         engine: str | None = None,
+        max_context: int | None = None,
+        no_draft: bool = False,
     ) -> subprocess.Popen | None:
         """Pre-downloads model weights, saves in tensorize format, and starts local vLLM OpenAI API server.
 
@@ -2119,10 +2217,19 @@ class VLLMServerManager:
                 engine serves `port` itself, as before the gate.
             engine (str | None): The engine to serve the model with; None is the model's
                 default recipe's (ragon-serve for the default model since 0.9.0; SGLang with `sglang`).
+            max_context (int | None): Cap the model's context length at this many tokens; never
+                above the recipe's own limit.
+            no_draft (bool): Leave the recipe's drafter out (a retry after a failed start).
 
         Returns:
             Optional[subprocess.Popen]: Popen object if background=True, else None.
         """
+        from dreamference.node.unpaired_node import UnpairedNode
+
+        self._tell_context(None)
+        self.refuse_small_context(max_context)
+        UnpairedNode.refuse_start()
+
         if not self.is_docker_available():
             raise RuntimeError(
                 "Docker is required to run vLLM but is not available. "
@@ -2177,6 +2284,18 @@ class VLLMServerManager:
         from dreamference.hardware import get_model_launch_overrides
 
         overrides = get_model_launch_overrides(model, engine)
+        if max_context is not None or no_draft:
+            # The retry after a failed start: the memory check below plans the smaller start.
+            overrides = dict(overrides)
+            if max_context is not None:
+                overrides = self.with_context_cap(overrides, max_context)
+                if overrides["max_model_len"] < max_context:
+                    sys.stdout.write(
+                        f"⚠️  The recipe's context limit is {overrides['max_model_len']:,} tokens, "
+                        f"below the {max_context:,} asked for. Starting with the recipe's.\n"
+                    )
+            if no_draft:
+                overrides = ModelMatrixRegistry.without_drafter(overrides)
         # Same fallback the launch builder uses, and it has to stay that way. This read used to
         # default to 0.9 against build_launch_command's 0.50, so every model without a recipe — most
         # of the registry — was gated against a 109 GB arena it would never be given, aborted on a
@@ -2202,6 +2321,10 @@ class VLLMServerManager:
         # the container during the load, the one phase where this host cannot afford surprises.
         # The drafter of the engine that runs: the engines' recipes may name different ones.
         recipe_draft_model = (overrides.get("speculative_config") or {}).get("model") or None
+        if no_draft:
+            # The start-failure retry without the drafter: none is sized, fetched or launched.
+            recipe_draft_model = None
+            draft_model = None
         draft_models = [m for m in (draft_model, recipe_draft_model) if m]
 
         weights_gb = self._estimate_model_weights_gb(model)
@@ -2217,7 +2340,9 @@ class VLLMServerManager:
                 ps_output = subprocess.check_output(
                     ["ps", "-eo", "pid,user,%mem,rss,cmd", "--sort=-%mem"], text=True
                 )
-                top_procs = "\n".join(ps_output.splitlines()[:11])
+                top_procs = "\n".join(
+                    line[:PROCESS_LINE_MAX] for line in ps_output.splitlines()[:11]
+                )
             except (OSError, subprocess.SubprocessError):
                 top_procs = "Could not retrieve process list."
             _say(f"\n❌ {headline}\n{detail}\n\nTop memory consuming processes:\n{top_procs}\n")
@@ -2322,6 +2447,9 @@ class VLLMServerManager:
                     f"at {context:,} tokens (KV pool {pool_mb} MiB). Starting with that.\n"
                 )
             overrides = self.with_platform_plan(overrides) or overrides
+        if not engine_plans:
+            # ragon-serve may plan less than its recipe: its context is told with its plan below.
+            self._tell_context(self.context_of(overrides))
         if not engine_plans and actual_free_gb < required_gb:
             # The arena is a fraction of total memory, so the fix is expressed as the fraction
             # that would fit — otherwise the operator is left to work backwards from four numbers.
@@ -2372,13 +2500,24 @@ class VLLMServerManager:
         )
         if draft_model:
             download_model(draft_model, hf_token=hf_token, auto_tensorize=tensorize)
-        if recipe_draft_model or ModelMatrixRegistry.get_engine_assets(model, engine):
+        assets = (
+            (
+                ModelMatrixRegistry.assets_of(overrides)
+                if no_draft
+                else ModelMatrixRegistry.get_engine_assets(model, engine)
+            )
+            if not recipe_draft_model
+            else []
+        )
+        if recipe_draft_model or assets:
             # The recipe's drafter and its engine's assets, at their pins. Not tensorized, unlike a
             # caller-named drafter: the format buys nothing on a 1-2 GiB checkpoint, and these are
             # named by HF repo ID rather than by the registry alias the tensorizer cache keys on.
             from dreamference.hardware import download_recipe_companions
 
-            download_recipe_companions(model, hf_token=hf_token, engine=engine)
+            download_recipe_companions(
+                model, hf_token=hf_token, engine=engine, recipe=overrides if no_draft else None
+            )
 
         if engine_plans:
             type(self).plan_refusal = []
@@ -2400,6 +2539,7 @@ class VLLMServerManager:
                     "recipe's arena.\n"
                 )
             else:
+                self._tell_context(self.planned_context(plan, overrides))
                 basis_gb = self.host_plan_gb(plan)
                 basis = (
                     f"ragon-serve's plan: {plan['sessions']} sessions x {plan['max_context']:,} tokens, "
@@ -2428,6 +2568,7 @@ class VLLMServerManager:
                     overrides,
                     actual_free_gb,
                     reserve_gb + transient_gb + side_gb,
+                    self.planned_context(plan, overrides),
                 )
             if not ragon_sessions and actual_free_gb < required_gb:
                 _abort(
@@ -2530,6 +2671,8 @@ class VLLMServerManager:
             "use_tensorizer": use_tensorizer,
             "docker_image": docker_image,
             "engine": engine,
+            "max_model_len": max_context,
+            "no_draft": no_draft,
         }
         # What serving adapters needs, before the engine starts: the patched /v1/responses and the
         # gate's list. If the patch cannot be prepared, this start serves the base alone.
@@ -2539,6 +2682,11 @@ class VLLMServerManager:
         cmd = HostMountSources.ensure(
             self.build_launch_command(**launch, gate=gate, serve_adapters=serve_adapters)
         )
+        if TELEMETRY_FLAG not in cmd and telemetry_enabled():
+            _say(
+                "⚠️  Telemetry is on, but the engine starts without --telemetry (its build does not "
+                "take it, or the writer's folder cannot be made): its requests leave no span."
+            )
 
         # Step 3: Cleanup potential container name conflicts prior to launch
         if cmd and cmd[0] == DOCKER_BINARY:
@@ -2553,6 +2701,10 @@ class VLLMServerManager:
             # unreachable, so the engine then serves the port itself, as before the gate.
             from dreamference.vllm_server.model_gate import ModelGate
 
+            if gate:
+                from dreamference.hardware import resolve_model_hf_repo
+
+                ModelGate.write_served(resolve_model_hf_repo(model), overrides.get("revision"))
             if gate and ModelGate.start(port, docker_image):
                 _say(
                     f"🚦 Model gate on port {port}; the engine listens behind it on "
@@ -2566,6 +2718,7 @@ class VLLMServerManager:
                     )
                     cmd = self.build_launch_command(**launch, gate=False)
                 ModelGate.remove(port)
+                ModelGate.stop_web()  # One left from a launch with the gate.
 
         _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
 
@@ -2681,6 +2834,7 @@ class VLLMServerManager:
         with contextlib.suppress(OSError):
             ModelGate.stop(port)
         ModelGate.stop_accounts()
+        ModelGate.stop_web()
 
     def stop_server(self, port: int = DEFAULT_MODEL_PORT) -> None:
         """Stops the vLLM Docker container for the given port.
@@ -2702,6 +2856,7 @@ class VLLMServerManager:
 
         ModelGate.stop(port)
         ModelGate.stop_accounts()
+        ModelGate.stop_web()
         _say(f"✅ Container {container_name} stopped.")
 
     def remove_server(self, port: int = DEFAULT_MODEL_PORT) -> None:
@@ -2720,6 +2875,7 @@ class VLLMServerManager:
 
         ModelGate.remove(port)
         ModelGate.stop_accounts()
+        ModelGate.stop_web()
         _say(f"✅ Container {container_name} removed.")
 
     def show_request_logs(self, port: int = DEFAULT_MODEL_PORT) -> None:

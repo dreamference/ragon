@@ -26,6 +26,14 @@ from dreamference.cli.code_index_setup import CodeIndexSetup, PinnedTool
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
 
+def _assert_records(recorded: Path, node: Path) -> None:
+    """The link to node, or on a Windows account that may not make one, the same file."""
+    if sys.platform == "win32" and not recorded.is_symlink():
+        assert recorded.read_bytes() == node.read_bytes()
+    else:
+        assert str(recorded.readlink()).removeprefix("\\\\?\\") == str(node)
+
+
 def _archive(member: str, content: bytes) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
@@ -145,7 +153,45 @@ def test_scip_python_installs_from_the_lockfile_without_scripts(tmp_path, monkey
     assert command[1:3] == ["ci", "--ignore-scripts"]
     assert cwd == str(tmp_path / "indexers")
     assert (tmp_path / "indexers" / "package-lock.json").is_file()
-    assert str(Path(tmp_path / "indexers" / "node").readlink()).removeprefix("\\\\?\\") == str(node)
+    _assert_records(tmp_path / "indexers" / "node", node)
+
+
+def test_the_npm_indexers_install_without_the_symlink_privilege(tmp_path, monkeypatch, no_symlinks):
+    """Bug #1380: an ordinary Windows account may not make a symbolic link."""
+    indexers = tmp_path / "indexers"
+    monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(indexers))
+    node = tmp_path / "node"
+    node.write_bytes(b"node 1")
+    monkeypatch.setattr(code_setup.shutil, "which", lambda name: str(node))
+    monkeypatch.setattr(
+        code_setup.subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0),
+    )
+    assert CodeIndexSetup.install_npm_indexers() is True
+    assert (indexers / "node").read_bytes() == b"node 1"
+    # A second set-up, after an update that put a new file in place, records the new one.
+    node.unlink()
+    node.write_bytes(b"node 2")
+    assert CodeIndexSetup.install_npm_indexers() is True
+    assert (indexers / "node").read_bytes() == b"node 2"
+    assert not os.path.lexists(indexers / "node.new")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions are a Windows thing")
+def test_toolchains_are_recorded_without_the_symlink_privilege(tmp_path, monkeypatch, no_symlinks):
+    """Bug #1380: a junction needs no privilege, and goes away with its toolchain."""
+    indexers = tmp_path / "indexers"
+    monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(indexers))
+    for release in ("jdk-17", "jdk-21"):
+        jdk = tmp_path / release
+        (jdk / "bin").mkdir(parents=True)
+        (jdk / "bin" / "javac").write_text(release, encoding="utf-8")
+        CodeIndexSetup.record_toolchains({"java": str(jdk)})
+        assert (indexers / "java" / "bin" / "javac").read_text(encoding="utf-8") == release
+    CodeIndexSetup.record_toolchains({})
+    assert not os.path.lexists(indexers / "java")
+    assert (tmp_path / "jdk-21" / "bin" / "javac").is_file()
 
 
 def test_no_node_keeps_python_on_the_universal_layer(tmp_path, monkeypatch):
@@ -189,7 +235,7 @@ def test_code_index_setup_install_npm_indexers_removes_a_stale_staging_link(tmp_
     indexers.mkdir()
     Path(indexers / "node.new").symlink_to(tmp_path / "old-node")
     assert CodeIndexSetup.install_npm_indexers() is True
-    assert str(Path(indexers / "node").readlink()).removeprefix("\\\\?\\") == str(node)
+    _assert_records(indexers / "node", node)
     assert not os.path.lexists(indexers / "node.new")
 
 
@@ -485,6 +531,28 @@ def test_tests_cannot_reach_the_user_systemd():
         subprocess.run(["systemctl", "--user", "stop", "ragon-index-*"])
     with pytest.raises(AssertionError, match="real systemd command"):
         subprocess.run(["systemd-run", "--user", "--scope", "true"])
+
+
+def test_only_the_web_service_test_may_start_a_user_manager_of_its_own():
+    import conftest
+
+    def asked(name, argv):
+        request = SimpleNamespace(node=SimpleNamespace(path=Path(name)))
+        return conftest._throwaway_user_manager(request, argv)
+
+    own = [
+        *("systemd-run", "--user", "--scope", "--quiet", "--property=Delegate=yes", "env"),
+        *("XDG_RUNTIME_DIR=/tmp/rws-ab12_x", "SYSTEMD_UNIT_PATH=/t/home/.config/user:/t/stock"),
+        *("/usr/lib/systemd/systemd", "--user", "--unit=basic.target", "--log-target=console"),
+    ]
+    file = "test_web_user_service.py"
+    assert asked(file, own)
+    assert not asked("test_other.py", own)
+    assert not asked(file, [*own, "extra"])
+    assert not asked(file, [*own[:6], "XDG_RUNTIME_DIR=/run/user/1000", *own[7:]])
+    assert not asked(file, [*own[:8], "/bin/sh", *own[9:]])
+    assert not asked(file, " ".join(own))
+    assert not asked(file, ["systemctl", "--user", "stop", "ragon-index-*"])
 
 
 def _setup_fixture_indexer(tmp_path, monkeypatch):

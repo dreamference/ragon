@@ -95,7 +95,8 @@ def sign_in(phone, base, url):
         json={"username": USER, "password": PASSWORD, "remember_device": True},
         timeout=30,
     )
-    assert signed_in.status_code == 200 and "ragon_browser_device" in phone.cookies
+    assert signed_in.status_code == 200
+    assert any(c.name.startswith("ragon_browser_device_") for c in phone.cookies)
     assert phone.get(url, timeout=5).status_code == 200
 
 

@@ -14,6 +14,9 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.runner import AdminRunner
+from dreamference.node.cluster_door_setup import ClusterDoorSetup
+from dreamference.node.group_endpoint.routing_log import FILE_NAME, RUNTIME_DIR, RoutingLog
+from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
 
 
 class PrimaryAccountsEnv:
@@ -352,3 +355,116 @@ def test_usage_period_returns_only_primary_counts(primary_env: PrimaryAccountsEn
     assert answer["fields"]["rows"] == [
         {"key": day, "devices": 0, "sessions": 0, "tokens": 15, "keys": 0}
     ]
+
+
+def test_usage_period_returns_per_account_totals(primary_env: PrimaryAccountsEnv) -> None:
+    """The Admin usage action totals both accounts within the inclusive period."""
+    admin_id = primary_env.admin["id"]
+    member_id = primary_env.ana_id
+    store = primary_env.open_store()
+    try:
+        member = store.user_by_id(member_id)
+        assert member is not None
+        store.db.executemany(
+            "INSERT INTO usage (day, user_id, client_kind, requests, input_tokens, output_tokens)"
+            " VALUES (?, ?, ?, 1, ?, ?)",
+            [
+                ("2026-12-14", admin_id, "web", 100, 50),
+                ("2026-12-15", admin_id, "web", 11, 7),
+                ("2026-12-15", admin_id, "cli", 3, 2),
+                ("2026-12-16", admin_id, "web", 13, 5),
+                ("2026-12-15", member_id, "web", 23, 3),
+                ("2026-12-16", member_id, "cli", 31, 11),
+                ("2026-12-17", member_id, "web", 200, 70),
+            ],
+        )
+        store.db.commit()
+    finally:
+        store.db.close()
+
+    answer = primary_env.run(
+        "node.user.usage", {"from": "2026-12-15", "to": "2026-12-16", "by": "user"}
+    )
+
+    assert answer["ok"] is True
+    assert answer["fields"]["rows"] == [
+        {"key": member["username"], "devices": 0, "sessions": 0, "tokens": 68, "keys": 0},
+        {
+            "key": primary_env.admin["username"],
+            "devices": 0,
+            "sessions": 0,
+            "tokens": 41,
+            "keys": 0,
+        },
+    ]
+
+
+def test_a_new_key_names_the_address_other_tools_use(
+    primary_env: PrimaryAccountsEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page's answer to a new key says where the key works (FRONTDOOR R15)."""
+    monkeypatch.setattr(
+        ClusterDoorSetup, "client_address", classmethod(lambda _cls: ("https://lab.local", None))
+    )
+    store = primary_env.open_store()
+    try:
+        store.create_user("ann", "ann-old-password")
+    finally:
+        store.db.close()
+    made = primary_env.run("node.user.key", {"name": "ann", "keyName": "ci"}, step_up=True)
+    assert made["ok"] is True, made
+    assert "https://lab.local/v1" in made["summary"]
+    assert made["once"]["key"] not in made["summary"]
+    # The name is not confirmed as this machine's: whoever went there could send another the key.
+    lost = (None, "lab.local is not on the network (the door is starting)")
+    monkeypatch.setattr(ClusterDoorSetup, "client_address", classmethod(lambda _cls: lost))
+    made = primary_env.run("node.user.key", {"name": "ann", "keyName": "two"}, step_up=True)
+    assert made["ok"] is True and "/v1" not in made["summary"], made
+    assert lost[1] in made["summary"]
+
+
+def test_usage_says_so_when_the_routing_log_cannot_be_read(
+    primary_env: PrimaryAccountsEnv,
+) -> None:
+    """A log that is there and does not read is an error, never a report without its tokens."""
+    log = primary_env.home / GATE_DIR_REL / RUNTIME_DIR / FILE_NAME
+    log.mkdir(parents=True)
+    try:
+        period = {"from": "2026-12-15", "to": "2026-12-16", "by": "user"}
+        answer = primary_env.run("node.user.usage", period)
+    finally:
+        log.rmdir()
+    assert answer["ok"] is False and "routing log" in answer["summary"]
+
+
+def test_usage_names_the_time_from_which_a_rotated_log_counts(
+    primary_env: PrimaryAccountsEnv,
+) -> None:
+    """The log was rotated twice inside the day: the total is partial, and the answer says so."""
+    state = primary_env.home / GATE_DIR_REL
+    folder = state / RUNTIME_DIR
+    folder.mkdir(parents=True)
+
+    def period(first: str) -> dict[str, Any]:
+        inputs = {"from": first, "to": "2026-12-16", "by": "user"}
+        answer = primary_env.run("node.user.usage", inputs)
+        assert json.loads(answer["summary"]) == answer["fields"]
+        return answer["fields"]
+
+    log = RoutingLog(state, limit=400)
+    try:
+        for hour in range(8, 16):
+            row = {"time": f"2026-12-15T{hour:02}:00:00Z", "user": primary_env.ana_id}
+            log._append(json.dumps({**row, "tokens_in": 3, "tokens_out": 1}).encode() + b"\n")
+            if hour == 8:
+                assert "since" not in period("2026-12-15"), "nothing was dropped yet"
+        kept = [line for name in sorted(folder.iterdir()) for line in name.read_text().splitlines()]
+        assert len(kept) < 8, "the first lines are gone"
+        partial, later = period("2026-12-15"), period("2026-12-16")
+    finally:
+        for each in folder.iterdir():
+            each.unlink()
+        folder.rmdir()
+    assert partial["rows"][0]["tokens"] == 4 * len(kept)
+    assert partial["since"] == f"2026-12-15T{16 - len(kept):02}:00:00Z"
+    assert "since" not in later, "the log still has all of that period"

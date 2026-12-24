@@ -7,6 +7,12 @@ Review changes from a Work chat before you keep them or commit them to your repo
 3. Choose **Last turn** to see changes from that turn, or **Unstaged** to inspect changes in the working copy. Select a file to read its diff.
 4. To ask for a correction, leave a comment on the relevant line and send the comments to the chat. Open **Review** again after Ragon responds.
 
+![The Review pane beside a Work chat: the changed lines of one file, with a comment being written under a line.](../../assets/desktop/review.png){ width="1280" height="800" loading="lazy" }
+
+## Undo a change
+
+In **Unstaged**, select **Undo** on a file to put it back as it was committed, or **Revert hunk** to undo one part of it. Ragon asks before it does either. **Edit** lets you correct a part by hand.
+
 ## Commit changes
 
 Select **Accept** on each file you want to stage. Choose **Staged** to check what is ready to commit. In the review pane, enter a commit message and select **Commit**. Use **Include unstaged** only if you intend to commit the other working-copy changes in the pane too.

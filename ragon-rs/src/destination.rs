@@ -93,6 +93,10 @@ impl Network {
 
     fn current(path: &Path) -> Result<Option<Self>> {
         #[cfg(test)]
+        if tests::NO_VPN.with(std::cell::Cell::get) {
+            return Ok(None);
+        }
+        #[cfg(test)]
         if let Some(network) = tests::FAKE_NETWORK.with(|value| value.borrow().clone()) {
             return Self::remember_at(path, Some(network));
         }
@@ -440,6 +444,18 @@ fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
     crate::auth::system_resolver(host, port)
 }
 
+/// A server's name has no address: a machine that is off takes its own `.local` name with it.
+#[derive(Debug)]
+pub(crate) struct Unresolved;
+
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the node's address could not be resolved")
+    }
+}
+
+impl std::error::Error for Unresolved {}
+
 type AddressBook = Mutex<BTreeMap<String, Vec<SocketAddr>>>;
 
 fn check_addresses(
@@ -458,7 +474,7 @@ fn check_addresses(
         _ => resolve(host, port),
     };
     if addresses.is_empty() {
-        bail!("the node's address could not be resolved");
+        return Err(Unresolved.into());
     }
     let mut overlay = Vec::new();
     for address in &addresses {
@@ -487,6 +503,25 @@ pub(crate) fn require_direct(url: &str, home: &Path) -> Result<CheckedRoute> {
     }
 }
 
+/// This thread's test sees a computer without a VPN: the host's own program can take longer than
+/// its 2-second limit on a busy test host, and every node check then fails closed.
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+pub(crate) fn without_vpn() {
+    tests::NO_VPN.with(|slot| slot.set(true));
+}
+
+/// This thread's stand-in VPN for a test: `domain` and `ip` are on it, and every name resolves to
+/// `ip`.
+#[cfg(test)]
+pub(crate) fn fake_vpn(domain: &str, ip: IpAddr) {
+    let network = Network {
+        addresses: vec![format!("{ip}/32")],
+        domain: domain.into(),
+    };
+    tests::FAKE_NETWORK.with(|slot| *slot.borrow_mut() = Some(network));
+    tests::FAKE_ADDRESS.with(|slot| slot.set(Some(ip)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +547,7 @@ mod tests {
     }
 
     thread_local! {
+        pub(super) static NO_VPN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         pub(super) static FAKE_ADDRESS: std::cell::Cell<Option<IpAddr>> = const { std::cell::Cell::new(None) };
         pub(super) static FAKE_NETWORK: std::cell::RefCell<Option<Network>> = const { std::cell::RefCell::new(None) };
     }
@@ -669,7 +705,7 @@ mod tests {
             );
             client.write_all(response.as_bytes()).await.unwrap();
         });
-        let (model, _) = crate::wait_for_model_within(&host, Duration::ZERO, Duration::ZERO)
+        let (model, _) = crate::wait_for_model_within(&host, Duration::ZERO, Duration::ZERO, &|| false)
             .await
             .unwrap();
         assert_eq!(model.id, "checked-readiness");

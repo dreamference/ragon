@@ -32,6 +32,17 @@
 8. **W8 — Persistent counters.** Keep two bounded, generation-numbered records with integrity checks in protected machine state independent of release and cache directories, and a bounded action log on reserved space. Persist incident generation, active fault set, update generation, step attempt counts, failed-ladder count, model-attempt and reboot-reserved bits, next permitted action and recovery evidence. Keep W4 hardware evidence separate from software reservations. One writer holds the OS lock. Flush new record and directory/replacement metadata before side effects. A missing ledger on an established install, corrupt or ambiguous write, exhausted reserve, clock rollback or interrupted migration means alert-only. Only a verified first install initializes counters. A new boot, PID, update, second symptom or change in wording cannot start a fresh allowance. An uncertain side effect consumes its reservation.
 9. **W9 — Bound and clear.** Allow one try per eligible software step and one failed ladder. Use 15, 30, 60 and 120 seconds between successive applicable escalation actions. Probe before proceeding. A healthy probe immediately stops escalation. Clear the episode after ten minutes of verified passing checks with no missing or failed interval. Store recovery evidence across process restarts without counting gaps as healthy. The single model-start and software-reboot allowances survive reboot. Hardware resets retain their separate W4 streak and do not spend the software reboot reservation. Sender retries cannot trigger repair.
 
+   | Step, in order, where it applies | Tries per episode | Wait before the next step |
+   |---|---|---|
+   | Restart the failed service | 1 | 15 seconds |
+   | Restart the service group | 1 | 30 seconds |
+   | Reclaim caches | 1 | 60 seconds |
+   | Start the model | 1 | 15 seconds |
+   | Roll back the update | 1 | 120 seconds |
+   | Restart the computer | 1 | the ladder has ended |
+
+   The ten minutes that clear an episode allow at most 30 seconds between two samples. While a manual update runs, no step is requested, none is spent and no passing time counts: the due step follows once the update has ended, and the ten minutes start again.
+
 10. **W10 — Fixed scope.** The watchdog adds **no** forced-command verb. The only new fleet verb across these specs is `monitor-restart <service-key>`, with three remote service keys and no model key. The watchdog uses the following local manifest, subject to packaging and installation of each independent service. Disabled, missing or aggregate units cannot be restarted by substituting another name.
 
 | Platform | Local eligible service identities, in manager scope | Watchdog supervision and model exception |
@@ -50,9 +61,117 @@
 | W-D M | Independent sender and plain status page. Disable web, accounts and every bridge. Receive one test alert and load read-only status. Revoke a recipient, expire credentials, turn air-gap on during retry and test Host, origin, methods, cache headers and non-loopback access. | W-A, parallel with W-B | fixtures then three platforms |
 | W-E M | Integrated fault injection on disposable primaries, including service manager exhaustion, full ledger, one software reboot, repeated hardware resets, streak exhaustion and persistent fault after reboot. Verify last action survives, sender egress and resource ceilings. Two-family review and platform sign-off. | W-B, W-C, W-D | Spark, Mac, Windows with reboot authorization |
 
+The W-A core uses `[features] primary_watchdog`, off by default. Its named policy
+parameters implement W9's limits and waits, with a separate 15-second observation
+wait after the single guarded model-start attempt.
+
+W-B1 is the crate's `service` module: the systemd, launchd and Windows service definitions with
+their install and removal steps. With the switch off, or away from the confirmed primary, the
+install does nothing. The releases bring the program (W-D) beside `ragon`; nothing starts it by itself, and no
+installer calls it.
+
+W-C1 is the crate's `manifest`, `repair`, `reclaim` and `shared` modules, behind the same switch.
+`Repairs` decides what may be done, for the sample and once more right before the action. A
+`Machine` reads and acts: the `linux` module on Linux, `mac` with `launchd` on a Mac, `windows` on
+Windows.
+
+- **Services.** The names of W10 and no others. A service that is off is left off. A name that is
+  taken by something Ragon did not install in this form is reported and never touched.
+- **Hangs.** Only the web server's can be told: it takes connections and answers none for 60
+  seconds. A closed port proves nothing. Chat, Signal and the node monitor are repaired once dead.
+- **Not yet.** The model is watched and alerted on, but not started: the manual start has no
+  way to ask for its safety check alone. A rollback (#198) and a reboot are refused.
+- **Shared tries.** On Linux the account's services are looked at and restarted by
+  `ragon-node-monitor watchdog-repair`, run as the installation's account. It answers one word and
+  keeps the three tries of NODE_HEALTH N3, also for a service that runs and does not answer, which
+  only the watchdog can tell. While another watcher repairs or a wait runs, the watchdog waits.
+  Signal is a system service, so the watchdog restarts it itself, once per incident.
+- **On a Mac.** All five names are launchd's system services, so the watchdog reads and restarts them
+  itself, once per incident; the shared tries need the node monitor, which no Mac has yet. Ragon's own is
+  a service whose definition is `/Library/LaunchDaemons/<label>.plist`, whose program is in
+  `/usr/local/lib/ragon`, and both of which only root can change. Nothing installs the five in this form
+  yet: `ragon web start` writes an agent of the account's login session, which is reported and left
+  alone. launchd never says that it gave up, so a service that has not stayed up for 60 seconds is dead.
+  A service that ended without an error, or was stopped, switched off or unloaded, is off. A restart waits
+  until the service's own `ThrottleInterval` has passed. Locked memory and protection when memory runs
+  out do not exist for a macOS process and are shown as unavailable. An update is seen by asking the
+  kernel who holds its lock, without taking it.
+- **On Windows.** All five names are services of the service manager, and the watchdog asks it directly
+  and restarts them itself, once per incident. Ragon's own is a service that starts with the computer,
+  whose program is in `C:\Program Files\Ragon\current\bin`, alone or behind `ragon-rescue --start`, and
+  that program and every folder above it belong to administrators and can be changed by nobody else.
+  Nothing installs the five in this form yet. Windows does not say that it gave up either, so the
+  60 seconds of the Mac hold here. A service that ended without an error, or was stopped, or does not
+  start with the computer, is off. A restart asks the service to stop, and ends its program after 30
+  seconds if it does not. The watchdog keeps 15 of its 16 MiB in memory by a hard working-set minimum.
+  Protection when memory runs out does not exist for one Windows process and is shown as unavailable.
+  Memory pressure is low while a tenth of the memory, or 8 GiB, is free. An update is seen because
+  Windows refuses to read its locked file; no lock is taken.
+- **Group.** Only after the web server has failed in this incident, and only the services that
+  failed. The web server comes first; a bridge is not started while the web server does not answer,
+  and the code index not without a fresh reading of low memory pressure.
+- **Caches.** One listed folder: `~/.cache/dreamference/tmp`, which Admin's clean-up empties too. A
+  file is deleted only if the installation's account or the system account owns it, it has one name
+  and it is on the home's volume. No link is followed, also not one that is put there meanwhile.
+  On Windows no file is deleted, because that cannot be done there yet without following a link; the step
+  is shown as skipped.
+- **Model.** One start, only through the manual start, with locked memory, protection when memory
+  runs out, a low pressure reading of at most ten seconds ago, the safety check and the load guard
+  all in place.
+- **Page.** The status page lists the services left alone, what is unavailable on this computer and
+  every skipped repair with its reason.
+
+W-D is the crate's `alert`, `status` and `console` modules, behind the same switch. The program's
+loop calls `Console::step` in place of `tick`: one evaluation, at most one alert attempt, and the
+status page. The page shows the last outcome, the last probe, the ledger's action reservations for
+the current incident and the alerts, without an account name.
+
+- **Program.** `ragon-primary-watchdog` (the crate's `program` module). `run` is what the service
+  starts: every 5 seconds it reads the switch and the role again and calls `Console::step`. It
+  reads and repairs through W-C's `Machine`. A role file that cannot be read is an unknown role: no page and
+  no alert. `test-alert` leaves a request in the watchdog's folder, and the running program sends it.
+- **Install, on Linux and on a Mac.** After `setup`, `sudo ~/.local/share/dreamference/ragon/bin/ragon-primary-watchdog
+  install` copies the program to `/usr/local/lib/ragon`, where only root can change it, and starts the
+  service. With the switch off, or away from the primary, it refuses and changes nothing. An update of
+  Ragon does not renew that copy: run `install` again. `uninstall` removes the service and the copy, and
+  with `--purge` the key, the recipients and the ledger too. `ragon uninstall --node` calls
+  it first; without `--node` the watchdog stays and is named, since it may be another account's.
+  On an Intel Mac where Homebrew's account owns `/usr/local/lib`, `install` refuses and names the folder:
+  that account could change a program that root runs.
+- **Install, on Windows.** The same commands, in a terminal that was started as administrator, with
+  `ragon-primary-watchdog.exe` from the client's folder. The copy goes to
+  `C:\Program Files\Ragon-Primary-Watchdog`, outside of the folders that an update changes. A copy that
+  removes itself is only renamed, and goes when the computer starts again.
+- **Setup.** `ragon-primary-watchdog setup --home DIR` takes `{"sender": …, "recipients": …}` on
+  standard input, each part in the form of its file below. It refuses what the sender would refuse,
+  never repeats its input, and creates the folder (0700), both files (0600) and the ledger. Later,
+  `setup` with either part replaces that part alone and never makes a new ledger. The folder is
+  systemd's `StateDirectory`, or `/var/lib/ragon-primary-watchdog`; on a Mac
+  `/Library/Application Support/ragon-primary-watchdog`. On Windows it is
+  `C:\ProgramData\Ragon-Primary-Watchdog`, made with an access list for the system and administrators
+  only. One that is there already and that another account owns or can open is refused.
+
+- **Key.** `sender.json` in the watchdog's protected folder, mode 0600: `id`, `homeserver`,
+  `access_token`, `expires_at` (Unix seconds). It is a login of its own Matrix account, never a
+  bridge's. The homeserver is `http://` and a literal loopback address with a port, so the sender
+  looks up no name and the token crosses no network. A homeserver elsewhere needs an HTTPS
+  transport, which does not exist yet.
+- **Rotation and revocation.** Log the old key out at the homeserver and replace the file with a new
+  `id`. A 401 answer stops every send until a key with another `id` is there. The bridges' keys are
+  untouched.
+- **Recipients.** `recipients.json`, same folder and mode: `issued_at`, `expires_at` and
+  `recipients`, each an administrator's `account` and direct `room`. The accounts side writes a new
+  one when an administrator is added or revoked, and at least daily: after 24 hours, or after
+  `expires_at`, it authorizes nobody.
+- **Attempts.** The switch, role, air-gap, key and recipients are read again before each attempt.
+  Any of them stops the send and keeps the alert pending. Five attempts for each recipient, after
+  waits of 15, 60, 300 and 900 seconds, or longer if the homeserver asks (at most an hour). The
+  count is on disk before the attempt. The same incident is one alert, and a retry repeats its
+  Matrix transaction id.
+
 ## 4. Open design details
 
 - W-B2 is unblocked for design and qualification. Freeze the finite hardware streak and timer windows after validating the native driver and early-boot cutoff on Spark, Mac and Windows. Record unsupported controls and bring any platform that cannot meet universal hardware coverage back for an owner decision. The action log and alert path must survive repeated resets in the platform proof.
-- W-A will size and reserve the action log. The 4 MiB action log is a proposal. The 16 MB memory ceiling is fixed.
-- W-D will specify Matrix key setup, rotation and independent revocation, and how the protected admin-recipient snapshot is refreshed and expires. A stale snapshot cannot authorize sending.
-- W-C depends on #59 for the protected update generation, activation timestamp, atomic offline rollback interface and preservation of the watchdog's reserved state. Missing contract means no autonomous rollback.
+- W-A will size and reserve the action log. The 4 MiB action log is a proposal. The 16 MB memory ceiling is fixed at 16,777,216 bytes. The ledger is fixed at 2,048 bytes: two records of 1,024.
+- W-D's program and its setup exist, and nothing calls them. Open: the release that ships the program, the installer that starts its service, and the accounts side, which logs the sender in, opens each administrator's direct room and gives `setup` a new recipient list at least daily.
+- W-C depends on #59 for the protected update generation, activation timestamp, atomic offline rollback interface and preservation of the watchdog's reserved state. Missing contract means no autonomous rollback. The contract is three calls of `ragon-rescue`: `--status`, `--rollback --check --json` and `--rollback --watchdog=<update>`. The watchdog links none of its code and reads none of its files. It reports a fault as a failed update only if the service has not been ready once since the activation. A machine with neither the program nor an update record has no previous version, and its other repairs are unchanged. If the program is there and gives no usable answer, W2 applies: the update state is ambiguous and repair waits.

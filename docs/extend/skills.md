@@ -1,8 +1,35 @@
 # Skills
 
-A skill is a folder with a `SKILL.md`: instructions the model reads when a task matches the skill's
-description, sometimes with scripts beside them. Ragon, Claude Code, Gemini CLI, OpenClaw and Hermes
-all use the same file, so Ragon offers the model the skills it finds in any of their folders:
+A skill teaches the agent how to do a task your way: a folder with a `SKILL.md` of instructions,
+sometimes with scripts beside them.
+
+## Add your first skill
+
+Create `~/.ragon/skills/release-notes/SKILL.md`:
+
+```markdown
+---
+name: release-notes
+description: Write release notes from the commits since the last tag.
+---
+
+List the commits since the last tag. Group them into new, fixed and changed.
+Write one short sentence per item, for users rather than developers.
+```
+
+Then start `ragon` and ask for release notes. The model reads a skill when your request matches its
+description. To install one that someone else wrote:
+
+```bash
+ragon skill search "release notes"
+ragon skill add <name from the search>
+ragon skill list
+```
+
+## Where skills come from
+
+The same `SKILL.md` format is used by Claude Code, Gemini CLI, OpenClaw and Hermes, so Ragon also
+offers the skills it finds in their folders:
 
 | Where | What |
 |---|---|
@@ -10,8 +37,14 @@ all use the same file, so Ragon offers the model the skills it finds in any of t
 | `~/.agents/skills` | The folder several agents, Gemini CLI and OpenClaw among them, share |
 | `~/.claude/skills`, `~/.gemini/skills`, `~/.openclaw/skills`, `~/.hermes/skills` | Other agents' own folders. Ragon links to each skill there at every start; nothing is copied, and a session cannot change them through the link |
 | `.agents/skills` and `.codex/skills` in the repository | Skills that travel with the project |
-| A trusted project's `.codex/config.toml` | Once you trust a folder, Codex reads its `.codex/config.toml` above your own settings. Five keys in it can replace the system prompt the model is given: `model_catalog_json`, `model_instructions_file`, `instructions`, `developer_instructions` and `experimental_compact_prompt_file`. That changes what the model is told, not what is enforced: the air gap, the sandbox and the guards still apply. Only a folder you trusted can do this; trust only repositories whose authors you trust. |
 | `.claude/skills`, `.gemini/skills` in the repository | Linked like the other agents' folders, but only once you have trusted the repository in Ragon (its trust prompt), since whoever wrote the repository wrote them |
+
+!!! warning
+    A repository you have trusted can also change the instructions the model is given, through its
+    `.codex/config.toml`. The air gap, the sandbox and the guards still apply. Trust only
+    repositories whose authors you trust.
+
+## Commands
 
 | Command | What it does |
 |---|---|
@@ -24,7 +57,7 @@ all use the same file, so Ragon offers the model the skills it finds in any of t
 | `ragon skill source <agent> on\|off` | Link, or stop linking, the skills of `claude`, `gemini`, `openclaw` or `hermes`, or with `repo` a trusted repository's `.claude/skills` and `.gemini/skills` |
 | `ragon skill adopt <name>` | Record a skill you wrote by hand as known, so later changes to it are reported |
 
-Things to know:
+## Good to know
 
 - **Not every skill is offered.** One that names another operating system or a program that is not
   installed is left out, as is one its author marked as not to be started by a model. When two

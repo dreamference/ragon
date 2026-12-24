@@ -494,10 +494,16 @@ mod transport_tests {
 
     #[tokio::test]
     async fn an_unreachable_provider_is_a_bad_gateway_without_its_address() {
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        let err = fetch(&format!("http://{addr}"), "/").await.unwrap_err();
+        // This end of an open connection has the port: nobody listens there, so it refuses, and no test that runs
+        // beside this one can get it. (A port that is only bound leaves the caller waiting on a Mac.)
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let held = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let addr = held.local_addr().unwrap();
+        // Windows repeats a refused connection for two seconds, as long as the product's connect
+        // timeout: without one here, the refusal itself is what comes back on every platform.
+        let mut ctx = ctx();
+        ctx.client = Client::new();
+        let err = ctx.send(ctx.get(&format!("http://{addr}/"))).await.unwrap_err();
         assert!(matches!(err, EngineError::Http(502)), "{err:?}");
     }
 }

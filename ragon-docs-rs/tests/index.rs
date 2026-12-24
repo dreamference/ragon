@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use ragon_docs::collections::DocsToml;
 use ragon_docs::config::Settings;
+use ragon_docs::discover::Kind;
 use ragon_docs::embed::HashEmbedder;
+use ragon_docs::extract::{self, Readers};
 use ragon_docs::host::{Host, LiveScope};
 use ragon_docs::index::{self, Env, Outcome};
 use ragon_docs::search::{Filters, Searcher};
@@ -86,9 +88,12 @@ fn exe() -> PathBuf {
 }
 
 fn lib_dir() -> Option<PathBuf> {
-    std::env::var_os("RAGON_DOCS_LIB_DIR")
-        .map(PathBuf::from)
-        .filter(|d| d.join("libpdfium.so").is_file())
+    let dir = PathBuf::from(std::env::var_os("RAGON_DOCS_LIB_DIR")?);
+    assert!(
+        dir.join("libpdfium.so").is_file(),
+        "RAGON_DOCS_LIB_DIR does not name a directory containing libpdfium.so: {dir:?}"
+    );
+    Some(dir)
 }
 
 /// A one-page PDF whose text layer is `lines`, in Helvetica.
@@ -96,8 +101,8 @@ fn pdf(lines: &[&str]) -> Vec<u8> {
     pdf_pages(&[lines], None)
 }
 
-/// A PDF of one page per entry of `pages` (an empty entry is a page with no text layer, as a
-/// scan reads), with an optional document-information title.
+/// A PDF of one page per entry of `pages` (an empty entry is an image-only page), with an
+/// optional document-information title.
 fn pdf_pages(pages: &[&[&str]], title: Option<&str>) -> Vec<u8> {
     let n = pages.len();
     // 1 catalog, 2 pages, 3 font, 4 info, then a page and its content per page.
@@ -114,14 +119,20 @@ fn pdf_pages(pages: &[&[&str]], title: Option<&str>) -> Vec<u8> {
         format!("<< /Title ({}) >>", title.unwrap_or("")),
     ];
     for (i, lines) in pages.iter().enumerate() {
-        let mut content = String::from("BT /F1 12 Tf 72 720 Td 14 TL\n");
-        for line in lines.iter() {
-            content.push_str(&format!(
-                "({}) Tj T*\n",
-                line.replace('(', "\\(").replace(')', "\\)")
-            ));
-        }
-        content.push_str("ET");
+        let content = if lines.is_empty() {
+            // A scaled 2×2 grayscale image with no text layer.
+            "q 468 0 0 648 72 72 cm\nBI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID\n00FFFF00>\nEI\nQ".into()
+        } else {
+            let mut content = String::from("BT /F1 12 Tf 72 720 Td 14 TL\n");
+            for line in *lines {
+                content.push_str(&format!(
+                    "({}) Tj T*\n",
+                    line.replace('(', "\\(").replace(')', "\\)")
+                ));
+            }
+            content.push_str("ET");
+            content
+        };
         objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {} 0 R /Resources << /Font << /F1 3 0 R >> >> >>", 6 + 2 * i));
         objects.push(format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
@@ -148,6 +159,31 @@ fn pdf_pages(pages: &[&[&str]], title: Option<&str>) -> Vec<u8> {
         .as_bytes(),
     );
     out
+}
+
+#[test]
+fn pdf_extracts_text_and_flags_only_the_image_page_for_ocr() {
+    let Some(lib_dir) = lib_dir() else {
+        eprintln!("skipped: RAGON_DOCS_LIB_DIR is unset");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.pdf");
+    let bytes = pdf_pages(&[&["First page text."], &[], &["Third page text."]], None);
+    std::fs::write(&path, bytes).unwrap();
+    let extracted = extract::extract_file(&path, Kind::Pdf, &Readers::new(&lib_dir), None).unwrap();
+
+    assert_eq!(extracted.pages, Some(3));
+    assert_eq!(extracted.needs_ocr, [2]);
+    let text: Vec<_> = extracted
+        .units
+        .iter()
+        .map(|unit| (unit.page, unit.text.trim()))
+        .collect();
+    assert_eq!(
+        text,
+        [(Some(1), "First page text."), (Some(3), "Third page text.")]
+    );
 }
 
 fn env<'a>(host: &'a LocalHost, home: &Path, exe: PathBuf) -> Env<'a> {
@@ -2310,4 +2346,86 @@ fn a_citation_whose_file_became_a_folder_is_not_opened() {
     std::fs::create_dir(home.join("Documents/note.md")).unwrap();
     let err = ragon_docs::locate::locate(&collections, &link).unwrap_err();
     assert!(err.to_string().contains("is not a file"), "{err}");
+}
+
+// The budget comes from /proc/meminfo; ragon-docs ships on Linux only.
+#[cfg(target_os = "linux")]
+#[test]
+fn removing_a_collection_deletes_only_its_index_and_leaves_the_files() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let codex_home = home.join(".ragon");
+    let notes = home.join("notes");
+    std::fs::create_dir_all(notes.join("nested")).unwrap();
+    let alpha = notes.join("alpha.md");
+    let beta = notes.join("nested/beta.txt");
+    let alpha_body = "# Alpha\n\nThe quarterly review is on Tuesday.\n";
+    let beta_body = "Checklist item one.\n";
+    std::fs::write(&alpha, alpha_body).unwrap();
+    std::fs::write(&beta, beta_body).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(exe())
+            .args(args)
+            .env("HOME", &home)
+            .env("CODEX_HOME", &codex_home)
+            .env("RAGON_DOCS_TEST_HOST", "direct")
+            .env("RAGON_DOCS_TEST_EMBEDDER", "1")
+            .output()
+            .unwrap()
+    };
+
+    let added = run(&["add", notes.to_str().unwrap(), "--name", "probe"]);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    // `add` starts the index run itself; a second one beside it would be refused.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let status = run(&["status", "--json"]);
+        let answer: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap_or_default();
+        let probe = &answer["collections"][0];
+        if probe["last_status"] == "ok" && probe["counts"]["indexed"] == 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not indexed: {answer}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let db = codex_home.join("docs/probe.db");
+    assert!(db.is_file());
+
+    let located = run(&["locate", "probe/1", "--json"]);
+    assert!(
+        located.status.success(),
+        "{}",
+        String::from_utf8_lossy(&located.stderr)
+    );
+    let located_json: serde_json::Value = serde_json::from_slice(&located.stdout).unwrap();
+    assert!(located_json["path"]
+        .as_str()
+        .unwrap()
+        .starts_with(notes.to_str().unwrap()));
+
+    let removed = run(&["remove", "probe"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(!db.exists(), "collection database must be deleted");
+
+    let status = run(&["status", "--json"]);
+    assert!(status.status.success());
+    let status_json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert!(status_json["collections"].as_array().unwrap().is_empty());
+    assert!(!run(&["locate", "probe/1", "--json"]).status.success());
+
+    // Removal deletes only the index database, never the user's files (b-file-01).
+    assert_eq!(std::fs::read_to_string(&alpha).unwrap(), alpha_body);
+    assert_eq!(std::fs::read_to_string(&beta).unwrap(), beta_body);
 }

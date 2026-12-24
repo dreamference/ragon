@@ -64,4 +64,7 @@ binary="$out/netbird-server-$goos-$goarch$suffix"
     -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=${NETBIRD_TAG#v}" \
     -o "$binary" .
 )
-echo "$binary $(sha256sum "$binary" | cut -d' ' -f1)"
+# macOS has shasum in place of sha256sum.
+sha256_of() { if command -v sha256sum > /dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+digest="$(sha256_of "$binary")"
+echo "$binary $digest"

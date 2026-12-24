@@ -358,6 +358,79 @@ async fn x14_batch3_updates_and_services_scopes() {
     }
 }
 
+fn confirmed_rollback() -> Value {
+    json!({
+        "nodes": [N1], "installed": "0.9.13-b", "previous": "0.9.12-a",
+        "confirm": { "action": "update.rollback", "nodeId": N1, "target": N1 },
+    })
+}
+
+/// Tracker #1837: the rollback that names a version runs as root, so an administrator confirms it afresh.
+#[tokio::test]
+async fn a_rollback_to_a_kept_version_takes_an_administrator_and_no_key() {
+    let env = setup("rollback-key").await;
+    let operate = mint_key(&env, "op", "operate", &["update.rollback"], 1).await;
+    let admin = mint_key(&env, "adm", "admin", &["update.rollback"], 2).await;
+    let before = env.runs.lock().unwrap().len();
+    let mut nonce = 20;
+    let named = [confirmed_rollback(), json!({ "nodes": [N1], "previous": "0.9.12-a" }), json!({ "nodes": [N1], "installed": "0.9.13-b" })];
+    for key in [&operate, &admin] {
+        for body in &named {
+            for step_up in [false, true] {
+                nonce += 1;
+                let (status, answer) = call(&env, "POST", "updates:rollback", key, Some(body.clone()), Some(nonce), step_up).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            }
+        }
+    }
+    let mut unconfirmed = confirmed_rollback();
+    unconfirmed.as_object_mut().unwrap().remove("confirm");
+    for (body, step_up) in [(confirmed_rollback(), false), (unconfirmed, true)] {
+        nonce += 1;
+        let (status, answer) = call(&env, "POST", "updates:rollback", ANA, Some(body), Some(nonce), step_up).await;
+        assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{answer}");
+    }
+    assert_eq!(env.runs.lock().unwrap().len(), before, "refused before dispatch");
+
+    // The older restore keeps what it had.
+    let (status, answer) = call(&env, "POST", "updates:rollback", &operate, Some(json!({ "nodes": [N1] })), Some(50), false).await;
+    assert!(status.is_success(), "{status} {answer}");
+    let (status, answer) = call(&env, "POST", "updates:rollback", ANA, Some(confirmed_rollback()), Some(51), true).await;
+    assert!(status.is_success(), "{status} {answer}");
+    assert_eq!(env.runs.lock().unwrap().len(), before + 2);
+}
+
+/// Tracker #218, D2, D8 and D9: the node's refusals of a rollback, and who may not ask.
+#[tokio::test]
+async fn a_rollback_the_node_refuses_keeps_its_status_and_code() {
+    let env = setup("rollback").await;
+    let inputs = json!({ "nodes": [N1], "installed": "0.9.13-b", "previous": "0.9.12-a" });
+    let body = confirmed_rollback();
+    for (nonce, code, expected) in [
+        (20, "confirmation_required", StatusCode::PRECONDITION_REQUIRED),
+        (21, "stale_confirmation", StatusCode::CONFLICT),
+        (22, "rollback_disabled", StatusCode::CONFLICT),
+    ] {
+        *env.answer.lock().unwrap() = RunAnswer::Done {
+            result: json!({ "ok": false, "refused": code, "summary": "Nothing was changed.", "fields": {} }),
+        };
+        let (status, answer) = call(&env, "POST", "updates:rollback", ANA, Some(body.clone()), Some(nonce), true).await;
+        assert_eq!((status, &answer["error"]["code"]), (expected, &json!(code)), "{answer}");
+        assert_eq!(answer["error"]["message"], "Nothing was changed.");
+        // The two versions are missing, not the name of a target.
+        let fields = json!([{ "field": "installed", "reason": "required" }, { "field": "previous", "reason": "required" }]);
+        assert_eq!(answer["error"].get("fields"), (code == "confirmation_required").then_some(&fields), "{answer}");
+    }
+    // The node gets the confirmed versions as they were sent.
+    assert_eq!(env.runs.lock().unwrap().last().unwrap().inputs, inputs);
+
+    let before = env.runs.lock().unwrap().len();
+    let reader = mint_key(&env, "reader", "read", &["host.check"], 2).await;
+    let (status, _) = call(&env, "POST", "updates:rollback", &reader, Some(body), Some(23), false).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(env.runs.lock().unwrap().len(), before);
+}
+
 #[tokio::test]
 async fn x14_batch3_manual_update_full_and_destructive_power_confirm() {
     let env = setup("pwr").await;

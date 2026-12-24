@@ -40,6 +40,60 @@ describe("the app-server's process", () => {
     }
   });
 
+  /** The path variables the child process gets when the app runs on `platform` with only `pathVars` set. */
+  async function childPaths(platform: NodeJS.Platform, pathVars: Record<string, string>): Promise<{ resources: string; paths: Record<string, string> }> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-path-"));
+    const resources = path.join(dir, "resources");
+    fs.mkdirSync(resources);
+    const savedPaths = Object.entries(process.env).filter(([name]) => /^path$/i.test(name));
+    const clear = () => Object.keys(process.env).filter((name) => /^path$/i.test(name)).forEach((name) => delete process.env[name]);
+    const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const source = `
+const paths = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^path$/i.test(name)));
+console.log(JSON.stringify({ jsonrpc: "2.0", method: "paths", params: paths }));
+setTimeout(() => {}, 3000);
+`;
+    const standIn = nodeScript(dir, "ragon", source);
+    // By Node's own place, not `env node`: the child's PATH is what this looks at.
+    if (process.platform !== "win32") fs.writeFileSync(standIn, `#!${process.execPath}\n${source}`);
+    process.env.CODEX_HOME = path.join(dir, "home");
+    process.env.RAGON_BIN = standIn;
+    let paths: Record<string, string> | null = null;
+    const server = new AppServer(resources, {
+      deliver: (message) => {
+        const payload = message.payload as { method?: string; params?: Record<string, string> } | null;
+        if (message.channel === "work://message" && payload?.method === "paths") paths = payload.params ?? {};
+      },
+      busyChanged: () => {},
+    });
+    try {
+      clear();
+      Object.assign(process.env, pathVars);
+      Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
+      server.start();
+      for (let i = 0; i < 250 && !paths; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      if (!paths) throw new Error("the stand-in did not answer");
+      return { resources, paths };
+    } finally {
+      Object.defineProperty(process, "platform", realPlatform);
+      clear();
+      for (const [name, value] of savedPaths) process.env[name] = value;
+      server.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("keeps the user's whole path on Windows, where the variable is named Path", async () => {
+    const user = "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd";
+    const { resources, paths } = await childPaths("win32", { Path: user });
+    expect(Object.values(paths)).toEqual([`${resources};${user}`]);
+  });
+
+  it.skipIf(process.platform === "win32")("leaves a variable named Path alone off Windows", async () => {
+    const { resources, paths } = await childPaths("linux", { Path: "/not/it", PATH: "/usr/bin:/bin" });
+    expect(paths).toEqual({ Path: "/not/it", PATH: `${resources}:/usr/bin:/bin` });
+  });
+
   it.skipIf(process.platform === "win32")("delivers trailing stderr and protocol lines flushed after exit", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-post-exit-it's "));
     process.env.CODEX_HOME = path.join(dir, "home");
@@ -128,4 +182,104 @@ describe("the app-server's process", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+  // A stand-in app-server that keeps the last approval policy it was sent, as the real one does, and answers
+  // every request with what it received.
+  const POLICY_SERVER = `
+const fs = require("fs");
+if (!process.argv.includes("app-server")) { console.log("off"); process.exit(0); }
+if (process.env.RAGON_DESKTOP_APPROVAL_REVIEW === "1") console.error("ragon-desktop-approval-review-v1");
+const file = require("path").join(process.env.CODEX_HOME, "stand-in-policy.json");
+const threads = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { chat: "never" };
+require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  const thread = method === "thread/fork" ? "fork" : params.threadId;
+  if (method === "thread/fork") threads.fork = threads[params.threadId];
+  if (params.approvalPolicy) threads[thread] = params.approvalPolicy;
+  fs.writeFileSync(file, JSON.stringify(threads));
+  const opened = method.startsWith("thread/") ? { thread: { id: thread, cwd: "/work" }, approvalPolicy: threads[thread] } : {};
+  console.log(JSON.stringify({ id, result: { ...opened, args: process.argv.slice(2), sent: params, policy: threads[thread] } }));
+});
+`;
+  type PolicyAnswer = { args: string[]; sent: Record<string, unknown>; policy: string };
+
+  async function withPolicyServer(work: (ask: (method: string, params: object) => Promise<PolicyAnswer>, restart: (enabled?: boolean) => Promise<void>) => Promise<void>, enabled = true) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-policy-"));
+    const home = path.join(dir, "home");
+    fs.mkdirSync(home);
+    fs.writeFileSync(path.join(home, "model_catalog.json"), JSON.stringify({ models: [{ slug: "local" }] }));
+    process.env.CODEX_HOME = home;
+    process.env.RAGON_BIN = nodeScript(dir, "ragon", POLICY_SERVER);
+    const answers = new Map<number, (answer: PolicyAnswer) => void>();
+    const start = async (on: boolean) => {
+      fs.writeFileSync(path.join(home, "config.toml"), `model_provider = "ragon"\n[features]\napprove_for_me = ${on}\n[model_providers.ragon]\nbase_url = "http://127.0.0.1:9/v1"\n`);
+      const server = new AppServer(null, {
+        deliver: (msg) => {
+          const answer = msg.channel === "work://message" ? msg.payload as { id: number; result: PolicyAnswer } : null;
+          if (answer) answers.get(answer.id)?.(answer.result);
+        },
+        busyChanged: () => {},
+      });
+      server.start();
+      if (on) await expect.poll(() => server.approvalReviewStatus(), { timeout: 10_000 }).toBe(true);
+      return server;
+    };
+    let server = await start(enabled);
+    let id = 0;
+    try {
+      await work(
+        async (method, params) => {
+          const mine = ++id;
+          const answered = new Promise<PolicyAnswer>((resolve) => answers.set(mine, resolve));
+          await server.send({ id: mine, method, params });
+          return answered;
+        },
+        async (on = true) => {
+          server.stop();
+          server = await start(on);
+        },
+      );
+    } finally {
+      server.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const turn = (permissions: string, threadId = "chat") => ({ threadId, input: [], permissions });
+
+  it("gives a thread its own approval policy back when it leaves Approve for me", async () => {
+    await withPolicyServer(async (ask, restart) => {
+      expect((await ask("thread/resume", { threadId: "chat" })).policy).toBe("never");
+      const reviewed = await ask("turn/start", turn(":approve-for-me"));
+      expect(reviewed.sent).toMatchObject({ permissions: ":workspace", approvalsReviewer: "auto_review", approvalPolicy: "on-request" });
+      // The probe the reviewer takes loads no shell profile, also when the model does not say so.
+      expect(reviewed.args.join(" ")).toContain("-c allow_login_shell=false");
+      expect((await ask("thread/fork", { threadId: "chat" })).policy).toBe("on-request");
+      const left = await ask("turn/start", turn(":workspace"));
+      expect([left.sent.approvalsReviewer, left.policy]).toEqual(["user", "never"]);
+      expect((await ask("turn/start", turn(":workspace", "fork"))).policy).toBe("never");
+
+      // Left in the mode, then the app restarted, once with the switch off: the server resumes on the mode's policy.
+      for (const on of [true, false]) {
+        await ask("turn/start", turn(":approve-for-me"));
+        await restart(on);
+        expect((await ask("thread/resume", { threadId: "chat" })).policy).toBe("on-request");
+        expect((await ask("turn/start", turn(":workspace"))).policy).toBe("never");
+        await restart(true);
+      }
+
+      // A policy chosen since is the thread's own: the earlier one is not put back over it.
+      await ask("turn/start", { ...turn(":workspace"), approvalPolicy: "untrusted" });
+      expect((await ask("turn/start", turn(":workspace"))).policy).toBe("untrusted");
+    });
+  }, 60_000);
+
+  it("changes no approval policy and no shell with the Approve for me switch off", async () => {
+    await withPolicyServer(async (ask) => {
+      await ask("thread/resume", { threadId: "chat" });
+      const plain = await ask("turn/start", turn(":workspace"));
+      expect(plain.sent).not.toHaveProperty("approvalPolicy");
+      expect(plain.sent).not.toHaveProperty("approvalsReviewer");
+      expect(plain.args.join(" ")).not.toContain("allow_login_shell");
+      await expect(ask("turn/start", turn(":approve-for-me"))).rejects.toThrow("feature switch");
+    }, false);
+  }, 60_000);
 });

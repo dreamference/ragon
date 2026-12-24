@@ -13,11 +13,16 @@
   "dreamference/node/node_job_sender.py",
   "dreamference/node/node_lanes.py",
   "dreamference/node/node_model_sync.py",
+  "dreamference/node/node_certificate.py",
   "dreamference/node/node_pairing.py",
+  "dreamference/node/node_pool_check.py",
+  "dreamference/node/old_way_nodes.py",
   "dreamference/node/node_power_cycle.py",
   "dreamference/node/node_provisioner.py",
   "dreamference/node/node_remote.py",
   "dreamference/node/node_remove.py",
+  "dreamference/node/removed_nodes.py",
+  "ragon-rs/node-monitor/src/health_pull.rs",
   "ragon-rs/src/night_send.rs",
   "ragon-rs/src/node_model_transfer.rs",
   "ragon-rs/src/node_pairing.rs",
@@ -50,11 +55,14 @@
    "backup.status": "no-cli",
    "diag.bundle": "no-cli",
    "energy.show": "no-cli",
+   "fleet.cap.set": "no-cli",
    "fleet.export": "no-cli",
    "fleet.import": "no-cli",
+   "fleet.nodes": "no-cli",
    "fleet.run": "no-cli",
    "fleet.tag.remove": "no-cli",
    "fleet.tag.set": "no-cli",
+   "fleet.user-cap.set": "no-cli",
    "forge.archive": "local",
    "forge.backup": [
     "forge-backup-receive"
@@ -118,16 +126,34 @@
     "info"
    ],
    "node.admin-hop": "local",
+   "node.agent-run": "local",
+   "node.archive.export": "local",
+   "node.archive.list": "local",
    "node.askpass": "bootstrap",
    "node.authorize": "bootstrap",
    "node.balancer.add": "no-cli",
    "node.balancer.remove": "no-cli",
    "node.balancer.sessions": "no-cli",
    "node.balancer.status": "no-cli",
+   "node.become-primary": "local",
    "node.cancel": [
     "job-cancel"
    ],
+   "node.check": [
+    "info",
+    "model-sync-version",
+    "model-sync-v2",
+    "model-have",
+    "model-receive",
+    "adapter-receive",
+    "first-model",
+    "cluster-leave",
+    "certificate-install",
+    "unpair"
+   ],
    "node.disable": "local",
+   "node.door": "local",
+   "node.upgrade": "local",
    "node.drain": "no-cli",
    "node.emergency": "local",
    "node.emergency-code": "local",
@@ -146,7 +172,7 @@
    "node.jobs": [
     "job-list"
    ],
-   "node.join-code": "no-cli",
+   "node.join": "local",
    "node.list": [
     "info"
    ],
@@ -177,6 +203,8 @@
    "node.reboot": "no-cli",
    "node.remove": [
     "wipe",
+    "certificate-install",
+    "cluster-leave",
     "unpair"
    ],
    "node.run": [
@@ -266,6 +294,7 @@
    "node.user.unbind": "local",
    "node.user.unlock": "no-cli",
    "node.user.usage": "local",
+   "node.wait": "local",
    "peer.info": "local",
    "peer.job-list": "local",
    "peer.night-status": "local",
@@ -294,7 +323,11 @@
    "update.restart": "no-cli",
    "update.roll": "no-cli",
    "update.rollback": "no-cli",
-   "update.run": "no-cli"
+   "update.run": "no-cli",
+   "node.certificates": [
+    "certificate-read",
+    "certificate-install"
+   ]
   }
  },
  "other_ssh": {
@@ -311,6 +344,9 @@
    "dreamference/remote/remote_access.py": "the remote-access relay server, not a Ragon node",
    "dreamference/remote/remote_box.py": "the remote-access relay server, not a Ragon node",
    "dreamference/remote/remote_hooks.py": "the remote-access relay server, not a Ragon node",
+   "dreamference/remote/remote_public_record.py": "names the ssh field of the relay server's record; runs no ssh",
+   "dreamference/remote/remote_public_setup.py": "the remote-access relay server, not a Ragon node",
+   "dreamference/remote/remote_public_web_tunnel.py": "the public page's tunnel to the remote-access relay",
    "dreamference/remote/remote_relay_certificate.py": "the remote-access relay server, not a Ragon node",
    "dreamference/remote/remote_tunnel.py": "the tunnel to the remote-access relay",
    "dreamference/remote/remote_windows_service.py": "the tunnel to the remote-access relay",
@@ -327,7 +363,8 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -373,6 +410,54 @@
     "log": "GET operations/{id}/log",
     "cancel": "POST operations/{id}:cancel"
    }
+  },
+  {
+   "verb": "certificate-install",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "node add",
+    "node push",
+    "node provision",
+    "node certificates",
+    "node remove",
+    "node check"
+   ],
+   "actions": [],
+   "note": "Primary-signed, on standard input; empty, it deletes the certificate of a node that is detached. Stays on the pairing's SSH, so an expired certificate can be replaced.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "cluster-leave",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "node remove",
+    "node check"
+   ],
+   "actions": [],
+   "note": "Primary-signed, on standard input: a removed node deletes the cluster's secrets and this pairing. Stays on the pairing's SSH: the node's certificate is revoked by then.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "certificate-read",
+   "class": "peer",
+   "scope": "read",
+   "cli": [
+    "node add",
+    "node push",
+    "node provision",
+    "node certificates"
+   ],
+   "actions": [],
+   "note": "The node's certificate request and what it holds.",
+   "served_by": [
+    "python"
+   ]
   },
   {
    "verb": "forge-backup-receive",
@@ -529,7 +614,8 @@
     "node provision",
     "node power-cycle",
     "night run",
-    "swe-bench run"
+    "swe-bench run",
+    "node check"
    ],
    "actions": [
     "peer.info"
@@ -633,7 +719,8 @@
    "class": "peer",
    "scope": "read",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "Which model files the target already holds.",
@@ -646,7 +733,8 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -660,7 +748,8 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -674,7 +763,8 @@
    "class": "peer",
    "scope": "read",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -691,7 +781,7 @@
    "actions": [
     "monitor.status"
    ],
-   "note": "Fleet round; specified, no sender in the tree today.",
+   "note": "The primary's health pull, with `[features] node_health` on.",
    "served_by": [
     "python"
    ]
@@ -768,6 +858,21 @@
    ]
   },
   {
+   "verb": "first-model",
+   "class": "action",
+   "scope": "operate",
+   "cli": [
+    "node check"
+   ],
+   "actions": [
+    "main-model.set"
+   ],
+   "note": "Asks whether the node is free, or starts its first model there; never stops a server.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
    "verb": "set-model",
    "class": "action",
    "scope": "operate",
@@ -836,7 +941,8 @@
    "class": "peer",
    "scope": "admin",
    "cli": [
-    "node remove"
+    "node remove",
+    "node check"
    ],
    "actions": [],
    "note": "Revokes the sender's own access; with the API also revokes the node key.",
@@ -870,11 +976,16 @@
    "model-upload": "local",
    "model-download": "local",
    "pair": [
-    "info"
+    "info",
+    "unpair"
+   ],
+   "unpair": [
+    "unpair"
    ],
    "authorize": "bootstrap",
    "unauthorize": "local",
    "id": "local",
+   "request": "local",
    "serve-job": "serving side"
   }
  },
@@ -895,6 +1006,7 @@
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.submit": 3,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.collect": 2,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote._bring_back": 1,
+   "dreamference/night_shift/night_shift_remote.py::NightShiftRemote._ask_holder": 1,
    "dreamference/node/move_primary.py::MovePrimary.Wire.carry": 1,
    "dreamference/node/node_adapter_sync.py::NodeAdapterSync.send": 1,
    "dreamference/node/node_admin_runtime.py::NodeAdminRuntime.resolve": 1,
@@ -910,6 +1022,10 @@
    "dreamference/node/node_model_sync.py::NodeModelSync._legacy_sync": 1,
    "dreamference/node/node_model_sync.py::NodeModelSync._native_sync": 2,
    "dreamference/node/node_pairing.py::NodePairing.run": 2,
+   "dreamference/node/node_pool_check.py::NodePoolCheck._info": 1,
+   "dreamference/node/node_pool_check.py::NodePoolCheck._in_use": 1,
+   "dreamference/node/node_pool_check.py::NodePoolCheck.send_model": 1,
+   "dreamference/node/old_way_nodes.py::OldWayNodes._not_ready": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._plug": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._answers": 1,
    "dreamference/node/node_provisioner.py::NodeProvisioner._step_pair": 1,
@@ -920,7 +1036,11 @@
    "dreamference/node/node_remote.py::NodeRemote.set_model": 1,
    "dreamference/node/node_remote.py::NodeRemote.start": 1,
    "dreamference/node/node_remote.py::NodeRemote.stop": 1,
-   "dreamference/node/node_remove.py::NodeRemove.remove": 1
+   "dreamference/node/node_remove.py::NodeRemove._confirm_wipe": 1,
+   "dreamference/node/removed_nodes.py::RemovedNodes._ask": 1,
+   "dreamference/node/removed_nodes.py::RemovedNodes._ask_to_leave": 1,
+   "dreamference/node/node_certificate.py::NodeCertificate._read": 1,
+   "dreamference/node/node_certificate.py::NodeCertificate._install": 1
   }
  }
 }

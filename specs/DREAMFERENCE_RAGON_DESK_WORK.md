@@ -331,7 +331,20 @@ Desk work needs files, not text: a Word file from Drive, a PDF attached to a mai
 | `drive_save` | exports a Doc, Sheet or Slides file as DOCX, XLSX, PPTX or PDF, or downloads a binary file, **into the working folder** | 50 MiB; the folder must be the thread's |
 | `gmail_save_attachment` | saves one attachment of a message into the working folder | 25 MiB |
 
-The files arrive as the user's own; their text is untrusted as APPS §6.1 already wraps mail and Drive text. **Nothing leaves the node:** both verbs only read from the user's own account through the user's own connector. **Sending** (a mail with the result attached, an upload to Drive) is a write verb and is not in the first version (Q6).
+The files arrive as the user's own; their text is untrusted as APPS §6.1 already wraps mail and Drive text. **Nothing leaves the node:** both verbs only read from the user's own account through the user's own connector. **Sending** (a mail with the result attached, an upload to Drive) is a write verb, built as §8.1a, outside the first version (Q6).
+
+### 8.1a Sending a result (DK-3, row DW2)
+
+Two write verbs join the apps service's tools, each a send out of the machine through the user's own connector, with no new scope (the Gmail and Drive grants already cover them):
+
+| Tool | Does | Bound |
+|---|---|---|
+| `gmail_send_file` | sends one mail with one file of the working folder attached, from the connected Gmail account | 1 to 10 plain addresses, 25 MiB |
+| `drive_upload` | uploads one file of the working folder as a new file in the root of My Drive; nothing is replaced | 50 MiB |
+
+- **Every send is approved by the user, call by call.** Both tools say `destructiveHint: true` and `openWorldHint: true`, which is what makes Codex raise its own approval card for each call (the same card as any other outward action); the server has no setting, flag or environment variable that skips it, and no code path sends without a tool call. There is no background or scheduled send.
+- **Only a file of the working folder.** The `file` argument is a bare name: a path, `..`, a hidden file, a folder and a link (also one that points back into the folder) are refused, and so is a file whose resolved place is not directly inside the folder; the folder must be the thread's and neither the home nor the root folder. Every check runs before a byte leaves the launcher.
+- **Refused when nothing is connected,** at `/airgapped on` (no server runs, and a call that still arrives is refused), and when the service does not answer; the answer then says nothing was sent. The service accepts the two routes only with the shared secret and never from a browser (a request carrying an `Origin` header is refused).
 
 ### 8.2 At `/airgapped on`
 

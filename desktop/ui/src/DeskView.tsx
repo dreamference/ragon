@@ -19,6 +19,8 @@ import {
   type DeskSnapshot,
   type FolderViewMode,
 } from "./desk";
+import type { PlainApprovalView } from "./desk-approvals";
+import { runDeskUndo, undoState, type DeskUndoApi, type DeskUndoState } from "./desk-undo";
 import { FileView } from "./FileView";
 import { Icon } from "./icons";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
@@ -40,12 +42,12 @@ export function DeskHeaderSwitch(props: { mode: FolderViewMode; onToggle: () => 
   return (
     <button
       type="button"
-      className={`bar-switch desk-view-switch${props.mode === "files" ? " active" : ""}`}
+      className={`icon bar-action desk-view-switch${props.mode === "files" ? " active" : ""}`}
       onClick={props.onToggle}
+      aria-label={label}
       title={props.mode === "files" ? "Show code tools, diffs and tabs for this folder" : "Show the plain files, preview and steps view for this folder"}
     >
-      <Icon name={props.mode === "files" ? "code" : "file"} size={14} />
-      <span>{label}</span>
+      <Icon name={props.mode === "files" ? "code" : "file"} size={16} />
     </button>
   );
 }
@@ -96,6 +98,108 @@ export function TaskFolderDialog(props: {
   );
 }
 
+/** The Undo buttons (§6.2), as markup only: what they may do, what is running, what was said. */
+export function DeskUndoButtons(props: {
+  state: DeskUndoState;
+  busy: boolean;
+  message: { ok: boolean; text: string } | null;
+  onChange: () => void;
+  onTask: () => void;
+  onBack: () => void;
+}) {
+  return (
+    <div className="desk-undo" role="group" aria-label="Undo">
+      <button type="button" className="desk-undo-change" disabled={props.busy || !props.state.canChange} onClick={props.onChange}
+        title="Put the folder back as it was before Ragon's last change">
+        <Icon name="refresh" size={12} /> Undo this change
+      </button>
+      <button type="button" className="desk-undo-task" disabled={props.busy || !props.state.canTask} onClick={props.onTask}
+        title="Put the folder back as it was when the task started">
+        Undo the whole task
+      </button>
+      {props.state.canBack ? (
+        <button type="button" className="desk-undo-back" disabled={props.busy} onClick={props.onBack} title="Bring back the change that was just undone">
+          Bring it back
+        </button>
+      ) : null}
+      {props.message ? <p className={props.message.ok ? "desk-undo-said" : "desk-undo-said warn"} role={props.message.ok ? "status" : "alert"}>{props.message.text}</p> : null}
+    </div>
+  );
+}
+
+const NO_UNDO: DeskUndoState = { canChange: false, canTask: false, canBack: false };
+
+/**
+ * Undo in the plain view (§6.2, §7.3): "Undo this change" and "Undo the whole task" run `ragon desk undo`
+ * in the task folder, by the app's window, then the files and the preview are read again. Only the app
+ * has them (the web page and the editor have no way to run it), so elsewhere nothing is shown.
+ */
+export function DeskUndo(props: { root: string; revision?: string; api: DeskUndoApi; refresh: () => void; onUndone: () => void }) {
+  const { root, api } = props;
+  const [state, setState] = useState<DeskUndoState>(NO_UNDO);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const load = useCallback(() => {
+    return api.list(root).then((records) => setState(undoState(records)), () => setState(NO_UNDO));
+  }, [api, root]);
+
+  useEffect(() => {
+    void load();
+  }, [load, props.revision]);
+
+  if (!state.canChange && !message) return null;
+
+  const run = async (kind: "change" | "task" | "back") => {
+    setBusy(true);
+    setMessage(null);
+    const outcome = await runDeskUndo(kind, root, api, async () => {
+      props.refresh();
+      props.onUndone();
+    });
+    setMessage({ ok: outcome.ok, text: outcome.message });
+    await load();
+    setBusy(false);
+  };
+
+  return <DeskUndoButtons state={state} busy={busy} message={message} onChange={() => void run("change")} onTask={() => void run("task")} onBack={() => void run("back")} />;
+}
+
+/** Codex's own approval in plain words (§6.3): a sentence, "Show details", and the native answers. */
+export function DeskApprovalCard(props: { view: PlainApprovalView; onAnswer: (decision: PlainApprovalView["choices"][number]["decision"]) => void }) {
+  const { view } = props;
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="approval desk-approval" role="group" aria-label={view.title}>
+      <strong>{view.title}</strong>
+      <p className="desk-approval-sentence">{view.sentence}</p>
+      {view.undoNote ? <p className="desk-approval-undo">{view.undoNote}</p> : null}
+      {view.details.length > 0 ? (
+        <>
+          <button type="button" className="link-button desk-approval-details-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Hide details" : "Show details"}
+          </button>
+          {open ? (
+            <dl className="desk-approval-details">
+              {view.details.map((detail) => (
+                <div key={detail.label}>
+                  <dt>{detail.label}</dt>
+                  <dd><pre>{detail.value}</pre></dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+        </>
+      ) : null}
+      <div className="buttons">
+        {view.choices.map((choice) => (
+          <button key={choice.label} type="button" className={choice.primary ? "primary" : undefined} title={choice.title} onClick={() => props.onAnswer(choice.decision)}>{choice.label}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export interface DeskWorkspaceProps {
   root: string;
   turns: readonly TurnView[];
@@ -108,6 +212,9 @@ export interface DeskWorkspaceProps {
   onToggleDetails: () => void;
   onMention: (path: string) => void;
   onOpenTerminal?: (() => void) | null;
+  /** Undo's caller; the app's window by default (`bridge.deskUndo`), a stand-in in tests. */
+  undoApi?: DeskUndoApi;
+  undoAvailable?: boolean;
   notice: (error: unknown) => void;
 }
 
@@ -161,6 +268,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
   refresh: () => void;
 }) {
   const { root, client, listen, snapshot: snap, openDirs, selectFile, toggleSubfolder } = props;
+  const [undone, setUndone] = useState(0);
   const allowLocalReference = useCallback((path: string) => inTaskFolder(root, path), [root]);
   const renderTree = (entries: DeskFileEntry[], depth: number): ReactNode => {
     if (entries.length === 0) {
@@ -229,7 +337,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
               aria-label="Refresh the files"
               onClick={props.refresh}
             >
-              <Icon name="refresh" size={13} />
+              <Icon name="refresh" size={14} />
             </button>
           </header>
           <div className="tree-body" role="tree" aria-label={root}>
@@ -252,7 +360,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
             {shownFile ? (
               artifactKind(shownFile) ? (
                 <ArtifactView
-                  key={shownFile + (props.previewRevision ?? "")}
+                  key={shownFile + (props.previewRevision ?? "") + undone}
                   path={shownFile}
                   line={null}
                   root={root}
@@ -324,6 +432,9 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
               {props.detailsOpen ? "Hide details" : "Show details"}
             </button>
           </header>
+          {props.undoAvailable === true ? <DeskUndo root={root} revision={`${props.previewRevision ?? ""}:${snap.steps.length}:${undone}`}
+            api={props.undoApi ?? bridge.deskUndo}
+            refresh={props.refresh} onUndone={() => setUndone((count) => count + 1)} /> : null}
           <div className="desk-steps-body">
             {snap.steps.length === 0 ? (
               <p className="empty small desk-empty">Steps appear here as Ragon works.</p>
@@ -368,7 +479,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
             {props.detailsOpen && props.onOpenTerminal ? (
               <div className="desk-terminal-action">
                 <button type="button" className="link-button" onClick={props.onOpenTerminal}>
-                  <Icon name="terminal" size={13} /> Open terminal
+                  <Icon name="terminal" size={14} /> Open terminal
                 </button>
               </div>
             ) : null}

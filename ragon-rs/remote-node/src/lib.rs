@@ -44,6 +44,18 @@
 //! - [`peer`] and [`watch`]: the node's own peer as the `netbird` sidecar reports it, with the
 //!   overlay address in its status detail (the Matrix bridge needs it).
 //!
+//! Beside remote access, the node's half of the cluster's certificates (FRONTDOOR R35, R39), which a
+//! node with no Python needs too and which uses the same crates:
+//!
+//! - [`primary_pin`]: the one primary this node follows, pinned at pairing.
+//! - [`cluster_certificate`]: the key, the request, and the checked and installed answer.
+//! - [`node_account`]: the same two for a node whose service runs as an account of its own, which
+//!   keeps the files and is asked over a local socket (on Windows a named pipe).
+//! - [`cluster_port`]: the TLS of the node port, which accepts that primary only.
+//! - [`node_doors`]: the node port itself, and the public model port of a paired node, which serves
+//!   this machine alone; [`primary_only`], when it does and what other machines are told;
+//!   [`link_report`], what the primary reads there.
+//!
 //! What stays as it is: NetBird itself (0.80.0, unpatched, scripts/build_netbird_server.sh), the
 //! box (a Linux machine, deployed over SSH as today), the enrolment protocol (already in Rust on
 //! the client side, ragon-rs/src/remote_join.rs) and every name, port and file of the spec.
@@ -53,14 +65,25 @@
 
 pub mod box_deploy;
 pub mod ca;
+pub mod cluster_certificate;
+pub mod cluster_port;
 pub mod confine;
 pub mod control_plane;
 pub mod inventory;
+pub mod link_report;
 pub mod management;
+pub mod node_account;
+pub mod node_doors;
+mod node_http;
+pub mod pairing_request;
+pub mod pairing_wire;
 pub mod paths;
 pub mod peer;
+pub mod primary_only;
+pub mod primary_pin;
 pub mod public_cert;
 pub mod public_cert_task;
+mod served_model;
 pub mod setup;
 pub mod setup_run;
 pub mod status;

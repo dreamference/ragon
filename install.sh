@@ -38,7 +38,8 @@
 # refusal ends "Nothing was installed.": Apple silicon (M5: full speed; M3 and M4
 # with at least 48 GB: supported, slower, expected, not proven; less memory is refused; M1 and M2
 # are refused), macOS 27.2 or later (the engine's release floor), memory by the Metal
-# recipes (36 GB and more as they are, less with the recipes' warning and the install going on), the
+# recipes (36 GB and more as they are, 48 GB with the fit check's little-room warning, less than
+# 36 GB with the recipes' warning; the install goes on), the
 # Command Line Tools. FileVault, Remote Login, the GPU working-set cap, the power source and
 # cable or Wi-Fi are reported. Then, with one sudo named up front: the engine tarball (checked
 # against SHA256SUMS) unpacked root-owned under /usr/local/lib/ragon, the hidden role account
@@ -55,7 +56,7 @@
 #
 # System updates. A node also checks, at the start, for package upgrades (`apt-get update`;
 # NVIDIA's DGX, CUDA and driver packages are named) and firmware (`fwupdmgr`). At a terminal it
-# asks the one question it ever asks, default no: install them now? Yes installs them after
+# asks, default no: install them now? Yes installs them after
 # everything else (`apt-get full-upgrade`, firmware staged for the next boot); it never reboots,
 # and the summary says when to. With no terminal they are only listed, with the commands.
 #
@@ -65,6 +66,14 @@
 # The desktop app comes with the client on every platform, a node with no screen included;
 # --no-app leaves it out. On Linux it is the release's .deb unpacked for this user (no password; the
 # AppArmor profile of Ubuntu 24.04+ is the one step that needs root), `ragon-app` linked beside `ragon`.
+#
+# First machine, or one more. A new Linux node asks one question at a terminal (specs/
+# DREAMFERENCE_FRONTDOOR.md R2): "First machine", the default, is everything above; "Add to my cluster"
+# opens no door and downloads no model: it lists the primaries on the network, asks the chosen one for
+# pairing (`ragon-admin node request`), and the primary sends its model once an admin approves. It turns
+# `node_pairing_v2` on in this machine's config.toml, which the primary needs too. With no terminal it
+# is a first machine, and a machine that Ragon already set up is never asked again. An install that was
+# stopped after "Add to my cluster" goes on with it when it is run again.
 #
 # --no-advertise keeps the node off the local network (`ragon-admin node enable` offers it later).
 #
@@ -101,6 +110,9 @@
 # --role node stops on client-only or an unusable check
 # before host preparation or payload downloads. A disk shortfall stops a node's model download
 # (--no-model only warns).
+#
+# RAGON_JOINS_CLUSTER=1 (`ragon-admin node push` sets it): this machine is being added to a cluster, so
+# another machine having the cluster's name is as it should be.
 #
 # RAGON_LINGER_DIR, RAGON_PCI_DEVICES and the PATH are where the tests point it at
 # stand-ins; nothing else reads them.
@@ -145,8 +157,9 @@ usage() {
     fi
 }
 
-# What the summary lists: `step done|failed|off|available <text>`. A step is done or failed; `off`
-# is only ever an opt-out given on the command line, `available` only the system updates.
+# What the summary lists: `step done|failed|off|available|todo <text>`. A step is done or failed; `off`
+# is only ever an opt-out given on the command line, `available` only the system updates, `todo` a
+# setting the user makes by hand: the install itself is complete, so the exit status stays 0.
 STEPS=()
 step() { STEPS+=("$1|$2"); }
 
@@ -346,6 +359,8 @@ MAC_MODES="standard older slower slower-fp8"
 MAC_OLDER_LABEL="Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens of context"
 MAC_SLOWER_LABEL="$MAC_OLDER_LABEL, and it serves one conversation at a time (a second one waits for the first)"
 MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
+MAC_TIGHT_GB=48         # a Mac of this size starts with the fit check's little-room warning (its warn_memory_gb)
+MAC_TIGHT_WARNING="This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
 # The model's pins: the same snapshot the GB10's server start downloads (the hardware registry; a
@@ -399,12 +414,16 @@ mac_ssh_consent() (
 )
 
 # Serialize installer changes and re-read the service after the user answers. Record the known
-# prior state before running systemsetup so an interrupted enable still has an undo path.
+# prior state before running systemsetup so an interrupted enable still has an undo path. The lock
+# is the kernel's, on an open file: it ends with this process, so a crash or a power loss leaves
+# nothing that blocks the undo. The file itself stays.
 mac_change_remote_login() (
-    local target="$1" lock="$MAC_PREFIX/remote-login.lock" state
-    mac_root mkdir "$lock" || return 1
-    trap 'mac_root rmdir "$lock"' EXIT
-    trap 'exit 1' HUP INT TERM
+    local target="$1" lock="$MAC_PREFIX/remote-login.flock" state
+    { mac_root touch "$lock" && mac_root chmod 0644 "$lock"; } || return 1
+    { exec 9< "$lock"; } 2>> "$LOG" || return 1
+    lockf -s -t 0 9 2>> "$LOG" || { echo "another installer is changing Remote Login" >> "$LOG"; return 1; }
+    # The lock of earlier installers was a folder, which outlived a power loss.
+    [ ! -d "$MAC_PREFIX/remote-login.lock" ] || mac_root rmdir "$MAC_PREFIX/remote-login.lock" || return 1
     state="$(mac_remote_login_state)" || return 1
     if [ "$target" = on ]; then
         [ "$state" = off ] || return 1
@@ -427,7 +446,7 @@ mac_change_remote_login() (
 
 mac_offer_remote_login() {
     [ "$HOST_SETUP" = 1 ] || return 0
-    mac_pairing_enabled || return 0
+    [ "$INSTALL_KIND" = join ] || mac_pairing_enabled || return 0
     [ "$(mac_remote_login_state)" = off ] || return 0
     if mac_ssh_consent \
         "macOS Remote Login (SSH) lets accounts allowed by macOS sign in over the network." \
@@ -436,9 +455,25 @@ mac_offer_remote_login() {
         if mac_change_remote_login on; then
             step done "Remote Login (SSH) enabled. Undo locally with bash install.sh --role node --undo-remote-login, or use $MAC_SSH_SETTINGS."
         else
-            step failed "Remote Login (SSH) could not be verified as enabled. See $LOG or use $MAC_SSH_SETTINGS."
+            # The node is installed and works. macOS refuses the change from a terminal without Full
+            # Disk Access, so this is a setting left to the user, not a failed install.
+            step todo "Remote Login (SSH) could not be confirmed as switched on. To pair this Mac, switch it on in $MAC_SSH_SETTINGS (details: $LOG)."
         fi
     fi
+}
+
+# Lets the person here ask an existing primary to take this Mac in (`ragon node request`), as the
+# Linux node's install does. The questions and the comparison code go to the terminal only, never
+# into the install log, and whatever comes of it the node stays installed.
+mac_offer_pairing() {
+    [ "$HOST_SETUP" = 1 ] || return 0
+    mac_pairing_enabled || return 0
+    ( : < /dev/tty ) 2>/dev/null || return 0 # nobody to ask
+    if [ "$(mac_remote_login_state)" != on ]; then
+        step todo "pairing: a primary reaches this Mac over Remote Login (SSH). To ask one, switch it on in $MAC_SSH_SETTINGS, then run \`ragon node request\`."
+        return 0
+    fi
+    "$MAC_PREFIX/bin/ragon" node request --installer < /dev/tty > /dev/tty 2>&1 || true
 }
 
 mac_undo_remote_login() {
@@ -466,7 +501,7 @@ MAC_MODE=standard
 refuse_mac() { MAC_REFUSALS="$MAC_REFUSALS$1
 "; say "  ❌ $1"; }
 mac_node_checks() {
-    local value major gb cap filevault batt iface wifi_dev chip
+    local value major gb cap filevault batt iface wifi_dev chip too_old=0
     say "🔎 Checking this Mac (nothing is changed) ..."
 
     chip="$(probe sysctl -n machdep.cpu.brand_string)"
@@ -477,6 +512,7 @@ mac_node_checks() {
             "Apple M"[0-9]*)
                 value="${chip#Apple M}"; value="${value%%[!0-9]*}"
                 if [ "$value" -lt "$MAC_MIN_CHIP" ]; then
+                    too_old=1
                     refuse_mac "$chip: a Mac node needs an Apple M3 or later chip; this Mac can use Ragon as a client of a node"
                 elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then say "  ✅ $chip (full speed)"
                 else MAC_SLOWER=1; say "  ✅ $chip (supported, slower: $MAC_SUPPORT_NOTE)"; fi ;;
@@ -504,14 +540,16 @@ mac_node_checks() {
     case "$value" in ''|*[!0-9]*) value=0 ;; esac
     gb=$((value / 1073741824))
     MAC_MEM_GB="$gb"
-    # The launcher's rule (ragon-rs/src/metal_recipe.rs): from MAC_SMALL_BELOW_GB up no warning, below
-    # it the same warning and the install goes on; only a size the Mac does not report is refused.
+    # The launcher's rule (ragon-rs/src/metal_recipe.rs): below MAC_SMALL_BELOW_GB its warning, and the
+    # install goes on; only a size the Mac does not report is refused. MAC_TIGHT_GB: the fit check's warning.
     if [ "$gb" -le 0 ]; then
         refuse_mac "memory: the size is unknown (sysctl hw.memsize gave no number)"
     elif [ "$MAC_SLOWER" = 1 ] && [ "$gb" -lt "$MAC_SLOWER_MIN_GB" ]; then
         refuse_mac "memory: $gb GB is not enough for this chip: older Apple silicon needs at least $MAC_SLOWER_MIN_GB GB for the full context ($MAC_SUPPORT_NOTE)"
     elif [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
         say "  ⚠️  memory: $gb GB. $MAC_SMALL_WARNING"
+    elif [ "$gb" -eq "$MAC_TIGHT_GB" ] && [ "$too_old" = 0 ]; then
+        say "  ⚠️  memory: $gb GB. $MAC_TIGHT_WARNING"
     else
         say "  ✅ memory: $gb GB"
     fi
@@ -756,6 +794,7 @@ fit_unavailable() {
         fail "cannot install a Ragon node without a usable fit check ($1). Nothing was installed. Use a release with a signed fit.sh, or install the client (--role client)."
     fi
 }
+DISK_SHORT=0   # GB of disk missing for the default model
 fit_check() {
     local FIT_JSON tier chip mem short sentence word
     FIT_JSON="$(sh "$1" --json 2>/dev/null < /dev/null)" || return 1
@@ -776,9 +815,7 @@ fit_check() {
     if [ "$short" -gt 0 ] 2>/dev/null && [ "$MAC_NODE" = 0 ]; then
         step off "⚠️  disk: free $short GB more before the node's model download"
         say "⚠️  The default model needs about $short GB more free disk than this machine has."
-        if [ "$ROLE" = "node" ] && [ "$MODEL" = 1 ]; then
-            fail "free at least $short GB and run this again, or pass --no-model to install the node without the model. Nothing was installed."
-        fi
+        DISK_SHORT="$short"
     fi
 }
 
@@ -997,10 +1034,105 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ] && [ "$PLATFORM" != "strix-halo" 
     say "   for one; installing the node anyway because --role node was given."
 fi
 
-# -- root, asked for once --------------------------------------------------------------------
-
 # A terminal to ask on: standard input, or the one the script runs in when it was piped into bash.
 have_terminal() { [ -t 0 ] || { [ -r /dev/tty ] && (exec < /dev/tty) 2>/dev/null; }; }
+
+# -- first machine, or one more (FRONTDOOR R2) -------------------------------------------------
+
+# The words of contracts/install-question.json, which the other installers show too (a test compares them).
+ASK_QUESTION="Is this the first Ragon machine here?"
+ASK_FIRST="First machine"
+ASK_FIRST_NOTE="it runs the model and keeps the accounts"
+ASK_JOIN="Add to my cluster"
+ASK_JOIN_NOTE="it works for a primary you already have"
+ASK_CHOOSE="Choose 1 or 2 [1]: "
+GROW_NOTE="Add another machine to go faster"
+# The Mac's: it works alone or for a primary, and has no nodes of its own yet (FRONTDOOR OP25).
+ASK_ALONE_NOTE="It works alone for now: it can be added to a cluster, but it cannot have nodes yet."
+
+INSTALL_KIND="first"   # first, or join: a node of a primary that is already there
+UNFINISHED=""          # a file that is there while the first install of a node on Linux is unfinished
+KIND_ANSWERED=0        # 1: somebody answered the question
+NEW_MACHINE=0          # 1: Ragon was not set up here before, and nobody else is setting it up
+PAIRED=0               # 1: the machine is a node of the primary it was to join; 2: all but its certificate
+GOING_ON=""            # what a run says that goes on with an earlier "Add to my cluster"
+NODE_CONFIG="$HOME/.config/dreamference"
+# There from the answer "Add to my cluster" until this machine is paired, or is the first one after all.
+JOINING="$NODE_CONFIG/joins-cluster"
+
+# A paired Mac has no role in that file: it keeps its primary's key (ragon-rs/remote-node/src/primary_pin.rs).
+has_role() {
+    grep -Eq '"(auth|primary)": *"' "$NODE_CONFIG/node-advertise.json" 2>/dev/null \
+        || { [ "$MAC_NODE" = 1 ] && [ -e "$NODE_CONFIG/primary-jwt.pub.pem" ]; }
+}
+# The installed daemon keeps that key in its own state folder (ragon-rs/remote-node/src/node_account.rs),
+# closed to the person here: only root can say whether it is there. For use once root was asked for.
+mac_daemon_pinned() {
+    [ "$MAC_NODE" = 1 ] \
+        && $SUDO test -e "$MAC_STATE/node/.config/dreamference/primary-jwt.pub.pem" < /dev/null 2>/dev/null
+}
+# As NodeSettings.unpaired(): the setting stays in the file after pairing, where a role overrides it.
+waits_for_primary() {
+    grep -q '"unpaired": *true' "$NODE_CONFIG/node-advertise.json" 2>/dev/null && ! has_role
+}
+joins_cluster() {
+    INSTALL_KIND="join"
+    { mkdir -p "$NODE_CONFIG" && : > "$JOINING"; } 2>/dev/null || true
+}
+
+# Sets both. A machine with a node id was set up before: it stays what it is, and one still waiting
+# for its primary goes on waiting. `node push` and provisioning pair it themselves.
+ask_install_kind() {
+    local answer first_note="$ASK_FIRST_NOTE" undo="to be asked again"
+    if [ "$MAC_NODE" = 1 ]; then first_note="$ASK_ALONE_NOTE"; undo="to leave it a machine that works alone"; fi
+    if [ -e "$JOINING" ]; then
+        # The request records a first-machine answer before returning to remove the marker.
+        if has_role || { [ -s "$NODE_CONFIG/node-id" ] &&
+            grep -Eq '"unpaired":[[:space:]]*false([[:space:],}]|$)' "$NODE_CONFIG/node-advertise.json" 2>/dev/null; }; then
+            rm -f "$JOINING"
+        fi
+    fi
+    if [ -e "$JOINING" ] && [ "${RAGON_JOINS_CLUSTER:-0}" != 1 ]; then
+        INSTALL_KIND="join"
+        KIND_ANSWERED=1
+        NEW_MACHINE=1
+        GOING_ON="Going on with \"$ASK_JOIN\", as answered before ($undo: rm $JOINING)."
+        # A Mac may have been paired since: only root can see that, so mac_settle_join says it.
+        [ "$MAC_NODE" = 1 ] || say "$GOING_ON"
+        return 0
+    fi
+    # A Mac's node lives outside the home folder: its engine says that it was set up before.
+    if [ "$MAC_NODE" = 1 ]; then
+        if [ -e "$MAC_PREFIX/engine" ]; then return 0; fi
+    elif [ -s "$NODE_CONFIG/node-id" ]; then
+        if waits_for_primary; then INSTALL_KIND="join"; fi
+        return 0
+    fi
+    if [ "${RAGON_JOINS_CLUSTER:-0}" = 1 ] || [ "$HOST_SETUP" = 0 ]; then return 0; fi
+    NEW_MACHINE=1
+    # A regular output file would hide the question. Keep asking when piped through tee.
+    [ ! -f /dev/stdout ] || return 0
+    have_terminal || return 0
+    say "❓ $ASK_QUESTION"
+    say "   1. $ASK_FIRST: $first_note"
+    say "   2. $ASK_JOIN: $ASK_JOIN_NOTE"
+    while :; do
+        printf '   %s' "$ASK_CHOOSE"
+        answer=""
+        if [ -t 0 ]; then read -r answer || return 0; else read -r answer < /dev/tty || return 0; fi
+        case "$answer" in
+            ""|1) KIND_ANSWERED=1; return 0 ;;
+            2) KIND_ANSWERED=1; joins_cluster; return 0 ;;
+        esac
+    done
+}
+if [ "$ROLE" = "node" ]; then ask_install_kind; fi
+# Only a machine that downloads the model now needs the disk for it now.
+if [ "$DISK_SHORT" -gt 0 ] && [ "$ROLE" = "node" ] && [ "$MODEL" = 1 ] && [ "$INSTALL_KIND" = first ]; then
+    fail "free at least $DISK_SHORT GB and run this again, or pass --no-model to install the node without the model. Nothing was installed."
+fi
+
+# -- root, asked for once --------------------------------------------------------------------
 
 USER_NAME="$(id -un)"
 # Every root command of the node goes through "$SUDO": nothing as root, `sudo -n` otherwise, so
@@ -1023,7 +1155,11 @@ settings, the docker group, lingering) and sudo was not found. Run it as root, o
             if [ "$MAC_NODE" = 0 ]; then
                 say "🔑 A node install changes the machine outside your home folder (host settings, the docker"
                 say "   group, lingering, advertising, system updates), so it needs sudo. Your password is"
-                say "   asked for once, now; nothing else is asked after the update question below."
+                if [ "$INSTALL_KIND" = join ]; then
+                    say "   asked for once, now; after the update question below, you only choose the primary."
+                else
+                    say "   asked for once, now; nothing else is asked after the update question below."
+                fi
             fi
             if [ -t 0 ]; then sudo -v; else sudo -v < /dev/tty; fi \
                 || fail "sudo did not accept the password; nothing was changed."
@@ -1039,6 +1175,19 @@ https://github.com/$REPO/releases/latest/download/install.sh && bash install.sh\
         KEEPALIVE=$!
     fi
 fi
+
+# "Add to my cluster" of an earlier run on a Mac: done with when the Mac was paired since.
+mac_settle_join() {
+    [ -n "$GOING_ON" ] || return 0
+    if mac_daemon_pinned; then
+        PAIRED=1
+        rm -f "$JOINING"
+        say "This Mac was added to the cluster."
+    else
+        say "$GOING_ON"
+    fi
+}
+if [ "$MAC_NODE" = 1 ]; then mac_settle_join; fi
 
 # -- system updates, asked about once ----------------------------------------------------------
 
@@ -1076,7 +1225,9 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
         say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
         if [ -n "$NVIDIA_UPGRADES" ]; then say "   NVIDIA (DGX, CUDA, driver): $NVIDIA_UPGRADES"; fi
         if [ "$FW_COUNT" -gt 0 ]; then printf '%s\n' "$FIRMWARE" | sed 's/^/   firmware: /'; fi
-        if have_terminal; then
+        if [ -f /dev/stdout ]; then
+            say "   System updates skipped because output goes to a file."
+        elif have_terminal; then
             printf '❓ Install them after Ragon (a reboot is needed afterwards; this script never reboots)? [y/N] '
             answer=""
             if [ -t 0 ]; then read -r answer || true; else read -r answer < /dev/tty || true; fi
@@ -1108,9 +1259,12 @@ say "$SIGNATURE_NOTE"
 # is built for Linux only, as is ragon-signal, Ragon over Signal's bridge. The bridge is installed and nothing more: it is off until `ragon signal setup`,
 # which fetches signal-cli and its Java runtime, pinned (specs/DREAMFERENCE_RAGON_SIGNAL.md §3).
 # ragon-delegate, the delegation plugin's server as a binary of its own, is Linux only too and
-# linked like ragon (see the install loop below).
+# linked like ragon (see the install loop below). ragon-primary-watchdog is off until its own
+# `install` runs as root.
 REQUIRED="ragon codex-code-mode-host"
-OPTIONAL="ragon-search ragon-fetch ragon-code"
+# ragon-rescue is the update rollback's program, which `ragon update --set-up-rollback` copies to its
+# fixed path.
+OPTIONAL="ragon-search ragon-fetch ragon-code ragon-rescue ragon-primary-watchdog"
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
@@ -1283,7 +1437,7 @@ for name in $INSTALLED; do
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
@@ -1291,6 +1445,8 @@ if [ -n "$PLUGIN_MIRROR" ]; then
 fi
 # What was installed, for `node provision`'s state probe and drift report.
 printf '%s\n' "$TAG" > "$INSTALL_DIR/VERSION"
+# An Admin update that could not be undone holds up the next one; every program is new now.
+rm -f "$HOME/.local/share/dreamference/admin/update-pending.json"
 say "✅ Installed$INSTALLED in $INSTALL_DIR/bin"
 step done "Ragon $TAG installed:$INSTALLED"
 
@@ -1447,7 +1603,7 @@ fi
 # -- the node --------------------------------------------------------------------------------
 
 if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
-    command -v python3 >/dev/null 2>&1 || fail "the node needs python3 (3.10 or newer) and it was not found."
+    command -v python3 >/dev/null 2>&1 || fail "the node needs python3 (3.11 or newer) and it was not found."
     command -v docker >/dev/null 2>&1 \
         || say "⚠️  docker was not found. The model server runs in Docker; install it before \`ragon-admin server start\`."
 
@@ -1469,6 +1625,10 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     if [ -x "$VENV_DIR/bin/ragon-admin" ]; then
         existing_admin=1
     fi
+    # An install of this release that stopped halfway leaves `ragon-admin` too, but no earlier set-up.
+    UNFINISHED="$VENV_DIR/first-install-unfinished"
+    set_up_before="$existing_admin"
+    if [ -e "$UNFINISHED" ]; then set_up_before=0; fi
     if [ ! -x "$VENV_DIR/bin/python" ]; then
         say "🐍 Creating $VENV_DIR ..."
         if ! python3 -m venv "$VENV_DIR" > "$WORK/venv.log" 2>&1; then
@@ -1488,6 +1648,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             step done "python3-venv installed (this system's python3 lacked it)"
         fi
     fi
+    if [ "$existing_admin" = 0 ]; then : > "$UNFINISHED"; fi
     say "📦 Installing ragon-admin and what it depends on (about 6 GB with PyTorch; a few minutes) ..."
     pip_index=()
     if [ -n "$FROM" ] && [ -d "$FROM/wheelhouse" ]; then
@@ -1599,6 +1760,67 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # machine's own model server and never looks for another one on the network
     # (specs/DREAMFERENCE_RAGON_NODE.md §6.1, §9).
     admin node id > /dev/null || true
+    # A machine that was set up before: the one with the accounts is the primary, one that follows a
+    # primary works as before and opens no door (4), any other is a primary with no nodes (R56, R57).
+    # One that joins or waits for its primary was set up by this release: nothing to take over.
+    upgraded=0 role=0
+    if [ "$set_up_before" = 1 ] && [ "${RAGON_JOINS_CLUSTER:-0}" != 1 ] && [ "$INSTALL_KIND" != join ]; then
+        upgraded=1
+        admin node upgrade || role=$?
+    fi
+
+    # The door: the web page, sign-in and the models at https://ragon.local (port 443, which only
+    # root can open: a system socket, handed to a service of this user). What the command prints is
+    # shown only when it fails: a single machine shows nothing of a cluster (FRONTDOOR R3).
+    install_door() {
+        local code=0
+        admin node door --install --yes "$@" > "$WORK/door.log" 2>&1 || code=$?
+        cat "$WORK/door.log" >> "$LOG"
+        [ "$code" = 0 ] || cat "$WORK/door.log"
+        return "$code"
+    }
+    open_door() {
+        local door=0 joins="${RAGON_JOINS_CLUSTER:-0}" name hint
+        if [ "$role" = 4 ]; then
+            step off "the cluster's door: not opened on this machine"
+            return 0
+        fi
+        if [ "$NODE_ROOT" != 1 ]; then
+            step off "the cluster's door: --no-host-setup (\`ragon-admin node door --install\` opens it)"
+            return 0
+        fi
+        say ""
+        install_door || door=$?
+        # 3: another machine has the name (FRONTDOOR OP20). Ask only when the question can be seen.
+        while [ "$door" = 3 ] && [ "$joins" != 1 ] && [ ! -f /dev/stdout ] && have_terminal; do
+            printf '   Another name for this cluster, for example office (Enter if this machine joins the one that has it): '
+            name=""
+            if [ -t 0 ]; then read -r name || true; else read -r name < /dev/tty || true; fi
+            if [ -z "$name" ]; then
+                joins=1
+                # The answer was "First machine", and it was not: from here on this machine joins.
+                if [ "$NEW_MACHINE" = 1 ] && [ "$ASKED_JOIN" = 0 ]; then joins_cluster; fi
+                break
+            fi
+            door=0
+            install_door --name "$name" || door=$?
+        done
+        if [ "$door" = 0 ]; then
+            step done "the web page, sign-in and the models on one address, port 443 (\`ragon-admin node door\` shows it)"
+        elif [ "$door" = 3 ] && [ "$joins" = 1 ]; then
+            step off "the cluster's name: the machine this one joins has it (for a cluster of its own: \`ragon-admin node door --install --name <name>\`)"
+        else
+            [ "$door" = 3 ] && hint="the cluster's name is taken: \`ragon-admin node door --install --name <name>\` takes another; nothing to do if this machine joins that cluster" \
+                || hint="\`ragon-admin node door --install\` opens it"
+            step failed "the cluster's door: $hint"
+        fi
+    }
+    ASKED_JOIN=0
+    if [ "$INSTALL_KIND" = join ]; then ASKED_JOIN=1; else open_door; fi
+    # Before anything serves: this machine waits for a primary, and is none itself (FRONTDOOR R4).
+    if [ "$INSTALL_KIND" = join ] && ! admin node wait >> "$LOG" 2>&1; then
+        step failed "waiting for a primary: \`ragon-admin node wait\` failed, see $LOG"
+    fi
     # Then it is offered to the local network: the model, web search and the web UI, to every
     # machine on it (the command says so). No question is asked; --no-advertise is the opt-out.
     if [ "$ADVERTISE" = 1 ]; then
@@ -1612,13 +1834,55 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         step off "advertising: --no-advertise (\`ragon-admin node enable\` offers this node later)"
     fi
 
-    # The request prompt is optional, uses the terminal, and keeps the code out of the install log.
-    if [ -t 1 ] && have_terminal \
-        && admin node features 2>/dev/null | grep -q '"node_pairing_v2": true'; then
-        if [ -t 0 ]; then
-            "$VENV_DIR/bin/ragon-admin" node request --installer || true
+    # Pairing by request is a switch of its own, off by default (`node_pairing_v2`). "Add to my cluster"
+    # turns it on here. A setting somebody wrote is never changed, and the file goes back as it was when
+    # Ragon does not read the switch from it.
+    pairing_on() { admin node features 2>/dev/null | grep -q '"node_pairing_v2": true'; }
+    turn_pairing_on() {
+        local config="$NODE_CONFIG/config.toml" had=0
+        pairing_on && return 0
+        mkdir -p "$NODE_CONFIG"
+        : > "$WORK/config.before"
+        if [ -e "$config" ]; then had=1; cat "$config" > "$WORK/config.before" || return 1; fi
+        if grep -q 'node_pairing_v2' "$WORK/config.before"; then return 1; fi
+        awk '
+            { print }
+            !done && /^[[:space:]]*\[[[:space:]]*features[[:space:]]*\][[:space:]]*(#.*)?$/ { print "node_pairing_v2 = true"; done = 1 }
+            END { if (!done) print "\n[features]\nnode_pairing_v2 = true" }
+        ' "$WORK/config.before" > "$WORK/config.after" && cat "$WORK/config.after" > "$config" || return 1
+        pairing_on && return 0
+        if [ "$had" = 1 ]; then cat "$WORK/config.before" > "$config"; else rm -f "$config"; fi
+        return 1
+    }
+
+    # The list of primaries, the request and the wait for the admin's approval. It uses the terminal, also
+    # when this script's own input or output is a pipe (`curl … | bash`, `… | tee log`), and keeps the code
+    # out of the install log. 0: a node of that primary now. 4: none was found, and this is the first
+    # machine instead.
+    request_pairing() {
+        # Fixed numbers: bash picks a free one (`exec {in}<`) only from 4.1 on, and a Mac's own is 3.2.
+        exec 7<&0 8>&1
+        if [ ! -t 0 ]; then exec 7< /dev/tty; fi
+        if [ ! -t 1 ] && (exec > /dev/tty) 2>/dev/null; then exec 8> /dev/tty; fi
+        "$VENV_DIR/bin/ragon-admin" node request --installer <&7 >&8 7<&- 8>&-
+    }
+    if [ "$INSTALL_KIND" = join ]; then
+        request=1
+        # An update of a machine that waits changes nothing: no switch, no question, no request.
+        if [ "$NEW_MACHINE" = 0 ]; then pairing_on || request=2; else turn_pairing_on || request=2; fi
+        if [ "$request" = 2 ]; then
+            step todo "not paired yet: set \`node_pairing_v2 = true\` under [features] in $NODE_CONFIG/config.toml, then run \`ragon-admin node request\`"
+        elif [ "$NEW_MACHINE" = 0 ] || ! have_terminal; then
+            step todo "not paired yet: run \`ragon-admin node request\` here, in a terminal"
         else
-            "$VENV_DIR/bin/ragon-admin" node request --installer < /dev/tty || true
+            request=0
+            say ""
+            (request_pairing) || request=$?
+            case "$request" in
+                0) PAIRED=1; rm -f "$JOINING"; step done "added to the cluster (\`ragon-admin node status\` shows its primary)" ;;
+                4) INSTALL_KIND="first"; ASKED_JOIN=1; rm -f "$JOINING"; open_door ;;
+                *) step todo "not paired yet: run \`ragon-admin node request\` here; the primary needs \`node_pairing_v2 = true\` under [features] in its config.toml, and an admin there who approves" ;;
+            esac
         fi
     fi
 
@@ -1659,7 +1923,12 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     if [ ! -w "$HOME/.cache/dreamference" ] || [ ! -w "$HOME/.cache/dreamference/vllm" ]; then
         step failed "cache folder: $HOME/.cache/dreamference is not this user's (Docker made it as root); run \`sudo chown -R $(id -un):$(id -gn) $HOME/.cache/dreamference\` and then \`ragon-admin server start\`"
     fi
-    if [ "$MODEL" = 1 ]; then
+    if [ "$INSTALL_KIND" = join ]; then
+        step off "model: none downloaded, the primary sends its own once this machine is paired"
+    elif [ "$MODEL" = 1 ] && [ "$DISK_SHORT" -gt 0 ]; then
+        # "Add to my cluster" found no primary, and this is the first machine after all.
+        step todo "no model yet: free at least $DISK_SHORT GB, then run \`ragon-admin server start\`, which downloads and serves it"
+    elif [ "$MODEL" = 1 ]; then
         say ""
         say "⬇️  Downloading the default model (tens of GB; this is the long part) ... log: $LOG"
         if with_docker model download >> "$LOG" 2>&1; then
@@ -1680,6 +1949,45 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
 fi
 
 # -- the Mac node ------------------------------------------------------------------------------
+
+# "Add to my cluster" on a Mac (FRONTDOOR R2), as on Linux: the list of primaries, the request and the
+# wait for the admin, on the terminal and never in the install log. The answer stands for the pairing
+# switch, so no setting is written. 0: a node of that primary now. 4: none was found, and this is a
+# first machine instead, which needs no Remote Login: the request looks for a primary before it looks
+# for the SSH server. Anything else: the answer is kept, and the next run goes on with it.
+mac_join_cluster() {
+    local request=0 again="ragon node request --switched-on"
+    if ( : < /dev/tty ) 2>/dev/null; then
+        say ""
+        "$MAC_PREFIX/bin/ragon" node request --join --switched-on < /dev/tty > /dev/tty 2>&1 || request=$?
+    else
+        request="no terminal"
+    fi
+    case "$request" in
+        0) PAIRED=1; rm -f "$JOINING"; step done "added to the cluster"; return 0 ;;
+        4) rm -f "$JOINING"; INSTALL_KIND="first"; return 0 ;;
+    esac
+    # It follows a primary now, and a new request would be refused. Only the last step is missing.
+    if has_role || mac_daemon_pinned; then
+        PAIRED=2
+        rm -f "$JOINING"
+        step todo "this Mac follows its primary now, but the pairing is not complete: the primary sends the certificate within a day, or at once with \`ragon-admin node certificates --renew\` there"
+        return 0
+    fi
+    # The request names the node id, so the command alone would refuse at every run.
+    if [ "$MAC_NO_ID" = 1 ]; then
+        step todo "not paired yet: a primary finds this Mac by its node id, which --no-advertise leaves out. Run this installer again without --no-advertise; it goes on with your answer."
+        return 0
+    fi
+    if [ "$(mac_remote_login_state)" != on ]; then
+        step todo "not paired yet: a primary reaches this Mac over Remote Login (SSH). Switch it on in $MAC_SSH_SETTINGS, then run \`$again\` here."
+        return 0
+    fi
+    case "$request" in
+        "no terminal") step todo "not paired yet: run \`$again\` here, in a terminal" ;;
+        *) step todo "not paired yet: run \`$again\` here; the primary needs \`node_pairing_v2 = true\` under [features] in its config.toml, and an admin there who approves" ;;
+    esac
+}
 
 if [ "$MAC_NODE" = 1 ]; then
     mkdir -p "$LOG_DIR"
@@ -1739,10 +2047,12 @@ if [ "$MAC_NODE" = 1 ]; then
     # The engine listens on the LAN either way (the LAN is trusted, §7); --no-advertise only keeps
     # it out of the clients' browse.
     MAC_ID="$MAC_STATE/.config/dreamference/node-id"
+    MAC_NO_ID=0
     if [ "$ADVERTISE" = 0 ]; then
         if $SUDO test -s "$MAC_ID" < /dev/null 2>/dev/null; then
             step off "advertisement: --no-advertise, but $MAC_ID from an earlier install still offers the node (\`sudo rm\` it to stop)"
         else
+            MAC_NO_ID=1
             step off "advertisement: --no-advertise (no node id, so clients do not find this node by themselves)"
         fi
     elif [ "${MAC_BROKEN#*account}" != "$MAC_BROKEN" ]; then
@@ -1785,7 +2095,19 @@ if [ "$MAC_NODE" = 1 ]; then
     # Offer this only once the node can be used, with no pending install failure.
     case " ${STEPS[*]} " in
         *' failed|'*) ;;
-        *) mac_offer_remote_login ;;
+        *)
+            mac_offer_remote_login
+            if [ "$INSTALL_KIND" = join ]; then
+                if [ "$PAIRED" = 0 ]; then mac_join_cluster; fi
+            elif [ "$KIND_ANSWERED" = 0 ]; then
+                mac_offer_pairing
+            fi
+            # The desktop app asks the same question at its first start, unless it was answered here.
+            if [ "$KIND_ANSWERED" = 1 ]; then
+                { mkdir -p "$NODE_CONFIG" && printf '%s\n' "$INSTALL_KIND" > "$NODE_CONFIG/install-kind"; } 2>> "$LOG" \
+                    || say "⚠️  Could not save the answer in $NODE_CONFIG/install-kind; the desktop app asks again."
+            fi
+            ;;
     esac
 
     # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this
@@ -1861,6 +2183,7 @@ if [ "$ROLE" = "node" ]; then
             failed)    say "  ❌ $text"; FAILED=1 ;;
             off)       say "  ⚪ $text" ;;
             available) say "  📦 $text" ;;
+            todo)      say "  👉 $text" ;;
         esac
     done
     if [ "${REBOOT:-0}" = 1 ]; then
@@ -1871,13 +2194,24 @@ if [ "$ROLE" = "node" ]; then
         say "  🔌 Power: for the node to return after a power loss, set \"Restore on AC power loss\" / \"Power on after power failure\" in the PC's firmware; Ragon cannot set it."
     fi
     say ""
+    if [ "${upgraded:-0}" = 1 ]; then admin node upgrade --notice || true; fi
+    if [ "$FAILED" = 0 ] && [ -n "$UNFINISHED" ]; then rm -f "$UNFINISHED"; fi
     if [ "$FAILED" = 1 ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"
+    elif [ "$INSTALL_KIND" = join ] && [ "$PAIRED" = 1 ]; then
+        say "🎉 Done. This machine works for its primary now; use \`ragon\` on your other computers as before."
+    elif [ "$INSTALL_KIND" = join ] && [ "$PAIRED" = 2 ]; then
+        say "🎉 Installed. This Mac works for its primary once the certificate is here: the line with 👉 says how."
+    elif [ "$INSTALL_KIND" = join ] && [ "$MAC_NODE" = 1 ]; then
+        say "🎉 Installed. This Mac works alone until it is added to the cluster: the line with 👉 says how."
+    elif [ "$INSTALL_KIND" = join ]; then
+        say "🎉 Installed. This machine serves nothing until it is paired: the line with 👉 says how."
     elif [ "$ADVERTISE" = 1 ]; then
         say "🎉 Done. \`ragon\` is the terminal agent here, and \`ragon\` on your other computers finds this node."
     else
         say "🎉 Done. \`ragon\` is the terminal agent."
     fi
+    if [ "$FAILED" = 0 ] && [ "$NEW_MACHINE" = 1 ] && [ "$INSTALL_KIND" = first ] && [ "$MAC_NODE" = 0 ]; then say "   $GROW_NOTE"; fi
 else
     say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo (or on a Mac: run this installer there with --role node), or name one with \`ragon node use <address>\`; then run \`ragon\`."
 fi

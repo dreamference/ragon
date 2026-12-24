@@ -94,7 +94,7 @@ PAIRING_AND_DISCOVERY_PATHS: Final[tuple[str, ...]] = (
     "dreamference/node/node_browser.py",
     "dreamference/node/node_service_file.py",
     "dreamference/node/node_pairing.py",
-    "dreamference/node/join_code.py",
+    "dreamference/node/pairing_requests.py",
     "dreamference/accounts/accounts_bindings.py",
 )
 
@@ -1611,18 +1611,26 @@ from dreamference.remote.remote_settings import RemoteSettings
 def wait_for_web(web, state, port, overlay_name, staging_root):
     # The per-process state record distinguishes our listener from an occupied port.
     context = ssl.create_default_context(cadata=staging_root)
-    deadline = time.monotonic() + 10
-    while web.poll() is None and time.monotonic() < deadline:
+    # A process that ends is seen at once, so the limit only has to outlast a slow start on a busy node.
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if web.poll() is not None:
+            raise RuntimeError(
+                f"disposable web listener ended with exit code {web.returncode} before it served"
+                f" port {port}: is the port taken?")
         record = state / "server.json"
         if record.is_file() and json.loads(record.read_text()).get("pid") == web.pid:
             try:
                 with socket.create_connection(("localhost", port), timeout=1) as conn:
                     with context.wrap_socket(conn, server_hostname=overlay_name):
                         return
+            except ssl.SSLCertVerificationError as exc:
+                raise RuntimeError(
+                    f"disposable web listener has not the expected staging certificate: {exc.verify_message}")
             except OSError:
                 pass
         time.sleep(0.1)
-    raise RuntimeError("disposable web listener did not start with the expected staging certificate")
+    raise RuntimeError("disposable web listener did not start within 60 seconds")
 
 
 @contextmanager

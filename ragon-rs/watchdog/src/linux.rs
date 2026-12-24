@@ -1,0 +1,356 @@
+//! The computer on Linux (spec W2, W3, W10, tracker #197): systemd, the installation's account, its
+//! disk and the model server's own counters.
+//!
+//! The account's services are read and restarted by the node monitor's program, as that account
+//! ([`crate::shared`]). Signal is a system service and is restarted from here. Everything reads as
+//! unknown, and nothing is done, unless this runs as the system account for a home that belongs to an
+//! ordinary one.
+//!
+//! What this computer cannot do is said, never tried: the manual model start has no way to make its
+//! safety check alone, so the model is watched and never started. The rollback (#198) and a restart of
+//! the computer are refused.
+
+use crate::child;
+use crate::local::{self, Account, LOOK, Model, PROGRAMS, RESCUE, RESTART, Tries, WEB_PORT, Web};
+use crate::program::{role, settings};
+use crate::repair::{Control, Machine, Pressure, Turn, Unit};
+use crate::service::Platform;
+use crate::shared::{self, Monitor};
+use crate::{Action, Observation, Readiness, RequestResult, Role, Service, manifest};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const SYSTEMCTL: &str = "/usr/bin/systemctl";
+
+const SIGNAL_FILE: &str = "/etc/systemd/system/ragon-signal.service";
+const SIGNAL_PROGRAM: &str = "/usr/local/lib/ragon/ragon-signal";
+/// The guard of update rollback starts the unit's own command from the installed version.
+const GUARDED_WEB: &str = "--start=user.ragon-web.service";
+
+pub struct Linux {
+    home: PathBuf,
+    locked: Option<bool>,
+    web: Web,
+    signal: Tries,
+    model: Model,
+    requests: u64,
+}
+
+fn as_account(account: &Account, command: &[&str]) -> Option<(i32, String)> {
+    let mut line = shared::as_account(account.user, account.group, &account.home);
+    line.extend(command.iter().map(|word| (*word).to_owned()));
+    child::run(&line, LOOK)
+}
+
+impl Monitor for Account {
+    fn run(&mut self, arguments: &[&str]) -> Option<(i32, String)> {
+        let program = self.home.join(PROGRAMS).join("ragon-node-monitor");
+        let mut line = shared::command(program.to_str()?, self.user, self.group, &self.home);
+        line.extend(arguments.iter().map(|word| (*word).to_owned()));
+        let limit = if arguments.contains(&"--restart") {
+            RESTART
+        } else {
+            LOOK
+        };
+        child::run(&line, limit)
+    }
+}
+
+impl Linux {
+    pub fn new(home: PathBuf) -> Self {
+        Self {
+            home,
+            locked: None,
+            web: Web::default(),
+            signal: Tries::default(),
+            model: Model::default(),
+            requests: 0,
+        }
+    }
+
+    fn account(&self) -> Option<Account> {
+        Account::of(&self.home)
+    }
+
+    fn web(&mut self, account: &Account) -> Unit {
+        let shown = as_account(
+            account,
+            &[
+                &format!("XDG_RUNTIME_DIR=/run/user/{}", account.user),
+                SYSTEMCTL,
+                "--user",
+                "show",
+                "-p",
+                "ExecStart",
+                manifest::identity(Platform::Linux, Service::Web).name,
+            ],
+        );
+        let port = shown
+            .filter(|(code, _)| *code == 0)
+            .and_then(|(_, text)| web_port(&text));
+        self.web.look(port)
+    }
+
+    fn signal(&mut self) -> Unit {
+        let name = manifest::identity(Platform::Linux, Service::Signal).name;
+        let unit = system_show(name).map_or(Unit::Unknown, |shown| signal_unit(&shown));
+        self.signal.note(unit, Instant::now());
+        unit
+    }
+
+    fn restart_signal(&mut self) -> RequestResult {
+        self.signal.tried = true;
+        let commands = manifest::restart_commands(Platform::Linux, Service::Signal);
+        let done = commands
+            .into_iter()
+            .flatten()
+            .all(|command| child::run(&command, RESTART).is_some_and(|(code, _)| code == 0));
+        if done {
+            RequestResult::Submitted
+        } else {
+            RequestResult::Failed
+        }
+    }
+
+    /// Whether `ragon update` holds a lock of this installation. Read from the kernel's own list, so
+    /// that looking never stands in an update's way.
+    fn updating(&self) -> Option<bool> {
+        let locks = fs::read_to_string("/proc/locks").ok()?;
+        Some(
+            local::update_locks(&self.home).iter().any(|file| {
+                fs::symlink_metadata(file).is_ok_and(|file| is_locked(&locks, file.ino()))
+            }),
+        )
+    }
+}
+
+impl Machine for Linux {
+    fn platform(&self) -> Platform {
+        Platform::Linux
+    }
+
+    /// With the switch: this is asked again right before every action.
+    fn role(&mut self) -> Role {
+        if settings(&self.home).primary_watchdog {
+            role(&self.home)
+        } else {
+            Role::Unknown
+        }
+    }
+
+    fn now(&mut self) -> u64 {
+        local::now()
+    }
+
+    fn boot(&mut self) -> u64 {
+        fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .and_then(|id| u64::from_str_radix(id.replace('-', "").get(..16)?, 16).ok())
+            .unwrap_or(0)
+    }
+
+    fn unit(&mut self, service: Service) -> Unit {
+        let Some(mut account) = self.account() else {
+            return Unit::Unknown;
+        };
+        if service == Service::Signal {
+            return self.signal();
+        }
+        let unit = shared::unit(&mut account, service);
+        match (service, unit) {
+            (Service::Web, Unit::Passing) => self.web(&account),
+            (Service::Web, _) => {
+                self.web.forget();
+                unit
+            }
+            _ => unit,
+        }
+    }
+
+    fn turn(&mut self, service: Service, unit: Unit) -> Turn {
+        match self.account() {
+            None => Turn::Unknown,
+            Some(_) if service == Service::Signal => self.signal.turn(Instant::now()),
+            Some(mut account) => shared::turn(&mut account, service, unit),
+        }
+    }
+
+    fn restart(&mut self, service: Service, unit: Unit) -> RequestResult {
+        // One step may restart several services, which takes time: the owner may have switched off.
+        let account = self.account().filter(|_| self.role() == Role::Primary);
+        let Some(mut account) = account else {
+            return RequestResult::Refused;
+        };
+        if service == Service::Signal {
+            return self.restart_signal();
+        }
+        self.requests += 1;
+        let id = format!("watchdog-{}-{}", self.now(), self.requests);
+        let result = shared::restart(&mut account, service, unit, &id);
+        if service == Service::Web {
+            self.web.forget();
+        }
+        result
+    }
+
+    fn settled(&mut self, service: Service) -> bool {
+        local::settled(|| self.unit(service) == Unit::Passing)
+    }
+
+    fn has(&mut self, control: Control) -> bool {
+        match control {
+            Control::ServiceManager => {
+                Path::new("/run/systemd/system").is_dir() && self.account().is_some()
+            }
+            Control::LockedMemory => *self.locked.get_or_insert_with(|| {
+                use rustix::mm::{MlockAllFlags, mlockall};
+                let all = MlockAllFlags::CURRENT | MlockAllFlags::FUTURE | MlockAllFlags::ONFAULT;
+                rustix::process::geteuid().is_root() && mlockall(all).is_ok()
+            }),
+            Control::MemoryPriority => fs::read_to_string("/proc/self/oom_score_adj")
+                .is_ok_and(|score| score.trim() == "-1000"),
+            Control::MemoryPressure => self.pressure().is_some(),
+            // The manual start checks and guards in one go. There is no way to ask for the check alone.
+            Control::StartCheck | Control::LoadGuard => false,
+        }
+    }
+
+    fn pressure(&mut self) -> Option<Pressure> {
+        let low = low_pressure(&fs::read_to_string("/proc/pressure/memory").ok()?)?;
+        Some(Pressure {
+            low,
+            at: self.now(),
+        })
+    }
+
+    fn disk(&mut self) -> Readiness {
+        if self.account().is_none() {
+            return Readiness::Unknown;
+        }
+        local::disk(&self.home)
+    }
+
+    fn home(&mut self) -> (PathBuf, u32) {
+        // No file belongs to the highest number, so without an account there is no cache.
+        let user = self.account().map_or(u32::MAX, |account| account.user);
+        (self.home.clone(), user)
+    }
+
+    fn model(&mut self) -> Readiness {
+        if self.account().is_none() {
+            return Readiness::Unknown;
+        }
+        self.model.look()
+    }
+
+    fn start_check(&mut self) -> bool {
+        false
+    }
+
+    fn start_model(&mut self) -> RequestResult {
+        RequestResult::Refused
+    }
+
+    fn finish(&mut self, sample: &mut Observation) {
+        local::finish(sample, self.updating());
+    }
+
+    fn escalate(&mut self, _action: Action) -> RequestResult {
+        RequestResult::Refused
+    }
+}
+
+fn system_show(name: &str) -> Option<BTreeMap<String, String>> {
+    const PROPERTIES: &str =
+        "LoadState,ActiveState,UnitFileState,FragmentPath,DropInPaths,ExecStart";
+    let line = [SYSTEMCTL, "show", "--all", "-p", PROPERTIES, "--", name].map(str::to_owned);
+    let (_, text) = child::run(&line, LOOK).filter(|(code, _)| *code == 0)?;
+    let mut shown = BTreeMap::new();
+    for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+        // A second command under one name is a unit that Ragon did not write.
+        shown
+            .entry(key.to_owned())
+            .and_modify(|text: &mut String| text.push('\n'))
+            .or_insert_with(|| value.to_owned());
+    }
+    Some(shown)
+}
+
+/// As the node monitor reads the account's units. A stop by the owner is off, not dead.
+fn signal_unit(shown: &BTreeMap<String, String>) -> Unit {
+    let get = |key: &str| shown.get(key).map_or("", String::as_str);
+    if get("LoadState") != "loaded"
+        || !matches!(get("UnitFileState"), "enabled" | "enabled-runtime")
+    {
+        return Unit::Off;
+    }
+    let program = format!("{{ path={SIGNAL_PROGRAM} ; argv[]={SIGNAL_PROGRAM} serve ");
+    if get("FragmentPath") != SIGNAL_FILE
+        || !get("DropInPaths").is_empty()
+        || !get("ExecStart").starts_with(&program)
+        || get("ExecStart").contains('\n')
+    {
+        return Unit::Unmanaged;
+    }
+    match get("ActiveState") {
+        "active" => Unit::Passing,
+        "inactive" => Unit::Off,
+        "failed" => Unit::Dead,
+        "activating" | "deactivating" | "reloading" => Unit::Starting,
+        _ => Unit::Unknown,
+    }
+}
+
+/// The port in the one command of Ragon's own unit, behind its guard or not, or `None` for any other text.
+fn web_port(shown: &str) -> Option<u16> {
+    let mut lines = shown
+        .lines()
+        .filter_map(|line| line.strip_prefix("ExecStart="));
+    let line = lines.next().filter(|_| lines.next().is_none())?;
+    let words: Vec<&str> = line
+        .split_once(" ; argv[]=")?
+        .1
+        .split_once(" ; ")?
+        .0
+        .split_whitespace()
+        .collect();
+    let words = match words.as_slice() {
+        [RESCUE, GUARDED_WEB, "--", own @ ..] => own,
+        own => own,
+    };
+    let options = words.get(1..)?.strip_prefix(&["web", "serve"])?;
+    match options.iter().position(|word| *word == "--port") {
+        Some(index) => options.get(index + 1)?.parse().ok(),
+        None => Some(WEB_PORT),
+    }
+}
+
+/// Whether a whole-file lock on this file is held: `1: FLOCK ADVISORY WRITE 12 08:02:345 0 EOF`.
+fn is_locked(locks: &str, inode: u64) -> bool {
+    locks.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        // A process that waits for the lock has `->` there and means that another one holds it.
+        words.contains(&"FLOCK")
+            && words.contains(&"WRITE")
+            && words
+                .iter()
+                .filter_map(|word| word.rsplit_once(':'))
+                .any(|(device, file)| device.contains(':') && file.parse() == Ok(inode))
+    })
+}
+
+/// The node monitor's limits: neither warning holds.
+fn low_pressure(text: &str) -> Option<bool> {
+    let full = text.lines().find(|line| line.starts_with("full "))?;
+    let read = |key: &str| -> Option<f64> {
+        full.split_whitespace()
+            .find_map(|word| word.strip_prefix(key)?.parse().ok())
+    };
+    Some(read("avg10=")? < 5.0 && read("avg60=")? < 5.0)
+}
+
+#[cfg(test)]
+mod tests;

@@ -230,8 +230,11 @@ def test_the_launchers_member_crates_are_the_ones_the_overview_lists():
         "chat",
         "model-transfer",
         "node-package",
+        "update-rollback",
         "supervisor",
+        "watchdog",
         "remote-node",
+        "queue",
     }
 
 

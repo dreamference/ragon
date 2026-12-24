@@ -1,6 +1,6 @@
 site_name: Ragon
 site_url: https://ragon.dreamference.ai/docs/
-site_description: An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
+site_description: A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
 copyright: Ragon by Dreamference · licensed AGPL-3.0-or-later · <a href="/en/privacy/">Ragon sends nothing</a>
 
 theme:
@@ -82,7 +82,9 @@ nav:
       - Get started:
           - Introduction: index.md
           - Quick start: get-started/quickstart.md
+          - Your first coding task: get-started/first-task.md
           - Installation: get-started/installation.md
+          - Update Ragon: get-started/updating.md
           - System requirements: get-started/system-requirements.md
           - Will it run on your machine?: get-started/will-it-run.md
       - Night Shift:
@@ -90,11 +92,13 @@ nav:
           - Queue tasks: night-shift/queue-tasks.md
           - The morning report: night-shift/morning-report.md
           - Manage Night Shift: night-shift/manage.md
+          - Scheduled tasks: night-shift/scheduled-tasks.md
       - Extend Ragon:
           - Overview: extend/overview.md
           - Subagents: extend/subagents.md
           - Skills: extend/skills.md
           - Your documents: extend/documents.md
+          - MCP servers, plugins and hooks: extend/mcp-and-plugins.md
       - Model server:
           - Overview: models/overview.md
           - Changing models: models/changing-models.md
@@ -106,6 +110,9 @@ nav:
           - How to contribute: community/contributing.md
   - Terminal agent:
       - Overview: terminal/overview.md
+      - Control:
+          - Permissions and sandbox: terminal/permissions.md
+          - Hooks: terminal/hooks.md
       - Use:
           - Commands and flags: terminal/commands.md
           - Run from a script or CI: terminal/scripts.md
@@ -114,8 +121,10 @@ nav:
           - Code search: terminal/code-search.md
           - Memories: terminal/memories.md
           - Review pull requests with GitHub Actions: terminal/github-actions-review.md
+          - Advisor (preview): terminal/advisor.md
       - Contribute and troubleshoot:
           - Troubleshooting: terminal/troubleshooting.md
+          - Keyboard shortcuts: terminal/shortcuts.md
   - Apps:
       - Overview: apps/overview.md
       - Ask: apps/ask.md
@@ -127,9 +136,12 @@ nav:
           - Review code changes: apps/desktop/review.md
           - Work with documents: apps/desktop/desk.md
           - Use a browser: apps/desktop/browser.md
+          - Automations: apps/desktop/automations.md
       - VS Code extension: ide.md
+      - JetBrains plugin: ide-jetbrains.md
       - Phone messengers:
           - Overview: apps/messengers/overview.md
+          - Groups: apps/messengers/groups.md
           - Signal: apps/messengers/signal.md
           - Matrix: apps/messengers/matrix.md
           - Telegram: apps/messengers/telegram.md
@@ -139,12 +151,15 @@ nav:
           - WeChat add-on (unofficial): messengers-wechat-addon.md
   - Nodes:
       - Overview: nodes/overview.md
+      - One address for all your machines: nodes/one-address.md
+      - Manage a cluster: nodes/manage-cluster.md
       - Connect from another computer: nodes/connect.md
+      - Join or start a cluster: nodes/clusters.md
       - Accounts: nodes/accounts.md
       - Air gap: nodes/air-gap.md
       - Enterprise sign-in: nodes/enterprise-sign-in.md
       - Away from home: nodes/remote.md
-      - Sessions on other nodes: nodes/remote-sessions.md
+      - Sessions on the primary: nodes/remote-sessions.md
       - Monitoring: nodes/monitoring.md
       - Apple silicon Mac: nodes/mac.md
       - Mac node speed: nodes/mac-speed.md
@@ -158,6 +173,7 @@ nav:
       - Overview: reference/overview.md
       - Admin REST API: reference/admin-rest.md
       - Calling the Admin API as a signed-in person: reference/admin-rest-browser.md
+      - Claude API: reference/claude-api.md
       - Architecture:
           - Architecture: reference/architecture.md
           - Privacy & security: reference/privacy.md

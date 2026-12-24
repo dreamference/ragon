@@ -18,6 +18,8 @@ ragon-rs/remote-node/**/*.cfg text eol=lf
 ragon-rs/remote-node/**/*.sh text eol=lf
 ragon-rs/remote-node/**/*.service text eol=lf
 ragon-rs/remote-node/tests/fixtures/box/* text eol=lf
+# A signed file and its signatures: a changed line ending breaks the signature.
+ragon-rs/signal/testdata/* -text
 website/**/*.svg text eol=lf
 website/**/*.html text eol=lf
 dreamference/vllm_server/**/*.patch text eol=lf
@@ -27,3 +29,5 @@ tests/fixtures/sglang/*.txt text eol=lf
 tests/golden/windows_service/service.json text eol=lf
 # The committed gate slice list is compared byte for byte with the script output (LF).
 docs/dev/swe-bench/gate-slice-100.txt text eol=lf
+# Many branches append a line to the list of open bugs with a failing test.
+tests/known_bugs.txt merge=union

@@ -381,7 +381,7 @@ mod tests {
         assert_eq!(store.scoped_grant("maintenance", "principal", "other", "node.user.remove"), None);
         assert!(store.revoke("principal","maintenance","digest").unwrap());
         assert_eq!(store.scoped_grant("maintenance", "principal", "digest", "node.user.remove"), None);
-        for action in ["admin.key.mint", "node.join-code", "node.user.reset", "forge.password", "fleet.run"] {
+        for action in ["admin.key.mint", "remote.code", "node.user.reset", "forge.password", "fleet.run"] {
             assert!(!scoped_action(catalogue, action, Scope::Admin));
         }
     }
@@ -390,7 +390,7 @@ mod tests {
     fn minting_refuses_what_a_key_may_never_hold() {
         let (store, _) = store();
         let catalogue = &Policy::embedded().admin_actions;
-        for action in ["node.user.invite", "node.user.key", "node.join-code", "remote.code", "signal.pair-code", "chat.pair-code", "chat.telegram.pair", "backup.destination", "fleet.run", "node.disable", "admin.key.mint"] {
+        for action in ["node.user.invite", "node.user.key", "remote.code", "signal.pair-code", "chat.pair-code", "chat.telegram.pair", "backup.destination", "fleet.run", "node.disable", "admin.key.mint"] {
             assert_eq!(store.mint(catalogue, "u1", "ana", "ci", "hash", &set(&[action]), "1d"), Err(MintError::Forbidden(action.to_string())), "{action}");
         }
         assert!(matches!(store.mint(catalogue, "u1", "ana", "ci", "hash", &set(&["no.such.action"]), "1d"), Err(MintError::Actions(_))));
@@ -404,7 +404,7 @@ mod tests {
         for (name, entry) in catalogue.actions() {
             if catalogue.key_may_hold(name) {
                 assert_ne!(entry["risk"], "danger", "{name}");
-                assert!(entry.get("when").is_none() && entry.get("inherit").is_none() && entry.get("noKey").is_none(), "{name}");
+                assert!(entry["when"].as_array().into_iter().flatten().all(|rule| rule["keyRefused"] == true) && entry.get("inherit").is_none() && entry.get("noKey").is_none(), "{name}");
                 assert!(store.mint(catalogue, "u1", "ana", "probe", "hash", &set(&[name]), "1d").is_ok(), "{name}");
                 assert!(store.revoke("u1", "probe", "hash").unwrap());
             }

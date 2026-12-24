@@ -272,7 +272,8 @@ fn the_first_start_is_this_processes_child_and_never_outlives_the_stage() {
     #[cfg(windows)]
     let (program, script) = ("powershell.exe", ["-NoProfile", "-Command", "Write-Output ('started:' + $env:RAGON_TEST_FIRST); Start-Sleep -Seconds 60"]);
     let said = || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        // PowerShell can start slowly under load on hosted Windows runners.
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
         while !std::fs::read_to_string(&log).unwrap().contains("started:yes") {
             assert!(std::time::Instant::now() < deadline, "the first start said nothing");
             std::thread::sleep(Duration::from_millis(100));

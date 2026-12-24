@@ -1,0 +1,57 @@
+"""The first-steps pages are in the site navigation and long enough to help a newcomer."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+REPO: Final[Path] = Path(__file__).resolve().parents[1]
+PAGES: Final[tuple[str, ...]] = (
+    "get-started/quickstart.md",
+    "get-started/first-task.md",
+    "get-started/will-it-run.md",
+)
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_first_steps_page_is_listed_and_not_thin(page: str) -> None:
+    """A first-steps page is linked from the navigation and has 250 words or more."""
+    nav = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
+
+    assert f": {page}\n" in nav
+    assert len((REPO / "docs" / page).read_text(encoding="utf-8").split()) >= 250
+
+
+def _page(name: str) -> str:
+    return " ".join((REPO / "docs" / "get-started" / name).read_text(encoding="utf-8").split())
+
+
+def test_the_linux_client_steps_name_the_programs_a_fresh_ubuntu_lacks() -> None:
+    """Ubuntu Desktop comes without curl and git, Ubuntu Server without bubblewrap (the walk of #933)."""
+    page = _page("installation.md")
+    section = page.split("{#install-linux}")[1].split("{#install-macos}")[0]
+
+    before, after = section.split("install.sh | bash", 1)
+    assert "sudo apt install curl git bubblewrap ripgrep" in before
+    assert "is not on your PATH" in (REPO / "install.sh").read_text(encoding="utf-8")
+    assert "`~/.local/bin` is not on your `PATH`" in after.split("cd ~/project && ragon")[0]
+
+
+def test_the_first_steps_say_when_ragon_asks_about_a_node_and_when_to_sign_in() -> None:
+    """A new client uses the node it finds without a question, and signs in only where accounts exist."""
+    node = (REPO / "ragon-rs" / "src" / "node.rs").read_text(encoding="utf-8")
+    assert "one node is used and remembered" in node, (
+        "the choice of a node changed: read the pages again"
+    )
+
+    installation = _page("installation.md")
+    assert "asks before it uses a node it has not used before" not in installation
+    assert "it asks before it leaves a node it remembers" in installation
+    assert "the desktop app, and finds your node" not in installation, (
+        "`ragon` looks for the node, not the installer"
+    )
+    quickstart = _page("quickstart.md")
+    assert "On a client, you sign in if the node has accounts" in quickstart
+    assert "a client has no `ragon-admin`" in quickstart

@@ -38,6 +38,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 
+#[cfg(windows)]
+mod windows;
+
 /// The default port on the node's loopback; the tunnel's second `-R` forwards to it.
 pub const DEFAULT_PORT: u16 = 3110;
 /// The one path prefix; the secret follows it.
@@ -91,7 +94,7 @@ impl std::fmt::Debug for HooksConfig {
 }
 
 impl HooksConfig {
-    /// A config with an explicit secret (tests; the loader checks the file's mode).
+    /// A config with an explicit secret (tests; the loader checks the file's permissions).
     pub fn new(port: u16, cert: PathBuf, key: PathBuf, secret: &str) -> Option<Self> {
         valid_secret(secret).then(|| Self { port, cert, key, secret: secret.to_string(), media_origin: None })
     }
@@ -117,7 +120,14 @@ impl HooksConfig {
         if !cert.is_file() || !key.is_file() {
             return None;
         }
-        let secret = read_file(&dir.join(SECRET_FILE), SECRET_LEN + 2, true)?;
+        let secret_path = dir.join(SECRET_FILE);
+        let secret = read_regular(&secret_path, SECRET_LEN + 2, true)
+            .map_err(|err| {
+                if cfg!(windows) {
+                    eprintln!("Remote hooks: {err}");
+                }
+            })
+            .ok()?;
         let mut config = Self::new(port, cert, key, std::str::from_utf8(&secret).ok()?.trim())?;
         config.media_origin = settings.get("name").and_then(serde_json::Value::as_str)
             .filter(|host| valid_media_host(host)).map(|host| format!("https://{host}"));
@@ -138,6 +148,17 @@ pub(crate) fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<
 }
 
 pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
+    let result = read_regular_file(path, limit, private);
+    #[cfg(windows)]
+    if private {
+        return result.map_err(|err| {
+            io::Error::new(err.kind(), format!("invalid private file {}: {err}", path.display()))
+        });
+    }
+    result
+}
+
+fn read_regular_file(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -153,7 +174,11 @@ pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Resu
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o077 != 0 { return Err(io::Error::other("invalid private file")); }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if private {
+        windows::check_private(&file)?;
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = private;
     if !meta.is_file() || meta.len() > limit as u64 { return Err(io::Error::other("invalid private file")); }
     let mut bytes = Vec::new();
@@ -168,7 +193,7 @@ fn valid_secret(secret: &str) -> bool {
 
 /// Equality that does not stop at the first difference. Lengths are compared first: they are not
 /// secret (the secret's length is fixed).
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -202,14 +227,14 @@ fn load_certified_key(cert: &Path, key: &Path) -> Option<Arc<CertifiedKey>> {
 /// Presents the certificate in the files and re-reads them when either changes. A file that is
 /// half written (a renewal in progress) leaves the last good certificate in place.
 #[derive(Debug)]
-struct ReloadingCertificate {
+pub(crate) struct ReloadingCertificate {
     cert: PathBuf,
     key: PathBuf,
     current: Mutex<(Stamp, Arc<CertifiedKey>)>,
 }
 
 impl ReloadingCertificate {
-    fn new(cert: &Path, key: &Path) -> Option<Self> {
+    pub(crate) fn new(cert: &Path, key: &Path) -> Option<Self> {
         let first = load_certified_key(cert, key)?;
         Some(Self { cert: cert.to_path_buf(), key: key.to_path_buf(), current: Mutex::new((stamp(cert, key), first)) })
     }
@@ -395,7 +420,7 @@ fn ok_response(body: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Parsed {
+pub(crate) enum Parsed {
     Body(Vec<u8>),
     /// A well-formed media token (its presence is for the store to decide).
     Media(String),
@@ -406,6 +431,12 @@ enum Parsed {
 /// Reads one request: the head (at most 8 KiB), the method and path, then the body by its length.
 /// No body byte is read before the method and path are right.
 async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str, media: bool) -> io::Result<Parsed> {
+    read_post(stream, &|target| constant_time_eq(target.as_bytes(), expected.as_bytes()), &mut String::new(), media).await
+}
+
+/// [`request`] with the path rule as a predicate; the accepted target is left in `target_out`
+/// (the shared relay forwards it, the node's listener checks the secret in it).
+pub(crate) async fn read_post<S: AsyncReadExt + Unpin>(stream: &mut S, path_ok: &(dyn Fn(&str) -> bool + Sync), target_out: &mut String, media: bool) -> io::Result<Parsed> {
     let mut buffer: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let end = loop {
@@ -432,7 +463,7 @@ async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str, media:
     let right = method == Some("POST")
         && extra.is_none()
         && matches!(version, Some("HTTP/1.1" | "HTTP/1.0"))
-        && target.is_some_and(|target| constant_time_eq(target.as_bytes(), expected.as_bytes()));
+        && target.is_some_and(path_ok);
     if !right {
         let token = target.and_then(|target| target.strip_prefix(MEDIA_PREFIX)).filter(|token| valid_media_token(token));
         let get = method == Some("GET") && extra.is_none() && matches!(version, Some("HTTP/1.1" | "HTTP/1.0"));
@@ -442,6 +473,8 @@ async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str, media:
             _ => Parsed::Refuse,
         });
     }
+    target_out.clear();
+    target_out.push_str(target.unwrap_or_default());
     let mut length: Option<usize> = None;
     for header in lines {
         let Some((name, value)) = header.split_once(':') else { return Ok(Parsed::Refuse) };
@@ -497,6 +530,34 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn set_test_secret_acl(path: &Path) {
+    use std::process::Command;
+
+    let user = Command::new("whoami.exe")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    assert!(user.status.success(), "could not get fixture owner SID");
+    let csv = String::from_utf8_lossy(&user.stdout);
+    let sid = csv.trim().rsplit_once(',').unwrap().1.trim_matches('"');
+    assert!(sid.starts_with("S-1-"), "expected a fixture owner SID");
+    let status = Command::new("icacls.exe")
+        .arg(path)
+        .args([
+            "/inheritance:r",
+            "/grant:r",
+            &format!("*{sid}:(F)"),
+            "*S-1-5-18:(F)",
+            "*S-1-5-32-544:(F)",
+            "/Q",
+        ])
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success(), "could not make the fixture ACL private");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,6 +567,44 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_listener_rejects_a_secret_other_accounts_can_read_or_write() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = folder(home.path());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(SETTINGS_FILE), br#"{"enabled":true,"port":3110}"#).unwrap();
+        fs::write(dir.join(CERT_FILE), []).unwrap();
+        fs::write(dir.join(KEY_FILE), []).unwrap();
+        let secret = dir.join(SECRET_FILE);
+        fs::write(&secret, "a".repeat(SECRET_LEN)).unwrap();
+
+        set_test_secret_acl(&secret);
+        assert!(HooksConfig::load(home.path()).is_some(), "private ACL permits startup");
+
+        for (grant, right) in [
+            ("*S-1-5-32-545:(R)", "read"),
+            ("*S-1-5-32-545:(W)", "write"),
+        ] {
+            let status = std::process::Command::new("icacls.exe")
+                .arg(&secret)
+                .args(["/grant:r", grant, "/Q"])
+                .output()
+                .unwrap()
+                .status;
+            assert!(
+                status.success(),
+                "could not grant the local Users group {right} access"
+            );
+            assert!(
+                HooksConfig::load(home.path()).is_none(),
+                "a secret the local Users group can {right} must prevent startup"
+            );
+            let err = read_regular(&secret, SECRET_LEN + 2, true).unwrap_err();
+            assert!(err.to_string().contains(SECRET_FILE), "{err}");
+        }
     }
 
     #[test]
@@ -563,6 +662,15 @@ mod tests {
         assert!(read_regular(&dir, 5, false).is_err(), "a directory is not a file");
         assert!(read_regular(&dir.join("missing"), 5, true).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_skill_path_carries_the_secret_and_a_config_needs_a_valid_one() {
+        let secret = "k".repeat(SECRET_LEN);
+        let config = HooksConfig::new(8443, PathBuf::from("c.pem"), PathBuf::from("k.pem"), &secret).unwrap();
+        assert_eq!(config.skill_path(), format!("/kakao/{secret}"));
+        assert!(HooksConfig::new(8443, PathBuf::from("c.pem"), PathBuf::from("k.pem"), "short").is_none());
+        assert!(HooksConfig::new(8443, PathBuf::from("c.pem"), PathBuf::from("k.pem"), &format!("{}/", "k".repeat(SECRET_LEN - 1))).is_none());
     }
 
     #[test]

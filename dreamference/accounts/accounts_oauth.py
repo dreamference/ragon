@@ -8,6 +8,7 @@ carries a password, a token or a key, and a sign-in failure never says which hal
 
 import base64
 import binascii
+import contextlib
 import json
 import re
 import urllib.parse
@@ -83,10 +84,12 @@ from dreamference.accounts.accounts_store import (
 )
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
+from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.refresh_rotation import RefreshRotation
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
     PAIRING_COMPLETE_PATH,
+    PAIRING_MESSENGER_PATH,
     PAIRING_PREPARE_PATH,
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
@@ -110,10 +113,14 @@ def reserved_lookalike(client_id: str) -> bool:
 
 BEARER_REALM: Final[str] = 'Bearer realm="ragon"'
 ME_PATH: Final[str] = "/ragon/v1/users/me"
+PLACEMENT_GROUP_QUERY: Final[str] = "include=placement_group"
 # The web and model-gate account proxies do not forward these loopback routes.
 ADMIN_IDENTITY_PATH: Final[str] = "/internal/admin/identity"
 ADMIN_KEYS_PATH: Final[str] = "/internal/admin/keys"
 USERS_PATH: Final[str] = "/ragon/v1/users"
+SIGNAL_KIND: Final[str] = "signal"
+# Under sign-in-methods: tells the launcher to send the password with the Signal pairing request.
+SIGNAL_PASSWORD_CAPABILITY: Final[str] = "signal_pairing_password"
 BINDINGS_PATH: Final[str] = "/ragon/v1/bindings"
 NODES_PATH: Final[str] = "/ragon/v1/nodes"
 USAGE_PATH: Final[str] = "/ragon/v1/usage"
@@ -122,6 +129,8 @@ FORGEJO_CLIENTS_PATH: Final[str] = NODES_PATH + "/forgejo"
 AUTHORIZE_PATH: Final[str] = "/oauth/authorize"
 # The login page on the primary's `ragon web` that serves Forgejo's authorization step (§14.4).
 WEB_PORT_ON_PRIMARY: Final[int] = 3100
+# The page Codex's device client tells a person to open, `{issuer}/codex/device`.
+DEVICE_PAGE_PATH: Final[str] = "/codex/device"
 SECRET_HASH: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 # The one redirect URI a node's Forgejo may register: its `ragon` source's callback behind the
 # node's own `ragon web` (`http(s)://<name>.local:3100/forge/user/oauth2/ragon/callback`, <name>
@@ -175,7 +184,7 @@ Route = Callable[[dict[str, str], bytes], Answer]
 class AccountsOauth:
     """Answers `/oauth/*`, `/.well-known/*` and `/ragon/v1/users*` for one primary."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - service options have independent defaults
         self,
         store: AccountsStore,
         signer: AccountsJwt,
@@ -183,6 +192,8 @@ class AccountsOauth:
         device: AccountsDevice | None = None,
         on_first: Callable[[], None] | None = None,
         limiter: AccountsLimiter | None = None,
+        *,
+        shared_throttle: bool = False,
     ) -> None:
         """Binds the handler to its store and signer.
 
@@ -192,9 +203,11 @@ class AccountsOauth:
             log: Receives operational lines (never a secret); defaults to nowhere.
             device: The table of device and authorization codes; one is made when absent.
             on_first: Runs once the node's first account exists (it makes the node the primary).
-            limiter: The sign-in lockout and rate limits; a new one over the store when None.
+            limiter: The legacy sign-in lockout and other rate limits; created when None.
+            shared_throttle: Use the same stored password throttle for every password client.
         """
         self.store = store
+        self.shared_throttle = shared_throttle
         self.signer = signer
         self.log = log or (lambda _line: None)
         self.on_first = on_first or (lambda: None)
@@ -204,10 +217,10 @@ class AccountsOauth:
         self.device = device or AccountsDevice(
             issuer, f"{self.web_root}/device", forgejo=store.forgejo_client
         )
-        unlocks = AccountsUnlocks(store)
-        unlocks.reset_locks()
+        self.unlocks = AccountsUnlocks(store)
+        self.unlocks.reset_locks()
         self.limiter = limiter or AccountsLimiter(
-            store.audit, unlocks=unlocks.count, lock_note=unlocks.note_lock
+            store.audit, unlocks=self.unlocks.count, lock_note=self.unlocks.note_lock
         )
         self.limits = AccountsLimitRoutes(self)
         self.device.on_cancel = lambda: store.audit(DEVICE, "-", "-", LIMIT_LOCKED)
@@ -235,6 +248,7 @@ class AccountsOauth:
             "/oauth/userinfo": ((GET, POST), lambda headers, _b: self.userinfo(headers)),
             "/api/accounts/deviceauth/usercode": ((POST,), self.codex_usercode),
             "/api/accounts/deviceauth/token": ((POST,), self.codex_poll),
+            DEVICE_PAGE_PATH: ((GET,), self.codex_device_page),
             "/oauth/device/code": ((POST,), self.standard_code),
             USERS_PATH: ((GET, POST), self.users_root),
             ADMIN_IDENTITY_PATH: ((GET,), lambda headers, _body: self.admin_identity(headers)),
@@ -249,6 +263,7 @@ class AccountsOauth:
             PAIRING_APPROVE_PATH: ((POST,), self.pairing_approve),
             PAIRING_PREPARE_PATH: ((POST,), self.pairing_completion),
             PAIRING_COMPLETE_PATH: ((POST,), self.pairing_completion),
+            PAIRING_MESSENGER_PATH: ((POST,), self.pairing_messenger),
             FORGEJO_CLIENTS_PATH: ((POST,), self.register_forgejo),
             BINDINGS_PATH: ((GET, POST), self.bindings_root),
             BINDINGS_PATH + "/redeem": ((POST,), self.redeem_binding),
@@ -299,6 +314,8 @@ class AccountsOauth:
             headers, self.parse_body(headers, body) or {}
         )
         if status == HTTPStatus.OK:
+            if headers.get(":method") == GET:
+                document[SIGNAL_PASSWORD_CAPABILITY] = True
             return status, {}, document
         if status == HTTPStatus.UNAUTHORIZED:
             return self.unauthorized()
@@ -447,6 +464,7 @@ class AccountsOauth:
             PAIRING_APPROVE_PATH,
             PAIRING_PREPARE_PATH,
             PAIRING_COMPLETE_PATH,
+            PAIRING_MESSENGER_PATH,
         )
         if pairing_route and not self.pairing.enabled():
             return self.api_error(404, "unknown_url", "Node pairing requests are unavailable.")
@@ -559,11 +577,14 @@ class AccountsOauth:
         answer = self._password_session(
             fields, source, username, password, client_id, browser_or_desktop
         )
-        if browser_or_desktop:
+        if browser_or_desktop or self.shared_throttle:
             status, headers, result = answer
             outcome = "ok" if status == HTTPStatus.OK else result.get("error", "refused")
             self.store.audit(
-                "signin", username, "web", "rate-limited" if RETRY_AFTER in headers else outcome
+                "signin",
+                username,
+                "web" if browser_or_desktop else "ragon",
+                "rate-limited" if RETRY_AFTER in headers else outcome,
             )
         return answer
 
@@ -582,7 +603,9 @@ class AccountsOauth:
             refused = self.create_for_grant(source, username, password)
             if refused is not None:
                 return refused
-        if browser_or_desktop:
+        if self.shared_throttle:
+            user, wait = self.store.password_sign_in(username, password, source, shared=True)
+        elif browser_or_desktop:
             user, wait = self.store.browser_password(username, password, source)
         else:
             user, wait = self.limits.sign_in(source, username, password)
@@ -699,7 +722,14 @@ class AccountsOauth:
             return self.oauth_error(400, "invalid_request", "client_id is required.")
         if values[0] == RESERVED_CLIENT or reserved_lookalike(values[0]):
             return self.reserved_client_refused()
+        wait = self.limiter.device_start_wait(headers.get(":source", LOCAL_SOURCE))
+        if wait:
+            return self.limits.too_many(wait)
         return 200, {}, self.device.codex_usercode(values[0])
+
+    def codex_device_page(self, _headers: dict[str, str], _body: bytes) -> Answer:
+        """`GET /codex/device`: the page Codex names, on the primary's `ragon web` (AUTH §5.5)."""
+        return 302, {"Location": self.device.verification_uri}, {}
 
     def codex_poll(self, headers: dict[str, str], body: bytes) -> Answer:
         """Codex's `POST /api/accounts/deviceauth/token`: 403 while pending."""
@@ -820,10 +850,16 @@ class AccountsOauth:
             "name": user["username"],
             "preferred_username": user["username"],
         }
+        if user.get("key_ref"):  # An API key's reference: the gate counts the key's usage by it.
+            info["key_ref"] = user["key_ref"]
         credential = self.credential(headers) or ""
         claims = None if credential.startswith(KEY_PREFIX) else self.signer.verify(credential)
         if claims is not None and str(claims.get("aud", "")).startswith(CLIENT_ID_PREFIX):
             info.update(self.forgejo_claims(user))
+        if headers.get(":query") == PLACEMENT_GROUP_QUERY:
+            groups = AccountsGroups(self.store.path.with_name(GROUPS_FILE))
+            with contextlib.suppress(AccountsError, OSError):
+                info["placement_group"] = groups.group_of(user["username"])
         return 200, {}, info
 
     def forgejo_claims(self, user: dict[str, Any]) -> dict[str, Any]:
@@ -1102,7 +1138,7 @@ class AccountsOauth:
                 DELETE: lambda: self.end_all_sessions(user),
             },
             ME_PATH + "/keys": {
-                GET: lambda: (200, {}, {"keys": self.store.keys(user["user_id"])}),
+                GET: lambda: (200, {}, {"keys": self.own_keys(user["user_id"])}),
                 POST: lambda: self.mint_own_key(user, headers, body),
             },
             ME_PATH + "/usage": {
@@ -1177,6 +1213,18 @@ class AccountsOauth:
             return self.api_error(409, "admin_key_refused", str(error))
         return 200, {"Cache-Control": "no-store"}, {"key": key}
 
+    def own_keys(self, user_id: str) -> list[dict[str, Any]]:
+        """The user's live keys; a key this node's gate counted has its `usage` by day (CL-47)."""
+        from dreamference.vllm_server.model_gate_key_usage import ModelGateKeyUsage
+
+        rows = self.store.keys(user_id)
+        if counted := ModelGateKeyUsage.of_node():
+            references = self.store.key_references(user_id)
+            for row in rows:
+                if usage := counted.get(references.get(row["name"], "")):
+                    row["usage"] = usage
+        return rows
+
     def mint_own_key(self, user: dict[str, Any], headers: dict[str, str], body: bytes) -> Answer:
         """`POST /ragon/v1/users/me/keys` (`/apikey new [name]`): a key of the caller's, shown once.
 
@@ -1230,6 +1278,7 @@ class AccountsOauth:
             "must_change": user["must_change"],
             "has_password": self.step_up.has_password(user["username"]),
             **({"key_name": user["key_name"]} if user.get("key_name") else {}),
+            **({"key_ref": user["key_ref"]} if user.get("key_ref") else {}),
         }
 
     def session_list(self, user: dict[str, Any], current: int | None) -> list[dict[str, Any]]:
@@ -1309,10 +1358,54 @@ class AccountsOauth:
         fields = self.parse_body(headers, body)
         if fields is None:
             return self.api_error(400, "invalid_request", "The body is not valid.")
+        kind = str(fields.get("chat_kind"))
+        if kind == SIGNAL_KIND:
+            refusal = self.signal_pairing_refusal(user, found[1], fields.get("password"))
+            if refusal is not None:
+                return refusal
         try:
-            return 200, {}, self.bindings.create_code(user["user_id"], str(fields.get("chat_kind")))
+            return 200, {}, self.bindings.create_code(user["user_id"], kind)
         except AccountsError as error:
             return self.api_error(400, "invalid_request", str(error))
+
+    def signal_pairing_refusal(
+        self, user: dict[str, Any], session_id: int | None, password: object
+    ) -> Answer | None:
+        """Check the signed-in person and their password before issuing a Signal code."""
+        if session_id is None or user["service"]:
+            return self.api_error(
+                403, "forbidden", "Sign in with a personal account to pair Signal."
+            )
+        if not user["has_password"] and password is None:
+            self.enterprise.links.mark_review()
+            link = self.enterprise.links.link_for_user(user["user_id"])
+            if link is not None and not link["review"] and link["suspended"] is None:
+                return None
+        if not isinstance(password, str) or not password:
+            return self.api_error(
+                400,
+                "password_required",
+                "Enter your password again to pair Signal. "
+                "If you were not asked for it, run `ragon update` on that machine.",
+            )
+        result = self.step_up.check(user["username"], password)
+        if result == OK and not user["must_change"]:
+            if Enforcement.password_refused(self.store, user, "ragon-cli"):
+                return self.api_error(403, "company_signin_required", USE_COMPANY)
+            return None
+        refusals = {
+            LOCKED: (429, "step_up_locked", STEP_UP_TEXT["accounts.stepUp.locked"]),
+            MUST_CHANGE: (
+                403,
+                "password_change_required",
+                "Change your password before pairing Signal.",
+            ),
+        }
+        status, code, message = refusals.get(
+            MUST_CHANGE if result == OK else result,
+            (403, "invalid_password", STEP_UP_TEXT["accounts.stepUp.wrong"]),
+        )
+        return self.api_error(status, code, message)
 
     def redeem_binding(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /ragon/v1/bindings/redeem`: a bridge, with its node's service key, binds a chat."""
@@ -1399,6 +1492,31 @@ class AccountsOauth:
         if answer:
             return status, {}, answer
         return self.api_error(status, "completion_refused", "The pairing could not be completed.")
+
+    def pairing_messenger(self, headers: dict[str, str], body: bytes) -> Answer:
+        """Lists requests or records a decision for a currently bound admin messenger."""
+        fields = self.parse_body(headers, body) or {}
+        credential = self.credential(headers) or ""
+
+        def actor() -> tuple[str, str] | None:
+            admin = self.bindings.pairing_admin(
+                credential, fields.get("kind"), fields.get("identity")
+            )
+            return (str(admin["user_id"]), str(admin["username"])) if admin else None
+
+        request_id = fields.get("id")
+        if request_id is None:
+            requests = self.pairing.pending(authorize=lambda: actor() is not None)
+            if requests:
+                return HTTPStatus.OK, {}, requests
+            return self.api_error(403, "forbidden", "An admin messenger binding is required.")
+
+        status = self.pairing.approve_as(request_id, actor)
+        if status != HTTPStatus.OK:
+            return self.api_error(
+                status, "approval_refused", "The pairing request was not approved."
+            )
+        return status, {}, {"status": "approved", "id": request_id}
 
     def register_node(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /ragon/v1/nodes`: creates a node's service account; a key only the first time.

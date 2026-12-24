@@ -150,6 +150,10 @@ async fn a_pinned_node_is_never_used_over_plain_http() {
     std::fs::write(&pin, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n").unwrap();
     // Not answering (the node is starting): its HTTPS gate, by name, and the model wait waits there.
     assert_eq!(auth::secure_gate(&gate, &home, "n1", "box").await.unwrap(), Secured::Https(auth::https_gate_for(&gate, "box").unwrap()));
+    // A pin past the limit is not read: a refusal, and still no plain HTTP.
+    std::fs::write(&pin, "\n".repeat((64 << 10) + 1)).unwrap();
+    let refused = auth::secure_gate(&gate, &home, "n1", "box").await.unwrap_err().to_string();
+    assert_eq!(refused, auth::no_downgrade_line("box", auth::https_gate_for(&gate, "box").as_deref()));
 }
 
 #[test]

@@ -1,37 +1,35 @@
 import fs from "node:fs";
 import path from "node:path";
 import { powerMonitor, powerSaveBlocker } from "electron";
-import { parse } from "smol-toml";
-
-export function remoteSessionsEnabled(home: string | null): boolean {
-  if (home === null) return false;
-  try {
-    const features = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
-    return features !== null && typeof features === "object" && "remote_sessions" in features
-      && features.remote_sessions === true;
-  } catch {
-    return false;
-  }
-}
 
 type WatchPower = (changed: (external: boolean) => void) => () => void;
 
-/** Linux has no Electron AC events. Only a system supply that reports itself online counts. */
+/**
+ * Linux has no Electron AC events. Plugged in means a system supply that reports itself online, or no
+ * battery of the system at all: a desktop computer lists nothing here, or only ports and peripherals.
+ */
 export function linuxOnExternalPower(root = "/sys/class/power_supply"): boolean {
+  let names: string[];
   try {
-    return fs.readdirSync(root).some((name) => {
-      const read = (file: string) => fs.readFileSync(path.join(root, name, file), "utf8").trim();
-      try {
-        if (!/^(Mains|USB(?:_C|_PD|_PD_DRP)?|Wireless)$/.test(read("type"))) return false;
-        const scope = path.join(root, name, "scope");
-        return (!fs.existsSync(scope) || read("scope") !== "Device") && read("online") === "1";
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    return false;
+    names = fs.readdirSync(root);
+  } catch (error) {
+    // A kernel without the folder knows no battery either; one that cannot be read tells nothing.
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
+  let battery = false;
+  for (const name of names) {
+    const read = (file: string) => fs.readFileSync(path.join(root, name, file), "utf8").trim();
+    try {
+      if (fs.existsSync(path.join(root, name, "scope")) && read("scope") === "Device") continue;
+      const type = read("type");
+      if (type === "Battery") battery = true;
+      else if (/^(Mains|USB(?:_C|_PD|_PD_DRP)?|Wireless)$/.test(type) && read("online") === "1") return true;
+    } catch {
+      // It may be the battery: without a supply that is online, the power is unknown.
+      battery = true;
+    }
+  }
+  return !battery;
 }
 
 export const watchExternalPower: WatchPower = (changed) => {
@@ -62,16 +60,24 @@ export const watchExternalPower: WatchPower = (changed) => {
 
 /** Holds its own blocker so unplugging only releases the idle hold, even during a turn. */
 export class RemoteAwake {
-  readonly available: boolean;
+  private wanted = false;
   private unwatch: (() => void) | null = null;
   private blocker: number | null = null;
 
-  constructor(enabled: boolean, private readonly watchPower: WatchPower) {
-    this.available = enabled && ["darwin", "win32", "linux"].includes(process.platform);
+  constructor(private readonly enabled: () => boolean, private readonly watchPower: WatchPower) {}
+
+  get available(): boolean {
+    return ["darwin", "win32", "linux"].includes(process.platform) && this.enabled();
   }
 
   setPreference(enabled: boolean): void {
-    if (enabled && this.available) {
+    this.wanted = enabled;
+    this.followSwitch();
+  }
+
+  /** Holds or releases as the release switch and the preference say now. */
+  followSwitch(): void {
+    if (this.wanted && this.available) {
       this.unwatch ??= this.watchPower((external) => this.update(external));
     } else {
       this.unwatch?.();

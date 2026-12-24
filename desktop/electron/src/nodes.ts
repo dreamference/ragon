@@ -8,6 +8,8 @@
 // start-up would be a finding of the egress audit's app session. No Electron here.
 
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
 import { command } from "./platform";
 
@@ -22,10 +24,12 @@ export interface NodeEntry {
   state: string;
   version: string;
   coding: boolean;
+  /** Whether it is a primary with accounts, which can take a node in: the rule of `ragon node request`. */
+  takesNodes: boolean;
 }
 
 export interface NodeList {
-  /** `client` chooses among the nodes; a `node` uses its own model server; `configured` names one. */
+  /** `client` chooses among the nodes; a `node` uses its cluster's primary, or its own model server without one; `configured` names one. */
   thisMachine: "client" | "node" | "configured";
   nodes: NodeEntry[];
   /** The remembered node, when it did not answer this browse. */
@@ -70,6 +74,7 @@ export function parseList(stdout: string): NodeList {
       state: String(node.state ?? ""),
       version: String(node.version ?? ""),
       coding: node.coding === true,
+      takesNodes: node.takesNodes === true,
     })),
     rememberedAway: parsed.rememberedAway && typeof parsed.rememberedAway === "object"
       ? { name: String(parsed.rememberedAway.name ?? ""), id: String(parsed.rememberedAway.id ?? "") }
@@ -123,4 +128,175 @@ export class Nodes {
     }
     return run(ragon, ["node", "use", choice]).then((output) => output.trim());
   }
+}
+
+/** The installer's one question (specs/DREAMFERENCE_FRONTDOOR.md R2): what this machine is. */
+export type InstallKind = "first" | "join";
+/** What the first start needs of it: whether to ask, this node's own id, and how a primary adds it. */
+export interface InstallQuestion {
+  ask: boolean;
+  self: string | null;
+  /** What to run on the chosen primary; null when there is nothing to ask. */
+  command: string | null;
+  /** What an administrator runs here for the id that `command` leaves open, when this person may not read it. */
+  readId?: string;
+}
+
+export interface Machine {
+  platform: NodeJS.Platform;
+  home: string;
+  user: string;
+  env: NodeJS.ProcessEnv;
+  /** The root the system paths hang from; the tests point it at their own folder. */
+  root?: string;
+  /** The profile folder of the account a primary logs in to on a Windows node, null without one. */
+  jobProfile?: () => Promise<string | null>;
+  /** The command line of a Windows service, null when it cannot be read. */
+  serviceCommand?: (service: string) => Promise<string | null>;
+}
+
+/**
+ * What is there while the node of a Mac or a Windows machine is installed, and the node's id. The id
+ * is no mark of it: the uninstall of a Windows node keeps it with the data. There the record and the
+ * program go with the service (`Uninstall-RagonNode` in install.ps1).
+ */
+function nodeFiles({ platform, env, root = "/" }: Machine): { installed: string[]; id: string } | null {
+  if (platform === "darwin") {
+    return {
+      installed: [path.join(root, "Library/LaunchDaemons/ai.dreamference.ragon-node.plist")],
+      id: path.join(root, "Library/Application Support/Ragon/.config/dreamference/node-id"),
+    };
+  }
+  if (platform === "win32" && env.ProgramData && env.ProgramFiles) {
+    const programs = path.join(env.ProgramFiles, "Ragon");
+    return {
+      installed: [path.join(programs, "node-install"), path.join(programs, "current", "bin", "ragon.exe")],
+      id: path.join(env.ProgramData, "Ragon", "node-id"),
+    };
+  }
+  return null;
+}
+
+/** The key of the primary a node follows, below the home of the account that keeps it (`primary_pin.rs`). */
+const PRIMARY_KEY = path.join(".config", "dreamference", "primary-jwt.pub.pem");
+
+/** Whether `file` is there, also in another account's folder: only a missing file is said to be missing. */
+function isThere(file: string): boolean {
+  try {
+    fs.statSync(file);
+    return true;
+  } catch (error) {
+    return ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
+/** False only when the system refuses `file` to this person; a missing file is not refused. */
+function mayRead(file: string): boolean {
+  try {
+    fs.readFileSync(file);
+    return true;
+  } catch (error) {
+    return !["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
+/**
+ * Whether this node follows a primary, whichever way it was paired and whichever installer it is from.
+ * The installed service keeps the key in its state folder (`node_account.rs`); a node paired before it
+ * did has it with the account that was paired.
+ */
+async function isPaired({ platform, home, env, root = "/", jobProfile = windowsJobProfile }: Machine): Promise<boolean> {
+  if (platform === "win32") {
+    // Closed to this person, but Windows still tells a file that is refused from one that is missing.
+    if (env.ProgramData && isThere(path.join(env.ProgramData, "Ragon", "node", PRIMARY_KEY))) return true;
+    const profile = await jobProfile();
+    return profile !== null && isThere(path.join(profile, PRIMARY_KEY));
+  }
+  // The service makes the key's folder for its first pairing and closes it as it writes the key. What a
+  // closed folder holds this person cannot tell, and then the question is not asked.
+  const kept = path.join(root, "Library/Application Support/Ragon/node", PRIMARY_KEY);
+  return fs.existsSync(path.join(home, PRIMARY_KEY)) || (fs.existsSync(path.dirname(kept)) && isThere(kept));
+}
+
+/** What a line of PowerShell prints; null when it fails or prints nothing. */
+function powershell(script: string): Promise<string | null> {
+  const program = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return new Promise((resolve) => {
+    execFile(program, ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 10_000, windowsHide: true },
+      (error, stdout) => resolve(error ? null : String(stdout).trim() || null));
+  });
+}
+
+/** By the account's SID, as install.ps1 finds it: an account removed earlier can leave a folder of the same name. */
+const windowsJobProfile = () => powershell(`$u = Get-LocalUser -Name ${WINDOWS_JOB_ACCOUNT} -ErrorAction Stop; `
+  + "(Get-ItemProperty -LiteralPath ('HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\' + $u.SID.Value) -ErrorAction Stop).ProfileImagePath");
+
+/** From the registry, where every user may read it. */
+export const windowsServiceCommand = (service: string) => powershell(
+  `(Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\${service}' -ErrorAction Stop).ImagePath`);
+
+const NODE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
+/** An account or host name that reads as one plain word in a shell. */
+const WORD = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/;
+/** The name of a node's service, as the supervisor takes it (`service_name_ok`, supervisor/src/firewall.rs). */
+const SERVICE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+/** The account a primary logs in to on a Windows node (`$NodeJobAccount` in install.ps1). */
+export const WINDOWS_JOB_ACCOUNT = "RagonJob";
+
+export const installKindFile = (home: string) => path.join(home, ".config", "dreamference", "install-kind");
+
+function readWord(file: string): string {
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The id that a Windows node announces on the network: `--advertise <id>` in its service's command line.
+ * Each version's install.ps1 puts it there and `ragon update` leaves the service as it is, so a node
+ * that an older version installed has it too. The id's own file is closed to standard users (#1494).
+ */
+async function advertisedId(record: string, serviceCommand: NonNullable<Machine["serviceCommand"]>): Promise<string> {
+  const service = /^service=(.*)$/m.exec(readWord(record))?.[1].trim() ?? "";
+  if (!SERVICE_NAME.test(service)) return "";
+  // Words as `quote_windows_arg` writes them (supervisor/src/cli.rs); those after `--` are the model server's.
+  const words: string[] = (await serviceCommand(service))?.match(/(?:[^\s"]|"(?:\\.|[^"\\])*")+/g) ?? [];
+  const own = words.includes("--") ? words.slice(0, words.indexOf("--")) : words;
+  return own.includes("--advertise") ? own[own.indexOf("--advertise") + 1] ?? "" : "";
+}
+
+/**
+ * Whether this first start asks the installer's question: only on a Mac or Windows machine with the
+ * node installed (OP26: a client is never asked) that follows no primary and whose installer has no
+ * answer saved. It asks nothing of the network: a browse at start-up would be a finding of the egress
+ * audit.
+ */
+export async function installQuestion(machine: Machine): Promise<InstallQuestion> {
+  const files = nodeFiles(machine);
+  // The installers keep "Add to my cluster" in a file of its own until the machine is paired.
+  const joining = path.join(path.dirname(installKindFile(machine.home)), "joins-cluster");
+  const answered = ["first", "join"].includes(readWord(installKindFile(machine.home))) || fs.existsSync(joining);
+  if (!files || answered || !files.installed.every((file) => fs.existsSync(file)) || await isPaired(machine)) return { ask: false, self: null, command: null };
+  let id = readWord(files.id);
+  const closed = machine.platform === "win32" && !mayRead(files.id);
+  if (closed) id = await advertisedId(files.installed[0], machine.serviceCommand ?? windowsServiceCommand);
+  const user = machine.platform === "win32" ? WINDOWS_JOB_ACCOUNT : machine.user;
+  const command = (node: string) => `ragon-admin node add ${node} --user ${WORD.test(user) ? user : "<account>"}`;
+  if (NODE_ID.test(id)) return { ask: true, self: id, command: command(id) };
+  // The service names no id: there is one all the same, and installing again is refused.
+  if (closed) {
+    return { ask: true, self: null, command: command("<node id>"), readId: `Get-Content -LiteralPath '${files.id.replaceAll("'", "''")}'` };
+  }
+  // `node add` asks this machine for its id, whatever name it is given: without one it can only refuse.
+  return { ask: true, self: null, command: null };
+}
+
+/** Saves the answer where the installers save theirs, so that neither asks again. */
+export function saveInstallKind(home: string, kind: unknown): void {
+  if (kind !== "first" && kind !== "join") throw new Error("unknown kind of install");
+  const file = installKindFile(home);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${kind}\n`);
 }

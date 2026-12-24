@@ -21,6 +21,8 @@ path = "src/main.rs"
 anyhow = "1"
 # Host-side git with the program-running config keys turned off (src/paths.rs, src/router.rs).
 ragon-safegit = { path = "../ragon-rs/safegit" }
+# Which version a command at an old path starts (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md §7).
+ragon-update-rollback = { path = "../ragon-rs/update-rollback" }
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 rusqlite = { version = "0.37", features = ["bundled"] }

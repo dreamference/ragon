@@ -1,10 +1,12 @@
 {
-  "hero.title": "Spitzen-KI auf Hardware, die Ihnen gehört. Voll kompatibel mit Claude und OpenAI.",
+  "hero.title": "Auf Augenhöhe mit Anthropic und OpenAI, auf Hardware, die Ihnen gehört.",
   "hero.lede": "Nichts verlässt den Rechner.",
   "hero.install": "Installieren",
   "hero.docs": "Dokumentation",
   "hero.demo_pill": "Live-Vorführung",
-  "hero.requirements": "Prüfen, ob Ragon auf deinem Gerät läuft",
-  "hero.intro": "Ragon führt KI auf deinem eigenen Rechner aus, ohne Cloud-Konto.",
-  "hero.github": "GitHub"
+  "hero.requirements": "Prüfen, ob Ragon auf Ihrem Gerät läuft",
+  "hero.intro": "Ragon führt KI auf Ihrem eigenen Rechner aus, ohne Cloud-Konto.",
+  "hero.github": "GitHub",
+  "hero.label": "Eine lokale KI-Engine, sofort einsatzbereit. Voll kompatibel mit Claude und Codex.",
+  "hero.platforms": "Läuft vollständig auf Ihrem DGX Spark, Apple-silicon-Mac oder PC mit AMD Ryzen AI Max."
 }

@@ -98,6 +98,14 @@
       "state": "name?",
       "pageToken": "text:512?"
     },
+    "admin/v1/traces": {
+      "node": "nodeId",
+      "days": "int:1..14"
+    },
+    "admin/v1/trace": {
+      "node": "nodeId",
+      "trace": "name"
+    },
     "admin/v1/operationLog": {
       "node": "nodeId",
       "job": "jobId",
@@ -107,6 +115,13 @@
       "node": "nodeId",
       "job": "jobId",
       "nonce": "uuid"
+    },
+    "admin/v1/pairingRequests": {
+      "node": "nodeId"
+    },
+    "admin/v1/approvePairing": {
+      "node": "nodeId",
+      "id": "text:32"
     }
   },
   "pickLists": {
@@ -202,6 +217,8 @@
         "port": "port?",
         "engine": "pick:server.engines?",
         "noGate": "bool",
+        "maxContext": "int:256..4194304?",
+        "noDraft": "bool?",
         "draftModel": "model?",
         "numSpeculativeTokens": "int:1..16?",
         "hfToken": "secret?",
@@ -449,19 +466,6 @@
       "cuts": true,
       "wave": 1
     },
-    "node.join-code": {
-      "inputs": {
-        "ttl": "duration:1h",
-        "model": "pick:model.list?"
-      },
-      "risk": "danger",
-      "long": false,
-      "root": "none",
-      "network": false,
-      "cuts": false,
-      "wave": 1,
-      "noKey": true
-    },
     "node.add": {
       "inputs": {},
       "risk": "change",
@@ -474,7 +478,8 @@
     "node.remove": {
       "inputs": {
         "name": "pick:node.list",
-        "wipe": "bool"
+        "wipe": "bool",
+        "localOnly": "bool?"
       },
       "risk": "danger",
       "long": true,
@@ -780,8 +785,7 @@
       "root": "none",
       "network": false,
       "cuts": false,
-      "wave": 1,
-      "planned": "SINGLE_ENDPOINT"
+      "wave": 1
     },
     "node.undrain": {
       "inputs": {
@@ -792,8 +796,18 @@
       "root": "none",
       "network": false,
       "cuts": false,
-      "wave": 1,
-      "planned": "SINGLE_ENDPOINT"
+      "wave": 1
+    },
+    "node.upgrade": {
+      "inputs": {
+        "name": "pick:node.list"
+      },
+      "risk": "change",
+      "long": true,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1
     },
     "node.service-key.rotate": {
       "inputs": {},
@@ -1875,14 +1889,30 @@
     },
     "update.rollback": {
       "inputs": {
-        "nodes": "list:pick:node.list?"
+        "nodes": "list:pick:node.list?",
+        "installed": "id?",
+        "previous": "id?"
       },
       "risk": "risky",
       "long": true,
       "root": "none",
       "network": true,
       "cuts": true,
-      "wave": 1
+      "wave": 1,
+      "when": [
+        {
+          "field": "installed",
+          "present": true,
+          "risk": "danger",
+          "keyRefused": true
+        },
+        {
+          "field": "previous",
+          "present": true,
+          "risk": "danger",
+          "keyRefused": true
+        }
+      ]
     },
     "update.full": {
       "inputs": {
@@ -2930,6 +2960,38 @@
         ]
       ]
     },
+    "fleet.nodes": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1
+    },
+    "fleet.cap.set": {
+      "inputs": {
+        "node": "pick:node.list",
+        "cap": "int:1..1024?"
+      },
+      "risk": "change",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1
+    },
+    "fleet.user-cap.set": {
+      "inputs": {
+        "cap": "int:1..1024?"
+      },
+      "risk": "change",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1
+    },
     "placement.show": {
       "inputs": {},
       "risk": "read",
@@ -3441,7 +3503,8 @@
       "numSpeculativeTokens": "int:0..16",
       "numSchedulerSteps": "int:1..64",
       "enablePrefixCaching": "bool",
-      "enableChunkedPrefill": "bool"
+      "enableChunkedPrefill": "bool",
+      "maxAgentRuns": "int:0..64"
     },
     "web": {},
     "nightShift": {

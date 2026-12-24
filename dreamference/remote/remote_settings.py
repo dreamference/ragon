@@ -19,6 +19,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.node.service_key import set_windows_acl
+
 NETBIRD_VERSION: Final[str] = "0.80.0"
 
 # The combined server (management, signal and the embedded STUN/relay, the last two switched off by
@@ -102,6 +104,8 @@ RELAY_PORT: Final[int] = 33080
 STUN_PORT: Final[int] = 3478
 # The unprivileged account on the box that may do nothing but hold the tunnel's listener.
 BOX_TUNNEL_USER: Final[str] = "ragon-tunnel"
+# The key line sshd reads while the box has the public page's route.
+BOX_PUBLIC_KEYS: Final[str] = "/etc/ssh/ragon-public-authorized_keys"
 BOX_RELAY_DIR: Final[str] = "/opt/ragon-relay"
 
 # On the node's LAN, while `ragon-admin remote code` waits for one client.
@@ -183,7 +187,7 @@ class RemoteSettings:
 
     @classmethod
     def write_private(cls, name: str, text: str) -> Path:
-        """Writes a file under the folder with mode 0600, the folder 0700.
+        """Writes a file under the folder with mode 0600 (an owner-only ACL on Windows), the folder 0700.
 
         The text goes to a temporary file beside it that then replaces it, so a reader (the daily
         renewal rewrites `remote.json`) never sees half a file and a failed write keeps the old one.
@@ -205,6 +209,7 @@ class RemoteSettings:
                     os.fchmod(handle.fileno(), 0o600)
                 else:
                     Path(temporary).chmod(0o600)
+                set_windows_acl(Path(temporary), private=True)  # before any secret byte
                 handle.write(text)
             Path(temporary).replace(path)
         except BaseException:

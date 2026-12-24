@@ -1,0 +1,402 @@
+// @vitest-environment happy-dom
+// Settings' pages as a person sees them (tracker #967): every group a card, every on/off a switch row,
+// the navigation with its icons, the profile's head and the pet's picture cards.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as bridge from "./bridge";
+import { adminLocales, type AdminLocale } from "./i18n";
+import { desktopLabel, DesktopLanguage } from "./i18n/desktop";
+import { KEYMAP } from "./keymap";
+import { DEFAULT_PREFS, type Prefs } from "./prefs";
+import { SettingsDialog, type SettingsPage, type SettingsProps } from "./SettingsDialog";
+
+vi.mock("./bridge", async (original) => ({
+  ...(await original<typeof import("./bridge")>()),
+  git: { available: () => true },
+  preview: { available: () => true, clear: vi.fn() },
+  recall: { available: () => true },
+  memoryFiles: { available: () => true, list: vi.fn(async () => [{ name: "memory_summary.md", about: "the summary", text: "- Prefers tabs.", cut: false }]), save: vi.fn() },
+  worktrees: { list: vi.fn(async () => []) },
+  writePersonal: vi.fn(async () => {}),
+  openConfig: vi.fn(async () => {}),
+  nodes: { list: vi.fn(async () => ({ thisMachine: "client", nodes: [], rememberedAway: null, hint: null })), use: vi.fn() },
+  statusText: vi.fn(async () => "Signal: not set up"),
+  remoteAwakeAvailable: vi.fn(async () => false),
+  sshConnections: { list: vi.fn(async () => [{ alias: "box", enabled: false, endpoint: null }]), update: vi.fn() },
+  readPersonal: vi.fn(async () => null),
+  insights: vi.fn(async () => ({ sessions: 3, days: 2, lifetimeTokens: 48210, peakDay: null, currentStreak: 1, longestStreak: 2, longestSession: null })),
+  chooseImage: vi.fn(async () => "/home/you/cat.png"),
+}));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+async function show(page: SettingsPage, extra: Partial<SettingsProps> = {}, locale: AdminLocale | null = null) {
+  const props: SettingsProps = {
+    page, setPage: vi.fn(), prefs: DEFAULT_PREFS, onChange: vi.fn(), onClose: vi.fn(),
+    worktrees: { root: null, autoCleanup: true, keep: 15, acrossRepos: false } as SettingsProps["worktrees"], onWorktree: vi.fn(),
+    listArchived: async () => [], unarchive: async () => {}, notice: vi.fn(),
+    readConfig: vi.fn(async () => ({ features: { memories: true } })), writeConfig: vi.fn(async () => {}),
+    memoryStatus: async () => ({ v2ConsolidatedThreads: 7, v2Ready: true }), resetMemories: async () => {},
+    ...extra,
+  };
+  await act(async () => root.render(<DesktopLanguage.Provider value={locale}><SettingsDialog {...props} language={locale ? { locale, choice: locale } as SettingsProps["language"] : undefined} /></DesktopLanguage.Provider>));
+  return props;
+}
+
+const main = () => host.querySelector("main.settings-page")!;
+const box = (name: string) => main().querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${name}"]`);
+
+describe("every Settings group is the one card", () => {
+  for (const page of ["appearance", "personalization", "notifications", "connections", "documents", "browser", "suggestions", "agents", "pets"] as const) {
+    it(`${page}: no bare fieldset, and every checkbox is a switch in a row`, async () => {
+      await show(page);
+      const groups = [...main().querySelectorAll("fieldset")];
+      expect(groups.length).toBeGreaterThan(0);
+      for (const group of groups) expect(group.classList.contains("setting-card"), group.outerHTML.slice(0, 120)).toBe(true);
+      for (const input of main().querySelectorAll('input[type="checkbox"]')) {
+        expect(input.classList.contains("switch")).toBe(true);
+        expect(input.closest(".setting-row")).not.toBeNull();
+      }
+    });
+  }
+
+  it("Appearance keeps its groups in order and its theme tools one size, by name", async () => {
+    const props = await show("appearance", { prefs: { ...DEFAULT_PREFS, appearance: { accent: "#7c3aed" } } });
+    expect([...main().querySelectorAll("legend")].map((legend) => legend.textContent)).toEqual(["Mode", "Theme"]);
+    // The colours and the fonts are rows of the Theme card; the rest waits behind Advanced (tracker #968).
+    const theme = [...main().querySelectorAll("fieldset")].find((group) => group.querySelector("legend")?.textContent === "Theme")!;
+    expect([...theme.querySelectorAll(".setting-title")].map((title) => title.textContent)).toEqual(["Theme file", "Accent", "Background", "Foreground", "Interface font", "Code font"]);
+    expect(theme.querySelector(".colour-pill")?.textContent).toBe("#7c3aed");
+    expect(main().querySelector("details.setting-more:not([open]) > summary")?.textContent).toBe("Advanced");
+    const tools = [...main().querySelectorAll<HTMLButtonElement>(".theme-tools > button.icon")];
+    expect(tools.map((tool) => tool.getAttribute("aria-label"))).toEqual(["Import", "Copy to a file", "Back to Ragon's own"]);
+    const picker = main().querySelector<HTMLInputElement>('input[aria-label="Import a theme file"]')!;
+    const picked = vi.spyOn(picker, "click");
+    act(() => tools[0].click());
+    expect(picked).toHaveBeenCalledTimes(1);
+    act(() => tools[2].click());
+    expect(props.onChange).toHaveBeenCalledWith({ appearance: {} });
+  });
+
+  it("the memory switches write their own keys, the outside one inverted", async () => {
+    const props = await show("personalization");
+    expect(box("Memories")?.checked).toBe(true);
+    await act(async () => box("Include chats that used the web or an MCP server")!.click());
+    expect(props.writeConfig).toHaveBeenCalledWith("memories.disable_on_external_context", true);
+    await act(async () => box("Let the agent search your earlier Ask questions")!.click());
+    expect(props.onChange).toHaveBeenCalledWith({ recallQuestions: true });
+    expect(main().textContent).toContain("7 chats remembered");
+    expect([...main().querySelectorAll("h4")].map((h) => h.textContent)).toEqual(["Memory", "Custom instructions"]);
+  });
+
+  it("the archived chats are in a card, also when there are none, and what cannot be undone is one short button (tracker #964)", async () => {
+    await show("archived", { listArchived: async () => [] });
+    expect(main().querySelector(".setting-rows > .empty")?.textContent).toBe("No archived chats.");
+    await show("archived", { listArchived: async () => [{ id: "t1", name: "Old plan", cwd: "/work/site", updatedAt: 1 }] as never });
+    expect(main().querySelector(".setting-rows > table.archived")?.textContent).toContain("Old plan");
+    await show("personalization");
+    const wipe = main().querySelector(".setting-control > .danger-button");
+    expect([wipe?.textContent, wipe?.getAttribute("aria-label")]).toEqual(["Delete", "Delete the memories"]);
+    expect(wipe?.querySelector("svg path")).not.toBeNull();
+  });
+
+  it("Personalization saves with a plain button, and Configuration says under its title what it is (tracker #965)", async () => {
+    await show("personalization");
+    expect([...main().querySelectorAll("button")].filter((button) => button.textContent === "Save").length).toBeGreaterThan(0);
+    expect(main().querySelector("button.primary")).toBeNull();
+    await show("configuration");
+    expect(main().querySelector(".page-subtitle > p")?.textContent).toBe("What a new chat starts from, shared with ragon.");
+  });
+
+  it("Hooks has its line under the title and reads the hooks again on Reload hooks (tracker #965)", async () => {
+    const request = vi.fn(async (_method: string) => ({ data: [] }));
+    await show("hooks", { customize: { client: { request }, listen: () => () => {}, cwd: null, airgapped: false } as unknown as SettingsProps["customize"] });
+    const asked = () => request.mock.calls.filter(([method]) => method === "hooks/list").length;
+    const before = asked();
+    const reload = main().querySelector<HTMLButtonElement>(".page-subtitle > p + button")!;
+    expect(reload.textContent).toBe("Reload hooks");
+    await act(async () => reload.click());
+    expect(asked()).toBe(before + 1);
+  });
+
+  it("each mode shows a small window in that theme's colours, still a radio by name (tracker #968)", async () => {
+    const props = await show("appearance", { prefs: { ...DEFAULT_PREFS, theme: "dark" } });
+    const modes = [...main().querySelectorAll<HTMLButtonElement>('[role="radiogroup"] [role="radio"]')];
+    expect(modes.map((mode) => [mode.getAttribute("aria-label"), mode.getAttribute("aria-checked"), mode.querySelector(".theme-tile")?.className])).toEqual([
+      ["System", "false", "theme-tile system"], ["Light", "false", "theme-tile light"], ["Dark", "true", "theme-tile dark"],
+    ]);
+    act(() => modes[1].click());
+    expect(props.onChange).toHaveBeenCalledWith({ theme: "light" });
+  });
+
+  it("the shortcuts are two-line rows in a card, with a button and no text link for every change (tracker #968)", async () => {
+    const props = await show("shortcuts", { prefs: { ...DEFAULT_PREFS, keyOverrides: { toggleSidebar: ["Ctrl+B", "Ctrl+Alt+Y"], searchChats: [] } } });
+    const row = (label: string) => [...main().querySelectorAll(".setting-rows.table-card tr")].find((entry) => entry.querySelector(".setting-title")?.textContent === label)!;
+    const names = (line: Element) => [...line.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+    const sidebar = row("Toggle sidebar");
+    expect(sidebar.querySelector(".setting-note")?.textContent).toBe("Shows or hides the list of chats.");
+    expect([...sidebar.querySelectorAll(".key-line")].map(names)).toEqual([["Edit", "Reset", "Add a key", "Delete"], ["Edit", "Delete"]]);
+    expect(names(row("Search chats").querySelector(".key-line")!)).toEqual(["Reset", "Set a key"]);
+    expect(main().querySelector("table .link-button")).toBeNull();
+    // A card to every group, and recording inside the search field (tracker #969).
+    expect([...main().querySelectorAll("fieldset > h4")].map((title) => title.textContent)).toEqual(["General", "Chats", "Input", "Workspace"]);
+    expect(main().querySelector('.shortcut-find > button[aria-label="Record keys"] svg')).not.toBeNull();
+    act(() => sidebar.querySelectorAll<HTMLButtonElement>('button[aria-label="Delete"]')[1].click());
+    expect(props.onChange).toHaveBeenCalledWith({ keyOverrides: { toggleSidebar: ["Ctrl+B"], searchChats: [] } });
+    act(() => sidebar.querySelector<HTMLButtonElement>('button[aria-label="Add a key"]')!.click());
+    expect(sidebar.querySelectorAll(".key-line")).toHaveLength(3);
+    expect(sidebar.querySelector(".key-line:last-child > button.recording")).not.toBeNull();
+  });
+
+  it("the shortcuts page speaks the chosen language, its search, its buttons and its refusal too (tracker #939)", async () => {
+    const prefs = { ...DEFAULT_PREFS, keyOverrides: { toggleSidebar: ["Ctrl+B", "Ctrl+Alt+Y"], searchChats: [] } };
+    const shown = () => main().textContent + [...main().querySelectorAll("[title], [aria-label], [placeholder]")]
+      .flatMap((node) => ["title", "aria-label", "placeholder"].map((name) => `\n${node.getAttribute(name) ?? ""}`)).join("");
+    const search = (value: string) => act(async () => {
+      const field = main().querySelector<HTMLInputElement>('input[type="search"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const titles = () => [...main().querySelectorAll(".setting-title")].map((title) => title.textContent);
+    /** Ctrl+N, which a new chat has, pressed for the sidebar's second key. */
+    const clash = async (edit: string) => {
+      await act(async () => main().querySelectorAll<HTMLButtonElement>(`.key-line button[title="${edit}"]`)[0].click());
+      await act(async () => main().querySelector(".key-line .recording")!.dispatchEvent(new KeyboardEvent("keydown", { key: "n", code: "KeyN", ctrlKey: true, bubbles: true })));
+      const refused = main().querySelector(".notice")?.textContent;
+      await act(async () => main().querySelector(".key-line .recording")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      return refused;
+    };
+
+    const props = await show("shortcuts", { prefs }, "pt");
+    expect(main().querySelector("h3")?.textContent).toBe("Atalhos de teclado");
+    expect(host.querySelector('.settings-nav button[aria-current="page"]')?.textContent).toBe("Atalhos de teclado");
+    expect([...main().querySelectorAll("fieldset > h4")].map((title) => title.textContent)).toEqual(["Geral", "Conversas", "Entrada", "Área de trabalho"]);
+    expect(titles()).toHaveLength(KEYMAP.length);
+    expect(titles()).toContain("Limpar o terminal — terminal");
+    expect(titles()).toContain("Enviar a mensagem — caixa de mensagem");
+    const words = shown();
+    for (const action of KEYMAP) {
+      expect(words, action.id).not.toContain(action.note);
+      expect(titles().map((title) => title!.split(" — ")[0]), action.id).not.toContain(action.label);
+    }
+    expect(words).not.toMatch(/Search|Record|Reset|Add a|Set a|Edit |Delete|No key|composer|approval|preview/);
+    await search("barra lateral");
+    expect(titles()).toEqual(["Mostrar ou ocultar a barra lateral"]);
+    await search("sidebar");
+    expect(titles()).toEqual([]);
+    expect(main().querySelector(".empty")?.textContent).toBe("Nenhum atalho corresponde.");
+    await search("");
+    expect(await clash("Editar Ctrl+Alt+Y")).toBe("Ctrl+N já está em uso: Nova conversa");
+    expect(props.onChange).not.toHaveBeenCalled();
+
+    const rows = [...new Set(KEYMAP.map((action) => action.group))].flatMap((group) => KEYMAP.filter((action) => action.group === group));
+    for (const locale of [null, "en"] as const) {
+      await show("shortcuts", { prefs }, locale);
+      expect(main().querySelector("h3")?.textContent).toBe("Keyboard shortcuts");
+      expect(titles()).toEqual(rows.map((action) => action.label + (action.context === "global" ? "" : ` — ${action.context}`)));
+      expect([...main().querySelectorAll(".setting-note")].map((note) => note.textContent)).toEqual(rows.map((action) => action.note));
+      expect(await clash("Edit Ctrl+Alt+Y")).toMatch(/^Ctrl\+N is taken: Ctrl\+N in global: \w+ and \w+$/);
+    }
+  });
+
+  it("the notes under Personalization's settings name no path (tracker #968)", async () => {
+    await show("personalization");
+    for (const note of main().querySelectorAll(".setting-note")) expect(note.textContent).not.toMatch(/~\/|\/home\//);
+  });
+
+  const press = (name: string) => act(async () => (main().querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`) ?? [...main().querySelectorAll("button")].find((button) => button.textContent === name)!).click());
+  const choose = (element: HTMLSelectElement | HTMLTextAreaElement, value: string, event: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event(event, { bubbles: true }));
+  });
+
+  it("a font is chosen from a short list, another by its name (tracker #969)", async () => {
+    const props = await show("appearance");
+    const font = main().querySelector<HTMLSelectElement>('select[aria-label="Interface font"]')!;
+    expect([...font.options].map((option) => option.textContent)).toEqual(["System", "Inter", "Atkinson Hyperlegible", "Other…"]);
+    expect(main().querySelector('input[aria-label="Interface font, by name"]')).toBeNull();
+    await choose(font, "Inter, sans-serif", "change");
+    expect(props.onChange).toHaveBeenLastCalledWith({ appearance: { fontUi: "Inter, sans-serif" } });
+    await show("appearance", { prefs: { ...DEFAULT_PREFS, appearance: { fontUi: "Fira Sans" } } });
+    expect(main().querySelector<HTMLInputElement>('input[aria-label="Interface font, by name"]')?.value).toBe("Fira Sans");
+    expect(font.value).toBe("other");
+  });
+
+  it("the words and the instructions are written in a dialog, dropped only when asked (tracker #969)", async () => {
+    const props = await show("voice", { prefs: { ...DEFAULT_PREFS, dictationWords: ["Ragon"] } });
+    expect(main().querySelector("textarea")).toBeNull();
+    expect([...main().querySelectorAll("h4")].map((title) => title.textContent)).toEqual(["Dictation", "Dictionary"]);
+    expect(main().querySelector(".setting-control > kbd")?.textContent).toBe("Ctrl+Shift+V");
+    await press("Manage the words");
+    await choose(main().querySelector("dialog textarea")!, "Ragon\nNVFP4\n", "input");
+    const asked = vi.fn(() => false);
+    vi.stubGlobal("confirm", asked);
+    await press("Cancel");
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(main().querySelector("dialog")).not.toBeNull();
+    vi.unstubAllGlobals();
+    await act(async () => [...main().querySelectorAll<HTMLButtonElement>("dialog button")].find((button) => button.textContent === "Save")!.click());
+    expect(props.onChange).toHaveBeenCalledWith({ dictationWords: ["Ragon", "NVFP4"] });
+    expect(main().querySelector("dialog")).toBeNull();
+    await show("personalization");
+    await press("Edit the personal instructions");
+    await choose(main().querySelector("dialog textarea")!, "Small commits.", "input");
+    await act(async () => [...main().querySelectorAll<HTMLButtonElement>("dialog button")].find((button) => button.textContent === "Save")!.click());
+    expect(bridge.writePersonal).toHaveBeenCalledWith("Small commits.");
+    expect(main().textContent).toContain("Saved. New chats read it.");
+  });
+
+  it("Worktrees lists what Ragon made for the projects, by name, and reads it again on Refresh (tracker #969)", async () => {
+    vi.mocked(bridge.worktrees.list).mockImplementation(async (folder) => {
+      if (folder === "/work/gone") throw new Error("no repository");
+      return [{ root: "/wt/a1", cwd: "/wt/a1", sourceRoot: "/work/site", sourceCwd: "/work/site", headSha: "0123456789ab", branch: null, modified: 1 }, { root: "/wt/b2", cwd: "/wt/b2", sourceRoot: "/work/site", sourceCwd: "/work/site", headSha: "ffff", branch: "fix-nav", modified: 2 }];
+    });
+    await show("worktrees", { projectFolders: ["/work/site", "/work/gone", "/work/site/docs"] });
+    const list = main().querySelector('fieldset[aria-label="Your worktrees"]')!;
+    expect([...list.querySelectorAll(".setting-row")].map((row) => row.textContent)).toEqual(["fix-navFrom site", "At 01234567From site"]);
+    vi.mocked(bridge.worktrees.list).mockResolvedValue([]);
+    await press("Refresh");
+    expect(list.querySelector(".empty")?.textContent).toBe("No worktrees yet.");
+    expect(main().querySelector('input[aria-label="Worktree root"]')).toBeNull();
+    await press("Change the worktree root");
+    expect(main().querySelector('input[aria-label="Worktree root"]')).not.toBeNull();
+  });
+
+  it("General shows the terminal's shell as a path, and Change opens its field (tracker #969)", async () => {
+    const onChange = vi.fn();
+    const field = () => main().querySelector<HTMLInputElement>('input[aria-label="Terminal shell"]');
+    const row = () => [...main().querySelectorAll(".setting-row")].find((entry) => entry.querySelector(".setting-title")?.textContent === "Terminal shell")!;
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field()!, value);
+      field()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const key = (name: string) => act(async () => { field()!.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })); });
+    const props = await show("general", { onChange });
+    expect(field()).toBeNull();
+    expect(row().querySelector("code.setting-path")?.textContent).toBe("$SHELL");
+    await press("Change the terminal shell");
+    await type(" /usr/bin/fish ");
+    await key("Escape");
+    expect(field()).toBeNull();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+    await press("Change the terminal shell");
+    expect(field()!.value).toBe("");
+    await type(" /usr/bin/fish ");
+    await key("Enter");
+    expect(onChange.mock.calls).toEqual([[{ terminalShell: "/usr/bin/fish" }]]);
+    await show("general", { onChange, prefs: { ...DEFAULT_PREFS, terminalShell: "/usr/bin/fish" } });
+    expect(row().querySelector("code.setting-path")?.textContent).toBe("/usr/bin/fish");
+    await press("Change the terminal shell");
+    await type("");
+    await act(async () => field()!.blur());
+    expect(onChange.mock.calls[1]).toEqual([{ terminalShell: null }]);
+  });
+
+  it("Notifications shows no half-loaded line, and what a terminal does is folded away (tracker #969)", async () => {
+    let answer = (_text: string) => {};
+    vi.mocked(bridge.statusText).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await show("notifications");
+    expect(main().querySelector(".status-text")).toBeNull();
+    expect(main().textContent).not.toMatch(/Looking…|Refresh/);
+    await act(async () => answer("Signal: not set up"));
+    expect(main().querySelector(".status-text")?.textContent).toBe("Signal: not set up");
+    expect(main().querySelector("details:not([open]) code")?.textContent).toBe("ragon signal setup");
+    expect([...main().querySelectorAll("h4")].map((title) => title.textContent)).toEqual(["On this computer", "Messenger bridges"]);
+  });
+
+  it("Devices says that a phone signs in with a Ragon username and password", async () => {
+    const devices = { connection: { pane: "devices" } } as const;
+    const card = (locale: AdminLocale | null = null) =>
+      [...main().querySelectorAll("fieldset")].find((item) => item.getAttribute("aria-label") === desktopLabel("pairingAndRemote", locale))!;
+    const note = (locale: AdminLocale | null = null) => card(locale).querySelector(".setting-row .setting-note")?.textContent;
+
+    await show("connections", devices);
+    expect(note()).toMatch(/a phone or another computer.*sign in with a Ragon username and password/i);
+    expect(note()).toMatch(/ragon login.*first account/);
+    expect(note()).not.toMatch(/pairing code/);
+    const commands = [...card().querySelectorAll("details code")].map((item) => item.textContent);
+    expect(commands).toContain("ragon login");
+    expect(commands).not.toContain("ragon web pair");
+    expect(commands).toContain("ragon node remote join --code <code>");
+
+    const english = note();
+    for (const locale of adminLocales.filter((locale) => locale !== "en")) {
+      await show("connections", devices, locale);
+      expect(note(locale), locale).toBe(desktopLabel("pairingAndRemoteNote", locale));
+      expect(note(locale), locale).not.toBe(english);
+      expect(note(locale), locale).toContain("ragon login");
+    }
+  });
+
+  it("with memories off the three switches under it wait", async () => {
+    await show("personalization", { readConfig: async () => ({}) });
+    expect(box("Memories")?.disabled).toBe(false);
+    for (const name of ["New chats use what is remembered", "Chats add to the memories", "Include chats that used the web or an MCP server"]) expect(box(name)?.disabled, name).toBe(true);
+  });
+});
+
+describe("the Settings navigation, the profile and the pet", () => {
+  it("puts an icon before every page's name and a search pill above them", async () => {
+    await show("general");
+    const rows = [...host.querySelectorAll(".settings-nav button")];
+    expect(rows.length).toBeGreaterThan(15);
+    for (const row of rows) expect(row.firstElementChild?.classList.contains("icon-svg"), row.textContent ?? "").toBe(true);
+    expect(host.querySelector('.settings-search input[type="search"]')).not.toBeNull();
+  });
+
+  it("Profile opens with who is signed in, and says Profile when nobody is", async () => {
+    await show("profile", { profile: { name: "sam", line: "Signed in as sam (admin)" } });
+    expect(main().classList.contains("profile-page")).toBe(true);
+    expect(main().querySelector(".profile-avatar")?.textContent).toBe("S");
+    expect(main().querySelector("h3")?.textContent).toBe("sam");
+    expect(main().querySelector(".profile-handle")?.textContent).toBe("Signed in as sam (admin)");
+    expect(main().querySelector(".info-rows")).toBeNull();
+    // Five numbers in one strip, each named (tracker #968).
+    expect([...main().querySelectorAll(".stat-strip > div")].map((cell) => [cell.querySelector("dd")?.textContent, cell.querySelector("dt")?.textContent])).toEqual([
+      ["3", "Sessions, on 2 days"], ["48,210", "Tokens, all time"], ["–", "Busiest day"], ["1 day", "Streak now, 2 days at the longest"], ["–", "Longest session"],
+    ]);
+    await show("profile", { profile: null });
+    expect(main().querySelector("h3")?.textContent).toBe("Profile");
+    expect(main().querySelector(".profile-handle")).toBeNull();
+  });
+
+  it("Profile with nothing to count shows a picture and a sentence, not a row of zeros (tracker #969)", async () => {
+    vi.mocked(bridge.insights).mockResolvedValueOnce({ sessions: 0, days: 0, lifetimeTokens: 0, peakDay: null, currentStreak: 0, longestStreak: 0, longestSession: null });
+    await show("profile", { profile: null });
+    expect(main().querySelector(".stat-strip")).toBeNull();
+    expect(main().querySelector(".profile-empty > svg")).not.toBeNull();
+  });
+
+  it("Profile keeps its head when there are no session files", async () => {
+    vi.mocked(bridge.insights).mockResolvedValueOnce(null as never);
+    await show("profile", { profile: { name: "sam", line: "sam" } });
+    expect(main().querySelector("h3")?.textContent).toBe("sam");
+    expect(main().textContent).toContain("No session files were found.");
+  });
+
+  it("the pet's looks are picture cards that still are radios", async () => {
+    const props = await show("pets", { prefs: { ...DEFAULT_PREFS, petImage: "/home/you/dog.png" } as Prefs });
+    const cards = [...main().querySelectorAll(".pet-look")];
+    expect(cards).toHaveLength(2);
+    for (const card of cards) expect(card.querySelector('input[type="radio"]') && card.querySelector(".pet-picture svg") && card.querySelector(".pet-name")).toBeTruthy();
+    expect(cards[1].querySelector<HTMLInputElement>("input")?.checked).toBe(true);
+    expect(cards[1].textContent).toContain("dog.png");
+    act(() => cards[0].querySelector("input")!.click());
+    expect(props.onChange).toHaveBeenCalledWith({ petImage: null });
+  });
+});

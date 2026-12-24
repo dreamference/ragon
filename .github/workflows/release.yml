@@ -94,7 +94,7 @@ on:
       build_clients:
         description: "Also build the client for Intel/AMD Linux and macOS (build-clients.yml)"
         type: boolean
-        default: false
+        default: true
       macos_runner:
         # The Apple silicon client on the self-hosted Mac mini MACOS_RUNNER names (mac), or on
         # GitHub's macos-15 (github) when that runner is offline. Signing stays as it is.
@@ -147,6 +147,16 @@ jobs:
     outputs:
       skip_release_notes: ${{ steps.release-notes.outputs.skip_release_notes }}
     steps:
+      # The release check suites test the packaged app of this run whenever the agent is built.
+      - name: Check that the inputs fit together
+        env:
+          BUILD_RAGON: ${{ inputs.build_ragon }}
+          BUILD_DESKTOP: ${{ inputs.build_desktop }}
+        run: |
+          if [[ "$BUILD_RAGON" == "true" && "$BUILD_DESKTOP" != "true" ]]; then
+            echo "::error::build_ragon needs build_desktop: the release check suites test the packaged app of the same run"
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
@@ -172,6 +182,31 @@ jobs:
           if [[ "$VERSION" != *-* && "$PRERELEASE" == "true" ]]; then
             echo "::error::'$VERSION' is a full version; a pre-release carries a suffix like -beta.1 or -rc.1"
             exit 1
+          fi
+      - name: Require release CI jobs
+        env:
+          CANDIDATE: ${{ inputs.prerelease || inputs.draft }}
+          RUN_TESTS: ${{ inputs.run_tests }}
+          BUILD_RAGON: ${{ inputs.build_ragon }}
+          BUILD_DESKTOP: ${{ inputs.build_desktop }}
+          BUILD_CLIENTS: ${{ inputs.build_clients }}
+          BUILD_MAC_PREVIEW: ${{ inputs.build_mac_preview }}
+          BUILD_DESK: ${{ inputs.build_desk }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+        run: |
+          if [[ "$RUN_TESTS" != true || "$BUILD_RAGON" != true || "$BUILD_DESKTOP" != true ]]; then
+            echo "::error::Releases require the Python tests, Ragon build, desktop build and node suites"
+            exit 1
+          fi
+          if [[ "$CANDIDATE" == true || "$VERSION" == *-* ]]; then
+            if [[ "$BUILD_CLIENTS" != true || "$BUILD_MAC_PREVIEW" != true || "$BUILD_DESK" != true ]]; then
+              echo "::error::Candidates require clients, Mac previews and Desk bundles"
+              exit 1
+            fi
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ && "$BUILD_WINDOWS" != true ]]; then
+              echo "::error::Candidates require Windows builds, except weekly betas"
+              exit 1
+            fi
           fi
       # The release's description is the text between the rules of specs/DREAMFERENCE_RELEASE_<version>.md,
       # published with no hand step after this run. Checked here, before any build, so a missing or
@@ -310,11 +345,9 @@ jobs:
 
   # The env-gated conformance suites, switched on, on the release node: a suite that skips or a node
   # that is not armed fails the release (scripts/release_check_suites.py).
-  # They test the ragon-binaries artifact, which only the ragon build uploads: with build_ragon off
-  # there is nothing to test, the job is skipped and the release does not wait on it.
+  # They test the ragon-binaries artifact from the required Ragon build.
   suites:
     needs: [validate, build]
-    if: ${{ inputs.build_ragon }}
     permissions:
       contents: read
       actions: read
@@ -329,9 +362,8 @@ jobs:
       # Build provenance: the OIDC token Sigstore certifies, and the right to store the attestation.
       id-token: write
       attestations: write
-    # The builds whose inputs are off are skipped inside `build`, which still succeeds; the release
-    # goes out without them. Any build that ran and failed fails `build`, and nothing is published.
-    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && (needs.suites.result == 'success' || needs.suites.result == 'skipped') }}
+    # Publication requires successful builds and node suites.
+    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && needs.suites.result == 'success' }}
     # The signing key lives only in this environment, which only `main` and `release/*` can use: a
     # workflow pushed to any other branch cannot read it. No approval is asked.
     environment: release
@@ -344,6 +376,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/release_asset_check.py
+            scripts/publish_homebrew.sh
             scripts/scoop_manifest.py
             ragon-rs/release-signing.pub
             ragon-rs/release-key-transition.pub
@@ -357,7 +390,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
-          pattern: '!{release-note-row-*,plugins-mirror-egress}'
+          pattern: '!{release-note-row-*,plugins-mirror-egress,windows-sidecars-part-*}'
           merge-multiple: true
       - name: Require release plugin mirror
         if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
@@ -520,8 +553,14 @@ jobs:
             flags+=(--without-windows)
           else
             flags+=(--require "ragon-engine-${VERSION}-windows-gfx1151.zip")
-            # The node's sidecars (SearXNG, speech, image search): install.ps1 and `ragon update` fetch it.
+            # The node's sidecars (search, speech, image search, the forge), new in 0.9.12: without the
+            # archive install.ps1 and `ragon update` set a Windows node up with none of them.
             flags+=(--require "ragon-sidecars-${VERSION}-windows-x86_64.zip")
+            # The update rollback's program, new in 0.9.12.
+            flags+=(--require "ragon-rescue-x86_64-pc-windows-msvc.gz")
+          fi
+          if [[ "$BUILD_CLIENTS" == "true" ]]; then
+            flags+=(--require "ragon-rescue-aarch64-apple-darwin.gz" --require "ragon-rescue-x86_64-apple-darwin.gz")
           fi
           # install.sh and `ragon update` install the desktop app of the machine's architecture.
           # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),
@@ -542,6 +581,9 @@ jobs:
           for arch in arm64 amd64; do
             if [[ " ${debs[*]} " == *" $arch "* ]]; then
               flags+=(--require "ragon_${VERSION}_${arch}.deb")
+              # The app bundles the ragon binaries, so this release built the architecture's ragon-rescue.
+              machine=x86_64; [[ "$arch" == arm64 ]] && machine=aarch64
+              flags+=(--require "ragon-rescue-${machine}-unknown-linux-gnu.gz")
             else
               flags+=(--without-deb "$arch")
             fi
@@ -633,7 +675,18 @@ jobs:
           [[ -s notes.md ]] && flags+=(--notes-file notes.md)
           printf 'Uploading %s\n' "${files[@]}"
           gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+      # The release is out by now. A package channel that refuses a write leaves its step red in the
+      # log, never the release: the jobs below need this one to succeed.
+      - name: Publish Homebrew formula
+        continue-on-error: true
+        if: ${{ github.repository == 'dreamference/ragon' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_READ_TOKEN: ${{ github.token }}
+        # SHA256SUMS was signed and verified above, then uploaded with the release assets.
+        run: bash source/scripts/publish_homebrew.sh "$VERSION" SHA256SUMS
       - name: Publish Scoop manifest
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
           RELEASE_READ_TOKEN: ${{ github.token }}
@@ -879,3 +932,18 @@ jobs:
               })
           print(f"WinGet submission: {request['html_url']}")
           PY
+
+  # Marketplace versions are permanent. Publish only after a stable GitHub release is live. Without
+  # the JETBRAINS_MARKETPLACE_TOKEN secret it says so and uploads nothing.
+  jetbrains-marketplace:
+    needs: [release]
+    if: ${{ !failure() && !cancelled() && needs.release.result == 'success' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
+    uses: ./.github/workflows/jetbrains-plugin.yml
+    with:
+      version: ${{ inputs.version }}
+      upload: true
+    secrets:
+      JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
+      JETBRAINS_CERTIFICATE_CHAIN: ${{ secrets.JETBRAINS_CERTIFICATE_CHAIN }}
+      JETBRAINS_PRIVATE_KEY: ${{ secrets.JETBRAINS_PRIVATE_KEY }}
+      JETBRAINS_PRIVATE_KEY_PASSWORD: ${{ secrets.JETBRAINS_PRIVATE_KEY_PASSWORD }}

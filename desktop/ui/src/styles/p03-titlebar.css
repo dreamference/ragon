@@ -10,8 +10,34 @@ html[data-host="electron"] { --window-controls: calc(100vw - env(titlebar-area-x
 html[data-host="electron"] .bar { padding-right: max(16px, calc(var(--window-controls) + 12px)); -webkit-app-region: drag; }
 html[data-host="electron"] .bar button, html[data-host="electron"] .bar input, html[data-host="electron"] .bar select, html[data-host="electron"] .bar .link-button { -webkit-app-region: no-drag; }
 .bar .menu-toggle { display: none; }
-.bar .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
-.bar .cwd { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The desktop app's row over the whole window (TitleRow.tsx): the window's controls sit over it, so nothing below leaves room for them. */
+html[data-host="electron"]:has(.title-row) { --title-row: 36px; }
+html[data-host="electron"] :is(.title-row ~ *) { --window-controls: 0px; }
+.title-row ~ .work .settings-view { top: var(--title-row); }
+.title-row { display: flex; align-items: center; gap: 6px; height: var(--title-row); box-sizing: border-box; padding: 0 max(16px, calc(var(--window-controls) + 12px)) 0 calc(env(titlebar-area-x, 0px) + 8px); background: var(--chrome); user-select: none; -webkit-app-region: drag; }
+.title-row button { -webkit-app-region: no-drag; }
+.title-row button.icon:not(:hover) { color: var(--faint); }
+.title-row button.icon { width: 28px; height: 28px; padding: 0; justify-content: center; }
+/* Under the title row the chats and the pane are two cards on the window's darker frame. */
+@media (min-width: 761px) {
+  .title-row + .work { box-sizing: border-box; padding: 0 4px 4px 0; background: var(--chrome); }
+  .title-row + .work > :is(.thread-pane, .page) { height: 100%; }
+  .title-row + .work .sidebar-body { margin-right: 4px; border: 1px solid light-dark(var(--line), #1d1d1d); border-radius: 10px; }
+  .title-row + .work > :is(.thread-pane, .page) { border: 1px solid light-dark(var(--line), #1d1d1d); border-radius: 10px; box-sizing: border-box; }
+  /* Settings keeps the frame: its list lies where the chats were, its page where the pane was. */
+  .title-row ~ .work > .settings-view { box-sizing: border-box; padding: 0 4px 4px 0; background: var(--chrome); }
+  .title-row ~ .work .settings-view > :is(.settings-sidebar, .settings-page) { box-sizing: border-box; border: 1px solid light-dark(var(--line), #1d1d1d); border-radius: 10px; }
+  .title-row ~ .work .settings-view > .settings-sidebar { margin-inline-end: 4px; background: light-dark(#fcfcfc, var(--panel)); }
+  .title-row ~ .work .settings-view > .settings-page { background: var(--canvas); }
+  /* A pane open beside the chat joins its right edge. */
+  .title-row + .work:is(.review-open, .plain-work) > :is(.thread-pane, .page) { border-radius: 10px 0 0 10px; }
+}
+.title-menus { display: flex; gap: 2px; margin-left: 4px; }
+.title-menus button { height: 24px; padding: 0 10px; border: none; border-radius: 10px; background: none; color: var(--muted); font-size: 14px; font-weight: 400; }
+.title-menus button:hover { background: var(--hover); color: var(--text); }
+.bar .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+/* The chat's folder is its tooltip: out of the drag region, which swallows the pointer. */
+.bar .title-icon { display: inline-flex; color: var(--muted); -webkit-app-region: no-drag; }
 .spacer { flex: 1; }
 .chip { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; padding: 2px 10px; border-radius: var(--radius-pill); background: var(--hover); color: var(--muted); white-space: nowrap; }
 .chip .link-button { font-size: 12px; padding: 0 0 0 4px; }

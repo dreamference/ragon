@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import shutil
@@ -11,7 +12,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unicodedata
 import zipfile
 from collections.abc import Iterator
@@ -22,6 +22,7 @@ from xml.etree import ElementTree
 
 from jetbrains_package import PLUGIN_ID, PackagingError, sha256_of, verify_zip
 
+TOML_READER: Final = Path(__file__).resolve().parents[1] / "dreamference/toml_reader.py"
 SIGNER_LOCK: Final = Path(__file__).resolve().parents[1] / "ide/jetbrains/signer.lock"
 MAX_ARCHIVE: Final = 128 << 20
 MAX_EXPANDED: Final = 256 << 20
@@ -36,10 +37,15 @@ WINDOWS_DEVICE_NAME: Final = re.compile(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:CO
 
 
 def enabled(config: Path) -> bool:
-    """Read the flag from the user's Ragon config."""
+    """Read the flag from the user's Ragon config, as TOML 1.1 like every other part of Ragon."""
+    spec = importlib.util.spec_from_file_location("toml_reader", TOML_READER)
+    if spec is None or spec.loader is None:
+        raise PackagingError(f"{TOML_READER.name} cannot be loaded")
+    toml_reader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(toml_reader)
     try:
         with config.open("rb") as stream:
-            features = tomllib.load(stream).get("features")
+            features = toml_reader.load(stream).get("features")
     except FileNotFoundError:
         return False
     return isinstance(features, dict) and features.get("jetbrains_plugin") is True

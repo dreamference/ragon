@@ -20,7 +20,10 @@ from conftest import (
     OverlayFixtureLease,
     _installed_binary,
     _throwaway_overlay,
+    own_lan_address,
+    reach_own_lan_address,
     register_overlay_fixture,
+    write_python_standin,
 )
 
 
@@ -549,6 +552,34 @@ def test_overlay_socket_guard_allows_only_active_registered_management_endpoint(
         sock.connect(custom_endpoint)
 
 
+def _assert_refused(host: str, port: int) -> None:
+    with socket.socket() as sock, pytest.raises(AssertionError, match="off this machine"):
+        sock.connect((host, port))
+
+
+@pytest.mark.own_lan_address
+def test_a_marked_test_reaches_only_its_own_server_at_this_machines_address(request):
+    host = own_lan_address()
+    if host is None:
+        pytest.skip("this machine has no address besides loopback")
+    with socket.create_server((host, 0)) as server:
+        port = server.getsockname()[1]
+        _assert_refused(host, port)
+        with reach_own_lan_address(request, port), socket.socket() as sock:
+            sock.connect((host, port))
+            _assert_refused(host, port + 1)
+            _assert_refused("192.0.2.1", port)
+        _assert_refused(host, port)
+
+
+def test_an_unmarked_test_cannot_open_this_machines_address(request):
+    with (
+        pytest.raises(AssertionError, match="own_lan_address"),
+        reach_own_lan_address(request, 1),
+    ):
+        pass
+
+
 def _sample_night_systemd_lease(owned_root: pathlib.Path):
     from conftest import THROWAWAY_NIGHT_SYSTEMD_PREFIX, NightSystemdFixtureLease
 
@@ -681,6 +712,10 @@ def test_night_systemd_lease_binds_exact_run_resources_and_local_dockerd(
         )
         bridge_run = [w if w != "none" else "bridge" for w in valid_run]
         assert not _throwaway_night_systemd(request, bridge_run)
+        net_admin_run = [w if w != "SYS_ADMIN" else "NET_ADMIN" for w in valid_run]
+        assert _throwaway_night_systemd(request, net_admin_run)
+        ptrace_run = [w if w != "SYS_ADMIN" else "SYS_PTRACE" for w in valid_run]
+        assert not _throwaway_night_systemd(request, ptrace_run)
         sibling_mount_run = [
             w if w != f"{owned}/work:/work:rw" else f"{sibling}:/work:rw" for w in valid_run
         ]
@@ -708,3 +743,30 @@ def test_night_systemd_lease_binds_exact_run_resources_and_local_dockerd(
 
     # After the lease context exits, the same Docker command is denied again.
     assert not _throwaway_night_systemd(request, ["docker", "rm", "-f", lease.container])
+
+
+@pytest.mark.parametrize("verb", ["bootstrap", "bootout", "kickstart", "enable", "disable"])
+def test_a_test_cannot_change_launchd(verb):
+    argv = ["/bin/launchctl", verb, "gui/501/ai.dreamference.ragon-public-tunnel"]
+    with pytest.raises(AssertionError, match="real launchd command"):
+        subprocess.run(argv, check=False)
+
+
+def test_a_test_sees_no_page_agent_of_this_mac():
+    from dreamference.remote.remote_public_web_launchd import WEB_LABEL, PublicWebLaunchd
+
+    assert PublicWebLaunchd.state(WEB_LABEL) == "absent" and PublicWebLaunchd.web_pid() == 0
+    with pytest.raises(AssertionError, match="real launchd command"):
+        PublicWebLaunchd._run(["launchctl", "bootout", f"gui/501/{WEB_LABEL}"])
+
+
+def test_a_built_example_runs_from_a_copy_outside_the_install(built_example, tmp_path, monkeypatch):
+    """The release build's examples lie in the build's own folder; tests start a copy of them."""
+    built = write_python_standin(
+        tmp_path / "target" / "release" / "examples", "probe", "print('started')"
+    )
+    monkeypatch.setattr("conftest.INSTALLED_BINARY_DIRS", (os.path.realpath(tmp_path / "target"),))
+    with pytest.raises(AssertionError, match="tried to run the installed"):
+        subprocess.run([str(built)], check=True)
+    ran = subprocess.run([built_example(str(built))], check=True, capture_output=True, text=True)
+    assert ran.stdout == "started\n"

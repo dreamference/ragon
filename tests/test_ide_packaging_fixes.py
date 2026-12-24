@@ -33,6 +33,22 @@ LOCALES = [
 ]
 CATALOGS = {"package.nls.json", *(f"package.nls.{locale}.json" for locale in LOCALES)}
 DOCS = {"README.md", "LICENSE", "CHANGELOG.md"}
+# The panel, built from desktop/ui by scripts/panel.mjs and never tracked.
+PANEL = {
+    "media/main.css",
+    "media/main.js",
+    *(
+        f"media/fonts/{font}.woff2"
+        for font in (
+            "atkinson-hyperlegible-latin-400-normal",
+            "atkinson-hyperlegible-latin-700-normal",
+            "inter-latin-ext-wght-normal",
+            "inter-latin-wght-normal",
+            "jetbrains-mono-latin-ext-wght-normal",
+            "jetbrains-mono-latin-wght-normal",
+        )
+    ),
+}
 SHIPPED = (
     {
         "dist/extension.js",
@@ -40,11 +56,10 @@ SHIPPED = (
         "dist/ipc.js",
         "dist/context.js",
         "media/icon.svg",
-        "media/main.css",
-        "media/main.js",
         "media/preload.js",
         "package.json",
     }
+    | PANEL
     | DOCS
     | CATALOGS
 )
@@ -66,6 +81,9 @@ def test_d5_vsce_packs_only_the_shipped_files(tmp_path):
     (dst / "dist").mkdir()
     for name in ("extension.js", "release-version.txt", "ipc.js", "context.js"):
         (dst / "dist" / name).write_text("x")
+    for name in PANEL:
+        (dst / name).parent.mkdir(exist_ok=True)
+        (dst / name).write_text("x")
     for name in DOCS | CATALOGS:
         if not (dst / name).exists():
             (dst / name).write_text("{}")
@@ -77,6 +95,7 @@ def test_d5_vsce_packs_only_the_shipped_files(tmp_path):
         "coverage/lcov.info",
         "media/.extra",
         "media/other.txt",
+        "media/fonts/other.woff2",
         "README.md.bak",
         "LICENSE.extra",
         "CHANGELOG.md.old",
@@ -166,9 +185,10 @@ def test_the_bundle_resolves_smol_toml_from_the_extension_install():
 
 @pytest.mark.skipif(
     not (VSCODE / "node_modules" / "esbuild").is_dir()
+    or not (ROOT / "desktop" / "ui" / "node_modules" / "vite").is_dir()
     or (ROOT / "desktop" / "electron" / "node_modules").exists()
     or not shutil.which("npm"),
-    reason="needs ide/vscode installed and desktop/electron NOT installed (a clean checkout)",
+    reason="needs ide/vscode and desktop/ui installed, desktop/electron NOT installed (a clean checkout)",
 )
 def test_npm_run_build_works_in_a_clean_checkout():
     r = subprocess.run(

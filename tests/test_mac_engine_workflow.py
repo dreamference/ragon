@@ -182,7 +182,7 @@ def test_only_the_pinned_version_is_staged():
     pin = stage.load_pin(PIN)
     assert stage.staged(pin, pin["version"])
     assert stage.staged(pin, pin["version"], submodule=pin["engine_commit"])
-    for other in ("", f"{pin['version']}-rc.94", f"{pin['version']}-dev.12", "0.9.11"):
+    for other in ("", f"{pin['version']}-rc.94", f"{pin['version']}-dev.12", f"{pin['version']}.1"):
         assert not stage.staged(pin, other)
     # The pinned version building another engine than the staged one stops the release.
     with pytest.raises(SystemExit, match="but the staged tarball is"):

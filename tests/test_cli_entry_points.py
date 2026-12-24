@@ -5,8 +5,14 @@ tests/test_codex_branded_builder.py); there is no Python entry point of that nam
 admin chat` either.
 """
 
+import io
+import os
 import pathlib
+import subprocess
+import sys
 from unittest.mock import patch
+
+import pytest
 
 from dreamference.cli import main
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
@@ -15,7 +21,56 @@ from dreamference.cli.dreamference_cli_controller import DreamferenceCLIControll
 def test_ragon_admin_still_reads_sys_argv():
     with patch.object(DreamferenceCLIController, "run_cli") as run_cli:
         main()
-    run_cli.assert_called_once_with(None)
+    run_cli.assert_called_once_with(None, log_startup=True)
+
+
+def test_windows_output_to_a_pipe_is_utf8(monkeypatch):
+    """Bug #1379: redirected output on Windows is cp1252, which has no emoji."""
+    out, err = (io.TextIOWrapper(io.BytesIO(), encoding="cp1252") for _ in range(2))
+
+    def command(*_args, **_kwargs):
+        print("❌ refused")
+        print("✅ paired", file=sys.stderr)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    with patch.object(DreamferenceCLIController, "run_cli", side_effect=command):
+        main()
+    for stream, said in ((out, "❌ refused"), (err, "✅ paired")):
+        stream.flush()
+        assert stream.buffer.getvalue().decode("utf-8").strip() == said
+
+
+def test_output_elsewhere_keeps_the_encoding_of_the_locale(monkeypatch):
+    out = io.TextIOWrapper(io.BytesIO(), encoding="iso-8859-1")
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "stdout", out)
+    with patch.object(DreamferenceCLIController, "run_cli"):
+        main()
+    assert out.encoding == "iso-8859-1"
+
+
+def test_node_authorize_says_its_refusal_through_a_pipe(tmp_path):
+    """The real command, its output captured as it is over SSH (bug #1379)."""
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from dreamference.cli import main; main(['node', 'authorize'])",
+        ],
+        input=b"notakey\n",
+        env={**env, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)},
+        cwd=pathlib.Path(__file__).resolve().parents[1],
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    said = (done.stdout + done.stderr).decode("utf-8")
+    assert "❌" in said
+    assert "Traceback" not in said
+    assert done.returncode == 1
 
 
 def test_there_is_no_python_ragon_entry_point():
@@ -26,8 +81,6 @@ def test_there_is_no_python_ragon_entry_point():
 
 
 def test_unknown_arguments_are_rejected(capsys):
-    import pytest
-
     with pytest.raises(SystemExit):
         DreamferenceCLIController.run_cli(["status", "--bogus"])
     assert "unrecognized arguments: --bogus" in capsys.readouterr().err
@@ -36,8 +89,6 @@ def test_unknown_arguments_are_rejected(capsys):
 def test_a_command_group_without_a_subcommand_prints_its_help(capsys):
     # These used to match no dispatch branch and exit 0 having printed nothing (desktop and
     # the web chat's group hit a NameError instead).
-    import pytest
-
     # `diffusion-model` is absent while diffusion is switched off (tests/test_diffusion_switched_off.py).
     for group in (
         "server",
@@ -58,8 +109,6 @@ def test_a_command_group_without_a_subcommand_prints_its_help(capsys):
 def test_model_list_runs(capsys):
     # A `from rich.table import Table` inside another branch of run_cli made `Table` local to the
     # whole function, so `model list` failed with UnboundLocalError before printing anything.
-    import pytest
-
     with pytest.raises(SystemExit) as exit_info:
         DreamferenceCLIController.run_cli(["model", "list"])
     assert exit_info.value.code == 0
@@ -69,8 +118,6 @@ def test_model_list_runs(capsys):
 def test_audit_egress_docs_takes_json_and_refuses_a_prompt(capsys):
     # `--docs` used to drop `--prompt` and `--json` silently: `--json` now writes its result, and
     # `--prompt`, which no part of that scenario could use, is refused.
-    import pytest
-
     from dreamference.audit import DocsEgressAudit, EgressAudit
 
     with (
@@ -92,8 +139,6 @@ def test_audit_egress_docs_takes_json_and_refuses_a_prompt(capsys):
 def test_logs_mcp_prints_its_heading_without_markup(tmp_path, capsys):
     # The heading went through the builtin print with rich markup, which printed `[bold]` as is.
     import sqlite3
-
-    import pytest
 
     from dreamference.runner import CodexInstaller
 
@@ -119,8 +164,6 @@ def test_server_start_exits_with_an_error_when_the_server_stopped_before_it_answ
 ):
     # The failure was printed and `server start` still exited 0, so a script went on to use a
     # server that was not there.
-    import pytest
-
     from dreamference.chat.google_service import GoogleService
     from dreamference.chat.image_search_sidecar import ImageSearchSidecar
     from dreamference.chat.speech_sidecar import SpeechSidecar
@@ -167,8 +210,6 @@ def test_server_start_exits_with_an_error_when_the_server_stopped_before_it_answ
 def test_codex_stop_reports_a_daemon_that_did_not_stop(capsys):
     # The stop command's exit code was ignored: "stopped" was printed and the command exited 0.
     import subprocess
-
-    import pytest
 
     from dreamference.runner import CodexInstaller
 

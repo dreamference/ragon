@@ -22,6 +22,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ragon_airgapped::private_ip;
 use ragon_web_server::auth;
 use ragon_web_server::sync_store;
 use serde_json::Value;
@@ -137,21 +138,6 @@ fn host_name() -> String {
                 .filter(|name| !name.is_empty())
         })
         .unwrap_or_else(|| "this computer".to_string())
-}
-
-/// Whether an address is the user's own network: loopback, a private range, link-local, the
-/// overlay's carrier-grade range (100.64/10) or an IPv6 unique-local one.
-pub fn private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            v4.is_loopback() || v4.is_private() || v4.is_link_local() || (a == 100 && (b & 0xc0) == 64)
-        }
-        IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || v6.to_ipv4_mapped().is_some_and(|v4| private_ip(IpAddr::V4(v4)))
-        }
-    }
 }
 
 /// The hub's base URL on a host that is the user's own (§9): every address the host resolves to
@@ -630,13 +616,6 @@ mod tests {
 
     #[test]
     fn only_the_users_own_network_is_a_hub_address() {
-        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.50.105", "169.254.1.1", "100.64.0.1", "100.101.102.103", "::1", "fd12::1", "fe80::1"] {
-            assert!(private_ip(ip.parse().unwrap()), "{ip}");
-        }
-        assert!(private_ip("::ffff:192.168.1.1".parse().unwrap()), "an IPv4-mapped address is its IPv4 one");
-        for ip in ["8.8.8.8", "100.128.0.1", "172.32.0.1", "2001:4860::8888", "1.1.1.1", "::ffff:8.8.8.8", "fec0::1", "ff02::1"] {
-            assert!(!private_ip(ip.parse().unwrap()), "{ip}");
-        }
         assert_eq!(hub_base("192.168.50.105", 3100).unwrap(), "http://192.168.50.105:3100");
         assert_eq!(hub_base("[::1]", 3100).unwrap(), "http://[::1]:3100");
         assert!(hub_base("8.8.8.8", 3100).unwrap_err().contains("not on your own network"));
@@ -668,5 +647,104 @@ mod tests {
         let text = unit_text(Path::new("/home/u/.local/bin/ragon"));
         assert!(text.contains("ExecStart=/home/u/.local/bin/ragon sync agent\n"));
         assert!(text.contains("MemoryMax=256M\n"));
+    }
+
+    #[tokio::test]
+    async fn enable_with_no_unit_writes_the_three_files_the_hub_and_host_read_without_installing_a_unit() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        // Run in a child so a regression can't reach the developer's user service manager.
+        const CHILD_HOME: &str = "RAGON_SYNC_ENABLE_TEST_HOME";
+        let Some(home) = std::env::var_os(CHILD_HOME).map(PathBuf::from) else {
+            let root = std::env::temp_dir().join(format!("ragon-sync-enable-no-unit-{}", auth::random_hex(8)));
+            std::fs::create_dir(&root).unwrap();
+            let scratch = Scratch(root);
+            let home = scratch.0.join("home");
+            std::fs::create_dir(&home).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli::tests::enable_with_no_unit_writes_the_three_files_the_hub_and_host_read_without_installing_a_unit",
+                ])
+                .env(CHILD_HOME, &home)
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                .env("XDG_CONFIG_HOME", home.join(".config"))
+                .env("PATH", &scratch.0)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}");
+            return;
+        };
+        let codex_home = home.join(".ragon");
+        let environment = Environment {
+            codex_home: codex_home.clone(),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            is_node: true,
+            resolve_node: Arc::new(|| Err("no node found".to_string())),
+        };
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(run_cli(&words(&["enable", "--no-unit", "--port", "3199"]), environment.clone()).await, 0);
+        assert!(!unit_path(&home).exists(), "--no-unit must never install the user unit");
+
+        let device_toml: toml::Table = toml::from_str(&std::fs::read_to_string(codex_home.join("sync/device.toml")).unwrap()).unwrap();
+        let mut device_keys: Vec<&str> = device_toml.keys().map(String::as_str).collect();
+        device_keys.sort_unstable();
+        assert_eq!(device_keys, ["device", "local", "name", "port", "secret"]);
+        let device_id = device_toml["device"].as_str().unwrap();
+        let secret = device_toml["secret"].as_str().unwrap();
+        let device_name = device_toml["name"].as_str().unwrap();
+        assert_eq!(device_id.len(), 8);
+        assert_eq!(secret.len(), 64);
+        assert_eq!(device_toml["port"].as_integer(), Some(3199));
+        assert_eq!(device_toml["local"].as_bool(), Some(true));
+
+        let hub_json: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("sync/hub/hub.json")).unwrap()).unwrap();
+        let mut hub_keys: Vec<&str> = hub_json.as_object().unwrap().keys().map(String::as_str).collect();
+        hub_keys.sort_unstable();
+        assert_eq!(hub_keys, ["changed", "enabled"]);
+        assert_eq!(hub_json["enabled"], Value::Bool(true));
+        assert!(hub_json["changed"].as_u64().is_some());
+
+        let devices_json: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("web/devices.json")).unwrap()).unwrap();
+        let records = devices_json.as_array().unwrap();
+        assert_eq!(records.len(), 1);
+        let mut record_keys: Vec<&str> = records[0].as_object().unwrap().keys().map(String::as_str).collect();
+        record_keys.sort_unstable();
+        assert_eq!(record_keys, ["created", "id", "kind", "last_used", "name", "scope", "token_sha256"]);
+        assert_eq!(records[0]["id"].as_str(), Some(device_id));
+        assert_eq!(records[0]["name"].as_str(), Some(device_name));
+        assert!(records[0]["token_sha256"].as_str() == Some(auth::sha256_hex(secret).as_str()));
+        assert_eq!(records[0]["kind"].as_str(), Some("sync"));
+        assert_eq!(records[0]["scope"].as_str(), Some("control"));
+        assert!(records[0]["created"].as_u64().is_some());
+        assert!(records[0]["last_used"].as_u64().is_some());
+
+        assert!(sync_store::enabled(&codex_home));
+        assert!(DeviceFile::load(&codex_home).is_some_and(|device| {
+            device.device == device_id && device.name == device_name && device.secret == secret && device.port == 3199 && device.local
+        }));
+
+        // Renaming a key in any of the three files breaks the reader that uses it.
+        let raw_device = std::fs::read_to_string(codex_home.join("sync/device.toml")).unwrap();
+        std::fs::write(codex_home.join("sync/device.toml"), raw_device.replace("\nsecret = ", "\ntoken = ")).unwrap();
+        assert!(DeviceFile::load(&codex_home).is_none(), "renamed secret key in device.toml must fail to load");
+        std::fs::write(codex_home.join("sync/device.toml"), &raw_device).unwrap();
+
+        let raw_hub = std::fs::read_to_string(codex_home.join("sync/hub/hub.json")).unwrap();
+        std::fs::write(codex_home.join("sync/hub/hub.json"), raw_hub.replace("\"enabled\"", "\"on\"")).unwrap();
+        assert!(!sync_store::enabled(&codex_home), "renamed enabled key in hub.json must turn the hub off");
+        std::fs::write(codex_home.join("sync/hub/hub.json"), &raw_hub).unwrap();
+
+        let raw_devices = std::fs::read_to_string(codex_home.join("web/devices.json")).unwrap();
+        std::fs::write(codex_home.join("web/devices.json"), raw_devices.replace("\"token_sha256\"", "\"secret_sha256\"")).unwrap();
+        assert!(auth::load_devices(&environment.web_state()).is_empty(), "renamed token_sha256 key in devices.json must fail to load");
     }
 }

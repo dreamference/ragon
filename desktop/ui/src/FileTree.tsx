@@ -130,8 +130,8 @@ export function FileTree(props: { root: string; client: RpcClient; listen: Liste
       <header className="tree-head">
         <span className="tree-root" title={root}>{root.split(/[\\/]/).filter(Boolean).pop() ?? root}</span>
         <span className="spacer" />
-        <button className="icon" title="Read the folder again" aria-label="Refresh the files" onClick={() => { for (const dir of open) read(dir); }}><Icon name="undo" size={13} /></button>
-        <button className="icon" title={`Hide the file tree (${shortcutLabel("fileTree")})`} aria-label="Hide the file tree" onClick={props.onClose}><Icon name="x" size={13} /></button>
+        <button className="icon" title="Read the folder again" aria-label="Refresh the files" onClick={() => { for (const dir of open) read(dir); }}><Icon name="undo" size={14} /></button>
+        <button className="icon" title={`Hide the file tree (${shortcutLabel("fileTree")})`} aria-label="Hide the file tree" onClick={props.onClose}><Icon name="x" size={14} /></button>
       </header>
       <div className="tree-body" role="tree" aria-label={root}>{branch(root, 0)}</div>
     </nav>

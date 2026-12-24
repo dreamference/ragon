@@ -200,6 +200,9 @@ CREATE INDEX IF NOT EXISTS pairing_requests_pending ON pairing_requests(expires)
     WHERE approved_at IS NULL;
 CREATE INDEX IF NOT EXISTS pairing_requests_active_node ON pairing_requests(node_id, expires)
     WHERE used_at IS NULL;
+CREATE TABLE IF NOT EXISTS pairing_audit_due (
+    id TEXT PRIMARY KEY, tried INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS pairing_overflow (singleton INTEGER PRIMARY KEY CHECK (singleton = 1));
 """
 
@@ -220,18 +223,28 @@ class AccountsStore:
         self,
         path: Path | None = None,
         primary_name: str | None = None,
-        audit_sink: Callable[[str], None] | None = None,
+        audit_sink: Callable[[str], Any] | None = None,
+        *,
+        throttle_clock: Callable[[], float] | None = None,
     ) -> None:
         """Opens (creating it, mode 0600) the store.
 
         Args:
             path: The SQLite file; defaults to `default_path()`.
             primary_name: The node's name for messages; defaults to the host name.
-            audit_sink: Receives each audit line; defaults to the journal.
+            audit_sink: Receives each audit line, and returns False when it could not keep it;
+                defaults to the journal.
+            throttle_clock: Wall-clock seconds for password throttling; defaults to system time.
+
+        Raises:
+            AccountsError: When this node's accounts are aside for a change of its cluster.
         """
         self.path = path or self.default_path()
+        if self.path == self.default_path() and not self.path.exists():
+            self._refuse_while_aside()
         self.primary_name = primary_name or socket.gethostname()
-        self.audit_sink = audit_sink or self._journal
+        self.audit_sink: Callable[[str], Any] = audit_sink or self._journal
+        self._throttle_clock = throttle_clock or (lambda: time.time())
         self.policy = AccountsPasswordPolicy(self)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, STORE_MODE)
@@ -244,6 +257,7 @@ class AccountsStore:
         self.db.executescript(SCHEMA)
         self._migrate_devices()
         self.db.commit()
+        self._migrate_pairing_audit()
         # Made before the first request, so an unknown name never pays for the generation.
         self._dummy = self._hasher.hash(secrets.token_urlsafe(24))
 
@@ -256,6 +270,34 @@ class AccountsStore:
             )
             self.db.execute("UPDATE browser_devices SET last_use = ?", (time.time(),))
 
+    def _migrate_pairing_audit(self) -> None:
+        """Marks pending approvals in the older queue as possible redeliveries."""
+        query = "SELECT 1 FROM pragma_table_info('pairing_audit_due') WHERE name = 'tried'"
+        if self.db.execute(query).fetchone() is not None:
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute(query).fetchone() is None:
+                self.db.execute(
+                    "ALTER TABLE pairing_audit_due ADD COLUMN tried INTEGER NOT NULL DEFAULT 1"
+                )
+
+    @staticmethod
+    def _refuse_while_aside() -> None:
+        """Makes no empty accounts in the place of those that a stopped `node join` moved."""
+        from dreamference.node.cluster_archive import ClusterArchive
+        from dreamference.node.cluster_archive_error import ClusterArchiveError
+
+        try:
+            aside = ClusterArchive.open_archive()
+        except ClusterArchiveError as error:
+            raise AccountsError(f"the accounts may be in an archive: {error}") from error
+        if aside is not None:
+            raise AccountsError(
+                f"this node's accounts are in {aside} until the change of its cluster has ended;"
+                " run the ragon-admin command that was stopped again"
+            )
+
     @classmethod
     def default_path(cls) -> Path:
         """Returns the store's path under the node's state directory.
@@ -266,10 +308,16 @@ class AccountsStore:
         return Path.home() / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
 
     @staticmethod
-    def _journal(line: str) -> None:
-        """Writes one audit line to the journal through `logger`; a missing tool is not an error."""
+    def _journal(line: str) -> bool:
+        """Writes one audit line to the journal through `logger`; a missing tool is not an error.
+
+        Returns:
+            bool: Whether `logger` took the line.
+        """
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(["logger", "-t", AUDIT_TAG, line], check=False, timeout=5)
+            command = ["logger", "-t", AUDIT_TAG, line]
+            return subprocess.run(command, check=False, timeout=5).returncode == 0
+        return False
 
     @staticmethod
     def _hash(value: str) -> str:
@@ -284,10 +332,19 @@ class AccountsStore:
             client: The client kind (cli, ragon, web, ...).
             result: ok or the failure kind.
         """
+        self.audit_kept(event, username, client, result)
+
+    def audit_kept(self, event: str, username: str, client: str, result: str) -> bool:
+        """Emits one audit line as `audit` does, for a caller that sends a lost line again.
+
+        Returns:
+            bool: False when the line could not be written.
+        """
         clean = lambda text: re.sub(r"\s+", "_", str(text))  # noqa: E731
-        self.audit_sink(
+        kept = self.audit_sink(
             f"user={clean(username)} event={clean(event)} client={clean(client)} result={clean(result)}"
         )
+        return kept is not False
 
     @classmethod
     def check_username(cls, name: str) -> None:
@@ -633,25 +690,50 @@ class AccountsStore:
             times[len(times) - PASSWORD_GLOBAL_FAILURES - 1] + PASSWORD_GLOBAL_WINDOW_S - now
         )
 
+    def shared_password_lock(self, username: str) -> int:
+        """Whole seconds left on the longest active remote address or hourly lock."""
+        now = self._throttle_clock()
+        account = username.lower()
+        addresses = self.db.execute(
+            "SELECT source, until FROM browser_password_attempts"
+            " WHERE account = ? AND failures = 0 AND until > ?",
+            (account, now),
+        )
+        return max(
+            self._global_wait(account, now),
+            max(
+                (
+                    math.ceil(until - now)
+                    for source, until in addresses
+                    if not self.loopback_source(source)
+                ),
+                default=0,
+            ),
+        )
+
     def browser_password(
         self, username: str, password: str, source: str
     ) -> tuple[dict[str, Any] | None, int]:
-        """Checks a browser password under two limits.
+        """Checks a browser password with the pre-switch loopback behavior."""
+        return self.password_sign_in(username, password, source, shared=False)
 
-        Per account and address: a delay of 2**(n-1) seconds after the nth failure and a
-        `PASSWORD_BLOCK_S` lock at the `PASSWORD_FAILURES`th. Per account across addresses: more
-        than `PASSWORD_GLOBAL_FAILURES` failures within `PASSWORD_GLOBAL_WINDOW_S` from
-        non-loopback sources lock the account for all of them until the window passes; loopback
-        sources are never locked by it. Both survive a restart. The accounts HTTP service
-        serializes checks.
-        The sign-in route writes the one audit line per outcome.
+    def password_sign_in(
+        self, username: str, password: str, source: str, *, shared: bool
+    ) -> tuple[dict[str, Any] | None, int]:
+        """Checks a password and updates both limits in one database transaction.
 
-        Returns:
-            tuple[dict[str, Any] | None, int]: The user, or None with the seconds to wait.
+        An address gets growing delays for an account and a 15-minute lock after ten
+        failures. Over 50 remote failures for one account in an hour block all its remote
+        sources until the count drops to 50. With the shared throttle, loopback neither
+        reads nor writes the counters. The caller audits the sign-in outcome.
         """
-        now = time.time()
-        account = username.lower()
         remote = not self.loopback_source(source)
+        if shared and not remote:
+            with self.db:
+                return self._checked_password(username, password, may_set=True), 0
+
+        now = self._throttle_clock()
+        account = username.lower()
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.db.execute("DELETE FROM browser_password_attempts WHERE until < ?", (now - 86400,))
@@ -663,15 +745,17 @@ class AccountsStore:
                 "SELECT failures, until FROM browser_password_attempts WHERE account = ? AND source = ?",
                 (account, source),
             ).fetchone()
-            if row and row["until"] > now:
-                return None, math.ceil(row["until"] - now)
+            address_wait = math.ceil(row["until"] - now) if row else 0
+            if address_wait > 0 and not shared:
+                return None, address_wait
             # While the account's shared lock holds, no remote password is checked at all, so the
             # lock bounds the guesses across every address; the owner's recovery path is a local
             # sign-in (loopback is never locked). An empty password sets a first password only
             # from this machine: remotely it proves nothing about who is typing.
             locked = self._global_wait(account, now) if remote else 0
-            if locked:
-                return None, locked
+            wait = max(address_wait, locked)
+            if wait > 0:
+                return None, wait
             user = self._checked_password(username, password, may_set=not remote)
             if user:
                 self.db.execute(
@@ -683,13 +767,15 @@ class AccountsStore:
             delay = PASSWORD_BLOCK_S if failures == PASSWORD_FAILURES else 2 ** (failures - 1)
             self.db.execute(
                 "INSERT OR REPLACE INTO browser_password_attempts VALUES (?, ?, ?, ?)",
-                (account, source, failures % PASSWORD_FAILURES, time.time() + delay),
+                (account, source, failures % PASSWORD_FAILURES, self._throttle_clock() + delay),
             )
             if remote:
                 self.db.execute(
                     "INSERT INTO browser_password_failures VALUES (?, ?)", (account, now)
                 )
-            return None, max(delay, locked)
+                if shared:
+                    delay = max(delay, self._global_wait(account, now))
+            return None, delay
 
     def remember_browser(self, session_id: int, user_id: str) -> str:
         """Binds an opaque browser cookie to the account session that lists this device."""
@@ -808,10 +894,19 @@ class AccountsStore:
         rows = self.db.execute(
             "SELECT key_name AS name, created, last_use FROM keys"
             " WHERE user_id = ? AND revoked IS NULL"
-            " AND key_hash NOT IN (SELECT key_hash FROM admin_key_expiry) ORDER BY created",
+            " AND key_hash NOT IN (SELECT key_hash FROM admin_key_expiry) ORDER BY created, rowid",
             (user_id,),
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def key_references(self, user_id: str) -> dict[str, str]:
+        """The reference of each of the user's live API keys, by the key's name."""
+        rows = self.db.execute(
+            "SELECT k.key_name, r.key_ref FROM keys k JOIN key_references r USING (key_hash)"
+            " WHERE k.user_id = ? AND k.revoked IS NULL",
+            (user_id,),
+        ).fetchall()
+        return {row["key_name"]: row["key_ref"] for row in rows}
 
     def regular_key_inventory(self) -> list[dict[str, Any]]:
         """Returns live regular-key metadata across the authoritative primary's accounts.
@@ -991,12 +1086,13 @@ class AccountsStore:
         """Returns the key's user when the key is live and its user exists, else None.
 
         The user carries `key_name`, the key's own name, so a caller can tell a bridge's
-        binding key (`bridge-…`, §14.1) from a person's own key. Only Admin identity checks
-        opt into scoped keys.
+        binding key (`bridge-…`, §14.1) from a person's own key, and `key_ref`, its reference.
+        Only Admin identity checks opt into scoped keys.
         """
         row = self.db.execute(
-            "SELECT u.*, k.key_name, a.expires AS admin_expiry FROM keys k"
+            "SELECT u.*, k.key_name, r.key_ref, a.expires AS admin_expiry FROM keys k"
             " JOIN users u USING (user_id) LEFT JOIN admin_key_expiry a USING (key_hash)"
+            " LEFT JOIN key_references r USING (key_hash)"
             " WHERE k.key_hash = ? AND k.revoked IS NULL AND u.removed IS NULL"
             " AND u.user_id NOT IN (SELECT user_id FROM provider_suspensions)"
             " AND (a.expires IS NULL OR (? AND a.expires > ? AND u.role = ? AND u.service = 0))",
@@ -1011,6 +1107,7 @@ class AccountsStore:
         return {
             **self._public(row),
             "key_name": row["key_name"],
+            "key_ref": row["key_ref"],
             "admin_key": row["admin_expiry"] is not None,
         }
 

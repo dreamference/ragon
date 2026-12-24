@@ -120,6 +120,8 @@ describe("automation_update tool client logic", () => {
     expect(viewAll.ok && viewAll.text).toContain('"a1"');
     const viewOne = formatViewResponse({ machine: "n1", automations: [{ id: "a1", name: "A1" }] }, "a1");
     expect(viewOne.ok && viewOne.text).toContain('"A1"');
+    const notRun = { machine: "n1", automations: [{ id: "a1" }], not_run_here: "Linux only" };
+    for (const id of [null, "a1"]) expect(formatViewResponse(notRun, id)).toMatchObject({ ok: true, text: expect.stringContaining("Linux only") });
     const missing = formatViewResponse({ machine: "n1", automations: [] }, "a1");
     expect(missing.ok).toBe(false);
 

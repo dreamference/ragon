@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.config import ConfigPathResolver
+from dreamference.node.node_settings import ROLE_PRIMARY, ROLE_SECONDARY, NodeSettings
 from dreamference.runner.codex_installer import CodexInstaller
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
@@ -38,6 +40,16 @@ def systemd(tmp_path, monkeypatch, folders):
     return calls
 
 
+def stage_switch(tmp_path, monkeypatch, agent: str):
+    """What a start of the gate stages from the agent's configuration."""
+    home = tmp_path / "agent"
+    home.mkdir()
+    (home / "config.toml").write_text(f"[features]\nremote_sessions = {agent}\n", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate")
+    ModelGate.write_remote_session_features()
+
+
 def unit_file() -> Path:
     return Path.home() / ".config" / "systemd" / "user" / model_gate.APP_SERVER_UNIT
 
@@ -56,7 +68,76 @@ def test_the_shared_server_is_a_user_unit_of_the_gates_user(systemd, folders):
     assert ("enable", model_gate.APP_SERVER_UNIT) in systemd
     assert ("restart", model_gate.APP_SERVER_UNIT) in systemd
     assert "Environment=DREAMFERENCE_VLLM_HOST=http://localhost:8000" in text
+    assert "Environment=RAGON_SHARED_REALTIME_PORT=0" in text
     assert "SyslogIdentifier=ragon-app-server" in text
+
+
+@pytest.mark.parametrize(
+    ("config", "role", "expected"),
+    [
+        (("true", "8166"), ROLE_PRIMARY, 8166),
+        (("true", '"8166"'), ROLE_PRIMARY, 0),
+        (("false", "8166"), ROLE_PRIMARY, 0),
+        (("true", "true"), ROLE_PRIMARY, 0),
+        (("true", "65536"), ROLE_PRIMARY, 0),
+        (("true", "8166"), ROLE_SECONDARY, 0),
+    ],
+)
+def test_shared_realtime_takes_the_agents_switch_and_the_primary_users_port(
+    systemd, tmp_path, monkeypatch, config, role, expected
+):
+    enabled, port = config
+    stage_switch(tmp_path, monkeypatch, enabled)
+    # The node's own configuration says the opposite: only its port counts.
+    other = "false" if enabled == "true" else "true"
+    user_config = tmp_path / "user.toml"
+    user_config.write_text(
+        f"[features]\nremote_sessions = {other}\n[remote_sessions]\nrealtime_port = {port}\n",
+        encoding="utf-8",
+    )
+    repository_config = tmp_path / "dreamference.toml"
+    repository_config.write_text(
+        "[features]\nremote_sessions = true\n[remote_sessions]\nrealtime_port = 8199\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ConfigPathResolver, "user_path", lambda: user_config)
+    monkeypatch.setattr(NodeSettings, "role", lambda: role)
+    assert ModelGate.start_app_server(8000)
+    assert f"Environment=RAGON_SHARED_REALTIME_PORT={expected}\n" in unit_file().read_text(
+        encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    ("setting", "named"),
+    [
+        (('realtime_port = "8166"', ROLE_PRIMARY), "'8166'"),
+        (("realtime_port = true", ROLE_PRIMARY), "'True'"),
+        (("realtime_port = 65536", ROLE_PRIMARY), "'65536'"),
+        (("realtime_port = 0", ROLE_PRIMARY), "'0'"),
+        (("realtime_port = 8166", ROLE_PRIMARY), None),
+        (("", ROLE_PRIMARY), None),
+        (('realtime_port = "8166"', ROLE_SECONDARY), None),
+    ],
+)
+def test_a_start_names_a_realtime_port_that_is_not_a_port(
+    systemd, tmp_path, monkeypatch, capsys, setting, named
+):
+    line, role = setting
+    user_config = tmp_path / "user.toml"
+    user_config.write_text(f"[remote_sessions]\n{line}\n", encoding="utf-8")
+    stage_switch(tmp_path, monkeypatch, "true")
+    monkeypatch.setattr(ConfigPathResolver, "user_path", lambda: user_config)
+    monkeypatch.setattr(NodeSettings, "role", lambda: role)
+    assert ModelGate.start_app_server(8000)
+    said = [row for row in capsys.readouterr().out.splitlines() if "realtime_port" in row]
+    if named is None:
+        assert said == []
+    else:
+        assert (
+            len(said) == 1 and f"realtime_port = {named} in {user_config} is not a port" in said[0]
+        )
 
 
 @pytest.mark.skipif(

@@ -122,7 +122,7 @@ def test_unlock_matches_names_case_insensitively_and_refuses_unknown(monkeypatch
     state = StubState(names=["Alice"])
     recorded: list[str] = []
     monkeypatch.setattr(AccountsUnlocks, "__init__", lambda self, accounts: None, raising=False)
-    monkeypatch.setattr(AccountsUnlocks, "record", lambda self, name: recorded.append(name))
+    monkeypatch.setattr(AccountsUnlocks, "record", lambda self, name, **_: recorded.append(name))
     with pytest.raises(EnterpriseError):
         Settings.run(es.ACT_UNLOCK, state, "root", {"name": "mallory"})
     assert recorded == []

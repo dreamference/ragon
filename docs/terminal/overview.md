@@ -30,7 +30,7 @@ ragon resume --last
 | Keep a preference for next time | Ask Ragon to remember it. See [Memories](memories.md). |
 | Find code or look up a local document | Ask in plain language. See [Code search](code-search.md) and [Your documents](../extend/documents.md). |
 | Look something up online | Ask Ragon to search the web. See [Web and browser tools](web-search.md). |
-| Create or edit an office file | See the bundled [document skills](../extend/documents.md#creating-and-editing-office-files-desk-work). |
+| Create or edit an office file | See the bundled [document skills](../extend/documents.md#create-and-edit-office-files). |
 | Run a task later | See [Night Shift](../night-shift/overview.md). |
 
 ## How Ragon connects

@@ -666,9 +666,10 @@ def test_verify_catches_a_signature_pin_name_or_base_that_changed_after_the_inst
 
 def test_the_base_digest_reads_weight_hashes_from_their_blobs_and_changes_with_a_config():
     snapshot = base_snapshot()
+    config = b'{"model_type": "qwen3_5"}'
     listing = AdapterBaseDigest.listing(snapshot)
     assert listing == [
-        f"{hashlib.sha256(b'{"model_type": "qwen3_5"}').hexdigest()}  config.json",
+        f"{hashlib.sha256(config).hexdigest()}  config.json",
         f"{hashlib.sha256(b'weights').hexdigest()}  model.safetensors",
     ]
     before = AdapterBaseDigest.compute(snapshot)
@@ -1001,6 +1002,40 @@ def test_a_node_installs_a_signed_adapter_it_receives(tmp_path, keys, monkeypatc
     assert AdapterStore.get("rust")["trust"] == "dreamference"
 
 
+def test_an_automatic_copy_leaves_an_adapter_of_the_same_name(
+    tmp_path, keys, monkeypatch, capsys, roomy_disk
+):
+    """What `node check` sends to a new node ends in `keep`; `node sync-model` still replaces."""
+    from dreamference.node.node_serve import NodeServe
+
+    monkeypatch.setattr(AdapterVerifier, "served_base", classmethod(lambda cls, h, m: None))
+    own = {"name": "rust", "trust": "third-party", "repo": "someone/rust"}
+    AdapterStore.put(own)
+    folder = staged_repo(tmp_path, keys)
+    request = f"adapter-receive rust {ADAPTER_REPO} {COMMIT} 100000"
+    stream = adapter_tar(folder)
+    monkeypatch.setattr("sys.stdin", Stdin(stream))
+    assert NodeServe.serve(f"{request} keep") == 0
+    assert AdapterStore.get("rust") == own and '"kept": true' in capsys.readouterr().out
+    assert stream.read() == b"", "the sender's tar must not fail"
+    assert not (ModelDownloader.get_hf_cache_dir() / folder.name).exists()
+    # Installed while the copy was checked.
+    AdapterStore.drop("rust")
+    monkeypatch.setattr("sys.stdin", Stdin(adapter_tar(folder)))
+    entry = AdapterInstaller.entry
+    monkeypatch.setattr(
+        AdapterInstaller,
+        "entry",
+        classmethod(lambda cls, *a, **k: AdapterStore.put(own) and entry(*a, **k)),
+    )
+    assert NodeServe.serve(f"{request} keep") == 0
+    assert AdapterStore.get("rust") == own
+    assert NodeServe.serve(f"{request} other") == 2
+    monkeypatch.setattr("sys.stdin", Stdin(adapter_tar(folder)))
+    assert NodeServe.serve(request) == 0
+    assert AdapterStore.get("rust")["trust"] == "dreamference"
+
+
 def test_a_node_refuses_a_tampered_or_unsigned_adapter_and_adds_nothing(
     tmp_path, keys, monkeypatch, roomy_disk
 ):
@@ -1057,6 +1092,8 @@ def test_the_sender_copies_signed_adapters_of_the_model_only(monkeypatch):
     code, lines = NodeAdapterSync.send({"name": "second"}, DEFAULT_MODEL_ALIAS)
     assert code == 0 and len(lines) == 1
     assert [c[-1] for c in sent if c[0] == "ssh"] == [f"adapter-receive rust x/rust {COMMIT} 0"]
+    NodeAdapterSync.send({"name": "second"}, DEFAULT_MODEL_ALIAS, keep=True)
+    assert sent[-1][-1] == f"adapter-receive rust x/rust {COMMIT} 0 keep"
     assert NodeAdapterSync.after(1, "second", DEFAULT_MODEL_ALIAS, None) == (1, [])
 
 
