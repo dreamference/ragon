@@ -275,7 +275,7 @@ class SafeGit:
             timeout: Seconds before the command is killed; `DEFAULT_TIMEOUT_S`, or
                 `NETWORK_TIMEOUT_S` for fetch, pull, push, ls-remote and clone.
             env: The environment to start from (see `environment`).
-            text: Decode output as text.
+            text: Decode output as UTF-8 text, replacing invalid bytes.
 
         Returns:
             subprocess.CompletedProcess: The result. On a timeout the exit code is 124, and 127 or
@@ -295,6 +295,9 @@ class SafeGit:
             "check": False,
             "stdin": subprocess.DEVNULL,
         }
+        if text:
+            kwargs["encoding"] = "utf-8"
+            kwargs["errors"] = "replace"
         try:
             return subprocess.run(command, **kwargs)
         except subprocess.TimeoutExpired:

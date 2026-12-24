@@ -1191,6 +1191,8 @@ async fn a_failed_upload_says_so_once_and_sends_no_message_with_the_file() {
     let mut rig = rig("upfail", false, false).await;
     rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
     until("the context", || !rig.turn_starts().is_empty()).await;
+    // The turn's own line comes from another task, on a slow machine later than the turn.
+    until("the working line", || rig.stand.sent_texts() == ["working…"]).await;
     let before = rig.stand.calls_to("/ilink/bot/sendmessage").len();
     let mut renderer = out_renderer(&rig);
     let line = "I couldn't send that file here; open it in the app.";

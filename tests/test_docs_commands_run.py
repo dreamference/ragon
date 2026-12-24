@@ -25,8 +25,6 @@ PLACEHOLDER = re.compile(r"[\[\]{}…]|\.\.\.")
 SHELL = {"", "sh", "bash", "shell", "console", "zsh"}
 # Documented but not in the launcher yet (ticket in the rel11 cli-docs-parity report).
 KNOWN_GAPS = {("ide", "install")}
-# These work, but no usage text names them yet: `ragon login --help` lists only `status`.
-NO_USAGE = "bug #1504"
 UNLISTED = [
     ("login", "sessions"),
     ("login", "status"),
@@ -356,7 +354,11 @@ def test_every_documented_command_and_flag_is_known_to_the_real_launcher() -> No
 
 
 @pytest.mark.installed_binary
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=NO_USAGE)
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #1504: usage omits documented commands and flags",
+)
 @pytest.mark.parametrize("start", UNLISTED, ids=" ".join)
 def test_the_usage_names_the_documented_command(start: tuple[str, str]) -> None:
     """When one passes, take it out of UNLISTED: the documented commands are then checked again."""

@@ -38,6 +38,8 @@ class LinkBinding:
         Raises:
             OSError: A key file or the CA file named by `ca_file` cannot be read.
         """
+        from dreamference.advisor.setup_snapshot import SetupSnapshot
+
         ca_bytes = Path(ca_file).read_bytes() if ca_file else b""
         value = cls.digest(
             peer,
@@ -47,4 +49,4 @@ class LinkBinding:
             (root / KEY_NAME).read_bytes(),
             (root / PEERS_NAME).read_bytes(),
         )
-        (root / BIND_NAME).write_text(value + "\n", encoding="utf-8")
+        SetupSnapshot.write_private(root / BIND_NAME, f"{value}\n".encode())

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -663,10 +664,12 @@ def test_node_push_only_requests_installer_elevation_on_a_terminal(
     assert len(installer) == int(terminal)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the pushed installer runs on Linux (flock)")
+@pytest.mark.skipif(sys.platform != "linux", reason="the pushed installer runs on Linux (flock)")
 def test_node_push_installer_retries_failure_and_skips_a_completed_install(tmp_path):
     from dreamference.node.node_push_session import INSTALL
 
+    if shutil.which("flock") is None:
+        pytest.skip("the pushed installer needs flock")
     commands = tmp_path / "bin"
     commands.mkdir()
     scripts = {
@@ -692,7 +695,11 @@ printf 'fixture-id\n' > "$HOME/.config/dreamference/node-id"
         path.write_text(script)
         path.chmod(0o700)
 
-    env = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": f"{commands}:/usr/bin:/bin"}
+    env = {
+        "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+        "PATH": os.pathsep.join((str(commands), os.environ.get("PATH", os.defpath))),
+    }
     marker = tmp_path / ".local" / "state" / "dreamference" / "node-push-installed"
     interrupted = subprocess.run(
         ["/bin/sh", "-s"],
@@ -718,6 +725,47 @@ printf 'fixture-id\n' > "$HOME/.config/dreamference/node-id"
         assert result.returncode == 0, result.stderr
         assert marker.is_file()
     assert (tmp_path / "calls").read_text().splitlines() == ["installer called", "installer called"]
+
+
+def test_node_push_installer_test_skips_on_macos(tmp_path):
+    basetemp = str(tmp_path / "bt")
+    code = (
+        "import sys, urllib.request\n"
+        "sys.platform = 'darwin'\n"
+        "import pytest\n"
+        "raise SystemExit(\n"
+        "    pytest.main(\n"
+        "        [\n"
+        "            '-q',\n"
+        "            '-rs',\n"
+        "            '-p',\n"
+        "            'no:cacheprovider',\n"
+        "            '-o',\n"
+        "            'addopts=',\n"
+        f"            '--basetemp=' + {basetemp!r},\n"
+        "            'tests/test_node_pairing.py'\n"
+        "            '::test_node_push_installer_retries_failure_and_skips_a_completed_install',\n"
+        "        ]\n"
+        "    )\n"
+        ")\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
+            "PYTHONIOENCODING": "utf-8",
+        },
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "1 skipped" in result.stdout, result.stdout
+    assert "the pushed installer runs on Linux (flock)" in result.stdout
 
 
 # -- pairing through a browse ------------------------------------------------------------------------

@@ -113,6 +113,7 @@ button.worked-for:hover { background: none; color: var(--text); }
 .project-context { margin-top: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px 12px 12px; transition: border-color 120ms var(--ease), background 120ms var(--ease); }
 .project-context.dragging { border-color: var(--accent); background: var(--accent-soft); }
 .project-context-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.project-context-head > span { color: var(--muted); font-size: 13px; font-weight: 400; }
 .project-context-items { list-style: none; margin: 0 0 8px; padding: 0; max-height: 180px; overflow: auto; }
 .project-context-items li { display: flex; align-items: center; gap: 8px; padding: 3px 0; min-width: 0; }
 .project-context-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -261,6 +262,7 @@ button.worked-for:hover { background: none; color: var(--text); }
 
 /* Subagent marks (DESKTOP §16 B21): the hue from the id, a lightness that reads on both themes. */
 .agent-mark { display: inline-block; font-size: 12px; line-height: 1; margin: 0 2px; vertical-align: middle; }
+.thread-row > .agent-mark:not(:has(+ .agent-mark)) { margin-inline-end: 10px; }
 
 /* Recommended MCP servers under the Add server form (mcprecommended.ts, DESKTOP §16 B26). */
 .mcp-recommended { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }

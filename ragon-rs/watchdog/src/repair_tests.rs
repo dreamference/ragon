@@ -492,10 +492,7 @@ fn the_manifest_is_the_one_of_node_health() {
         lines(Platform::MacOs, Service::Web),
         ["/bin/launchctl kickstart -k system/ai.dreamference.ragon-web"]
     );
-    assert_eq!(
-        lines(Platform::Windows, Service::Chat),
-        ["sc.exe stop ragon-chat", "sc.exe start ragon-chat"]
-    );
+    assert_eq!(run(Platform::Windows, Service::Chat), None);
 }
 
 /// The monitor's words, and what an unusable answer means: nothing is restarted.

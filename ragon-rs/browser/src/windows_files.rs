@@ -475,12 +475,13 @@ mod tests {
         // goes by handle, so nothing put at the old path is ever read.
         assert!(std::fs::rename(&data, tmp.path().join("Moved")).is_err());
         assert!(std::fs::rename(&parent, tmp.path().join("MovedParent")).is_err());
-        assert!(std::fs::remove_dir_all(&parent).is_err());
-        assert!(parent.join("Data").exists());
         let (mut file, _) = open_child(&held.directory, "Local State").unwrap();
         let mut text = String::new();
         io::Read::read_to_string(&mut file, &mut text).unwrap();
         assert_eq!(text, "good");
+        // Last: it empties the held directory before it fails to remove it.
+        assert!(std::fs::remove_dir_all(&parent).is_err());
+        assert!(parent.join("Data").exists());
     }
 
     #[test]

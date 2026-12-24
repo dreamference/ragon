@@ -71,6 +71,19 @@ test("Customize shows skills as cards with a friendly name and a check", async (
   }
 });
 
+test("Scheduled: under the title stands one line, and the timer's note comes after the templates (tracker #79)", async () => {
+  const { page, close } = await open({});
+  try {
+    await page.getByRole("button", { name: /Scheduled/ }).click();
+    const view = page.getByRole("region", { name: "Scheduled" });
+    const note = view.locator(".night-timer");
+    await note.waitFor();
+    await expect(view.locator(".page-hero p")).toHaveCount(1);
+    const [grid, at] = [(await view.locator(".template-grid").boundingBox())!, (await note.boundingBox())!];
+    expect(at.y).toBeGreaterThanOrEqual(grid.y + grid.height);
+    expect(at.height, "the note is one line").toBeLessThanOrEqual(24);
+  } finally { await close(); }
+});
 test("Scheduled stays selected in the rail and filters upcoming tasks", async () => {
   const { page, close } = await open({
     prepare(home) {
@@ -103,6 +116,25 @@ test("Scheduled stays selected in the rail and filters upcoming tasks", async ()
   }
 });
 
+test("Customize: the tools stand on the title's line, tabs and cards start at the title's edge, the banner has the measured size (tracker #79)", async () => {
+  const { page, close } = await open({});
+  try {
+    await page.getByRole("button", { name: "Customize" }).click();
+    const view = page.getByRole("region", { name: "Skills and tools" });
+    const box = async (selector: string) => (await view.locator(selector).first().boundingBox())!;
+    const title = await box(".page-title h2");
+    const banner = await view.locator(".page-banner").evaluate((element) => {
+      const size = (selector: string) => { const { width, height } = element.querySelector(selector)!.getBoundingClientRect(); return [width, height]; };
+      return { icon: size("svg"), dismiss: size("button.icon"), add: size(".page-add")[1], note: getComputedStyle(element.querySelector("p")!).fontSize };
+    });
+    expect(banner).toEqual({ icon: [24, 24], dismiss: [28, 28], add: 28, note: "13px" });
+    await view.getByRole("button", { name: "Plugins", exact: true }).click();
+    const tools = await box(".page-tools");
+    expect(Math.abs(tools.y + tools.height / 2 - title.y - title.height / 2), "the tools are off the title's line").toBeLessThanOrEqual(2);
+    expect((await box(".review-scopes button")).x, "the tabs").toBe(title.x);
+    expect((await view.locator(".review-scopes button").evaluateAll((all) => all.map((one) => { const s = getComputedStyle(one); return `${s.fontSize} ${s.fontWeight} ${getComputedStyle(one.parentElement!).columnGap}`; }))).filter((look) => look !== "13px 500 4px")).toEqual([]);
+  } finally { await close(); }
+});
 test("Customize header opens marketplace controls and refreshes the real list", async () => {
   const { page, home, close } = await open({});
   try {

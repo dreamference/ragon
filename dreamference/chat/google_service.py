@@ -24,6 +24,7 @@ from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
 
 GOOGLE_CONTAINER_NAME: Final[str] = "dreamference-gmail"
@@ -245,7 +246,7 @@ class GoogleService:
         )
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("google"), "--name", GOOGLE_CONTAINER_NAME,
-            "--restart", "unless-stopped", "--network", SIDECAR_NETWORK,
+            *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             *user,
             "-v", f"{directory}:/config",
             "-p", f"127.0.0.1:{GOOGLE_HOST_PORT}:8000",

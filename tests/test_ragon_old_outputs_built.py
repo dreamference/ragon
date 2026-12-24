@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+from tests.built_ragon import built_here
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 MODEL = "stand-in/masking-model"
@@ -27,6 +28,7 @@ LIMIT = 40_000
 
 pytestmark = [
     pytest.mark.installed_binary,
+    built_here(RAGON),
     pytest.mark.skipif(os.name != "posix", reason="the scripted commands are POSIX shell"),
 ]
 

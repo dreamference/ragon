@@ -519,7 +519,8 @@ pub fn node_id_file() -> Option<PathBuf> {
     Some(windows_state_dir(std::env::var_os("ProgramData"))?.join("node-id"))
 }
 
-/// Whether this machine is a node: it then uses its own services on loopback and never browses.
+/// Whether this account has the id that marks this machine as a node. Another account may have none on
+/// a machine that is one: which server a program uses is decided by [`own_role`].
 pub fn is_node() -> bool {
     node_id_file().is_some_and(|path| is_node_at(&path))
 }
@@ -529,13 +530,74 @@ pub fn is_node_at(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|text| !text.trim().is_empty())
 }
 
-/// The id of the primary this machine follows, when it is a node of a cluster. Every client on it
-/// then uses that primary and not this machine's own services (specs/DREAMFERENCE_FRONTDOOR.md §1).
-pub fn own_primary() -> Option<String> {
-    own_primary_at(&home_dir()?)
+/// What the installed node's service says to every account of the machine: `None` without a service,
+/// `Some(None)` when it follows nobody, and otherwise the id of its primary, which is empty when that
+/// cannot be told.
+pub type ServiceSays = Option<Option<String>>;
+
+/// What this machine is to the programs that run on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnRole {
+    /// Whether it is a node: this account has its id ([`is_node`]), or a node's service is installed.
+    pub is_node: bool,
+    /// The id of the primary it follows, when it is a node of a cluster; empty when that cannot be
+    /// told. Every client on it then uses that primary and not this machine's own services
+    /// (specs/DREAMFERENCE_FRONTDOOR.md §1).
+    pub primary: Option<String>,
 }
 
-/// [`own_primary`] for the account whose home is `home`. A node without Python (macOS, Windows)
+/// This machine's [`OwnRole`]. Both parts come from one question to the service.
+pub fn own_role() -> OwnRole {
+    own_role_beside(is_node(), home_dir().as_deref(), service_says)
+}
+
+static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> ServiceSays> = std::sync::OnceLock::new();
+
+/// Gives this program the way to ask whom the installed node's service follows. That service of a Mac
+/// or Windows node has an account of its own and keeps the pin itself, so no person's home has it. What
+/// it says is read by a crate that is too large for this one (`ragon_supervisor::followed_primary`).
+pub fn set_service_primary(ask: fn() -> ServiceSays) {
+    let _ = SERVICE_PRIMARY.set(ask);
+}
+
+/// What the installed node's service says; `None` also in a program that cannot ask it.
+pub fn service_says() -> ServiceSays {
+    SERVICE_PRIMARY.get().and_then(|ask| ask())
+}
+
+/// Whether this program can ask the node's service ([`set_service_primary`]).
+pub fn asks_service() -> bool {
+    SERVICE_PRIMARY.get().is_some()
+}
+
+/// [`own_role`] for the account whose home is `home`, which has this machine's id or not (`is_node`),
+/// on a machine whose installed `service` says whom it follows. A machine with such a service is a
+/// node, also for an account that cannot see its id: a Mac keeps that in the service's home.
+pub fn own_role_beside(
+    is_node: bool,
+    home: Option<&Path>,
+    service: impl FnOnce() -> ServiceSays,
+) -> OwnRole {
+    let own = home.and_then(own_primary_at);
+    if own.as_ref().is_some_and(|id| !id.is_empty()) {
+        return OwnRole {
+            is_node,
+            primary: own,
+        };
+    }
+    match service() {
+        None => OwnRole {
+            is_node,
+            primary: own,
+        },
+        Some(follows) => OwnRole {
+            is_node: true,
+            primary: follows.or(own),
+        },
+    }
+}
+
+/// The primary that the account whose home is `home` knows of. A node without Python (macOS, Windows)
 /// keeps its primary only with the key it pinned at pairing. The id is empty when that pin is there
 /// but names nobody ([`announced_primary`]): it follows a primary then, though not which.
 pub fn own_primary_at(home: &Path) -> Option<String> {
@@ -591,8 +653,8 @@ pub fn remembered_at(path: &Path) -> Option<Node> {
 /// What a program that is not the launcher should use for a service that defaults to loopback:
 /// in a session, the node that session went to ([`SESSION_ENV`]), or `None` when that is this
 /// machine. Elsewhere `None` on a node that follows no primary, or on a client that remembers no node
-/// (loopback, as before the split), its cluster's primary on any other node once `ragon` has
-/// remembered it, and the remembered node otherwise. A node is used as [`reachable`] says.
+/// (loopback, as before the split), its cluster's primary on any other node, which leads nowhere and
+/// says so until `ragon` has remembered it, and the remembered node otherwise. A node is used as [`reachable`] says.
 pub fn remote_node() -> Option<Node> {
     remote_node_beside(remembered())
 }
@@ -600,11 +662,12 @@ pub fn remote_node() -> Option<Node> {
 /// [`remote_node`] for a program that keeps its own Ragon home: `remembered` is the node noted
 /// there ([`remembered_at`]).
 pub fn remote_node_beside(remembered: Option<Node>) -> Option<Node> {
+    let own = own_role();
     let node = node_beside(
         std::env::var(PIN_ENV).ok().as_deref(),
         std::env::var(SESSION_ENV).ok().as_deref(),
-        is_node(),
-        own_primary().as_deref(),
+        own.is_node,
+        own.primary.as_deref(),
         remembered,
         follows,
     )?;
@@ -630,18 +693,40 @@ fn node_beside(
         return Some(nowhere(
             String::new(),
             format!(
-                "primary, not known here: the file that names it is damaged or cannot be read; pair this machine again, or name the primary in {PIN_ENV}"
+                "primary, not known here: the file that names it is missing, damaged or cannot be read; restart the node's service, pair this machine again, or name the primary in {PIN_ENV}"
             ),
         ));
     }
+    let seen = [session_node_from(session), remembered.clone()];
     let (is_node, remembered) = as_client(is_node, primary, remembered);
     let known = session_node_from(session).or_else(|| remembered.clone());
-    let node = remote_node_in_session(pin, is_node, session, remembered)?;
+    let Some(node) = remote_node_in_session(pin, is_node, session, remembered) else {
+        // Its primary is named and nothing here says where that is: loopback would be this machine.
+        let id = primary.filter(|id| !id.is_empty() && session != Some(SESSION_OWN))?;
+        let short = short_node_id(id);
+        let name = format!(
+            "primary {short}, not known here yet: this machine is a node of its cluster; start ragon once, or name the primary in {PIN_ENV}"
+        );
+        return Some(nowhere(id.to_string(), name));
+    };
     Some(if named {
-        its_primary(node, known, follows)
+        its_primary(with_overlay_name(node, seen), known, follows)
     } else {
         node
     })
+}
+
+/// A pinned `node` that is named by the overlay name of one `seen` before knows that name for one:
+/// nothing is asked of it before it proved itself ([`follows`]). Its address stays as it was typed.
+fn with_overlay_name(node: Node, seen: [Option<Node>; 2]) -> Node {
+    let its_own = |seen: &Node| !seen.remote.is_empty() && same_host(&seen.remote, &node.address);
+    match seen.into_iter().flatten().find(its_own) {
+        Some(seen) if node.remote.is_empty() => Node {
+            remote: seen.remote,
+            ..node
+        },
+        _ => node,
+    }
 }
 
 /// The machine a pinned `node` stands for, as in the launcher: a node of a cluster, which
@@ -2308,20 +2393,75 @@ mod tests {
         assert!(!is_overlay_name("", Some(&Node::default())), "it has none");
     }
 
+    /// Tracker #1927: named by [`PIN_ENV`], as for the same saved name.
+    #[test]
+    fn a_machine_named_by_a_remembered_overlay_name_is_known_by_it_before_it_is_asked() {
+        let node = |id: &str, remote: &str| Node {
+            node: id.to_string(),
+            address: "192.0.2.7".to_string(),
+            remote: remote.to_string(),
+            ..node()
+        };
+        let remembered = node("7c1e0c7a-aaaa", "box.vpn.example");
+        let session = node("0c7a7c1e-bbbb", "desk.vpn.example").render_line();
+        // Whether it counts as this machine's primary or not, and also in a session that went elsewhere.
+        for primary in [None, Some("7c1e0c7a-aaaa"), Some("0c7a7c1e-bbbb"), Some("")] {
+            for (pin, session) in [
+                ("box.vpn.example", None),
+                ("Box.VPN.example.", None),
+                ("box.vpn.example", Some(session.as_str())),
+                ("desk.vpn.example", Some(session.as_str())),
+                ("box.vpn.example", Some(SESSION_OWN)),
+            ] {
+                let mut asked = None;
+                let used = node_beside(Some(pin), session, true, primary, Some(remembered.clone()), |node| {
+                    asked = Some(is_overlay_name(&node.address, Some(node)));
+                    None
+                });
+                assert_eq!(asked, Some(true), "{pin} {primary:?} {session:?}");
+                assert_eq!(used.unwrap().address, pin, "as it was typed");
+            }
+        }
+        // Any other name is asked as before.
+        node_beside(Some("other.example"), None, false, None, Some(remembered), |node| {
+            assert!(node.remote.is_empty() && !is_overlay_name(&node.address, Some(node)));
+            None
+        });
+    }
+
     #[test]
     fn a_machine_says_which_primary_it_follows() {
         let answer =
             |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
-        let serve = |answer: String| {
+        let serve_with = |answer: String, spawn_delay: Duration, chunk: usize| {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let model_port = listener.local_addr().unwrap().port();
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(0);
             let served = std::thread::spawn(move || {
+                if !spawn_delay.is_zero() {
+                    std::thread::sleep(spawn_delay);
+                }
+                ready_tx.send(()).unwrap();
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0u8; 1024];
-                let read = stream.read(&mut request).unwrap();
+                let _ = stream.set_read_timeout(Some(WHO_WAIT));
+                let mut request = Vec::new();
+                let mut part = vec![0u8; chunk];
+                loop {
+                    let read = stream.read(&mut part).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&part[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
                 stream.write_all(answer.as_bytes()).unwrap();
-                String::from_utf8_lossy(&request[..read]).to_string()
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.read(&mut [0u8; 64]);
+                String::from_utf8_lossy(&request).to_string()
             });
+            ready_rx.recv().unwrap();
             let at = Node {
                 address: "127.0.0.1".to_string(),
                 model_port,
@@ -2336,10 +2476,21 @@ mod tests {
             );
             said
         };
+        let serve = |answer: String| serve_with(answer, Duration::ZERO, 1024);
         let member = answer(
             r#"{"node_id": "b", "primary_id": null, "accounts": false, "follows": "11111111-aaaa"}"#,
         );
-        assert_eq!(serve(member).as_deref(), Some("11111111-aaaa"));
+        assert_eq!(serve(member.clone()).as_deref(), Some("11111111-aaaa"));
+        assert_eq!(
+            serve_with(member.clone(), Duration::ZERO, 32).as_deref(),
+            Some("11111111-aaaa"),
+            "segmented request read must not reset the answer on Windows"
+        );
+        assert_eq!(
+            serve_with(member, WHO_WAIT + Duration::from_millis(200), 1024).as_deref(),
+            Some("11111111-aaaa"),
+            "slow OS thread startup before accept must not eat WHO_WAIT"
+        );
         // A node older than `follows`: its accounts are another machine's.
         let older = answer(r#"{"node_id": "b", "primary_id": "11111111-aaaa"}"#);
         assert_eq!(serve(older).as_deref(), Some("11111111-aaaa"));
@@ -2378,6 +2529,37 @@ mod tests {
             ..node()
         };
         assert_eq!(as_client(true, Some(""), Some(by_address)), (false, None));
+    }
+
+    /// Tracker #1822: the launcher refuses here with the primary's id, and so does what runs without it.
+    #[test]
+    fn a_named_primary_that_is_not_remembered_leads_nowhere_and_is_named() {
+        let id = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b002";
+        let beside = |pin, session, primary, remembered| {
+            node_beside(pin, session, true, primary, remembered, |_| None)
+        };
+        // Nothing is remembered, or a machine that is not the primary.
+        for remembered in [None, Some(node())] {
+            for session in [None, Some(""), Some("not a node")] {
+                let nowhere = beside(None, session, Some(id), remembered.clone());
+                let nowhere = nowhere.expect("never loopback");
+                assert!(nowhere.leads_nowhere(), "{nowhere:?}");
+                assert_eq!(nowhere.node, id);
+                assert!(nowhere.name.contains("primary node-7c1e0c7a"), "{nowhere:?}");
+                assert!(nowhere.search_url().unwrap().contains(".invalid:"));
+            }
+        }
+        // What was named for this command or this session stays.
+        let pinned = beside(Some("192.0.2.7"), None, Some(id), None).unwrap();
+        assert_eq!(pinned.address, "192.0.2.7");
+        let session = node().render_line();
+        assert_eq!(
+            beside(None, Some(&session), Some(id), None),
+            Some(node())
+        );
+        assert_eq!(beside(None, Some(SESSION_OWN), Some(id), None), None);
+        // A single machine, and the primary itself, follow nobody: their own server.
+        assert_eq!(beside(None, None, None, None), None);
     }
 
     /// Tracker #1742: search and the scheduler run without the launcher, which refuses here.
@@ -2644,6 +2826,54 @@ mod tests {
             ),
             "{unset}"
         );
+    }
+
+    #[test]
+    fn a_pin_of_ones_own_that_names_the_primary_is_enough_and_the_service_fills_every_gap() {
+        let home = std::env::temp_dir().join(format!("ragon-own-primary-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let settings = home.join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let beside = |service: Option<&str>| {
+            let role = own_role_beside(true, Some(&home), || Some(service.map(str::to_string)));
+            role.primary.unwrap_or("nobody".into())
+        };
+        for said in [None, Some(""), Some("theirs")] {
+            assert_eq!(beside(said), said.unwrap_or("nobody"));
+        }
+        std::fs::write(&settings, r#"{"primary": "mine"}"#).unwrap();
+        assert_eq!(beside(Some("theirs")), "mine");
+        let _ = std::fs::remove_dir_all(&home);
+        let theirs = own_role_beside(true, None, || Some(Some("theirs".into())));
+        assert_eq!(theirs.primary.as_deref(), Some("theirs"));
+    }
+
+    /// Tracker #2004: a second login of a Mac node, whose id is in the home of the service.
+    #[test]
+    fn a_machine_with_a_nodes_service_is_a_node_for_an_account_without_its_id() {
+        let role = |is_node, service: ServiceSays| {
+            let role = own_role_beside(is_node, None, || service);
+            (role.is_node, role.primary)
+        };
+        let leads = |(is_node, primary): (bool, Option<String>)| {
+            let remembered = Node {
+                node: "another".into(),
+                address: "192.0.2.3".into(),
+                ..Node::default()
+            };
+            node_beside(None, None, is_node, primary.as_deref(), Some(remembered), |_| None)
+                .map(|node| node.address)
+        };
+        assert_eq!(role(false, None), (false, None), "a client");
+        assert_eq!(leads(role(false, None)).as_deref(), Some("192.0.2.3"));
+        assert_eq!(role(true, None), (true, None), "a node without a service");
+        assert_eq!(role(false, Some(None)), (true, None), "it follows nobody");
+        assert_eq!(leads(role(false, Some(None))), None, "its own server");
+        for id in ["", "theirs"] {
+            let paired = role(false, Some(Some(id.into())));
+            assert_eq!(paired, (true, Some(id.to_string())));
+            assert_eq!(leads(paired).as_deref(), Some("primary-not-known.invalid"));
+        }
     }
 
     #[test]

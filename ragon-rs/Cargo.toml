@@ -160,7 +160,7 @@ ragon-signal = { path = "signal" }
 
 # The primary's watchdog (src/uninstall.rs removes it). As a dependency it is a member of the build,
 # which makes its program `ragon-primary-watchdog` too.
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 ragon-primary-watchdog = { path = "watchdog" }
 
 # Windows: whether the process that wrote an air-gap seal is still running (src/airgapped.rs), and

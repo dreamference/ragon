@@ -2088,5 +2088,22 @@
   "admin.nodes.tableText.userCapNone": "Số phiên tối đa một người dùng có thể chạy cùng lúc, tính trên tất cả các nút. Để trống: không giới hạn, vì cụm không có nút nào.",
   "admin.nodes.tableText.saved": "Đã lưu.",
   "admin.nodes.tableText.notSaved": "Thay đổi chưa được lưu.",
-  "admin.nodes.tableText.secretsLeft": "{node} đã bị gỡ, nhưng các bí mật của cụm vẫn còn trên đó. Hãy bật và kết nối nút để nút chính có thể xóa chúng."
+  "admin.nodes.tableText.secretsLeft": "{node} đã bị gỡ, nhưng chưa xác nhận rằng nó đã xóa các bí mật của cụm. Hãy bật và kết nối nút để nút chính có thể yêu cầu lại.",
+  "admin.shell.catalogueText.fields.installed": "Phiên bản đã cài đặt",
+  "admin.shell.catalogueText.fields.previous": "Phiên bản trước",
+  "admin.updates.updatesText.offer": "{node} đang chạy {installed}. Nút giữ lại {previous} và có thể quay về phiên bản đó.",
+  "admin.updates.updatesText.button": "Khôi phục",
+  "admin.updates.updatesText.effect": "{node} quay về từ {installed} sang {previous}.",
+  "admin.updates.updatesText.stops": "Sẽ dừng: {services}.",
+  "admin.updates.updatesText.stopsNothing": "Không có dịch vụ nào dừng.",
+  "admin.updates.updatesText.modelLoads": "Mô hình được tải lại. Cho đến lúc đó, nút không trả lời.",
+  "admin.updates.updatesText.dataStays": "Dữ liệu và tài khoản của bạn không bị khôi phục về trước.",
+  "admin.updates.updatesText.command": "Để quay về, hãy nhập lệnh này trong cửa sổ dòng lệnh trên {node}. Lệnh sẽ hỏi trước khi thay đổi bất cứ điều gì.",
+  "admin.updates.updatesText.noPrevious": "Nút này chưa giữ phiên bản trước nào. Lần cập nhật tiếp theo sẽ giữ lại phiên bản bị thay thế.",
+  "admin.updates.updatesText.unfinished": "Một bản cập nhật hoặc lần khôi phục của nút này chưa hoàn tất.",
+  "admin.updates.updatesText.unknown": "Nút này không thể cho biết nó giữ những phiên bản nào.",
+  "admin.updates.updatesText.stale": "Các phiên bản trên nút này đã thay đổi. Chưa khôi phục gì cả. Hãy kiểm tra hai phiên bản rồi thử lại.",
+  "admin.updates.updatesText.disabled": "Tính năng khôi phục bản cập nhật đã bị tắt trên nút này. Không có gì thay đổi.",
+  "admin.updates.updatesText.conflict": "Một bản cập nhật hoặc lần khôi phục của nút này chưa hoàn tất. Không có gì thay đổi.",
+  "admin.updates.updatesText.failed": "Việc khôi phục chưa bắt đầu."
 }

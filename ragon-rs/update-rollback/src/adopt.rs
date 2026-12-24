@@ -214,6 +214,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             files::remove_tree(&self.layout.state.join("saved"))?;
             files::forget(&self.layout.reserve())?;
             files::forget(&self.layout.open_report())?;
+            files::forget(&self.layout.answer())?;
             files::forget(&self.layout.record())
         });
         if let Err(error) = undone {
@@ -222,6 +223,11 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             );
             self.host.alert(&message);
             return Err(message);
+        }
+        if let Err(error) = self.host.left() {
+            self.host.alert(&format!(
+                "the set-up of update rollback is undone, but not for every container: {error}. The next start of Docker tries again"
+            ));
         }
         Ok(Outcome::Returned(why.into()))
     }

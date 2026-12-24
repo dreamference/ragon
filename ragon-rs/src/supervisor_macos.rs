@@ -26,6 +26,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         };
         let proj = std::env::var(crate::mac_engine::PROJ_ENV).ok();
         let mode = std::env::var(crate::mac_engine::MODE_ENV).ok();
+        let typed = args;
         let args = match crate::mac_engine::with_engine(
             args,
             crate::mac_engine::memory_gb,
@@ -45,12 +46,16 @@ pub fn run_cli(args: &[String]) -> i32 {
                 return 2;
             }
         };
-        match ragon_supervisor::cli::parse(&args) {
+        // A command the supervisor names repeats what was typed, not the engine added above.
+        match crate::mac_engine::options(typed, &args, proj.as_deref(), mode.as_deref()) {
             Ok(opts) if opts.command == "run" => {
-                ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(&opts))
+                // Making the hooks opens the pairing socket anew, also under a daemon that runs.
+                ragon_supervisor::cli::serve_if_allowed(&opts, || {
+                    ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(&opts))
+                })
             }
             Ok(opts) => {
-                let serve = || ragon_supervisor::cli::run(&args);
+                let serve = || ragon_supervisor::cli::run_parsed(&opts);
                 and_the_web_servers(&opts.command, serve, ragon_web_server::old_servers::restart_replaced, &mut std::io::stdout())
             }
             Err(_) => ragon_supervisor::cli::run(&args),

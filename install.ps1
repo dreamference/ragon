@@ -607,7 +607,7 @@ function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Cont
         return "first"
     }
     if (-not (Test-Path -LiteralPath $Record)) {
-        & $Control.Tell "Not paired yet: the primary reaches this PC over SSH (Windows OpenSSH Server), which was not set up. To go on, run this install again at this PC and allow the SSH change."
+        & $Control.Tell "Not paired yet: the primary reaches this PC over SSH (Windows OpenSSH Server), which was not set up. To go on, remove the node with install.ps1 -Role node -Uninstall (weights and data are kept), then run this install again at this PC and allow the SSH change."
         return "join"
     }
     $Line = "cmd /k ragon node request --switched-on"
@@ -1791,6 +1791,15 @@ try {
         }
         $Problems = Test-NodeHost $Build $Arch $Elevated
         if ($Problems.Count -gt 0) { Fail ("not a node host: " + ($Problems -join " ") + " Nothing was changed.") }
+        # An install that was stopped after "Add to my cluster" goes on with it. With the SSH consent
+        # recorded the node itself is complete, and only the pairing is missing. This comes before the
+        # preflight, which refuses a node that is installed.
+        $NodeWaits = @($NodePaths.Current, $NodePaths.SshConsent, $NodeJoinFile | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0
+        if ($NodeWaits -and (Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile $true) -eq "join") {
+            Save-NodeInstallKind $NodeKindFile (Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl $NodeJoinFile)
+            Say "The node was installed before and stays as it is."
+            return
+        }
         # Before install payloads are downloaded or the client is touched.
         # The installing administrator, and the node's own accounts when they exist (a kept state folder
         # holds the job queue and the node id they wrote).
@@ -1799,18 +1808,11 @@ try {
         $Problems = @(Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso)
         if ($Problems.Count -gt 0) { Fail ("the node cannot be installed: " + ($Problems -join " ") + " Nothing was changed.") }
 
-        # An install that was stopped after "Add to my cluster" goes on with it. With the SSH consent
-        # recorded the node itself is complete, and only the pairing is missing.
         $NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile (Test-Path -LiteralPath $NodePaths.Record)
-        if ($NodeKind -eq "join" -and (Test-Path -LiteralPath $NodePaths.SshConsent)) {
-            Save-NodeInstallKind $NodeKindFile (Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl $NodeJoinFile)
-            Say "The node was installed before and stays as it is."
-            return
-        }
     }
 
     $Required = @("ragon", "codex-code-mode-host")
-    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "codex-windows-sandbox-setup", "codex-command-runner")
+    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "ragon-primary-watchdog", "codex-windows-sandbox-setup", "codex-command-runner")
     $SumsName = "ragon-$Target.sha256sums"
     foreach ($Name in $Required) {
         if (-not $Assets.ContainsKey("$Name-$Target.gz")) { Fail "release $Tag carries no $Name for $Target." }

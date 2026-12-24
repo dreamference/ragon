@@ -56,11 +56,18 @@ esac
     "launchctl": r"""echo "launchctl $*" >> "$HOME/launchctl.log"
 [ "$1 $2" = "print-disabled system" ] && echo '"com.openssh.sshd" => enabled'
 exit 0""",
-    # flock(1) on the open descriptor is the same kernel lock as the Mac's `lockf -s -t 0 FD`.
-    "lockf": r"""
-[ -x /usr/bin/lockf ] && exec /usr/bin/lockf "$@"
+    # The installer owns the descriptor. Use the same flock operation as the competing test.
+    "lockf": f"""
 [ "$1 $2 $3" = "-s -t 0" ] || exit 64
-PATH=/usr/bin:/bin exec flock -n "$4"
+exec {shlex.quote(sys.executable)} -c '
+import fcntl
+import sys
+
+try:
+    fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+' "$4"
 """,
     "xcode-select": r'[ -n "$FAKE_NO_CLT" ] && exit 2; echo /Library/Developer/CommandLineTools',
     "pmset": r"""echo "Now drawing from 'AC Power'" """,
@@ -777,6 +784,15 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     assert home == root
     supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text(encoding="utf-8")
     assert 'self.home.join(".config/dreamference/node-id")' in supervisor
+
+
+def test_a_manual_run_opens_the_pairing_socket_only_once_it_is_allowed():
+    """A refused `sudo ragon server run` leaves the running daemon's socket alone (tracker #2002)."""
+    supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text(encoding="utf-8")
+    makes_the_hooks = "mac::MacNode::new(&opts)"
+    assert supervisor.count(makes_the_hooks) == 1
+    allowed = r"serve_if_allowed\(&opts, \|\| \{\s*ragon_supervisor::cli::run_with\(&args, &mut "
+    assert re.search(allowed + re.escape(makes_the_hooks), supervisor)
 
 
 def test_no_advertise_writes_no_node_id(tmp_path, release_server):

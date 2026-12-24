@@ -822,7 +822,8 @@ fn project_v1_operation(
     };
     let effective_action = record.get("action").and_then(Value::as_str).unwrap_or(action);
     let cancellable = !matches!(mapped_state, "cancelled" | "succeeded" | "failed")
-        && !jobs::NO_CANCEL.contains(&effective_action);
+        && !jobs::NO_CANCEL.contains(&effective_action)
+        && record.get("cancellable") != Some(&Value::Bool(false));
     let started_at = record
         .get("startedAt")
         .or_else(|| record.get("started"))
@@ -866,6 +867,15 @@ fn project_v1_operation(
         // has its answer: the steps and the manual commands are what the admin needs next.
         let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("").to_owned();
         json!({ "summary": summary, "changed": false, "move": answer })
+    } else if mapped_state == "failed"
+        && effective_action == "update.rollback"
+        && let Some(raw) = record.get("result")
+        && let Some(changed) = raw.pointer("/fields/changed").and_then(Value::as_bool)
+    {
+        // A rollback can fail its health check and still leave the other version installed.
+        let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("");
+        let summary = ask_actions::screen(summary).unwrap_or_default();
+        json!({ "summary": summary, "changed": changed })
     } else {
         Value::Null
     };
@@ -3253,7 +3263,7 @@ async fn run(
                 && own_origin(server, headers)
                 && parts.keys.allows(key, &caller.user_id, &caller.key_hash, &action)
         };
-        if !permitted {
+        if !permitted || catalogue.refuses_keys(&action, &inputs) {
             return refuse_with_selected(selected_owned.as_deref(), StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
         }
     }

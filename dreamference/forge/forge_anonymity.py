@@ -377,7 +377,8 @@ class ForgeAnonymity:
         """
         if not tips:
             return ""
-        revisions = [*tips, "--not", *known]
+        # `^commit`, not `--not`: git before 2.42 takes no option on its standard input.
+        revisions = [*tips, *(f"^{commit}" for commit in known)]
         meta = subprocess.run(
             [
                 "git",

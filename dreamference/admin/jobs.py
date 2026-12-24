@@ -75,6 +75,9 @@ NO_CANCEL_ACTIONS: Final[frozenset[str]] = frozenset(
     {"forge.restore", "node.user.import", "node.migrate", "fleet.import", "backup.restore"}
 )
 
+# `ragon-rescue` does it, outside the job's unit.
+ROLLBACK: Final[str] = "update.rollback"
+
 STATE_QUEUED: Final[str] = "queued"
 STATE_RUNNING: Final[str] = "running"
 STATE_DONE: Final[str] = "done"
@@ -1995,16 +1998,27 @@ class AdminJobs:
     def interrupt(cls, job_id: str) -> dict[str, Any] | None:
         """Marks an open job whose unit is gone `interrupted`, read again under the lock.
 
+        A rollback goes on without its job, so such a job stays open until its answer is there or late.
+
         Args:
             job_id: The job's id.
 
         Returns:
             Optional[Dict[str, Any]]: The record as it now stands.
         """
+        known = cls.read(job_id)
+        goes_on = known is not None and cls._goes_on_alone(known)
+        late = cls._late_end(known) if known is not None and goes_on else None
+        if goes_on and late is None:
+            return known
 
         def change(record: dict[str, Any]) -> bool:
             if not cls.is_stale(record):
                 return False
+            if late is not None:
+                state = STATE_DONE if late["ok"] else STATE_FAILED
+                record.update(state=state, ended=cls.stamp(), result=late)
+                return True
             record.update(
                 state=STATE_INTERRUPTED,
                 ended=cls.stamp(),
@@ -2016,6 +2030,30 @@ class AdminJobs:
         if record and record.get("state") == STATE_INTERRUPTED:
             cls.forget_secrets(job_id)
         return record
+
+    @staticmethod
+    def _names_kept_version(action: object, inputs: object) -> bool:
+        return action == ROLLBACK and isinstance(inputs, Mapping) and bool(inputs.get("previous"))
+
+    @classmethod
+    def may_cancel(cls, action: str, inputs: object) -> bool:
+        """Whether stopping the job stops the action; `ragon-rescue` goes on without the job."""
+        return action not in NO_CANCEL_ACTIONS and not cls._names_kept_version(action, inputs)
+
+    @classmethod
+    def _goes_on_alone(cls, record: Mapping[str, Any]) -> bool:
+        """Whether the job asked `ragon-rescue` for a kept version; one that never ran asked nobody."""
+        named = cls._names_kept_version(record.get("action"), record.get("inputs"))
+        return record.get("state") == STATE_RUNNING and named
+
+    @classmethod
+    def _late_end(cls, record: Mapping[str, Any]) -> dict[str, Any] | None:
+        from dreamference.admin.update_generations import UpdateGenerations
+
+        started = cls.parse_time(record.get("started"))
+        # Without a start there is no limit to wait for.
+        age = (cls.now() - started).total_seconds() if started is not None else float("inf")
+        return UpdateGenerations.late_end(record, age)
 
     @classmethod
     def mark_interrupted(cls) -> list[str]:

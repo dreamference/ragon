@@ -77,6 +77,8 @@ def rows(catalogue: dict) -> list[dict]:
         for rule in entry.get("when", []):
             risk = rule.get("risk", entry["risk"])
             need = _requirement(action, entry, risk, entry["long"] or rule.get("long", False))
+            if rule.get("keyRefused"):
+                need["scope"] = None
             if need != base:  # a rule may raise the class, or only turn a read into a job
                 raised.append(
                     {**{k: rule[k] for k in ("field", "equals", "present") if k in rule}, **need}

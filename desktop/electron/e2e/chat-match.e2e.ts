@@ -41,6 +41,21 @@ async function open() {
 
 const last = (page: Page) => page.locator(".turn").last();
 
+test("First steps is a white card at the end of the sidebar, 13 px title and 12 px count (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    const card = page.locator(".first-steps");
+    await card.waitFor();
+    const look = await card.evaluate((element) => {
+      const style = (node: Element) => getComputedStyle(node);
+      const title = style(element.querySelector("header strong")!);
+      return { radius: style(element).borderTopLeftRadius, line: style(element).borderTopWidth, shadow: style(element).boxShadow !== "none", title: `${title.fontSize} ${title.fontWeight}`, count: style(element.querySelector("header span")!).fontSize, bar: Boolean(element.querySelector(".meter")) };
+    });
+    expect(look).toEqual({ radius: "20px", line: "0px", shadow: true, title: "13px 500", count: "12px", bar: true });
+    const [box, side] = [(await card.boundingBox())!, (await page.locator(".sidebar-body").boundingBox())!];
+    expect(Math.abs((box.x - side.x) - (side.x + side.width - box.x - box.width)), "as far from the left as from the right").toBeLessThanOrEqual(1);
+  } finally { await close(); }
+});
 test("R24: a step's commands are one folded row; under the reply Copy and Fork from here come before the time", async () => {
   const { page, shoot, close } = await open();
   try {
