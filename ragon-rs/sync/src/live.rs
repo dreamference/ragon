@@ -652,6 +652,22 @@ mod tests {
         Connection::incoming(&shared, small.clone(), &events);
         assert_eq!(incoming.try_recv().unwrap(), ("t1".to_string(), small));
 
+        // Of the warnings only why Ragon stopped the turn, and only with its thread.
+        let warning = |thread: Value, message: Value| json!({ "method": "warning", "params": { "threadId": thread, "message": message } });
+        let reason = json!("The turn was stopped: box sent nothing for 15 minutes. When it is back: ragon resume t1");
+        for other in [
+            warning(json!("t1"), json!("Waiting for box: nothing received for 30 seconds.")),
+            warning(json!("t1"), json!("Skill descriptions were shortened")),
+            warning(json!("t1"), Value::Null),
+            warning(Value::Null, reason.clone()),
+        ] {
+            Connection::incoming(&shared, other, &events);
+        }
+        assert!(incoming.try_recv().is_err());
+        let stopped = warning(json!("t1"), reason);
+        Connection::incoming(&shared, stopped.clone(), &events);
+        assert_eq!(incoming.try_recv().ok(), Some(("t1".to_string(), stopped)));
+
         // A message that is neither a request nor a notification changes nothing.
         Connection::incoming(&shared, json!({ "params": { "threadId": "t1" } }), &events);
         assert!(incoming.try_recv().is_err());
