@@ -286,6 +286,36 @@ async fn guild_registration_and_dispatch_follow_the_channel_allow_list() {
     assert!(rx.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn discord_server_interactions_gate_stop_and_approvals_to_allowed_channels() {
+    let dir = scratch("guild-buttons");
+    let (calls, api) = stand_in().await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut events = Events::new(api, dir.clone(), tx, None).with_groups(Some(BOT.into()), APP);
+    let other = "5550002";
+    let chat = format!("discord:{CHANNEL}");
+    Groups::apply(&dir, &Change::Allow { chat: &chat, name: "Allowed channel" }).unwrap();
+    events.handle("GUILD_CREATE", &json!({"id":GUILD,"channels":[{"id":CHANNEL},{"id":other}]})).await;
+    let press = |channel: &str, button: &str| json!({"id":"32","token":"callback","type":3,"context":0,"guild_id":GUILD,
+        "channel_id":channel,"member":{"user":{"id":"42"}},"data":{"custom_id":button}});
+    let registered = calls.lock().unwrap().len();
+    for button in ["a:ab12:0", "stop"] {
+        events.handle("INTERACTION_CREATE", &press(other, button)).await;
+    }
+    assert!(rx.try_recv().is_err(), "a button outside the allowed channels reaches nobody");
+    assert_eq!(calls.lock().unwrap().len(), registered, "and it is not acknowledged");
+    events.handle("INTERACTION_CREATE", &press(CHANNEL, "a:ab12:0")).await;
+    assert_eq!(rx.try_recv().unwrap(), Inbound::GroupAnswer { chat: chat.clone(), sender: "42".into(), approval: "ab12".into(), choice: 0 });
+    events.handle("INTERACTION_CREATE", &press(CHANNEL, "stop")).await;
+    assert!(matches!(rx.try_recv(), Ok(Inbound::GroupStop { chat: key, sender }) if key == chat && sender == "42"));
+    // The allow list is read at each press: a channel taken off it has no working buttons left.
+    Groups::apply(&dir, &Change::Disallow { chat: &chat }).unwrap();
+    for button in ["a:ab12:0", "stop"] {
+        events.handle("INTERACTION_CREATE", &press(CHANNEL, button)).await;
+    }
+    assert!(rx.try_recv().is_err());
+}
+
 #[test]
 fn the_gateway_asks_for_server_messages_but_never_the_message_content_intent() {
     assert_eq!(discord_gateway::INTENTS_WITH_GUILD_MESSAGES & (1 << 9), 1 << 9);
