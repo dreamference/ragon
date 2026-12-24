@@ -6,7 +6,8 @@ for the name `localhost` and its VPN name the model port's. Usage: closed_model_
 
 The test changes the door while it runs by making a file in its home: `door-off`, and nothing
 answers there any more; `intercepted`, and every name is shown the certificate of a stranger, whom
-this computer's system store trusts, before the same answers.
+this computer's system store trusts, before the same answers; `former`, and a former primary of the
+same cluster, with the certificate it still holds, answers as the primary at every name and port.
 """
 
 import http.client
@@ -23,6 +24,7 @@ from pathlib import Path
 INFO = b'{"node_id":"fixture-id","primary_id":"fixture-id","node_name":"fixture","accounts":true}'
 MODELS = b'{"data":[{"id":"stub","max_model_len":4096}]}'
 VPN = "ragon-fixture-id.netbird.selfhosted"
+PRIMARY = "ragon-primary"
 PUBLIC = {"/ragon/v1/info", "/ragon/v1/ca.pem", "/ragon/v1/machine-ca.pem", "/v1/models", "/health", "/ragon-gate"}
 
 
@@ -36,8 +38,9 @@ def authority(name):
             "-addext", "basicConstraints=critical,CA:TRUE")
 
 
-def certificate(signer, name, *hosts):
-    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={name}",
+def certificate(signer, name, *hosts, role=None):
+    subject = f"/O={role}/CN={name}" if role else f"/CN={name}"
+    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", subject,
             "-keyout", f"{name}.key", "-out", f"{name}.csr")
     names = ",".join(f"DNS:{host}" for host in hosts)
     Path("extensions").write_text(f"subjectAltName={names}\nbasicConstraints=CA:FALSE\n")
@@ -51,22 +54,30 @@ def context(name):
     return tls
 
 
-def serve(tls, answers, asked, closes=False):
+def serve(tls, answers, asked, asked_of_former, closes=False):
     """Serves `answers` over `tls`; what it does not know is no route here.
 
-    With `closes` it hangs up on everybody while the file `door-off` is there.
+    With `closes` it hangs up on everybody while the file `door-off` is there. `asked_of_former` gets
+    what it was asked over TLS while the file `former` is there.
     """
 
     class Side(BaseHTTPRequestHandler):
         timeout = 10
 
         def do_GET(self):
-            asked.append((self.path, self.headers["Authorization"], True))
+            if Path("former").exists():
+                asked_of_former.append((self.command, self.path, self.headers["Authorization"]))
+            else:
+                asked.append((self.path, self.headers["Authorization"], True))
             status, body = answers.get(self.path, (404, b"{}"))
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"] or 0))
+            self.do_GET()
 
         def log_message(self, *args):
             pass
@@ -103,7 +114,9 @@ def fixture(case, command, directory):
     certificate("machine", "model", "fixture.local", "localhost", VPN)
     # With the machine's id, as the cluster's authority names it; another member has another id.
     member = "another-id" if case == "found-other-id" else "fixture-id"
-    certificate("cluster", "door", "fixture.local", "ragon.local", f"{member}.node.ragon.internal")
+    certificate("cluster", "door", "fixture.local", "ragon.local", f"{member}.node.ragon.internal",
+                role=PRIMARY if case == "former" else None)
+    certificate("cluster", "former-door", "fixture.local", "ragon.local", "another-id.node.ragon.internal", role=PRIMARY)
     # Another machine that says it is this one: all it cannot have is the model port's key.
     certificate("stranger", "claimed", "fixture.local", "localhost")
 
@@ -116,7 +129,7 @@ def fixture(case, command, directory):
             "/ragon-gate": (200, b'{"gate":"ragon","state":"%s"}' % (b"closed" if case == "benchmark" else b"open")),
         }
 
-    at_door, at_port = [], []
+    at_door, at_port, asked_of_former = [], [], []
     behind = {
         "stopped": dict.fromkeys(PUBLIC - {"/ragon/v1/ca.pem"}, (503, b'{"error":{"code":"model_down"}}')),
         "another-server": {},
@@ -130,13 +143,15 @@ def fixture(case, command, directory):
         door = context("claimed")
     else:
         door = context("door")
-        proof, stranger = context("model"), context("claimed")
+        proof, stranger, former = context("model"), context("claimed"), context("former-door")
 
         def shown(connection, name, _context):
             if Path("intercepted").exists():
                 connection.context = stranger
             elif name in ("localhost", VPN):
                 connection.context = proof
+            elif Path("former").exists():
+                connection.context = former
 
         door.sni_callback = shown
     Path("no-store").mkdir()
@@ -144,9 +159,11 @@ def fixture(case, command, directory):
     with socket.socket() as closed, socket.socket() as no_door:
         for held in (closed, no_door):
             held.bind(("127.0.0.1", 0))
-        door_port = no_door.getsockname()[1] if case == "no-door" else serve(door, behind, at_door, closes=True)
-        is_open = case in ("open-again", "door-off", "both-open", "both-impostor", "found-open")
-        port = serve(context("model"), answers("machine.pem"), at_port) if is_open else closed.getsockname()[1]
+        door_port = no_door.getsockname()[1] if case == "no-door" else serve(door, behind, at_door, asked_of_former, closes=True)
+        is_open = case in ("open-again", "door-off", "both-open", "both-impostor", "found-open", "former")
+        # A primary may show the cluster's certificate at its model port too.
+        shows = (door, answers("cluster.pem")) if case == "former" else (context("model"), answers("machine.pem"))
+        port = serve(*shows, at_port, asked_of_former) if is_open else closed.getsockname()[1]
         own = {name: os.environ[name] for name in ("RAGON_TEST_CASE_FILE",) if name in os.environ}
         env = dict(own, HOME=directory, CODEX_HOME=directory, PATH=os.defpath,
                    LD_PRELOAD=str(Path("network.so").resolve()), RAGON_TEST_DOOR_CASE=case,
@@ -155,8 +172,13 @@ def fixture(case, command, directory):
         subprocess.run(command, env=env, check=True, timeout=120)
     # Nothing but public documents is asked here and never with a key; nor without TLS, but for the
     # list of models at an open model port, which the search asks for before it knows of a gate.
+    # What the former primary may be asked is who it is and its authority, before it proved anything.
+    for method, path, key in asked_of_former:
+        assert method == "GET" and path in ("/ragon/v1/info", "/ragon/v1/ca.pem") and key is None, ("former primary", method, path)
     for port, asked in (("door", at_door), ("model port", at_port)):
         for path, key, tls in asked:
+            if case == "former" and tls:
+                continue
             assert path in PUBLIC and key is None, (port, path, "with a key" if key else "")
             assert tls or (port, path) == ("model port", "/v1/models"), (port, path, "without TLS")
 
