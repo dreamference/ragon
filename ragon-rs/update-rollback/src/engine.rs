@@ -268,24 +268,44 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .filter(|kept| kept["job"] == job);
         if let Some(kept) = kept {
-            return serde_json::json!({ "ended": true, "done": kept["done"], "line": kept["line"] });
+            return serde_json::json!({
+                "ended": true,
+                "done": kept["done"],
+                "changed": kept["changed"],
+                "line": kept["line"],
+            });
         }
         let ended = Record::read(self.layout)
             .ok()
             .flatten()
             .filter(|record| record.asked_by == by_job(job))
             .and_then(ended);
-        match ended.map(told) {
-            Some((line, code)) => {
-                serde_json::json!({ "ended": true, "done": code == 0, "line": line })
-            }
-            None => serde_json::json!({ "ended": false }),
+        let Some(result) = ended else {
+            return serde_json::json!({ "ended": false });
+        };
+        let changed = self.changed(job, &result);
+        let (line, code) = told(result);
+        serde_json::json!({ "ended": true, "done": code == 0, "changed": changed, "line": line })
+    }
+
+    /// Whether the rollback of this job installed the other version, healthy or not. `None` when it is not
+    /// known: the job's own rollback stopped halfway, or the record cannot be read.
+    fn changed(&self, job: &str, result: &Result<Outcome>) -> Option<bool> {
+        if let Ok(outcome) = result {
+            return Some(matches!(outcome, Outcome::Done | Outcome::Unhealthy(_)));
         }
+        let record = Record::read(self.layout).ok()?;
+        let halfway =
+            record.is_some_and(|it| it.asked_by == by_job(job) && it.state != State::Stable);
+        (!halfway).then_some(false)
     }
 
     /// Kept until the next Admin job asks: a refusal leaves no trace in the record.
-    pub(crate) fn keep_answer(&mut self, job: &str, done: bool, line: &str) -> Result<()> {
-        let kept = serde_json::json!({ "job": job, "done": done, "line": line });
+    pub(crate) fn keep_answer(&mut self, job: &str, result: &Result<Outcome>) -> Result<()> {
+        let changed = self.changed(job, result);
+        let (line, code) = told(result.clone());
+        let kept =
+            serde_json::json!({ "job": job, "done": code == 0, "changed": changed, "line": line });
         let path = self.layout.answer();
         files::with_room(&self.layout.reserve(), || {
             files::atomic_write(&path, kept.to_string().as_bytes())
