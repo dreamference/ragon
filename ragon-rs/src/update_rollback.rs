@@ -495,6 +495,12 @@ mod tests {
         let client = root.join("client/bin");
         std::fs::create_dir_all(&client).unwrap();
         std::fs::write(client.join("ragon"), N1).unwrap();
+        installed_in(root)
+    }
+
+    /// The same without a change to its programs.
+    fn installed_in(root: &Path) -> Here {
+        let client = root.join("client/bin");
         let folders = Folders { generations: root.join("generations"), state: root.join("state") };
         let installed = Installed { client: Some(client), user: Some("501".into()), ..Installed::default() };
         let layout = Layout { reserve_bytes: 0, ..Layout::unix(&folders, &installed) };
@@ -626,7 +632,7 @@ mod tests {
                     },
                     ..machine
                 },
-                ..test_install(&path)
+                ..installed_in(&path)
             }
         };
         let release = |programs: &[String]| {
