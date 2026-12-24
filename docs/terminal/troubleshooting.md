@@ -62,6 +62,7 @@ ragon content-debug delete <id>  # or: delete --all
 
 - Records stay in `~/.ragon/content-debug` until you delete them. Only your account can read them, and Ragon never sends them.
 - Together they take up to 256 MiB. After that Ragon keeps the records it has, stores no new text and says so when a session starts and in the list. Delete records to make room.
+- If a record could not be written for another reason, the session start and the list say so. Check the directory, then run `ragon content-debug on` to retry.
 - A support bundle has none of them. To add one, name it: `ragon-admin diag --content-record <id>`. Secrets that Ragon recognizes are removed from it, but it is still your text, so look through it before you share it.
 
 ## Report a problem

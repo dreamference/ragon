@@ -240,14 +240,14 @@ fn a_failed_record_start_is_reported_after_the_store_is_reopened() {
     let reopened = Store::new(home.path());
     let (code, listed) = run(&reopened, &["list"]);
     assert_eq!(code, 0);
-    assert!(listed.contains("A turn could not be recorded."), "{listed}");
+    assert!(listed.contains("A turn could not be recorded in full."), "{listed}");
     assert!(!listed.contains("Full:"), "{listed}");
 
     assert_eq!(run(&reopened, &["on"]).0, 0);
     begin(&registry(&reopened, None), "t2");
     let (_, listed) = run(&reopened, &["list"]);
     assert!(listed.contains("1 records,"), "{listed}");
-    assert!(!listed.contains("A turn could not be recorded."), "{listed}");
+    assert!(!listed.contains("A turn could not be recorded in full."), "{listed}");
 }
 
 #[test]
