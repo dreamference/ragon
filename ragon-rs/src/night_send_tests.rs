@@ -569,7 +569,7 @@ impl OldPairing {
             std::fs::create_dir_all(dir).unwrap();
         }
         let ssh = bin.join("ssh");
-        let log = "for cmd; do :; done\necho \"${cmd%% *}\" >> \"$HOME/asked\"\n[ \"$cmd\" = info ] && . \"$HOME/says\"\n";
+        let log = "for cmd; do :; done\necho \"${cmd%% *}\" >> \"$HOME/asked\"\nif [ \"$cmd\" = info ]; then . \"$HOME/says\"; fi\n";
         std::fs::write(&ssh, format!("#!/bin/sh\n{log}")).unwrap();
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = std::env::var("PATH").unwrap();
