@@ -71,6 +71,19 @@ test("Customize shows skills as cards with a friendly name and a check", async (
   }
 });
 
+test("Scheduled: under the title stands one line, and the timer's note comes after the templates (tracker #79)", async () => {
+  const { page, close } = await open({});
+  try {
+    await page.getByRole("button", { name: /Scheduled/ }).click();
+    const view = page.getByRole("region", { name: "Scheduled" });
+    const note = view.locator(".night-timer");
+    await note.waitFor();
+    await expect(view.locator(".page-hero p")).toHaveCount(1);
+    const [grid, at] = [(await view.locator(".template-grid").boundingBox())!, (await note.boundingBox())!];
+    expect(at.y).toBeGreaterThanOrEqual(grid.y + grid.height);
+    expect(at.height, "the note is one line").toBeLessThanOrEqual(24);
+  } finally { await close(); }
+});
 test("Scheduled stays selected in the rail and filters upcoming tasks", async () => {
   const { page, close } = await open({
     prepare(home) {
