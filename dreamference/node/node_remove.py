@@ -37,7 +37,7 @@ from dreamference.node.node_pairing import (
     UNPAIR_CONFIRMED,
     NodePairing,
 )
-from dreamference.node.removed_nodes import NODE, REASON, STEPS, RemovedNodes
+from dreamference.node.removed_nodes import NODE, NOT_CONFIRMED, REASON, STEPS, RemovedNodes
 from dreamference.node.service_key import KEY_NAME
 
 if TYPE_CHECKING:
@@ -62,7 +62,7 @@ DATA_FOLDERS: Final[tuple[str, ...]] = (
     "~/.ssh/ragon-node_ed25519.pub",
 )
 CLUSTER_CERTIFICATE: Final[str] = "cluster-certificate"
-# In `unconfirmed`: the node is removed, and has not deleted the cluster's secrets yet.
+# In `unconfirmed`: the node is removed, and has not confirmed that it deleted the cluster's secrets.
 CLUSTER_SECRETS: Final[str] = "cluster-secrets"
 # How long a person waits for the node itself.
 TELL_S: Final[float] = 60.0
@@ -77,9 +77,9 @@ MESSAGES: Final[dict[str, str]] = {
         "{name} did not confirm the wipe; the local pairing was kept. "
         "Check whether the wipe completed on the secondary before retrying."
     ),
-    "node.remove.detached": "{name} is detached and keeps its model.",
+    "node.remove.detached": "{name} is detached. Its model was not touched.",
     "node.remove.no_token": (
-        "{name} was paired before wipes needed a token; pair it again to wipe it. Nothing was changed."
+        "This machine has no wipe token of {name}; pair it again to wipe it. Nothing was changed."
     ),
     "node.remove.owner_cleanup_failed": "Could not finish removing its automation owner pairing.",
     "node.remove.failed": "{name} was not removed: some keys could not be revoked; try again.",
@@ -89,12 +89,16 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "node.remove.left": (
         "{name} is removed. Its certificate is revoked and the cluster's secrets on it are deleted. "
-        "Its projects, sessions and models are still there."
+        "Its projects, sessions and models were not touched."
     ),
     "node.remove.by_hand": "{name} is removed and its certificate is revoked, but {why}.",
-    "node.remove.still_there": (
-        "{name} is removed and its certificate is revoked, but the cluster's secrets are still on "
-        "it ({why}). It is asked every minute to delete them. If it is gone for good: {give_up}"
+    "node.remove.not_confirmed": (
+        f"{{name}} is removed and its certificate is revoked, but it {NOT_CONFIRMED} ({{why}}). "
+        "It is asked every minute to delete them. If it is gone for good: {give_up}"
+    ),
+    "node.remove.paired_since": (
+        "{name} was removed and its certificate revoked. It has been paired again since, so nothing "
+        "more was asked of it."
     ),
     "node.remove.given_up": (
         "{name} is not asked any more. The cluster's secrets may still be on it; its certificate is "
@@ -111,7 +115,7 @@ MESSAGES: Final[dict[str, str]] = {
         "{name} is removed already. To wipe it, pair it again, then remove it with --wipe."
     ),
     "node.remove.list_later": (
-        "These nodes did not take the new revocation list and get it from the daily run: {names}."
+        "These nodes did not confirm the new revocation list and get it from the daily run: {names}."
     ),
     "node.remove.no_timer": ("This machine does not ask by itself; run: ragon-admin node check"),
     "node.remove.row": "The gate's list could not be written ({why}); run: ragon-admin node check",
@@ -168,7 +172,7 @@ class NodeRemove:
             `forgejo-client`, `certificates`, `automation-owner-pairing`; `pairing` only when the node
             confirms it dropped the key), `unconfirmed` (a remote key or an owner pairing whose
             removal could not be confirmed; `cluster-secrets` when the node is removed and has not
-            deleted them yet), `failed` (the revocation steps that failed) and `message`.
+            confirmed that it deleted them), `failed` (the revocation steps that failed) and `message`.
         """
         if local_only and wipe:
             return cls.answer(False, False, [], [], "Choose either wipe or local-only cleanup.")
@@ -375,6 +379,11 @@ class NodeRemove:
         with cls._no_long_search():
             told = NodePoolCheck.each({node_id: partial(RemovedNodes.tell, removal)}, TELL_S)
         left, remark = told.get(node_id, (False, "it did not answer in time"))
+        if left and NodePairing.stored(node_id) is not None:
+            message = MESSAGES["node.remove.paired_since"].format(name=label)
+            result = cls.answer(True, False, revoked, [], message)
+            result["unconfirmed"] = []
+            return result
         if left:
             RemovedNodes.was_read(removal)
             kind = "by_hand" if remark else "left"
@@ -382,7 +391,7 @@ class NodeRemove:
             result = cls.answer(True, False, ["pairing", "host-key", *revoked], [], message)
             result["unconfirmed"] = []
             return result
-        message = MESSAGES["node.remove.still_there"].format(
+        message = MESSAGES["node.remove.not_confirmed"].format(
             name=label, why=remark, give_up=RemovedNodes.give_up_command(removal)
         )
         if not NodePoolTimer.install():
@@ -393,7 +402,7 @@ class NodeRemove:
 
     @classmethod
     def _not_paired(cls, name: str, *, wipe: bool, local_only: bool) -> dict[str, Any]:
-        """Answers for a name that is not paired: unknown, or removed and with secrets still on it."""
+        """Answers for a name that is not paired: unknown, or removed and not confirmed by the node."""
         removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
         if removal is None:
             message = MESSAGES["node.remove.unknown"].format(name=name)
