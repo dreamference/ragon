@@ -4505,31 +4505,82 @@ args = ["apps", "serve", "gmail"]
         assert_eq!(left.into_inner(), 3, "it waited while the client was there");
     }
 
-    /// The whole start of an app-server whose client closed the pipe, in a process of its own.
+    /// The whole start of an app-server whose client closed the pipe, in a process of its own with its
+    /// own home, `PATH` and VPN client: the host's VPN must not decide how it ends (tracker #2413).
     #[cfg(unix)]
     #[test]
     async fn an_app_server_told_to_use_stdio_ends_when_its_client_left() {
-        const CHILD: &str = "RAGON_TEST_CLIENT_LEFT";
-        if std::env::var_os(CHILD).is_none() {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tests::an_app_server_told_to_use_stdio_ends_when_its_client_left", "--nocapture"])
-                .env(CHILD, "1")
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            drop(child.stdin.take());
-            assert!(child.wait().unwrap().success());
+        const CASE: &str = "RAGON_TEST_CLIENT_LEFT";
+        const NO_NETWORK: &str = "cannot read the installed VPN's network";
+        let Ok(case) = std::env::var(CASE) else {
+            let run = |case: &str| {
+                let home = tempfile::tempdir().unwrap();
+                let bin = home.path().join("bin");
+                std::fs::create_dir(&bin).unwrap();
+                if case == "no VPN" {
+                    // Refused where the test asks for the host's VPN after all.
+                    std::fs::write(bin.join("netbird"), "").unwrap();
+                }
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "tests::an_app_server_told_to_use_stdio_ends_when_its_client_left", "--nocapture"])
+                    .current_dir(home.path())
+                    .env(CASE, case)
+                    // An address for documentation: nobody is there.
+                    .env("DREAMFERENCE_VLLM_HOST", "http://192.0.2.1:9")
+                    .env("DREAMFERENCE_CONFIG_PATH", home.path().join("config.toml"))
+                    .env("HOME", home.path())
+                    .env("CODEX_HOME", home.path())
+                    .env("PATH", &bin)
+                    .env_remove(ragon_node_locator::PIN_ENV)
+                    .env_remove(ragon_node_locator::SESSION_ENV)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let client = child.stdin.take().filter(|_| case == "failing, client there");
+                let end = child.wait_with_output().unwrap();
+                drop(client);
+                let text = format!("{case}: {}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
+                (!end.status.success()).then_some(text)
+            };
+            let failed: Vec<String> = std::thread::scope(|scope| {
+                let runs = ["no VPN", "missing", "late", "failing", "failing, client there"].map(|case| scope.spawn(move || run(case)));
+                runs.into_iter().filter_map(|run| run.join().unwrap()).collect()
+            });
+            assert!(failed.is_empty(), "{} cases failed\n{}", failed.len(), failed.join("\n"));
             return;
+        };
+        let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        // Late: the first question gets no answer at all, so its time limit always ends it.
+        let answer = match case.as_str() {
+            "late" => "[ $(/usr/bin/wc -l < \"$0.asked\") -gt 1 ] || exec /bin/sleep 60\necho '{\"netbirdIp\": \"100.96.7.1/16\", \"fqdn\": \"peer.overlay.invalid\"}'",
+            _ => "exit 1",
+        };
+        match case.as_str() {
+            "no VPN" => destination::without_vpn(),
+            "missing" => destination::vpn_program(None),
+            _ => {
+                use std::os::unix::fs::PermissionsExt;
+                let program = home.join("vpn");
+                std::fs::write(&program, format!("#!/bin/sh\necho \"$*\" >> \"$0.asked\"\n{answer}\n")).unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                destination::vpn_program(Some(program));
+            }
         }
-        // An address for documentation: nobody is there.
-        unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", "http://192.0.2.1:9") };
-        for listen in [&["--listen", "stdio://"][..], &["--listen=stdio://"], &[]] {
+        let listens = [&["--listen", "stdio://"][..], &["--listen=stdio://"], &[]];
+        for listen in listens.into_iter().take(if case == "no VPN" { 3 } else { 1 }) {
             let command = codex_like();
             let args = ["ragon", "app-server"].iter().chain(listen).map(OsString::from).collect();
             let start = tokio::time::timeout(Duration::from_secs(40), prepare_args(&command, args));
             let error = start.await.expect("the wait ends").unwrap_err();
-            assert_eq!(error.to_string(), node::CLIENT_LEFT, "{listen:?}");
+            // A VPN that cannot be read ends the start by itself, whether or not the client is there.
+            let reason = if case.starts_with("failing") { NO_NETWORK } else { node::CLIENT_LEFT };
+            assert_eq!(error.to_string(), reason, "{listen:?}");
         }
+        let questions = std::fs::read_to_string(home.join("vpn.asked")).unwrap_or_default();
+        assert!(questions.lines().all(|line| line == "status --json"), "{questions}");
+        assert_eq!(questions.lines().count() >= 2, !["no VPN", "missing"].contains(&case.as_str()), "{questions}");
     }
 
     #[test]
