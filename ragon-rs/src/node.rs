@@ -1888,7 +1888,7 @@ async fn at_its_door(host: &str, node: &Node) -> anyhow::Result<Option<String>> 
 /// What the model server of an advertised `node` lists, and the door it was asked at when its model
 /// port is closed to the network. Nothing is remembered of a node that is only looked at, and one that
 /// does not prove to be the primary this computer holds a pin of is no answer.
-async fn listed(node: &Node) -> (Option<crate::ServedModel>, Option<String>) {
+async fn listed(node: &Node) -> (Option<crate::ServedModel>, Option<crate::auth::Door>) {
     let url = node.model_url();
     if let Some(model) = served(&url).await {
         return (Some(model), None);
@@ -1901,7 +1901,7 @@ async fn listed(node: &Node) -> (Option<crate::ServedModel>, Option<String>) {
     }
     let Ok(client) = door.client(&home, Duration::from_secs(5)) else { return (None, None) };
     match crate::served_listing(&client, &door.gate, crate::configured_context_window()).await {
-        Ok((model, _)) => (Some(model), Some(door.gate)),
+        Ok((model, _)) => (Some(model), Some(door)),
         Err(_) => (None, None),
     }
 }
@@ -2029,22 +2029,30 @@ fn advertised_by(host: &str, own_id: Option<&str>, browser: &dyn Browser) -> Opt
 /// each comes whether the node refuses turns now ([`refuses_turns`]).
 async fn answer_times(adverts: &[Advert]) -> Vec<(Option<Duration>, bool)> {
     let asks = adverts.iter().map(|advert| async move {
-        let host = advert.node.model_url();
-        let timed = async {
-            let started = Instant::now();
-            listed(&advert.node).await.0.map(|_| started.elapsed())
-        };
-        futures::join!(timed, refuses_turns(&host))
+        let started = Instant::now();
+        let (model, door) = listed(&advert.node).await;
+        let took = started.elapsed();
+        match model {
+            Some(_) => (Some(took), refuses_turns(&advert.node.model_url(), door.as_ref()).await),
+            None => (None, false),
+        }
     });
     futures::future::join_all(asks).await
 }
 
 /// Whether the node's gate says that it refuses turns (`closed`: a benchmark holds the model),
-/// though it still lists its model. No clear answer, as from a node without a gate, is no refusal.
-async fn refuses_turns(host: &str) -> bool {
+/// though it still lists its model. It is asked where it listed that: at `host`, or at its `door`
+/// ([`listed`]). No clear answer, as from a node without a gate, is no refusal.
+async fn refuses_turns(host: &str, door: Option<&crate::auth::Door>) -> bool {
     let ask = async {
-        let route = crate::destination::require_direct(host, &locator::codex_home()?).ok()?;
-        let client = route.apply(crate::proxy::direct_client_builder(Duration::from_secs(2))).build().ok()?;
+        let (home, limit) = (locator::codex_home()?, Duration::from_secs(2));
+        let (host, client) = match door {
+            Some(door) => (door.gate.as_str(), door.client(&home, limit).ok()?),
+            None => {
+                let route = crate::destination::require_direct(host, &home).ok()?;
+                (host, route.apply(crate::proxy::direct_client_builder(limit)).build().ok()?)
+            }
+        };
         let answer = client.get(format!("{}/ragon-gate", host.trim_end_matches('/'))).send().await.ok()?;
         answer.json::<serde_json::Value>().await.ok()
     };
@@ -2334,7 +2342,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
             for advert in &adverts {
                 let (model, door) = listed(&advert.node).await;
                 models.push(model);
-                doors.push(door);
+                doors.push(door.map(|door| door.gate));
             }
             let hint = wifi_hint(adverts.is_empty());
             if Request::from_args(args) == Request::ListJson {
@@ -5937,7 +5945,7 @@ mod tests {
             "found" => {
                 assert!(matches!(answer_times(std::slice::from_ref(&advert)).await[..], [(Some(_), false)]), "it serves");
                 let (model, door) = listed(&node).await;
-                let line = list_lines_at(&Inputs::default(), std::slice::from_ref(&advert), &[model], &[door]).remove(0);
+                let line = list_lines_at(&Inputs::default(), std::slice::from_ref(&advert), &[model], &[door.map(|door| door.gate)]).remove(0);
                 assert!(line.starts_with("  fixture  https://fixture.local/v1  stub (4096 tokens)  Ragon "), "{line}");
                 assert!(!pin.exists(), "a list remembers no certificate");
                 assert_eq!(search(&Inputs::default(), &Fixed::new(vec![advert]), true).await.unwrap(), DOOR);
