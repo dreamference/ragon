@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1782,3 +1783,175 @@ def test_a_primary_gives_no_yes_to_a_task_whose_hour_is_over(line: Line, tmp_pat
         assert pair.send(line.box.state, word) == mgc.HTTP_CONFLICT
     finally:
         os.close(descriptor)
+
+
+def left_report(line: Line) -> Path:
+    """The result of a finished task, still on its way to the gate."""
+    line.ask("a")
+    line.tick()
+    line.work("a")
+    (left,) = (line.gate.store_dir() / mgc.LOCAL_REPORTS_DIR).glob("*.json")
+    return left
+
+
+@pytest.mark.parametrize("how", ["open", "read"])
+def test_a_left_result_that_cannot_be_read_once_is_taken_at_the_next_pass(
+    line: Line, monkeypatch: pytest.MonkeyPatch, how: str
+):
+    """#1440: it is the only copy, the checkout and the held one are gone."""
+    left = left_report(line)
+    with monkeypatch.context() as patch:
+        unreadable(patch, f"{mgc.LOCAL_REPORTS_DIR}/{left.name}", how)
+        assert line.status("a") == mgc.RUNNING and left.exists()
+    assert line.status("a") == mgc.COMPLETED and not left.exists()
+
+
+def test_a_left_result_that_is_written_anew_while_it_is_read_is_kept(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1440: the gate looked at the file before and read the one after."""
+    left = left_report(line)
+    real = os.open
+
+    def anew(path: object, *given: object, **named: object) -> int:
+        if str(path) == str(left):
+            fresh = left.with_suffix(".new")
+            fresh.write_bytes(left.read_bytes())
+            fresh.replace(left)
+        return real(path, *given, **named)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", anew)
+        assert line.status("a") == mgc.RUNNING and left.exists()
+    assert line.status("a") == mgc.COMPLETED
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"task_id": "a"}'])
+def test_a_left_result_that_was_read_whole_and_is_malformed_goes(line: Line, content: str):
+    left = left_report(line)
+    left.write_text(content)
+    assert line.status("a") == mgc.RUNNING and not left.exists()
+
+
+def looks_fail(patch: pytest.MonkeyPatch, *paths: Path) -> None:
+    """A disk that cannot look up these paths, on a Python (3.14) whose `is_file` then says no."""
+
+    def failing(real: Callable[..., object]) -> Callable[..., object]:
+        def look(path: object, *given: object, **named: object) -> object:
+            if not isinstance(path, int) and Path(os.fsdecode(path)) in paths:
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return real(path, *given, **named)
+
+        return look
+
+    def quiet(name: str) -> Callable[[Path], bool]:
+        real = getattr(Path, name)
+
+        def ask(path: Path) -> bool:
+            try:
+                return real(path)
+            except OSError:
+                return False
+
+        return ask
+
+    for name in ("exists", "is_file", "is_dir"):
+        patch.setattr(Path, name, quiet(name))
+    for name in ("stat", "lstat"):
+        patch.setattr(os, name, failing(getattr(os, name)))
+
+
+def test_a_left_result_is_kept_while_the_store_folder_cannot_be_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """#1440: the empty folder above it is not the store, and does not say the task is unknown."""
+    line = Line(Primary(tmp_path, monkeypatch))
+    store = line.box.state / mgc.STORE_DIR
+    store.mkdir()
+    left = left_report(line)
+    assert left.parent.parent == store
+    real = os.stat
+
+    def once(number: int) -> Callable[..., os.stat_result]:
+        looks = iter(range(1, 1000))
+
+        def look(path: object, *given: object, **named: object) -> os.stat_result:
+            if (
+                not isinstance(path, int)
+                and Path(os.fsdecode(path)) == store
+                and next(looks) == number
+            ):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return real(path, *given, **named)
+
+        return look
+
+    for number in range(1, 9):  # the look for the results, then each one while one is taken
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "stat", once(number))
+            line.gate.take_local_reports({mgc.LOCAL_NODE})
+        assert left.exists() or shown(line.gate, "a") == mgc.COMPLETED, "the only copy is gone"
+    assert line.status("a") == mgc.COMPLETED and not left.exists()
+
+
+def test_a_result_in_time_that_cannot_be_looked_up_after_the_hour_is_not_given_up(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1440: whether it waits is unknown, so the task is not ended before the gate knows."""
+    left = left_report(line)
+    line.now += mgc.WAIT_LIMIT_S + mgc.JOB_LIMIT_S
+    with monkeypatch.context() as patch:
+        looks_fail(patch, left)
+        assert shown(line.gate, "a") == mgc.RUNNING
+        line.gate.take_local_reports({mgc.LOCAL_NODE})
+    assert left.exists() or shown(line.gate, "a") == mgc.COMPLETED
+    assert line.status("a") == mgc.COMPLETED and not left.exists()
+
+
+@pytest.mark.parametrize("what", [".json", mgc.SEEN])
+def test_a_waiting_job_that_cannot_be_looked_up_is_not_ended(
+    line: Line, monkeypatch: pytest.MonkeyPatch, what: str
+):
+    """#1440: a job that seems to have left the spool long ago would be over."""
+    line.ask("a")
+    line.now += mgc.JOB_LIMIT_S + 1
+    assert shown(line.gate, "a") == mgc.RUNNING, "it waits for its place"
+    entry = line.box.state / mgc.SPOOL_DIR / ("a" + what)
+    if what == mgc.SEEN:
+        assert line.tick() == 1  # its hour begins now, and its worker takes the job
+        (entry.parent / ("a" + mgc.JOB)).unlink()
+    with monkeypatch.context() as patch:
+        looks_fail(patch, entry)
+        assert shown(line.gate, "a") == mgc.RUNNING, "nobody could tell"
+    assert shown(line.gate, "a") == mgc.RUNNING
+
+
+def test_a_start_is_not_claimed_while_the_store_folder_cannot_be_locked(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1440: the end of the wait may be decided at the same moment."""
+    line.ask("a")
+    real, store = os.open, line.gate.store_dir()
+
+    def fails(path: object, flags: int, *given: object, **named: object) -> int:
+        if flags & os.O_DIRECTORY and str(path) == str(store):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(path, flags, *given, **named)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", fails)
+        assert line.tick() == 0 and line.box.launched == []
+        line.now += mgc.WAIT_LIMIT_S + 1
+        assert shown(line.gate, "a") == mgc.RUNNING
+        line.now -= mgc.WAIT_LIMIT_S + 1
+    assert line.tick() == 1
+
+
+def test_a_finished_task_is_told_again_when_the_store_folder_cannot_be_looked_up(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1440: the runner's own call says "not now" and does not stop its pass."""
+    envelope = {"task_id": "a", "secret": SECRET, "report": DONE, "created_at": line.now}
+    with monkeypatch.context() as patch:
+        looks_fail(patch, line.box.state / mgc.STORE_DIR)
+        assert cjc.default_report_sender(line.box.state, envelope) == 0
