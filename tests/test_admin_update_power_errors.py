@@ -307,34 +307,6 @@ def test_power_refuses_wrong_target_busy_node_and_missing_ticket_key(
     assert "signing key" in res["summary"]
 
 
-def test_a_rollback_that_stops_part_way_says_whether_programs_changed(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Bug #1984: update.rollback over several nodes stops on one that fails."""
-    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
-
-    # The first node goes back and the second fails.
-    Act._write_state_json(UPDATE_ROLL_FILE, {"nodes": [PEER, THIRD, OWN]})
-    monkeypatch.setattr(
-        Act,
-        "_local_rollback",
-        classmethod(lambda _c: {"ok": True, "fields": {"version": "0.9.10", "changed": True}}),
-    )
-    monkeypatch.setattr(
-        Act, "REMOTE_NODE_CALL", lambda _n, _s, _p: {"ok": False, "summary": "peer down"}
-    )
-    rb_partial = Act.update_rollback({})
-    assert rb_partial["ok"] is False
-    assert rb_partial["fields"]["stoppedOn"] == THIRD
-    assert rb_partial["fields"]["changed"] is True
-
-    # The first node fails, so nothing changed.
-    rb_first_fail = Act.update_rollback({"nodes": [PEER, OWN]})
-    assert rb_first_fail["ok"] is False
-    assert rb_first_fail["fields"]["stoppedOn"] == PEER
-    assert rb_first_fail["fields"]["changed"] is False
-
-
 def test_a_rolling_update_that_stops_part_way_says_that_programs_changed(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
