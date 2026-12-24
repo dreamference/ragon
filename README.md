@@ -366,7 +366,7 @@ Ragon stays free and open source. Companies that want someone to answer can buy 
 
 The email address is on the [product site](https://ragon.dreamference.ai/#companies).
 
-The company papers: [support terms](https://dreamference.ai/legal/support-terms/), [data processing](https://dreamference.ai/legal/data-processing/), [licences](https://dreamference.ai/legal/licences/) and [lifecycle](https://dreamference.ai/legal/lifecycle/).
+Plans, the feature table with what is planned for which release, reply times, deployment and sizing are on the [For companies page](https://ragon.dreamference.ai/en/companies/).
 
 ## Your code stays on your desk, and you can check that it does
 

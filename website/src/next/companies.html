@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="[[lang]]" dir="[[dir]]">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{companies.page_title}}</title>
+<meta name="description" content="{{companies.page_description}}">
+<link rel="canonical" href="[[canonical]]">
+<meta property="og:image" content="[[og_image]]">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+[[alternates]]
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/next/next.css">
+<script>try{if(localStorage.getItem("front.theme")==="dark")document.documentElement.setAttribute("data-theme","dark")}catch(e){}</script>
+<script src="/next/next.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">{{top.skip_link}}</a>
+[[section:top]]
+<main id="main" tabindex="-1">
+<div id="companies-page">
+<h1>{{companies.title}}</h1>
+<p>{{companies.page_lead}}</p>
+<p class="cp-buttons"><a class="cp-button cp-primary" href="[[home]]#install">{{companies.page_install}}</a> <a class="cp-button" href="mailto:[[companies_email]]">{{companies.page_talk}}</a></p>
+<h2 id="plans">{{companies.page_plans_title}}</h2>
+<div class="cp-three">
+<div>
+<h3>{{companies.community}}</h3>
+<p>{{companies.page_community_for}}</p>
+<p class="companies-price">{{companies.community_price}}</p>
+<p>{{companies.page_community_billing}}</p>
+<p class="cp-buttons"><a class="cp-button" href="[[home]]#install">{{companies.page_install}}</a></p>
+</div>
+<div>
+<h3>{{companies.business}}</h3>
+<p>{{companies.page_business_for}}</p>
+<p class="companies-price">{{companies.business_price}}</p>
+<p>{{companies.business_terms}}</p>
+<p class="cp-note">{{companies.available}}</p>
+<p class="cp-buttons"><a class="cp-button" href="mailto:[[companies_email]]">{{companies.page_talk}}</a></p>
+</div>
+<div>
+<h3>{{companies.enterprise}}</h3>
+<p>{{companies.page_enterprise_for}}</p>
+<p class="companies-price">{{companies.enterprise_price}}</p>
+<p>{{companies.page_enterprise_billing}}</p>
+<p class="cp-note">{{companies.available}}</p>
+<p class="cp-buttons"><a class="cp-button" href="mailto:[[companies_email]]">{{companies.page_talk}}</a></p>
+</div>
+</div>
+<h2 id="features">{{companies.page_features_title}}</h2>
+<p class="cp-note">{{companies.page_features_note}}</p>
+<table class="cp-features">
+<colgroup><col><col><col><col></colgroup>
+<thead><tr><th scope="col">{{companies.page_col_feature}}</th><th scope="col">{{companies.community}}</th><th scope="col">{{companies.business}}</th><th scope="col">{{companies.enterprise}}</th></tr></thead>
+[[companies:features]]
+</table>
+<h2 id="replies">{{companies.page_replies_title}}</h2>
+<table class="cp-replies">
+<colgroup><col><col><col></colgroup>
+<thead><tr><th scope="col">{{companies.page_severity}}</th><th scope="col">{{companies.page_meaning}}</th><th scope="col">{{companies.page_first_reply}}</th></tr></thead>
+<tbody>
+<tr><th scope="row">1</th><td>{{companies.page_sev1}}</td><td>{{companies.page_one_day}}</td></tr>
+<tr><th scope="row">2</th><td>{{companies.page_sev2}}</td><td>{{companies.page_one_day}}</td></tr>
+<tr><th scope="row">3</th><td>{{companies.page_sev3}}</td><td>{{companies.page_one_day}}</td></tr>
+<tr><th scope="row">4</th><td>{{companies.page_sev4}}</td><td>{{companies.page_one_day}}</td></tr>
+</tbody>
+</table>
+<p class="cp-note">{{companies.page_hours}}</p>
+<p class="cp-note">{{companies.page_replies_other}}</p>
+<h2 id="deployment">{{companies.page_deploy_title}}</h2>
+<div class="cp-three">
+<div><h3>{{companies.page_one_title}}</h3><p>{{companies.page_one_text}}</p></div>
+<div><h3>{{companies.page_cluster_title}}</h3><p>{{companies.page_cluster_text}}</p></div>
+<div><h3>{{companies.page_offline_title}}</h3><p>{{companies.page_offline_text}}</p></div>
+</div>
+<p class="cp-note">{{companies.page_deploy_note}} <a href="https://github.com/dreamference/ragon/releases/latest">{{companies.page_deploy_link}}</a></p>
+<h2 id="sizing">{{companies.page_sizing_title}}</h2>
+<p class="cp-note">{{companies.page_sizing_note}}</p>
+<table class="cp-sizing">
+<colgroup><col><col><col></colgroup>
+<thead><tr><th scope="col">{{companies.page_col_machine}}</th><th scope="col">{{companies.page_col_release}}</th><th scope="col">{{companies.page_col_measured}}</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi>Apple M5 Max, 128 GB</bdi></th><td><a href="https://github.com/dreamference/ragon/releases/tag/v0.9.10">0.9.10</a></td><td>{{companies.page_m5max}}</td></tr>
+<tr><th scope="row"><bdi>Apple M5 Pro, 64 GB</bdi></th><td><a href="https://github.com/dreamference/ragon/releases/tag/v0.9.10">0.9.10</a></td><td>{{companies.page_m5pro}}</td></tr>
+<tr><th scope="row"><bdi>AMD Ryzen AI Max+ 395, Linux</bdi></th><td><a href="https://github.com/dreamference/ragon/releases/tag/v0.9.10">0.9.10</a></td><td>{{companies.page_amdlinux}}</td></tr>
+</tbody>
+</table>
+<h2 id="trust">{{companies.page_trust_title}}</h2>
+<p>[[certification]]</p>
+<ul class="cp-links">
+<li><a href="https://github.com/dreamference/ragon/blob/main/SECURITY.md">{{companies.page_trust_policy}}</a></li>
+<li><a href="https://github.com/dreamference/ragon/security/advisories/new">{{companies.page_trust_report}}</a></li>
+<li><a href="[[privacy_path]]">{{companies.page_trust_data}}</a></li>
+<li><a href="https://github.com/dreamference/ragon/blob/main/LICENSE">{{companies.page_trust_licence}}</a></li>
+</ul>
+<p>{{companies.page_trust_audit}}</p>
+<code class="cp-code" dir="ltr">ragon-admin audit egress</code>
+<h2 id="procurement">{{companies.page_faq_title}}</h2>
+<details><summary>{{companies.page_q_seats}}</summary><p>{{companies.page_a_seats}}</p></details>
+<details><summary>{{companies.page_q_growth}}</summary><p>{{companies.page_a_growth}}</p></details>
+<details><summary>{{companies.page_q_billing}}</summary><p>{{companies.page_a_billing}}</p></details>
+<details><summary>{{companies.page_q_offline}}</summary><p>{{companies.page_a_offline}}</p></details>
+<details><summary>{{companies.page_q_free}}</summary><p>{{companies.page_a_free}}</p></details>
+<h2 id="lifecycle">{{companies.page_life_title}}</h2>
+<table class="cp-life">
+<colgroup><col><col></colgroup>
+<thead><tr><th scope="col">{{companies.page_col_line}}</th><th scope="col">{{companies.page_col_support}}</th></tr></thead>
+<tbody>
+<tr><th scope="row">{{companies.page_life_newest}} <bdi>[[release]]</bdi></th><td>{{companies.page_life_newest_text}}</td></tr>
+<tr><th scope="row">{{companies.page_life_older}}</th><td>{{companies.page_life_older_text}}</td></tr>
+<tr><th scope="row">{{companies.page_life_lts}}</th><td>{{companies.page_life_lts_text}}</td></tr>
+</tbody>
+</table>
+<div class="cp-close">
+<h2>{{companies.page_close_title}}</h2>
+<p class="cp-buttons"><a class="cp-button cp-primary" href="[[home]]#install">{{companies.page_install}}</a> <a class="cp-button" href="mailto:[[companies_email]]">{{companies.page_talk}}</a></p>
+<p><span class="companies-address" dir="ltr">[[companies_email]]</span></p>
+</div>
+</div>
+</main>
+[[section:footer]]
+</body>
+</html>

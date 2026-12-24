@@ -105,6 +105,29 @@ FIT_FAMILY_NAMES: Final[dict[str, str]] = {
 SIZE_BUDGET_BYTES: Final[int] = 280 * 1024
 # The one place the company support address is written; the band's mail link and visible text take it.
 COMPANIES_EMAIL: Final[str] = "enterprise@dreamference.ai"
+# The Business price and yearly minimum: the band, the For companies page and the README state these (the
+# support terms on the company site keep the same figures). Strings write ``[[companies_price]]`` and
+# ``[[companies_minimum]]``.
+COMPANIES_PRICE_USD: Final[int] = 15
+COMPANIES_MINIMUM_USD: Final[int] = 10_000
+# The third-party certification the trust section says is under way; the owner will name it. While empty the
+# page shows the generic sentence (string ``companies.page_certification``) alone.
+CERTIFICATION_NAME: Final[str] = ""
+COMPANIES_SLUG: Final[str] = "companies"
+# How a language groups thousands in the yearly minimum; the others use a comma. A space would let a
+# right-to-left page show the two groups reversed.
+THOUSANDS_SEPARATORS: Final[dict[str, str]] = {
+    "de": ".",
+    "es": ".",
+    "fr": "\u00a0",
+    "id": ".",
+    "pt": ".",
+    "ru": "\u00a0",
+    "tr": ".",
+    "vi": ".",
+}
+COMPANIES_TEMPLATE: Final[Path] = NEXT_SRC_DIR / "companies.html"
+COMPANIES_FEATURES: Final[Path] = WEBSITE_DIR / "src" / "company_features.json"
 ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/copy\.js\b|/(?:assets|demo)/[^\s\"'<>()]+")
 # The share image: the PNG rendered from ``assets/og/main.svg`` (committed, so the build writes no extra file
 # beside the old pages); the old ``/assets/og.png`` stays the link while that PNG is missing.
@@ -122,7 +145,7 @@ STATIC_CHECK: Final[Path] = WEBSITE_DIR / "src" / "site_static_check.py"
 NUMBERS_CHECK: Final[Path] = WEBSITE_DIR / "src" / "site_numbers.py"
 FACTS_FILE: Final[Path] = WEBSITE_DIR.parent / "docs" / "facts.json"
 BRAND_MANIFEST: Final[Path] = WEBSITE_DIR / "src" / "brand-assets.json"
-ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.")
+ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.", "companies.page_description")
 
 GLOBE_ICON: Final[str] = (
     '<svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" '
@@ -186,20 +209,21 @@ class WebsiteBuilder:
         return str(language.get("html", language["code"]))
 
     @classmethod
-    def alternates(cls, languages: list[dict[str, Any]]) -> str:
+    def alternates(cls, languages: list[dict[str, Any]], tail: str = "") -> str:
         """Build the ``hreflang`` alternate links shared by every page.
 
         Args:
             languages: The language list.
+            tail: A path appended to each language's folder, such as ``"companies/"``.
 
         Returns:
             One ``<link rel="alternate">`` per language plus ``x-default``.
         """
         lines = [
-            f'<link rel="alternate" hreflang="{cls.html_lang(lang)}" href="{SITE_URL}{cls.page_path(lang["code"])}">'
+            f'<link rel="alternate" hreflang="{cls.html_lang(lang)}" href="{SITE_URL}{f"/{lang['code']}/{tail}" if tail else cls.page_path(lang["code"])}">'
             for lang in languages
         ]
-        lines.append(f'<link rel="alternate" hreflang="x-default" href="{SITE_URL}/">')
+        lines.append(f'<link rel="alternate" hreflang="x-default" href="{SITE_URL}/{f"en/{tail}" if tail else ""}">')
         return "\n".join(lines)
 
     @classmethod
@@ -401,17 +425,88 @@ class WebsiteBuilder:
             KeyError: When the page uses string keys this language has no value for; the message names the
                 language and lists every missing key, not just the first.
         """
-        code = language["code"]
-        page = (NEXT_SRC_DIR / "page.html").read_text(encoding="utf-8")
-        page = SECTION_TOKEN.sub(
+        page = cls.expand_sections(NEXT_SRC_DIR / "page.html")
+        return cls.fill_page(page, language, languages, cls.page_path(language["code"]))
+
+    @classmethod
+    def expand_sections(cls, template: Path) -> str:
+        """Return a template with each ``[[section:<id>]]`` token replaced by ``sections/<id>.html``."""
+        return SECTION_TOKEN.sub(
             lambda m: (
                 (NEXT_SRC_DIR / "sections" / f"{m.group(1)}.html")
                 .read_text(encoding="utf-8")
                 .rstrip("\n")
             ),
-            page,
+            template.read_text(encoding="utf-8"),
         )
-        return cls.fill_page(page, language, languages, cls.page_path(code))
+
+    @classmethod
+    def companies_path(cls, code: str) -> str:
+        """Return the URL path of a language's For companies page when the new page is the front page."""
+        return f"/{code}/{COMPANIES_SLUG}/"
+
+    @classmethod
+    def render_companies(
+        cls, language: dict[str, Any], languages: list[dict[str, Any]], path: str | None = None
+    ) -> str:
+        """Render the For companies page of one language from ``website/src/next/companies.html``.
+
+        Args:
+            language: The language to render.
+            languages: The language list.
+            path: The URL path of the page for its canonical link; defaults to the ``next/`` layout's path.
+
+        Returns:
+            The page HTML.
+
+        Raises:
+            KeyError: When the page uses string keys this language has no value for.
+        """
+        if path is None:
+            path = f"/next/{language['code']}/{COMPANIES_SLUG}/"
+        page = cls.expand_sections(COMPANIES_TEMPLATE)
+        page = page.replace("[[companies:features]]", cls.feature_rows())
+        strings = cls.next_strings(language["code"])
+        certification = strings["companies.page_certification"]
+        if CERTIFICATION_NAME:
+            certification += f" (<bdi>{html.escape(CERTIFICATION_NAME)}</bdi>)"
+        page = page.replace("[[certification]]", certification)
+        return cls.fill_page(page, language, languages, path, COMPANIES_SLUG)
+
+    @classmethod
+    def feature_rows(cls) -> str:
+        """Build the feature table's bodies from ``company_features.json``, with string placeholders.
+
+        Returns:
+            One ``<tbody>`` per group; a planned row carries the release it comes from.
+        """
+        data = json.loads(COMPANIES_FEATURES.read_text(encoding="utf-8"))
+        icon = (
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            'stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" role="img" '
+            'aria-label="{{companies.page_yes}}"><path d="M20 6 9 17l-5-5"/></svg>'
+        )
+        bodies = []
+        for group in data["groups"]:
+            rows = [
+                f'<tr class="cp-group"><th colspan="4" scope="colgroup">{{{{companies.page_group_{group["id"]}}}}}</th></tr>'
+            ]
+            for row in group["rows"]:
+                release = row.get("release")
+                marker = ""
+                if release:
+                    marker = f' <span class="cp-from" data-release="{release}">{{{{companies.page_from}}}}</span>'
+                cells = "".join(
+                    f"<td>{icon}</td>"
+                    if included
+                    else '<td><span aria-label="{{companies.page_no}}" role="img">&ndash;</span></td>'
+                    for included in row["plans"]
+                )
+                rows.append(
+                    f'<tr data-feature="{row["id"]}"><th scope="row">{{{{companies.page_f_{row["id"]}}}}}{marker}</th>{cells}</tr>'
+                )
+            bodies.append("<tbody>\n" + "\n".join(rows) + "\n</tbody>")
+        return "\n".join(bodies)
 
     @classmethod
     def privacy_path(cls, code: str) -> str:
@@ -488,6 +583,8 @@ class WebsiteBuilder:
             fresh.extend((path, text) for path in targets)
             privacy = cls.render_privacy(language, languages, cls.privacy_path(code))
             fresh.append((out_dir / code / PRIVACY_SLUG / "index.html", cls.front_links(privacy)))
+            companies = cls.render_companies(language, languages, cls.companies_path(code))
+            fresh.append((out_dir / code / COMPANIES_SLUG / "index.html", cls.front_links(companies)))
             old.append((out_dir / OLD_DIR / code / "index.html", cls.render(language, languages)))
             if code == DEFAULT_LANGUAGE:
                 # /old/ is the old English page (not the old root, whose redirect would lead to the new pages).
@@ -730,7 +827,12 @@ class WebsiteBuilder:
 
     @classmethod
     def fill_page(
-        cls, page: str, language: dict[str, Any], languages: list[dict[str, Any]], path: str
+        cls,
+        page: str,
+        language: dict[str, Any],
+        languages: list[dict[str, Any]],
+        path: str,
+        slug: str = "",
     ) -> str:
         """Fill the string keys and the head tokens of a page of the new front page.
 
@@ -739,6 +841,8 @@ class WebsiteBuilder:
             language: The language to render.
             languages: The language list.
             path: The URL path of the page, used for its canonical link.
+            slug: The page's folder inside a language's folder; empty for the front page. Its language links
+                and alternates point at the same page in other languages, its section links at the front page.
 
         Returns:
             The page HTML.
@@ -762,6 +866,14 @@ class WebsiteBuilder:
             )
 
         text = STRING_PLACEHOLDER.sub(substitute, page)
+        text = re.sub(
+            r'(data-release="([0-9.]+)">[^<]*?)\[\[v\]\]', r"\1<bdi>\2</bdi>", text
+        )
+        # Links between the new pages are written under /next/; front_links moves them to the site root.
+        home = f"/next/{code}/" if slug else ""
+        minimum = f"{COMPANIES_MINIMUM_USD:,}"
+        minimum = minimum.replace(",", THOUSANDS_SEPARATORS.get(code, ","))
+        tail = f"{slug}/" if slug else ""
         values = {
             "[[lang]]": cls.html_lang(language),
             "[[dir]]": language["dir"],
@@ -769,7 +881,7 @@ class WebsiteBuilder:
             "[[og_image]]": f"{SITE_URL}{cls.og_image_path()}",
             "[[alternates]]": cls.alternates(languages),
             "[[langmenu]]": cls.lang_menu(
-                language, languages, strings.get("top.lang_label", "Language")
+                language, languages, strings.get("top.lang_label", "Language"), tail
             ),
             "[[langmenu_privacy]]": cls.lang_menu(
                 language, languages, strings.get("top.lang_label", "Language"), f"{PRIVACY_SLUG}/"
@@ -778,6 +890,11 @@ class WebsiteBuilder:
         values["[[machines_logos]]"] = cls.brand_strip() if "[[machines_logos]]" in text else ""
         values["[[editor_marks]]"] = cls.editor_marks() if "[[editor_marks]]" in text else ""
         values["[[companies_email]]"] = COMPANIES_EMAIL
+        values["[[companies_price]]"] = str(COMPANIES_PRICE_USD)
+        values["[[companies_minimum]]"] = minimum
+        values["[[companies_path]]"] = f"/next/{code}/{COMPANIES_SLUG}/"
+        values["[[privacy_path]]"] = f"/next/{code}/{PRIVACY_SLUG}/"
+        values["[[home]]"] = home
         values["[[release]]"] = cls.latest_release()
         values["[[stars]]"] = cls.star_badge()
         if "[[fit:rows]]" in text:
@@ -958,6 +1075,12 @@ class WebsiteBuilder:
                     cls.render_privacy(language, languages),
                 )
             )
+            pages.append(
+                (
+                    next_dir / code / COMPANIES_SLUG / "index.html",
+                    cls.render_companies(language, languages),
+                )
+            )
         for path, text in pages:
             cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
         css.write_text(css_text, encoding="utf-8", newline="\n")
@@ -1092,6 +1215,7 @@ class WebsiteBuilder:
         paths = [cls.page_path(lang["code"]) for lang in languages]
         if privacy:
             paths += [cls.privacy_path(lang["code"]) for lang in languages]
+            paths += [cls.companies_path(lang["code"]) for lang in languages]
         urls = "".join(f"  <url><loc>{SITE_URL}{path}</loc></url>\n" for path in paths)
         return (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
