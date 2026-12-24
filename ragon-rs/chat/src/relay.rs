@@ -336,57 +336,57 @@ pub fn source_key(address: IpAddr) -> IpAddr {
     }
 }
 
+/// One counted event: the id names exactly this reservation, so a refund never takes another's.
+pub type Ticket = u64;
+
 /// A sliding one-window counter per key.
 #[derive(Debug, Default)]
 pub struct Window<K: std::hash::Hash + Eq> {
-    seen: HashMap<K, VecDeque<Instant>>,
+    seen: HashMap<K, VecDeque<(Ticket, Instant)>>,
+    next: Ticket,
 }
 
 impl<K: std::hash::Hash + Eq + Clone> Window<K> {
     pub fn new() -> Self {
-        Self { seen: HashMap::new() }
+        Self { seen: HashMap::new(), next: 0 }
     }
 
-    /// Whether `key` already has `limit` events inside `span`; counts nothing.
-    pub fn is_full(&mut self, key: &K, now: Instant, limit: usize, span: Duration) -> bool {
-        match self.seen.get_mut(key) {
-            Some(q) => {
-                while q.front().is_some_and(|t| now.duration_since(*t) >= span) {
-                    q.pop_front();
-                }
-                q.len() >= limit
-            }
-            None => false,
-        }
-    }
-
-    /// Takes back the newest event counted for `key` (a request that turned out to be refused).
-    pub fn refund(&mut self, key: &K) {
+    /// Takes back exactly the event `ticket` counted for `key` (a request that turned out to be
+    /// refused); an event that already left the window, or another request's, is untouched.
+    pub fn refund(&mut self, key: &K, ticket: Ticket) {
         if let Some(q) = self.seen.get_mut(key) {
-            q.pop_back();
+            q.retain(|(t, _)| *t != ticket);
             if q.is_empty() {
                 self.seen.remove(key);
             }
         }
     }
 
-    /// Whether one more event for `key` is within `limit` per `span`; counts it when it is.
-    pub fn allow(&mut self, key: &K, now: Instant, limit: usize, span: Duration, max_keys: usize) -> bool {
+    /// Counts one more event for `key` when it is within `limit` per `span` and the table has room
+    /// (or already holds `key`); returns the reservation, or None (fail closed) when it does not.
+    pub fn reserve(&mut self, key: &K, now: Instant, limit: usize, span: Duration, max_keys: usize) -> Option<Ticket> {
         self.seen.retain(|_, q| {
-            while q.front().is_some_and(|t| now.duration_since(*t) >= span) {
+            while q.front().is_some_and(|(_, t)| now.duration_since(*t) >= span) {
                 q.pop_front();
             }
             !q.is_empty()
         });
         if !self.seen.contains_key(key) && self.seen.len() >= max_keys {
-            return false;
+            return None;
         }
         let queue = self.seen.entry(key.clone()).or_default();
         if queue.len() >= limit {
-            return false;
+            return None;
         }
-        queue.push_back(now);
-        true
+        let ticket = self.next;
+        self.next += 1;
+        queue.push_back((ticket, now));
+        Some(ticket)
+    }
+
+    /// Whether one more event for `key` is within `limit` per `span`; counts it when it is.
+    pub fn allow(&mut self, key: &K, now: Instant, limit: usize, span: Duration, max_keys: usize) -> bool {
+        self.reserve(key, now, limit, span, max_keys).is_some()
     }
 }
 
@@ -618,65 +618,79 @@ async fn public_connection(stream: TcpStream, source: IpAddr, acceptor: TlsAccep
 }
 
 /// A request the node did not answer (refused, malformed, no tunnel): the name's minute allowance is
-/// given back and the source is charged instead, so junk sent to a public name cannot starve the
-/// name's real traffic but one source cannot send it without limit either.
-fn refused_request(shared: &Shared, name: &str, source: IpAddr) {
+/// given back (that exact reservation) and the source's up-front charge stays, so junk sent to a
+/// public name cannot starve the name's real traffic but one source cannot send it without limit.
+fn refused_request(shared: &Shared, name: &str, held: &Held) {
     if let Ok(mut w) = shared.per_name.lock() {
-        w.refund(&name.to_string());
-    }
-    if let Ok(mut w) = shared.refused_by_source.lock() {
-        w.allow(&source, Instant::now(), REFUSED_PER_MINUTE, Duration::from_secs(60), MAX_NAMES);
+        w.refund(&name.to_string(), held.name);
     }
 }
 
+/// A served request: the source's up-front charge is given back.
+fn served_request(shared: &Shared, source: IpAddr, held: &Held) {
+    if let Ok(mut w) = shared.refused_by_source.lock() {
+        w.refund(&source, held.source);
+    }
+}
+
+/// The reservations one request holds: its place in the name's window and in its source's window.
+struct Held {
+    name: Ticket,
+    source: Ticket,
+}
+
 async fn answer<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, name: &str, source: IpAddr, shared: &Shared, started: Instant) -> Vec<u8> {
-    let flooding = shared.refused_by_source.lock().map_or(true, |mut w| w.is_full(&source, Instant::now(), REFUSED_PER_MINUTE, Duration::from_secs(60)));
-    if flooding {
+    // Every request reserves a place in its source's window first (a full table or a spent window
+    // refuses it); the place is given back only when the request is served.
+    let source_ticket = shared.refused_by_source.lock().ok().and_then(|mut w| w.reserve(&source, Instant::now(), REFUSED_PER_MINUTE, Duration::from_secs(60), MAX_NAMES));
+    let Some(source_ticket) = source_ticket else {
         shared.record(name, 0, true);
         return TOO_MANY.to_vec();
-    }
-    let allowed = shared.per_name.lock().is_ok_and(|mut w| w.allow(&name.to_string(), Instant::now(), RATE_PER_MINUTE, Duration::from_secs(60), MAX_NAMES));
-    if !allowed {
+    };
+    let name_ticket = shared.per_name.lock().ok().and_then(|mut w| w.reserve(&name.to_string(), Instant::now(), RATE_PER_MINUTE, Duration::from_secs(60), MAX_NAMES));
+    let Some(name_ticket) = name_ticket else {
         shared.record(name, 0, true);
         return TOO_MANY.to_vec();
-    }
+    };
+    let held = Held { name: name_ticket, source: source_ticket };
     let mut target = String::new();
     let body = match hooks::read_post(stream, &|t| t.starts_with(hooks::PATH_PREFIX) && t.len() <= 128, &mut target, false).await {
         Ok(hooks::Parsed::Body(body)) => body,
         Ok(hooks::Parsed::TooLarge) => {
-            refused_request(shared, name, source);
+            refused_request(shared, name, &held);
             shared.record(name, 0, true);
             return TOO_LARGE.to_vec();
         }
         _ => {
-            refused_request(shared, name, source);
+            refused_request(shared, name, &held);
             shared.record(name, 0, true);
             return NOT_FOUND.to_vec();
         }
     };
     let sender = shared.tunnels.lock().ok().and_then(|t| t.get(name).map(|(_, s)| s.clone()));
     let Some(sender) = sender else {
-        refused_request(shared, name, source);
+        refused_request(shared, name, &held);
         shared.record(name, body.len(), true);
         return NOT_FOUND.to_vec();
     };
     let size = body.len();
     let (reply, wait) = oneshot::channel();
     if sender.try_send(Outgoing { target, body, reply }).is_err() {
-        refused_request(shared, name, source);
+        refused_request(shared, name, &held);
         shared.record(name, size, true);
         return NOT_FOUND.to_vec();
     }
     let left = DEADLINE.saturating_sub(started.elapsed()).saturating_sub(Duration::from_millis(500));
     match tokio::time::timeout(left, wait).await {
         Ok(Ok(Some(answer))) => {
+            served_request(shared, source, &held);
             shared.record(name, size + answer.len(), false);
             let mut out = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len()).into_bytes();
             out.extend_from_slice(&answer);
             out
         }
         _ => {
-            refused_request(shared, name, source);
+            refused_request(shared, name, &held);
             shared.record(name, size, true);
             NOT_FOUND.to_vec()
         }
@@ -841,6 +855,7 @@ mod tests {
     }
 
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
     #[tokio::test]
     async fn expired_http_waiters_free_slots_on_the_same_tunnel() {
@@ -958,6 +973,68 @@ mod tests {
         }
         assert!(!w.allow(&key, t0, RATE_PER_MINUTE, Duration::from_secs(60), 10));
         assert!(w.allow(&key, t0 + Duration::from_secs(61), RATE_PER_MINUTE, Duration::from_secs(60), 10));
+    }
+
+    #[test]
+    fn a_full_table_refuses_a_new_key_and_a_refund_takes_back_its_own_event() {
+        let mut w: Window<u32> = Window::new();
+        let t0 = Instant::now();
+        let span = Duration::from_secs(60);
+        assert!(w.reserve(&1, t0, 5, span, 2).is_some());
+        assert!(w.reserve(&2, t0, 5, span, 2).is_some());
+        // The table is full: an untracked key is refused, not waved through.
+        assert!(w.reserve(&3, t0, 5, span, 2).is_none());
+        // A known key still fits.
+        assert!(w.reserve(&1, t0, 5, span, 2).is_some());
+    }
+
+    #[test]
+    fn overlapping_requests_across_a_window_boundary_refund_their_own_event() {
+        let mut w: Window<u32> = Window::new();
+        let t0 = Instant::now();
+        let span = Duration::from_secs(60);
+        let first = w.reserve(&1, t0, 2, span, 10).unwrap();
+        // A later request, in the next window, is served and keeps its count.
+        let later = w.reserve(&1, t0 + Duration::from_secs(61), 2, span, 10).unwrap();
+        // The first request, now refused, refunds its own (already expired) event only.
+        w.refund(&1, first);
+        assert!(w.reserve(&1, t0 + Duration::from_secs(62), 2, span, 10).is_some());
+        assert!(w.reserve(&1, t0 + Duration::from_secs(62), 2, span, 10).is_none(), "the later request's event must still count");
+        w.refund(&1, later);
+        assert!(w.reserve(&1, t0 + Duration::from_secs(62), 2, span, 10).is_some());
+    }
+
+    fn test_shared() -> Shared {
+        Shared::new("relay.test".into(), Registry::in_memory())
+    }
+
+    fn registered(shared: &Shared) -> String {
+        shared.registry.lock().unwrap().register(100).unwrap().0
+    }
+
+    fn held_by<K: std::hash::Hash + Eq + Clone>(w: &Mutex<Window<K>>, key: &K) -> usize {
+        w.lock().unwrap().seen.get(key).map_or(0, |q| q.len())
+    }
+
+    #[tokio::test]
+    async fn the_request_boundary_refuses_a_new_source_when_the_table_is_full() {
+        let shared = test_shared();
+        let name = registered(&shared);
+        {
+            let mut w = shared.refused_by_source.lock().unwrap();
+            let now = Instant::now();
+            for i in 0..MAX_NAMES as u32 {
+                let ip = IpAddr::from(std::net::Ipv4Addr::from(i));
+                assert!(w.reserve(&ip, now, REFUSED_PER_MINUTE, Duration::from_secs(60), MAX_NAMES).is_some());
+            }
+        }
+        let source = IpAddr::V4(std::net::Ipv4Addr::BROADCAST);
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        client.write_all(b"POST /kakao/x HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}").await.unwrap();
+        let reply = answer(&mut server, &name, source, &shared, Instant::now()).await;
+        assert_eq!(reply, TOO_MANY.to_vec(), "a full table must refuse the request, not wave it through");
+        assert_eq!(held_by(&shared.per_name, &name), 0, "a refused source reserves nothing for the name");
+        assert_eq!(held_by(&shared.refused_by_source, &source), 0);
     }
 
     #[test]
