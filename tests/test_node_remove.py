@@ -428,7 +428,7 @@ def test_a_wipe_names_what_links_inside_the_data_folders_lead_to(monkeypatch, ca
 
 @pytest.mark.parametrize("code", [0, 1])
 def test_the_primary_shows_what_a_wiped_node_says_is_left(paired, monkeypatch, capsys, code):
-    long = ", ".join(f"/home/fixture/.cache/dreamference/hub/weights-{n}" for n in range(10))
+    long = ", ".join(f"/home/user/.cache/dreamference/hub/weights-{n}" for n in range(10))
     said = f"{'wiped' if code == 0 else 'not wiped'}; left: {long}, /mnt/models"
     monkeypatch.setattr(
         NodePairing,
