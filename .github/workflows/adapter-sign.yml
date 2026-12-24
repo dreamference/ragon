@@ -48,12 +48,14 @@ on:
 permissions:
   contents: read
 
+# A run signs for the catalogue or for the scratch target, never both; each kind takes turns.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.scratch_repo && 'adapter-sign-scratch' || 'adapter-sign' }}
+  cancel-in-progress: false
+
 jobs:
   sign:
     if: github.event_name != 'workflow_dispatch' || inputs.scratch_repo == ''
-    concurrency:
-      group: adapter-sign
-      cancel-in-progress: false
     permissions:
       # The catalogue's branch and its pull request.
       contents: write
@@ -205,9 +207,6 @@ jobs:
 
   scratch:
     if: github.event_name == 'workflow_dispatch' && inputs.scratch_repo != ''
-    concurrency:
-      group: adapter-sign-scratch
-      cancel-in-progress: false
     permissions:
       # Scratch dry runs never push branches or open pull requests in this repository.
       contents: read
