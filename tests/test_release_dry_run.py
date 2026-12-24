@@ -900,7 +900,9 @@ def _run_post_draft_step(
     )
 
 
-@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="Open VSX verification uses sha256sum")
+@pytest.mark.skipif(
+    shutil.which("sha256sum") is None, reason="Open VSX verification uses sha256sum"
+)
 @pytest.mark.parametrize("hide_jq", [False, True])
 def test_post_draft_open_vsx_dispatch_verifies_run_release_state_and_signed_sums(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hide_jq: bool
