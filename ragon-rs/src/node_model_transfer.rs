@@ -64,15 +64,10 @@ pub(crate) fn command(args: &[String]) -> Option<i32> {
     }
 }
 
-fn send(peer: &str, key: &str) -> Result<()> {
-    use crate::node::{Browser, MdnsBrowser};
-    let jobs = ragon_supervisor::job_cli::default_jobs_dir();
-    let models = jobs.with_file_name("models");
-    let source = Source::adopted(&models, &wanted(key)?)?;
-    let home = node_pairing::home().ok_or("cannot locate the pairing records")?;
-    let dir = node_pairing::nodes_dir(&home);
+/// The record of the one paired node that `peer` names, by name or full id.
+fn paired_record(dir: &std::path::Path, peer: &str) -> Result<serde_json::Value> {
     let mut matched = Vec::new();
-    for entry in std::fs::read_dir(&dir)? {
+    for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().is_none_or(|s| s != "json") {
             continue;
@@ -91,9 +86,20 @@ fn send(peer: &str, key: &str) -> Result<()> {
             matched.push(record);
         }
     }
-    let [record] = matched.as_slice() else {
-        return Err("select one paired node by name or full id".into());
-    };
+    match <[serde_json::Value; 1]>::try_from(matched) {
+        Ok([record]) => Ok(record),
+        Err(_) => Err("select one paired node by name or full id".into()),
+    }
+}
+
+fn send(peer: &str, key: &str) -> Result<()> {
+    use crate::node::{Browser, MdnsBrowser};
+    let jobs = ragon_supervisor::job_cli::default_jobs_dir();
+    let models = jobs.with_file_name("models");
+    let source = Source::adopted(&models, &wanted(key)?)?;
+    let home = node_pairing::home().ok_or("cannot locate the pairing records")?;
+    let dir = node_pairing::nodes_dir(&home);
+    let record = paired_record(&dir, peer)?;
     let id = record["node"].as_str().ok_or("missing paired node id")?;
     let user = record["user"]
         .as_str()
@@ -250,6 +256,21 @@ mod tests {
 
     fn args(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_model_goes_to_no_node_whose_pairing_is_not_confirmed() {
+        let dir = crate::node_pairing::home().unwrap().join("nodes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let mut record = serde_json::json!({"node": id, "name": "spark", "user": "anna"});
+        let save = |record: &serde_json::Value| std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+        save(&record);
+        assert_eq!(paired_record(&dir, "Spark").unwrap(), record);
+        assert_eq!(paired_record(&dir, id).unwrap(), record);
+        record["unconfirmed"] = true.into();
+        save(&record);
+        assert!(paired_record(&dir, "spark").is_err() && paired_record(&dir, id).is_err());
     }
 
     #[test]
