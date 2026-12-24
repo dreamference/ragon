@@ -597,8 +597,8 @@ fn the_admin_job_that_asked_gets_the_answer() {
     assert_eq!(code, 1, "{out}");
     let refused = answer(&mut machine, "job-1");
     assert_eq!(
-        (&refused["ended"], &refused["done"]),
-        (&true.into(), &false.into())
+        (&refused["ended"], &refused["done"], &refused["changed"]),
+        (&true.into(), &false.into(), &false.into())
     );
     let line = refused["line"].as_str().unwrap();
     assert!(line.contains("no longer the confirmed one"), "{line}");
@@ -612,7 +612,7 @@ fn the_admin_job_that_asked_gets_the_answer() {
     let done = answer(&mut machine, "job-2");
     assert_eq!(
         done,
-        serde_json::json!({ "ended": true, "done": true, "line": out.trim_end() })
+        serde_json::json!({ "ended": true, "done": true, "changed": true, "line": out.trim_end() })
     );
     assert_eq!(answer(&mut machine, "job-1"), waits());
 }
@@ -626,20 +626,81 @@ fn a_rollback_that_goes_back_is_no_success_for_its_job() {
     let told = answer(&mut machine, "job-1");
     assert_eq!(
         told,
-        serde_json::json!({ "ended": true, "done": code == 0, "line": out.trim_end() })
+        serde_json::json!({ "ended": true, "done": code == 0, "changed": false, "line": out.trim_end() })
     );
     assert_eq!(code, 1, "{out}");
+}
+
+/// Without its kept answer, a job is told from the record.
+fn answer_of_the_record(machine: &mut Machine, job: &str) -> serde_json::Value {
+    fs::remove_file(machine.layout.state.join("rollback-answer.json")).unwrap();
+    answer(machine, job)
+}
+
+/// Tracker #1913: that a version changed and that it is healthy are two answers.
+#[test]
+fn a_job_hears_that_the_version_changed_although_it_is_unhealthy() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.sick.extend([N.to_string(), N1.to_string()]);
+    let (code, out) = asked_by_job(&mut machine, N, "job-1");
+    assert_eq!(code, 1, "{out}");
+    machine.assert_installed(N, &[N]);
+    assert_eq!(
+        answer(&mut machine, "job-1"),
+        serde_json::json!({ "ended": true, "done": false, "changed": true, "line": out.trim_end() })
+    );
+    let found = answer_of_the_record(&mut machine, "job-1");
+    assert_eq!(
+        (&found["done"], &found["changed"]),
+        (&false.into(), &true.into()),
+        "{found}"
+    );
+}
+
+/// Files outside the versions may be half restored, so neither yes nor no would be true.
+#[test]
+fn a_job_whose_rollback_needs_repair_hears_no_claim_about_the_version() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    let saved = machine.layout.state.join("saved").join(N).join("0");
+    fs::write(saved, "damaged").unwrap();
+    let (code, out) = asked_by_job(&mut machine, N, "job-1");
+    assert_eq!((code, machine.record().state), (1, State::Repair), "{out}");
+    for found in [
+        answer(&mut machine, "job-1"),
+        answer_of_the_record(&mut machine, "job-1"),
+    ] {
+        assert_eq!(found["done"], false, "{found}");
+        assert_eq!(found.get("changed"), Some(&serde_json::Value::Null));
+    }
+    // Another job is refused, and that changes nothing.
+    asked_by_job(&mut machine, N, "job-2");
+    assert_eq!(answer(&mut machine, "job-2")["changed"], false);
 }
 
 /// The next boot finishes a rollback without knowing the job, and its answer is still the job's.
 #[test]
 fn the_job_gets_its_answer_after_a_power_loss_anywhere() {
+    for sick in [false, true] {
+        a_power_loss_anywhere_leaves_the_job_its_answer(sick);
+    }
+}
+
+fn a_power_loss_anywhere_leaves_the_job_its_answer(sick: bool) {
+    let prepare = |root: &std::path::Path| {
+        let mut machine = updated(root);
+        if sick {
+            machine.sick.extend([N.to_string(), N1.to_string()]);
+        }
+        machine
+    };
     let ask = |machine: &mut Machine| {
         asked_by_job(machine, N, "job-1");
         Ok(Outcome::Done)
     };
     let (told, silent) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
-    at_every_point(updated, ask, |machine, point| {
+    at_every_point(prepare, ask, |machine, point| {
         let asked = machine.record().asked_by == "Admin job job-1";
         let early = answer(machine, "job-1");
         if machine.record().state != State::Stable {
@@ -658,7 +719,8 @@ fn the_job_gets_its_answer_after_a_power_loss_anywhere() {
         }
         let back = machine.record().installed.version == N;
         assert_eq!(found["ended"], true, "point {point}");
-        assert_eq!(found["done"], back, "point {point}: {found}");
+        assert_eq!(found["done"], back && !sick, "point {point}: {found}");
+        assert_eq!(found["changed"], back, "point {point}: {found}");
         assert_eq!(answer(machine, "job-2"), waits());
         told.set(told.get() + 1);
     });
