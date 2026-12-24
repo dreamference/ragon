@@ -2743,6 +2743,11 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
     if !overrides(&base_key) {
         injected.extend(["-c".into(), format!("{base_key}={}", quoted(format!("{gate}/v1"))).into()]);
     }
+    // Codex refuses a provider without a name, and may read this line without `config.toml`.
+    let name_key = format!("model_providers.{PROVIDER}.name");
+    if !overrides(&name_key) {
+        injected.extend(["-c".into(), format!("{name_key}={}", quoted(auth::node_label(&gate))).into()]);
+    }
     if !overrides("chatgpt_base_url") {
         injected.extend(["-c".into(), format!("chatgpt_base_url={}", quoted(format!("{gate}/backend-api/"))).into()]);
     }
@@ -3402,6 +3407,23 @@ mod tests {
         // The any-address gate is pinned as loopback.
         let any = text(with_endpoint_args(args(&["ragon"]), "http://0.0.0.0:8000"));
         assert!(any.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://127.0.0.1:8000/v1\""), "{any:?}");
+    }
+
+    /// Codex can read the command line without `config.toml`: when the file has `[permissions]` and no
+    /// `default_permissions`, `exec -s workspace-write` did, and refused a provider without a name.
+    #[test]
+    fn the_provider_on_the_command_line_has_a_name() {
+        let named = |list: &[&str]| -> Vec<String> {
+            with_endpoint_args(list.iter().map(OsString::from).collect(), "http://one:8000")
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .filter(|arg| arg.starts_with("model_providers.ragon.name"))
+                .collect()
+        };
+        assert_eq!(named(&["ragon", "exec", "hi"]), ["model_providers.ragon.name=\"one\""]);
+        // Their own name is left alone, and a base URL of their own needs one too.
+        assert_eq!(named(&["ragon", "-c", "model_providers.ragon.name=mine"]), ["model_providers.ragon.name=mine"]);
+        assert_eq!(named(&["ragon", "-c", "model_providers.ragon.base_url=\"http://m/v1\""]).len(), 1);
     }
 
     #[test]

@@ -38,13 +38,16 @@ class InstalledVersion:
         Raises:
             SystemExit: With 1 and one line, when no version may start now.
         """
-        own = Path.cwd() / sys.argv[0]  # its links are left to ragon-rescue
+        typed = Path(sys.argv[0])
         if (
             sys.platform != LINUX
-            or own.name != PROGRAM
+            or typed.name != PROGRAM
             or not (self.state / "record.json").exists()
         ):
             return
+        # The current folder can be gone, so it is read only for a relative path (tracker #1650).
+        # Links are left to ragon-rescue.
+        own = typed if typed.is_absolute() else Path.cwd() / typed
         if own.resolve().is_relative_to(self.rescue.parent.resolve()):
             return
         try:
