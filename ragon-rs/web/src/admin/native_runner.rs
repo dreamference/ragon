@@ -2890,6 +2890,18 @@ mod tests {
         assert!(std::fs::read_to_string(&policy).unwrap().contains("\"off\""));
     }
 
+    /// #1692: no exporter is beside this test program, so nobody is asked. The file that Admin leaves is the
+    /// one that holds a later exporter (`ragon-rs/telemetry-export/tests/program.rs`,
+    /// `an_air_gap_set_on_while_the_program_was_missing_holds_the_first_export_under_an_override`).
+    #[test]
+    fn an_air_gap_set_on_without_the_exporter_is_in_the_file_that_the_exporter_reads() {
+        let home = tempfile::tempdir().unwrap();
+        let answer = action_airgap_set(home.path(), &json!({ "level": "on" }));
+        assert_eq!(answer["ok"], true, "{answer}");
+        let file = home.path().join(".config/dreamference/config.toml");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "ragon_airgapped = \"on\"\n");
+    }
+
     /// #1562: also between two runs of the export, when none holds its lock.
     #[test]
     fn a_status_never_says_on_while_the_air_gap_is_not_confirmed() {
