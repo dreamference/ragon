@@ -374,8 +374,8 @@ pub struct Service {
     /// limiter's.
     turns: Mutex<BTreeMap<u64, Turn>>,
     next_turn: AtomicU64,
-    /// The bytes of forms being read for each account (`name_key`).
-    reading: Mutex<BTreeMap<String, u64>>,
+    /// The bytes of forms being read for each account (`name_key`) and the day they began on.
+    reading: Mutex<BTreeMap<(String, u64), u64>>,
     /// How often an idle socket is checked, in milliseconds ([`UPSTREAM_CHECK_SECS`]).
     socket_check_ms: AtomicU64,
 }
@@ -1155,12 +1155,13 @@ async fn within_size(svc: &Service, account: &str, day: u64, request: Request) -
 /// The bytes of one form being read, counted for its account until it is let go.
 struct Reading<'a> {
     svc: &'a Service,
-    key: String,
+    /// The account and the day the form began on.
+    key: (String, u64),
     bytes: u64,
 }
 
 impl Reading<'_> {
-    /// Whether `more` bytes fit within `max` beside the other forms of the account.
+    /// Whether `more` bytes fit within `max` beside the other forms of the account that began on its day.
     fn add(&mut self, more: u64, max: u64) -> bool {
         let mut reading = lock(&self.svc.reading);
         let all = reading.entry(self.key.clone()).or_default();
@@ -1190,7 +1191,7 @@ impl Drop for Reading<'_> {
 /// soon as what came is over one of them. The bytes of its files are taken from the day as they come
 /// and stay counted when it breaks off or takes too long; bytes that may be a boundary's count for
 /// nothing until the next ones tell ([`FormFiles`]). It is read whole before it goes on; an account's
-/// forms together hold no more than a day's files and one body.
+/// forms of one day together hold no more than a day's files and one body.
 async fn form_within_size(svc: &Service, account: &str, day: u64, request: Request, boundary: &str) -> Result<Request, Response> {
     let mut allowance = Allowance::new(svc, account, day);
     let (file_max, rest_max, max) = {
@@ -1202,7 +1203,7 @@ async fn form_within_size(svc: &Service, account: &str, day: u64, request: Reque
     if declared.is_some_and(|len| len > max) {
         return Err(bare(StatusCode::PAYLOAD_TOO_LARGE));
     }
-    let mut reading = Reading { svc, key: name_key(account), bytes: 0 };
+    let mut reading = Reading { svc, key: (name_key(account), day), bytes: 0 };
     let (parts, body) = request.into_parts();
     let mut stream = body.into_data_stream();
     let mut read = Vec::new();
