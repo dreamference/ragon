@@ -489,7 +489,7 @@ pub fn run_hook_finding(event: Event, input: &str, env: &Env, find: &dyn Fn(&mut
 }
 
 fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>, ledger: &dyn Fn(&str, &Path) -> String) -> Option<String> {
-    if env.level == Level::Off || (env.level == Level::Verdict && event == Event::PostToolUse) {
+    if env.level == Level::Off {
         return None;
     }
     let mut found = env.clone();
@@ -498,6 +498,11 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let session = data["session_id"].as_str().unwrap_or("session").to_string();
     let cwd = PathBuf::from(data["cwd"].as_str().unwrap_or("."));
     let store = Store::new(&env.home);
+    if env.level == Level::Verdict && event == Event::PostToolUse {
+        // Nothing is asked here; the review at the end of the turn needs the commit from before it.
+        let _ = store.begin(&session, || git_head(&cwd));
+        return None;
+    }
     let rollout_text = match rollout::read(Path::new(data["transcript_path"].as_str()?)) {
         Ok(text) => text,
         Err(rollout::ReadError::TooLarge) => {
@@ -508,7 +513,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     };
     let rollout = rollout::parse(&rollout_text);
     let items = &rollout.items;
-    let state = match store.resume(&session, || git_head(&cwd)) {
+    let state = match store.begin(&session, || git_head(&cwd)) {
         Ok(state) => state,
         Err(why) => {
             // What was answered before is not known, and nothing can be saved: asking now would ask at every failure.
