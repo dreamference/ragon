@@ -270,6 +270,12 @@ pub fn elevation_script(command: &str) -> String {
     )
 }
 
+/// Whether `--purge` may remove this `CODEX_HOME`: only `~/.ragon` itself is Ragon's alone. A folder
+/// that the variable names, or that a link leads to, may be Codex's own, or shared (tracker #1722).
+pub fn is_ragons_home(home: Option<&Path>, codex_home: &Path) -> bool {
+    home.is_some_and(|home| codex_home == home.join(".ragon")) && !codex_home.is_symlink()
+}
+
 /// The PowerShell a detached process runs once `pid` (this `ragon`) has exited: it removes the
 /// files left in `dir` (the running `ragon.exe` at least), `dir` and `parent` when empty, and
 /// `purge` with everything in it, and writes what it could not remove to `log`.
@@ -913,6 +919,8 @@ mod platform {
     pub fn run(options: &Options, exe: &Path, bin: &Path, codex_home: Option<&Path>) -> i32 {
         let files = release_files(".exe");
         let present = release_files_in(bin, &files);
+        let own_home = codex_home.filter(|dir| is_ragons_home(ragon_node_locator::home_dir().as_deref(), dir));
+        let purge = own_home.filter(|_| options.purge);
         let app = app_dir();
         let app_installed = app.as_ref().is_some_and(|dir| dir.join("Ragon.exe").is_file());
         // The app's rules go only with the app; while it is installed it still listens.
@@ -939,6 +947,9 @@ mod platform {
         let mirror = mirror_files(bin);
         plan.extend(mirror.iter().map(|file| file.display().to_string()));
         match (options.purge, codex_home) {
+            (_, Some(dir)) if own_home.is_none() => {
+                println!("Kept: {} (it may not be Ragon's alone: --purge removes only ~/.ragon, when that is a real folder and CODEX_HOME names no other).", dir.display());
+            }
             (true, Some(home)) => plan.push(format!("{} (--purge: sessions, settings, the remembered node)", home.display())),
             (false, Some(home)) => println!("Kept: {} (sessions, settings; --purge removes it).", home.display()),
             _ => {}
@@ -993,7 +1004,6 @@ mod platform {
         let remaining = release_files_in(bin, &files);
         let log = std::env::temp_dir().join("ragon-uninstall-left.txt");
         let _ = std::fs::remove_file(&log);
-        let purge = if options.purge { codex_home } else { None };
         let script = cleanup_script(std::process::id(), bin, &remaining, parent.as_deref(), purge, &log);
         let spawn = |flags: u32| {
             std::process::Command::new("powershell.exe")
@@ -1326,6 +1336,31 @@ mod tests {
         assert_eq!(script.matches("-Recurse").count(), 1, "only the purge recurses");
         let kept = cleanup_script(1, Path::new(BIN), &[], None, None, Path::new("left.txt"));
         assert!(!kept.contains("$Home2") && !kept.contains("$Parent"));
+    }
+
+    /// Tracker #1722: `--purge` on Windows removed whatever folder `CODEX_HOME` named.
+    #[test]
+    fn only_the_ragon_folder_of_this_home_is_ragons_to_purge() {
+        let home = std::env::temp_dir().join(format!("ragon-purge-home-{}", std::process::id()));
+        let own = home.join(".ragon");
+        assert!(is_ragons_home(Some(&home), &own));
+        for other in [home.join(".codex"), home.clone(), own.join("sessions"), home.join("elsewhere").join(".ragon"), PathBuf::from(".ragon")] {
+            assert!(!is_ragons_home(Some(&home), &other), "{} is not Ragon's alone", other.display());
+        }
+        assert!(!is_ragons_home(None, &own), "without a home folder nothing shows whose it is");
+    }
+
+    /// `~/.ragon` that is a link to Codex's folder: what it leads to is not Ragon's.
+    #[cfg(unix)]
+    #[test]
+    fn a_ragon_folder_that_is_a_link_is_not_purged() {
+        let home = std::env::temp_dir().join(format!("ragon-purge-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::os::unix::fs::symlink(home.join(".codex"), home.join(".ragon")).unwrap();
+        let ours = is_ragons_home(Some(&home), &home.join(".ragon"));
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(!ours, "the link leads to Codex's folder");
     }
 
     #[test]
