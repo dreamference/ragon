@@ -817,8 +817,11 @@ mod tests {
             let log = dir.path().join("calls.log");
             let record = node.prefix.join(install_record::NAME);
             put_script(&node.ragon(), script(&log, 0, "old"));
+            let beside = node.prefix.join("ragon-install-record.new");
+            std::fs::write(&beside, "a person's").unwrap();
             let updated = run_update(&node, script(&log, if healthy { 0 } else { 1 }, "new"));
             assert_eq!(updated.is_ok(), healthy, "{updated:?}");
+            assert_eq!(std::fs::read_to_string(&beside).unwrap(), "a person's");
             let text = std::fs::read_to_string(&record).expect("the update began a record");
             let begun = Record::parse(&text).unwrap();
             assert!(begun.value_of("older").is_some(), "it does not speak for the rest of the install: {text}");

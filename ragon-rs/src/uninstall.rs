@@ -1361,7 +1361,10 @@ mod tests {
     fn a_macs_watchdog_is_in_the_default_prefix() {
         let expected = Path::new(crate::mac_node_update::DEFAULT_PREFIX).join(mac::WATCHDOG);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        assert_eq!((expected.as_path(), mac::WATCHDOG_LABEL), (Path::new(ragon_primary_watchdog::service::PROGRAM), ragon_primary_watchdog::service::LAUNCHD_LABEL));
+        {
+            use ragon_primary_watchdog::service;
+            assert_eq!((expected.as_path(), mac::WATCHDOG_LABEL, mac::WATCHDOG_DATA), (Path::new(service::PROGRAM), service::LAUNCHD_LABEL, service::MAC_FOLDER));
+        }
     }
 
     #[cfg(not(windows))]

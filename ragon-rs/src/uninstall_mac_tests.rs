@@ -87,6 +87,7 @@ fn node() -> Node {
         state: root.join("Library/Application Support/Ragon"),
         library: root.join("Library"),
         watchdog: root.join("usr/local/lib/ragon/ragon-primary-watchdog"),
+        watchdog_data: root.join("Library/Application Support/ragon-primary-watchdog"),
         tools: Some(root.join("tools")),
         over_ssh: false,
         sudo: true,
@@ -192,11 +193,14 @@ impl Node {
         }
     }
 
-    /// Everything but the tools and their notes, relative, sorted.
+    /// Everything but the tools, their notes and the watchdog's own folder, relative, sorted.
     fn tree(&self) -> Vec<String> {
         fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
             for name in names(dir) {
                 let path = dir.join(name);
+                if path.ends_with("Application Support/ragon-primary-watchdog") {
+                    continue;
+                }
                 out.push(path.strip_prefix(base).unwrap().display().to_string());
                 if is(&path) == Is::Folder {
                     walk(&path, base, out);
@@ -857,7 +861,8 @@ fn what_stays_of_the_accounts_is_given_to_root_before_it_goes() {
 /// install_record.rs, the updater's two files and tests/test_mac_install_record.py.
 /// The primary's watchdog as its own `install` leaves it: the program at its fixed place and a daemon of
 /// root's that starts the node's daemons again, neither in a record. Its `uninstall` removes both, whichever
-/// copy runs it; with `half` naming a part of the service that part stays, and the program goes all the same.
+/// copy runs it, and `--purge` its own folder; with `half` naming a part of it that part stays, and the program
+/// goes all the same, as in a copy that is older than this ragon.
 fn watchdog(node: &Node) -> PathBuf {
     let (program, root) = (node.mac.watchdog.clone(), node.root());
     let text = format!(
@@ -866,11 +871,14 @@ fn watchdog(node: &Node) -> PathBuf {
 half="$(cat "$ROOT/half" 2>/dev/null)"
 [ "$half" = loaded ] || rm -f "$ROOT/loaded/{WATCHDOG_LABEL}"
 [ "$half" = plist ] || rm -f "$ROOT/Library/LaunchDaemons/{WATCHDOG_LABEL}.plist"
+[ "$half" = data ] || [ "$2" != --purge ] || rm -rf "{}"
 rm -f "{}"
-[ -z "$half" ] || {{ echo "launchctl bootout failed" >&2; exit 1; }}
+[ -z "$half" ] || {{ echo "it is not all removed" >&2; exit 1; }}
 "#,
+        node.mac.watchdog_data.display(),
         program.display()
     );
+    write(&node.mac.watchdog_data.join("key"), "secret");
     script(&program, &text, &root);
     std::fs::set_permissions(program.parent().unwrap(), std::fs::Permissions::from_mode(0o755)).unwrap();
     write(&node.mac.plist(WATCHDOG_LABEL), &plist(&program, Path::new("/")));
@@ -1055,4 +1063,60 @@ fn the_sidecars_of_an_older_node_are_in_library_whatever_its_state_folder() {
             }
         }
     }
+}
+
+/// The fourth look at #269 (rel12-review-269-4), points 1 and 2; the rest is in install_record.rs, the updater's
+/// two files and tests/test_mac_install_record.py.
+#[test]
+fn a_purge_that_leaves_the_watchdogs_folder_fails_and_the_next_one_removes_it() {
+    let purge = Options { node: true, yes: true, purge: true };
+    let node = node();
+    let (program, data) = (watchdog(&node), node.mac.watchdog_data.clone());
+    write(&node.root().join("half"), "data");
+    write(&node.root().join("fails"), &format!("rm -rf {}", data.display()));
+    for again in [false, true] {
+        assert_eq!(run(&node.mac, &purge, Path::new("/x"), Some("client")), Some(1), "again: {again}");
+        assert!(data.join("key").exists() && !program.exists() && !node.mac.plist(WATCHDOG_LABEL).exists());
+        assert!(node.mac.plan(true).iter().any(|line| names_path(line, &data)), "{:?}", node.mac.plan(true));
+    }
+    let left = node.mac.remove(Path::new("/x"), true).left;
+    assert!(names_path(&left[0], &data) && !left[0].contains(&*program.to_string_lossy()), "{left:?}");
+    std::fs::remove_file(node.root().join("fails")).unwrap();
+    assert_eq!(run(&node.mac, &purge, Path::new("/x"), None), Some(0));
+    assert!(!data.exists());
+    assert_eq!(node.tree(), ["Library/Application Support", "Library/LaunchDaemons", "Library/Logs", "Users/person"]);
+}
+
+#[test]
+fn a_purge_after_an_uninstall_removes_the_watchdogs_folder_of_this_node_only() {
+    let purge = Options { node: true, yes: true, purge: true };
+    let node = node();
+    watchdog(&node);
+    assert_eq!(node.remove().left, Vec::<String>::new());
+    assert!(node.mac.watchdog_data.join("key").exists(), "without --purge it stays");
+    assert!(!node.mac.plan(false).iter().any(|line| line.contains("watchdog")), "{:?}", node.mac.plan(false));
+    assert_eq!(run(&node.mac, &purge, Path::new("/x"), None), Some(0));
+    assert!(!node.mac.watchdog_data.exists());
+    // The primary's, beside a node in another prefix.
+    let mut other = self::node();
+    other.mac.watchdog = other.root().join("primary/ragon-primary-watchdog");
+    write(&other.mac.watchdog_data.join("key"), "secret");
+    assert_eq!(run(&other.mac, &purge, Path::new("/x"), None), Some(0));
+    assert!(other.mac.watchdog_data.join("key").exists());
+}
+
+#[test]
+fn a_file_beside_the_record_stays_when_the_record_is_written_again() {
+    let node = node();
+    let mine = node.mac.prefix.join("ragon-install-record.new");
+    write(&mine, "a person's");
+    let report = node.remove();
+    assert_eq!(report.left, Vec::<String>::new());
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "a person's");
+    assert!(report.kept.iter().any(|line| names_path(line, &mine)), "{report:?}");
+    // The shorter record is in place, for all to read, and nothing of the writing is left.
+    let record = node.mac.record_path();
+    assert!(node.mac.record().unwrap().unwrap().value_of("account").is_none());
+    assert_eq!(std::fs::metadata(&record).unwrap().mode() & 0o777, 0o644);
+    assert_eq!(names(&node.mac.prefix), [install_record::NAME, "ragon-install-record.new"]);
 }
