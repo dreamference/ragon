@@ -64,7 +64,8 @@ type Properties = BTreeMap<String, String>;
 pub struct Systemd<'a> {
     host: &'a dyn Host,
     runtime_dir: String,
-    /// A service that runs and does not answer. It counts as dead until its one restart.
+    /// A service that runs and does not answer, or that systemd starts again and again. It counts as
+    /// dead until its one restart.
     hung: Cell<Option<ServiceKey>>,
 }
 
@@ -110,9 +111,18 @@ impl<'a> Systemd<'a> {
 
     fn user_state(&self, service: ServiceKey, units: &BTreeMap<String, Properties>) -> UnitState {
         match unit_state(service.systemd_unit(), units) {
-            UnitState::Passing if self.hung.get() == Some(service) => UnitState::Failed {
-                unrepairable: self.unrepairable(service, units),
-            },
+            // One that is just being stopped is its owner's.
+            UnitState::Passing | UnitState::Starting
+                if self.hung.get() == Some(service)
+                    && units
+                        .get(service.systemd_unit())
+                        .and_then(|unit| unit.get("ActiveState"))
+                        .is_some_and(|state| state != "deactivating") =>
+            {
+                UnitState::Failed {
+                    unrepairable: self.unrepairable(service, units),
+                }
+            }
             UnitState::Failed { .. } => UnitState::Failed {
                 unrepairable: self.unrepairable(service, units),
             },
@@ -443,7 +453,7 @@ pub fn tick(
 #[derive(Clone, Copy, Debug)]
 pub struct Asked<'a> {
     pub service: ServiceKey,
-    /// The watchdog's own check found that the service runs and does not answer.
+    /// The watchdog's own check found that the service runs and does not answer, or does not stay up.
     pub hung: bool,
     /// Restart it under this request id; without one, only look.
     pub restart: Option<&'a str>,
