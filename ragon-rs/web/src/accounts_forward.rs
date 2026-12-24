@@ -11,7 +11,8 @@
 //!
 //! The primary is the one the node's `node-advertise.json` pins (`"primary": "<node id>"`), at
 //! the address it names (`"primary_url": "https://<name>:<port>"`), its CA the pin the launcher
-//! keeps for that id (`<codex home>/nodes/<id>/ca.pem`). Without all three nothing is forwarded:
+//! keeps for that id (`<codex home>/nodes/<id>/ca.pem`, or the file beside it for the authority that
+//! the port shows: `authority_file`). Without all three nothing is forwarded:
 //! the sign-in page then says the accounts service cannot be reached, and pairing and the
 //! one-time link still sign a browser in.
 
@@ -110,6 +111,7 @@ pub fn upstream(home: &Path, codex_home: &Path) -> Result<Upstream, String> {
         .and_then(parse_primary_url)
         .ok_or("the primary's address is not set (\"primary_url\": \"https://<name>:8000\" in node-advertise.json)")?;
     let pin = codex_home.join("nodes").join(&node_id).join("ca.pem");
+    let pin = ragon_node_locator::authority_file(&pin, &host, port);
     let ca_pem = std::fs::read_to_string(&pin)
         .ok()
         .filter(|text| text.contains("BEGIN CERTIFICATE"))
