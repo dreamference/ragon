@@ -101,6 +101,7 @@ def test_a_refresh_token_is_refused_while_suspended(rig):
     tokens = running_session(rig, "alice")
     status, answer = refresh_grant(rig, tokens["refresh_token"])
     assert (status, answer["error"]) == (400, "invalid_grant")
+    assert rig.store.session_for_refresh(tokens["refresh_token"]) is None
 
 
 def test_a_browser_cookie_is_refused_while_suspended(rig):
