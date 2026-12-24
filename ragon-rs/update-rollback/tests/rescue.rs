@@ -23,7 +23,8 @@ fn client(root: &Path, user: &str) -> Place {
     fs::create_dir_all(&bin).unwrap();
     fs::write(bin.join("ragon"), "cannot start").unwrap();
     fs::write(bin.join(program()), format!("rescue of {user}")).unwrap();
-    let config = root.join(user).join("config.toml");
+    let config = root.join(user).join(".config/dreamference/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&config, "[features]\nupdate_rollback = true\n").unwrap();
     let installed = Installed {
         client: Some(bin),
@@ -48,7 +49,10 @@ fn set_up(root: &Path, place: &Place, state: State) -> Layout {
         reserve_bytes: 0,
         ..place.layout(&folders)
     };
-    fs::create_dir_all(&layout.state).unwrap();
+    // What an update saves of the files that belong to no version; here there were none.
+    let saved = layout.state.join("saved").join(N);
+    fs::create_dir_all(&saved).unwrap();
+    fs::write(saved.join("index.json"), "[]").unwrap();
     fs::create_dir_all(&layout.generations).unwrap();
     let mut machine = Machine {
         trusted: anybody,
@@ -239,9 +243,23 @@ fn it_answers_for_an_installation_whose_ragon_cannot_start() {
             .is_some_and(|open| open.contains("501")),
         "{out}"
     );
-    // Both versions are whole. This program cannot look at the live services and data yet.
+    // Both versions are whole. On a Mac the rollback needs the boot job of the set-up; tests/mac_rollback.rs
+    // has one. Elsewhere this program cannot look at the live services and data yet.
     let (code, out) = ask(root.path(), anybody, &["--rollback", "--yes"]);
-    assert_eq!((code, out), (1, format!("{}\n", machine::NOT_YET)));
+    if cfg!(target_os = "macos") {
+        assert!(code == 1 && out.contains("boot job"), "{out}");
+    } else {
+        assert_eq!((code, out), (1, format!("{}\n", machine::NOT_YET)));
+    }
+}
+
+#[test]
+fn it_says_which_stores_its_own_version_reads() {
+    let root = tempfile::tempdir().unwrap();
+    let (code, out) = ask(root.path(), anybody, &["--stores"]);
+    let stores: BTreeMap<String, Vec<String>> = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &stores), (0, &known_stores()));
+    assert!(stores["state"].contains(&"5".into()));
 }
 
 #[test]

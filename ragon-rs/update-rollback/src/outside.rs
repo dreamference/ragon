@@ -52,6 +52,21 @@ pub fn before_update(layout: &Layout) -> Result<Option<UpdateLock>> {
     Ok(Some(UpdateLock { _lock: lock }))
 }
 
+/// Whether this user may update an installation that is set up: only an administrator may. Asked first,
+/// so that the answer says what to do.
+pub fn may_change(layout: &Layout) -> Result<()> {
+    match files::open_lock(&layout.lock()) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(if cfg!(windows) {
+            "this installation keeps its previous version, so only an administrator can update it: run `ragon update` in a terminal that was started as administrator; nothing was changed"
+        } else {
+            "this installation keeps its previous version, so only an administrator can update it: run `sudo ragon update`; nothing was changed"
+        }
+        .into()),
+        // Whatever else is wrong, the update names.
+        _ => Ok(()),
+    }
+}
+
 /// Whether updates of this installation go through the record. A record in any other state than a settled
 /// one is for [`before_update`] to refuse.
 pub fn is_set_up(layout: &Layout) -> Result<bool> {
