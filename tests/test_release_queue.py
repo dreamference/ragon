@@ -426,37 +426,54 @@ class ReleaseQueueAuditTests(unittest.TestCase):
     def test_known_bug_check_tells_two_fixes_with_the_same_title_apart(self):
         """Another change by the same author in the same second is another fix (#1513)."""
         (self.repo / "tests").mkdir()
-        code = self.repo / "sample.py"
         row, keep = "7 tests/sample.py::test_old\n", "8 tests/sample.py::test_keep\n"
-        more = "9 tests/sample.py::test_more\n"
-        first_code = "if ready:\n    start()\n    stop()\n"
         self.env["GIT_AUTHOR_DATE"] = "2026-01-02T03:04:05Z"
 
-        def fix(text):
-            code.write_text(text, encoding="utf-8")
+        def commit(code, register, message):
+            (self.repo / "sample.py").write_text(code, encoding="utf-8")
             self.git("add", "sample.py")
-            return self.commit_register(keep, "Fix the marked test")
+            return self.commit_register(register, message)
 
-        code.write_text("if ready:\n    start()\n", encoding="utf-8")
-        self.git("add", "sample.py")
-        base = self.commit_register(row + keep, "Register the marked tests")
+        # The same lines at two places: git's patch id is one for a change to either.
+        old = "    a = 1\n    b = 2\n    c = 3\n    return 0\n    # one\n    # two\n    # three\n"
+        new = old.replace("return 0", "return 1")
+        functions = "def first():\n{}\n\ndef second():\n{}"
+        branches = "def first():\n{}\n\n    # Then the same again.\n{}"
+        moved = "def second():\n{}"
+        short = "if ready:\n    start()\n"
         cases = (
-            ("other-code", "if ready:\n    begin()\n"),
-            ("other-indent", "if ready:\n    start()\nstop()\n"),
+            ("other-code", short, short + "    stop()\n", ["if ready:\n    begin()\n"]),
+            ("other-indent", short, short + "    stop()\n", [short + "stop()\n"]),
+            *(
+                (name, text.format(old, old), text.format(new, old), [text.format(old, new)])
+                for name, text in (("other-function", functions), ("same-function", branches))
+            ),
+            (
+                "moved",
+                "def first():\n" + old,
+                "def first():\n" + new,
+                [moved.format(old), moved.format(new)],
+            ),
         )
-        for case, other_code in cases:
+        for case, code, first_code, (*earlier, other_code) in cases:
             with self.subTest(case):
+                base = commit(code, row + keep, f"Register the marked tests of {case}")
                 self.branch_with(f"{case}-line", base)
-                first = fix(first_code)
+                first = commit(first_code, keep, "Fix the marked test")
                 self.commit_register(row + keep, "Mark the test again")
                 self.branch_with(f"{case}-other", base)
-                fix(other_code)
+                for text in earlier:
+                    commit(text, row + keep, "Move the code")
+                commit(other_code, keep, "Fix the marked test")
                 self.git("switch", f"{case}-line")
                 self.git("merge", "--no-commit", "-s", "ours", f"{case}-other")
                 released = self.commit_register(keep, "Merge the other fix")
 
                 self.branch_with(f"{case}-stale", base, first)
-                stale = self.commit_register(row + keep + more, "Mark the test for a second fault")
+                stale = self.commit_register(
+                    row + keep + "9 tests/sample.py::test_more\n",
+                    "Mark the test for a second fault",
+                )
                 self.git("switch", "-c", f"{case}-replayed", stale)
                 self.git("rebase", "--onto", released, base)
                 self.assertIn(row, self.git("show", "HEAD:tests/known_bugs.txt"))
@@ -464,6 +481,22 @@ class ReleaseQueueAuditTests(unittest.TestCase):
                     got = self.check_known_bugs(base, *sides, "HEAD")
                     self.assertEqual(got.returncode, 1, got.stderr)
                     self.assertIn("restored a removed known-bug entry", got.stderr)
+
+        # A copy of the fix further down in the file is the same fix: line numbers are no place.
+        text = functions.format(old, old)
+        submodule = ("update-index", "--add", "--cacheinfo")
+        self.git(*submodule, f"160000,{'1' * 40},engine")
+        base = commit(text, row + keep, "Register the marked tests of a copy")
+        self.branch_with("copy-line", base)
+        self.git(*submodule, f"160000,{'2' * 40},engine")
+        released = commit(functions.format(old, new), keep, "Fix the marked test")
+        self.branch_with("copy-renewed", base)
+        commit("import os\n\n\n" + text, row + keep, "Add lines above")
+        self.git("cherry-pick", released)
+        renewed = self.commit_register(row + keep, "Mark the test again")
+        for sides in ((released, renewed), (renewed, released)):
+            got = self.check_known_bugs(base, *sides, "HEAD")
+            self.assertEqual(got.returncode, 0, got.stderr)
 
     def test_known_bug_check_refuses_an_unreadable_result(self):
         result = self.check_known_bugs(self.base, self.base, self.base, "f" * 40)
