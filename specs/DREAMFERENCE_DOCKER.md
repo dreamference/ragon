@@ -99,7 +99,7 @@ Tensorizer serializes weights into one `model.tensors` file for faster loading. 
 
 **Before launch:**
 1. `ensure_docker_image(image)` (§5.3).
-2. Force-remove any stale `dreamference-vllm-<port>` (`docker rm -f`), and start the model gate (`ModelGate.start`, `dreamference-gate-<port>`) on the public port (`0.0.0.0:<port>`) so the engine listens behind it on loopback (`127.0.0.1:<port + 10000>`, i.e. `18000` for port `8000`). If the gate cannot start, `ModelGate.remove` removes it and the engine serves the public port itself.
+2. Force-remove any stale `dreamference-vllm-<port>` (`docker rm -f`), and start the model gate (`ModelGate.start`, `dreamference-gate-<port>`) on the public port (`0.0.0.0:<port>`) so the engine listens behind it on loopback (`127.0.0.1:<port + 10000>`, i.e. `18000` for port `8000`). If the gate cannot start, `ModelGate.remove` removes it and the engine serves the public port itself; with `[node] auth_enforce` on, the start ends instead.
 
 **Launch** (full flag list in `DREAMFERENCE_CODEBASE.md` §5). All three engines (`sglang`, `ragon` and `vllm`) share the prefix up to the image (`_docker_run_prefix`), so the memory cap, CPU limit, OOM score, mounts and PSI watchdog do not depend on the engine. The main model's default recipe is `engine: ragon` since 0.9.0 (`ragon-serve`), with `engine: sglang` the fallback via `server start --engine sglang` or `server_engine = "sglang"` and runs the image's own entrypoint, with `SGLangRuntimePatcher.mount_args(...)` mounting the recipe's runtime patches (and `AdapterServing` when LoRA adapters are installed):
 ```bash
