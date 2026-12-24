@@ -102,6 +102,15 @@ fn canonical(value: &Value) -> String {
     }
 }
 
+/// A refusal that is this request's own answer, with a status of its own ([`super::rest`]), and not a
+/// node that failed: a conflict with a receipt, or a rollback without a confirmation that still holds.
+pub(super) fn answers_as_refused(result: &Value) -> bool {
+    matches!(
+        result["refused"].as_str(),
+        Some("intent_changed" | "conflict" | "confirmation_required" | "stale_confirmation" | "rollback_disabled")
+    )
+}
+
 /// Reads the member's one answer line.
 pub fn reply(line: &str) -> Option<Reply> {
     let value: Value = serde_json::from_str(line.trim()).ok()?;
@@ -116,8 +125,7 @@ pub fn reply(line: &str) -> Option<Reply> {
     let summary = value["summary"].as_str().unwrap_or("").to_string();
     match value["refused"].as_str() {
         Some("update_node") => Some(Reply::Update { summary }),
-        // A conflict with the member's receipt: the caller's to hear as such, not a failed node.
-        Some("intent_changed" | "conflict") => Some(Reply::Result(value)),
+        Some(_) if answers_as_refused(&value) => Some(Reply::Result(value)),
         Some(_) => Some(Reply::Refused { summary }),
         None => Some(Reply::Result(value)),
     }
@@ -213,7 +221,7 @@ impl Hop {
             {
                 RunAnswer::Done { result: value }
             }
-            Some(Reply::Result(value)) if matches!(value["refused"].as_str(), Some("intent_changed" | "conflict")) => {
+            Some(Reply::Result(value)) if answers_as_refused(&value) => {
                 RunAnswer::Done { result: value }
             }
             Some(Reply::Result(value)) if request.job => {

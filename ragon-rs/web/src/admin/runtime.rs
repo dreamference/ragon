@@ -860,7 +860,7 @@ impl LocalRuntime {
                 Receipt::Miss => RunAnswer::Unavailable,
             },
         };
-        if matches!(result["refused"].as_str(), Some("no_source" | "intent_changed")) {
+        if result["refused"] == "no_source" || super::hop::answers_as_refused(&result) {
             return RunAnswer::Done { result };
         }
         if result["greyed"] == true
@@ -1998,6 +1998,7 @@ if [ "$*" = "admin-exec" ]; then
   case "$request" in
     *'"claim":true'*) : > claimed; printf '%s\n' '{miss}'; exit 0 ;;
     *'"changed":true'*) printf '%s\n' '{changed}'; exit 0 ;;
+    *'"action":"update.rollback"'*'"op":"job.start"'*) printf '%s\n' '{{"ok":false,"refused":"confirmation_required","summary":"name both versions"}}'; exit 0 ;;
     *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop","admin":{{"id":"sample","username":"sample"}}}}}}'; exit 0 ;;
     *'"op":"job.reserve"'*) printf '%s\n' '{miss}'; exit 0 ;;
     *'"action":"node.user.stop"'*'"stepUp":true'*) printf '%s\n' '{{"ok":true,"summary":"API key revoked.","fields":{{"name":"work","last_use":null}}}}'; exit 0 ;;
@@ -2019,6 +2020,7 @@ esac
 case "$1:$request" in
   admin-action:*'"unanswered":true'*) printf '%s\n' '{"ok":false,"refused":"conflict","summary":"no answer yet"}' ;;
   'admin-job start:'*'"changedThere":true'*) printf '%s\n' 'HOP_INTENT_CHANGED' ;;
+  'admin-job start:'*'"action":"update.rollback"'*) printf '%s\n' '{"ok":false,"refused":"rollback_disabled","summary":"switched off"}' ;;
   admin-action:*'"action":"labs.list"'*) printf '%s\n' '{"ok":true,"summary":"member replied"}' ;;
   admin-action:*'"action":"dashboard.summary"'*) printf '%s\n' '{"ok":false,"refused":"update_node","summary":"This node runs 0.9.9; update it to use this page."}' ;;
   'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"22222222-2222-4222-8222-222222222222","action":"server.stop"}}' ;;
@@ -2061,6 +2063,13 @@ esac
                 let again = RunRequest { node: node.into(), action: "server.stop".into(), job: true, inputs, ..request.clone() };
                 let answer = parts.runner.run(again).await;
                 assert!(matches!(answer, RunAnswer::Done { result } if result["refused"] == "intent_changed"), "{node}");
+            }
+
+            // A refused rollback keeps its code, on this node and on a member (tracker #218).
+            for (node, code) in [(primary, "confirmation_required"), (member, "rollback_disabled")] {
+                let back = RunRequest { node: node.into(), action: "update.rollback".into(), job: true, risk: "risky".into(), ..request.clone() };
+                let answer = parts.runner.run(back).await;
+                assert!(matches!(&answer, RunAnswer::Done { result } if result["refused"] == code), "{node}: {answer:?}");
             }
 
             // A member's change that has no answer yet is a conflict, not a failed node, and the
