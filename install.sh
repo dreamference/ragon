@@ -1445,6 +1445,8 @@ if [ -n "$PLUGIN_MIRROR" ]; then
 fi
 # What was installed, for `node provision`'s state probe and drift report.
 printf '%s\n' "$TAG" > "$INSTALL_DIR/VERSION"
+# An Admin update that could not be undone holds up the next one; every program is new now.
+rm -f "$HOME/.local/share/dreamference/admin/update-pending.json"
 say "✅ Installed$INSTALLED in $INSTALL_DIR/bin"
 step done "Ragon $TAG installed:$INSTALLED"
 
