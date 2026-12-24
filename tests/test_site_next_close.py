@@ -256,6 +256,7 @@ def test_footer_css_is_scoped_to_the_section() -> None:
 
 
 LINK_TARGET = re.compile(r'href="[^"]*"')
+COMPANIES_BAND = re.compile(r'<section id="companies">.*?</section>', re.S)
 PRICE_MARKUP = re.compile(r"pricing|price-card|price card|class=\"[^\"]*\bprice", re.I)
 
 
@@ -272,11 +273,12 @@ def test_no_pricing_key_in_next_sources(tmp_path: Path) -> None:
 
 
 def test_no_pricing_section_or_price_card(tmp_path: Path) -> None:
-    html = _english_page(tmp_path)
+    # The one price on the site is the support price of the companies band (owner ruling, #2261).
+    html = COMPANIES_BAND.sub("", _english_page(tmp_path))
     assert 'id="pricing"' not in html
     assert not PRICE_MARKUP.search(LINK_TARGET.sub('href=""', html))
     for path in NEXT_SRC.rglob("*"):
-        if path.is_file():
+        if path.is_file() and path.stem != "companies":
             assert not PRICE_MARKUP.search(
                 LINK_TARGET.sub('href=""', path.read_text(encoding="utf-8"))
             ), path.name

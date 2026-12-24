@@ -19,8 +19,7 @@ LANGUAGES = json.loads((WEBSITE / "src" / "languages.json").read_text(encoding="
 CODES = [language["code"] for language in LANGUAGES]
 ENGLISH = json.loads((I18N / "en.json").read_text(encoding="utf-8"))
 SITE_LINK = "https://ragon.dreamference.ai/#companies"
-# Words a language may share with English: the plan names and the word "Community".
-MAY_STAY_ENGLISH = {"companies.community", "companies.business", "companies.enterprise"}
+TRACKER_LINK = "[public issue tracker](https://github.com/dreamference/ragon/issues)"
 
 
 def _load(name: str, path: Path) -> Any:
@@ -52,9 +51,10 @@ def test_every_language_has_the_band_strings(code: str) -> None:
     assert "15" in strings["companies.business_price"]
     assert re.search(r"10[^\d]?000", strings["companies.business_terms"])
     assert "0.9.13" in strings["companies.available"]
-    assert "Ragon" in strings["companies.title"] and "Ragon" in strings["companies.footer"]
+    footer = json.loads((I18N.parent / "footer" / f"{code}.json").read_text(encoding="utf-8"))
+    assert "Ragon" in strings["companies.title"] and "Ragon" in footer["footer.companies"]
     if code != "en":
-        same = {k for k, v in strings.items() if v == ENGLISH[k]} - MAY_STAY_ENGLISH
+        same = {k for k, v in strings.items() if v == ENGLISH[k]}
         assert not same, f"{code}: still English: {sorted(same)}"
 
 
@@ -86,6 +86,7 @@ def test_the_address_is_written_in_one_source_file() -> None:
 def test_the_readme_and_the_sign_in_page_match_the_site() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     part = readme[readme.index("## Ragon for companies") : readme.index("## Spread the word")]
+    plain = part.replace(TRACKER_LINK, "public issue tracker")
     for key in (
         "title",
         "lead",
@@ -98,8 +99,7 @@ def test_the_readme_and_the_sign_in_page_match_the_site() -> None:
         "available",
     ):
         text = ENGLISH[f"companies.{key}"]
-        linked = part.replace("[public issue tracker](https://github.com/dreamference/ragon/issues)", "public issue tracker")
-        assert text in linked, key
+        assert text in plain, key
     assert SITE_LINK in part
     sign_in = (ROOT / "docs" / "nodes" / "enterprise-sign-in.md").read_text(encoding="utf-8")
     assert SITE_LINK in sign_in
@@ -113,7 +113,8 @@ MEASURE_JS = """(() => {
       && getComputedStyle(el).display !== 'inline');
   }).map((el) => el.className || el.tagName);
   const tops = [...band.querySelectorAll('.companies-tier')].map((el) => Math.round(el.getBoundingClientRect().top));
-  return { page: document.documentElement.scrollWidth - innerWidth, wide, rows: new Set(tops).size, tiers: tops.length };
+  const page = document.documentElement.scrollWidth - innerWidth;
+  return { page, wide, rows: new Set(tops).size, tiers: tops.length };
 })()"""
 
 

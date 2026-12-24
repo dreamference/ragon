@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 I18N = REPO / "website" / "i18n" / "next"
 LANGS = ("pcm", "pt", "ru", "sw", "te")
 SECTIONS = (
+    "companies",
     "top",
     "hero",
     "hero-machines",
@@ -178,7 +179,7 @@ def _words_left(value: str) -> list[str]:
     return WORD.findall(rest)
 
 
-def test_strings_complete_d_sections_are_the_sixteen_in_the_repo() -> None:
+def test_strings_complete_d_sections_are_those_in_the_repo() -> None:
     present = sorted(p.name for p in I18N.iterdir() if p.is_dir())
     assert present == sorted(SECTIONS)
 
