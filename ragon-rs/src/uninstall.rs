@@ -707,7 +707,7 @@ mod platform {
         let client = client(bin);
         let links = home.map(|home| client_links(&home.join(".local").join("bin"), bin, &client)).unwrap_or_default();
         let app = app_record(bin).and_then(|(file, app)| app.is_none().then_some(file));
-        links.into_iter().chain(client.present.iter().map(|file| bin.join(file))).chain(app).chain(client.last).collect()
+        links.into_iter().chain(client.present.iter().map(|file| bin.join(file))).chain(mirror_files(bin)).chain(app).chain(client.last).collect()
     }
 
     /// The services of a node, as `ragon-admin` stops them: each a best effort, since the node may be
@@ -1863,7 +1863,10 @@ mod tests {
         assert_eq!(platform::not_an_install(&bin), None);
         let mut files = platform::client_files(Some(&home), &bin);
         files.sort();
-        assert_eq!(files, [home.join(".local/bin/ragon"), version.clone(), bin.join("ragon")]);
+        // What a Mac's uninstall of the node shows for this user's client, the plugin mirror (#1673) too.
+        let beside = |name: &str| bin.with_file_name(name);
+        let mirror = [beside(".plugins-mirror.tar.zst.new"), beside("plugins-mirror.tar.zst")];
+        assert_eq!(files, [home.join(".local/bin/ragon"), mirror[0].clone(), version.clone(), bin.join("ragon"), mirror[1].clone()]);
         for text in ["0.9.12", "v0.9.12\n", "bundle\n", "this-0.9.12\n"] {
             std::fs::write(&version, text).unwrap();
             assert_eq!(platform::not_an_install(&bin), None, "{text:?}");
