@@ -21,7 +21,11 @@ from typing import Final
 from cryptography import x509
 
 from dreamference.node.service_key import set_windows_acl
-from dreamference.remote.remote_certificate_authority import CA_DAYS, RemoteCertificateAuthority
+from dreamference.remote.remote_certificate_authority import (
+    CA_DAYS,
+    NEW_EC_KEY,
+    RemoteCertificateAuthority,
+)
 from dreamference.remote.remote_settings import RemoteSettings
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -112,10 +116,7 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
                 "openssl",
                 "req",
                 "-x509",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:P-256",
+                *NEW_EC_KEY,
                 "-nodes",
                 "-days",
                 str(CA_DAYS),
@@ -179,4 +180,10 @@ class MatrixCertificateAuthority(RemoteCertificateAuthority):
         if certificate.is_file() and not cls.verifies(certificate):
             # Signed by the remote-access CA (or by a Matrix CA made for another name).
             certificate.unlink()
+        if cls.spells_out_its_curve(cls.ca_certificate()):
+            LOG.warning(
+                "⚠️  The homeserver's CA was made by macOS's own openssl and does not name its curve, "
+                f"so OpenSSL and Python refuse its certificates: remove {cls.ca_certificate()}, run "
+                "this again, and install the new CA on each phone."
+            )
         return super().ensure_certificate(label, names, renew_before_days)

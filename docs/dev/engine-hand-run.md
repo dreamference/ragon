@@ -44,8 +44,6 @@ flock ~/.ling-gpu.lock python3 scripts/engine_hand_run.py run ragon-engine ~/eng
 
 The run stops itself after 570 seconds, and what did not run is then missing from the record. Commit the new folder together with the pin. A run that does not prove every contract writes no record: it leaves what ran in `~/engine-hand-run/attempt/`, and the same command starts again. An existing record is never overwritten; remove its folder first to record that commit again.
 
-No record is committed today. The first run, of engine `c5c9d17a` on 2026-12-23, passed, but its record has no `pytest.json`, so the check refuses it. Records in that older form cannot be converted; the commit that ragon pins next needs a new run.
-
 ## Start the check by hand
 
 Actions, *Pinned server chat*, *Run workflow*: choose the branch, give the engine commit and `results_sha256` from its `record.json`. The check refuses a commit the branch does not pin. GitHub offers the button once the workflow file is on `main`; pushes to a release line and pull requests that move the pin run the same check without it.

@@ -22,6 +22,9 @@ consumer runs on the host outside the gate container:
 * the worker's first act is to take its job out of the spool. A job that has a claim and is still
   spooled has therefore never begun. If its unit was asked for and failed, `recover` ends the task
   with that; otherwise it waits again, in its old place;
+* a task that is ended while a worker may still begin it is taken from that worker first: the job is
+  renamed to `<task_id>.ended`, which only works while the worker has not taken it. The task is
+  reported after that, and the file stays until no worker can begin the task any more;
 * a file is removed as no job, claim or report only once it was read. While something of a task
   cannot be read, nothing is decided about the task: it is not started, not ended, not given up.
 """
@@ -31,6 +34,7 @@ import contextlib
 import json
 import os
 import secrets
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -38,10 +42,12 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.admin.jobs import (
+    ENDED_UNIT_STATES,
     FINAL_STATES,
     STATE_DONE,
     STATE_FAILED,
     STATE_INTERRUPTED,
+    UNIT_ACTIVE,
     UNIT_FAILED,
     UNIT_UNKNOWN,
     AdminJobs,
@@ -72,11 +78,14 @@ from dreamference.remote.cloud_task_step import subprocess_step
 from dreamference.remote.cloud_task_storage import DISK_FULL, Storage
 from dreamference.remote.cloud_task_worker import TaskWorker, clear_containers
 from dreamference.vllm_server.model_gate_cloud import (
+    ENDED,
     JOB_KEYS,
     JOB_LIMIT_S,
     LOCAL_NODE,
     LOCAL_REPORTS_DIR,
     MODEL_TOKEN,
+    NO_PLACE,
+    NO_WORKER,
     OPTIONAL_JOB_KEYS,
     PENDING,
     REPORT_BODY_LIMIT,
@@ -432,25 +441,40 @@ def _is_there(path: Path) -> bool:
 
 
 def _take_job(state_dir: Path, task_id: str) -> None:
-    """Take a job out of the spool, unless the consumer has: from here on the task never starts again.
+    """Take a job out of the spool: from here on the task never starts again.
 
-    Its hour begins with this, also when the consumer died before it saw the unit.
+    It may be gone from there: an earlier version took it out before the unit started.
+
+    Its hour begins with this, unless the consumer has seen the unit before.
 
     Raises:
-        OSError: When the job stays there; the task must then not run.
+        OSError: When the task was ended first (`CloudTasks.end_job`), or the job stays there or may
+            come back; the task must then not run.
     """
-    dfd = open_private_dir(state_dir / SPOOL_DIR, create=False)
+    spool = state_dir / SPOOL_DIR
+    dfd = open_private_dir(spool, create=False)
     if dfd is None:
-        if _is_there(state_dir / SPOOL_DIR / (task_id + JSON_SUFFIX)):
+        if any(_is_there(spool / (task_id + suffix)) for suffix in (JSON_SUFFIX, ENDED)):
             raise PermissionError("the spool cannot be used")
         return
     try:
         if task_id + JSON_SUFFIX in dir_names(dfd):
             CloudTasks(str(state_dir)).note_start(dfd, task_id)
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(task_id + JSON_SUFFIX, dir_fd=dfd)
+        try:
+            os.unlink(task_id + JSON_SUFFIX, dir_fd=dfd)
+        except FileNotFoundError:
+            if task_id + ENDED in dir_names(dfd):
+                raise
+        os.fsync(dfd)
     finally:
         os.close(dfd)
+
+
+def _too_late(state_dir: Path, task_id: str) -> bool:
+    """Whether a worker has its job only now that the task's hour is over: it is shown as failed."""
+    with contextlib.suppress(OSError, ValueError):
+        return CloudTasks(str(state_dir)).hour_is_over(task_id)
+    return False
 
 
 def run_unit_job(
@@ -500,7 +524,10 @@ def run_unit_job(
         reported = hand_over_report(state_dir, task_id, secret, report)
         return reported is not None
 
-    runner.run(job, send)
+    if _too_late(state_dir, task_id):
+        send(failed_report(NO_WORKER))
+    else:
+        runner.run(job, send)
     # The folders only go once the runtime has confirmed that the container is gone (`Isolation`).
     if reported is not None and not (jobs_root / task_id).exists():
         claims.drop(task_id)
@@ -679,6 +706,7 @@ class CloudJobConsumer:
         that waits for its place has no claim and is not looked at.
         """
         cleared = 0
+        self._finish_ended_jobs()
         folders = Isolation(str(self.jobs_root), lambda _name: False, lambda _name: None)
         for claim in self.claims.all():
             if self._alive(claim):
@@ -687,6 +715,9 @@ class CloudJobConsumer:
                 if self._spooled(claim.task_id):
                     self._give_back(claim)
                     cleared += 1
+                    continue
+                # In this order: a job that is ended meanwhile is found in one of the two places.
+                if self._spooled(claim.task_id, ENDED):
                     continue
             except OSError:
                 continue  # the next pass tries again
@@ -700,13 +731,99 @@ class CloudJobConsumer:
                 cleared += 1
         return cleared
 
-    def _spooled(self, task_id: str) -> bool:
-        """Whether the task's job is in the spool: no worker has begun it.
+    def _spooled(self, task_id: str, suffix: str = JSON_SUFFIX) -> bool:
+        """Whether the task's job is in the spool, waiting or `ENDED`: no worker has begun it.
 
         Raises:
             OSError: When that cannot be told now.
         """
-        return _is_there(self.state_dir / SPOOL_DIR / (task_id + JSON_SUFFIX))
+        return _is_there(self.state_dir / SPOOL_DIR / (task_id + suffix))
+
+    def _finish_ended_jobs(self) -> None:
+        """Go on with every task that was ended before its worker began, here or by the gate."""
+        dfd = open_private_dir(self.state_dir / SPOOL_DIR, create=False)
+        if dfd is None:
+            return
+        names: list[str] = []
+        with contextlib.suppress(OSError):
+            names = [name for name in dir_names(dfd) if name.endswith(ENDED)]
+        for name in names:
+            with contextlib.suppress(OSError):  # the next pass tries again
+                self._end(dfd, name.removesuffix(ENDED))
+        os.close(dfd)
+
+    def _end(self, dfd: int, task_id: str) -> None:
+        """End a task whose worker has not begun; one that has begun after all goes on.
+
+        Every step may be the last one of this pass, and the next pass does it again.
+
+        Raises:
+            OSError: When it is not decided yet whether the worker begins.
+        """
+        if not self.gate.end_job(dfd, task_id):
+            return
+        told = stopped = False
+        with contextlib.suppress(OSError):
+            told = self._tell_ended(dfd, task_id)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            stopped = self._cannot_begin(task_id)
+        if told and stopped:
+            # A result is from a run whose job came back; `recover` settles it with the claim.
+            if not self.claims.has_result(task_id):
+                self.claims.drop(task_id)
+            unlink_at(dfd, task_id + ENDED)
+
+    def _tell_ended(self, dfd: int, task_id: str) -> bool:
+        """Report a task that was ended before it began, unless that is known; True when it is safe.
+
+        Raises:
+            OSError: When it cannot be told now what is known of the task.
+        """
+        if self._report_waits(task_id):
+            return True
+        try:
+            task = self.gate.job_task(task_id)
+        except ValueError as error:
+            raise OSError(str(error)) from error
+        seen = self.gate.unit_seen(task_id)
+        if not seen if task is None else task.get("status") not in (PENDING, RUNNING):
+            return True  # the gate has ended it, or its primary has not let it start
+        job = self._job(dfd, task_id, ENDED)
+        reason = NO_WORKER if seen else NO_PLACE
+        return job is None or self._fail(task_id, str(job["report_secret"]), reason)
+
+    def _cannot_begin(self, task_id: str) -> bool:
+        """Stop what was started for a task; True once no worker can begin it any more.
+
+        A worker begins only with an open job record, and holds the job's lock until it ends. That the
+        service manager took a stop says nothing yet.
+
+        Raises:
+            OSError: When that cannot be told now.
+            SubprocessError: When the service manager does not answer.
+        """
+        claim = self.claims.one(task_id)
+        records, unread = JobRecords.all()
+        jobs = {str(record["id"]) for record in records if self._is_own(record, task_id)}
+        if claim is not None:
+            jobs.add(claim.job_id)
+        ended = [self._ended_unit(job_id) for job_id in sorted(jobs)]
+        known = claim is not None or not (unread or self.claims.has_claim(task_id))
+        return known and all(ended)
+
+    @staticmethod
+    def _ended_unit(job_id: str) -> bool:
+        """Stop a job's unit and close its record; True when its worker is gone and none comes."""
+        if AdminJobs.unit_state(job_id) not in ENDED_UNIT_STATES:
+            AdminJobs.systemctl(["stop", "--no-block", AdminJobs.unit_name(job_id)])
+            if AdminJobs.unit_state(job_id) not in ENDED_UNIT_STATES:
+                return False
+        if JobRecords.read(job_id) is not None:
+            AdminJobs.finish(job_id, STATE_FAILED, note=NO_WORKER)
+            record = JobRecords.read(job_id)
+            if record is not None and record.get("state") not in FINAL_STATES:
+                return False
+        return not AdminJobs.worker_running(job_id)
 
     def _give_back(self, claim: Claim) -> None:
         """Give up the claim of a job whose worker never began.
@@ -743,21 +860,30 @@ class CloudJobConsumer:
         return unit == UNIT_FAILED
 
     @staticmethod
-    def _own_records(task_id: str) -> list[dict[str, Any]]:
-        """The records of the jobs that were made for this task."""
-        return [
-            record
-            for record in AdminJobs.records()
-            if record.get("action") == AdminJobs.CLOUD_JOB_ACTION
+    def _is_own(record: Mapping[str, Any], task_id: str) -> bool:
+        """Whether a job was made for this task."""
+        return (
+            record.get("action") == AdminJobs.CLOUD_JOB_ACTION
+            and isinstance(record.get("inputs"), dict)
             and record["inputs"].get("task_id") == task_id
-        ]
+        )
+
+    @classmethod
+    def _own_records(cls, task_id: str) -> list[dict[str, Any]]:
+        """The records of the jobs that were made for this task."""
+        return [record for record in AdminJobs.records() if cls._is_own(record, task_id)]
 
     def _refuse(self, task_id: str, secret: str, error: str) -> None:
-        """End a job that no worker has begun: report why, then forget it.
+        """End a job that no worker has begun, and none can: report why, then forget it.
 
         Raises:
-            OSError: When the report is not safe; the job stays.
+            OSError: When a worker may still begin it, or the report is not safe; the job stays.
         """
+        try:
+            if not self._cannot_begin(task_id):
+                raise OSError("a worker may still begin the task")
+        except subprocess.SubprocessError as failure:
+            raise OSError(str(failure)) from failure
         if not self._fail(task_id, secret, error):
             raise OSError("the report of a task that cannot start is not stored")
         dfd = open_private_dir(self.state_dir / SPOOL_DIR, create=False)
@@ -765,22 +891,26 @@ class CloudJobConsumer:
             unlink_at(dfd, task_id + JSON_SUFFIX)
             os.close(dfd)
 
-    def _waiting_jobs(self, dfd: int) -> tuple[list[tuple[str, float]], set[str]]:
+    def _waiting_jobs(self, dfd: int) -> tuple[list[tuple[str, float | None]], set[str]]:
         """The task ids in the spool and when each came, the first first; and those not to start now.
 
         What is no job is removed, and so is a job whose task has ended, also for waiting too long.
-        A job that cannot be read now stays, and is not started before it can be.
+        A job that cannot be read now stays, and is not started before it can be. One whose time cannot
+        be read has none, and stands first.
         """
         found, unread = [], set()
         for name in dir_names(dfd):
             if not name.endswith(JSON_SUFFIX):
                 continue
             task_id = name.removesuffix(JSON_SUFFIX)
-            came = int(self.clock() * NANOSECONDS)
+            came = None
             try:
                 came = os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime_ns
-                gone = self._given_up(task_id, came / NANOSECONDS)
-                if gone or self._job(dfd, task_id) is None:
+                gone = self._given_up(task_id, came / NANOSECONDS) or self._never_began(task_id)
+                if gone:
+                    self._end(dfd, task_id)
+                    continue
+                if self._job(dfd, task_id) is None:
                     os.unlink(name, dir_fd=dfd)
                     continue
             except FileNotFoundError:
@@ -788,7 +918,8 @@ class CloudJobConsumer:
             except OSError:
                 unread.add(task_id)
             found.append((came, task_id))
-        return [(task_id, came / NANOSECONDS) for came, task_id in sorted(found)], unread
+        found.sort(key=lambda job: (job[0] or 0, job[1]))
+        return [(task_id, came and came / NANOSECONDS) for came, task_id in found], unread
 
     def _given_up(self, task_id: str, came: float) -> bool:
         """Whether nobody waits for this job any more; a store that cannot be read keeps it.
@@ -812,6 +943,18 @@ class CloudJobConsumer:
             limit = REPORT_KEEP_S if self._is_node() else WAIT_LIMIT_S
             return self.clock() - came >= limit
         return task.get("status") not in (PENDING, RUNNING)
+
+    def _never_began(self, task_id: str) -> bool:
+        """Whether a task's unit is up but has not taken its job within its hour.
+
+        One whose unit is gone, as after a restart of the machine, waits again (`recover`).
+        """
+        try:
+            over = self.gate.hour_is_over(task_id)
+        except (OSError, ValueError):
+            return False
+        claim = self.claims.one(task_id) if over else None
+        return claim is not None and AdminJobs.unit_state(claim.job_id) == UNIT_ACTIVE
 
     def _is_node(self) -> bool:
         return _placement(self.state_dir)[0] == SECONDARY
@@ -839,7 +982,7 @@ class CloudJobConsumer:
         """Claim the start at the primary; without its yes the job stays and is asked for again."""
         status = self._tell_primary(job["task_id"], job["report_secret"], STARTING)
         if status in TASK_GONE:
-            unlink_at(dfd, job["task_id"] + JSON_SUFFIX)
+            self._end(dfd, job["task_id"])
         return status == HTTP_OK
 
     def _tell_primary(self, task_id: str, secret: str, word: str) -> int:
@@ -869,18 +1012,21 @@ class CloudJobConsumer:
             if claim is not None:
                 self._tell_primary(task_id, claim.secret, STARTED)
 
-    def _take_back_claims(self, dfd: int, waiting: list[tuple[str, float]], live: LiveRuns) -> None:
+    def _take_back_claims(
+        self, dfd: int, waiting: list[tuple[str, float | None]], live: LiveRuns
+    ) -> None:
         """A job whose start was claimed but did not happen waits again, with its whole hour."""
         for task_id, came in waiting:
             if (
                 self.gate.start_noted(task_id)
-                and live.used(AgentRun(task_id, CLOUD, RUN_MEMORY, came)) is None
+                and not self.claims.has_claim(task_id)  # its worker may be about to note its hour
+                and live.used(AgentRun(task_id, CLOUD, RUN_MEMORY, came or 0.0)) is None
                 and not self._ran(task_id)
             ):
                 self.gate.forget_start(dfd, task_id)
 
     @staticmethod
-    def _job(dfd: int, task_id: str) -> dict[str, Any] | None:
+    def _job(dfd: int, task_id: str, suffix: str = JSON_SUFFIX) -> dict[str, Any] | None:
         """The spooled job of a task, None when it is not well formed.
 
         Raises:
@@ -888,7 +1034,7 @@ class CloudJobConsumer:
         """
         if not ID_RE.fullmatch(task_id):
             return None
-        job = load_json_at(dfd, task_id + JSON_SUFFIX, JOB_DOC_LIMIT)
+        job = load_json_at(dfd, task_id + suffix, JOB_DOC_LIMIT)
         if not isinstance(job, dict) or not CloudTasks.job_ok(job) or job["task_id"] != task_id:
             return None
         return job
@@ -898,8 +1044,8 @@ class CloudJobConsumer:
     ) -> bool:
         """Start one spooled job as an `AdminJobs` unit; False when it cannot start.
 
-        The job stays in the spool until its worker has begun or its unit is seen up, so that a
-        consumer that dies before that loses nothing. A job that is still there although it has
+        The job stays in the spool until its worker takes it, so that neither a consumer that dies nor
+        a restart of the machine before that loses anything. A job that is still there although it has
         already run, or its unit has failed, is not started again.
 
         Args:
@@ -985,7 +1131,7 @@ class CloudJobConsumer:
         return AdminJobs.start(request, self.admin_bin, before_unit=claim)
 
     def claim_spool(self) -> int:
-        """Start the waiting jobs in `cloud-jobs/` that have a place now; return the count started.
+        """Start the waiting jobs in `cloud-jobs/` that have a place now; return how many units are up.
 
         On a node only what its gate kept before nodes stopped taking tasks is there.
         """
@@ -1024,13 +1170,20 @@ class CloudJobConsumer:
         # Once for all of them, and before the queue's lock is held: the runtime may be slow to answer.
         asked = before_claim() if contained and sys.platform.startswith("linux") else ("", None)
         runner = (node_id, *asked)
-        # A claim that `recover` left without a run: what became of its unit is not known yet.
-        claimed = {claim.task_id for claim in self.claims.all()}
-        known = {run.run_id for run in queue.waiting()}
-        held_back = set()
+        known = {run.run_id: run for run in queue.waiting()}
+        held_back = self._out_of_order(queue, known, waiting)
+        unsorted = [
+            AgentRun(task_id, CLOUD, RUN_MEMORY, came)
+            for task_id, came in waiting
+            if came and task_id in known and not known[task_id].since and task_id not in held_back
+        ]
+        if unsorted:
+            queue.sort(unsorted)
         for task_id, came in waiting:
-            run = AgentRun(task_id, CLOUD, RUN_MEMORY, came)
-            if task_id in unread or (task_id in claimed and live.used(run) is None):
+            since = 0.0 if came is None or task_id in held_back else came
+            run = AgentRun(task_id, CLOUD, RUN_MEMORY, since)
+            # A claim that `recover` left without a run: what became of its unit is not known yet.
+            if task_id in unread or (self.claims.has_claim(task_id) and live.used(run) is None):
                 held_back.add(task_id)
             # One that is held back keeps its place. It is not asked for, so that it does not hold up
             # the others for longer than a starter that has gone.
@@ -1043,23 +1196,39 @@ class CloudJobConsumer:
                 lambda run: self._launch(dfd, run.run_id, runner, live),
                 mine=lambda run: run.kind == CLOUD and run.run_id not in held_back,
             )
-        spooled = {task_id for task_id, _ in waiting}
-        # Also the jobs that a consumer started before it died: they run, so they wait no longer. A
-        # job with a record and no unit yet stays: its consumer may have died between the two.
-        running = [run.run_id for run in queue.running() if run.run_id in spooled]
-        for task_id in running:
+        # Also the jobs that a consumer started before it died. Each stays in the spool for its worker.
+        up = [task_id for task_id, _ in waiting if live.up(task_id)]
+        for task_id in up:
             self._note_start(dfd, task_id)
-            unlink_at(dfd, task_id + JSON_SUFFIX)
-        return len(running)
+        return len(up)
+
+    @staticmethod
+    def _out_of_order(
+        queue: AgentRunQueue, known: Mapping[str, AgentRun], waiting: list[tuple[str, float | None]]
+    ) -> set[str]:
+        """The jobs whose order among themselves is not known now; none of them may start.
+
+        They are the new ones while the time of one of them cannot be read. They stand in line without
+        a time, and are put in order once it can be, or without it once it counts as given up.
+        """
+        new = {
+            task_id for task_id, _ in waiting if task_id not in known or not known[task_id].since
+        }
+        untimed = new & {task_id for task_id, came in waiting if came is None}
+        if any(task_id not in known or queue.asked_for(known[task_id]) for task_id in untimed):
+            return new
+        return set()
 
     @staticmethod
     def _leave_line(queue: AgentRunQueue, live: LiveRuns, spooled: set[str]) -> None:
-        """Take out of the line each task that has left the spool and does not run: nobody asks for it.
+        """Take out of the line each task whose worker has begun, or that has left the spool and ended.
 
-        It ran while no consumer looked, or its task has ended. Left there, it would hold up the runs
-        of another kind until it counts as given up.
+        Nobody asks for it any more. Left there, it would hold up the runs of another kind until it
+        counts as given up.
         """
         with contextlib.suppress(OSError):  # the next pass tries again
+            if queue.waiting():
+                queue.running()
             for run in queue.waiting():
                 if run.kind == CLOUD and run.run_id not in spooled and live.used(run) is None:
                     queue.remove(run.run_id)

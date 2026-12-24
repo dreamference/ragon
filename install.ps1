@@ -45,8 +45,8 @@ the release when the folder does not (a node's engine zip carries it).
 
 Windows node installs use native components, without WSL.
 
-With [features] node_pairing_v2 = true in the user's .config\dreamference\config.toml,
-an interactive node install offers to configure and start an already installed, initialized
+After "Add to my cluster", or with [features] node_pairing_v2 = true in the user's
+.config\dreamference\config.toml, an interactive node install offers to configure and start an already installed, initialized
 Windows OpenSSH Server. Run -Role node -UndoSsh from an elevated local console to undo
 that choice. -NoSshd skips the offer.
 
@@ -520,10 +520,126 @@ function Invoke-NodePairingRequest([bool]$Enabled, [string]$Record, [string]$Rag
     try { $Answer = & $Control.Ask "Ask an existing primary to pair with this PC now? Type yes to ask [default: no]" }
     catch { $Answer = "" }
     if ($Answer -eq "yes") {
-        try { & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request --switched-on"; return }
+        try { & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request --switched-on" | Out-Null; return }
         catch { & $Control.Tell "The pairing request did not start: $($_.Exception.Message)" }
     }
     & $Control.Tell $ByHand
+}
+
+# -- first machine, or one more (specs/DREAMFERENCE_FRONTDOOR.md R2, OP25) --------------------
+
+# The words of contracts/install-question.json, which the other installers show too (a test compares them).
+function Get-NodeKindWords {
+    return @{
+        question = 'Is this the first Ragon machine here?'
+        first = 'First machine'
+        alone_note = 'It works alone for now: it can be added to a cluster, but it cannot have nodes yet.'
+        join = 'Add to my cluster'
+        join_note = 'it works for a primary you already have'
+        choose = 'Choose 1 or 2 [1]: '
+    }
+}
+
+# "first" or "join", as somebody at this console answers, or "join" as answered in a run that was
+# stopped ($Joining). Nothing when the node was set up before or nobody can be asked. "Add to my
+# cluster" is kept in $Joining until this PC is paired, or is the first machine after all.
+function Get-NodeInstallKind($Control, [string]$Joining, [bool]$SetUp) {
+    $Words = Get-NodeKindWords
+    # Paired since then, by the command that a stopped install names.
+    if ((Test-Path -LiteralPath $Joining) -and (& $Control.Paired)) { Remove-Item -Force -LiteralPath $Joining }
+    if (Test-Path -LiteralPath $Joining) {
+        & $Control.Tell "Going on with `"$($Words.join)`", as answered before (to leave it a machine that works alone: Remove-Item '$Joining')."
+        return "join"
+    }
+    if ($SetUp -or -not (& $Control.CanAsk)) { return }
+    & $Control.Tell $Words.question
+    & $Control.Tell "  1. $($Words.first): $($Words.alone_note)"
+    & $Control.Tell "  2. $($Words.join): $($Words.join_note)"
+    while ($true) {
+        try { $Answer = & $Control.Ask ($Words.choose -replace ':\s*$', '') } catch { return }
+        if ($null -eq $Answer) { return }
+        $Answer = "$Answer".Trim()
+        if ($Answer -eq "" -or $Answer -eq "1") { return "first" }
+        if ($Answer -eq "2") {
+            try { Save-NodeInstallKind $Joining "join" }
+            catch { & $Control.Tell "Could not save the answer in ${Joining}: a stopped install asks again." }
+            return "join"
+        }
+    }
+}
+
+# The arguments of the cmd.exe that shows a request in a window: it waits for a key, so the result can
+# be read, and ends with the program's own exit code.
+function Get-NodeWindowWords([string]$Program, [string]$Words) {
+    return "/v:on /c `"`"$Program`" $Words & set `"code=!errorlevel!`" & pause & exit !code!`""
+}
+
+# Runs a program in this console and returns its exit code. Not captured and not piped: the question
+# it may ask needs a terminal at both ends.
+function Invoke-NodeLook([string]$Program, [string]$Words) {
+    return (Start-Process -FilePath $Program -ArgumentList $Words -NoNewWindow -Wait -PassThru).ExitCode
+}
+
+# Shows a request in a window of its own and returns its exit code once it has ended: a request that
+# waits for the admin is not paired yet, and whoever asks right after its start would hear "no".
+function Invoke-NodeWindow([string]$Program, [string]$Words, $Login) {
+    $Options = @{ FilePath = "$env:SystemRoot\System32\cmd.exe"; ArgumentList = (Get-NodeWindowWords $Program $Words)
+                  WorkingDirectory = (Split-Path -Parent $Program) }
+    if ($Login) { $Options.Credential = $Login; $Options.LoadUserProfile = $true }
+    return (Start-Process @Options -Wait -PassThru).ExitCode
+}
+
+# "Add to my cluster", at the end of the install. First the look for a primary (ragon-rs/src/
+# node_request.rs), as the person here: with none on the network it offers a first machine instead,
+# which needs neither SSH nor the job account. Then the request itself, which lists the primaries and
+# waits for the admin, as the job account the primary logs in to. Returns what the machine is in the
+# end; $Joining stays until it is paired or a first machine.
+function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Control, [string]$Joining) {
+    $Look = $null
+    if (& $Control.CanAsk) {
+        try { $Look = & $Control.Look $Ragon "node request --join --switched-on" }
+        catch { & $Control.Tell "The search for a primary did not start: $($_.Exception.Message)" }
+    }
+    if ("$Look" -eq "4") {
+        Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
+        return "first"
+    }
+    if (-not (Test-Path -LiteralPath $Record)) {
+        & $Control.Tell "Not paired yet: the primary reaches this PC over SSH (Windows OpenSSH Server), which was not set up. To go on, run this install again at this PC and allow the SSH change."
+        return "join"
+    }
+    $Line = "cmd /k ragon node request --switched-on"
+    $Code = $null
+    if (& $Control.CanAsk) {
+        try {
+            # Somebody who just said no to a first machine is not offered it again.
+            $Join = if ("$Look" -in @("", "0")) { "--join " } else { "" }
+            if (-not $Secret) {
+                & $Control.Tell "Type the password of $NodeJobAccount to ask a primary (it was shown at the end of the install; to set a new one: net user $NodeJobAccount * in an elevated shell)."
+                $Secret = & $Control.AskSecret "Password of $NodeJobAccount"
+            }
+            # Not runas.exe, which returns as soon as the window is open.
+            if ($Secret) { $Code = & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request $Join--switched-on" }
+        } catch { & $Control.Tell "The pairing request did not start: $($_.Exception.Message)" }
+    }
+    if ("$Code" -eq "4") {
+        Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
+        return "first"
+    }
+    if (& $Control.Paired) {
+        Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
+        & $Control.Tell "This PC was added to the cluster."
+        return "join"
+    }
+    & $Control.Tell "Until a primary's admin has approved this PC, it is not paired. To ask again: runas /user:$NodeJobAccount `"$Line`""
+    & $Control.Tell "The primary needs node_pairing_v2 = true under [features] in its config.toml."
+    return "join"
+}
+
+# The answer, where the desktop app looks before it asks the same question at its first start.
+function Save-NodeInstallKind([string]$Path, [string]$Kind) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    [IO.File]::WriteAllText($Path, "$Kind`n")
 }
 
 # The machine PATH, edited as the registry value itself, unexpanded and of the kind it was (the .NET
@@ -1471,6 +1587,8 @@ try {
         $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
             $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
             $(if ($env:RAGON_NODE_LINK_ROOT) { $env:RAGON_NODE_LINK_ROOT } else { Join-Path $env:SystemDrive "Ragon" })
+        $NodeKindFile = Join-Path $env:USERPROFILE ".config\dreamference\install-kind"
+        $NodeJoinFile = Join-Path $env:USERPROFILE ".config\dreamference\joins-cluster"
         $NodePaths.Choice = Join-Path $env:USERPROFILE ".config\dreamference\node-advertise.json"
         $NodeSshdConfig = if ($NoSshd) { "" } elseif ($env:RAGON_NODE_SSHD_CONFIG) { $env:RAGON_NODE_SSHD_CONFIG } else { Join-Path $env:ProgramData "ssh\sshd_config" }
         # The web UI the service serves (on unless -NoWeb) and the primary its sign-in goes through.
@@ -1544,14 +1662,23 @@ try {
                     if ($Service) { @{ Status = [string]$Service.Status; Startup = [string]$Service.StartType } }
                 }
                 Ask = { param($Question) Read-Host $Question }
+                AskSecret = { param($Question) (New-Object Net.NetworkCredential "", (Read-Host $Question -AsSecureString)).Password }
                 Tell = { param($Text) Say $Text }
+                Look = { param($Program, $Words) Invoke-NodeLook $Program $Words }
                 # The first login makes the account's profile, where its pairing key is kept. The window
                 # waits for a key at the end, so the result can be read.
                 RunAs = {
                     param($Name, $Password, $Program, $Words)
                     $Login = New-Object Management.Automation.PSCredential ".\$Name", (ConvertTo-SecureString $Password -AsPlainText -Force)
-                    Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/c `"`"$Program`" $Words & pause`"" `
-                        -WorkingDirectory (Split-Path -Parent $Program) -Credential $Login -LoadUserProfile -Wait
+                    Invoke-NodeWindow $Program $Words $Login
+                }
+                # The job account keeps the key of the primary it follows (ragon-rs/remote-node/src/primary_pin.rs).
+                Paired = {
+                    $User = Get-LocalUser -Name $NodeJobAccount -ErrorAction SilentlyContinue
+                    if (-not $User) { return $false }
+                    $Key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($User.SID.Value)"
+                    $Folder = (Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue).ProfileImagePath
+                    [bool]$Folder -and (Test-Path -LiteralPath (Join-Path $Folder ".config\dreamference\primary-jwt.pub.pem"))
                 }
                 Start = { Start-Service -Name sshd }
                 Stop = { Stop-Service -Name sshd }
@@ -1586,6 +1713,7 @@ try {
         }
         if ($Uninstall) {
             $Gone = Uninstall-RagonNode $NodePaths $NodeTools $NodeHooks $NodeSshdConfig ([bool]$RemoveData)
+            Remove-Item -Force -LiteralPath $NodeKindFile, $NodeJoinFile -ErrorAction SilentlyContinue
             Say "Removed the node: $($Gone -join ', ')."
             if (-not $RemoveData) { Say "Weights and the forge's data under $($NodePaths.State) were kept; -RemoveData removes them too." }
             return
@@ -1599,6 +1727,15 @@ try {
             @(@($NodeJobAccount) + $NodeSandboxAccounts | ForEach-Object { (Get-LocalUser -Name $_ -ErrorAction SilentlyContinue).SID.Value } | Where-Object { $_ })
         $Problems = @(Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso)
         if ($Problems.Count -gt 0) { Fail ("the node cannot be installed: " + ($Problems -join " ") + " Nothing was changed.") }
+
+        # An install that was stopped after "Add to my cluster" goes on with it. With the SSH consent
+        # recorded the node itself is complete, and only the pairing is missing.
+        $NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile (Test-Path -LiteralPath $NodePaths.Record)
+        if ($NodeKind -eq "join" -and (Test-Path -LiteralPath $NodePaths.SshConsent)) {
+            Save-NodeInstallKind $NodeKindFile (Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl $NodeJoinFile)
+            Say "The node was installed before and stays as it is."
+            return
+        }
     }
 
     $Required = @("ragon", "codex-code-mode-host")
@@ -1992,7 +2129,8 @@ if ($Role -eq "node") {
     try {
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
         if ($EngineArgs.Count -eq 0) { $EngineArgs = Get-DefaultEngineArgs $NodePaths.Models $Port }
-        $PairingV2 = Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml")
+        # "Add to my cluster" stands for the switch: the SSH setup is offered, and no setting is written.
+        $PairingV2 = $NodeKind -eq "join" -or (Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml"))
         $NodeExpect.PluginMirror = $PluginMirrorInstalled
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $NodeWeb $PairingV2
     } finally {
@@ -2019,8 +2157,17 @@ if ($Role -eq "node") {
     } elseif (& $NodeHooks.UserExists $NodeJobAccount) {
         Say "Pairing: the account $NodeJobAccount was kept with its password; set a new one with net user $NodeJobAccount * (elevated) if you do not know it."
     }
-    Invoke-NodePairingRequest $PairingV2 $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword $NodeHooks.SshControl
+    if ($NodeKind -eq "join") {
+        Say ""
+        $NodeKind = Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword $NodeHooks.SshControl $NodeJoinFile
+    } elseif (-not $NodeKind) {
+        Invoke-NodePairingRequest $PairingV2 $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword $NodeHooks.SshControl
+    }
     $script:NodeJobPassword = ""
+    if ($NodeKind) {
+        try { Save-NodeInstallKind $NodeKindFile $NodeKind }
+        catch { Say "Could not save the answer in $NodeKindFile; the desktop app asks again." }
+    }
     # C:\Ragon\bin stays on the machine PATH: the job account has no profile and its first pairing
     # login runs plain `ragon`. The machine PATH comes before the user's, so new shells here find
     # the node's copy, which refuses `ragon update`.

@@ -106,9 +106,11 @@ export class Producer {
   private retryAt = 0;
   private bytes = 0;
   private records = 0;
+  /** What was dropped since the start, told under a name of this producer's own. */
   readonly dropped: Dropped = {};
-  /** Drops the writer has not been told of. */
-  private unreported: Dropped = {};
+  private readonly id = randomBytes(8).toString("hex");
+  /** Whether `dropped` holds more than the present connection was told. */
+  private untold = false;
 
   constructor(private readonly address: string) {}
 
@@ -118,14 +120,11 @@ export class Producer {
     if (this.records >= QUEUE_MAX_RECORDS || this.bytes + framed.length > QUEUE_MAX_BYTES) return this.drop("queue_full");
     const socket = this.connected();
     if (!socket) return this.drop("unavailable");
-    const told = this.unreported;
-    const report = Object.keys(told).length > 0 ? frame({ dropped: told }) : null;
-    if (report) {
-      this.unreported = {};
-      socket.write(report, (error) => {
-        if (error) for (const [reason, n] of Object.entries(told)) this.count(this.unreported, reason as keyof Dropped, n);
-      });
-    }
+    // Whether the last connection was read, or died with a report in its buffer, cannot be seen from
+    // here: each one is told the totals, and the writer counts what is new (tracker #1577).
+    const report = this.untold && Object.keys(this.dropped).length > 0 ? frame({ producer: this.id, dropped: this.dropped }) : null;
+    this.untold = false;
+    if (report) socket.write(report);
     this.records += 1;
     this.bytes += framed.length;
     socket.write(framed, (error) => {
@@ -141,13 +140,9 @@ export class Producer {
     this.socket = null;
   }
 
-  private count(counts: Dropped, reason: keyof Dropped, n: number): void {
-    counts[reason] = (counts[reason] ?? 0) + n;
-  }
-
   private drop(reason: keyof Dropped): void {
-    this.count(this.dropped, reason, 1);
-    this.count(this.unreported, reason, 1);
+    this.dropped[reason] = (this.dropped[reason] ?? 0) + 1;
+    this.untold = true;
   }
 
   private connected(): net.Socket | null {
@@ -156,6 +151,7 @@ export class Producer {
     this.retryAt = Date.now() + RETRY_MS;
     const socket = net.connect(this.address);
     this.socket = socket;
+    this.untold = true;
     // The app never stays open for it.
     socket.unref();
     socket.setTimeout(RETRY_MS, () => {

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Final
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
 from dreamference.cli.emergency_cmds import EmergencyCommand
 from dreamference.cli.host_root_helper_cmds import ROOT_HELPER_COMMAND, HostRootHelperCommand
+from dreamference.cli.installed_version import InstalledVersion
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
 from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
@@ -3469,7 +3470,8 @@ class DreamferenceCLIController:
         remote_setup_parser.add_argument(
             "--narrow-ca",
             action="store_true",
-            help="Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names "
+            help="Remake a wide (pre-0.9.11) CA, or one that does not name its curve, "
+            "constrained to the box's and the relay's names "
             "and reissue the certificates; every enrolled client must join again",
         )
         remote_setup_parser.add_argument(
@@ -6463,6 +6465,8 @@ def main(argv: list[str] | None = None) -> None:
     """
     _utf8_output()
     try:
+        if argv is None:
+            InstalledVersion().hand_over()
         with command_span():
             DreamferenceCLIController.run_cli(argv, log_startup=True)
     except KeyboardInterrupt:

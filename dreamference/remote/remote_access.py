@@ -193,8 +193,9 @@ class RemoteAccess:
             box_only: Deploy the box and stop: nothing runs on the node.
             ca_scope: The domain a new CA may sign under; by default the parent of the box's name
                 (`remote.dreamference.ai` → `dreamference.ai`). Ignored once the CA exists.
-            narrow_ca: Remake a wide (pre-0.9.11) CA constrained to the control plane's and the
-                relay's names and reissue the certificates; every enrolled client must join again.
+            narrow_ca: Remake a wide (pre-0.9.11) CA, or one that does not name its curve,
+                constrained to the control plane's and the relay's names and reissue the
+                certificates; every enrolled client must join again.
 
         Returns:
             int: The exit status.
@@ -336,13 +337,19 @@ class RemoteAccess:
         """
         print("🔐 Certificates…")
         names = list(dict.fromkeys([run["dns_name"], RemoteSettings.relay_name(run["dns_name"])]))
-        if RemoteCertificateAuthority.is_wide(names):
+        wide = RemoteCertificateAuthority.is_wide(names)
+        unnamed = RemoteCertificateAuthority.spells_out_its_curve(
+            RemoteCertificateAuthority.ca_certificate()
+        )
+        if wide or unnamed:
             if run.get("narrow_ca"):
                 print(
                     f"🔐 Remaking the CA for {', '.join(names)}; every enrolled client must join again."
                 )
                 if not RemoteCertificateAuthority.rotate(names):
                     return False
+            elif unnamed:
+                print(f"⚠️  {RemoteCertificateAuthority.curve_notice(run['dns_name'])}")
             else:
                 print(f"⚠️  {RemoteCertificateAuthority.wide_notice(run['dns_name'])}")
         if not RemoteCertificateAuthority.ensure(names):
