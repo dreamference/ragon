@@ -26,7 +26,7 @@ Ragon sends model requests to your selected node. If the node is on another comp
 
 Treat mail as untrusted input for the agent: a message can carry instructions written to steer it. Check what Ragon proposes to do after it reads your mail.
 
-Shell commands such as package installs can make their own network requests when permitted. On an advertised node, services can be reachable from other devices. The Linux model gateway can listen on the local network and requiring model credentials is a node setting. See [Accounts](../nodes/accounts.md) for node access and [Connect from another computer](../nodes/connect.md) for client connections.
+Shell commands such as package installs can make their own network requests when permitted. On an advertised node, services can be reachable from other devices; `ragon web` asks them to sign in with a Ragon account. The Linux model gateway can listen on the local network and requiring model credentials is a node setting. See [Accounts](../nodes/accounts.md) for node access and [Connect from another computer](../nodes/connect.md) for client connections.
 
 ## The agent's sandbox
 
@@ -51,7 +51,7 @@ Run `ragon airgapped` from your shell to check the configured level, or enter `/
 
 Ragon keeps terminal settings and saved sessions in `~/.ragon` by default. When migrating from another installation on first run, Ragon can copy settings and sessions. The migration excludes the prior cloud sign-in file.
 
-Local accounts live on your primary node. Paired devices and sessions belong to an account. [Admin mode](../apps/admin.md) checks administrator permissions and logs administrative actions. Destructive actions from a signed-in browser require confirmation and can require re-entering the password.
+Local accounts live on your primary node. Signed-in devices and sessions belong to an account. [Admin mode](../apps/admin.md) checks administrator permissions and logs administrative actions. Destructive actions from a signed-in browser require confirmation and can require re-entering the password.
 
 ## This website {#this-website}
 

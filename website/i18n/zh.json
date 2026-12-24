@@ -75,7 +75,7 @@
  "features.h310": "🧩 你现有的技能",
  "features.p11": "你为 Claude Code、Gemini CLI、OpenClaw 或 Hermes 写过的技能，无需修改即可使用。",
  "features.h312": "💬 浏览器里的 Ask",
- "features.p13": "带网页搜索、图片搜索和语音听写的问答，以及你的智能体会话，可在本机或已配对的手机上使用，背后是同一个本地模型。",
+ "features.p13": "带网页搜索、图片搜索和语音听写的问答，以及你的智能体会话，可在本机或已登录你账户的手机上使用，背后是同一个本地模型。",
  "features.h314": "🪟 桌面应用 <span class=\"tag\">预览</span>",
  "features.p15": "Ask 和 Work 合在一个窗口里，可用于 DGX Spark、Mac、Linux 或 Windows：带审批的智能体会话、审阅面板、工作树和撤销。",
  "features.h316": "📬 Gmail、Drive、Calendar <span class=\"tag\">预览</span>",

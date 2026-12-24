@@ -75,7 +75,7 @@
  "features.h310": "🧩 Skill Anda yang sudah ada",
  "features.p11": "Skill yang sudah Anda tulis untuk Claude Code, Gemini CLI, OpenClaw, atau Hermes berfungsi tanpa perubahan.",
  "features.h312": "💬 Ask, di browser",
- "features.p13": "Pertanyaan dengan pencarian web, pencarian gambar, dan dikte, serta sesi agen Anda, dari mesin ini atau ponsel yang dipasangkan, dengan model lokal yang sama.",
+ "features.p13": "Pertanyaan dengan pencarian web, pencarian gambar, dan dikte, serta sesi agen Anda, dari mesin ini atau ponsel yang sudah masuk ke akun Anda, dengan model lokal yang sama.",
  "features.h314": "🪟 Aplikasi desktop <span class=\"tag\">pratinjau</span>",
  "features.p15": "Ask dan Work dalam satu jendela, di DGX Spark, Mac, Linux, atau Windows: sesi agen dengan persetujuan, panel review, worktree, dan undo.",
  "features.h316": "📬 Gmail, Drive, Calendar <span class=\"tag\">pratinjau</span>",

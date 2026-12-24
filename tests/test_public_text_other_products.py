@@ -233,3 +233,28 @@ def test_the_front_page_comparison_strings_carry_their_sources():
     named -= {"row", "sources", "headline", "ragon"}
     for product in named:
         assert any(k.startswith(f"comparison.sources.{product}") for k in strings), product
+
+
+# Pairing a phone or browser with `ragon web` was removed in 0.9.11 (tracker #2287); nodes and
+# messengers still pair, so only these phrases are refused.
+PAIRED_WEB_DEVICE = re.compile(
+    r"once paired|paired (phone|device|browser)|phone you have paired|device that is not paired",
+    re.IGNORECASE,
+)
+
+
+# One computer that controls another from the desktop app does pair with it, and the app's list is called that.
+PAIRS_FOR_REMOTE_CONTROL = "docs/nodes/remote-sessions.md"
+
+
+def test_no_public_text_says_a_device_is_paired_to_reach_ragon_web():
+    paths = public_files() + [ROOT / "SECURITY.md", ROOT / "docs" / "dev" / "node.md"]
+    paths.append(ROOT / "website" / "i18n" / "pcm.json")
+    found = {}
+    for path in paths:
+        if path == ROOT / PAIRS_FOR_REMOTE_CONTROL:
+            continue
+        hit = PAIRED_WEB_DEVICE.search(" ".join(path.read_text(encoding="utf-8").split()))
+        if hit:
+            found[path.relative_to(ROOT).as_posix()] = hit.group(0)
+    assert found == {}, "other devices sign in to ragon web with a Ragon account"
