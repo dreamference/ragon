@@ -27,11 +27,15 @@ enum Status {
     None,
     Stable {
         update: Option<u64>,
-        activated: u64,
+        /// Seconds since it was installed, on a clock that nobody can set; `None` if not known.
+        age: Option<u64>,
         untried: bool,
     },
     Adopting,
     Leaving,
+    Kept,
+    /// A set-up failed, and its copy runs. Nothing is unfinished, and there is no version to go back to.
+    Fallback,
     Claimed,
     Held,
     Checking,
@@ -58,13 +62,13 @@ pub fn observe(sample: &mut Observation, never_ready: bool, rescue: &mut impl Re
     if !sample.services.contains(&Readiness::Failed) || !rescue.installed() {
         return;
     }
-    let (update, activated, untried) = match answer(rescue, &["--status"]) {
-        Some(Status::None) => return,
+    let (update, age, untried) = match answer(rescue, &["--status"]) {
+        Some(Status::None | Status::Fallback) => return,
         Some(Status::Stable {
             update,
-            activated,
+            age,
             untried,
-        }) => (update, activated, untried),
+        }) => (update, age, untried),
         // Which version is installed is not known, so no repair may start.
         None | Some(Status::Repair) => {
             sample.window = RecoveryWindow::Unknown;
@@ -80,9 +84,8 @@ pub fn observe(sample: &mut Observation, never_ready: bool, rescue: &mut impl Re
     };
     sample.update_failure = Some(UpdateFailure {
         generation,
-        activated_at: activated,
+        activated_at: age.and_then(|age| sample.now.checked_sub(age)),
     });
-    let age = sample.now.checked_sub(activated);
     // The check reads every file of the previous version, so it comes last.
     sample.rollback_allowed = untried
         && age.is_some_and(|age| age <= ROLLBACK_WINDOW_S)

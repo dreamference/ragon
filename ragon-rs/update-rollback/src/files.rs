@@ -210,7 +210,7 @@ pub fn build(
         .filter(|(name, _)| Path::new(name).file_name() != Some(INSTALL_LOCK.as_ref()))
         .map(|(name, data)| (source.join(&name), name, data))
         .collect();
-    build_entries(layout, id, version, entries, launch, stores)
+    build_entries(layout, id, version, entries, launch, stores, |_| Ok(()))
 }
 
 /// Make `folder` hold the files of `generation` without its manifest. Files are links to the sealed ones,
@@ -235,15 +235,17 @@ pub(crate) fn stage(layout: &Layout, generation: &Generation, folder: &Path) -> 
     Ok(())
 }
 
-/// As [`build`], from the old paths.
+/// As [`build`], from the old paths. `check` gets the finished copy before it is sealed: the old paths
+/// themselves may change after every look at them.
 pub(crate) fn build_from_old(
     layout: &Layout,
     id: &str,
     version: &str,
     launch: &Launch,
     stores: &BTreeMap<String, Vec<String>>,
+    check: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Generation> {
-    build_entries(layout, id, version, all_old(layout)?, launch, stores)
+    build_entries(layout, id, version, all_old(layout)?, launch, stores, check)
 }
 
 /// The source, the name in the generation and the metadata of a file or a folder.
@@ -309,6 +311,37 @@ pub(crate) fn compare_old(layout: &Layout, generation: &Generation) -> Result<()
         .map_or(Ok(()), |name| Err(changed(Path::new(name))))
 }
 
+/// A digest of the content at the old paths, without the access rights, which a fence changes.
+pub(crate) fn digest_old(layout: &Layout) -> Result<String> {
+    let mut found = BTreeMap::new();
+    for old in &layout.old {
+        for (path, name, _) in walk_old(old).map_err(|error| at(&old.path, error))? {
+            let content = match describe(&path).map_err(|error| at(&path, error))? {
+                Entry::File { sha256, .. } => sha256,
+                Entry::Folder { .. } => "folder".into(),
+                Entry::Link { to } => format!("link {}", to.display()),
+            };
+            found.insert(name, content);
+        }
+    }
+    let found = serde_json::to_vec(&found).map_err(|error| error.to_string())?;
+    Ok(hash(&found))
+}
+
+/// The generation in this folder, if it was finished and still is whole. For a set-up that stopped
+/// before the record had its hash.
+pub(crate) fn sealed(layout: &Layout, id: &str, version: &str) -> Result<Generation> {
+    let path = layout.generation(id).join(MANIFEST);
+    let bytes = fs::read(&path).map_err(|error| at(&path, error))?;
+    let generation = Generation {
+        id: id.into(),
+        version: version.into(),
+        manifest: hash(&bytes),
+    };
+    verify(layout, &generation)?;
+    Ok(generation)
+}
+
 fn changed(path: &Path) -> String {
     format!(
         "{} was changed by another program while rollback was set up",
@@ -323,6 +356,7 @@ fn build_entries(
     entries: Vec<Source>,
     launch: &Launch,
     stores: &BTreeMap<String, Vec<String>>,
+    check: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Generation> {
     check_id(id)?;
     let folder = layout.generation(id);
@@ -355,6 +389,7 @@ fn build_entries(
         }
         files.insert(name, entry);
     }
+    check(&folder)?;
     let manifest = Manifest {
         generation: id.into(),
         version: version.into(),
@@ -531,10 +566,12 @@ fn remove_file(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn remove_tree(path: &Path) -> Result<()> {
-    match fs::remove_dir_all(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(at(path, error)),
-        _ => Ok(()),
-    }
+    let removed = match fs::remove_dir_all(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(()) => path.parent().map_or(Ok(()), os::sync_folder),
+    };
+    removed.map_err(|error| at(path, error))
 }
 
 /// [`remove_file`] with a message that names the file.

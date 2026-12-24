@@ -52,7 +52,8 @@ pub use os::{is_administrator, only_administrators_write};
 pub use outside::{UpdateLock, before_update, ignored, is_set_up, may_change, open_paths};
 pub use platform::{Folders, Installed, SIDECAR_MODELS, sidecar_models};
 pub use record::{
-    Attempt, Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program,
+    Attempt, Entry, FORMAT, FirstCopy, Generation, Moment, Operation, Record, State, entry,
+    hand_over, program,
 };
 pub use stores::known_stores;
 
@@ -172,10 +173,18 @@ pub trait Host {
     /// Close the old paths of `layout` to every writer, administrators included, or open them again.
     /// The updater's lock file stays writable. Repeatable, and durable when it returns.
     fn fence(&mut self, layout: &Layout, on: bool) -> Result<()>;
+    /// Every program in `folder`, a copy of the old paths under their names in a generation, is of the
+    /// release `version`. Asked before the copy is sealed; an error names what is of another version, or
+    /// what does not say. A program at an old path proves nothing: it can change after it was asked.
+    fn one_version(&self, folder: &Path, version: &str) -> Result<()>;
     /// Every old path is closed.
     fn fenced(&self, layout: &Layout) -> Result<()>;
-    /// Seconds since 1970, or `None` when the clock cannot be trusted.
+    /// Seconds since 1970, or `None` when they are not known. Only shown to people: this clock can be
+    /// set, so nothing is decided by it.
     fn now(&self) -> Option<u64>;
+    /// Milliseconds on a clock that counts the time the machine is suspended and that nobody can set, or
+    /// `None` without a reading. It compares only within one [`Host::boot`].
+    fn elapsed_ms(&self) -> Option<u64>;
     /// A name for the present boot of the machine; another one after every restart.
     fn boot(&self) -> Result<String>;
     /// Whether the image with this local ID is present. Never pulls.
@@ -193,6 +202,10 @@ pub trait Host {
     fn stop(&mut self) -> Result<()>;
     /// Start the services of the generation in `folder`, closed to work, from its launch record.
     fn start(&mut self, folder: &Path, launch: &Launch) -> Result<()>;
+    /// Start the services from the old paths as they were started before the set-up, closed to work.
+    fn start_old(&mut self) -> Result<()>;
+    /// Whether every service runs and answers its health check; it waits for one that is starting. A
+    /// part without a service, as in a client-only installation, counts if its programs start.
     fn healthy(&mut self) -> bool;
     /// Open the running services to work.
     fn open(&mut self);
