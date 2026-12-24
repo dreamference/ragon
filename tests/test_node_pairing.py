@@ -4440,3 +4440,93 @@ def test_the_monitor_command_lists_no_node_that_offers_no_work(monkeypatch, tmp_
     assert MonitorCommand.paired_nodes() == sorted([NODE, "spark-1"])
     NodePairing.record_path(NODE).write_text(json.dumps({**old.record, **mark}))
     assert MonitorCommand.paired_nodes() == []
+
+
+ANOTHER = "99999999-2222-4333-8444-555555555555"
+
+
+@pytest.mark.parametrize(
+    "said", [True, 7, "", "spark-1", f"{ANOTHER}x", ANOTHER.replace("-", ""), None]
+)
+def test_an_answer_that_names_no_other_machine_leaves_an_older_pairing_as_it_is(
+    monkeypatch, tmp_path, said
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": said}))
+    assert (old.ask(), old.asked) == (255, ["info"])
+    assert NodePairing.stored(NODE) == old.record
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+
+
+def while_asked(monkeypatch, old, change):
+    """Has `change` happen while the node is asked for its id."""
+    ssh = node_pairing.subprocess.run
+
+    def run(argv, **more):
+        if argv[-1] == "info":
+            change()
+        return ssh(argv, **more)
+
+    monkeypatch.setattr(node_pairing.subprocess, "run", run)
+
+
+def test_a_repeat_pairing_that_another_machine_answers_leaves_the_earlier_record(
+    monkeypatch, tmp_path
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": ANOTHER}))
+    attempt = {**old.record, "user": "second", "membership": "attempt", "old_way": False}
+    said = NodePairing.run(attempt, "info")
+    assert (said.returncode, json.loads(said.stdout)["node"]) == (0, ANOTHER)
+    assert NodePairing.stored(NODE) == old.record
+
+
+@pytest.mark.parametrize("said", [NODE, ANOTHER], ids=["own id", "another machine"])
+@pytest.mark.parametrize(
+    "change", [{"user": "second"}, {"ssh_port": 2200}, {"overlay_name": "a.invalid"}]
+)
+def test_a_result_counts_only_for_the_account_and_route_that_were_asked(
+    monkeypatch, tmp_path, said, change
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": said}))
+    new = {**old.record, **change}
+    path = NodePairing.record_path(NODE)
+    while_asked(monkeypatch, old, lambda: path.write_text(json.dumps(new)))
+    assert (old.ask(), old.asked, NodePairing.stored(NODE)) == (255, ["info"], new)
+
+
+@pytest.mark.parametrize("info", [NODE, ANOTHER, None], ids=["own id", "another machine", "silent"])
+@pytest.mark.parametrize("then", ["gone", "replaced"])
+def test_a_request_whose_record_goes_while_the_node_is_asked_is_not_sent(
+    monkeypatch, tmp_path, info, then
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": info})) if info else answer(255, "", "timed out")
+    path = NodePairing.record_path(NODE)
+    new = {**old.record, "user": "second", "membership": "new", "old_way": False}
+    while_asked(
+        monkeypatch,
+        old,
+        path.unlink if then == "gone" else lambda: path.write_text(json.dumps(new)),
+    )
+    said = NodePairing.run(old.record, "job-list")
+    assert (said.returncode, old.asked) == (255, ["info"])
+    assert "nothing was sent" in said.stderr
+    assert NodePairing.stored(NODE) == (None if then == "gone" else new)
+
+
+def test_an_older_record_with_a_stored_address_and_an_old_name_is_checked_in_one_go(
+    monkeypatch, tmp_path
+):
+    resolve = NodePairing.resolve
+    old = OldPairing(monkeypatch, tmp_path)
+    monkeypatch.setattr(NodePairing, "resolve", resolve)
+    advert = {"node": NODE, "name": "renamed", "address": "192.168.7.8"}
+    monkeypatch.setattr(NodePairing, "_advertised", classmethod(lambda cls, node_id: advert))
+    monkeypatch.setattr(NodePairing, "_resolved", {})
+    old.record["address"] = "192.168.7.7"
+    NodePairing.record_path(NODE).write_text(json.dumps(old.record))
+    assert (old.ask(), old.asked) == (0, ["info", "job-list"])
+    stored = NodePairing.stored(NODE)
+    assert stored["checked_after_upgrade"] is True and stored["name"] == "renamed"

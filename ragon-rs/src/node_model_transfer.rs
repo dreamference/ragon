@@ -92,6 +92,32 @@ fn paired_record(dir: &std::path::Path, peer: &str) -> Result<serde_json::Value>
     }
 }
 
+/// Makes the `ssh` commands to a paired node: one request each, and whether it has input.
+fn connect(
+    home: &Path,
+    id: &str,
+    user: &str,
+    port: u16,
+    addr: &str,
+) -> Result<impl Fn(String, bool) -> Command> {
+    let options = node_pairing::ssh_options(
+        &node_pairing::key_path(home),
+        &node_pairing::nodes_dir(home).join("known_hosts"),
+        id,
+        port,
+    );
+    let target = format!("{user}@{addr}");
+    Ok(move |op: String, has_input: bool| {
+        let mut cmd = Command::new("ssh");
+        cmd.args(&options);
+        if !has_input {
+            cmd.arg("-n");
+        }
+        cmd.arg("--").arg(&target).arg(op);
+        cmd
+    })
+}
+
 fn send(peer: &str, key: &str) -> Result<()> {
     use crate::node::{Browser, MdnsBrowser};
     let jobs = ragon_supervisor::job_cli::default_jobs_dir();
@@ -123,21 +149,7 @@ fn send(peer: &str, key: &str) -> Result<()> {
         .or_else(|| record["address"].as_str().map(str::to_owned))
         .or_else(|| record["name"].as_str().map(str::to_owned))
         .ok_or("no address for paired node")?;
-    let options = node_pairing::ssh_options(
-        &node_pairing::key_path(&home),
-        &dir.join("known_hosts"),
-        id,
-        port,
-    );
-    let ssh = |op: String, has_input: bool| {
-        let mut cmd = Command::new("ssh");
-        cmd.args(&options);
-        if !has_input {
-            cmd.arg("-n");
-        }
-        cmd.arg("--").arg(format!("{user}@{addr}")).arg(op);
-        cmd
-    };
+    let ssh = connect(&home, id, user, port, &addr)?;
     let probe = ssh(format!("model-sync-version {key}"), false)
         .stdin(Stdio::null())
         .output()?;
@@ -274,6 +286,21 @@ mod tests {
             save(&record);
             assert!(paired_record(&dir, "spark").is_err() && paired_record(&dir, id).is_err(), "{mark}");
         }
+    }
+
+    /// #1871: the first request of a copy is the question who the node is.
+    #[cfg(unix)]
+    #[test]
+    fn a_model_goes_to_no_older_pairing_before_its_node_said_who_it_is() {
+        use crate::night_send::tests::{NODE, OldPairing};
+        let old = OldPairing::new();
+        let home = crate::node_pairing::home().unwrap();
+        old.says(r#"{"node": "99999999-2222-4333-8444-555555555555"}"#, "");
+        assert!(connect(&home, NODE, "anna", 22, "node.invalid").is_err());
+        assert_eq!((old.asked(), &old.record()["unconfirmed"]), (vec!["info".to_string()], &true.into()));
+        let old = OldPairing::new();
+        assert!(connect(&home, NODE, "anna", 22, "node.invalid").is_ok());
+        assert_eq!((old.asked(), &old.record()["checked_after_upgrade"]), (vec!["info".to_string()], &true.into()));
     }
 
     #[test]

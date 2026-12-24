@@ -700,4 +700,4 @@ pub fn in_background(dir: PathBuf) {
 
 #[cfg(test)]
 #[path = "night_send_tests.rs"]
-mod tests;
+pub(crate) mod tests;
