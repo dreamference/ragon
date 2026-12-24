@@ -353,6 +353,30 @@ fn sources_in_one_ipv6_slash_64_or_mapped_v4_share_one_key() {
 }
 
 #[tokio::test]
+async fn stalled_reads_cancelled_at_the_deadline_do_not_starve_a_public_name() {
+    let root = scratch("stalled");
+    let w = world(root.path(), None).await;
+    let config = opt_in(&w).await;
+    let (handler, calls, _) = counting(b"{}");
+    let _t = relay_client::run(config.clone(), handler, w.client_tls.clone());
+    wait_for("the tunnel", || w.relay.tunnel_up(&config.name)).await;
+    let (sni, target) = (format!("{}.{DOMAIN}", config.name), format!("/kakao/{}", config.secret));
+    for _ in 0..(relay::RATE_PER_MINUTE - 1) {
+        let reply = kakao(&w, &sni, &post(&target, b"{}")).await;
+        assert!(status_line(&reply).contains("200"));
+    }
+    let stalled = kakao(&w, &sni, b"POST /kakao/x HTTP/1.1\r\n").await;
+    assert!(stalled.is_empty());
+    let real = kakao(&w, &sni, &post(&target, b"{}")).await;
+    assert!(
+        status_line(&real).contains("200"),
+        "after cancelled reads the real request got {:?}; node calls {}",
+        status_line(&real),
+        calls.load(Ordering::SeqCst),
+    );
+}
+
+#[tokio::test]
 async fn a_body_over_the_limit_is_refused_before_it_is_read() {
     let root = scratch("size");
     let w = world(root.path(), None).await;
