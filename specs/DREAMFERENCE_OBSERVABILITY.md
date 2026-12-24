@@ -70,7 +70,9 @@ exporter has answered that it reads it as on. A refusal is written down beside t
 until an exporter gives that answer or the admin sets the air gap off, Admin says "not confirmed",
 nothing is exported, and the supervisor starts an exporter only to answer a new request. With a switch off
 or without a collector no exporter can answer, and Admin reports the air gap as on; the question is kept,
-and the next exporter answers it before it may connect.
+and the next exporter answers it before it may connect; if the policy files say off again by then, the
+question is moot. An exporter sends nothing while the policy files say on, also when
+`DREAMFERENCE_RAGON_AIRGAPPED` says off where it runs: for the export the variable can only tighten.
 
 | Field | Type and scope |
 |---|---|
