@@ -71,7 +71,8 @@ class Host:
         """How often each destination has the trip line."""
         return {
             "journal": self.out.getvalue().count(TRIP),
-            "file": self.log.read_text().count(TRIP) if self.log.exists() else 0,
+            # is_file(): reading a FIFO would let a stalled writer go on.
+            "file": self.log.read_text().count(TRIP) if self.log.is_file() else 0,
             "inbox": len(self.notices),
         }
 
@@ -332,6 +333,71 @@ def test_a_hanging_fallback_holds_the_record_for_a_moment_only(monkeypatch, host
     assert host.outcomes == []
     host.end()
     assert len(host.outcomes) == 1
+
+
+@pytest.mark.parametrize(
+    "refuse_at_start",
+    [
+        pytest.param(False, id="room"),
+        pytest.param(
+            True,
+            id="room by the trip",
+            marks=pytest.mark.xfail(strict=True, reason="bug #1735: a hanging fallback, no record"),
+        ),
+    ],
+)
+@pytest.mark.parametrize("host", ["fallback"], indirect=True)
+def test_a_hanging_fallback_leaves_the_record_when_threads_fit_again(
+    monkeypatch, host, refuse_at_start
+):
+    started, refused = threading.Event(), []
+
+    def refuse(thread):
+        if thread.name != "psi-report" or started.is_set() or not refuse_at_start:
+            return False
+        refused.append(thread)
+        return True
+
+    _limit_threads(monkeypatch, refuse)
+    killing = host.hang("kill")
+    assert host.guard.start()
+    started.set()  # Every thread can start from here, before the trip.
+    host.pressure.set()
+    assert killing.wait(SOON_S)
+    assert host.actions[-1][2] == NOTHING
+    assert bool(refused) == refuse_at_start
+
+    in_time = _within(psi_watchdog.REPORT_HOLD_S + 2, lambda: host.record() == ONCE)
+    host.guard.stop()
+    assert in_time and host.record() == ONCE, host.record()
+
+
+@linux_only
+@pytest.mark.parametrize(
+    "stalled",
+    [
+        pytest.param(False, id="writable"),
+        pytest.param(
+            True,
+            id="fifo nobody reads",
+            marks=pytest.mark.xfail(strict=True, reason="bug #1736: a blocked file, no record"),
+        ),
+    ],
+)
+@pytest.mark.parametrize("host", ["socket"], indirect=True)
+def test_a_blocked_file_without_report_threads_costs_only_the_file(monkeypatch, host, stalled):
+    _limit_threads(monkeypatch, lambda thread: thread.name == "psi-report")
+    if stalled:
+        host.log.parent.mkdir(parents=True)
+        os.mkfifo(host.log)
+    expected = {**ONCE, "file": int(not stalled)}
+    host.trip()
+    assert _within(SOON_S, lambda: host.guard.killed)
+
+    in_time = _within(6, lambda: host.record() == expected)
+    if stalled:  # Lets a writer that waits go on, so the test ends.
+        os.close(os.open(host.log, os.O_RDONLY | os.O_NONBLOCK))
+    assert in_time, "journal or inbox missing before the file was read"
 
 
 @pytest.mark.parametrize("stalled", ["journal", "file", "inbox"])

@@ -13,3 +13,5 @@
 1416 desktop/ui/src/settingscards.test.tsx::Devices says that a phone signs in with a Ragon username and password
 1401 tests/test_admin_exec.py::test_the_log_of_a_host_setup_job_shows_what_was_done
 1399 tests/test_model_gate_placement.py::test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_answer
+1735 tests/test_psi_watchdog_order.py::test_a_hanging_fallback_leaves_the_record_when_threads_fit_again
+1736 tests/test_psi_watchdog_order.py::test_a_blocked_file_without_report_threads_costs_only_the_file
