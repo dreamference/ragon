@@ -234,6 +234,7 @@
 /codex-patches/app-server-exports-stable.json.zst       @dreamference/agent
 /scripts/ci/desktop_protocol_freshness.sh       @dreamference/quality
 /codex-patches/0063-advisor-stream.patch         @dreamference/agent
+/codex-patches/0064-advisor-ui-progress.patch    @dreamference/agent
 /codex-tests/                                   @dreamference/agent
 /codex-tests/prompt_history.py                    @dreamference/agent
 /claude-plugin/                                 @dreamference/agent
