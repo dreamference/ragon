@@ -283,6 +283,21 @@ function git {
     return done, values, calls
 
 
+def test_the_voice_build_folder_leaves_room_for_the_longest_path() -> None:
+    """MSBuild stops at 260 characters, and ggml's shader checks need 205 of them below the build folder."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["sidecars"]["steps"]
+    script = next(s["run"] for s in steps if s.get("name") == "Voice sidecar, built and run")
+    build = re.search(r'-Build "([^"]+)"', script)[1]
+    work = re.search(r'\$work = Join-Path \$env:RUNNER_TEMP "([^"]+)"', script)[1]
+    runner_temp = "C:\\" + "r" * 32  # as long as on the runner that failed
+    build = build.replace("$work", rf"$env:RUNNER_TEMP\{work}").replace(
+        "$env:RUNNER_TEMP", runner_temp
+    )
+    build = build.replace("$env:GITHUB_RUN_ID", "51620797393")
+    assert "$" not in build
+    assert len(build) + 205 < 260, build
+
+
 def test_a_bare_runner_fetches_the_voice_inputs_once(tmp_path: Path) -> None:
     done, values, calls = run_voice_inputs(tmp_path, MODEL_BYTES, {})
     assert done.returncode == 0, done.stderr
