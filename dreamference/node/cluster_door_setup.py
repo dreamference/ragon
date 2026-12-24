@@ -345,7 +345,11 @@ class ClusterDoorSetup:
 
     @classmethod
     def restart(cls) -> None:
-        """Ends the running door, which is this user's own process; systemd starts it again."""
+        """Ends the running door, which is this user's own process; systemd starts it again.
+
+        A door that is still there after `ANSWER_S` is killed: a certificate it is just getting can
+        hold it for a minute, and the unit's time limit counts only when systemd stops the door.
+        """
         found = cls.systemctl("show", "-p", "MainPID", "--value", SERVICE_UNIT)
         pid = (found.stdout or "").strip()
         if pid.isdecimal() and int(pid) > 1:
@@ -355,7 +359,10 @@ class ClusterDoorSetup:
                 cls._say(f"⚠️  The door was not restarted: {error}")
                 return
             # What it still says of the name on its way out is not the new one's.
-            cls._wait(lambda: pid if Path("/proc", pid).exists() else None, ANSWER_S)
+            if cls._wait(lambda: pid if Path("/proc", pid).exists() else None, ANSWER_S):
+                with contextlib.suppress(OSError):
+                    os.kill(int(pid), signal.SIGKILL)
+                cls._wait(lambda: pid if Path("/proc", pid).exists() else None, ANSWER_S)
 
     @classmethod
     def problem(cls, path: str = INFO_PATH) -> str | None:
