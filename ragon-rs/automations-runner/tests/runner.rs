@@ -392,10 +392,16 @@ fn automation(fx: &Fixture, kind: AutomationKind, prompt: &str, mode: RunMode) -
     fx.store.create(&file, Some(&sidecar)).unwrap()
 }
 
+const fn scales_runner_limits(os: &str) -> bool {
+    matches!(os.as_bytes(), b"windows" | b"macos")
+}
+
 /// A run's time limit and the waits measured against it. The runner's own steps count too, and on
-/// Windows (file scans, a 15 ms clock tick) they alone can take the few hundred milliseconds.
+/// Windows and macOS (file scans, timer ticks) they alone can take the few hundred milliseconds.
 fn ms(limit: u64) -> Duration {
-    Duration::from_millis(if cfg!(windows) { limit * 5 } else { limit })
+    let scaled = cfg!(any(windows, target_os = "macos"));
+    assert_eq!(scaled, scales_runner_limits(std::env::consts::OS));
+    Duration::from_millis(if scaled { limit * 5 } else { limit })
 }
 
 fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
@@ -2693,6 +2699,15 @@ fn run_one_heartbeat_without_a_reachable_socket_skips_and_never_spawns_an_app_se
         assert_eq!(saved.skip_reason.as_deref(), Some("no live app-server"));
     }
     assert!(!marker.exists(), "a private app-server was spawned");
+}
+
+#[test]
+fn macos_and_windows_scale_runner_test_time_limits() {
+    assert!(scales_runner_limits("windows"));
+    assert!(scales_runner_limits("macos"));
+    assert!(!scales_runner_limits("linux"));
+    let expected = if cfg!(any(windows, target_os = "macos")) { 2_000 } else { 400 };
+    assert_eq!(ms(400), Duration::from_millis(expected));
 }
 
 fn with_best_of(fx: &Fixture, best_of: Option<u32>) -> LoadedAutomation {
