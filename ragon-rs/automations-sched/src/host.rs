@@ -344,6 +344,38 @@ fn stands_for(
     if id.is_empty() { known } else { Some(locator::its_primary(at, known, |_| Some(id))) }
 }
 
+/// The primary that the machine `at` the `saved` address says it follows, asked as the launcher asks
+/// (`ask_who` in ragon-rs/src/auth/mod.rs): over TLS at the same port, then plain unless the address is an https one.
+fn follows(saved: &str, at: &Node) -> Option<String> {
+    follows_over_tls(saved, at).or_else(|| if saved.trim().get(..6)?.eq_ignore_ascii_case("https:") { None } else { locator::follows(at) })
+}
+
+/// The certificate is not verified: the document is public, and what it says only turns this program away
+/// from that machine, to a primary that is known here or to none.
+fn follows_over_tls(saved: &str, at: &Node) -> Option<String> {
+    let mut url = reqwest::Url::parse(saved.trim()).ok()?;
+    url.set_scheme("https").ok()?;
+    url.set_port(Some(at.model_port)).ok()?;
+    // Whoever answers there has not proved who it is, so it gets no password.
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    url.set_path("/ragon/v1/info");
+    url.set_query(None);
+    url.set_fragment(None);
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(1))
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok()?;
+    let answer = client.get(url).send().ok().filter(|answer| answer.status().is_success())?;
+    let info: serde_json::Value = serde_json::from_str(&read_bounded(answer, 64 * 1024)?).ok()?;
+    let id = info["follows"].as_str()?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then(|| id.to_string())
+}
+
 /// Whether every address of `node` is one of this machine's.
 fn is_this_machine(node: &Node) -> bool {
     let found = (node.address.as_str(), node.model_port).to_socket_addrs();
@@ -431,7 +463,7 @@ impl HostMachine {
     fn model_server(&self) -> (String, Option<Node>) {
         let node = match &self.model_host {
             Some(host) if host.saved => {
-                let follows = |at: &Node| if self.is_overlay_name(at) { None } else { locator::follows(at) };
+                let follows = |at: &Node| if self.is_overlay_name(at) { None } else { follows(&host.url, at) };
                 stands_for(&host.url, locator::own_primary().as_deref(), || self.known_primary(), is_this_machine, follows)
             }
             Some(_) => None,
