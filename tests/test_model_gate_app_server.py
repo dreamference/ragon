@@ -181,9 +181,11 @@ def test_the_socket_folders_are_private_and_not_mounted_into_the_gate(systemd, f
             assert stat.S_IMODE(folder.stat().st_mode) == 0o700
     command = ModelGate.run_command(8000, "image")
     assert not any(str(folder) in word for folder in (runtime, daemon) for word in command)
-    # The container is given the relay's socket instead, in the gate's own folder on disk.
+    # The container is given the relay's socket instead, in the gate's own folder on disk. Off POSIX
+    # there is no shared app-server to name.
     named = [word for word in command if "RAGON_APP_SERVER_SOCKET" in word]
-    assert named == ["RAGON_APP_SERVER_SOCKET=/ragon-gate/runtime/app-server.sock"]
+    relay = "RAGON_APP_SERVER_SOCKET=/ragon-gate/runtime/app-server.sock"
+    assert named == ([relay] if os.name == "posix" else [])
     assert not hasattr(ModelGate, "app_server_mounts")
 
 
