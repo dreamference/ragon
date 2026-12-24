@@ -9,6 +9,10 @@ use crate::boot::{self, Job, Tool};
 use crate::containers;
 #[cfg(unix)]
 use crate::entries::Entries;
+#[cfg(windows)]
+use crate::firewall::Firewall;
+#[cfg(windows)]
+pub use crate::firewall::{Rule, Rules, Step};
 #[cfg(unix)]
 use crate::launchd::Services as Control;
 #[cfg(windows)]
@@ -26,11 +30,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// What the set-up needs on a real machine and this version does not have (§7 of the spec); empty on a
-/// Mac, which has every part. On Windows the firewall names the programs at the old paths, and the models
-/// of the sidecars are in no version.
-pub const MISSING: &str = if cfg!(windows) {
-    "firewall rules and sidecar models that go with a kept version"
-} else if cfg!(target_os = "linux") {
+/// Mac and on Windows, which have every part.
+pub const MISSING: &str = if cfg!(target_os = "linux") {
     "guarded containers"
 } else {
     ""
@@ -191,6 +192,8 @@ pub struct Machine<'a> {
     pub docker: Option<PathBuf>,
     #[cfg(windows)]
     pub services: &'a dyn Services,
+    #[cfg(windows)]
+    pub rules: &'a dyn Rules,
     /// `systemctl`, `launchctl` or `schtasks`.
     pub tool: Tool,
     /// How long a service may take to stop, and a version to answer.
@@ -227,6 +230,8 @@ impl<'a> Machine<'a> {
                 .and_then(|_| containers::data_folder()),
             #[cfg(windows)]
             services: &os::ServiceManager,
+            #[cfg(windows)]
+            rules: &crate::firewall::Defender,
             tool: boot::tool,
             patience: Duration::from_secs(600),
             admitted: None,
@@ -487,7 +492,11 @@ impl Host for Machine<'_> {
         self.boot()?;
         fence::check(&self.place.layout(self.folders)).map_err(|why| {
             format!("Update rollback cannot be set up here: {why}. Nothing was changed.")
-        })
+        })?;
+        // Last, because it takes a second or two.
+        #[cfg(windows)]
+        self.rules.all()?;
+        Ok(())
     }
     fn prepare_rescue(&mut self, layout: &Layout) -> Result<()> {
         // Whoever can write here decides what runs at boot with every right.
@@ -517,6 +526,18 @@ impl Host for Machine<'_> {
         }
         self.starts(Starts::Restore)?;
         self.remove_job()
+    }
+    #[cfg(windows)]
+    fn open_firewall(&mut self, from: Option<&Path>, to: &Path) -> Result<()> {
+        let layout = &self.place.layout(self.folders);
+        let rules = self.rules;
+        Firewall { layout, rules }.open(from, to)
+    }
+    #[cfg(windows)]
+    fn close_firewall(&mut self, gone: &[PathBuf], to: Option<&Path>) -> Result<()> {
+        let layout = &self.place.layout(self.folders);
+        let rules = self.rules;
+        Firewall { layout, rules }.close(gone, to)
     }
     fn fence(&mut self, layout: &Layout, on: bool) -> Result<()> {
         fence::set(layout, os::FENCE, on)

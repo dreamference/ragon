@@ -464,7 +464,10 @@ QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "7014eb5d68c24d7551055a6594c162b21624be
 # flat KV cannot, ~19 GB each), and only with it does the launch pass `--sessions`/`--batch`, with
 # `--kv-pages` when the recipe's `kv_pages` is on; "paging-switch" (`--no-kv-pages`) and "fair-pairing"
 # (`--fair-pairing`, the scheduler's pairing switch), which an engine without them exits 2 on;
-# "lora-adapters" (`--lora-library`, `--lora-paths`, the load and unload routes).
+# "lora-adapters" (`--lora-library`, `--lora-paths`, the load and unload routes); "telemetry"
+# (`--telemetry ENDPOINT`, one span for each request), given while `[features] telemetry` is on. An
+# image may list "telemetry" only after tracker #1800: until then the telemetry writer refuses the
+# spans of an engine that runs as root in its container.
 QWEN38_RAGON_ENGINE_FEATURES: Final[tuple[str, ...]] = (
     "kv-pages",
     "sparse-head",
@@ -476,6 +479,11 @@ QWEN38_RAGON_ENGINE_FEATURES: Final[tuple[str, ...]] = (
 # The feature name an engine build lists in `engine_features` when it serves LoRA adapters itself
 # (ADAPTERS §7). A node still on an older image has a recipe without it and starts SGLang for them.
 ENGINE_FEATURE_ADAPTERS: Final[str] = "lora-adapters"
+
+# The feature name of an engine build that takes `--telemetry` and sends the span of each request
+# (OBSERVABILITY O2). An older one exits 2 on the flag, so it is started without it. It is asked of the
+# image that is started (QWEN38_RAGON_IMAGE_TAKES_TELEMETRY), not of the recipe.
+ENGINE_FEATURE_TELEMETRY: Final[str] = "telemetry"
 
 # Whether the recipe turns the KV page pool on: THE PAGED SWITCH. On since 0.9.10 (the owner's
 # ruling of 2026-11-29, "paged-10"): ten sessions, a batch of eight, each at
@@ -563,6 +571,17 @@ QWEN38_RAGON_IMAGE: Final[str] = (
 QWEN38_RAGON_HIP_IMAGE: Final[str] = (
     "ghcr.io/dreamference/ragon-serve-hip@sha256:a3af90dfa25608c703c60ceb18140eec186117f7923bb6ebaebfb40d348ef55b"
 )
+# The published engine commit with the HIP image's source tree, and whether that engine takes
+# `--telemetry`. scripts/pin_ragon_serve_image.py --platform strix-halo-linux rewrites both with the digest.
+QWEN38_RAGON_HIP_ENGINE_COMMIT: Final[str] = "7014eb5d68c24d7551055a6594c162b21624be55"
+QWEN38_RAGON_HIP_TELEMETRY: Final[bool] = False
+
+# Whether each pinned image's engine takes `--telemetry`. The two pins move apart, and a user can name
+# any image (`--docker-image`): one that is not here counts as not taking it.
+QWEN38_RAGON_IMAGE_TAKES_TELEMETRY: Final[dict[str, bool]] = {
+    QWEN38_RAGON_IMAGE: ENGINE_FEATURE_TELEMETRY in QWEN38_RAGON_ENGINE_FEATURES,
+    QWEN38_RAGON_HIP_IMAGE: QWEN38_RAGON_HIP_TELEMETRY,
+}
 UNPINNED_DIGEST: Final[str] = "sha256:" + "0" * 64
 
 # The image per platform. `docker_image` stays the GB10's (never renamed or changed); `images`

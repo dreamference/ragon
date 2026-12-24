@@ -88,5 +88,6 @@ pub fn exports(setup: &Setup) -> Vec<(&'static str, String)> {
     vars
 }
 
-/// The variables a session must NOT inherit when the advisor is not set up (a stale export).
-pub const ALL: [&str; 3] = ["RAGON_ADVISOR_URL", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR"];
+/// The variables a session never inherits: the launcher removes each one before it sets [`exports`].
+/// `RAGON_ADVISOR_PAIRED` is only removed: `RAGON_ADVISOR_PAIR` says which pairing a session has.
+pub const ALL: [&str; 4] = ["RAGON_ADVISOR_URL", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR", "RAGON_ADVISOR_PAIRED"];

@@ -132,6 +132,15 @@ its container is made. An error inside an answer that began well is not seen, an
 without its name or arguments. Both use a producer of the Python standard library; no OpenTelemetry
 package is loaded.
 
+`ragon-serve` records `engine.request` from the admission of a generation request to the end of its
+answer. The start of the Linux node's engine names the writer's socket with `--telemetry` and gives its
+container the same read-only folder as the gate's, only while telemetry is on and only when the
+image that starts is a pinned one whose engine takes the flag (`QWEN38_RAGON_IMAGE_TAKES_TELEMETRY` in the model
+registry, each pin for itself; any other image counts as not taking it); the switch is read at the start. An image
+may list `telemetry` only after tracker #1800: until then the writer refuses the spans of an engine that runs as
+root in its container. An image without it, SGLang and the engines of the Mac and Windows nodes start without
+the flag, and one line in the log of the start or in `supervisor.log` says so.
+
 Phone browser submits use `web.submit`. The same gate operations apply on primary and
 secondary nodes. O-B7 exercises these registered pairs across platforms.
 

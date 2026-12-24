@@ -250,11 +250,16 @@ pub struct Settings {
     pub choices: BTreeMap<String, Choice>,
 }
 
+/// The models of the sidecars in a kept version (`ragon_update_rollback::SIDECAR_MODELS`; the
+/// launcher's tests hold the two together).
+pub const KEPT_MODELS: &str = "sidecar-models";
+
 /// The folders placeholders name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folders {
     pub install: PathBuf,
-    /// `ProgramData\Ragon`: `{data}` is `<this>\<id>`, `{models}` `<this>\models`, `{logs}` `<this>\logs`.
+    /// `ProgramData\Ragon`: `{data}` is `<this>\<id>`, `{models}` `<this>\models` ([`Folders::models`]),
+    /// `{logs}` `<this>\logs`.
     pub data_root: PathBuf,
     /// The supervisor's state folder (`ProgramData\Ragon\node`): `{state_dir}`.
     pub state: PathBuf,
@@ -265,8 +270,13 @@ impl Folders {
         self.data_root.join("logs")
     }
 
-    pub fn models(&self) -> PathBuf {
-        self.data_root.join("models")
+    /// The folder that `{models}` names before `rest`. A version that `ragon update` keeps has the
+    /// models of its own sidecars beside its `node\bin`, so going back to it needs no other version's.
+    /// What it lacks is in the store.
+    pub fn models(&self, rest: &str) -> PathBuf {
+        let kept = self.install.ancestors().nth(2).map(|version| version.join(KEPT_MODELS));
+        let rest = rest.trim_start_matches(['/', '\\']);
+        kept.filter(|kept| !rest.is_empty() && kept.join(rest).exists()).unwrap_or_else(|| self.data_root.join("models"))
     }
 
     pub fn data(&self, id: &str) -> PathBuf {
@@ -609,7 +619,7 @@ fn expand(text: &str, ports: &[PortSpec], id: &str, folders: &Folders) -> String
     let path = |p: PathBuf| p.display().to_string();
     out.replace("{data_dir}", &path(folders.data(id)))
         .replace("{data}", &path(folders.data(id)))
-        .replace("{models}", &path(folders.models()))
+        .replace("{models}", &path(folders.models(text.split_once("{models}").map_or("", |(_, rest)| rest))))
         .replace("{log_dir}", &path(folders.logs()))
         .replace("{logs}", &path(folders.logs()))
         .replace("{state_dir}", &path(folders.state.clone()))
@@ -911,6 +921,22 @@ mod tests {
         assert_eq!(plan.log_path, PathBuf::from("/var/ragon/logs/searxng.log"));
         assert!(plan.enabled && plan.start == StartMode::Always);
         assert_eq!(plan.port_setting("http"), "sidecars.json: \"searxng\".ports.\"http\"");
+    }
+
+    /// Tracker #217: a kept version reads its own models, and those it lacks from the store.
+    #[test]
+    fn a_kept_version_reads_the_models_it_was_kept_with() {
+        let root = std::env::temp_dir().join(format!("ragon-kept-models-{}", std::process::id()));
+        let kept = root.join("0.9.12").join(KEPT_MODELS);
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("small.bin"), "kept").unwrap();
+        let folders = Folders { install: root.join("0.9.12").join("node").join("bin"), data_root: root.join("data"), state: root.join("data").join("node") };
+        let expand = |text: &str| expand(text, &[], "voice", &folders).replace('\\', "/");
+        let under = |folder: &str| root.join(folder).display().to_string().replace('\\', "/");
+        assert_eq!(expand("{models}/small.bin"), under("0.9.12/sidecar-models/small.bin"));
+        assert_eq!(expand("{models}/other.bin"), under("data/models/other.bin"));
+        assert_eq!(expand("{models}"), under("data/models"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

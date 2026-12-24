@@ -272,6 +272,26 @@ mod tests {
         assert!(judge(program, &single).unwrap_err().contains("no outbound block rule"));
     }
 
+    /// The update keeps a version at a path of its own, with a copy of each rule under the name
+    /// `Ragon-Node-Kept-<version>-<name>` (ragon-rs/update-rollback/src/firewall.rs, tracker #217).
+    #[test]
+    fn the_copies_for_a_kept_version_prove_its_sidecar() {
+        let program = r"C:\Program Files\Ragon-Generations\0.9.12\node\bin\netbird-server.exe";
+        let name = |direction: &str| format!("Ragon-Node-Kept-0.9.12-Ragon-Node-ragon-node-SC-netbird-server-block-{direction}.0a1b2c3d");
+        let copy = |direction: &str| rule(direction, &[("Name", &name(&direction.to_lowercase())), ("Program", program)]);
+        let copies = [copy("Inbound"), copy("Outbound")];
+        assert!(judge(Path::new(program), &read_back("Running", "", 0, &copies)).is_ok());
+        // The read-back finds them, and making the installed version's rules afresh leaves them.
+        let (_, pattern) = READ_BACK.split_once("$_.Name -like '").unwrap();
+        let mut parts = pattern.split_once('\'').unwrap().0.split('*');
+        let mut rest = name("inbound");
+        rest = rest.strip_prefix(parts.next().unwrap()).unwrap().to_string();
+        for part in parts {
+            rest = rest.split_once(part).unwrap_or_else(|| panic!("{part} is not in {rest}")).1.to_string();
+        }
+        assert!(!name("inbound").starts_with(&crate::firewall::sidecar_rule_prefix("ragon-node")));
+    }
+
     /// The read-back reads the active store only, never changes anything, and does not hide a
     /// refused read (an access error fails it instead of reading as "no rule").
     #[test]
