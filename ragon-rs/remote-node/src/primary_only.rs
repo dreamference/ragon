@@ -168,7 +168,7 @@ pub fn published(places: &Places) -> Option<Result<String, String>> {
         Some(common) => {
             let common = common.join(FACT_FILE);
             let known = published_in(&common).and_then(|said| if said.is_none() && !common.exists() { Err(format!("{} is missing", common.display())) } else { Ok(said) });
-            known.map_err(|reason| format!("this account cannot reach {}, and {reason}; `sudo ragon server install` makes a folder for it that every account reaches", file.display()))
+            known.map_err(|reason| format!("this account cannot reach {}, and {reason}; run Ragon's installer for this node once more, it makes a folder that every account reaches", file.display()))
         }
     };
     said.transpose()

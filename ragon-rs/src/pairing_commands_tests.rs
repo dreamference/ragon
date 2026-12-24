@@ -81,6 +81,8 @@ fn accepted(command: &str) -> bool {
     match words[0].as_str() {
         "login" => crate::auth::commands::parse_login(&words[1..]).is_ok(),
         "server" => ragon_supervisor::cli::parse(&words[1..]).is_ok(),
+        // The web server; it is named without a word behind it.
+        "web" => words.len() == 1,
         "node" if words.get(1).is_some_and(|word| word == "request") => {
             // An installer pairs whatever the switch says, so a command without the flag may be none.
             super::Options::parse(&words[2..]).is_some_and(|options| options.switched_on)
