@@ -6,6 +6,7 @@ import ssl
 import sys
 from contextlib import closing
 from http import HTTPStatus
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -23,6 +24,7 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node import secondary_pairing as flow
+from dreamference.node.cluster_join import ClusterJoin
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
     PAIRING_COMPLETE_PATH,
@@ -30,16 +32,18 @@ from dreamference.node.join_transport import (
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
 )
-from dreamference.node.node_admin_runtime import PIN_COMMENT
+from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_requests import PENDING_TTL_S, PairingRequests
 from dreamference.node.primary_link import PrimaryLink
 from dreamference.node.secondary_pairing import (
     FIRST_MACHINE,
     FOUND,
+    KEY_GONE,
     NONE_FOUND,
     SecondaryPairing,
 )
@@ -430,3 +434,135 @@ def test_a_machine_that_got_another_primary_meanwhile_asks_nothing(secondary, mo
     monkeypatch.setattr(NodeSettings, "pinned_primary", lambda: "another")
     assert SecondaryPairing._finish(lambda *_: pytest.fail("asked the primary"), record) == 1
     assert "it already has another one" in capsys.readouterr().out
+
+
+def _used(secondary, *, prepare="completed", missing=False):
+    """A saved request, and a primary that has used it (`missing`: that has forgotten it)."""
+    node_id, key = secondary
+    record = SecondaryPairingRecord(
+        "primary.example",
+        8000,
+        PRIMARY_ID,
+        FINGERPRINT,
+        node_id,
+        "c" * 32,
+        "a" * 64,
+        key,
+        HOST_KEY,
+        "fixture",
+    )
+    record.save()
+    primary_key = f"ssh-ed25519 AAAAprimary {PIN_COMMENT}:{PRIMARY_ID}:{node_id}:{SIGNER}"
+    asked = []
+
+    def call(method, path, fields):
+        asked.append((method, path))
+        if path == PAIRING_REQUESTS_PATH:
+            return HTTPStatus.TOO_MANY_REQUESTS, {}
+        if missing:
+            return HTTPStatus.NOT_FOUND, {"error": {"code": "request_missing"}}
+        status = prepare if path == PAIRING_PREPARE_PATH else "completed"
+        if path == PAIRING_STATUS_PATH:
+            status = "approved"
+        return HTTPStatus.OK, {"status": status, "id": record.request_id, "key": primary_key}
+
+    return record, primary_key, call, asked
+
+
+def _hold(primary_key, held, follows):
+    if held != "absent":
+        assert NodeServe.authorize(primary_key, issue_wipe=False, probe_only=held == "staged")
+    if follows:
+        NodeAdminRuntime.choose_primary(PRIMARY_ID)
+
+
+def _at_a_terminal(monkeypatch):  # in the test: the capture of its fixtures is another one
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [])
+    monkeypatch.setattr("builtins.input", lambda _: "primary.example")
+
+
+@pytest.mark.parametrize("command", [SecondaryPairing, ClusterJoin], ids=["request", "join"])
+@pytest.mark.parametrize("follows", [False, True], ids=["alone", "follows"])
+@pytest.mark.parametrize("prepare", ["approved", "completed"])
+def test_a_used_request_whose_key_is_gone_is_closed_and_a_new_one_can_be_sent(
+    prepare, follows, command, secondary, monkeypatch, capsys
+):
+    """#1559: the primary answers a used request the same every time, so a retry changed nothing."""
+    _at_a_terminal(monkeypatch)
+    record, primary_key, call, asked = _used(secondary, prepare=prepare)
+    _hold(primary_key, "absent", follows)
+    monkeypatch.setattr(
+        SecondaryPairing, "_connect", lambda *_: PrimaryLink(PRIMARY_ID, FINGERPRINT, call)
+    )
+
+    def removing(method, path, fields):  # the key goes while the primary answers
+        answer = call(method, path, fields)
+        if path == PAIRING_COMPLETE_PATH:
+            NodeServe.authorized_keys().write_text("")
+        return answer
+
+    capsys.readouterr()
+    assert command._finish(removing, record) == 1
+    said = capsys.readouterr().out
+    assert KEY_GONE.format(command=command.command) + "\n" in said, said
+    assert "~/.ssh" not in said
+    assert list(SecondaryPairingRecord.path().parent.glob("pairing-*.json")) == []
+    assert not NodeAdminRuntime.followed()
+
+    # The command it names sends a new request.
+    asked.clear()
+    assert command.run() == 1
+    assert ("POST", PAIRING_REQUESTS_PATH) in asked, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("prepare", ["approved", "completed"])
+@pytest.mark.parametrize("held", ["staged", "full"])
+def test_a_used_request_whose_key_is_there_ends_in_a_membership(
+    prepare, held, secondary, monkeypatch, capsys
+):
+    _at_a_terminal(monkeypatch)
+    record, primary_key, call, _ = _used(secondary, prepare=prepare)
+    _hold(primary_key, held, follows=False)
+    assert SecondaryPairing._finish(call, record) == 0
+    assert "now a member" in capsys.readouterr().out
+    assert list(NodeServe.paired_keys().values()) == [PRIMARY_ID]
+    assert NodeSettings.pinned_primary() == PRIMARY_ID
+
+
+def test_a_used_request_whose_key_cannot_be_promoted_is_kept(secondary, monkeypatch, capsys):
+    """#1559: the key is there, so this one is for a retry."""
+    record, primary_key, call, _ = _used(secondary)
+    _hold(primary_key, "staged", follows=False)
+    monkeypatch.setattr(NodeServe, "authorize", lambda *_, **__: False)
+    assert SecondaryPairing._finish(call, record) == 1
+    assert "can be written" in capsys.readouterr().out
+    assert SecondaryPairingRecord.read(secondary[0]) == record
+
+
+@pytest.mark.parametrize("held", ["full", "staged", "absent"])
+def test_a_forgotten_request_makes_a_member_only_with_the_primarys_key(
+    held, secondary, monkeypatch, capsys
+):
+    """#1559: a node that let its primary in no more said that it was its member."""
+    _at_a_terminal(monkeypatch)
+    _, primary_key, call, asked = _used(secondary, missing=True)
+    _hold(primary_key, held, follows=True)
+    monkeypatch.setattr(
+        SecondaryPairing, "_connect", lambda *_: PrimaryLink(PRIMARY_ID, FINGERPRINT, call)
+    )
+    capsys.readouterr()
+    code, said = SecondaryPairing.run(), capsys.readouterr().out
+    assert SecondaryPairingRecord.read(secondary[0]) is None
+    if held == "full":
+        assert code == 0 and "now a member" in said
+        return
+    assert "That request expired." in said and "now a member" not in said, said
+    assert asked[-1] == ("POST", PAIRING_REQUESTS_PATH) and not NodeAdminRuntime.followed()
+
+
+def test_both_clients_say_the_same_of_a_key_that_is_gone():
+    source = Path(__file__).resolve().parents[1] / "ragon-rs/remote-node/src/pairing_request.rs"
+    words = KEY_GONE.format(command="ragon node request")
+    assert f'const KEY_GONE: &str = "{words}";' in source.read_text(encoding="utf-8")

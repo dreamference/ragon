@@ -31,6 +31,9 @@ SIGN: Final[str] = "sign"
 RESOLVE: Final[str] = "resolve"
 # In the trust a primary pushes: the tag of its pairing key. An earlier primary sends none.
 KEY_TAG: Final[str] = "key_tag"
+PUSHED_KEY_GONE: Final[str] = (
+    "The primary's SSH key was removed here during the pairing. Run `ragon-admin node push` again."
+)
 
 
 class NodeAdminRuntime:
@@ -168,6 +171,34 @@ class NodeAdminRuntime:
         return True
 
     @classmethod
+    def unfollow_without_key(cls, primary: str, gone: Callable[[], bool]) -> bool:
+        """Stops following a primary whose SSH key is no longer here, so that it can pair again.
+
+        Args:
+            primary: The primary's id. A node that follows another one, or none, stays as it is.
+            gone: Looks for the key, under the pin lock.
+
+        Returns:
+            bool: What `gone` answered.
+        """
+        from dreamference.accounts.accounts_migrate import AccountsMigrate
+        from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+
+        with cls.pin_lock() as path:
+            if not gone():
+                return False
+            follows = NodeSettings.pinned_primary()
+            if cls.followed() != primary:
+                return True
+            NodeCertificateReceiver.remove()  # its port closes with the trust, as in choose_primary
+            NodeSettings.set_pairing("")
+            if follows:
+                NodeSettings.clear_pinned_primary()
+                AccountsMigrate.follow_role()
+            path.unlink(missing_ok=True)
+            return True
+
+    @classmethod
     def pairing_refusal(
         cls, key: str, member: str | None, *, persist_pin: bool = True
     ) -> str | None:
@@ -257,7 +288,7 @@ class NodeAdminRuntime:
             ca = data["ca"].encode("ascii")
             if primary != str(uuid.UUID(primary)) or not cls._is_ca(ca):
                 return False
-            tag = str(data.get(KEY_TAG))
+            tag = str(data[KEY_TAG]) if KEY_TAG in data else ""
             return cls._follow_pushed(primary, pem, ca, tag, check_only=check_only)
         except (OSError, ValueError):
             return False
@@ -272,26 +303,39 @@ class NodeAdminRuntime:
             primary: The id of the primary that pushes.
             pem: Its Admin key.
             ca: Its CA.
-            tag: The tag of its pairing key.
+            tag: The tag of its pairing key; empty from an earlier primary, which sends none.
             check_only: Only say whether this node may follow it.
         """
         from dreamference.node.node_serve import NodeServe
 
         with cls.pin_lock() as pin:
             note = cls.pairing_conflict(primary, pin)
-            followed = cls._follow_push_trust(primary, pem, ca, pin, check_only=check_only)
+            followed = cls._follow_push_trust(primary, pem, ca, tag, pin, check_only=check_only)
             if followed and not check_only:
-                # Only that: the former primary's key stays until this one has saved the pairing.
-                NodeServe.name_primary(tag, primary)
                 note = NodeServe.staying_keys(but=tag)
                 sys.stdout.write(f"{PAIRING_PREFIX}{NodeSettings.pairing()}\n")
         if note:
             sys.stdout.write(f"{PAIRING_NOTE_PREFIX}{note}\n")
         return followed
 
+    @staticmethod
+    def _name_pushed_key(tag: str, primary: str) -> None:
+        """Names the key of the primary that pushes, once this node follows it.
+
+        The former primary's key stays until this one has saved the pairing.
+
+        Raises:
+            ValueError: The key is not here any more; the primary could not use the pairing.
+        """
+        from dreamference.node.node_serve import NodeServe
+
+        if tag and not NodeServe.name_primary(tag, primary):
+            sys.stdout.write(f"{PAIRING_NOTE_PREFIX}{PUSHED_KEY_GONE}\n")
+            raise ValueError(PUSHED_KEY_GONE)
+
     @classmethod
     def _follow_push_trust(
-        cls, primary: str, pem: bytes, ca: bytes, pin: Path, *, check_only: bool
+        cls, primary: str, pem: bytes, ca: bytes, tag: str, pin: Path, *, check_only: bool
     ) -> bool:
         from dreamference.accounts.accounts_migrate import AccountsMigrate
         from dreamference.accounts.accounts_secondary import AccountsSecondary
@@ -322,6 +366,7 @@ class NodeAdminRuntime:
                 ModelGateTls.write_private(ca_path, ca)
             NodeSettings.set_pinned_primary(primary)
             NodeSettings.set_pairing(uuid.uuid4().hex)
+            cls._name_pushed_key(tag, primary)
             AccountsMigrate.follow_role()
         except BaseException:
             for path, contents in before.items():

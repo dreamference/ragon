@@ -183,12 +183,19 @@ pub fn follow(path: &Path, public_key: &str, member: Option<&str>) -> Result<boo
     pin(path, comment(public_key), member)
 }
 
-/// Takes back what [`follow`] pinned for this key; the pin of any other key stays.
+/// Takes back what [`follow`] pinned for this key, or the pin of the primary with this id; the pin of
+/// any other stays.
 ///
 /// # Errors
 /// The pin could not be deleted.
 pub fn unfollow(path: &Path, public_key: &str, member: Option<&str>) -> Result<(), String> {
     let _lock = pin_lock(path)?;
+    if is_node_id(public_key) {
+        if Pin::read(path)?.is_none_or(|pin| pin.primary != public_key) {
+            return Ok(());
+        }
+        return fs::remove_file(path).map_err(|error| format!("Could not take back the pin: {error}"));
+    }
     let asked = member.and_then(|member| Pin::from_comment(comment(public_key), member));
     if asked.is_none() || Pin::read(path) != Ok(asked) {
         return Ok(());

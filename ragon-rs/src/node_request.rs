@@ -234,6 +234,14 @@ impl ThisNode for Machine {
         Ok(())
     }
 
+    fn holds(&self, key: &str) -> Result<bool, String> {
+        node_pairing::holds(&node_pairing::authorized_keys_path(&self.home), key)
+    }
+
+    fn lets_in(&self, primary: &str) -> Result<bool, String> {
+        node_pairing::lets_in(&node_pairing::authorized_keys_path(&self.home), primary)
+    }
+
     fn unstage(&self, tag: &str) {
         // A line that stays answers for this node's id and nothing else.
         let _ = node_pairing::unauthorize(&node_pairing::authorized_keys_path(&self.home), tag);
