@@ -127,8 +127,13 @@ impl Machine {
     /// Runs the request. A look answers 0 when there is a primary to ask, 4 when this is to be the first
     /// machine instead, and anything else when there is none and it is not.
     fn ask(&self, options: Options, input: &mut dyn BufRead, out: &mut dyn Write) -> i32 {
-        let flow = Flow::new(self, Console { input, out, stop: self.stop.clone() });
+        let flow = Flow::new(self, Console { input, out: &mut *out, stop: self.stop.clone() });
         let code = if options.join { flow.joining() } else { flow }.run(options.installer);
+        if code == 0 && !self.only_looks {
+            for line in self.files().map(|files| node_pairing::open_web_servers(&files)).unwrap_or_default() {
+                let _ = writeln!(out, "{line}");
+            }
+        }
         if self.only_looks && self.found.get() { 0 } else { code }
     }
 }
