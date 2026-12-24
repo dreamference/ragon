@@ -334,7 +334,7 @@ impl Machine<'_> {
                 }
                 // Restored when the record is gone: until then a new container gets the policy `no`.
                 Starts::Guard => {
-                    let _held = files::wait(&state.join(containers::LOCK), self.lock_patience)?;
+                    let _held = self.lock_containers()?;
                     self.open_containers()?;
                     for name in containers::unsure(data, state)? {
                         eprintln!("⚠️  {name}");
@@ -342,7 +342,7 @@ impl Machine<'_> {
                     containers::convert(data, state, self.docker_tool)?;
                 }
                 Starts::Restore => {
-                    let _held = files::wait(&state.join(containers::LOCK), self.lock_patience)?;
+                    let _held = self.lock_containers()?;
                     self.open_containers()?;
                 }
             }
@@ -375,6 +375,15 @@ impl Machine<'_> {
         (self.tool)(&["is-active", "docker.service"]).is_ok_and(|now| now.trim() == "active")
     }
 
+    /// Nobody else is at work on the containers for as long as this is held. The folder is known to be ours.
+    #[cfg(target_os = "linux")]
+    fn lock_containers(&self) -> Result<files::Lock> {
+        let lock = self.place.layout(self.folders).state.join(containers::LOCK);
+        let mut held = files::wait(&lock, self.lock_patience)?;
+        held.sign(&lock)?;
+        Ok(held)
+    }
+
     /// The end of the undo: [`Machine::start_containers_locked`], when nobody else is at work on them.
     #[cfg(target_os = "linux")]
     pub fn start_containers(&self) -> Result<()> {
@@ -382,7 +391,7 @@ impl Machine<'_> {
             return Ok(());
         }
         let layout = self.place.layout(self.folders);
-        let _held = files::wait(&layout.state.join(containers::LOCK), self.lock_patience)?;
+        let _held = self.lock_containers()?;
         // Another run has finished the undo since this one was asked for.
         if !layout.record().exists() && files::is_gone(&layout.state.join(containers::SAVED)) {
             return Ok(());
@@ -638,7 +647,7 @@ impl Host for Machine<'_> {
         self.place.write(&layout.state)?;
         #[cfg(target_os = "linux")]
         if self.docker.is_some() {
-            let _held = files::wait(&layout.state.join(containers::LOCK), self.lock_patience)?;
+            let _held = self.lock_containers()?;
             self.open_containers()?;
         }
         Ok(())

@@ -229,7 +229,8 @@ fn start_containers(
     for state in folders.installations(containers::SAVED)? {
         // First the folder, which no undo removes: the lock is made and written in it.
         trusted(&state)?;
-        let _held = files::wait(&state.join(containers::LOCK), LOCK_PATIENCE)?;
+        let lock = state.join(containers::LOCK);
+        let mut held = files::wait(&lock, LOCK_PATIENCE)?;
         let saved = state.join(containers::SAVED);
         if files::is_gone(&saved) {
             continue;
@@ -239,6 +240,7 @@ fn start_containers(
             .iter()
             .try_for_each(|path| trusted(path))?;
         let place = Place::read(&state)?;
+        held.sign(&lock)?;
         replace(Machine::new(folders, &place)).start_containers_locked()?;
     }
     Ok(())

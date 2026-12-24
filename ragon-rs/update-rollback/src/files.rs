@@ -577,11 +577,11 @@ pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// The lock at `path`, when whoever has it is done. After `patience` it refuses and names that program,
-/// which has written its number into the file.
+/// The lock at `path`, when whoever has it is done. After `patience` it refuses and names that program by the
+/// number of [`Lock::sign`]. The file stays as it is.
 #[cfg(target_os = "linux")]
 pub(crate) fn wait(path: &Path, patience: std::time::Duration) -> Result<Lock> {
-    let mut file = open_lock(path).map_err(|error| at(path, error))?;
+    let file = open_lock(path).map_err(|error| at(path, error))?;
     // The number is written into it, and by another name it can be anybody's file.
     let names = file
         .metadata()
@@ -592,10 +592,11 @@ pub(crate) fn wait(path: &Path, patience: std::time::Duration) -> Result<Lock> {
     let end = std::time::Instant::now() + patience;
     loop {
         match file.try_lock() {
-            Ok(()) => break,
+            Ok(()) => return Ok(Lock(file)),
             Err(TryLockError::Error(error)) => return Err(at(path, error)),
             Err(TryLockError::WouldBlock) if std::time::Instant::now() >= end => {
-                let who = fs::read_to_string(path).unwrap_or_default();
+                let mut who = String::new();
+                let _ = file.take(20).read_to_string(&mut who);
                 return Err(format!(
                     "another ragon-rescue is at work on the containers (process {}). Nothing was changed; try again when it is done",
                     who.trim()
@@ -606,12 +607,19 @@ pub(crate) fn wait(path: &Path, patience: std::time::Duration) -> Result<Lock> {
             }
         }
     }
-    let who = std::process::id().to_string();
-    let written = file
-        .set_len(0)
-        .and_then(|()| file.write_all(who.as_bytes()));
-    let lock = Lock(file);
-    written.map(|()| lock).map_err(|error| at(path, error))
+}
+
+#[cfg(target_os = "linux")]
+impl Lock {
+    /// Write the number of this program into the file, for whoever waits. Only when all that is read beside
+    /// it is known to be ours.
+    pub(crate) fn sign(&mut self, path: &Path) -> Result<()> {
+        let who = std::process::id().to_string();
+        self.0
+            .set_len(0)
+            .and_then(|()| self.0.write_all(who.as_bytes()))
+            .map_err(|error| at(path, error))
+    }
 }
 
 pub(crate) fn take(file: File, path: &Path) -> Result<Lock> {
