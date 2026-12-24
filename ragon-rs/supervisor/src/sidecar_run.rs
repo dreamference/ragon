@@ -609,8 +609,8 @@ mod win {
         }
     }
 
-    /// Who owns a file or folder, its DACL's entries as [`aces_of`] gives them, and which file it is;
-    /// of a link, the link's own.
+    /// Who owns a file or folder, its DACL's entries as [`aces_of`] gives them, which file it is and
+    /// what is in it, all through one handle; of a link, the link's own.
     pub fn access(path: &std::path::Path) -> Result<super::Access, String> {
         use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::AsRawHandle;
@@ -618,11 +618,12 @@ mod win {
         use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
         use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
         use windows_sys::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle, READ_CONTROL,
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_DATA,
+            GetFileInformationByHandle, READ_CONTROL,
         };
-        let told = |why: String| format!("{}: its access list cannot be read: {why}", path.display());
+        let told = |why: String| format!("{}: it or its access list cannot be read: {why}", path.display());
         let file = std::fs::OpenOptions::new()
-            .access_mode(READ_CONTROL)
+            .access_mode(READ_CONTROL | FILE_READ_DATA)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
             .map_err(|e| told(e.to_string()))?;
@@ -652,10 +653,12 @@ mod win {
             let owner = if sid.is_null() { None } else { sid_string(sid) };
             let aces = aces_of(acl);
             LocalFree(sd.cast());
+            let folder = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
             Ok(super::Access {
                 owner: owner.ok_or_else(|| told("no owner".into()))?,
                 aces: aces.map_err(told)?,
                 file: (info.dwVolumeSerialNumber.into(), u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)),
+                content: if folder { None } else { Some(super::content_of(&file).map_err(|e| told(e.to_string()))?) },
             })
         }
     }
@@ -938,38 +941,50 @@ pub fn pin_places(state_dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(places)
 }
 
-/// What a look at a file or folder tells: its owner, its entries (`(ace_type, SID, mask)`), and
-/// which file it is (volume and file index), so that another one at the same path is noticed.
+/// What a look at a file or folder tells: its owner, its entries (`(ace_type, SID, mask)`),
+/// which file it is (volume and file index), so that another one at the same path is noticed, and
+/// the SHA-256 of what is in it (none for a folder), as one written over stays the same file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Access {
     pub owner: String,
     pub aces: Vec<(u8, String, u32)>,
     pub file: (u64, u64),
+    pub content: Option<[u8; 32]>,
 }
 
-/// A place as a look found it: its path, and which file was there.
-pub type Seen = (PathBuf, (u64, u64));
+/// The SHA-256 of all that `file`, just opened, holds.
+pub fn content_of(mut file: impl std::io::Read) -> std::io::Result<[u8; 32]> {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    std::io::copy(&mut file, &mut hash)?;
+    Ok(hash.finalize().into())
+}
+
+/// A place as a look found it: its path, which file was there, and what was in it.
+pub type Seen = (PathBuf, (u64, u64), Option<[u8; 32]>);
 
 /// Judges each of `places` ([`pin_places`]) by its owner and entries, which `access` reads, and
 /// returns what it saw. Before the state folder is closed (`before` is none) that is where a file
 /// shows that others could change what it says: closing takes the entries away that it inherits. A
 /// folder may still admit them then; what they made in it is theirs, and refused for that. After it
-/// is closed, `before` is what was seen before: each of those is still there, and the same file.
-/// Who may delete in a folder needs no right to the pin in it to take it away.
+/// is closed, `before` is what was seen before: each of those is still there, the same file, with
+/// the same in it. Who may delete in a folder needs no right to the pin in it to take it away. The
+/// entries are not compared: closing changes them.
 pub fn judge(places: &[PathBuf], before: Option<&[Seen]>, trusted: &[&str], access: impl Fn(&Path) -> Result<Access, String>) -> Result<Vec<Seen>, String> {
     let mut seen = Vec::new();
     for place in places {
-        let Access { owner, mut aces, file } = access(place)?;
+        let Access { owner, mut aces, file, content } = access(place)?;
         if before.is_none() && place.is_dir() {
             aces.clear();
         }
         is_trusted(&owner, &aces, trusted).map_err(|why| format!("{}: {why}", place.display()))?;
-        seen.push((place.clone(), file));
+        seen.push((place.clone(), file, content));
     }
-    for (place, file) in before.unwrap_or_default() {
-        let what = match seen.iter().find(|(path, _)| path == place) {
+    for (place, file, content) in before.unwrap_or_default() {
+        let what = match seen.iter().find(|(path, ..)| path == place) {
             None => "it is gone",
-            Some((_, now)) if now != file => "another file is there",
+            Some((_, now, _)) if now != file => "another file is there",
+            Some((.., now)) if now != content => "what is in it was changed",
             Some(_) => continue,
         };
         return Err(format!(
@@ -1015,7 +1030,7 @@ pub fn state_dir_args(state_dir: &Path, account: &str, installer: &str) -> Vec<S
 ///
 /// # Errors
 /// It is a link, it could not be closed, something in it is another account's to change or could
-/// not be looked at, or it was taken away or replaced meanwhile.
+/// not be looked at, or it was taken away, replaced or written to meanwhile.
 #[cfg(windows)]
 pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
     let told = |why: String| format!("{}: {why}", state_dir.display());
@@ -1856,7 +1871,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let settings = dir.join(".config").join("dreamference");
         std::fs::create_dir_all(&settings).unwrap();
-        let look = |owner: &str, aces: Vec<(u8, String, u32)>| Ok(Access { owner: owner.into(), aces, file: (1, 1) });
+        let look = |owner: &str, aces: Vec<(u8, String, u32)>| Ok(Access { owner: owner.into(), aces, file: (1, 1), content: None });
         let open = |_: &Path| look(SID_SYSTEM, vec![(0, USER.to_string(), 0x0013_01bf)]);
         let judged = |closed: bool| judge(&pin_places(&dir).unwrap(), closed.then_some(&[][..]), &[SID_SYSTEM], open);
         assert_eq!(judged(false).map(|seen| seen.len()), Ok(3), "folders that are about to be closed");
@@ -1871,61 +1886,118 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Who may delete in the open folder takes the service's own pin away, or puts another file of
-    /// a trusted account in its place, while the install closes the folder.
+    /// What the file system says a file is; a file written over stays the same one.
+    fn identity(path: &Path) -> (u64, u64) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let data = path.symlink_metadata().unwrap();
+            (data.dev(), data.ino())
+        }
+        #[cfg(windows)]
+        {
+            win::access(path).unwrap().file
+        }
+    }
+
+    /// What may happen to the pin and the certificate while the install closes the folder: whoever
+    /// may delete in the open folder needs no right to them, and a file may be held open for writing.
     #[test]
-    fn a_pin_that_goes_or_is_replaced_while_the_folder_is_closed_is_refused() {
+    fn a_pin_or_certificate_that_is_not_as_it_was_after_closing_is_refused() {
+        const USER: &str = "S-1-5-21-7-1001";
         let base = std::env::temp_dir().canonicalize().unwrap().join(format!("pin-kept-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let dir = base.join("state");
-        let settings = dir.join(".config").join("dreamference");
-        let pin = settings.join("primary-jwt.pub.pem");
-        // Which file it is, told by what is in it (a file system may give a freed number again); a
-        // folder is told by whether it holds `other`.
+        let (settings, tls) = (dir.join(".config").join("dreamference"), dir.join(".local").join("share").join("dreamference").join("cluster-tls"));
+        let (pin, certificate) = (settings.join("primary-jwt.pub.pem"), tls.join("node.pem"));
+        // Users write in the folder until it is closed; what is called `planted` is theirs.
+        let closed = std::cell::Cell::new(false);
         let access = |path: &Path| {
-            let index = if path.is_dir() { u64::from(path.join("other").exists()) } else { std::fs::read(path).unwrap().len() as u64 };
-            Ok(Access { owner: SID_SYSTEM.into(), aces: Vec::new(), file: (7, index) })
+            let owner = if path.ends_with("planted") { USER } else { SID_SYSTEM };
+            let aces = if path.is_dir() && !closed.get() { vec![(0, USER.to_string(), 0x0013_01bf)] } else { Vec::new() };
+            let content = path.is_file().then(|| content_of(std::fs::File::open(path).unwrap()).unwrap());
+            Ok(Access { owner: owner.into(), aces, file: identity(path), content })
         };
         let install = |meanwhile: &dyn Fn()| {
             let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&settings).unwrap();
-            std::fs::write(&pin, "ours").unwrap();
+            closed.set(false);
+            for file in [&pin, &certificate] {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "ours").unwrap();
+            }
             close_between_looks(&dir, &[SID_SYSTEM], access, || {
                 meanwhile();
+                closed.set(true);
                 Ok(())
             })
         };
-        assert_eq!(install(&|| ()), Ok(()), "a healthy node is installed again");
-        assert_eq!(install(&|| std::fs::write(settings.join("node.json"), "x").unwrap()), Ok(()), "a new file of a trusted account");
+        assert_eq!(install(&|| ()), Ok(()), "only the access list was changed, by the install");
+        assert_eq!(install(&|| std::fs::write(settings.join("node.json"), "x").unwrap()), Ok(()), "new, of a trusted account");
         let refused = |what: &str, at: &Path, meanwhile: &dyn Fn()| {
             let why = install(meanwhile).expect_err(what);
-            assert!(why.starts_with(&format!("{}: ", at.display())) && why.contains(what), "{why}");
+            assert!(why.starts_with(&format!("{}: ", at.display())) && why.contains(what), "{what}: {why}");
         };
-        refused("is gone", &pin, &|| std::fs::remove_file(&pin).unwrap());
+        refused(USER, &settings.join("planted"), &|| std::fs::write(settings.join("planted"), "x").unwrap());
+        for file in [&pin, &certificate] {
+            // Written over in place: as long as before, longer, and cut to nothing.
+            for text in ["hers", "ours and more", ""] {
+                refused("what is in it was changed", file, &|| {
+                    let before = identity(file);
+                    std::fs::write(file, text).unwrap();
+                    assert_eq!(identity(file), before, "the same file");
+                });
+            }
+            // Both files exist at once, so they are two, though the same is in them.
+            refused("another file", file, &|| {
+                std::fs::write(base.join("other"), "ours").unwrap();
+                std::fs::rename(base.join("other"), file).unwrap();
+            });
+            refused("is gone", file, &|| std::fs::remove_file(file).unwrap());
+            #[cfg(unix)]
+            refused("it is a link", file, &|| {
+                std::fs::rename(file, base.join("moved")).unwrap();
+                std::os::unix::fs::symlink(base.join("moved"), file).unwrap();
+            });
+        }
         refused("is gone", &dir.join(".config"), &|| std::fs::remove_dir_all(dir.join(".config")).unwrap());
-        refused("another file", &pin, &|| std::fs::write(&pin, "another").unwrap());
-        refused("another file", &settings, &|| std::fs::write(settings.join("other"), "x").unwrap());
+        refused("another file", &settings, &|| {
+            std::fs::rename(&settings, base.join("old")).unwrap();
+            std::fs::create_dir(&settings).unwrap();
+            std::fs::rename(base.join("old").join("primary-jwt.pub.pem"), &pin).unwrap();
+        });
         let failed = close_between_looks(&dir, &[SID_SYSTEM], access, || Err("icacls".into()));
         assert_eq!(failed, Err("icacls".into()), "a folder that could not be closed");
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    /// The same with what Windows itself says of a file.
     #[cfg(windows)]
     #[test]
-    fn windows_tells_a_replaced_file_from_the_one_before() {
+    fn windows_tells_a_replaced_or_edited_file_from_the_one_before() {
         let dir = std::env::temp_dir().join(format!("pin-identity-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (pin, other) = (dir.join("pin"), dir.join("other"));
-        std::fs::write(&pin, "x").unwrap();
-        std::fs::write(&other, "x").unwrap();
-        let file = |path: &Path| win::access(path).unwrap().file;
-        let (first, second) = (file(&pin), file(&other));
-        assert_ne!(first, second);
-        std::fs::write(&pin, "changed").unwrap();
-        assert_eq!(file(&pin), first, "the same file");
+        std::fs::write(&pin, "ours").unwrap();
+        std::fs::write(&other, "ours").unwrap();
+        let look = |path: &Path| win::access(path).unwrap();
+        let (first, second) = (look(&pin), look(&other));
+        assert_ne!(first.file, second.file);
+        assert_eq!(first.content, second.content);
+        assert_eq!(first.content, Some(content_of(&b"ours"[..]).unwrap()));
+        assert_eq!(look(&dir).content, None, "a folder");
+        let granted = std::process::Command::new("icacls").arg(&pin).args(["/grant", "*S-1-5-32-545:R"]).output().unwrap();
+        assert!(granted.status.success());
+        let listed = look(&pin);
+        assert_ne!(listed.aces, first.aces);
+        assert_eq!((listed.file, listed.content), (first.file, first.content), "only its access list was changed");
+        for text in ["hers", ""] {
+            std::fs::write(&pin, text).unwrap();
+            assert_eq!(look(&pin).file, first.file, "the same file");
+            assert_ne!(look(&pin).content, first.content);
+        }
         std::fs::rename(&other, &pin).unwrap();
-        assert_eq!(file(&pin), second);
+        assert_eq!((look(&pin).file, look(&pin).content), (second.file, second.content));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
