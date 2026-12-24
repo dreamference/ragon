@@ -142,9 +142,12 @@ fn the_containers_are_started_only_by_files_that_no_user_can_write() {
     // Without the policies of before there is nothing to do.
     assert_eq!(run(nobody), (0, String::new()));
     fs::write(layout.state.join("containers.json"), "{}").unwrap();
-    assert_eq!(run(anybody), (0, String::new()));
+    // The folder comes first, because a lock is made in it.
     let (code, said) = run(nobody);
-    assert!(code == 1 && said.contains("containers.json"), "{said}");
+    let state = layout.state.display();
+    assert_eq!((code, said), (1, format!("{state} is open\n")));
+    assert!(!layout.state.join("containers.lock").exists());
+    assert_eq!(run(anybody), (0, String::new()));
     // An undo takes the record and not the place, which the service needs once more.
     fs::remove_file(layout.record()).unwrap();
     assert_eq!(run(anybody), (0, String::new()));
@@ -167,6 +170,63 @@ fn a_program_of_a_generation_finds_its_installation() {
     assert_eq!(hand_over(&layout, &old).unwrap(), Some(own));
     let other = root.path().join("generations/502/x/client/ragon");
     assert_eq!(Place::of_generation(&folders, &other).unwrap(), None);
+}
+
+thread_local! {
+    /// The undo of an installation ends before this file or folder is checked: its name, and the record.
+    static UNDONE: std::cell::RefCell<Option<(&'static str, std::path::PathBuf)>> = Default::default();
+}
+
+/// As the real check does for a file that is gone.
+fn undone_meanwhile(path: &Path) -> Result<()> {
+    if let Some((_, record)) =
+        UNDONE.with_borrow_mut(|undo| undo.take_if(|(name, _)| path.ends_with(name)))
+    {
+        fs::remove_file(record).unwrap();
+    }
+    let found = fs::symlink_metadata(path);
+    found.map_or_else(
+        |error| Err(format!("{}: {error}", path.display())),
+        |_| Ok(()),
+    )
+}
+
+/// Every command first lists the installations that have a record. One whose undo ends right after that is
+/// as one that was never there.
+#[test]
+fn an_installation_whose_undo_ends_meanwhile_does_not_count() {
+    for at in ["record.json", "place.json", "generations"] {
+        let folder = tempfile::tempdir().unwrap();
+        let root = &folder.path().canonicalize().unwrap();
+        let place = client(root, "501");
+        let layout = set_up(root, &place, State::Stable);
+        let undo = || UNDONE.set(Some((at, layout.record())));
+        undo();
+        let said = ask(root, undone_meanwhile, &["--resume"]);
+        assert_eq!(said, (1, format!("{NOT_SET_UP}\n")), "{at}");
+        assert!(UNDONE.take().is_none(), "{at}");
+
+        // Another one is still finished, and nothing is said of the first.
+        fs::remove_dir_all(root.join("unpacked")).unwrap();
+        set_up(root, &client(root, "502"), State::Stable);
+        fs::write(layout.record(), "{}").unwrap();
+        undo();
+        let (_, out) = ask(root, undone_meanwhile, &["--resume"]);
+        assert!(
+            out.contains("502") && out.lines().count() == 1,
+            "{at}: {out}"
+        );
+
+        #[cfg(unix)]
+        {
+            fs::write(layout.record(), "{}").unwrap();
+            undo();
+            let old = root.join("501/bin/ragon");
+            let old = old.to_str().unwrap();
+            let (code, out) = ask(root, undone_meanwhile, &["--which", "--", old]);
+            assert_eq!((code, out), (0, format!("[\"{old}\"]\n")), "{at}");
+        }
+    }
 }
 
 /// The command line that `--which` answers with.

@@ -3,13 +3,15 @@
 use crate::cli::{self, Io, say};
 #[cfg(target_os = "linux")]
 use crate::containers;
-use crate::engine::{Engine, NOT_SET_UP};
+use crate::engine::{Engine, NOT_SET_UP, OFF};
 #[cfg(unix)]
 use crate::entries;
+#[cfg(target_os = "linux")]
+use crate::machine::LOCK_PATIENCE;
 use crate::machine::{Machine, PLACE, Place};
 #[cfg(windows)]
 use crate::services;
-use crate::{Folders, RECORD, Result, os};
+use crate::{Folders, RECORD, Result, files, os};
 use std::path::Path;
 
 /// One client-only installation of several.
@@ -144,6 +146,8 @@ pub fn run_on(
         _ => {}
     }
     let mut code = 0;
+    let mut undone = 0;
+    let count = found.len();
     for state in found {
         // The files too: a user's own file stays theirs in a folder that was closed later.
         let read = [
@@ -154,13 +158,41 @@ pub fn run_on(
         .iter()
         .try_for_each(|path| trusted(path))
         .and_then(|()| Place::read(&state));
-        code = code.max(match read {
-            Ok(place) => one(folders, trusted, replace, &place, &args, io),
-            Err(why) => {
-                say(io, &why);
-                1
+        let asked = read.map(|place| {
+            if args != ["--resume"] {
+                return (
+                    String::new(),
+                    one(folders, trusted, replace, &place, &args, io),
+                );
             }
+            // It asks nothing, and says what it did at the end.
+            let mut said = Vec::new();
+            let mut inner = Io {
+                input: &mut *io.input,
+                out: &mut said,
+                terminal: false,
+            };
+            let failed = one(folders, trusted, replace, &place, &args, &mut inner);
+            (String::from_utf8_lossy(&said).trim().into(), failed)
         });
+        let is_refused = match &asked {
+            Ok((line, _)) => [NOT_SET_UP, OFF].contains(&line.as_str()),
+            Err(_) => true,
+        };
+        // Its undo has ended since it was found.
+        if is_refused && files::is_gone(&state.join(RECORD)) {
+            undone += 1;
+            continue;
+        }
+        let (line, failed) = asked.unwrap_or_else(|why| (why, 1));
+        if !line.is_empty() {
+            say(io, &line);
+        }
+        code = code.max(failed);
+    }
+    if undone == count {
+        say(io, NOT_SET_UP);
+        return 1;
     }
     code
 }
@@ -185,7 +217,9 @@ fn one(
     cli::run(args, &mut engine, "ragon-rescue", io)
 }
 
-/// `--containers`: see [`Machine::start_containers`].
+/// `--containers`: see [`Machine::start_containers_locked`]. Another run can finish the undo of an
+/// installation at any time until the lock is held, and the saved list goes with it. So the list is looked
+/// at and checked only then, and one that is gone means that nothing is left to do.
 #[cfg(target_os = "linux")]
 fn start_containers(
     folders: &Folders,
@@ -193,11 +227,19 @@ fn start_containers(
     replace: &dyn for<'a> Fn(Machine<'a>) -> Machine<'a>,
 ) -> Result<()> {
     for state in folders.installations(containers::SAVED)? {
-        [state.join(containers::SAVED), state.join(PLACE)]
+        // First the folder, which no undo removes: the lock is made and written in it.
+        trusted(&state)?;
+        let _held = files::wait(&state.join(containers::LOCK), LOCK_PATIENCE)?;
+        let saved = state.join(containers::SAVED);
+        if files::is_gone(&saved) {
+            continue;
+        }
+        // The files too: a user's own file stays theirs in a folder that was closed later.
+        [saved, state.join(PLACE)]
             .iter()
             .try_for_each(|path| trusted(path))?;
         let place = Place::read(&state)?;
-        replace(Machine::new(folders, &place)).start_containers()?;
+        replace(Machine::new(folders, &place)).start_containers_locked()?;
     }
     Ok(())
 }
@@ -205,7 +247,7 @@ fn start_containers(
 /// `--which -- <program>`: the command line that starts the installed version of the program at an old
 /// path, for one that a person starts: `ragon-admin`, the desktop app or a command of
 /// [`crate::hand_over_at_start`]. It changes nothing and takes no lock. A program of no old path is its
-/// own answer, and so is every program without a record.
+/// own answer, and so is every program without a record, also when an undo removes that meanwhile.
 ///
 /// On Windows every user may create the state folder, so there a record that a user could have written
 /// does not count, as in [`crate::ignored`]. Elsewhere only root makes the folder, and it is an error.
@@ -222,20 +264,25 @@ pub(crate) fn which(
         if foreign(&state) || foreign(&state.join(RECORD)) {
             continue;
         }
-        [
+        let found = [
             state.join(RECORD),
             state.join(PLACE),
             folders.generations.clone(),
         ]
         .iter()
-        .try_for_each(|path| trusted(path))?;
-        let layout = Place::read(&state)?.layout(folders);
-        #[cfg(unix)]
-        let command = entries::installed(&layout, program)?;
-        #[cfg(windows)]
-        let command = services::installed(&layout, program)?;
-        let Some(command) = command else {
-            continue;
+        .try_for_each(|path| trusted(path))
+        .and_then(|()| {
+            let layout = Place::read(&state)?.layout(folders);
+            #[cfg(unix)]
+            return entries::installed(&layout, program);
+            #[cfg(windows)]
+            services::installed(&layout, program)
+        });
+        let command = match found {
+            Ok(Some(command)) => command,
+            Ok(None) => continue,
+            Err(_) if files::is_gone(&state.join(RECORD)) => continue,
+            Err(why) => return Err(why),
         };
         let missing = command.iter().find(|word| {
             // The rest of a script's first line is no path.

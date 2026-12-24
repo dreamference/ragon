@@ -43,6 +43,10 @@ pub(crate) const PLACE: &str = "place.json";
 #[cfg(unix)]
 const NO_GUARDS: &str = "It is not known where the services of this machine are defined.";
 
+/// How long to wait for another run that is at work on the containers.
+#[cfg(target_os = "linux")]
+pub(crate) const LOCK_PATIENCE: Duration = Duration::from_secs(120);
+
 const PLACE_FORMAT: u32 = 1;
 /// No real configuration file comes near this.
 const MAX_CONFIG: u64 = 1 << 20;
@@ -193,7 +197,7 @@ pub struct Machine<'a> {
     /// `docker`.
     #[cfg(target_os = "linux")]
     pub docker_tool: Tool,
-    /// How long to wait for another run that is at work on the containers.
+    /// [`LOCK_PATIENCE`], shorter in a test.
     #[cfg(target_os = "linux")]
     pub lock_patience: Duration,
     #[cfg(windows)]
@@ -237,7 +241,7 @@ impl<'a> Machine<'a> {
             #[cfg(target_os = "linux")]
             docker_tool: containers::tool,
             #[cfg(target_os = "linux")]
-            lock_patience: Duration::from_secs(120),
+            lock_patience: LOCK_PATIENCE,
             #[cfg(windows)]
             services: &os::ServiceManager,
             #[cfg(windows)]
@@ -371,23 +375,34 @@ impl Machine<'_> {
         (self.tool)(&["is-active", "docker.service"]).is_ok_and(|now| now.trim() == "active")
     }
 
-    /// What `ragon-containers.service` does: start the containers that no person stopped, if the record
-    /// lets anything start. Without a record the set-up was undone. Then they get their restart policies
-    /// back too, and after the next boot the service goes.
+    /// The end of the undo: [`Machine::start_containers_locked`], when nobody else is at work on them.
     #[cfg(target_os = "linux")]
     pub fn start_containers(&self) -> Result<()> {
+        if self.docker.is_none() {
+            return Ok(());
+        }
+        let layout = self.place.layout(self.folders);
+        let _held = files::wait(&layout.state.join(containers::LOCK), self.lock_patience)?;
+        // Another run has finished the undo since this one was asked for.
+        if !layout.record().exists() && files::is_gone(&layout.state.join(containers::SAVED)) {
+            return Ok(());
+        }
+        self.start_containers_locked()
+    }
+
+    /// What `ragon-containers.service` does: start the containers that no person stopped, if the record
+    /// lets anything start. Without a record the set-up was undone. Then they get their restart policies
+    /// back too, and after the next boot the service goes. The caller holds [`containers::LOCK`] and has
+    /// seen under it that [`containers::SAVED`] is there.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn start_containers_locked(&self) -> Result<()> {
         let Some(data) = &self.docker else {
             return Ok(());
         };
         let layout = self.place.layout(self.folders);
-        let _held = files::wait(&layout.state.join(containers::LOCK), self.lock_patience)?;
         if layout.record().exists() {
             let may = || crate::entry(&layout).map(|_| ());
             return containers::start(data, &layout.state, self.docker_tool, may);
-        }
-        // Another run has finished the undo since this one was asked for.
-        if !layout.state.join(containers::SAVED).exists() {
-            return Ok(());
         }
         let given = containers::give_back(data, &layout.state, self.docker_tool, &self.boot()?);
         let mut unsure = containers::unsure(data, &layout.state)?;

@@ -548,6 +548,11 @@ pub(crate) fn create_folders<const N: usize>(folders: [&PathBuf; N]) -> Result<(
         .try_for_each(|folder| fs::create_dir_all(folder).map_err(|error| at(folder, error)))
 }
 
+/// Nothing has this name any more. A path that cannot be looked at is not gone, nor is a link to nothing.
+pub(crate) fn is_gone(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 /// A held lock. It is released explicitly: a service started meanwhile may have inherited the file.
 pub(crate) struct Lock(File);
 
@@ -732,5 +737,19 @@ mod tests {
         atomic_write(&record, b"new").unwrap();
         assert_eq!(fs::read_to_string(&victim).unwrap(), "kept");
         assert_eq!(fs::read_to_string(&record).unwrap(), "new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_name_that_is_not_there_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("record.json");
+        assert!(is_gone(&path));
+        std::os::unix::fs::symlink("nothing", &path).unwrap();
+        assert!(!is_gone(&path), "a link to nothing");
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "{}").unwrap();
+        assert!(!is_gone(&path));
+        assert!(!is_gone(&path.join("below")), "not looked at");
     }
 }
