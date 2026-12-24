@@ -261,6 +261,7 @@ class HandRun:
         shutil.copytree(engine, root / "ragon-engine")
         self.pin = git(engine, "rev-parse", "HEAD")
         git(root, "init", "-q")
+        git(root, "symbolic-ref", "HEAD", "refs/heads/work")
         for name in PROGRAM_SOURCE:
             (root / name).symlink_to(ROOT / name)
         codex = git(ROOT, "rev-parse", "HEAD:codex")
@@ -610,6 +611,32 @@ def test_a_new_branch_that_cannot_be_compared_needs_the_key(recorded: HandRun, m
     recorded.change_program_source()
     output = recorded.gate(before=NEW_BRANCH)
     assert output and "::error::stale: the ragon program" in output
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "the last commit",
+        "an earlier commit",
+        "another new branch",
+        "missing",
+        "without a common commit",
+    ],
+)
+def test_new_branch_cases_pass_when_git_defaults_to_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text("[init]\n\tdefaultBranch = main\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    engine_with(tmp_path / "engine", FOUR_CASES)
+    run = HandRun(tmp_path / "product", tmp_path / "engine")
+    run.write(report(PASSES))
+    if case in ("missing", "without a common commit"):
+        test_a_new_branch_that_cannot_be_compared_needs_the_key(run, case)
+    else:
+        test_a_new_branch_that_brings_a_pin_needs_the_key(run, case)
 
 
 # The branch that takes the pin over, and the branch it landed on.
