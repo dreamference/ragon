@@ -154,10 +154,11 @@ def test_consumer_runs_spooled_job_in_admin_unit_with_redacted_secret(tmp_path, 
     assert queued_record["inputs"]["report_secret"] == SECRET_PLACEHOLDER
     assert queued_record["inputs"][mgc.MODEL_TOKEN] == SECRET_PLACEHOLDER
     assert secret not in json.dumps(queued_record) and token not in json.dumps(queued_record)
-    assert not (state_dir / mgc.SPOOL_DIR / "task_alpha.json").exists()
+    assert (state_dir / mgc.SPOOL_DIR / "task_alpha.json").exists(), "its worker has not begun"
     assert (state_dir / mgc.SPOOL_DIR / "task_alpha.seen").exists()
 
     assert AdminRunner.execute_job(admin_id) == 0
+    assert not (state_dir / mgc.SPOOL_DIR / "task_alpha.json").exists()
     finished = AdminJobs.read(admin_id)
     assert finished is not None and finished["state"] == "done"
     assert len(sent) == 1

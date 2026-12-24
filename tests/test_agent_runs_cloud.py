@@ -116,7 +116,17 @@ class Primary:
     def tick(self) -> int:
         """One run of the timer: a new process each time."""
         sender = lambda _state, envelope: self.reports.append(envelope) or 200  # noqa: E731
-        return CloudJobConsumer(self.state, admin_bin="/bin/true", sender=sender).tick()["started"]
+        started = CloudJobConsumer(self.state, admin_bin="/bin/true", sender=sender).tick()[
+            "started"
+        ]
+        self.begin()
+        return started
+
+    def begin(self) -> None:
+        """The worker of each unit that is up takes its job, as the unit's own entry point does."""
+        for job in self.active:
+            AdminJobs.update(job, lambda record: record.update(state="running") or True)
+            cloud_job_consumer._take_job(self.state, self.task(job))
 
     def end(self, name: str) -> None:
         job = next(job for job in self.active if self.task(job) == name)
@@ -277,23 +287,22 @@ def test_an_automation_does_not_overtake_a_task_that_never_launched(
 def test_a_unit_that_comes_up_during_the_look_leaves_no_ghost_in_the_line(
     primary: Primary, monkeypatch: pytest.MonkeyPatch
 ):
-    """The queue saw no unit, the consumer sees it: the task leaves the spool, so nobody asks again."""
+    """The queue saw no unit, the consumer sees it, the worker takes the job: nobody asks again."""
     primary.limit(1)
     primary.ask("a")
     primary.lost = True
-    begun, looks = LiveRuns.begun, []
+    begun = LiveRuns.begun
 
-    def comes_up(live: LiveRuns, *asked: object) -> bool:
-        up = begun(live, *asked)
-        looks.append(up)
-        if looks == [False, False]:  # after the launch, and when the pass ends
+    def comes_up(live: LiveRuns, run: AgentRun) -> bool:
+        seen = begun(live, run)
+        if not primary.active:
             primary.active.append(AdminJobs.records()[0]["id"])
-        return up
+        return seen
 
     monkeypatch.setattr(LiveRuns, "begun", comes_up)
     assert primary.tick() == 1 and not primary.file("a").exists()
-    assert looks == [False, False, True]
     primary.end("a")
+    primary.tick()
     queue = PrimaryRuns.queue()
     assert queue.add(AgentRun("auto", AUTOMATION, RUN_MEMORY, 1.0))
     started = queue.start(lambda _run: True, mine=lambda run: run.run_id == "auto")
@@ -332,6 +341,7 @@ def test_a_run_whose_starter_has_gone_holds_nobody_up(primary: Primary, monkeypa
     monkeypatch.setattr(PrimaryRuns, "clock", staticmethod(lambda: later))
     primary.ask("a")
     assert primary.tick() == 1
+    primary.tick()
     assert [run.run_id for run in PrimaryRuns.queue().waiting()] == ["auto"], "it keeps its place"
 
 
@@ -364,6 +374,7 @@ def test_a_waiting_task_does_not_run_out_of_time(primary: Primary):
     assert task["status"] == mgc.RUNNING, "it waits for its place"
     consumer = CloudJobConsumer(primary.state, admin_bin="/bin/true", clock=lambda: clock[0])
     assert consumer.tick()["started"] == 1
+    primary.file("a").unlink()  # its worker has it
     clock[0] += mgc.JOB_LIMIT_S - 1
     tasks.expire(state)
     assert task["status"] == mgc.RUNNING, "its hour begins with its start"
@@ -419,6 +430,7 @@ def test_the_time_a_waiting_tasks_clock_stood_does_not_lengthen_its_hour(primary
     tasks.save(state)
     consumer = CloudJobConsumer(primary.state, admin_bin="/bin/true", clock=lambda: clock[0])
     assert consumer.tick()["started"] == 1
+    primary.file("a").unlink()  # its worker has it
     # The gate is back 100 seconds after the start, and the primary was down for 300 more later on.
     task.update(paused_s=1200.0 + 1100.0 + 300.0, paused_at=None)
     clock[0] = 6000.0 + 400.0 + mgc.JOB_LIMIT_S - 1
@@ -588,6 +600,7 @@ def test_a_claim_without_a_unit_leaves_the_task_its_day_and_its_hour(
     later = AdminJobs.now() + timedelta(minutes=61)
     monkeypatch.setattr(AdminJobs, "now", classmethod(lambda _cls: later))
     assert day.tick() == 1 and primary.running() == ["a"]
+    primary.file("a").unlink()  # its worker has it
     day.now += mgc.JOB_LIMIT_S - 1
     assert shown(day.gate, "a") == mgc.RUNNING, "its hour begins with its unit"
     day.now += 1

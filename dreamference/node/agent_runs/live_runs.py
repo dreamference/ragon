@@ -6,9 +6,18 @@ import subprocess
 from pathlib import Path
 from typing import Any, Final
 
-from dreamference.admin.jobs import OPEN_STATES, STATE_RUNNING, UNIT_ACTIVE, AdminJobs
+from dreamference.admin.jobs import (
+    ENDED_UNIT_STATES,
+    OPEN_STATES,
+    QUEUED_GRACE,
+    STATE_RUNNING,
+    UNIT_ACTIVE,
+    UNIT_FAILED,
+    AdminJobs,
+)
 from dreamference.node.agent_runs.agent_run import AgentRun
 from dreamference.node.agent_runs.job_records import JobRecords
+from dreamference.vllm_server.model_gate_cloud import SPOOL_DIR
 
 CLOUD: Final[str] = "cloud"
 AUTOMATION: Final[str] = "automation"
@@ -65,10 +74,11 @@ class LiveRuns:
         self._cloud_jobs()[task_id] = job_id
 
     def begun(self, run: AgentRun) -> bool:
-        """Whether a run that `used` counts is really up.
+        """Whether a run that `used` counts has really begun, so that it never waits again.
 
-        A cloud task counts from its record on, which does not say that its unit ever comes up. An
-        automation counts only while its runner lives.
+        A cloud task counts from its record on. It has begun once its worker has taken its job out of
+        the spool: until then a restart of the machine makes it wait again. An automation counts only
+        while its runner lives.
         """
         if run.kind != CLOUD:
             return True
@@ -77,9 +87,20 @@ class LiveRuns:
             return False
         try:
             record = JobRecords.read(job_id) or {}
+            if record.get("state") != STATE_RUNNING:
+                return False
+            spool = Path(str(record["inputs"].get("state_dir"))) / SPOOL_DIR
+            (spool / f"{run.run_id}.json").lstat()
+        except FileNotFoundError:
+            return True
         except OSError:
-            record = {}
-        return record.get("state") == STATE_RUNNING or AdminJobs.unit_state(job_id) == UNIT_ACTIVE
+            pass  # not known now: it keeps its place in line, and is counted
+        return False
+
+    def up(self, task_id: str) -> bool:
+        """Whether the unit of a cloud task is up; its worker may not have the job yet."""
+        job_id = self._cloud_jobs().get(task_id)
+        return job_id is not None and AdminJobs.unit_state(job_id) == UNIT_ACTIVE
 
     def _cloud_jobs(self) -> dict[str, str]:
         """The job of each cloud task whose record is open."""
@@ -114,10 +135,32 @@ class LiveRuns:
 
     @classmethod
     def _unread_used(cls, job_id: str) -> int | None:
-        """A job that nobody can name counts as an agent run while it runs."""
-        if AdminJobs.worker_running(job_id) or AdminJobs.unit_state(job_id) == UNIT_ACTIVE:
-            return cls._memory(AdminJobs.unit_name(job_id))
-        return None
+        """A job that nobody can name counts as an agent run while it runs or may still start."""
+        unit = AdminJobs.unit_state(job_id)
+        ended = unit in ENDED_UNIT_STATES and not AdminJobs.worker_running(job_id)
+        if ended and (unit == UNIT_FAILED or not cls._may_come_up(job_id)):
+            return None
+        return cls._memory(AdminJobs.unit_name(job_id))
+
+    @staticmethod
+    def _may_come_up(job_id: str) -> bool:
+        """Whether a unit that is not up was asked for: its start waits, or its job is a new one.
+
+        A job is new for as long as `AdminJobs.is_stale` lets one wait whose record can be read; its
+        folder says when it was last written.
+        """
+        asked = ["show", "-p", "Job", "--value", AdminJobs.unit_name(job_id)]
+        try:
+            start = AdminJobs.systemctl(asked).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return True
+        if start.isdigit() and int(start):
+            return True
+        try:
+            written = AdminJobs.job_dir(job_id).stat().st_mtime
+        except OSError:
+            return False  # the service manager has just said that the unit is gone
+        return abs(AdminJobs.now().timestamp() - written) < QUEUED_GRACE.total_seconds()
 
     @classmethod
     def _automation_used(cls, run_id: str) -> int | None:
