@@ -267,3 +267,22 @@ def test_every_mac_step_that_copies_the_supervisor_copies_the_crates_it_needs():
     # `log` reads the shared tables in `vectors` when it is compiled; they are no crate.
     needed = {"supervisor", "vectors"} | path_dependencies("supervisor")
     assert copies == dict.fromkeys(copies, needed)
+
+
+def test_the_mac_client_build_runs_the_automations_crates_and_the_launchd_smoke():
+    """The smoke registers a real LaunchAgent, so its absence from the log fails the step (#294)."""
+    steps = workflow("build-clients.yml")["jobs"]["build"]["steps"]
+    names = [step.get("name") for step in steps]
+    index = names.index("Automations crates and their launchd smoke")
+    step = steps[index]
+    assert "runner.os == 'macOS'" in step["if"] and "continue-on-error" not in step
+    run = step["run"]
+    assert "for crate in automations automations-runner automations-sched; do" in run
+    assert "set -o pipefail" in run and "|| true" not in run and "--skip" not in run
+    smoke = "macos_launchd_registration_records_one_run"
+    assert f"grep -q '^test {smoke} " in run
+    source = ROOT / "ragon-rs" / "automations-sched" / "tests" / "scheduler.rs"
+    head = source.read_text(encoding="utf-8").split(f"fn {smoke}()")[0].rsplit("\n\n", 1)[1]
+    assert '#[cfg(target_os = "macos")]' in head and "#[ignore" not in head
+    # The export's environment file is written by an earlier step.
+    assert any("launcher-test-env" in s.get("run", "") for s in steps[:index])
