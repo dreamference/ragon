@@ -5,6 +5,7 @@ Machines that only pretend to be the primary are small TLS servers that record w
 """
 
 import http.server
+import io
 import json
 import socket
 import ssl
@@ -20,6 +21,7 @@ from dreamference.node import primary_door
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.emergency import MESSAGES, Emergency
+from dreamference.node.node_admin_runtime import KEY_TAG, NodeAdminRuntime
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_settings import NodeSettings
@@ -404,17 +406,18 @@ def test_a_stranger_at_the_model_port_and_at_the_door_is_sent_nothing(
     assert not AccountsSecondary.machine_ca_path(own).exists()
 
 
+@pytest.mark.parametrize("forgery", ["machine-ca.pem", "ca.pem"])
 def test_the_authority_of_a_machine_that_cannot_prove_it_is_not_kept(
-    at_door, closed, tmp_path, monkeypatch
+    at_door, closed, tmp_path, monkeypatch, forgery
 ):
-    """The door gives another machine's: it has no key under it."""
+    """The door gives another machine's, which has no key under it, or the machine names another cluster."""
     own = NodeIdentity.read()
     other = ModelGateTls.ensure(tmp_path / "other", ["localhost"])
     get = primary_door.PrimaryDoor._get
 
     def forged(self, link, path):
         raw = get(self, link, path)
-        return (other / CA_CERT).read_bytes() if path.endswith("machine-ca.pem") else raw
+        return (other / CA_CERT).read_bytes() if path.endswith("/" + forgery) else raw
 
     monkeypatch.setattr(primary_door.PrimaryDoor, "_get", forged)
     path = pin(ClusterTls.authority_pem().encode(), own)
@@ -423,7 +426,8 @@ def test_the_authority_of_a_machine_that_cannot_prove_it_is_not_kept(
     assert not AccountsSecondary.machine_ca_path(own).exists()
 
 
-def test_a_new_pin_does_not_take_over_what_the_old_one_proved(at_door, closed, monkeypatch):
+@pytest.mark.parametrize("way", ["chosen", "pushed"])
+def test_a_new_pin_does_not_take_over_what_the_old_one_proved(at_door, closed, monkeypatch, way):
     own = NodeIdentity.read()
     kept = AccountsSecondary.machine_ca_path(own)
     kept.parent.mkdir(parents=True)
@@ -431,5 +435,13 @@ def test_a_new_pin_does_not_take_over_what_the_old_one_proved(at_door, closed, m
     monkeypatch.setattr(AccountsMigrate, "register_node_key", classmethod(lambda cls, *_args: None))
     monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
     monkeypatch.setattr(AccountsMigrate, "follow_role", classmethod(lambda cls: None))
-    AccountsMigrate.pin(advert(own, closed))
+    if way == "chosen":
+        AccountsMigrate.pin(advert(own, closed))
+    else:
+        sent = json.loads(NodeAdminRuntime.prepare_push(own, "ssh-ed25519 AAAA primary")(OTHER))
+        del sent[KEY_TAG]
+        monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: OTHER))
+        for name, value in (("auth_primary", None), ("primary_unchosen", True)):
+            monkeypatch.setattr(NodeSettings, name, classmethod(lambda cls, value=value: value))
+        assert NodeAdminRuntime.push_follow(io.StringIO(json.dumps(sent)))
     assert AccountsSecondary.ca_path(own).is_file() and not kept.exists()
