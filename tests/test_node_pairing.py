@@ -695,7 +695,11 @@ printf 'fixture-id\n' > "$HOME/.config/dreamference/node-id"
         path.write_text(script)
         path.chmod(0o700)
 
-    env = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": f"{commands}{os.pathsep}{os.environ.get('PATH', os.defpath)}"}
+    env = {
+        "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+        "PATH": os.pathsep.join((str(commands), os.environ.get("PATH", os.defpath))),
+    }
     marker = tmp_path / ".local" / "state" / "dreamference" / "node-push-installed"
     interrupted = subprocess.run(
         ["/bin/sh", "-s"],
