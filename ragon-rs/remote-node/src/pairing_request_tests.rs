@@ -483,7 +483,7 @@ fn an_unfinished_pairing_names_the_cause_and_keeps_what_a_new_run_needs() {
 #[test]
 fn a_used_request_whose_key_is_gone_is_closed_and_a_new_one_pairs() {
     let words = "The primary has used this approval, but its SSH key is no longer on this machine. \
-                 That request is closed here. To pair again, run `ragon node request`.\n";
+                 That request is closed here. To pair again, run `ragon node request --switched-on`.\n";
     let key = primary_key(PRIMARY, NODE);
     let done = || ok(200, format!(r#"{{"status":"completed","id":"{REQUEST}"}}"#));
     for (status, follows) in [("approved", false), ("completed", false), ("completed", true)] {
@@ -512,6 +512,16 @@ fn a_used_request_whose_key_is_gone_is_closed_and_a_new_one_pairs() {
         ]);
         let (code, said) = part(&machine, "", false, |mut flow| flow.request(&table, machine.record()));
         assert!(code == 0 && pin.exists(), "{said}");
+    }
+}
+
+/// Tracker #1559: `ragon node request` alone is no command on a machine whose installer switched it on.
+#[test]
+fn every_message_names_the_command_that_works() {
+    let machine = Machine::new();
+    let expired = Some(("complete", 404));
+    for said in [KEY_GONE.to_string(), RUN_AGAIN.into(), unfinished(expired, &machine.record())] {
+        assert!(said.contains(&format!("`{COMMAND}`")), "{said}");
     }
 }
 
