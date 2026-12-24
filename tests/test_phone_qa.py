@@ -1708,3 +1708,40 @@ def test_offline_overlay_fixtures_with_any_missing_evidence_fail(
     out_bad = capsys.readouterr().out
     assert rc_bad == 1, f"case {missing_or_bad_case} unexpectedly passed: {out_bad}"
     assert "PHONE-OVERLAY-FIXTURE FAIL:" in out_bad
+
+
+def test_synthetic_overlay_port_tests_skip_on_windows_and_run_on_linux_and_macos(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conftest_plugin = next(
+        plugin
+        for plugin in request.config.pluginmanager.get_plugins()
+        if hasattr(plugin, "LINUX_ONLY_TESTS")
+    )
+    names = (
+        "test_no_other_process_can_take_the_web_port_before_the_check_uses_it",
+        "test_a_web_listener_that_does_not_come_up_says_why",
+    )
+
+    def _collect_for(platform: str) -> dict[str, list[pytest.MarkDecorator]]:
+        monkeypatch.delenv("RAGON_TEST_SIMULATE_WINDOWS", raising=False)
+        monkeypatch.setattr(sys, "platform", platform)
+        records: dict[str, list[pytest.MarkDecorator]] = {name: [] for name in names}
+        items = [
+            types.SimpleNamespace(
+                path=Path(__file__),
+                originalname=name,
+                function=None,
+                add_marker=records[name].append,
+            )
+            for name in names
+        ]
+        conftest_plugin.pytest_collection_modifyitems(request.config, items)
+        return records
+
+    win_marks = _collect_for("win32")
+    assert all(any(mark.name == "skip" for mark in marks) for marks in win_marks.values()), (
+        win_marks
+    )
+    for posix_platform in ("linux", "darwin"):
+        assert _collect_for(posix_platform) == {name: [] for name in names}
