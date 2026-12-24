@@ -13,7 +13,7 @@ ragon-admin monitor status --json   # the monitor's JSON, unchanged
 
 `status` prints the node's state (`ok`, `degraded` or `down`) and each check with its state and a short reason. It takes one sample when it runs; it shows no history.
 
-**In a browser**, on a paired device: `ragon web` serves a status page at `/status`. It shows the node's state and its checks, one per line, with the same state and reason as the terminal. The page reads `/api/monitor/status`, which returns the JSON of `monitor status --json`. The monitor's answer is reused for 10 seconds, however many pages ask. A device that is not paired sees nothing at these addresses, as with the rest of `ragon web`.
+**In a browser**, signed in with a Ragon account: `ragon web` serves a status page at `/status`. It shows the node's state and its checks, one per line, with the same state and reason as the terminal. The page reads `/api/monitor/status`, which returns the JSON of `monitor status --json`. The monitor's answer is reused for 10 seconds, however many pages ask. A browser that is not signed in sees nothing at these addresses, as with the rest of `ragon web`.
 
 **In the desktop app**, a status chip beside the model chip shows the node's state, coloured by it. Clicking it opens the status page. The chip reads the node the app is using, so a client shows its own node's health.
 

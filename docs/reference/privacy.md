@@ -47,8 +47,8 @@ a URL, a mailbox read.
   - The only update check is Ragon's own, `ragon update`.
   - Usage analytics are disabled in the code (patch `0013`), and `ragon` never reads `~/.codex`,
     where another tool may keep a cloud sign-in.
-- **Network exposure.** `ragon web` serves this machine only, and other devices only once paired on
-  an advertised node; the sidecars (search, Google, images, voice) are published on `127.0.0.1`
+- **Network exposure.** `ragon web` serves this machine only; on an advertised node it also serves
+  other devices on your network, which sign in with a Ragon account. The sidecars (search, Google, images, voice) are published on `127.0.0.1`
   only. OpenHands, if you use it, is published on `127.0.0.1:3001`.
   **The main model server is the exception, by design:** Ragon assumes your local network is
   trusted. The model server listens on every interface at port 8000, with no API key, because
@@ -119,7 +119,7 @@ other untrusted input.
 
 ## Accounts
 
-Ragon uses **local accounts** stored on your primary node, with no cloud server and no email address ([Accounts](../nodes/accounts.md)). Passwords and `sk-ragon-` API keys are stored only as hashes on that primary node; paired phones and sessions belong to a single account so two people sharing a node never see each other's threads or files.
+Ragon uses **local accounts** stored on your primary node, with no cloud server and no email address ([Accounts](../nodes/accounts.md)). Passwords and `sk-ragon-` API keys are stored only as hashes on that primary node; signed-in devices, chat pairings and sessions belong to a single account so two people sharing a node never see each other's threads or files.
 
 [Admin mode](../apps/admin.md) checks `admin` roles live on the primary node, requires step-up password confirmation for destructive actions, records every administrative action in `ragon-admin node user log --admin`, and scrubs keys, tokens and conversation text before downloading a support bundle.
 
