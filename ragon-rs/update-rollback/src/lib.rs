@@ -7,8 +7,8 @@
 //! stores goes through [`Host`]; [`machine`] is the real one.
 //!
 //! The launcher reads the record: `ragon update --rollback` answers from it, and `ragon update` asks
-//! [`before_update`] first. On Linux it updates a machine that is set up through
-//! [`Engine::stage_update`] and [`Engine::install`]. [`Engine::adopt`] creates the first record; only the set-up command
+//! [`before_update`] first. It updates a machine that is set up through [`Engine::stage_update`] and
+//! [`Engine::install`]. [`Engine::adopt`] creates the first record; only the set-up command
 //! ([`set_up`]) calls it. Without a record an update works as it did before and a rollback is refused.
 
 mod adopt;
@@ -23,6 +23,8 @@ mod engine;
 mod entries;
 mod fence;
 mod files;
+#[cfg(unix)]
+mod launchd;
 pub mod machine;
 mod os;
 mod outside;
@@ -33,6 +35,7 @@ pub mod rescue;
 mod sddl;
 #[cfg(windows)]
 mod services;
+mod stores;
 mod typed;
 #[cfg(target_os = "linux")]
 pub mod units;
@@ -41,11 +44,12 @@ pub use adopt::{Adopt, set_up};
 pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Stage, Update, WATCHDOG_WINDOW_S};
 pub use files::{Change, Launch, Manifest, Model, atomic_write, build};
 pub use os::only_administrators_write;
-pub use outside::{UpdateLock, before_update, ignored, is_set_up, open_paths};
+pub use outside::{UpdateLock, before_update, ignored, is_set_up, may_change, open_paths};
 pub use platform::{Folders, Installed};
 pub use record::{
     Attempt, Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program,
 };
+pub use stores::known_stores;
 
 pub use typed::{hand_over_at_start, hand_over_in};
 
@@ -152,6 +156,11 @@ pub trait Host {
     fn image_present(&self, id: &str) -> bool;
     /// Every live store and its format, opened read-only. An unreadable store is an error.
     fn stores(&self) -> Result<BTreeMap<String, String>>;
+    /// An error names the running job or open session that [`Host::hold`] would refuse for. Asked before
+    /// a download and before the question; it changes nothing.
+    fn busy(&self) -> Result<()> {
+        Ok(())
+    }
     /// Refuse new work. An error names the running job or open session.
     fn hold(&mut self) -> Result<()>;
     /// Stop every service and prove it by its lock.

@@ -437,6 +437,98 @@ mod unix {
         Ok(work())
     }
 
+    /// The home folder of an account.
+    pub(crate) fn home_of(account: &str) -> io::Result<std::path::PathBuf> {
+        let name = std::ffi::CString::new(account)?;
+        // SAFETY: `name` ends with a zero, and the rest is as `account` asks.
+        let found = self::account(|found, text, size, result| unsafe {
+            libc::getpwnam_r(name.as_ptr(), found, text, size, result)
+        })?;
+        found
+            .map(|account| account.home)
+            .ok_or_else(|| io::Error::other(format!("no account {account}")))
+    }
+
+    /// The user in front of this machine; `None` at the login window.
+    pub(crate) fn signed_in() -> Option<u32> {
+        let user = fs::metadata("/dev/console").ok()?.uid();
+        (user != 0).then_some(user)
+    }
+
+    /// A running program.
+    pub(crate) struct Program {
+        pub id: u32,
+        pub parent: u32,
+        pub path: std::path::PathBuf,
+    }
+
+    /// Every running program that this account may look at: root sees all.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn programs() -> io::Result<Vec<Program>> {
+        let mut found = Vec::new();
+        for item in fs::read_dir("/proc")? {
+            let folder = item?.path();
+            let id = folder
+                .file_name()
+                .and_then(|name| name.to_str()?.parse().ok());
+            // One that ends meanwhile is none.
+            let (Some(id), Ok(path), Ok(state)) = (
+                id,
+                fs::read_link(folder.join("exe")),
+                fs::read_to_string(folder.join("stat")),
+            ) else {
+                continue;
+            };
+            // <id> (<name>) <state> <parent>, and the name can hold anything.
+            let parent = state
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse().ok());
+            found.extend(parent.map(|parent| Program { id, parent, path }));
+        }
+        Ok(found)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn programs() -> io::Result<Vec<Program>> {
+        // SAFETY: without a place to write it answers with the number of processes.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        let count = usize::try_from(count).map_err(|_| io::Error::last_os_error())?;
+        // Room for those that start meanwhile.
+        let mut ids: Vec<libc::pid_t> = vec![0; count + 256];
+        let size = libc::c_int::try_from(size_of_val(&ids[..])).map_err(io::Error::other)?;
+        // SAFETY: `ids` has room for `size` bytes.
+        let count = unsafe { libc::proc_listallpids(ids.as_mut_ptr().cast(), size) };
+        ids.truncate(usize::try_from(count).map_err(|_| io::Error::last_os_error())?);
+        let mut found = Vec::new();
+        for id in ids {
+            // SAFETY: a zeroed `proc_bsdinfo` is valid, and the call fills it.
+            let mut data: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+            let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            let place = (&raw mut data).cast();
+            // SAFETY: `data` has room for `size` bytes.
+            let read = unsafe { libc::proc_pidinfo(id, libc::PROC_PIDTBSDINFO, 0, place, size) };
+            let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+            // SAFETY: `path` has room for as many bytes as are named.
+            let length = unsafe {
+                libc::proc_pidpath(
+                    id,
+                    path.as_mut_ptr().cast(),
+                    libc::PROC_PIDPATHINFO_MAXSIZE as u32,
+                )
+            };
+            // One that ends meanwhile is none.
+            let (true, Ok(length @ 1..)) = (read == size, usize::try_from(length)) else {
+                continue;
+            };
+            found.push(Program {
+                id: data.pbi_pid,
+                parent: data.pbi_ppid,
+                path: std::ffi::OsStr::from_bytes(&path[..length]).into(),
+            });
+        }
+        Ok(found)
+    }
+
     /// Hand an open file, and the lock on it, to the program that this process becomes.
     pub(crate) fn keep_over_exec(file: &File) -> io::Result<()> {
         // SAFETY: the descriptor is open for as long as `file` lives.
