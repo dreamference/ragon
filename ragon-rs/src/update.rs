@@ -3001,21 +3001,23 @@ mod tests {
     /// As install.sh and install.ps1 have them (tests/test_update_rollback_packaging.py compares the lists).
     #[test]
     fn an_update_brings_every_program_that_an_installer_puts_there() {
-        const MAC: [&str; 6] = [
+        const MAC: [&str; 7] = [
             "ragon-search",
             "ragon-fetch",
             "ragon-code",
             "ragon-rescue",
             "ragon-primary-watchdog",
             "ragon-telemetry-export",
+            "ragon-name",
         ];
-        const WINDOWS: [&str; 8] = [
+        const WINDOWS: [&str; 9] = [
             "ragon-search",
             "ragon-fetch",
             "ragon-code",
             "ragon-rescue",
             "ragon-primary-watchdog",
             "ragon-telemetry-export",
+            "ragon-name",
             "codex-windows-sandbox-setup",
             "codex-command-runner",
         ];
