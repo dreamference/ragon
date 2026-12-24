@@ -24,8 +24,9 @@ use crate::browser_report::BrowserReport;
 use crate::env::{BACKGROUND, CLASS_KEY};
 use crate::limits::{Limits, SEAT_WAIT};
 use crate::permissions::{
-    Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, SKIP_NO_LIVE_APP_SERVER, approval_policy_param,
-    describe_approval, describe_sandbox, mode_is_full_access, policy_is_contained,
+    Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, SKIP_NO_LIVE_APP_SERVER, SKIP_WINDOWS_SANDBOX,
+    approval_policy_param, describe_approval, describe_sandbox, mode_is_full_access, policy_is_contained,
+    windows_sandbox_holds,
 };
 use crate::turn_clock::TurnClock;
 use crate::worktree;
@@ -398,6 +399,13 @@ where
         Ok(v) => v,
         Err(e) => return ctx.fail(format!("could not read the configuration: {e}")),
     };
+    if cfg!(windows) {
+        match client.request("windowsSandbox/readiness", Value::Null, SETUP_WAIT) {
+            Ok(readiness) if windows_sandbox_holds(&config, &readiness) => {}
+            Ok(_) => return ctx.skip(SKIP_WINDOWS_SANDBOX),
+            Err(e) => return ctx.fail(format!("could not read the state of the Windows sandbox: {e}")),
+        }
+    }
     let default_mode = config
         .pointer("/config/sandbox_mode")
         .and_then(Value::as_str)
@@ -881,6 +889,13 @@ where
         Ok(v) => v,
         Err(e) => return ctx.fail(format!("could not read the configuration: {e}")),
     };
+    if cfg!(windows) {
+        match client.request("windowsSandbox/readiness", Value::Null, SETUP_WAIT) {
+            Ok(readiness) if windows_sandbox_holds(&config, &readiness) => {}
+            Ok(_) => return ctx.skip(SKIP_WINDOWS_SANDBOX),
+            Err(e) => return ctx.fail(format!("could not read the state of the Windows sandbox: {e}")),
+        }
+    }
     let default_mode = config
         .pointer("/config/sandbox_mode")
         .and_then(Value::as_str)
