@@ -127,7 +127,9 @@ fn primary_page_for(
     if node_id.is_empty() || !node_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
         return None;
     }
-    let pin = crate::remote_attach::load_pin(crate::remote_attach::Host::current().ok()?, codex_home, node_id).ok()?;
+    let host_os = crate::remote_attach::Host::current().ok()?;
+    // No pin, no search.
+    crate::remote_attach::load_pin(host_os, codex_home, node_id).ok()?;
 
     let mut seen = HashSet::new();
     let mut endpoints = Vec::new();
@@ -146,7 +148,11 @@ fn primary_page_for(
         for address in advert.addresses.iter().filter_map(|address| address.parse().ok()) {
             let socket = SocketAddr::new(address, port);
             if seen.insert((host.clone(), socket)) {
-                endpoints.push((host.clone(), socket));
+                // The authority that this port shows, which need not be the pin itself.
+                let url = format!("https://{host}:{port}");
+                if let Ok(pin) = crate::remote_attach::load_pin_at(host_os, codex_home, node_id, &url) {
+                    endpoints.push((host.clone(), socket, pin));
+                }
             }
         }
     }
@@ -156,7 +162,7 @@ fn primary_page_for(
     tokio::runtime::Handle::current().block_on(async {
         use futures::StreamExt;
         let probes = futures::stream::iter(endpoints)
-            .map(|(host, socket)| verify_primary_web(host, socket, &pin))
+            .map(|(host, socket, pin)| verify_primary_web(host, socket, pin))
             .buffer_unordered(8)
             .filter_map(futures::future::ready);
         tokio::pin!(probes);
@@ -164,7 +170,7 @@ fn primary_page_for(
     })
 }
 
-async fn verify_primary_web(host: String, address: SocketAddr, pin: &crate::remote_attach::Pin) -> Option<PrimaryPage> {
+async fn verify_primary_web(host: String, address: SocketAddr, pin: crate::remote_attach::Pin) -> Option<PrimaryPage> {
     // Use the advertised IP for this connection and the advertised DNS hostname for TLS and Host.
     // Send no credentials and trust only this primary, by the CA saved when it was paired.
     let url = format!("https://{host}:{}", address.port());
