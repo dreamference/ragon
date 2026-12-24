@@ -1920,6 +1920,8 @@ pub fn host_is_local(host: &str) -> bool {
     } else {
         rest.split(['/', ':']).next().unwrap_or_default()
     };
+    // A final dot only says that the name is whole.
+    let name = name.strip_suffix('.').unwrap_or(name);
     // Any loopback address (127.0.1.1 is how Debian names the machine itself), or the any-address.
     name.eq_ignore_ascii_case("localhost")
         || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
@@ -4317,7 +4319,11 @@ args = ["apps", "serve", "gmail"]
         for host in ["0.0.0.0:8000", " http://localhost:8000 ", "http://localhost:8000\\@evil.example.com", "http://localhost:8000?x@evil.example.com", "http://localhost:8000#x@evil.example.com"] {
             assert!(host_is_local(host), "{host}");
         }
-        for host in ["http://192.168.50.105:8000", "http://gx10-1a2b.local:8000", "http://[fd00::2]:8000", "", "http://127.example.com:8000", "http://localhost.example.com", "http://localhost:x@evil.example.com/", "http://127.0.0.1@evil.example.com:8000", "localhost@evil.example.com"] {
+        // A final dot marks a whole name, which leads to the same machine (tracker #1749).
+        for host in ["http://localhost.:8000", "https://LocalHost./v1", "localhost.", "http://127.0.0.1.:8000"] {
+            assert!(host_is_local(host), "{host}");
+        }
+        for host in ["http://192.168.50.105:8000", "http://gx10-1a2b.local:8000", "http://[fd00::2]:8000", "", "http://127.example.com:8000", "http://localhost.example.com", "http://localhost:x@evil.example.com/", "http://127.0.0.1@evil.example.com:8000", "localhost@evil.example.com", "http://localhost.example.com.:8000", "http://.:8000"] {
             assert!(!host_is_local(host), "{host}");
         }
     }
