@@ -7,13 +7,16 @@ made shows in the task. The units are faked; the worker is the job unit's own en
 import asyncio
 import contextlib
 import errno
+import inspect
 import json
 import os
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1115,7 +1118,8 @@ def test_a_worker_that_takes_its_job_before_the_gate_ends_the_day_is_not_ended(
 
     def slow(tasks: CloudTasks, name: str, task: dict, now: float) -> str | None:
         found = real(tasks, name, task, now)
-        line.box.file(name).unlink(missing_ok=True)
+        if tasks._has_turn():  # this look decides
+            line.box.file(name).unlink(missing_ok=True)
         return found
 
     with monkeypatch.context() as patch:
@@ -1780,9 +1784,10 @@ def test_a_primary_gives_no_yes_to_a_task_whose_hour_is_over(line: Line, tmp_pat
     descriptor = os.open(pair.owner.store_dir(), os.O_RDONLY)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        assert pair.send(line.box.state, word) == mgc.HTTP_CONFLICT
+        assert pair.send(line.box.state, word) == mgc.HTTP_UNAVAILABLE, "the worker asks again"
     finally:
         os.close(descriptor)
+    assert pair.send(line.box.state, word) == mgc.HTTP_CONFLICT
 
 
 def left_report(line: Line) -> Path:
@@ -1955,3 +1960,163 @@ def test_a_finished_task_is_told_again_when_the_store_folder_cannot_be_looked_up
     with monkeypatch.context() as patch:
         looks_fail(patch, line.box.state / mgc.STORE_DIR)
         assert cjc.default_report_sender(line.box.state, envelope) == 0
+
+
+def once_failing(patch: pytest.MonkeyPatch, path: Path, inside: str) -> list[bool]:
+    """The first look at `path` made below the function `inside` fails; what it returns says so."""
+    real, failed = os.stat, []
+
+    def look(asked: object, *given: object, **named: object) -> os.stat_result:
+        if not failed and asked == path and inside in {frame.function for frame in inspect.stack()}:
+            failed.append(True)
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(asked, *given, **named)
+
+    patch.setattr(os, "stat", look)
+    return failed
+
+
+def test_a_result_that_moves_into_the_store_while_the_hour_ends_is_not_lost(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1440: the runner copies it into the store and then drops its own copy."""
+    store = line.box.state / mgc.STORE_DIR
+    store.mkdir()
+    placed(line.gate, "a", mgc.LOCAL_NODE, line.now)
+    with monkeypatch.context() as patch:
+        failed = once_failing(patch, store, "default_report_sender")
+        assert cjc._keep_and_send(line.box.state, "a", SECRET, DONE, None, line.now) == (True, 0)
+    assert failed
+    line.now += mgc.JOB_LIMIT_S + 1
+    runner = CloudJobConsumer(line.box.state, clock=lambda: line.now)
+    old, new = (folder / mgc.LOCAL_REPORTS_DIR / "a.json" for folder in (line.box.state, store))
+    real, moved = os.stat, []
+
+    def look(path: object, *given: object, **named: object) -> os.stat_result:
+        if path == old and not moved:
+            moved.append(runner.flush_reports())
+        return real(path, *given, **named)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", look)
+        assert shown(line.gate, "a") == mgc.RUNNING
+    assert moved == [1] and new.is_file() and not old.exists()
+    assert line.status("a") == mgc.COMPLETED
+
+
+def test_a_result_that_another_gate_stored_is_not_overwritten_by_the_end_of_the_hour(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#1440: this gate read the task as running before, and decides after."""
+    left = left_report(line)
+    line.now += mgc.WAIT_LIMIT_S + mgc.JOB_LIMIT_S
+    other, real = CloudTasks(str(line.box.state), clock=lambda: line.now), line.gate._result_waits
+
+    def meanwhile(name: str) -> bool:
+        assert other.take_local_reports({mgc.LOCAL_NODE}) == 1 and not left.exists()
+        return real(name)
+
+    monkeypatch.setattr(line.gate, "_result_waits", meanwhile)
+    assert shown(line.gate, "a") == mgc.COMPLETED
+    assert other.load()["tasks"]["a"]["status"] == mgc.COMPLETED
+
+
+@pytest.mark.parametrize("change", ["save", "settle", "sync_away", "note_restart"])
+def test_no_later_write_of_a_gate_overwrites_an_end_that_another_gate_stored(
+    line: Line, monkeypatch: pytest.MonkeyPatch, change: str
+):
+    """#1440: whatever a gate changes, it writes the whole store back."""
+    left_report(line)
+    (line.box.state / mgc.CLOUD_FILE).write_text('{"enabled": true}')
+    other, real = CloudTasks(str(line.box.state), clock=lambda: line.now), line.gate.load
+
+    def load() -> dict:
+        state = real()
+        other.take_local_reports({mgc.LOCAL_NODE})
+        return state
+
+    with monkeypatch.context() as patch:
+        patch.setattr(line.gate, "load", load)
+        if change == "save":
+            line.gate.save(line.gate.load())
+        elif change == "settle":
+            line.gate.settle("u", "a", mgc.FAILED)
+        elif change == "sync_away":
+            line.gate.sync_away({mgc.LOCAL_NODE})
+        else:
+            line.gate.note_restart()
+    line.gate.take_local_reports({mgc.LOCAL_NODE})
+    task = line.gate.load()["tasks"]["a"]
+    assert task["status"] == mgc.COMPLETED and task["turns"] == other.check_report(DONE)[1]
+
+
+def test_two_gates_and_the_end_of_the_hour_at_once_lose_no_result(tmp_path: Path):
+    """#1440: 200 results, each published and taken while two gates look whether its hour is over."""
+    state, now = tmp_path / "gate", time.time()
+    store, late = state / mgc.STORE_DIR, now + mgc.JOB_LIMIT_S + 1
+    store.mkdir(parents=True)
+    first, last = (CloudTasks(str(state), clock=lambda at=at: at) for at in (now, late))
+    together = threading.Barrier(4)
+
+    def publish(name: str) -> None:
+        assert cjc.persist_report(store, name, SECRET, DONE, late)
+        cjc._delete_report(state, name)
+
+    def gate(name: str) -> None:
+        tasks = CloudTasks(str(state), clock=lambda: late)
+        shown(tasks, name)
+        tasks.take_local_reports({mgc.LOCAL_NODE})
+
+    def expiry(name: str) -> None:
+        tasks = CloudTasks(str(state), clock=lambda: late)
+        tasks.expire(tasks.load())
+
+    def at_once(step: Callable[[str], None], name: str) -> None:
+        together.wait(30)
+        step(name)
+
+    with ThreadPoolExecutor(4) as pool:
+        for name in (f"task{number}" for number in range(200)):
+            placed(first, name, mgc.LOCAL_NODE, now)
+            assert cjc.persist_report(state, name, SECRET, DONE, now)
+            list(pool.map(at_once, (publish, gate, gate, expiry), [name] * 4))
+            last.take_local_reports({mgc.LOCAL_NODE})
+            assert last.load()["tasks"][name]["status"] == mgc.COMPLETED, name
+
+
+def test_a_late_worker_does_not_run_when_the_store_cannot_be_looked_up_once(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """#2035: nobody can say whether the hour is over, so the worker asks again."""
+    store = line.box.state / mgc.STORE_DIR
+    store.mkdir()
+    line.ask("a")
+    assert line.tick() == 1
+    seen = line.box.file("a").with_suffix(mgc.SEEN)
+    seen.write_text(f"{mgc.time.time() - mgc.JOB_LIMIT_S - 10} 0.0 {mgc.UNIT_UP}")
+    Clock(monkeypatch)
+    with monkeypatch.context() as patch:
+        failed = once_failing(patch, store, "hour_is_over")
+        line.work("a")
+    assert failed and line.ran == []
+    assert line.status("a") == mgc.FAILED and line.error("a") == mgc.NO_WORKER
+
+
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_a_worker_in_time_waits_until_its_store_can_be_read(
+    line: Line, monkeypatch: pytest.MonkeyPatch, comes_back: bool
+):
+    """#2035: it runs once that is known, and never when it does not become known in time."""
+    line.ask("a")
+    assert line.tick() == 1
+    clock, real = Clock(monkeypatch), CloudTasks.hour_is_over
+
+    def unread(tasks: CloudTasks, name: str) -> bool:
+        if comes_back and clock.now > 0:
+            return real(tasks, name)
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(CloudTasks, "hour_is_over", unread)
+    line.work("a")
+    assert line.ran == (["a"] if comes_back else [])
+    assert line.status("a") == (mgc.COMPLETED if comes_back else mgc.FAILED)
