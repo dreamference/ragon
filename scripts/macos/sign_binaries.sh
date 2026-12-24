@@ -18,7 +18,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 requirement="anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
 
 signed=0
-for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automations ragon-automation-run-one ragon-rescue; do
+for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automations ragon-automation-run-one ragon-rescue ragon-primary-watchdog; do
     file="$bin/$name"
     [[ -f "$file" ]] || continue
     args=(--force --sign "$MAC_SIGN_IDENTITY" --keychain "$MAC_SIGN_KEYCHAIN" --timestamp --options runtime)

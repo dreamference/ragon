@@ -507,13 +507,9 @@ mod platform {
     }
 
     fn watchdog_program() -> Option<(PathBuf, PathBuf)> {
-        #[cfg(target_os = "linux")]
-        let program = Some(PathBuf::from(ragon_primary_watchdog::service::PROGRAM));
-        #[cfg(not(target_os = "linux"))]
-        let program: Option<PathBuf> = None;
-        program
-            .filter(|program| program.is_file())
-            .map(|program| ("sudo".into(), program))
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let program = PathBuf::from(ragon_primary_watchdog::service::PROGRAM);
+        program.is_file().then(|| ("sudo".into(), program))
     }
 
     /// The watchdog removes its own service. With `--yes` nothing is asked: a sudo that wants a
