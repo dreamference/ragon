@@ -321,6 +321,9 @@ impl Machine<'_> {
                 // Restored when the record is gone: until then a new container gets the policy `no`.
                 Starts::Guard => {
                     self.open_containers()?;
+                    for name in containers::unsure(data, state)? {
+                        eprintln!("⚠️  {name}");
+                    }
                     containers::convert(data, state, self.docker_tool)?;
                 }
                 Starts::Restore => self.open_containers()?,
@@ -366,14 +369,20 @@ impl Machine<'_> {
             let may = || crate::entry(&layout).map(|_| ());
             return containers::start(data, &layout.state, self.docker_tool, may);
         }
-        if containers::give_back(data, &layout.state, self.docker_tool, &self.boot()?)? {
+        let given = containers::give_back(data, &layout.state, self.docker_tool, &self.boot()?);
+        let mut unsure = containers::unsure(data, &layout.state)?;
+        let done = given.map_err(|why| {
+            unsure.insert(0, why);
+            unsure.join("\n")
+        })?;
+        if done {
             // The service last: it is what repeats this.
             for unit in [containers::WATCH, containers::SERVICE] {
                 self.with_unit(unit, |job| job.remove())?;
             }
             containers::forget(data, &layout.state)?;
         }
-        Ok(())
+        containers::said(&unsure)
     }
 
     fn starts(&self, what: Starts) -> Result<()> {
