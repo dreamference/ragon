@@ -76,10 +76,11 @@ impl Attempt<'_> {
         let stored = self.records.stored(self.node())?;
         let own = stored.as_ref().is_some_and(|stored| same_pairing(stored, &self.record));
         let noted = stored.as_ref().is_some_and(|stored| names_other(stored, text(&self.record, "user")));
-        let (user, mut told) = (text(&self.record, "user"), "");
+        let (user, mut told, mut given_back) = (text(&self.record, "user"), "", false);
         if own || noted {
             if !broken_off() && confirmed(&(self.ask)("unpair", TAKE_BACK_TIMEOUT)) {
                 self.records.note_taken_back(&self.record)?;
+                given_back = true;
             } else if own {
                 self.say_kept();
                 return Ok(());
@@ -89,10 +90,9 @@ impl Attempt<'_> {
             }
         }
         self.drop_unconfirmed(told)?;
-        if self.records.stored(self.node())?.is_none() {
-            eprintln!("{} has given the key back; pairing removed.", self.name());
-        } else if own {
-            eprintln!("{} has given the key back.", self.name());
+        if given_back {
+            let removed = if self.records.has_file(self.node()) { "" } else { "; pairing removed" };
+            eprintln!("{} has given the key back{removed}.", self.name());
         }
         Ok(())
     }
@@ -281,6 +281,10 @@ fn unpair_without_record(records: &Records, node: &str, local_only: bool) -> std
         return Ok(false);
     }
     records.drop_pairing(node)?;
-    println!("The host key that was saved for {node} is removed. No pairing with it was on record here.");
+    if file {
+        println!("The pairing with {node} is ended on this machine alone. Nobody confirmed that the key is gone there.");
+    } else {
+        println!("The host key that was saved for {node} is removed. No pairing with it was on record here.");
+    }
     Ok(true)
 }

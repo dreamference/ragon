@@ -497,7 +497,8 @@ fn an_id_ends_a_pairing_whose_record_is_damaged() {
     std::fs::write(play.record_path(), "{").unwrap();
     let said = play.ragon(&format!("ragon node unpair {NODE}"), &[]);
     assert!(!said.ok && play.record_path().exists() && said.text.contains(&format!("`{local}`")), "{}", said.text);
-    assert!(play.ragon(&local, &[]).ok);
+    let said = play.ragon(&local, &[]);
+    assert!(said.ok && said.text.contains("Nobody confirmed that the key is gone there"), "{}", said.text);
     assert!(!play.record_path().exists() && !play.pinned());
 }
 
@@ -546,6 +547,7 @@ fn an_account_whose_key_is_gone_is_offered_again_only_once_it_answers() {
         assert!(!said.ok);
         play.assert_not_offered();
         assert_eq!(play.has_key("berta"), has_key, "{ends:?}");
+        assert_eq!(said.text.contains("has given the key back."), ends == [("info", "lost")], "{ends:?}: {}", said.text);
         assert!(!said.text.contains("pairing removed") && !said.text.contains("earlier pairing"), "{ends:?}: {}", said.text);
         assert!(play.record().unwrap()["other_accounts"]["anna"].is_string(), "{ends:?}");
     }
