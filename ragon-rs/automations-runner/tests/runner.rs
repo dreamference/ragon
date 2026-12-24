@@ -41,7 +41,7 @@ impl Host for FakeHost {
     fn airgapped_in_thread(&self, thread: &str, _cwd: &Path) -> bool {
         AIRGAPPED_CHAT.with(|chat| chat.get() == Some(thread))
     }
-    fn desk_work_enabled(&self) -> bool { self.desk_work }
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { self.desk_work }
     fn now_ms(&self) -> i64 {
         1_800_000_000_000
     }
@@ -2438,6 +2438,81 @@ fn a_scheduled_desk_task_produces_its_file_and_its_undo_snapshot() {
     store.undo(UndoTarget::Task(Some("run-1".to_owned()))).unwrap();
     assert!(!fx.project.join("found.txt").exists());
     assert_eq!(std::fs::read_to_string(fx.project.join("notes.txt")).unwrap(), "mine");
+}
+
+#[test]
+fn system_host_desk_work_switch_reads_codex_home_config_toml() {
+    use ragon_automations_runner::run::SystemHost;
+
+    let fx = fixture();
+    assert!(!SystemHost.desk_work_enabled(&fx.codex_home));
+    let dreamference_cfg = fx.codex_home.join(".config/dreamference/config.toml");
+    std::fs::create_dir_all(dreamference_cfg.parent().unwrap()).unwrap();
+    std::fs::write(&dreamference_cfg, "[features]\ndesk_work = true\n").unwrap();
+    assert!(!SystemHost.desk_work_enabled(&fx.codex_home));
+
+    std::fs::write(
+        fx.codex_home.join("config.toml"),
+        "[features]\nchat_heartbeats = true\ndesk_work = true\n",
+    )
+    .unwrap();
+    assert!(
+        SystemHost.desk_work_enabled(&fx.codex_home),
+        "expected SystemHost::desk_work_enabled to read <CODEX_HOME>/config.toml"
+    );
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
+fn system_host_scheduled_desk_run_reads_codex_home_config_toml() {
+    use ragon_automations_runner::run::SystemHost;
+    use ragon_desk::undo::SnapshotStore;
+
+    struct RealDeskSwitchHost;
+    impl Host for RealDeskSwitchHost {
+        fn airgapped_on(&self, _cwd: &Path) -> bool {
+            false
+        }
+        fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool {
+            false
+        }
+        fn desk_work_enabled(&self, codex_home: &Path) -> bool {
+            SystemHost.desk_work_enabled(codex_home)
+        }
+        fn now_ms(&self) -> i64 {
+            1_800_000_000_000
+        }
+    }
+
+    let fx = fixture();
+    std::fs::write(
+        fx.codex_home.join("config.toml"),
+        "[features]\nchat_heartbeats = true\ndesk_work = true\n",
+    )
+    .unwrap();
+    std::fs::write(fx.project.join("notes.txt"), "mine").unwrap();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (transport, _log) = spawn_stub(Stub::new(Turn::Complete { text: "report", touch: true }));
+    let input = RunInput {
+        store: &fx.store,
+        automation: &auto,
+        run_id: "run-codex-home".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let rec = run(&input, &RealDeskSwitchHost, |_cwd, _air, _browser| {
+        Ok(Client::new(transport))
+    });
+    assert_eq!(rec.state, ragon_automations::RunState::Done);
+    let snaps = SnapshotStore::open(&fx.codex_home, &fx.project)
+        .unwrap()
+        .list()
+        .unwrap();
+    assert_eq!(snaps.len(), 1, "expected pre-run undo snapshot when <CODEX_HOME>/config.toml enables desk_work");
+    assert_eq!(snaps[0].task_id, "run-codex-home");
 }
 
 #[test]

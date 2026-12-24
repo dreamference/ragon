@@ -44,8 +44,8 @@ pub trait Host {
     fn airgapped_on(&self, cwd: &Path) -> bool;
     /// Whether `/airgapped` is `on` for a turn in the chat `thread`, whose own level comes first.
     fn airgapped_in_thread(&self, thread: &str, cwd: &Path) -> bool;
-    /// Whether scheduled desk work is enabled on this node.
-    fn desk_work_enabled(&self) -> bool { false }
+    /// Whether scheduled desk work is enabled for `codex_home`.
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { false }
     /// The clock, in epoch milliseconds.
     fn now_ms(&self) -> i64;
 }
@@ -109,8 +109,8 @@ impl Host for SystemHost {
         level_counts_as_on(&ragon_airgapped::resolve_automation_thread_in(thread, cwd))
     }
 
-    fn desk_work_enabled(&self) -> bool {
-        user_home().as_deref().is_some_and(ragon_desk::desk_work_enabled)
+    fn desk_work_enabled(&self, codex_home: &Path) -> bool {
+        ragon_desk::desk_work_enabled(codex_home)
     }
 
     fn now_ms(&self) -> i64 {
@@ -441,7 +441,7 @@ where
 
     // DK-6: a scheduled desk task has the undo snapshot a live one has. A run that cannot be
     // undone does not start.
-    if ctx.host.desk_work_enabled() && !git && crate::desk::is_desk_folder(project, user_home().as_deref()) {
+    if ctx.host.desk_work_enabled(input.store.codex_home()) && !git && crate::desk::is_desk_folder(project, user_home().as_deref()) {
         let notices = match crate::desk::snapshot_before_run(input.store.codex_home(), project, &input.run_id) {
             Ok(notices) => notices,
             Err(error) => return ctx.fail(format!("could not take the undo snapshot of the desk folder: {error}")),
