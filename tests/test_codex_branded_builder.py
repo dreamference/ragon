@@ -681,6 +681,10 @@ def test_the_patches_stay_small():
     # Tracker #2789: 0071 closes the Windows sandbox account's loopback with the filters of
     # ragon-rs/windows_loopback.rs. Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0071-sandbox-loopback.patch") <= 8_505
+    # Trackers #2963, #2968: 0074 keeps `exec-server --remote` to the launcher's rules at the server it
+    # names (its pin, no proxy) and asks the launcher before the saved sign-in is renewed or sent.
+    # Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0074-exec-server-sign-in.patch") <= 7_840
     # Tracker #2772: 0001 rebrands the expected usage lines of the plugin marketplace help test, which
     # is inline in cli/src/main.rs, where the test patches of codex-tests/ cannot reach (815 bytes).
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
