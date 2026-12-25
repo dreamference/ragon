@@ -329,7 +329,7 @@ describe("chat commands typed into the composer", () => {
     });
     const forward = window.electronBridge!.sendMessageFromView;
     window.electronBridge!.sendMessageFromView = async (message) =>
-      (message as { type: string }).type === "app/home" ? "/home/tester"
+      (message as { type: string }).type === "app/home" ? "/home/user"
         : (message as { type: string }).type === "project/knowledge-list" ? [] : forward(message);
     await openWindow(requests);
     const inProject = await vi.waitFor(() => {
@@ -344,6 +344,6 @@ describe("chat commands typed into the composer", () => {
     await typeInComposer("where does this go?");
     await press("Enter", composer());
     await vi.waitFor(() => expect(sent(requests, "thread/start")).toHaveLength(1));
-    expect(sent(requests, "thread/start")[0].cwd).toBe("/home/tester");
+    expect(sent(requests, "thread/start")[0].cwd).toBe("/home/user");
   });
 });
