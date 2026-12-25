@@ -1020,18 +1020,24 @@ def test_a_rerun_whose_tunnel_fails_leaves_the_name_closed_until_hooks_on(
     setup_world.fail.clear()
     out = capsys.readouterr().out
     assert HOOKS in out and ("closed again" in out) is (rollback == "closed")
-    assert ("remote hooks off" in out) is (rollback != "closed")
+    assert ("run `ragon-admin remote hooks off`" in out) is (rollback != "closed")
     assert _listener() is False and "restart-chat" in setup_world.events
-    assert RemoteHooks.status() == 1 and "closed" in capsys.readouterr().out
-
+    assert RemoteHooks.status() == 1
+    status = capsys.readouterr().out
     assert RemoteAccess.setup(BOX, yes=True) == 0
-    assert "stays closed" in capsys.readouterr().out
+    again = capsys.readouterr().out
+    assert "closed" in status and "stays closed" in again
+    for said in (status, again, *([out] if rollback == "closed" else [])):
+        assert ("`ragon-admin remote hooks on` opens it" in said) is journal
+        assert ("no cleanup record" in said) is not journal
     assert not _hooks_open_on(setup_world, "the-box") and setup_world.unit_hooks[-1] is False
     assert _listener() is False
     if journal:
         assert RemoteHooks.on() == 0 and _hooks_open_on(setup_world, "the-box")
         assert RemoteSettings.read_private("hooks_secret") == secret, "the skill URL stays"
         assert RemoteHooks.off() == 0
+    else:
+        assert RemoteHooks.on() == 1, "what the messages say: it cannot be opened again"
 
 
 def test_a_failed_rerun_on_a_full_disk_still_closes_the_box_and_says_what_is_left(

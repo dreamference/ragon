@@ -245,7 +245,7 @@ class RemoteAccess:
         elif existing and existing.get(HOOKS_RECORD_KEY) and RemoteHooks.stays_closed(existing):
             print(
                 f"⚠️  The hooks name {existing[HOOKS_RECORD_KEY]} was closed and stays closed: "
-                "`ragon-admin remote hooks on` opens it, `ragon-admin remote hooks off` removes it."
+                f"{RemoteHooks.reopen_hint(existing)}."
             )
         if not cls._stage_certificates(run):
             return 1
