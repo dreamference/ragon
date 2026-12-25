@@ -10,12 +10,11 @@
 // running (§8.3). No Electron here, so this tests on its own.
 
 import { isIP } from "node:net";
-import { parse as parseToml } from "smol-toml";
 import fs from "node:fs";
 import path from "node:path";
 
-import { parse } from "smol-toml";
 import { HEARTBEAT_CLIENT_ID_PREFIX } from "../../shared/policy";
+import { parseToml } from "./toml";
 
 type JsonObject = Record<string, unknown>;
 
@@ -128,7 +127,7 @@ export function codexHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS
 export function remoteSessionsEnabled(home: string | null): boolean {
   if (home === null) return false;
   try {
-    const features = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
+    const features = parseToml(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
     return features !== null && typeof features === "object" && "remote_sessions" in features
       && features.remote_sessions === true;
   } catch {

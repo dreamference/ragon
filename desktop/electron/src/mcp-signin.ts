@@ -1,9 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { parse } from "smol-toml";
 import type { Requester } from "../../shared/login";
 import { runRagon } from "./account";
 import { webUrl } from "./links";
+import { parseToml } from "./toml";
 
 export const MCP_SIGNIN_BLOCKED = "MCP server sign-in is unavailable while airgapped is on.";
 
@@ -36,7 +36,7 @@ export class McpSignin {
     const home = this.home();
     if (!home) return false;
     try {
-      const config = parse(await fs.readFile(path.join(home, "config.toml"), "utf8"));
+      const config = parseToml(await fs.readFile(path.join(home, "config.toml"), "utf8"));
       return (config.features as { desktop_mcp_signin?: unknown } | undefined)?.desktop_mcp_signin === true;
     } catch {
       return false;

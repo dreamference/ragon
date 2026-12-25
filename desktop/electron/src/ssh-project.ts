@@ -1,14 +1,14 @@
 import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { parse } from "smol-toml";
 import { ChildProcess } from "../../shared/server";
 import { socketStdio } from "./ssh-socket";
+import { parseToml } from "./toml";
 
 export function sshProjectsEnabled(home: string | null): boolean {
   if (!home) return false;
   try {
-    const features = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
+    const features = parseToml(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
     return record(features).remote_sessions === true;
   } catch {
     return false;

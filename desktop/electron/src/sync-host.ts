@@ -26,11 +26,11 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
-import { parse } from "smol-toml";
 
 import { askRoot, canonicalRoot } from "./ask";
 import { codexHome, userHome } from "./bridge";
 import type { ServerObserver } from "./server";
+import { parseToml } from "./toml";
 
 /** The server's notifications a host passes on (`sync_live::FOLLOWED` on the hub). */
 export const FOLLOWED: ReadonlySet<string> = new Set([
@@ -207,7 +207,7 @@ function expand(folder: unknown, home: string | null): string | null {
 
 const readToml = (file: string): Json | null => {
   try {
-    const value = parse(fs.readFileSync(file, "utf8"));
+    const value = parseToml(fs.readFileSync(file, "utf8"));
     return isObject(value) ? value : null;
   } catch {
     return null;

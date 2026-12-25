@@ -11,9 +11,10 @@ import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
-import { parse, stringify } from "smol-toml";
+import { stringify } from "smol-toml";
 
 import * as userFs from "./userfs";
+import { parseToml } from "./toml";
 
 export const ICONS = ["play", "test", "build", "debug", "terminal", "globe", "tool"] as const;
 export type ActionIcon = (typeof ICONS)[number];
@@ -60,7 +61,7 @@ function scriptOf(value: unknown, platform: NodeJS.Platform): string {
 
 /** One environment file's contents, in the shape above. */
 export function readEnvironment(text: string, file: string, platform: NodeJS.Platform = process.platform): Environment {
-  const data = parse(text) as Table;
+  const data = parseToml(text) as Table;
   const folder = file.split(/[\\/]/)[0];
   const setup = scriptOf(data.setup ?? data.setup_script ?? data.setupScript, platform);
   const list = Array.isArray(data.actions) ? data.actions : [];
