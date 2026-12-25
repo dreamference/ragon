@@ -656,6 +656,9 @@ def test_the_patches_stay_small():
     # Tracker #2060: 0070 writes files for the agent through ragon-rs/whole-write, which puts the old
     # text back when a write fails. Its allowance is its own size.
     assert sizes.pop("0070-failed-write-keeps-the-file.patch") <= 5_614
+    # Tracker #3632: 0074 sets the inner sandbox stage's parent-death signal again, which Ubuntu's
+    # bwrap AppArmor profile clears. Its allowance is its own size.
+    assert sizes.pop("0074-sandbox-parent-death.patch") <= 1_590
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
