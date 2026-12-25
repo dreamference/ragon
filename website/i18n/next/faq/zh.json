@@ -9,7 +9,7 @@
   "faq.q4": "有什么内容会发送到互联网吗？",
   "faq.a4": "只有您或助手请求的内容：通过运行在您自己机器上的搜索服务进行网页搜索，以及首次使用时的下载。使用 <code>/airgapped on</code> 后，这些全部关闭。",
   "faq.q5": "运行的是哪个模型？",
-  "faq.a5": "运行 Qwen3.8-27B，由自研引擎 ragon-serve 配合名为 drafter 的小型预测助手提供服务（DGX Spark 采用 NVFP4；AMD Ryzen AI Max 采用 HIP；Apple silicon 采用默认启用 Q4 投影与 Neural Engine 的 Metal）。内置分页 KV、真实分叉与 JSON-schema 结构化输出（Metal 结构化输出正处于最终测试），且 <code>--auto-prefix</code> 默认关闭。AMD 与 Apple silicon 节点拒绝图片输入。",
+  "faq.a5": "运行 Qwen3.8-27B，由自研引擎 ragon-serve 配合名为 drafter 的小型预测助手提供服务（DGX Spark 采用 NVFP4；AMD Ryzen AI Max 采用 HIP；Apple silicon 采用默认启用 Q4 投影与 Neural Engine 的 Metal）。内置分页 KV、真实分叉与 JSON-schema 结构化输出，且 <code>--auto-prefix</code> 默认关闭。AMD 与 Apple silicon 节点拒绝图片输入。",
   "faq.q6": "可以把笔记本电脑用作客户端吗？",
   "faq.a6": "可以。在你的 DGX Spark、AMD Ryzen AI Max（Linux 或 Windows 11）或 Apple silicon Mac 上启用节点，在笔记本电脑上安装客户端并在局域网内配对即可。",
   "faq.q7": "可以在浏览器中使用 Ragon 吗？",

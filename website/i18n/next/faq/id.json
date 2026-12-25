@@ -9,7 +9,7 @@
   "faq.q4": "Apakah ada yang keluar ke internet?",
   "faq.a4": "Hanya yang Anda atau asisten minta: pencarian web lewat layanan pencarian yang berjalan di mesin Anda sendiri, dan unduhan saat pertama kali dipakai. Dengan <code>/airgapped on</code>, semuanya dimatikan.",
   "faq.q5": "Model apa yang dijalankannya?",
-  "faq.a5": "Qwen3.8-27B, dilayani mesin kami sendiri ragon-serve bersama pembantu tebakan kecil bernama drafter (NVFP4 di DGX Spark; HIP di AMD Ryzen AI Max; Metal memakai proyeksi Q4 dan Neural Engine bawaan di Apple silicon). KV berhalaman, fork sejati, dan keluaran terstruktur JSON-schema sudah terpasang (keluaran terstruktur Metal dalam pengujian akhir), serta <code>--auto-prefix</code> nonaktif secara bawaan. Node AMD dan Apple silicon menolak input gambar.",
+  "faq.a5": "Qwen3.8-27B, dilayani mesin kami sendiri ragon-serve bersama pembantu tebakan kecil bernama drafter (NVFP4 di DGX Spark; HIP di AMD Ryzen AI Max; Metal memakai proyeksi Q4 dan Neural Engine bawaan di Apple silicon). KV berhalaman, fork sejati, dan keluaran terstruktur JSON-schema sudah terpasang, serta <code>--auto-prefix</code> nonaktif secara bawaan. Node AMD dan Apple silicon menolak input gambar.",
   "faq.q6": "Bisakah saya memakai laptop sebagai klien?",
   "faq.a6": "Ya. Aktifkan node di DGX Spark, AMD Ryzen AI Max (Linux atau Windows 11), atau Mac Apple silicon Anda, pasang klien di laptop Anda, lalu pasangkan keduanya di jaringan lokal.",
   "faq.q7": "Bisakah saya memakai Ragon dari browser?",

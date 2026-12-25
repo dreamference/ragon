@@ -9,7 +9,7 @@
   "faq.q4": "インターネットに何か送信されますか？",
   "faq.a4": "あなたやアシスタントが要求したものだけです。マシン上で動くプライベート検索サービスを経由した Web 検索と、初回利用時のダウンロードです。<code>/airgapped on</code> にすると、これらはすべて止まります。",
   "faq.q5": "どのモデルが動きますか？",
-  "faq.a5": "自社エンジン ragon-serve と小さな予測補助 drafter で Qwen3.8-27B を動かします（DGX Spark は NVFP4、AMD Ryzen AI Max は HIP、Apple silicon で既定有効の Q4 射影と Neural Engine 付き Metal）。ページング KV、真のフォーク、JSON-schema 構造化出力を内蔵し（Metal 構造化出力は最終テスト中）、<code>--auto-prefix</code> は既定でオフです。AMD と Apple silicon のノードは画像入力を拒否します。",
+  "faq.a5": "自社エンジン ragon-serve と小さな予測補助 drafter で Qwen3.8-27B を動かします（DGX Spark は NVFP4、AMD Ryzen AI Max は HIP、Apple silicon で既定有効の Q4 射影と Neural Engine 付き Metal）。ページング KV、真のフォーク、JSON-schema 構造化出力を内蔵し、<code>--auto-prefix</code> は既定でオフです。AMD と Apple silicon のノードは画像入力を拒否します。",
   "faq.q6": "ノートパソコンをクライアントとして使えますか？",
   "faq.a6": "はい。DGX Spark、AMD Ryzen AI Max（Linux または Windows 11）、Apple silicon Mac でノードを有効化し、ノート PC にクライアントを入れてローカルネットワーク上でペアリングします。",
   "faq.q7": "ブラウザから Ragon を使えますか？",
