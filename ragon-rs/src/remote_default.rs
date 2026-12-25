@@ -543,9 +543,18 @@ fn hand_over(ca: Option<&Path>, token: Option<(&'static str, String)>) {
 }
 
 /// Says where the primary at `base` runs the session; nothing when it does not say.
+///
+/// # Errors
+/// Another machine than the pinned primary answers there. Codex would give it the token: it compares the
+/// authority and the name only.
 pub(crate) async fn say_place(client: &reqwest::Client, base: &str, token: &str) -> anyhow::Result<()> {
-    if let Ok(view) = crate::remote_place::send(client, base, token).await {
-        crate::notice::say(&crate::remote_place::session_notice(&view));
+    match crate::remote_place::send(client, base, token).await {
+        Ok(view) => crate::notice::say(&crate::remote_place::session_notice(&view)),
+        Err(error) => {
+            if let Some(why) = ragon_remote_node::primary_trust::refusal(error.as_ref()) {
+                anyhow::bail!("The remote session was not started, and no key was sent: {why}.");
+            }
+        }
     }
     Ok(())
 }
