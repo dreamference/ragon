@@ -1389,7 +1389,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // One MCP server per declared app (apps.rs).
     let args = apps::with_servers(command, args, &declared_apps, &codex_home).await;
     let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
-    let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default()).await;
+    let can_drive = ragon_browser::can_drive_browser();
+    let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default(), can_drive).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
     let images_server = images::offered(configured.level == airgapped::Level::On, host_is_local(&host));
     let args = images::with_server(args, images_server.as_ref());
@@ -1510,6 +1511,7 @@ async fn with_browser_server(
     tui: bool,
     app_server: bool,
     loader: codex_config::LoaderOverrides,
+    can_drive: bool,
 ) -> Vec<OsString> {
     let user_args = user_args.split(|arg| arg == "--").next().unwrap_or_default();
     let automation = std::env::var_os("RAGON_AUTOMATION_ID").is_some();
@@ -1542,6 +1544,8 @@ async fn with_browser_server(
     let (state, composer) = browser_use_state(codex_home, cwd, user_args, loader)
         .await
         .unwrap_or((BrowserUse::Blocked, false));
+    // Where no browser can be driven, the composer offers nothing: no card, no notice, no `@Browser` (#1228).
+    let composer = composer && can_drive;
     let binary = std::env::current_exe().ok();
     let binary = binary.as_deref().and_then(Path::to_str);
     // Only the desktop launcher publishes app state. A terminal in the same home must leave it alone.
@@ -2868,6 +2872,65 @@ mod tests {
         Ok(())
     }
 
+    /// Runs the browser step for a home with `browser_composer` on, on a machine that can or cannot drive a browser.
+    async fn composer_launch(home: &Path, browser_use: bool, tui: bool, can_drive: bool) -> Vec<OsString> {
+        use codex_config::LoaderOverrides;
+
+        std::fs::write(home.join("config.toml"), format!("[features]\nbrowser_use = {browser_use}\nbrowser_composer = true\n"))
+            .expect("write config");
+        let loader = LoaderOverrides {
+            system_requirements_path: Some(home.join("requirements.toml")),
+            ..LoaderOverrides::without_managed_config_for_tests()
+        };
+        let user_args: Vec<String> = if tui { Vec::new() } else { strings(&["app-server"]) };
+        let args = std::iter::once("ragon".to_string()).chain(user_args.iter().cloned()).map(OsString::from).collect();
+        with_browser_server(args, &user_args, home, tui, !tui, loader, can_drive).await
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_gets_no_terminal_notice() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        composer_launch(home.path(), true, true, false).await;
+        assert!(!home.path().join("browser/first-run").exists());
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_gets_no_first_run_card() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        composer_launch(home.path(), true, false, false).await;
+        assert!(!home.path().join("browser/first-run.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_is_not_offered_the_browser_mention() -> anyhow::Result<()> {
+        for browser_use in [true, false] {
+            let home = tempfile::tempdir()?;
+            composer_launch(home.path(), browser_use, false, false).await;
+            assert!(!home.path().join("browser/switchable.json").exists(), "browser_use = {browser_use}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_declares_no_switched_off_server() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        assert_eq!(composer_launch(home.path(), false, false, false).await, ["ragon", "app-server"]);
+        Ok(())
+    }
+
+    /// Asks the real machine, so a native run on each system checks its own answer: nothing on Windows (#1228).
+    #[test]
+    async fn the_browser_mention_follows_what_this_machine_can_drive() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        composer_launch(home.path(), true, false, ragon_browser::can_drive_browser()).await;
+        let offered = cfg!(any(target_os = "linux", target_os = "macos"));
+        assert_eq!(home.path().join("browser/switchable.json").exists(), offered);
+        assert_eq!(home.path().join("browser/first-run.json").exists(), offered);
+        Ok(())
+    }
+
     #[test]
     async fn browser_declaration_is_session_local_and_respects_the_switch() -> anyhow::Result<()> {
         use codex_config::LoaderOverrides;
@@ -2884,7 +2947,7 @@ mod tests {
             let user_args = input.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
             let loader = loader.clone();
             let home = home.path();
-            async move { with_browser_server(args, &user_args, home, tui, app_server, loader).await }
+            async move { with_browser_server(args, &user_args, home, tui, app_server, loader, true).await }
         };
         let app = ["app-server"];
         let declared = declare(&app, false, true).await;
@@ -2943,6 +3006,7 @@ mod tests {
             false,
             true,
             loader.clone(),
+            true,
         )
         .await;
         assert_eq!(
