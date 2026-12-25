@@ -89,6 +89,8 @@ def test_the_windows_pair_is_described_as_it_is() -> None:
         assert f"| `{folder}` |" in dev and f'"{folder}"' in manager
     stage = (REPO / "ragon-rs" / "supervisor" / "src" / "advisor_stage.rs").read_text("utf-8")
     assert "LINK_PORT: u16 = 7611" in stage and "port 7611" in dev
+    assert "opens TCP port 7611 in the Windows firewall" in part and "`Ragon-Advisor-Link`" in part
+    assert '"Ragon-Advisor-Link"' in manager
     assert "FRONT_PORT: u16 = 8730" in stage and "`127.0.0.1:8730`" in dev
     assert "ENDS_WITHIN: Duration = Duration::from_secs(10)" in stage and "waits 10 seconds" in dev
 
