@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import importlib.util
 import json
 import os
 import subprocess
@@ -488,3 +489,69 @@ def test_another_process_is_kept_out_until_the_holder_dies(tmp_path):
         finally:
             holder.kill()
     assert tasks.add_environment("acme", REPO) in tasks.load()["environments"]
+
+
+def _windows_host(monkeypatch: pytest.MonkeyPatch):
+    """A second copy of the module that locks as a Windows host does: a byte lock, no folder lock."""
+    fcntl = pytest.importorskip("fcntl")
+
+    def locking(descriptor: int, mode: int, _length: int) -> None:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN if mode == 0 else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise OSError(errno.EACCES, "held") from error
+
+    fake = SimpleNamespace(locking=locking, LK_UNLCK=0, LK_NBLCK=2)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    spec = importlib.util.spec_from_file_location("windows_host_cloud", mgc.__file__)
+    assert spec and spec.loader
+    host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    monkeypatch.setattr(host, "fcntl", None)
+    return host
+
+
+@pytest.mark.parametrize("first", ["host", "container"])
+def test_a_windows_host_and_a_container_gate_exclude_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """#2581: the two lock different things, so each must also see the other's claim."""
+    sides = {
+        "host": _windows_host(monkeypatch).CloudTasks(str(tmp_path)),
+        "container": CloudTasks(str(tmp_path)),
+    }
+    holder = sides.pop(first)
+    (other,) = sides.values()
+    with _windows_host(monkeypatch).CloudTasks(str(tmp_path)).changing():
+        pass  # the host has used the store once: this machine shares it with Windows
+    with holder.changing(), pytest.raises(BlockingIOError), other.changing(wait=0.05):
+        pass
+    with other.changing(wait=0.05) as state:  # freed: the other side gets it
+        assert state["tasks"] == {}
+
+
+@pytest.mark.parametrize("side", ["host", "container"])
+def test_a_claim_left_by_a_dead_process_does_not_hold_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: str
+) -> None:
+    host = _windows_host(monkeypatch)
+    with host.CloudTasks(str(tmp_path)).changing():
+        pass
+    tasks = (host.CloudTasks if side == "host" else CloudTasks)(str(tmp_path))
+    mine, theirs = ("windows", "linux") if side == "host" else ("linux", "windows")
+    claim = tmp_path / ".cloud-store.claim"
+    claim.write_text(mine, encoding="utf-8")  # of this side: the lock just taken proves it dead
+    with tasks.changing(wait=0.05):
+        pass
+    claim.write_text(theirs, encoding="utf-8")  # fresh, of the other side: it may be alive
+    with pytest.raises(BlockingIOError), tasks.changing(wait=0.05):
+        pass
+    os.utime(claim, (time.time() - 3600,) * 2)
+    with tasks.changing(wait=0.05):
+        pass
+    assert not claim.exists()
+
+
+def test_a_store_no_windows_host_has_used_gets_no_claim_file(tmp_path: Path) -> None:
+    with CloudTasks(str(tmp_path)).changing():
+        assert [entry.name for entry in tmp_path.iterdir()] == []
