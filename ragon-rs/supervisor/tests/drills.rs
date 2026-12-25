@@ -771,6 +771,34 @@ mod registered {
         assert!(sc(&["delete", &night]).status.success());
         setup.ok("start", false);
         assert_eq!(String::from_utf8_lossy(&sc(&["qc", &night]).stdout), made);
+
+        // A node that an earlier version uninstalled leaves it behind; the installer then resets the folders.
+        let _ = sc(&["stop", &setup.name]);
+        let stopped = |service: &str| String::from_utf8_lossy(&sc(&["query", service]).stdout).contains("STOPPED");
+        wait_until(60, "the end of the node's service", || stopped(&setup.name) && stopped(&night));
+        assert!(sc(&["delete", &setup.name]).status.success());
+        for dir in ["night", "jobs"] {
+            icacls(&[&path(dir), "/reset", "/T", "/Q"]);
+        }
+        let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
+        assert!(asked(&session).contains("allowed: read"), "a service left behind has no right to its folders");
+
+        // A link that a task left in the place of a folder leads the administrator's grant nowhere.
+        assert!(sc(&["delete", &night]).status.success());
+        let (logs, web) = (path(r"night\logs"), path("web"));
+        std::fs::remove_dir_all(&logs).unwrap();
+        assert!(Command::new("cmd").args(["/d", "/c", "mklink", "/J", &logs, &web]).output().unwrap().status.success());
+        let rights = || String::from_utf8_lossy(&Command::new("icacls").arg(&web).output().unwrap().stdout).to_string();
+        let before = rights();
+        let out = setup.run("start", false);
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(said.contains("is a link"), "{said}");
+        assert_eq!(rights(), before, "the grant followed the link");
+        assert_eq!(sc(&["query", &night]).status.code(), Some(1060), "{night} was made without its folders");
+        std::fs::remove_dir(&logs).unwrap();
+
+        setup.ok("start", false);
         setup.ok("uninstall", false);
         assert_eq!(sc(&["query", &night]).status.code(), Some(1060), "{night} is still registered");
         assert!(!profiles(&setup).contains(&own_profile(&night)), "the profile of {night} stayed");
