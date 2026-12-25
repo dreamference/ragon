@@ -573,15 +573,24 @@ fn an_update_with_nothing_due_writes_the_running_version_not_the_tag() {
 fn an_update_started_from_a_kept_version_does_not_change_it() {
     let key = SigningKey::from_bytes(&[7; 32]);
     let release = serve("v0.9.11", false, &key, false);
-    for (name, has_folders) in [("the record does not count", false), ("the record is gone", true)] {
+    for (name, has_folders) in [
+        ("the record does not count", false),
+        ("the record is gone", true),
+    ] {
         let (root, bin) = installed_old();
         let root = root.path().canonicalize().unwrap();
-        let folders = ragon_update_rollback::Folders { generations: root.join("generations"), state: root.join("state") };
+        let folders = ragon_update_rollback::Folders {
+            generations: root.join("generations"),
+            state: root.join("state"),
+        };
         let kept = folders.generations.join("501/0.9.10/client");
         std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
         std::fs::rename(&bin, &kept).unwrap();
         let generations = Some(folders.generations.clone());
-        let installed = ragon_update_rollback::Installed { user: Some("501".into()), ..Default::default() };
+        let installed = ragon_update_rollback::Installed {
+            user: Some("501".into()),
+            ..Default::default()
+        };
         let place = ragon_update_rollback::machine::Place::new(installed, None);
         let here = has_folders.then(|| crate::update_rollback::Here::new(folders, place));
         let updated = update_from(ReleaseSource {
@@ -598,7 +607,10 @@ fn an_update_started_from_a_kept_version_does_not_change_it() {
         let files = std::fs::read_dir(&kept).unwrap().count();
         assert_eq!(files, 1, "{name}: nothing was added");
         let why = format!("{:#}", updated.unwrap_err());
-        assert!(why.contains("kept version") && why.contains("nothing was changed"), "{name}: {why}");
+        assert!(
+            why.contains("kept version") && why.contains("nothing was changed"),
+            "{name}: {why}"
+        );
     }
 }
 

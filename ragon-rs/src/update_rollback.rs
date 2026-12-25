@@ -798,15 +798,30 @@ mod tests {
             std::os::unix::fs::symlink(real.join("real"), real.join("link")).unwrap();
             real.join("link")
         };
-        let Here { folders, mut place, .. } = test_install(&written);
+        let Here {
+            folders, mut place, ..
+        } = test_install(&written);
         // As the set-up writes it down: the user who runs this.
         place.installed.user = Some(owner(&real).unwrap());
-        let layout = Layout { reserve_bytes: 0, ..place.layout(&folders) };
+        let layout = Layout {
+            reserve_bytes: 0,
+            ..place.layout(&folders)
+        };
         keep_both(&layout, State::Stable);
-        std::fs::write(layout.state.join("place.json"), serde_json::to_string(&place).unwrap()).unwrap();
-        let exe = layout.generation(N1).join("client/ragon").canonicalize().unwrap();
+        std::fs::write(
+            layout.state.join("place.json"),
+            serde_json::to_string(&place).unwrap(),
+        )
+        .unwrap();
+        let exe = layout
+            .generation(N1)
+            .join("client/ragon")
+            .canonicalize()
+            .unwrap();
         assert!(!exe.starts_with(&folders.generations), "{}", exe.display());
-        let here = installation_of(&exe, folders, None, None, |_| Ok(())).unwrap().unwrap();
+        let here = installation_of(&exe, folders, None, None, |_| Ok(()))
+            .unwrap()
+            .unwrap();
         // It would start itself without end.
         assert_eq!(program_to_start(&here.layout, &exe, |_| Ok(())), Ok(None));
         assert_eq!(here.place, place);

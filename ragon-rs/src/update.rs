@@ -943,7 +943,9 @@ impl ReleaseSource {
             offer_prerelease: false,
             running: RAGON_VERSION,
             here: crate::update_rollback::here_for_update()?,
-            generations: ragon_update_rollback::Folders::here().ok().map(|folders| folders.generations),
+            generations: ragon_update_rollback::Folders::here()
+                .ok()
+                .map(|folders| folders.generations),
             app_running: app_is_running,
         })
     }
