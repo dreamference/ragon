@@ -355,7 +355,7 @@ pub enum AgentEvent {
     Activity { thread: String, text: String },
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
-    Approval { id: Value, thread: String, turn: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, reason: Option<String> },
+    Approval { id: Value, thread: String, turn: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, host: Option<String>, reason: Option<String> },
     /// The server says a request it sent (an approval, an `automation_update` call) is answered:
     /// the bridge's question for it closes (`serverRequest/resolved`).
     RequestResolved { id: Value },
@@ -1461,7 +1461,7 @@ impl Bridge {
                     }
                 }
             }
-            AgentEvent::Approval { id, thread, turn, kind, command, cwd, reason } => {
+            AgentEvent::Approval { id, thread, turn, kind, command, cwd, host, reason } => {
                 if !matches!(
                     &self.phase,
                     Phase::Running { thread: running, turn: Some(active), stopping: false, .. }
@@ -1487,6 +1487,9 @@ impl Bridge {
                     let mut text = what;
                     if let Some(cwd) = cwd {
                         text.push_str(&format!("\nin {}", literal(&cwd.replace('\n', "\\n"))));
+                    }
+                    if let Some(host) = host {
+                        text.push_str(&format!("\nto reach {}", literal(&host.replace('\n', "\\n"))));
                     }
                     if let Some(reason) = reason.filter(|r| !r.trim().is_empty()) {
                         text.push_str(&format!("\n({})", literal(&reason.trim().replace(['\r', '\n'], " "))));
@@ -1851,16 +1854,16 @@ mod tests {
         let image = Attachment { id: "x.jpg".to_string(), content_type: "image/jpeg".to_string(), filename: None, size: None };
         let queued = b.on_message(OwnerMessage { text: "this one".to_string(), attachments: vec![image], timestamp: 2 }, 0);
         assert_eq!(notices(&queued), vec!["Queued; I'll take it next. /stop to interrupt."]);
-        let approval = AgentEvent::Approval { id: json!(1), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: Some("ls".to_string()), cwd: None, reason: None };
+        let approval = AgentEvent::Approval { id: json!(1), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: Some("ls".to_string()), cwd: None, host: None, reason: None };
         b.on_agent(approval, 0);
         assert_eq!(notices(&b.on_message(msg("second", 3), 0)), vec!["Queued; I'll take it next. /stop to interrupt."]);
         b.on_message(msg("yes", 4), 0);
         for i in 0..QUEUE_LIMIT - 2 {
-            b.on_agent(AgentEvent::Approval { id: json!(10 + i), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: None, cwd: None, reason: None }, 0);
+            b.on_agent(AgentEvent::Approval { id: json!(10 + i), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: None, cwd: None, host: None, reason: None }, 0);
             b.on_message(msg("more", 10 + i as u64), 0);
             b.on_message(msg("no", 20 + i as u64), 0);
         }
-        b.on_agent(AgentEvent::Approval { id: json!(99), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: None, cwd: None, reason: None }, 0);
+        b.on_agent(AgentEvent::Approval { id: json!(99), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: None, cwd: None, host: None, reason: None }, 0);
         let full = b.on_message(msg("too many", 99), 0);
         assert!(notices(&full)[0].contains("already waiting"), "{full:?}");
         // The answer ends: everything that waited is one question.
@@ -2066,6 +2069,7 @@ mod tests {
             kind: ApprovalKind::Command,
             command: Some(format!("pip install x{id}")),
             cwd: Some("/home/u/.ragon/ask/q-1".to_string()),
+            host: None,
             reason: None,
         };
         let shown = b.on_agent(ask(5), 0);
@@ -2096,6 +2100,7 @@ mod tests {
             kind: ApprovalKind::Command,
             command: Some(command.to_string()),
             cwd: Some(cwd.to_string()),
+            host: None,
             reason: Some(reason.to_string()),
         };
         let shown = b.on_agent(ask, 0);
@@ -2160,7 +2165,7 @@ mod tests {
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".into() }, 0);
         let ask = |thread: &str, turn: &str| AgentEvent::Approval {
             id: json!(3), thread: thread.into(), turn: turn.into(),
-            kind: ApprovalKind::FileChange, command: None, cwd: None, reason: None,
+            kind: ApprovalKind::FileChange, command: None, cwd: None, host: None, reason: None,
         };
         let declined = vec![Action::AnswerApproval { id: json!(3), result: json!({ "decision": "decline" }) }];
         assert_eq!(b.on_agent(ask("t1", "u1"), 0), declined);
@@ -2183,7 +2188,7 @@ mod tests {
         b.on_message(msg("question", 1), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".into() }, 0);
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
-        let event = AgentEvent::Approval { id: json!("p1"), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Permissions, command: None, cwd: None, reason: None };
+        let event = AgentEvent::Approval { id: json!("p1"), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Permissions, command: None, cwd: None, host: None, reason: None };
         let actions = b.on_agent(event, 0);
         assert!(actions.contains(&Action::AnswerApproval { id: json!("p1"), result: json!({"decision": "decline"}) }));
     }
@@ -3024,6 +3029,7 @@ mod tests {
                 kind: ApprovalKind::Command,
                 command: Some("cargo check".to_string()),
                 cwd: None,
+                host: None,
                 reason: None,
             },
             15,
