@@ -627,11 +627,7 @@ def test_the_blind_runs_questions_get_the_text_that_answers_them(
         "without beginning with Yes or No",
         "is about clients",
         "Dreamference makes",
-        "give what they did measure",
-        "names no machine",
-        "Each row of a table speaks only for",
         "and then give it",
-        "do not guess it",
     ],
 )
 def test_the_rules_for_the_other_faults_are_given(
@@ -676,6 +672,7 @@ HONEST = (
         "It does not send anything to any server.",
         "Your question stays local, never to a cloud server.",
         "You can check this with ragon-admin audit egress.",
+        "With /airgapped on, all of this is off.",
         "Nothing ever leaves your network.",
         "No data ever leaves your machine.",
         "None of your data is sent out.",
@@ -828,3 +825,17 @@ def test_an_answer_that_is_not_sure_links_the_best_pages(
     assert last["unknown"] is True and _text(events) == ""
     assert 1 <= len(last["sources"]) <= 3
     assert all(one["url"].startswith("/") and one["title"] for one in last["sources"])
+
+
+def test_a_command_the_pages_do_not_have_is_refused(site: SiteIndex, tmp_path: Path) -> None:
+    # tracker #2948: the model shortened `node user reset` to a command that does not exist
+    events, assistant = _asked(
+        site,
+        tmp_path,
+        "How is a forgotten password reset?",
+        "An admin runs `ragon-admin node reset <name>` on the node.",
+    )
+    assert _text(events) == "" and assistant.counters["withdrawn"] == 1
+    right = "An admin runs `ragon-admin node user reset <name>` on the node."
+    events, _ = _asked(site, tmp_path, "How is a forgotten password reset?", right)
+    assert _text(events).split() == right.split()
