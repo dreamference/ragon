@@ -598,8 +598,12 @@ run_file.write_text(json.dumps(rec))
     let r_loud = tick_blocking(&mut sched, &mut machine, &control, t0 + 25 * min + 2_000);
     assert_eq!(r_loud.started.len(), 1, "{r_loud:?}");
     let loud_run_id = r_loud.started[0].clone();
-    let loud_rec = wait_done(&store, &mut machine, &loud_run_id).await;
+    let mut loud_rec = wait_done(&store, &mut machine, &loud_run_id).await;
     assert!(loud_rec.findings && !loud_rec.archived);
+    // The runner saves a result through the store and says whether a messenger may have it; the
+    // stand-in above only wrote the file.
+    loud_rec.report_eligible = true;
+    store.save_run(&loud_rec).unwrap();
 
     let (_, inbox) = call_json(
         &server,
