@@ -449,6 +449,27 @@ class RemoteHooks:
             return False
         return isinstance(settings, dict) and settings.get("enabled") is False
 
+    @staticmethod
+    def reopen_hint(record: dict[str, Any]) -> str:
+        """What to do with a name that `stays_closed`.
+
+        Args:
+            record: `remote.json`.
+
+        Returns:
+            str: The commands that work for this record: `on` and `off` need the cleanup record,
+            which a setup of an earlier version dropped.
+        """
+        if record.get(JOURNAL):
+            return (
+                "`ragon-admin remote hooks on` opens it, `ragon-admin remote hooks off` removes "
+                "what is left"
+            )
+        return (
+            "it has no cleanup record (an earlier version's setup dropped it), so it cannot be opened "
+            "again; delete its A, AAAA and CAA records in Cloudflare by hand"
+        )
+
     @classmethod
     def _switch_listener_off(cls) -> bool:
         """Closes the node's end alone: the certificate, its key and the path secret stay for `on`."""
@@ -498,7 +519,7 @@ class RemoteHooks:
         else:
             _say(
                 f"⚠️  The tunnel did not take the hooks name {name} again after the setup: it is "
-                "closed again and stays so. `ragon-admin remote hooks on` opens it."
+                f"closed again and stays so: {cls.reopen_hint(record)}."
             )
 
     @classmethod
@@ -760,10 +781,7 @@ class RemoteHooks:
             _say("hooks: off")
             return 0
         if cls.stays_closed(record):
-            _say(
-                f"hooks: closed, {name} (a step failed): `ragon-admin remote hooks on` opens it, "
-                "`ragon-admin remote hooks off` removes what is left."
-            )
+            _say(f"hooks: closed, {name} (a step failed): {cls.reopen_hint(record)}.")
             return 1
         _say(f"hooks: on, {name}")
         secret = RemoteSettings.path(SECRET_FILE)
