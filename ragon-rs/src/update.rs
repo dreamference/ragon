@@ -3031,17 +3031,22 @@ mod tests {
         let Some(port) = args.iter().position(|arg| arg == "--port").and_then(|at| args.get(at + 1)) else { return };
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port.parse().unwrap())).await.unwrap();
         let release = std::env::var("RAGON_RELEASE").ok().filter(|release| !release.is_empty());
+        // Each connection in a task of its own: on Windows the test's first "is it up" connection stays
+        // open and idle after the test dropped it, and one read after the other never got past it.
         while let Ok((mut stream, _)) = listener.accept().await {
-            let mut request = [0; 2048];
-            let read = stream.read(&mut request).await.unwrap_or(0);
-            let body = if request[..read].starts_with(b"GET /ragon/v1/version ") {
-                serde_json::json!({ "version": release })
-            } else {
-                serde_json::json!({ "object": "list", "data": [{ "id": "m", "object": "model" }] })
-            };
-            let body = body.to_string();
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-            let _ = stream.write_all((head + &body).as_bytes()).await;
+            let release = release.clone();
+            tokio::spawn(async move {
+                let mut request = [0; 2048];
+                let read = stream.read(&mut request).await.unwrap_or(0);
+                let body = if request[..read].starts_with(b"GET /ragon/v1/version ") {
+                    serde_json::json!({ "version": release })
+                } else {
+                    serde_json::json!({ "object": "list", "data": [{ "id": "m", "object": "model" }] })
+                };
+                let body = body.to_string();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all((head + &body).as_bytes()).await;
+            });
         }
     }
 
