@@ -243,7 +243,8 @@ class ClusterRole:
 
         from dreamference.node.cluster_door_setup import ClusterDoorSetup
 
-        if name is None and ClusterDoorSetup.installed(getpass.getuser()):
+        ready = ClusterDoorSetup.installed(getpass.getuser())
+        if name is None and ready and not ClusterDoorSetup.helper_outdated():
             return 0
         if ClusterDoorSetup.install(yes=yes, name=name) == 0:
             return 0

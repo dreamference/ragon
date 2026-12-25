@@ -569,6 +569,7 @@ pub fn export_setup_env_for(subcommand: Option<&str>) {
 mod tests {
     use super::*;
     use crate::node::Node;
+    use std::time::{Duration, Instant};
 
     fn record(home: &Path, id: &str, name: &str, address: &str, advisor: bool) -> PairedAdvisor {
         PairedAdvisor {
@@ -687,6 +688,99 @@ mod tests {
 
         assert_eq!(apply_config(&mut env, &toml::Table::new(), |_| None), None);
         assert_eq!(env.level, ragon_advise::Level::Auto);
+    }
+
+    /// An advisor node on 127.0.0.1 that answers the probe and never a completion. Returns its port,
+    /// its certificate and the request lines it read.
+    fn slow_advisor() -> (u16, String, std::sync::mpsc::Receiver<String>) {
+        let signed = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(signed.signing_key.serialize_der()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![signed.cert.der().clone()], key)
+            .unwrap();
+        let config = std::sync::Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (config, seen) = (config.clone(), seen.clone());
+                std::thread::spawn(move || {
+                    let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), stream);
+                    let mut raw = Vec::new();
+                    let mut buffer = [0; 4096];
+                    while !raw.windows(4).any(|part| part == b"\r\n\r\n") {
+                        match tls.read(&mut buffer) {
+                            Ok(read) if read > 0 => raw.extend_from_slice(&buffer[..read]),
+                            _ => return,
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&raw).lines().next().unwrap_or_default().to_string();
+                    let probe = line.starts_with("GET /v1/models");
+                    let _ = seen.send(line);
+                    if probe {
+                        let body = r#"{"data":[{"id":"advisor-model","state":"ready"}]}"#;
+                        let _ = write!(tls, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let _ = tls.flush();
+                        tls.conn.send_close_notify();
+                        let _ = tls.flush();
+                    } else {
+                        // Until the hook gives up and closes the connection.
+                        while matches!(tls.read(&mut buffer), Ok(read) if read > 0) {}
+                    }
+                });
+            }
+        });
+        (port, signed.cert.pem(), requests)
+    }
+
+    #[test]
+    fn the_time_spent_finding_the_node_counts_against_the_advisor_time_limit() {
+        const LIMIT: Duration = Duration::from_secs(14);
+        const DISCOVERY: Duration = Duration::from_secs(10);
+        let home = tempfile::tempdir().unwrap();
+        let (port, certificate, requests) = slow_advisor();
+        std::fs::write(home.path().join("device-a.pem"), certificate).unwrap();
+        let setup = paired_setup(home.path(), &format!("https://127.0.0.1:{port}"), "device-a");
+        let mut env = ragon_advise::Env::new(&home.path().join("advisor"));
+        env.set_up = true;
+        env.wait = LIMIT;
+        let discover = || {
+            std::thread::sleep(DISCOVERY);
+            let mut advisor = record(home.path(), "device-a", "advisor-box", "127.0.0.1", true);
+            advisor.advert.node.model_port = port;
+            Discovery { paired: vec![advisor], unpaired: Vec::new() }
+        };
+        let line = |payload: serde_json::Value| serde_json::json!({"type": "response_item", "payload": payload}).to_string();
+        let lines: Vec<String> = ["c1", "c2", "c3"]
+            .iter()
+            .flat_map(|id| {
+                [
+                    line(serde_json::json!({"type": "function_call", "name": "exec_command", "call_id": id, "arguments": "{\"cmd\":\"pytest\"}"})),
+                    line(serde_json::json!({"type": "function_call_output", "call_id": id, "output": "Process exited with code 1\nOutput:\nFAILED"})),
+                ]
+            })
+            .collect();
+        let rollout = home.path().join("rollout.jsonl");
+        std::fs::write(&rollout, lines.join("\n")).unwrap();
+        let input = serde_json::json!({"session_id": "s1", "transcript_path": rollout, "cwd": home.path(), "tool_use_id": "c3"}).to_string();
+
+        let started = Instant::now();
+        env.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), started);
+        let answer = answer_hook(ragon_advise::Event::PostToolUse, &input, &env, &setup, None, &discover);
+        let took = started.elapsed();
+
+        // A limit that began again after the search would end at DISCOVERY + LIMIT.
+        assert!(took >= LIMIT && took < LIMIT + DISCOVERY - Duration::from_secs(3), "{took:?}");
+        let answer: serde_json::Value = serde_json::from_str(&answer.expect("one notice")).unwrap();
+        assert_eq!(answer, serde_json::json!({"systemMessage": "The advisor did not answer. Continuing without advice."}));
+        // The slow advisor was reached: the probe, then the one question.
+        let asked: Vec<String> = requests.try_iter().collect();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[1].starts_with("POST /v1/chat/completions"), "{asked:?}");
     }
 
     #[test]
