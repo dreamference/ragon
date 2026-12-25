@@ -7,6 +7,7 @@
   "hero.requirements": "देखें कि आपका कंप्यूटर Ragon चला सकता है या नहीं",
   "hero.intro": "Ragon आपकी अपनी मशीन पर AI चलाता है, बिना किसी क्लाउड खाते के।",
   "hero.github": "GitHub",
+  "hero.whitepaper": "श्वेतपत्र पढ़ें",
   "hero.label": "तुरंत इस्तेमाल के लिए तैयार लोकल AI इंजन। Claude और Codex के साथ पूरी तरह संगत।",
   "hero.platforms": "पूरी तरह आपके अपने DGX Spark, Apple silicon Mac या AMD Ryzen AI Max PC पर चलता है।"
 }

@@ -131,5 +131,6 @@
   "companies.paper_support_terms": "Support rules",
   "companies.paper_data_processing": "How we dey handle data",
   "companies.paper_licences": "Licence papers",
-  "companies.paper_lifecycle": "How long each version go last"
+  "companies.paper_lifecycle": "How long each version go last",
+  "companies.whitepaper": "Read di technology whitepaper"
 }
