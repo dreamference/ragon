@@ -92,22 +92,23 @@ def test_release_cloud_task_base_uses_digest(release_cloud_task_gate):
     )
 
 
-@pytest.mark.parametrize("rewrite", [False, True], ids=["as-written", "harmless-rewrite"])
-def test_release_build_requires_the_real_cloud_task(release_cloud_task_gate, rewrite):
-    gate = release_cloud_task_gate
-    assert "if" not in gate and "continue-on-error" not in gate
-    assert gate["env"]["RAGON_REQUIRE_CLOUD_TASK"] == "1"
-    script = gate["run"]
-    if rewrite:
-        script = script.replace("export RAGON_BIN=", "export  RAGON_BIN=")
-        script = script.replace(
-            'test -x "$RAGON_BIN"', 'test  -x "${RAGON_BIN}" # check the binary'
-        )
-        script = script.replace("ragon-admin cloud image", "ragon-admin \\\n  cloud 'image'")
-        script = script.replace("python -m pytest", "python  -m pytest")
-        assert script != gate["run"]
+SHELL_CONTROL_WORDS = {
+    "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac", "{", "}", "(", ")", "!",
+}
+SHELL_OPERATORS = {"&&", "||", "|", ";", "&", ";;"}
 
+
+def _check_gate_script(script):
+    """The assertions on the gate's script: every command is there, in order, once, and runs always."""
     commands = _command_words(script)
+    # Tracker #2565: a command inside an indented conditional or behind an operator may never run.
+    for line in script.replace("\\\n", "").splitlines():
+        words = shlex.split(line, comments=True)
+        if not words:
+            continue
+        assert line == line.lstrip(), f"The gate's commands are not indented (a conditional?): {line!r}"
+        assert words[0] not in SHELL_CONTROL_WORDS, f"The gate has a shell control word: {line!r}"
+        assert not SHELL_OPERATORS & set(words), f"The gate has a shell operator: {line!r}"
     exports = [
         index
         for index, words in enumerate(commands)
@@ -132,6 +133,33 @@ def test_release_build_requires_the_real_cloud_task(release_cloud_task_gate, rew
     ]
     assert len(exports) == len(binary_checks) == len(images) == len(tests) == 1
     assert exports[0] < binary_checks[0] < images[0] < tests[0]
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["as-written", "harmless-rewrite"])
+def test_release_build_requires_the_real_cloud_task(release_cloud_task_gate, rewrite):
+    gate = release_cloud_task_gate
+    assert "if" not in gate and "continue-on-error" not in gate
+    assert gate["env"]["RAGON_REQUIRE_CLOUD_TASK"] == "1"
+    script = gate["run"]
+    if rewrite:
+        script = script.replace("export RAGON_BIN=", "export  RAGON_BIN=")
+        script = script.replace(
+            'test -x "$RAGON_BIN"', 'test  -x "${RAGON_BIN}" # check the binary'
+        )
+        script = script.replace("ragon-admin cloud image", "ragon-admin \\\n  cloud 'image'")
+        script = script.replace("python -m pytest", "python  -m pytest")
+        assert script != gate["run"]
+    _check_gate_script(script)
+
+
+@pytest.mark.parametrize("wrap", ["if false; then", "if [ -z \"$CI\" ]; then", "while false; do"])
+def test_release_cloud_task_gate_refuses_commands_wrapped_in_a_conditional(release_cloud_task_gate, wrap):
+    """Tracker #2565: the commands inside an indented conditional would never run."""
+    closing = "done" if wrap.startswith("while") else "fi"
+    lines = release_cloud_task_gate["run"].replace("\\\n", " \\\n").splitlines()
+    wrapped = "\n".join([wrap, *(f"  {line}" for line in lines), closing]) + "\n"
+    with pytest.raises(AssertionError):
+        _check_gate_script(wrapped)
 
 
 def test_a_task_completes_and_its_diff_comes_back(real_task):
