@@ -2,6 +2,8 @@
 
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -351,3 +353,33 @@ def test_paged_plan_fits_the_measured_64_gib_page_pool():
         )
         assert 1 <= count <= sessions
         assert 131072 <= context <= (pool_mb // 4) * 64 <= 189824
+
+
+def test_the_amd_facts_are_read_with_a_named_encoding(tmp_path: Path) -> None:
+    """Tracker #2448: an AMD host reads its KFD, DRM and /proc files with warnings as errors."""
+    (tmp_path / "kfd" / "0").mkdir(parents=True)
+    (tmp_path / "kfd" / "0" / "properties").write_text("gfx_target_version 110501\n", encoding="utf-8")
+    card = tmp_path / "drm" / "card0" / "device"
+    card.mkdir(parents=True)
+    (card / "vendor").write_text("0x1002\n", encoding="utf-8")
+    (card / "mem_info_vram_total").write_text("1024\n", encoding="utf-8")
+    (tmp_path / "meminfo").write_text("MemTotal: 2 kB\n", encoding="utf-8")
+    code = (
+        "import pathlib, sys, warnings; "
+        "from dreamference.hardware import gpu_platform as g; "
+        "root = pathlib.Path(sys.argv[1]); "
+        "g.KFD_NODES_DIR, g.DRM_ROOT, g.MEMINFO_PATH = root / 'kfd', root / 'drm', root / 'meminfo'; "
+        "warnings.simplefilter('error', EncodingWarning); "
+        "assert g.kfd_properties('110501'); "
+        "m = g.read_strix_memory(); "
+        "assert (m.vram_total, m.mem_total) == (1024, 2048), m"
+    )
+    probe = subprocess.run(
+        [sys.executable, "-X", "warn_default_encoding", "-c", code, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
