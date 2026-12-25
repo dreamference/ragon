@@ -12,6 +12,7 @@ from dreamference.advisor.advisor_http_server import AdvisorHttpServer
 from dreamference.advisor.http_constants import DEFAULT_PORT
 from dreamference.advisor.pair_readiness import PairReadiness
 from dreamference.advisor.stage_generator import StageGenerator
+from dreamference.advisor.state import AdvisorState
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -27,8 +28,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="advisor-", ignore_cleanup_errors=True) as scratch:
         stage_argv = json.loads(args.stage_argv)
         generator = StageGenerator(stage_argv, Path(args.ckpt), scratch=scratch)
-        readiness = PairReadiness.of(stage_argv, Path(args.root))
-        AdvisorHttpServer(generator, readiness.ready, args.port).serve_forever()
+        root = Path(args.root)
+        ready, model = (
+            PairReadiness.of(stage_argv, root).ready,
+            AdvisorState.read(root).layout().model,
+        )
+        AdvisorHttpServer(generator, ready, args.port, model).serve_forever()
     return 0
 
 

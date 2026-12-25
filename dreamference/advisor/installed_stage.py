@@ -4,16 +4,16 @@ import hashlib
 import shutil
 from pathlib import Path
 
-from dreamference.advisor.stage_record import HALVES, StageRecord
+from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.state import AdvisorState
 from dreamference.advisor.store import ModelStore
 
 
 class InstalledStage:
-    """The one check of this box's half that HTTP, `status` and the other box's requests share.
+    """The one check of this box's stage that HTTP, `status` and the other box's requests share.
 
     The weights are compared by name and size: hashing 204 GB for every question is out. The engine
-    program is hashed, as the engine itself does before it talks to the other half.
+    program is hashed, as the engine itself does before it talks to another stage.
     """
 
     def __init__(self, root: Path, binary: str) -> None:
@@ -37,7 +37,8 @@ class InstalledStage:
         state = AdvisorState.read(self.root)
         if (
             not state.installed
-            or state.half not in HALVES
+            or state.half is None
+            or state.half not in range(state.layout().stages)
             or not ModelStore(self.root).holds(state.files)
             or not state.build
             or self.build() != state.build

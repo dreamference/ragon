@@ -27,7 +27,7 @@ from dreamference.advisor import (
     link_authorization,
 )
 from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
-from dreamference.advisor.link_binding import LINK_FILES, PEERS_NAME
+from dreamference.advisor.link_binding import LINK_FILES, NEXT_NAME, PEERS_NAME
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.setup_snapshot import SetupSnapshot
@@ -51,6 +51,7 @@ from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.removed_nodes import MAX_REASON, RemovedNodes
 
+PAIR_FILES = [name for name in LINK_FILES if name != NEXT_NAME]
 TEXT = "multi-user.target"
 DESKTOP = "graphical.target"
 
@@ -2751,7 +2752,7 @@ def test_unpair_can_leave_an_unused_peer_file_in_place(inert, closed, capsys, av
     assert inert.read_text() == "ssh-ed25519 AAAApeer"
 
 
-@pytest.mark.parametrize("name", [*LINK_FILES, "state.json"])
+@pytest.mark.parametrize("name", [*PAIR_FILES, "state.json"])
 def test_setup_replaces_an_unreadable_unused_link_file(env, closed, name):
     """#1588: a new setup replaces an earlier setup's unreadable left-over file."""
     stale = env.root / name
@@ -2779,12 +2780,12 @@ def test_a_failed_setup_clears_an_unreadable_left_over_link_file(env, closed):
     assert AdvisorState.read(env.root).previous_target == DESKTOP
 
 
-@pytest.mark.parametrize("name", LINK_FILES)
+@pytest.mark.parametrize("name", PAIR_FILES)
 def test_a_failed_setup_keeps_an_installed_link_file_it_cannot_read(env, closed, capsys, name):
     """#2171: what a setup cannot record it cannot put back, so it refuses before any change."""
     assert run(env, "setup", "--half", "0", "--peer", "p") == 0
     before = {entry: (env.root / entry).read_bytes() for entry in recorded(env)}
-    assert before.keys() == {*LINK_FILES, "state.json"}
+    assert before.keys() == {*PAIR_FILES, "state.json"}
     sets = list(env.system.sets)
     env.engine = FailingEngine()
     unloads: list[bool] = []
