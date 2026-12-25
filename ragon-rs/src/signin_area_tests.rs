@@ -236,10 +236,31 @@ async fn the_start_trusts_the_pinned_ca_before_the_readiness_wait() {
     assert_eq!(model.id, "t-model");
 }
 
-/// Bug #2419: `ragon exec-server --remote` is a command without a model, and its early return left
-/// out the CA the start trusts for `cloud` and `apply`: against a primary with its own authority
-/// the registration failed TLS. The start pins and trusts that authority, as for those commands,
-/// and never switches the check off.
+/// `prepare_args` of `ragon exec-server --remote <remote>` as the installed command line gives it.
+async fn prepare_exec_server(remote: &str) -> anyhow::Result<Vec<std::ffi::OsString>> {
+    let command = clap::Command::new("ragon").subcommand(clap::Command::new("exec-server").arg(clap::Arg::new("remote").long("remote").num_args(1)));
+    let args = ["ragon", "exec-server", "--remote", remote].iter().map(std::ffi::OsString::from).collect();
+    super::prepare_args(&command, args).await
+}
+
+/// The environment of a machine that has no model node of its own: nothing configured, nothing
+/// remembered, nothing listening (#2681: the first test of #2419 hid the fault by setting a host).
+fn bare_machine(dir: &Path) -> PathBuf {
+    let codex_home = dir.join("codex-home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+    unsafe {
+        std::env::set_var("CODEX_HOME", &codex_home);
+        std::env::remove_var("DREAMFERENCE_VLLM_HOST");
+        std::env::remove_var(super::auth::CA_ENV);
+    }
+    assert!(std::env::var_os(super::auth::CA_ENV).is_none());
+    codex_home
+}
+
+/// Bug #2419 and #2681: `ragon exec-server --remote` is a command without a model; it trusts the
+/// authority of the address given with `--remote`, as `cloud` and `apply` do for theirs, and needs
+/// no model node on this machine and never switches the check off.
 #[test]
 async fn exec_server_remote_trusts_the_primarys_own_ca_like_cloud_and_apply() {
     let Some(dir) = in_child("exec_server_remote_trusts_the_primarys_own_ca_like_cloud_and_apply", "execsrv") else {
@@ -249,21 +270,122 @@ async fn exec_server_remote_trusts_the_primarys_own_ca_like_cloud_and_apply() {
         eprintln!("no openssl on this machine: not run");
         return;
     };
-    let codex_home = dir.join("codex-home");
-    std::fs::create_dir_all(&codex_home).unwrap();
-    // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
-    unsafe {
-        std::env::set_var("CODEX_HOME", &codex_home);
-        std::env::set_var("DREAMFERENCE_VLLM_HOST", &host);
-    }
-    assert!(std::env::var_os(super::auth::CA_ENV).is_none());
-    let command = clap::Command::new("ragon").subcommand(clap::Command::new("exec-server").arg(clap::Arg::new("remote").long("remote").num_args(1)));
-    let args = ["ragon", "exec-server", "--remote", host.as_str()].iter().map(std::ffi::OsString::from).collect();
-    super::prepare_args(&command, args).await.unwrap();
+    let codex_home = bare_machine(&dir);
+    prepare_exec_server(&host).await.unwrap();
     let pinned = pin::path(&codex_home, "t-primary");
     assert!(pinned.is_file(), "the start pinned the primary's CA");
     assert_eq!(std::fs::read_to_string(&pinned).unwrap(), std::fs::read_to_string(&ca).unwrap().replace("\r\n", "\n"));
     assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(pinned.into_os_string()));
+}
+
+/// Bug #2681: a node found some other way (here a configured host that is another one) is never the
+/// one whose authority exec-server trusts: the address given with `--remote` is.
+#[test]
+async fn exec_server_remote_ignores_a_model_node_found_another_way() {
+    let Some(dir) = in_child("exec_server_remote_ignores_a_model_node_found_another_way", "execdecoy") else {
+        return;
+    };
+    let Some((_server, host, _ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var("DREAMFERENCE_VLLM_HOST", "http://127.0.0.1:9");
+    }
+    prepare_exec_server(&host).await.unwrap();
+    assert!(pin::path(&codex_home, "t-primary").is_file());
+    assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(pin::path(&codex_home, "t-primary").into_os_string()));
+}
+
+/// Bug #2681: an empty `--remote=` is an error, not a start with a discovered node.
+#[test]
+async fn exec_server_with_an_empty_remote_is_an_error() {
+    let Some(dir) = in_child("exec_server_with_an_empty_remote_is_an_error", "execempty") else {
+        return;
+    };
+    let _ = bare_machine(&dir);
+    let error = prepare_exec_server("").await.unwrap_err().to_string();
+    assert!(error.contains("--remote"), "{error}");
+}
+
+/// Bug #2681: a `CODEX_CA_CERTIFICATE` the caller set is kept.
+#[test]
+async fn exec_server_remote_keeps_a_ca_the_caller_set() {
+    let Some(dir) = in_child("exec_server_remote_keeps_a_ca_the_caller_set", "execkeep") else {
+        return;
+    };
+    let Some((_server, host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let _ = bare_machine(&dir);
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var(super::auth::CA_ENV, &ca);
+    }
+    prepare_exec_server(&host).await.unwrap();
+    assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(ca.into_os_string()));
+}
+
+/// Bug #2685: with the primary away, exec-server still starts (its own loop retries the
+/// registration), with the CA already pinned for that address.
+#[test]
+async fn exec_server_remote_with_the_primary_away_uses_the_pinned_ca() {
+    let Some(dir) = in_child("exec_server_remote_with_the_primary_away_uses_the_pinned_ca", "execaway") else {
+        return;
+    };
+    let Some((server, host, _ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    prepare_exec_server(&host).await.unwrap();
+    let pinned = pin::path(&codex_home, "t-primary");
+    assert!(pinned.is_file());
+    drop(server);
+    // SAFETY: as above.
+    unsafe {
+        std::env::remove_var(super::auth::CA_ENV);
+    }
+    prepare_exec_server(&host).await.unwrap();
+    assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(pinned.into_os_string()));
+}
+
+/// Bug #2685: with the primary away and no pin yet, exec-server still starts and trusts nothing it
+/// was not given: no `CODEX_CA_CERTIFICATE`, no check switched off.
+#[test]
+async fn exec_server_remote_with_the_primary_away_and_no_pin_still_starts() {
+    let Some(dir) = in_child("exec_server_remote_with_the_primary_away_and_no_pin_still_starts", "execnopin") else {
+        return;
+    };
+    let _ = bare_machine(&dir);
+    let args = prepare_exec_server("https://localhost:9").await.unwrap();
+    assert!(std::env::var_os(super::auth::CA_ENV).is_none());
+    assert!(args.iter().any(|arg| arg == "--remote"));
+}
+
+/// Never pins a changed CA: the primary presents another authority than the one pinned; the start
+/// stops and the pin is the old one.
+#[test]
+async fn exec_server_remote_never_pins_a_changed_ca() {
+    let Some(dir) = in_child("exec_server_remote_never_pins_a_changed_ca", "execchanged") else {
+        return;
+    };
+    let Some((_server, host, _ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    assert!(openssl(&dir, &["req", "-x509", "-sha256", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Other CA", "-keyout", "other.key", "-out", "other.pem", "-config", "ca.cnf"]));
+    let other = std::fs::read_to_string(dir.join("other.pem")).unwrap();
+    let pinned = pin::path(&codex_home, "t-primary");
+    std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
+    std::fs::write(&pinned, &other).unwrap();
+    assert!(prepare_exec_server(&host).await.is_err());
+    assert_eq!(std::fs::read_to_string(&pinned).unwrap(), other);
+    assert!(std::env::var_os(super::auth::CA_ENV).is_none());
 }
 
 /// A node's own machine before its first pin (the first account was just made through the form):

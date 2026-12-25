@@ -1065,9 +1065,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
                 .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
             && subcommand.is_some_and(|index| {
                 matches!(user_args[index].as_str(), "cloud" | "cloud-tasks" | "apply" | "a")
-                    // The executor registers over TLS at the primary it is paired with: trust that
-                    // primary's own CA as `cloud` does, never by turning the check off (#2419).
-                    || user_args[index].as_str() == "exec-server" && option_values(&user_args[index + 1..], &["--remote"]).next().is_some()
             })
         {
             let host = node::resolve_host(false).await?;
@@ -1077,6 +1074,28 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
                 .to_path_buf();
             let _ = auth::start(&host, &codex_home, false).await?;
             return Ok(with_backend_base_url(args, &host));
+        }
+        // The executor registers over TLS at the primary it is paired with: it trusts the CA of the
+        // address given with `--remote`, never that of a node found some other way, and never by
+        // turning the check off (#2419, #2681). A primary that is away does not stop the start: the
+        // executor's own loop retries, with the CA pinned for that address (#2685).
+        if std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+            && let Some(index) = subcommand.filter(|&index| user_args[index].as_str() == "exec-server" && !user_args[index + 1..].iter().any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V")))
+            && let Some(remote) = option_values(&user_args[index + 1..], &["--remote"]).next()
+        {
+            let remote = remote.trim();
+            if remote.is_empty() {
+                bail!("--remote needs the address of the primary, such as https://primary.example:8000");
+            }
+            if std::env::var_os(auth::CA_ENV).is_none()
+                && let Some(gate) = reqwest::Url::parse(remote).ok().filter(|url| url.scheme() == "https" && url.host_str().is_some()).map(|url| url.origin().ascii_serialization())
+            {
+                let codex_home = codex_utils_home_dir::find_codex_home()
+                    .context("could not resolve CODEX_HOME")?
+                    .as_path()
+                    .to_path_buf();
+                let _ = auth::trust_remote_ca(&gate, &codex_home).await?;
+            }
         }
         return Ok(args);
     }
