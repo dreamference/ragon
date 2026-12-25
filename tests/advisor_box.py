@@ -193,6 +193,12 @@ def main(argv: list[str]) -> int:
         from dreamference.node.node_serve import NodeServe
 
         return NodeServe.serve(argv[1], argv[2])
+    if argv[0] == "leave":  # the local part of a pairing's removal, with the node named
+        from dreamference.node.node_pairing import NodePairing
+
+        record = json.loads(NodePairing.record_path(argv[1]).read_text())
+        with NodePairing.stage_ended(record, lambda: None):
+            return 0
     if argv[0] == "gate":
         import runpy
 
