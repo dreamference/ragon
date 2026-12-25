@@ -271,6 +271,38 @@ def test_server_start_uses_the_alias_saved_by_main_model_set(config_path, monkey
     assert launch.call_args.kwargs["model"] == _NEW_MODEL_ALIAS
 
 
+def test_server_start_no_diffusion_skips_the_sidecar(config_path, monkeypatch):
+    """`server start --no-diffusion` never starts the diffusion sidecar, even when it is enabled."""
+    launch = Mock()
+    diffusion_start = Mock()
+    monkeypatch.setattr(VLLMServerManager, "start_server", launch)
+    monkeypatch.setattr(ModelMatrixRegistry, "diffusion_enabled", classmethod(lambda cls: True))
+    monkeypatch.setattr(DiffusionServerManager, "start_server", diffusion_start)
+    monkeypatch.setattr(DiffusionServerManager, "remove_leftover", Mock())
+    monkeypatch.setattr(NodeAdvertiser, "on_server_starting", Mock())
+    monkeypatch.setattr(NodeAdvertiser, "on_server_stopped", Mock())
+    monkeypatch.setattr(DreamferenceCLIController, "_ensure_node_sidecars", Mock())
+    monkeypatch.setattr(DreamferenceCLIController, "_after_server_ready", Mock())
+    monitor = Mock(server_ready=True)
+    monkeypatch.setattr(controller, "create_model_loading_monitor", Mock(return_value=monitor))
+
+    DreamferenceCLIController.run_cli(
+        [
+            "--config",
+            str(config_path),
+            "server",
+            "start",
+            "--model",
+            DEFAULT_MODEL_ALIAS,
+            "--no-diffusion",
+            "--engine",
+            "sglang",
+        ]
+    )
+    launch.assert_called_once()
+    diffusion_start.assert_not_called()
+
+
 def test_model_download_populates_the_configured_model_and_drafter_cache(
     config_path,
     tmp_path,

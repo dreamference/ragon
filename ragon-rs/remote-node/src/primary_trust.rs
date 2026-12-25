@@ -5,8 +5,10 @@
 //! the one it had, with the role and with the cluster's own name. So neither the signature, nor the
 //! role, nor the name asked for is enough: the certificate has to name the id of that one primary.
 
+use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 
+use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -84,9 +86,34 @@ impl Trust {
     /// # Errors
     /// The authority is no certificate.
     pub fn config(&self) -> Result<ClientConfig, String> {
+        client(self.verifier()?)
+    }
+
+    /// The TLS configuration of a process that calls the primary at `host` and other servers too: only
+    /// this trust counts at `host`, and there nobody else is taken. At every other name `others`
+    /// vouch, and with `system` the system's authorities.
+    ///
+    /// # Errors
+    /// The authority is no certificate, or `host` is no name or address.
+    pub fn config_at(&self, host: &str, others: Vec<CertificateDer<'static>>, system: bool) -> Result<ClientConfig, String> {
+        let host = ServerName::try_from(host.trim_matches(['[', ']']).to_string()).map_err(|error| error.to_string())?;
+        let primary = self.verifier()?;
+        let mut roots = if system { system_roots().clone() } else { RootCertStore::empty() };
+        // One that cannot be read vouches for nobody.
+        roots.add_parsable_certificates(others);
+        let others = if roots.is_empty() {
+            None
+        } else {
+            Some(WebPkiServerVerifier::builder_with_provider(Arc::new(roots), primary.provider.clone()).build().map_err(|error| error.to_string())?)
+        };
+        let provider = primary.provider.clone();
+        client_with(provider, Arc::new(AtHost { host, primary, others }))
+    }
+
+    fn verifier(&self) -> Result<OnePrimary, String> {
         let authority = CertificateDer::from_pem_slice(&self.pem).map_err(|error| format!("{error:?}"))?;
         let anchor = Anchor { roots: roots([authority])?, node: self.node.clone(), at_door: self.at_door, given: false };
-        client(OnePrimary::new(vec![anchor], self.system, self.any_name))
+        Ok(OnePrimary::new(vec![anchor], self.system, self.any_name))
     }
 }
 
@@ -126,8 +153,12 @@ fn roots(authorities: impl IntoIterator<Item = CertificateDer<'static>>) -> Resu
 }
 
 fn client(verifier: OnePrimary) -> Result<ClientConfig, String> {
-    let builder = ClientConfig::builder_with_provider(verifier.provider.clone()).with_safe_default_protocol_versions().map_err(|error| error.to_string())?;
-    let mut config = builder.dangerous().with_custom_certificate_verifier(Arc::new(verifier)).with_no_client_auth();
+    client_with(verifier.provider.clone(), Arc::new(verifier))
+}
+
+fn client_with(provider: Arc<rustls::crypto::CryptoProvider>, verifier: Arc<dyn ServerCertVerifier>) -> Result<ClientConfig, String> {
+    let builder = ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map_err(|error| error.to_string())?;
+    let mut config = builder.dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth();
     // A resumed session shows no certificate, and every connection has to show its own.
     config.resumption = rustls::client::Resumption::disabled();
     Ok(config)
@@ -154,6 +185,52 @@ struct OnePrimary {
 impl OnePrimary {
     fn new(anchors: Vec<Anchor>, system: bool, any_name: bool) -> Self {
         Self { anchors, system, any_name, provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()) }
+    }
+}
+
+/// The primary at its own name, and the servers at every other one ([`Trust::config_at`]).
+#[derive(Debug)]
+struct AtHost {
+    host: ServerName<'static>,
+    primary: OnePrimary,
+    others: Option<Arc<WebPkiServerVerifier>>,
+}
+
+/// Whether both name one host: letter case, a last dot and an IPv4 address written as IPv6 do not matter.
+fn same_host(one: &ServerName<'_>, other: &ServerName<'_>) -> bool {
+    match (one, other) {
+        (ServerName::DnsName(one), ServerName::DnsName(other)) => one.as_ref().trim_end_matches('.').eq_ignore_ascii_case(other.as_ref().trim_end_matches('.')),
+        (ServerName::IpAddress(one), ServerName::IpAddress(other)) => IpAddr::from(*one).to_canonical() == IpAddr::from(*other).to_canonical(),
+        _ => false,
+    }
+}
+
+impl ServerCertVerifier for AtHost {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if same_host(&self.host, server_name) {
+            return self.primary.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now);
+        }
+        let others = self.others.as_ref().ok_or(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer))?;
+        others.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.primary.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.primary.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.primary.supported_verify_schemes()
     }
 }
 
@@ -281,6 +358,39 @@ mod tests {
             }
             params.signed_by(&rcgen::KeyPair::generate().unwrap(), &issuer).unwrap().der().clone()
         })
+    }
+
+    /// Bugs #2963 and #2968: at the primary's host the pin alone counts, at another the usual authorities.
+    #[test]
+    fn a_pin_counts_at_its_own_host_and_the_other_authorities_everywhere_else() {
+        let (cluster, by_cluster) = authority();
+        let (public, by_public) = authority();
+        let public = CertificateDer::from_pem_slice(public.as_bytes()).unwrap();
+        let trust = Trust { pem: cluster.into(), node: Some("one".into()), at_door: false, system: false, any_name: false };
+        let at = |others: Vec<CertificateDer<'static>>| AtHost {
+            host: ServerName::try_from("ragon.local").unwrap(),
+            primary: trust.verifier().unwrap(),
+            others: (!others.is_empty()).then(|| {
+                let mut roots = RootCertStore::empty();
+                roots.add_parsable_certificates(others);
+                WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::new(rustls::crypto::aws_lc_rs::default_provider())).build().unwrap()
+            }),
+        };
+        let takes = |verifier: &AtHost, shown: &CertificateDer<'static>, name: &'static str| verifier.verify_server_cert(shown, &[], &ServerName::try_from(name).unwrap(), &[], UnixTime::now()).is_ok();
+        let primary = by_cluster(Some(PRIMARY_ORGANIZATION), &["ragon.local", "one.node.ragon.internal", "example.com"]);
+        let former = by_cluster(Some(PRIMARY_ORGANIZATION), &["ragon.local", "two.node.ragon.internal"]);
+        let vouched = by_public(None, &["ragon.local", "example.com"]);
+        let (with, without) = (at(vec![public]), at(Vec::new()));
+        for verifier in [&with, &without] {
+            for name in ["ragon.local", "RAGON.local", "ragon.local."] {
+                assert!(takes(verifier, &primary, name), "{name}");
+                assert!(!takes(verifier, &former, name) && !takes(verifier, &vouched, name), "{name}");
+            }
+            assert!(!takes(verifier, &primary, "example.com"), "the pin vouches for its own host only");
+        }
+        assert!(takes(&with, &vouched, "example.com") && !takes(&without, &vouched, "example.com"));
+        assert!(same_host(&ServerName::try_from("127.0.0.1").unwrap(), &ServerName::try_from("::ffff:127.0.0.1").unwrap()));
+        assert!(trust.config_at("[2001:db8::1]", Vec::new(), false).is_ok() && trust.config_at("no name", Vec::new(), false).is_err());
     }
 
     /// Whether a client that trusts by `verifier` takes `shown` for ragon.local.

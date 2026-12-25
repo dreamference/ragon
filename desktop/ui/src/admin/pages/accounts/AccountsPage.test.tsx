@@ -1,0 +1,237 @@
+// @vitest-environment happy-dom
+// The Admin Accounts page, rendered and pressed: each button goes through the real admin transport to a
+// stand-in node that keeps the accounts, so what is asserted is the request the node received and the list
+// the page shows after it re-reads (test-gap #3091 #3108 #3097 #3079 #3064 #3069).
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { connectAdmin } from "../../production";
+import type { AdminTransport, NodeInfo, Session } from "../../transport";
+import { confirmDialog, fakeNode, PRIMARY, settled, typeInto, type Outcome, type Risk } from "../fakeNode.testkit";
+import { AccountsPage } from "./AccountsPage";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const RISKS: Record<string, Risk> = {
+  "node.user.list": "read", "node.user.invites": "read", "node.group.list": "read", "node.user.keys": "read",
+  "node.user.invite": "change", "node.user.invite-revoke": "change", "node.user.remove": "danger", "node.user.restore": "risky",
+  "node.user.purge": "danger", "node.user.limits": "change", "node.group.set": "change", "node.group.remove": "risky",
+  "node.user.promote": "danger", "node.user.demote": "danger",
+};
+const node: NodeInfo = { id: PRIMARY, name: "Primary", state: "online" };
+const session = { reachable: true, accounts: true, local: false, signedIn: true, user: "root", role: "admin", apiKey: false } as Session;
+
+type Limits = { sessions: number | null; tokensPerDay: number | null };
+interface Person { username: string; role: "user" | "admin"; limits: Limits }
+interface State {
+  people: Person[]; removed: Array<{ name: string; selector: string }>;
+  invites: Array<{ id: string; role: "user" | "admin" }>; groups: Array<{ name: string; members: string[] } & Limits>;
+}
+const person = (username: string, role: "user" | "admin" = "user"): Person => ({ username, role, limits: { sessions: null, tokensPerDay: null } });
+
+function server(state: State) {
+  const none: Limits = { sessions: null, tokensPerDay: null };
+  return fakeNode({
+    risks: RISKS,
+    read(action) {
+      if (action === "node.user.list") {
+        // As the node answers: the group a person is in, and the limits that count (own, else the group's).
+        return {
+          users: state.people.map(p => {
+            const group = state.groups.find(g => g.members.includes(p.username));
+            const effectiveLimits = { sessions: p.limits.sessions ?? group?.sessions ?? null, tokensPerDay: p.limits.tokensPerDay ?? group?.tokensPerDay ?? null };
+            return { username: p.username, role: p.role, created: 1_700_000_000, group: group?.name ?? null, limits: p.limits, effectiveLimits };
+          }),
+          removed: state.removed.map(r => ({ name: r.name, selector: r.selector, keptUntil: 1_900_000_000 })),
+          keys: [], fleetLimits: none,
+        };
+      }
+      if (action === "node.user.invites") return { invites: state.invites.map(i => ({ ...i, expires: 1_900_000_000 })) };
+      if (action === "node.group.list") return { groups: state.groups, fleet: none };
+      return undefined;
+    },
+    act(action, inputs): Outcome {
+      const name = String(inputs.name ?? "");
+      const who = () => state.people.find(p => p.username === name)!;
+      if (action === "node.user.remove") {
+        state.people = state.people.filter(p => p.username !== name);
+        state.removed.push({ name, selector: name });
+      } else if (action === "node.user.restore") {
+        state.removed = state.removed.filter(r => r.selector !== name);
+        state.people.push(person(name));
+      } else if (action === "node.user.purge") state.removed = state.removed.filter(r => r.selector !== name);
+      else if (action === "node.user.invite-revoke") state.invites = state.invites.filter(i => i.id !== inputs.invite);
+      else if (action === "node.user.limits") who().limits = { sessions: (inputs.sessions as number) ?? null, tokensPerDay: (inputs.tokensPerDay as number) ?? null };
+      else if (action === "node.user.promote") who().role = "admin";
+      else if (action === "node.user.demote") who().role = "user";
+      else if (action === "node.group.set") {
+        const group = String(inputs.group);
+        const next = { name: group, members: [...new Set((inputs.members as string[] | undefined) ?? [])].sort(), sessions: (inputs.sessions as number) ?? null, tokensPerDay: (inputs.tokensPerDay as number) ?? null };
+        state.groups = [...state.groups.filter(g => g.name !== group), next];
+      } else if (action === "node.group.remove") state.groups = state.groups.filter(g => g.name !== inputs.group);
+      return { summary: `done ${action}` };
+    },
+  });
+}
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => { host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
+afterEach(() => { act(() => root.unmount()); host.remove(); });
+
+async function open(state: State) {
+  const node_ = server(state);
+  const transport: AdminTransport = await connectAdmin(node_.send, true);
+  await act(async () => root.render(<AccountsPage node={node} session={session} transport={transport} openJob={() => undefined} />));
+  await act(async () => undefined);
+  return node_;
+}
+const control = (id: string) => host.querySelector<HTMLElement>(`[data-admin-control="${id}"]`);
+const press = async (el: HTMLElement | null | undefined) => { expect(el).toBeTruthy(); await act(async () => el!.click()); };
+const confirm = (n: { events: string[] }) => confirmDialog(n, node.name, "node.user.list");
+// A button that acts at once, without a confirmation.
+async function pressAndSettle(n: { events: string[] }, el: HTMLElement | null | undefined) {
+  const before = n.events.length;
+  await press(el);
+  await settled(n, before, "node.user.list");
+}
+
+const fresh = (): State => ({
+  people: [person("root", "admin"), person("ana"), person("bob")], removed: [], invites: [], groups: [],
+});
+const select = (name: string) => press(control(`accounts-people.select.${name}`));
+const usernames = (state: State) => state.people.map(p => p.username);
+/** The value the open person's card shows under a heading. */
+const cardValue = (heading: string) => Array.from(control("accounts.person-detail")!.querySelectorAll("dt")).find(dt => dt.textContent === heading)?.nextElementSibling?.textContent;
+/** A group's row in the groups table: name, members, limits. */
+const groupRow = (name: string) => {
+  const row = control(`accounts.remove-group.${name}`)?.closest("tr");
+  return row ? Array.from(row.children).slice(0, 3).map(cell => cell.textContent) : null;
+};
+/** The group cell of a person's row in the people table. */
+const groupOf = (name: string) => host.querySelector(`tr[data-person="${name}"]`)!.children[2].textContent;
+
+describe("Admin Accounts page buttons", () => {
+  it("removes an account with the page's button and lists it as removed", async () => {
+    const state = fresh();
+    const n = await open(state);
+    const { received } = n;
+    await select("ana");
+    await press(control("accounts-delete-user"));
+    await confirm(n);
+    expect(received).toEqual([{ action: "node.user.remove", inputs: { name: "ana" }, stepUp: "proof-pw" }]);
+    expect(usernames(state)).toEqual(["root", "bob"]);
+    expect(control("accounts-removed")?.textContent).toContain("ana");
+    expect(control("accounts-people.select.ana")).toBeNull();
+  });
+
+  it("restores a removed account with its button", async () => {
+    const state = { ...fresh(), people: [person("root", "admin")], removed: [{ name: "ana", selector: "ana" }] };
+    const n = await open(state);
+    const { received } = n;
+    await press(control("accounts-restore"));
+    await confirm(n);
+    expect(received).toEqual([{ action: "node.user.restore", inputs: { name: "ana" } }]);
+    expect(usernames(state)).toEqual(["root", "ana"]);
+    expect(control("accounts-people.select.ana")).toBeTruthy();
+    expect(control("accounts-restore")).toBeNull();
+  });
+
+  it("purges a removed account for good with its button", async () => {
+    const state = { ...fresh(), removed: [{ name: "cy", selector: "cy" }] };
+    const n = await open(state);
+    const { received } = n;
+    await press(control("accounts-purge")!.querySelector("button"));
+    await confirm(n);
+    expect(received).toEqual([{ action: "node.user.purge", inputs: { name: "cy" }, stepUp: "proof-pw" }]);
+    expect(state.removed).toEqual([]);
+    expect(control("accounts-purge")).toBeNull();
+    expect(control("accounts-removed")?.textContent).not.toContain("cy");
+  });
+
+  it("revokes an open invitation with its button", async () => {
+    const state = { ...fresh(), invites: [{ id: "inv1", role: "user" as const }, { id: "inv2", role: "admin" as const }] };
+    const n = await open(state);
+    const { received } = n;
+    await pressAndSettle(n, control("accounts.revoke-invite.inv1"));
+    expect(received).toEqual([{ action: "node.user.invite-revoke", inputs: { invite: "inv1" } }]);
+    expect(state.invites.map(i => i.id)).toEqual(["inv2"]);
+    expect(control("accounts.revoke-invite.inv1")).toBeNull();
+    expect(control("accounts.revoke-invite.inv2")).toBeTruthy();
+  });
+
+  it("sets a person's session and token limits with the details form", async () => {
+    const state = fresh();
+    const n = await open(state);
+    const { received } = n;
+    await select("bob");
+    expect(cardValue("Effective limits")).toBe("No limit sessions · No limit tokens / UTC day");
+    await typeInto(control("accounts.person-max-sessions") as HTMLInputElement, "3");
+    await typeInto(control("accounts.person-max-tokens") as HTMLInputElement, "5000");
+    await pressAndSettle(n, control("accounts.person-save-limits"));
+    expect(received).toEqual([{ action: "node.user.limits", inputs: { name: "bob", sessions: 3, tokensPerDay: 5000 } }]);
+    expect(state.people.find(p => p.username === "bob")!.limits).toEqual({ sessions: 3, tokensPerDay: 5000 });
+    // The card shows what the page read again, and a card opened anew holds the saved limits.
+    expect(cardValue("Effective limits")).toBe("3 sessions · 5000 tokens / UTC day");
+    await select("ana");
+    expect(cardValue("Effective limits")).toBe("No limit sessions · No limit tokens / UTC day");
+    expect((control("accounts.person-max-sessions") as HTMLInputElement).value).toBe("");
+    await select("bob");
+    expect((control("accounts.person-max-sessions") as HTMLInputElement).value).toBe("3");
+    expect((control("accounts.person-max-tokens") as HTMLInputElement).value).toBe("5000");
+  });
+
+  it("promotes a person to administrator and demotes an administrator", async () => {
+    const state = { ...fresh(), people: [person("root", "admin"), person("ana"), person("bob", "admin")] };
+    const n = await open(state);
+    const { received } = n;
+    await select("ana");
+    expect(control("accounts.person-demote")).toBeNull();
+    await press(control("accounts.person-promote"));
+    await confirm(n);
+    expect(received[0]).toEqual({ action: "node.user.promote", inputs: { name: "ana" }, stepUp: "proof-pw" });
+    expect(state.people.find(p => p.username === "ana")!.role).toBe("admin");
+    expect(control("accounts.person-promote")).toBeNull();
+
+    await press(control("accounts.person-demote"));
+    await confirm(n);
+    expect(received[1]).toEqual({ action: "node.user.demote", inputs: { name: "ana" }, stepUp: "proof-pw" });
+    expect(state.people.find(p => p.username === "ana")!.role).toBe("user");
+    expect(control("accounts.person-promote")).toBeTruthy();
+    expect(control("accounts.person-demote")).toBeNull();
+  });
+
+  it("creates, changes and removes a group with the groups form and its table button", async () => {
+    const state = { ...fresh(), groups: [{ name: "crew", members: ["root"], sessions: 1, tokensPerDay: 100 }] };
+    const n = await open(state);
+    const { received } = n;
+    const form = control("accounts.groups")!.querySelector("form")!;
+    const [sessions, tokens] = Array.from(form.querySelectorAll<HTMLInputElement>("input[type=number]"));
+    const fill = async (name: string, members: string[], most: string, daily: string) => {
+      await typeInto(form.querySelector<HTMLInputElement>("input[required]")!, name);
+      for (const box of Array.from(form.querySelectorAll<HTMLInputElement>("fieldset input[type=checkbox]"))) {
+        if (box.checked !== members.includes(box.parentElement!.textContent!.trim())) await act(async () => box.click());
+      }
+      await typeInto(sessions, most);
+      await typeInto(tokens, daily);
+      await pressAndSettle(n, form.querySelector<HTMLElement>("button"));
+    };
+
+    await fill("team-a", ["ana"], "2", "7000");
+    expect(received).toEqual([{ action: "node.group.set", inputs: { group: "team-a", members: ["ana"], sessions: 2, tokensPerDay: 7000 } }]);
+    expect(groupRow("team-a")).toEqual(["team-a", "ana", "2 sessions · 7000 tokens / day"]);
+    expect([groupOf("ana"), groupOf("bob")]).toEqual(["team-a", "—"]);
+
+    await fill("team-a", ["ana", "bob"], "4", "9000");
+    expect(received[1]).toEqual({ action: "node.group.set", inputs: { group: "team-a", members: ["ana", "bob"], sessions: 4, tokensPerDay: 9000 } });
+    expect(groupRow("team-a")).toEqual(["team-a", "ana, bob", "4 sessions · 9000 tokens / day"]);
+    expect(groupOf("bob")).toBe("team-a");
+
+    await press(control("accounts.remove-group.team-a"));
+    await confirm(n);
+    expect(received[2]).toMatchObject({ action: "node.group.remove", inputs: { group: "team-a" } });
+    expect(groupRow("team-a")).toBeNull();
+    expect(groupRow("crew")).toEqual(["crew", "root", "1 sessions · 100 tokens / day"]);
+    expect([groupOf("ana"), groupOf("bob"), groupOf("root")]).toEqual(["—", "—", "crew"]);
+  });
+});

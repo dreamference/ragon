@@ -20,7 +20,7 @@ import re
 import shlex
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -48,7 +48,7 @@ def _install_lines():
         m = re.search(r"download/install\.sh \| (.*?)\bbash(?: -s --(.*))?$", line)
         if m:
             env = dict(p.split("=", 1) for p in shlex.split(m.group(1)) if "=" in p)
-            out.append((str(path), line, env, shlex.split(m.group(2) or "")))
+            out.append((path.as_posix(), line, env, shlex.split(m.group(2) or "")))
     return out
 
 
@@ -57,8 +57,16 @@ def _script_lines():
     for path, line in _doc_lines():
         m = re.match(r"(?:python3?|\.venv/bin/python) ((?:scripts|tests)/[\w./-]+\.py)(.*)$", line)
         if m:
-            out.append((str(path), line, m.group(1), shlex.split(m.group(2).split(" #")[0])))
+            out.append((path.as_posix(), line, m.group(1), shlex.split(m.group(2).split(" #")[0])))
     return out
+
+
+def test_page_names_are_the_same_on_windows(monkeypatch):
+    # The paths a Windows checkout yields: str() of one has backslashes (#2618).
+    monkeypatch.setitem(globals(), "Path", PureWindowsPath)
+    for found in (_install_lines(), _script_lines()):
+        assert found
+        assert not [page for page, *_rest in found if "\\" in page]
 
 
 def _clean_env(tmp_path, extra=None):
@@ -75,7 +83,7 @@ def test_the_docs_show_install_commands():
     assert "docs/get-started/installation.md" in {page for page, *_rest in _install_lines()}
 
 
-def test_a_wrong_install_flag_in_the_docs_is_caught(tmp_path, monkeypatch):
+def test_a_wrong_install_flag_in_the_docs_is_caught(tmp_path, monkeypatch, real_bash):
     copy = tmp_path / "updating.md"
     text = (DOCS / "get-started" / "updating.md").read_text(encoding="utf-8")
     assert "bash -s -- --role node\n" in text
@@ -83,7 +91,7 @@ def test_a_wrong_install_flag_in_the_docs_is_caught(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "README", copy)
     (wrong,) = (item for item in _install_lines() if "--no-such-flag" in item[3])
     with pytest.raises(AssertionError, match="no-such-flag"):
-        test_documented_install_line_is_accepted_by_install_sh(tmp_path, *wrong)
+        test_documented_install_line_is_accepted_by_install_sh(tmp_path, *wrong, real_bash)
 
 
 @pytest.mark.parametrize(
@@ -91,9 +99,11 @@ def test_a_wrong_install_flag_in_the_docs_is_caught(tmp_path, monkeypatch):
     _install_lines(),
     ids=lambda v: v if isinstance(v, str) and len(v) < 60 else None,
 )
-def test_documented_install_line_is_accepted_by_install_sh(tmp_path, page, line, env, args):
+def test_documented_install_line_is_accepted_by_install_sh(
+    tmp_path, page, line, env, args, real_bash
+):
     proc = subprocess.run(
-        ["bash", str(ROOT / "install.sh"), *args, "--help"],
+        [real_bash, str(ROOT / "install.sh"), *args, "--help"],
         capture_output=True,
         text=True,
         encoding="utf-8",

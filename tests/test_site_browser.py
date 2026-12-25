@@ -28,6 +28,8 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "browsers"))
     monkeypatch.delenv("CHROME", raising=False)
+    monkeypatch.delenv("RAGON_REQUIRE_CHROME", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     return tmp_path
 
 
@@ -77,6 +79,20 @@ def test_a_machine_with_only_a_snap_says_so_in_one_line(machine: Path, kind: str
 
 def test_a_machine_without_a_browser_says_what_to_install(machine: Path) -> None:
     with pytest.raises(SKIPPED, match="no Chrome or Chromium: run `npx playwright install"):
+        site_browser.site_browser()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("RAGON_REQUIRE_CHROME", "1"), ("GITHUB_ACTIONS", "true")]
+)
+def test_a_gate_that_needs_the_browser_fails_on_a_machine_without_one(
+    machine: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(FAILED, match="no Chrome or Chromium"):
+        site_browser.site_browser()
+    _snap(machine, "chromium")
+    with pytest.raises(FAILED, match="is a snap"):
         site_browser.site_browser()
 
 

@@ -59,6 +59,16 @@ async function renderView(overrides: Partial<ViewProps> = {}): Promise<ViewProps
 
 const buttonByText = (label: string) => Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.trim() === label);
 
+/** Types `text` into the file's editor as a keyboard does: the controlled area hears of the change. */
+async function typeInto(text: string): Promise<void> {
+  const area = () => host.querySelector<HTMLTextAreaElement>("textarea.file-edit");
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  await act(async () => {
+    setter?.call(area(), text);
+    area()?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 describe("FileView", () => {
   it("offers Edit only when the host says the file is editable, and saves what was read", async () => {
     await renderView();
@@ -72,6 +82,62 @@ describe("FileView", () => {
     await act(async () => buttonByText("Edit")!.click());
     await act(async () => buttonByText("Save")!.click());
     expect(bridge.saveFileEdit).toHaveBeenCalledWith(PATH, btoa("alpha\nbeta\ngamma"), "alpha\nbeta\ngamma");
+  });
+
+  it("closes the editor without saving when Cancel edit is pressed, with the file as it was read", async () => {
+    vi.mocked(bridge.fileEditable).mockResolvedValue(true);
+    await renderView();
+    await act(async () => buttonByText("Edit")!.click());
+    await typeInto("typed, not saved");
+    expect(host.querySelector<HTMLTextAreaElement>(".file-edit")?.value).toBe("typed, not saved");
+    await act(async () => buttonByText("Cancel edit")!.click());
+    expect(host.querySelector(".file-edit")).toBeNull();
+    expect(host.querySelector(".code-view")).not.toBeNull();
+    expect(host.querySelector("code")?.textContent).toBe("alpha\nbeta\ngamma");
+    expect(host.textContent).not.toContain("typed, not saved");
+    expect(buttonByText("Cancel edit")).toBeUndefined();
+    expect(buttonByText("Save")).toBeUndefined();
+    expect(buttonByText("Edit")).toBeDefined();
+    expect(host.querySelector<HTMLButtonElement>("button[aria-label='Reload the file']")?.disabled).toBe(false);
+    expect(bridge.saveFileEdit).not.toHaveBeenCalled();
+  });
+
+  it("forgets a save conflict along with the edit, so the next edit starts over from the file as read", async () => {
+    vi.mocked(bridge.fileEditable).mockResolvedValue(true);
+    vi.mocked(bridge.saveFileEdit).mockResolvedValue({ saved: false, current: btoa("alpha\nbeta\ngamma\n") });
+    const question = () => host.querySelector('[role="group"][aria-label="File changed on disk"]');
+    await renderView();
+    await act(async () => buttonByText("Edit")!.click());
+    await typeInto("changed here");
+    await act(async () => buttonByText("Save")!.click());
+    expect(question()).not.toBeNull();
+    expect(buttonByText("Save")!.disabled).toBe(true);
+    await act(async () => buttonByText("Cancel edit")!.click());
+    expect(question()).toBeNull();
+    expect(host.querySelector(".file-edit")).toBeNull();
+    expect(host.textContent).not.toContain("changed here");
+    await act(async () => buttonByText("Edit")!.click());
+    expect(host.querySelector<HTMLTextAreaElement>(".file-edit")?.value).toBe("alpha\nbeta\ngamma");
+    expect(question()).toBeNull();
+    expect(buttonByText("Save")!.disabled).toBe(false);
+    expect(bridge.saveFileEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds Cancel edit back while a save is in flight, and lets it go once the save is done", async () => {
+    vi.mocked(bridge.fileEditable).mockResolvedValue(true);
+    let finish: (answer: { saved: true } | { saved: false; current: string }) => void = () => {};
+    vi.mocked(bridge.saveFileEdit).mockImplementation(() => new Promise<{ saved: true } | { saved: false; current: string }>((resolve) => { finish = resolve; }));
+    await renderView();
+    await act(async () => buttonByText("Edit")!.click());
+    await act(async () => buttonByText("Save")!.click());
+    expect(bridge.saveFileEdit).toHaveBeenCalledTimes(1);
+    expect(buttonByText("Cancel edit")!.disabled).toBe(true);
+    await act(async () => buttonByText("Cancel edit")!.click());
+    expect(host.querySelector(".file-edit")).not.toBeNull();
+    await act(async () => finish({ saved: true }));
+    expect(host.querySelector(".file-edit")).toBeNull();
+    expect(buttonByText("Cancel edit")).toBeUndefined();
+    expect(buttonByText("Edit")).toBeDefined();
   });
 
   it("shows a loading note while reading", async () => {

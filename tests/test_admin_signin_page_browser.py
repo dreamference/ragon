@@ -183,6 +183,15 @@ def stack(tmp_path):
         log.close()
 
 
+def test_an_administrators_account_page_lists_every_account_with_its_role(stack):
+    node, drive = stack
+    node.store.create_user("eli", PASSWORD)
+
+    rows = drive("account-users")["rows"]
+
+    assert sorted(rows) == [["dana", "user"], ["eli", "user"], ["root", "admin"]]
+
+
 def test_approving_a_link_held_for_review_lets_that_person_sign_in_again(stack, monkeypatch):
     node, drive = stack
     # Another client registration is tested and active: links of the old one wait for a review.

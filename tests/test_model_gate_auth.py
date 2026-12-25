@@ -500,12 +500,41 @@ def test_the_open_engine_paths_are_open_for_reading_only(live, method):
         assert ask(live, method, path) == (401, []), path
 
 
-def test_a_sign_in_opens_the_engine_paths_and_a_bad_one_does_not(live):
+# Bug #2613: what the engine serves outside `/v1/` besides the probes is not for the public port.
+ENGINE_CONTROL = (
+    *ENGINE_ONLY,
+    "/generate/",
+    "/GENERATE",
+    "/health/generate",
+    "/abort_request",
+    "/pause_generation",
+    "/update_weights_from_disk",
+    "/start_profile",
+    "/release_memory_occupation",
+    "/encode",
+    "/",
+    "/no_such_path",
+)
+
+
+@pytest.mark.parametrize("path", ENGINE_CONTROL)
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE"])
+def test_no_sign_in_opens_an_engine_control_route(live, method, path):
+    token = sign_in(live)["access_token"]
+    assert ask(live, method, path, token) == (404, [])
+    enforce(live, True)
+    assert ask(live, method, path, token) == (404, [])
+    assert ask(live, method, path, "sk-ragon-wrong") == (401, [])
+
+
+def test_a_sign_in_opens_tokenize_and_the_read_only_probes(live):
     token = sign_in(live)["access_token"]
     enforce(live, True)
-    for path in ENGINE_ONLY:
-        assert ask(live, "POST", path, token) == (200, [path])
-        assert ask(live, "POST", path, "sk-ragon-wrong") == (401, [])
+    assert ask(live, "POST", "/tokenize", token) == (200, ["/tokenize"])
+    assert ask(live, "POST", "/tokenize", "sk-ragon-wrong") == (401, [])
+    for path in READ_ONLY_PATHS:
+        if path not in ("/v1/models", PROBE_PATH):
+            assert ask(live, "GET", path, token) == (200, [path])
 
 
 @pytest.mark.parametrize("bearer", [None, "sk-ragon-wrong"])
@@ -663,10 +692,10 @@ def test_what_the_gate_and_the_accounts_answer_stays_open_when_sign_in_is_requir
 
 
 @pytest.mark.parametrize("bearer", [None, "sk-ragon-wrong"])
-def test_with_sign_in_off_the_engine_paths_are_passed_on_and_not_counted(live, bearer):
-    for path in (*ENGINE_ONLY, "/no_such_path", "/generate/"):
-        assert ask(live, "POST", path, bearer) == (200, [path])
-    assert ask(live, "POST", "/%67enerate", bearer) == (200, ["/generate"])
+def test_with_sign_in_off_the_engine_paths_are_not_served_and_not_counted(live, bearer):
+    for path in (*ENGINE_ONLY, "/no_such_path", "/generate/", "/%67enerate"):
+        assert ask(live, "POST", path, bearer) == (404, [])
+    assert ask(live, "POST", "/%74okenize", bearer) == (200, ["/tokenize"])
     assert live["service"].auth.unauthenticated == {}
     assert not [line for line in live["lines"] if "auth refused" in line or "request user" in line]
 

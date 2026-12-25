@@ -277,6 +277,35 @@ class DreamferenceCLIController:
         AccountsMigrate.choose(NodeBrowser.browse)
 
     @classmethod
+    def _init_settings(cls, args: argparse.Namespace) -> dict[str, str]:
+        """The options given to `init` that its config file keeps, by file key.
+
+        Args:
+            args (argparse.Namespace): The parsed command line.
+
+        Returns:
+            dict[str, str]: Only the options that were given.
+
+        Raises:
+            SystemExit: An option was given an empty value.
+        """
+        options = {
+            "vllm_host": ("--vllm-host", args.vllm_host),
+            "model": ("--model", args.model),
+            "draft_model": ("--draft-model", args.draft_model),
+            "agent_runner": ("--agent", args.agent),
+            "hf_token": ("--hf-token", args.hf_token),
+        }
+        given = {}
+        for key, (flag, value) in options.items():
+            if value is None:
+                continue
+            if not value.strip():
+                sys.exit(f"❌ {flag} was given an empty value; nothing was changed.")
+            given[key] = value
+        return given
+
+    @classmethod
     def display_header(cls) -> None:
         """Renders the Rich header panel: Ragon by Dreamference, and the GB10 target architecture."""
         from rich.panel import Panel
@@ -6087,7 +6116,14 @@ class DreamferenceCLIController:
 
             target_config_path = getattr(args, "config", None)
             resolved_path = ConfigPathResolver.resolve_path(target_config_path)
-            saved_config_path = generate_default_init_config(resolved_path)
+            try:
+                saved_config_path = generate_default_init_config(
+                    resolved_path,
+                    cls._init_settings(args),
+                    ConfigPathResolver.is_repository_file(resolved_path, target_config_path),
+                )
+            except (ValueError, OSError) as error:
+                sys.exit(f"❌ {error}")
             cls._ask_auth_role()
             from dreamference.context_engine import ContextEngine
 
