@@ -74,6 +74,12 @@ class ScoopManifestTests(unittest.TestCase):
             for program in ("ragon", "codex-code-mode-host", "ragon-search"):
                 asset = f"{program}-{target}.gz"
                 self.sums[asset] = hashlib.sha256(asset.encode()).hexdigest()
+        # The step's python3 is this interpreter. Its folder stays off PATH: a system one also
+        # holds a jq, which would hide the one a test puts on the caller's PATH.
+        python3 = self.work / "python3"
+        interpreter = Path(sys.executable).as_posix()
+        python3.write_text(f'#!/bin/sh\nexec "{interpreter}" "$@"\n', encoding="utf-8")
+        python3.chmod(0o700)
         self.sums_file = self.work / "SHA256SUMS"
         self.sums_file.write_text(
             "".join(f"{digest}  {asset}\n" for asset, digest in self.sums.items()),
@@ -82,10 +88,9 @@ class ScoopManifestTests(unittest.TestCase):
 
     def run_step(self, **overrides: str) -> subprocess.CompletedProcess:
         """Run with only synthetic environment variables."""
-        py_bin = str(Path(sys.executable).parent)
         caller_path = os.environ.get("PATH", os.defpath)
         env = {
-            "PATH": os.pathsep.join((str(self.work), py_bin, caller_path)),
+            "PATH": os.pathsep.join((str(self.work), caller_path)),
             "GH_TOKEN": "fixture",
             "RELEASE_READ_TOKEN": "read-fixture",
             "DRAFT": "false",
