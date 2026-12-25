@@ -696,6 +696,8 @@ def test_the_patches_stay_small():
     assert sizes.pop("0075-sandbox-parent-death.patch") <= 1_590
     # Tracker #2772: 0001 rebrands the expected usage lines of the plugin marketplace help test, which
     # is inline in cli/src/main.rs, where the test patches of codex-tests/ cannot reach (815 bytes).
+    # #2809: `/app` runs `ragon app`; most of the patch removes the vendor app's launch script.
+    assert sizes.pop("0074-app-opens-ragon.patch") <= 5_638
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
 
 
