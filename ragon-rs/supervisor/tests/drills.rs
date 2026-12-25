@@ -735,6 +735,8 @@ mod registered {
         let standin = path("standin.exe");
         std::fs::copy(env!("CARGO_BIN_EXE_ragon-job-standin"), &standin).unwrap();
         // A node of an earlier version: a task's files, closed to the account of the node's service.
+        // icacls knows that account only while a service of the name is there.
+        assert!(sc(&["create", &setup.name, "binPath=", r"C:\Windows\System32\cmd.exe /c exit", "start=", "demand"]).status.success());
         for dir in ["web", "jobs", r"night\homes"] {
             std::fs::create_dir_all(setup.root.join(dir)).unwrap();
         }
@@ -742,30 +744,36 @@ mod registered {
             icacls(&[&path(dir), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)(F)", "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)", "/grant:r", &format!("{account}:(OI)(CI)(F)")]);
             std::fs::write(path(file), "secret").unwrap();
         }
+        assert!(sc(&["delete", &setup.name]).status.success());
         let mut words = setup.words("install", true);
         let engine_at = words.iter().position(|w| w == "--").unwrap();
         words.splice(engine_at..engine_at, ["--jobs-dir".to_string(), path("jobs")]);
         let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
         assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
-        // What the service's account may read, asked under that account.
+        // Whether the service's account may read a file, asked under that account: the exit code of the
+        // stand-in, as a service's cmd.exe hands its children no output.
         let asked = |file: &str| {
             let said = path(r"jobs\night-inbox\said.txt");
             let _ = std::fs::remove_file(&said);
             let line = String::from_utf8_lossy(&sc(&["qc", &night]).stdout).to_lowercase();
             assert!(line.contains(&format!(r"nt service\{night}").to_lowercase()), "the night's tasks have no account of their own: {line}");
-            let command = format!(r#"C:\Windows\System32\cmd.exe /d /c ""{standin}" read "{file}" > "{said}" 2>&1""#);
+            let command = format!(r#"C:\Windows\System32\cmd.exe /d /v /c ""{standin}" read "{file}" & echo exit !errorlevel! > "{said}"""#);
             assert!(sc(&["config", &night, "binPath=", &command]).status.success());
             // cmd.exe is no service, so the start fails; the command has run by then.
             let _ = sc(&["start", &night]);
-            wait_until(30, "the answer of the night's account", || std::fs::read_to_string(&said).is_ok_and(|text| text.contains("read ")));
-            std::fs::read_to_string(&said).unwrap()
+            wait_until(30, "the answer of the night's account", || std::fs::read_to_string(&said).is_ok_and(|text| text.starts_with("exit ")));
+            match std::fs::read_to_string(&said).unwrap().trim() {
+                "exit 0" => true,
+                "exit 1" => false,
+                other => panic!("the stand-in did not run: {other}"),
+            }
         };
         let made = String::from_utf8_lossy(&sc(&["qc", &night]).stdout).to_string();
         let key = path(r"web\server.key");
-        let said = asked(&key);
-        assert!(said.contains(&format!("denied: read {key}")) && said.contains("os error 5"), "{said}");
+        assert!(std::path::Path::new(&key).is_file());
+        assert!(!asked(&key), "a Night Shift task reads the key of the node's service");
         let session = path(r"night\homes\session");
-        assert!(asked(&session).contains("allowed: read"), "a task's own files stayed closed to it");
+        assert!(asked(&session), "a task's own files stayed closed to it");
 
         // The service of a node from before it: the start that ends every update makes it.
         assert!(sc(&["delete", &night]).status.success());
@@ -782,7 +790,7 @@ mod registered {
         }
         let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
         assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
-        assert!(asked(&session).contains("allowed: read"), "a service left behind has no right to its folders");
+        assert!(asked(&session), "a service left behind has no right to its folders");
 
         // A link that a task left in the place of a folder leads the administrator's grant nowhere.
         assert!(sc(&["delete", &night]).status.success());
@@ -799,9 +807,11 @@ mod registered {
         std::fs::remove_dir(&logs).unwrap();
 
         setup.ok("start", false);
-        setup.ok("uninstall", false);
+        let said = setup.ok("uninstall", false);
         assert_eq!(sc(&["query", &night]).status.code(), Some(1060), "{night} is still registered");
-        assert!(!profiles(&setup).contains(&own_profile(&night)), "the profile of {night} stayed");
+        // Windows may hold the profile of a service that just ran; the uninstall then says how it goes.
+        let told = said.lines().any(|line| line.contains("stays") && line.contains(&format!(r"\{night} ")));
+        assert_ne!(profiles(&setup).contains(&own_profile(&night)), !told, "{said}");
     }
 
     /// Tracker #1463: a service that another program made under the job service's name is neither
@@ -867,7 +877,7 @@ mod registered {
         for service in [setup.name.clone(), format!("{}-jobs", setup.name), format!("{}-night", setup.name), format!("{}-other", setup.name)] {
             let _ = sc(&["stop", &service]);
             let _ = sc(&["delete", &service]);
-            let _ = powershell(setup, &format!(r"Get-CimInstance Win32_UserProfile | Where-Object LocalPath -eq $env:SystemRoot\ServiceProfiles\{service} | Remove-CimInstance"));
+            let _ = powershell(setup, &format!(r"Get-CimInstance Win32_UserProfile | Where-Object LocalPath -eq ($env:SystemRoot + '\ServiceProfiles\{service}') | Remove-CimInstance"));
         }
     }
 
