@@ -7,9 +7,12 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -862,6 +865,49 @@ def _admin_case(tmp_path: Path, case: str, report: dict | str | None, ended: int
         timeout=60,
     )
     return done.returncode, done.stdout
+
+
+@linux_only
+@pytest.mark.parametrize("kind", ["accounts", "local"])
+def test_the_disposable_primary_of_an_admin_case_starts(tmp_path: Path, kind: str) -> None:
+    """The primary the script writes is one the gate's own service starts from, with nothing missing."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": str(ROOT)}
+    helper = MACHINE.with_name("release_check_primary.py")
+    made = subprocess.run(
+        [sys.executable, str(helper), kind, str(tmp_path / "creds")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert made.returncode == 0, made.stderr
+    state = tmp_path / ".local" / "state" / "dreamference" / "model-gate"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    # As the machine script starts it: isolated, so only what was copied beside the service is there.
+    command = [sys.executable, "-I", str(state / "model_gate_service.py")]
+    command += ["--listen", f"127.0.0.1:{port}", "--upstream", "127.0.0.1:9", "--state", str(state)]
+    log = tmp_path / "gate.log"
+    with log.open("w") as out:
+        gate = subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT)
+    try:
+        info = None
+        deadline = time.monotonic() + 30
+        while info is None and gate.poll() is None and time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/ragon/v1/info", timeout=5
+                ) as r:
+                    info = json.load(r)
+            except OSError:
+                time.sleep(0.1)
+        assert info is not None, log.read_text()[-2000:]
+        assert info["accounts"] is (kind == "accounts")
+    finally:
+        gate.kill()
+        gate.wait()
 
 
 @linux_only
