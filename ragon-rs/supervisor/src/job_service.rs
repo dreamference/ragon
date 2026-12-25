@@ -160,6 +160,17 @@ pub fn refuse_all(jobs_dir: &Path, why: &str, stop: &AtomicBool, log: &dyn Fn(&s
     }
 }
 
+/// What [`remove`] did.
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Removal {
+    Absent,
+    /// It was ours, so it ran as the virtual account of its own name.
+    Removed,
+    /// Another program's service of that name stays; the text says so.
+    Foreign(String),
+}
+
 #[cfg(windows)]
 pub use windows::{ensure, hold, program, remove};
 
@@ -170,7 +181,7 @@ mod windows {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use super::{command_line, foreign, is_ours, missing, name, node_of, pause, refuse_queued, split_command_line};
+    use super::{Removal, command_line, foreign, is_ours, missing, name, node_of, pause, refuse_queued, split_command_line};
     use crate::jobs::Store;
     use crate::model_inbox::service_sid;
     use crate::windows_service as services;
@@ -249,16 +260,15 @@ mod windows {
     }
 
     /// Stops and removes the job service of `service`, whose program was `program` ([`program`]); not
-    /// there is no error. Another program's service of that name stays, and
-    /// the text says so.
+    /// there is no error. Another program's service of that name stays.
     ///
     /// # Errors
     /// It is still there.
-    pub fn remove(service: &str, program: &str) -> io::Result<Option<String>> {
+    pub fn remove(service: &str, program: &str) -> io::Result<Removal> {
         match installed(service, program) {
-            Ok(None) => Ok(None),
-            Ok(Some(_)) => services::uninstall(&name(service)).map(|()| None),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Some(e.to_string())),
+            Ok(None) => Ok(Removal::Absent),
+            Ok(Some(_)) => services::uninstall(&name(service)).map(|()| Removal::Removed),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Removal::Foreign(e.to_string())),
             Err(e) => Err(e),
         }
     }

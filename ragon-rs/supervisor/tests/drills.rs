@@ -746,6 +746,131 @@ mod registered {
         assert!(sc(&["delete", &other]).status.success());
     }
 
+    /// Every profile Windows lists: `SID path` in lower case.
+    fn profiles(setup: &Setup) -> Vec<String> {
+        let listed = powershell_ok(setup, "Get-CimInstance Win32_UserProfile | ForEach-Object { $_.SID + ' ' + $_.LocalPath }");
+        listed.lines().map(|line| line.trim().to_lowercase()).collect()
+    }
+
+    /// The line of [`profiles`] for the virtual account of `service`.
+    fn own_profile(service: &str) -> String {
+        let root = std::env::var("SystemRoot").unwrap();
+        format!(r"{} {root}\ServiceProfiles\{service}", ragon_supervisor::model_inbox::service_sid(service)).to_lowercase()
+    }
+
+    fn sc(args: &[&str]) -> Output {
+        Command::new("sc.exe").args(args).output().unwrap()
+    }
+
+    /// Another program's service with a virtual account. Its start fails (cmd.exe is no service), but
+    /// Windows has made the account's profile by then.
+    fn foreign_service(setup: &Setup, service: &str) {
+        let made = sc(&["create", service, "binPath=", r"C:\Windows\System32\cmd.exe /c exit", "obj=", &format!(r"NT SERVICE\{service}"), "start=", "demand"]);
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
+        let _ = sc(&["start", service]);
+        assert!(profiles(setup).contains(&own_profile(service)), "no profile to lose: {:?}", profiles(setup));
+    }
+
+    /// Takes the drill's services and profiles away.
+    fn clear(setup: &Setup) {
+        for service in [setup.name.clone(), format!("{}-jobs", setup.name), format!("{}-other", setup.name)] {
+            let _ = sc(&["stop", &service]);
+            let _ = sc(&["delete", &service]);
+            let sid = ragon_supervisor::model_inbox::service_sid(&service);
+            let _ = powershell(setup, &format!("Get-CimInstance Win32_UserProfile | Where-Object SID -eq '{sid}' | Remove-CimInstance"));
+        }
+    }
+
+    /// Tracker #2846: an uninstall that names another program's service changes nothing.
+    #[test]
+    #[ignore = "makes and removes a Windows service: needs an administrator"]
+    fn an_uninstall_refuses_another_programs_service_and_leaves_its_profile() {
+        let setup = Setup::new("foreign", clear);
+        foreign_service(&setup, &setup.name);
+        // What the uninstall takes from a node's service before it is stopped.
+        ragon_supervisor::counters::grant(&setup.name).unwrap();
+        let sid = ragon_supervisor::model_inbox::service_sid(&setup.name);
+        let member = || {
+            let script = "([ADSI]('WinNT://./' + (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-558').Translate([Security.Principal.NTAccount]).Value.Split('\\')[1] + ',group')).Invoke('Members') \
+                | ForEach-Object { (New-Object Security.Principal.SecurityIdentifier ($_.GetType().InvokeMember('objectSid', 'GetProperty', $null, $_, $null)), 0).Value }";
+            powershell_ok(&setup, script).contains(&sid)
+        };
+        assert!(member(), "the drill's own grant is not seen");
+        let before = profiles(&setup);
+        let out = setup.run("uninstall", false);
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        println!("foreign: exit {:?}: {said}", out.status.code());
+        assert_eq!(sc(&["query", &setup.name]).status.code(), Some(0), "the uninstall took another program's service: {said}");
+        assert_eq!(profiles(&setup), before, "{said}");
+        assert!(member(), "the uninstall took another service out of its group: {said}");
+        assert!(!out.status.success() && said.contains("was not made by"), "{said}");
+        ragon_supervisor::counters::revoke(&setup.name).unwrap();
+    }
+
+    /// Tracker #2365: the uninstall takes the profiles of its own two accounts and no other.
+    #[test]
+    #[ignore = "makes and removes a Windows service: needs an administrator"]
+    fn an_uninstall_takes_its_own_accounts_profiles_and_no_other() {
+        let setup = Setup::new("profile", clear);
+        let sibling = format!("{}-other", setup.name);
+        foreign_service(&setup, &sibling);
+        let jobs = ragon_supervisor::job_service::name(&setup.name);
+        let mut words = setup.words("install", true);
+        let engine_at = words.iter().position(|w| w == "--").unwrap();
+        words.splice(engine_at..engine_at, ["--jobs-dir".to_string(), setup.root.join("jobs").display().to_string()]);
+        let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
+        setup.ok("start", false);
+        wait_until(30, "both accounts' profiles", || {
+            let now = profiles(&setup);
+            [&setup.name, &jobs].iter().all(|service| now.contains(&own_profile(service)))
+        });
+        let before = profiles(&setup);
+
+        let said = setup.ok("uninstall", false);
+        println!("own: {said}");
+        let after = profiles(&setup);
+        for service in [&setup.name, &jobs] {
+            assert_eq!(sc(&["query", service]).status.code(), Some(1060), "{service} is still registered");
+            let folder = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("ServiceProfiles").join(service);
+            let line = own_profile(service);
+            println!("own: {} {}", if service == &jobs { "job account" } else { "node account" }, if after.contains(&line) { "STAYS" } else { "GONE" });
+            assert_eq!(folder.exists(), after.contains(&line), "the record and the folder disagree: {said}");
+            assert!(said.contains(&format!("{}{}", if folder.exists() { "account stays: " } else { "service account: " }, folder.display())), "{said}");
+        }
+        let kept = |list: &[String]| -> Vec<String> {
+            list.iter().filter(|line| **line != own_profile(&setup.name) && **line != own_profile(&jobs)).cloned().collect()
+        };
+        assert_eq!(kept(&after), kept(&before), "another account's profile changed: {said}");
+        assert!(after.contains(&own_profile(&sibling)) && setup.state().exists(), "{said}");
+    }
+
+    /// Tracker #2846: without the service, or with one under another account, a profile at the
+    /// service's folder is not known to be Ragon's.
+    #[test]
+    #[ignore = "makes and removes a Windows service: needs an administrator"]
+    fn an_uninstall_leaves_a_profile_that_was_not_its_services_own() {
+        let setup = Setup::new("keeps", clear);
+        foreign_service(&setup, &setup.name);
+        assert!(sc(&["delete", &setup.name]).status.success());
+        let before = profiles(&setup);
+
+        let said = setup.ok("uninstall", false);
+        println!("absent: {said}");
+        assert_eq!(profiles(&setup), before, "not installed: {said}");
+        assert!(said.contains("stays") && !said.contains("removed the profile"), "{said}");
+
+        let mut words = setup.words("install", true);
+        words.splice(2..2, ["--account".to_string(), "LocalSystem".to_string()]);
+        let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
+        let said = setup.ok("uninstall", false);
+        println!("other account: {said}");
+        assert_eq!(sc(&["query", &setup.name]).status.code(), Some(1060), "the service is still registered");
+        assert_eq!(profiles(&setup), before, "another account: {said}");
+        assert!(said.contains("LocalSystem") && !said.contains("removed the profile"), "{said}");
+    }
+
     /// Tracker #287: the supervisor started by the Task Scheduler.
     #[test]
     #[ignore = "makes and removes a scheduled task: needs an administrator"]
