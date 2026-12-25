@@ -16,6 +16,7 @@ path = "src/lib.rs"
 anyhow = { workspace = true }
 codex-exec-server = { workspace = true }
 codex-utils-path-uri = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 unicode-normalization = "0.1.25"
 
 [dev-dependencies]
