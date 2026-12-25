@@ -5877,7 +5877,7 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     async fn a_primary_is_reached_at_its_door_while_its_model_port_is_closed() {
-        const CASES: [&str; 18] = ["remembered", "replaced", "unattended", "found", "found-forged", "found-other-id", "found-open", "benchmark", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted", "both-open", "both-impostor"];
+        const CASES: [&str; 20] = ["remembered", "replaced", "reinstalled", "reinstalled-open", "unattended", "found", "found-forged", "found-other-id", "found-open", "benchmark", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted", "both-open", "both-impostor"];
         const DOOR: &str = "https://fixture.local";
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
@@ -6131,6 +6131,33 @@ mod tests {
                 assert_eq!(replaced.former.as_deref(), Some("former-id"));
                 assert!(!pin.exists() && !at_door.exists(), "nothing is remembered of it");
                 assert_eq!(crate::auth::pin::trusted_at(&home, "fixture.local").unwrap().as_deref(), Some("former-id"));
+            }
+            // Tracker #2424: found by a browse once, and set up again since, with an id and a certificate of its own.
+            "reinstalled" | "reinstalled-open" => {
+                let former = Node { node: "former-id".into(), ..node.clone() };
+                let found = Fixed::new(vec![Advert { state: spark1().state, ..advert }]);
+                let look = async |node: &Node| search(&Inputs { remembered: Some(node.clone()), ..Inputs::default() }, &found, true).await;
+                let listed = |refused: &anyhow::Error| refused.to_string().contains("is not on this network, and another is:");
+                let never_paired = look(&former).await.unwrap_err();
+                assert!(listed(&never_paired) && !pin.exists(), "{never_paired}");
+                let theirs = std::fs::read_to_string(home.join("stranger.pem")).unwrap();
+                crate::auth::pin::meet(&home, "fixture.local", "former-id", &theirs).unwrap();
+                let elsewhere = look(&Node { name: "other".into(), address: "192.0.2.9".into(), ..former.clone() }).await.unwrap_err();
+                assert!(listed(&elsewhere), "{elsewhere}");
+                // It has its address still, or its name.
+                for known in [Node { name: "other".into(), ..former.clone() }, Node { address: "192.0.2.9".into(), ..former.clone() }] {
+                    let refused = look(&known).await.unwrap_err();
+                    let replaced = refused.downcast_ref::<crate::auth::pin::Replaced>().unwrap_or_else(|| panic!("{refused}"));
+                    assert_eq!((replaced.former.as_deref(), replaced.node_id.as_str()), (Some("former-id"), "fixture-id"));
+                    assert!(!pin.exists() && !at_door.exists(), "nothing is remembered of it before a yes");
+                    write_node_file(&home.join(locator::NODE_FILE), &known).unwrap();
+                }
+                let refused = look(&former).await.unwrap_err();
+                let replaced = refused.downcast_ref::<crate::auth::pin::Replaced>().unwrap();
+                replaced.trust(&home).unwrap();
+                follow_replaced(&home, "former-id", &replaced.node_id, &replaced.node_name).unwrap();
+                let now = locator::remembered_at(&home.join(locator::NODE_FILE)).unwrap();
+                assert!(look(&now).await.unwrap().starts_with(DOOR), "a yes is asked for once");
             }
             _ => {
                 hold("machine.pem");

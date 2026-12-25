@@ -190,7 +190,8 @@ def fixture(case, command, directory):
         for held in (closed, no_door):
             held.bind(("127.0.0.1", 0))
         door_port = no_door.getsockname()[1] if case == "no-door" else serve(door, behind, at_door, asked_of_former, closes=True, others=others)
-        is_open = case in ("open-again", "door-off", "both-open", "both-impostor", "found-open", "former", "another")
+        is_open = case in ("open-again", "door-off", "both-open", "both-impostor", "found-open", "former", "another",
+                            "reinstalled-open")
         # A primary may show the cluster's certificate at its model port too.
         shows = (door, answers("cluster.pem")) if case == "former" else (model, answers("machine.pem"))
         port = serve(*shows, at_port, asked_of_former, others=answers("another-machine.pem")) if is_open else closed.getsockname()[1]
