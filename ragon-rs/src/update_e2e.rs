@@ -426,7 +426,7 @@ fn update_in_between(bin: &Path, signer: &SigningKey, tag: &'static str) {
 #[test]
 fn an_older_update_that_finishes_last_leaves_version_at_the_newer_release() {
     let key = SigningKey::from_bytes(&[7; 32]);
-    let (root, bin) = installed_old();
+    let (root, bin) = installed_by_install_sh();
     let version_file = root.path().join("VERSION");
     std::fs::write(&version_file, format!("v{OLD}\n")).unwrap();
     update_in_between(&bin, &key, "v0.9.12");
@@ -439,7 +439,7 @@ fn an_older_update_that_finishes_last_leaves_version_at_the_newer_release() {
 #[test]
 fn an_update_with_nothing_due_leaves_version_to_a_newer_release_that_got_in_first() {
     let key = SigningKey::from_bytes(&[7; 32]);
-    let (root, bin) = installed_old();
+    let (root, bin) = installed_by_install_sh();
     let version_file = root.path().join("VERSION");
     std::fs::write(&version_file, "v0.0.1\n").unwrap();
     update_in_between(&bin, &key, "v0.9.11");
