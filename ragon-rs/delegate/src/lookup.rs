@@ -389,6 +389,11 @@ mod tests {
         assert!(execute(&req(&dir, "def", ""), &fake).is_err());
         assert!(execute(&req(&dir, "outline", "/etc/passwd"), &fake).is_err());
         assert!(execute(&req(&dir, "outline", "../x.rs"), &fake).is_err());
+        // Windows has more ways to leave the folder: a root without a drive, and a drive without a root.
+        #[cfg(windows)]
+        for path in [r"\etc\passwd", r"C:\x.rs", "C:x.rs", r"\\host\share\x.rs"] {
+            assert!(execute(&req(&dir, "outline", path), &fake).is_err(), "{path}");
+        }
         let mut r = req(&dir, "def", "x");
         r.scope = Some("../..".into());
         assert!(execute(&r, &fake).is_err());
