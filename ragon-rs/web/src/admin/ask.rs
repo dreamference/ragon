@@ -1690,8 +1690,15 @@ pub(crate) fn page_context(question: &Question) -> String {
         Some(row) if secret_shaped(&row.id) => format!("{} (id withheld)", row.kind),
         Some(row) => format!("{} {:?}", row.kind, cut(&row.id, ROW_ID_MAX * 4)),
     };
+    // Said outright: left to compare two ids, the model took a selected paired node for the primary.
+    let listed = question.fleet.iter().find(|node| node.id == question.node);
+    let target = match (listed, question.fleet.iter().find(|node| node.primary)) {
+        (Some(node), _) if node.primary => " (the primary)".to_string(),
+        (Some(_), Some(primary)) => format!(" (a paired node, not the primary; the primary is {})", primary.id),
+        _ => String::new(),
+    };
     let mut context = format!(
-        "CURRENT PAGE: {}\nSELECTED CONTROL: {}\nSELECTED ROW: {row}\nPENDING REVIEW: {}\nTARGET NODE: {}\nFLEET:\n",
+        "CURRENT PAGE: {}\nSELECTED CONTROL: {}\nSELECTED ROW: {row}\nPENDING REVIEW: {}\nTARGET NODE: {}{target}\nFLEET:\n",
         question.page,
         question.control.as_deref().unwrap_or("none"),
         question.pending.as_ref().map_or_else(|| "none".to_string(), |review| format!("{} on {}, waiting for its confirm button", review.action, review.node)),
@@ -3112,7 +3119,7 @@ mod tests {
         q.node = "node-2".into();
         let prompt = messages(reference(), &q, &[]);
         let system = prompt[0]["content"].as_str().unwrap();
-        assert!(asked_with(&prompt).contains("TARGET NODE: node-2\n"));
+        assert!(asked_with(&prompt).contains("TARGET NODE: node-2 (a paired node, not the primary; the primary is node-1)\n"));
         for part in ["(primary) marks the local node", "A non-primary TARGET NODE is a paired node",
                      "propose node.remove on the primary", "the paired node's TARGET NODE id", "typed name and step-up"] {
             assert!(system.contains(part), "{part}");
@@ -5089,7 +5096,7 @@ mod tests {
         let prompt = data(&q);
         assert!(prompt.contains("SELECTED ROW: userKey (id withheld)\n") && !prompt.contains("sk-abc"), "{prompt}");
         // The row never becomes the target: the target node stays the one in view.
-        assert!(prompt.contains("TARGET NODE: node-1\n"), "{prompt}");
+        assert!(prompt.contains("TARGET NODE: node-1 (the primary)\n"), "{prompt}");
     }
 
     #[test]

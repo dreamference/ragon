@@ -1321,6 +1321,25 @@ mod tests {
         assert_eq!(bytes(&third[..3]), bytes(&second[..3]));
     }
 
+    /// Conformance rows 49 and 81: with the page data in the last message the model read the bare id of a selected
+    /// paired node as the primary's and said so. The node knows which one it is, so the data says it.
+    #[tokio::test]
+    async fn the_page_data_says_whether_the_target_node_is_the_primary() {
+        let line = |sent: &[Value]| content(sent.last().unwrap()).lines().find(|line| line.starts_with("TARGET NODE: ")).unwrap().to_string();
+        let mut asked = question("nodes", "Which node is this?");
+        assert_eq!(line(&request_for(&asked, &[]).await), "TARGET NODE: node-a (the primary)");
+        asked.node = "node-b".into();
+        // A name cannot speak for the node: the line holds ids only.
+        asked.fleet[1].name = "alpha (primary)".into();
+        assert_eq!(line(&request_for(&asked, &[]).await), "TARGET NODE: node-b (a paired node, not the primary; the primary is node-a)");
+        // No primary known, or a node the fleet does not list: nothing is claimed.
+        asked.fleet[0].primary = false;
+        assert_eq!(line(&request_for(&asked, &[]).await), "TARGET NODE: node-b");
+        asked.fleet[0].primary = true;
+        asked.fleet.truncate(1);
+        assert_eq!(line(&request_for(&asked, &[]).await), "TARGET NODE: node-b");
+    }
+
     #[tokio::test]
     async fn the_retry_and_the_verdict_send_the_first_request_again_unchanged() {
         let history = [("Show the dashboard.".to_string(), "Here it is.".to_string())];
