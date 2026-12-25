@@ -35,8 +35,8 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     assert "advise::register(&codex_home" in launcher
     assert 'value("RAGON_ADVISOR_LEVEL", "level")' in launcher and "0 if failures >= 3" in gate
     assert "session_advisor(&env, &recorded)" in launcher  # the recorded setup decides
-    assert 'git_diff(cwd, "HEAD")' in ask and 'let mut args = vec!["diff"];' in ask
-    assert "ragon_safegit::command(cwd, &args)" in ask
+    assert 'git_diff(cwd, "HEAD", env.deadline)' in ask and 'let mut args = vec!["diff"];' in ask
+    assert "ragon_safegit::read_by(cwd, &args, " in ask
 
     assert "This release cannot set the advisor up yet" in page
     assert "ragon-admin advisor setup --half" not in page
