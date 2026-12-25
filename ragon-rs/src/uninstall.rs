@@ -36,8 +36,8 @@
 //! `install.ps1 -Role node -Uninstall`'s (a service, accounts and ACLs: an elevated shell); the
 //! command prints that line. A Mac node is src/uninstall_mac.rs's.
 //!
-//! `~/.ragon` (`CODEX_HOME`: sessions, settings, the remembered node) stays unless `--purge`; on Linux
-//! and macOS another folder that `CODEX_HOME` names stays always.
+//! `~/.ragon` (`CODEX_HOME`: sessions, settings, the remembered node) stays unless `--purge`;
+//! another folder that `CODEX_HOME` names stays always, and so does a `~/.ragon` that is a link.
 //! The pure parts (rule names, PATH editing, which files are the release's, the scripts) are
 //! tested on every platform; only the registry and the spawning are Windows code.
 
@@ -272,10 +272,59 @@ pub fn elevation_script(command: &str) -> String {
     )
 }
 
-/// Whether `--purge` may remove this `CODEX_HOME`: only `~/.ragon` itself is Ragon's alone. A folder
-/// that the variable names, or that a link leads to, may be Codex's own, or shared (tracker #1722).
+/// Whether two paths lead to one folder, as the system resolves them: letter case, slashes, a trailing
+/// separator, a `\\?\` prefix and short names are its business. A path it cannot resolve is no proof.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Whether the last name of `path` is itself a link (on Windows a junction too). With a trailing separator
+/// the system would look at what the link leads to, so that goes first.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path.components().collect::<PathBuf>()).is_ok_and(|meta| meta.is_symlink())
+}
+
+/// Whether `path` itself is a folder: no link to one, and no file.
+fn is_real_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// Whether `--purge` may remove this `CODEX_HOME`: only `~/.ragon` itself, a real folder, is Ragon's alone. A
+/// folder that the variable names, or that a link leads to, may be Codex's own, or shared (tracker #1722).
 pub fn is_ragons_home(home: Option<&Path>, codex_home: &Path) -> bool {
-    home.is_some_and(|home| codex_home == home.join(".ragon")) && !codex_home.is_symlink()
+    home.map(|home| home.join(".ragon")).is_some_and(|own| is_real_folder(&own) && !is_link(codex_home) && same_folder(&own, codex_home))
+}
+
+/// What `--purge` removes of `CODEX_HOME` and `~/.ragon`, and the `Kept:` lines for what stays: each folder
+/// that is there is named once, however the variable spells it.
+pub fn purge_choice(home: Option<&Path>, codex_home: Option<&Path>, purge: bool) -> (Option<PathBuf>, Vec<String>) {
+    let own = home.map(|home| home.join(".ragon"));
+    let ours = codex_home.is_some_and(|dir| is_ragons_home(home, dir));
+    if let Some(own) = own.as_ref().filter(|_| ours) {
+        return if purge { (Some(own.clone()), Vec::new()) } else { (None, vec![format!("Kept: {} (sessions, settings; --purge removes it).", own.display())]) };
+    }
+    let mut lines = Vec::new();
+    // A path that cannot be looked at is named: only one that is not there leaves nothing to keep.
+    let there = |path: &Path| !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    let own = own.filter(|own| there(own));
+    // The two are one folder, or one name: said once, under the name it has in the home folder.
+    let one = codex_home.zip(own.as_deref()).is_some_and(|(dir, own)| dir == own || same_folder(dir, own));
+    if let Some(dir) = codex_home.filter(|dir| !one && there(dir)) {
+        lines.push(format!("Kept: {} (it may not be Ragon's alone: --purge removes only ~/.ragon, when that is a real folder and CODEX_HOME names no other).", dir.display()));
+    }
+    if let Some(own) = own.filter(|_| purge || one) {
+        let why = if is_link(&own) {
+            "a link, which --purge does not follow; look where it leads, and remove by hand what is yours"
+        } else if !is_real_folder(&own) {
+            "not a folder, so not what Ragon made; look at it, and remove it by hand if it is yours"
+        } else if one {
+            "CODEX_HOME reaches it through a link, so --purge does not remove it; remove it by hand if it is yours"
+        } else {
+            "--purge did not remove it: CODEX_HOME names another folder; remove it by hand if it is yours"
+        };
+        lines.push(format!("Kept: {} ({why}).", own.display()));
+    }
+    (None, lines)
 }
 
 /// The PowerShell a detached process runs once `pid` (this `ragon`) has exited: it removes the
@@ -490,7 +539,7 @@ fn uninstall_mac_node(mac: &mac::Mac, args: &[String], options: &Options, exe: &
     let client = (!nodes_own).then(|| {
         let mut lines: Vec<String> =
             platform::client_files(home.as_deref(), bin).iter().map(|file| format!("{} (this user's client)", file.display())).collect();
-        if let Some(settings) = codex_home.as_deref().filter(|dir| options.purge && platform::is_ragons_home(home.as_deref(), dir)) {
+        if let Some(settings) = codex_home.as_deref().filter(|dir| options.purge && is_ragons_home(home.as_deref(), dir)) {
             lines.push(format!("{} (--purge: sessions, settings, the remembered node)", settings.display()));
         }
         lines.join("\n")
@@ -653,12 +702,6 @@ mod platform {
         (!ours).then(|| {
             format!("{} was not made by install.sh, as far as its files show (it has no install record); remove this ragon with what installed it, or by hand", bin.display())
         })
-    }
-
-    /// Whether `--purge` may remove this `CODEX_HOME`: only `~/.ragon` is Ragon's alone. A folder that
-    /// the variable names may be Codex's own, or shared.
-    pub fn is_ragons_home(home: Option<&Path>, codex_home: &Path) -> bool {
-        home.is_some_and(|home| codex_home == home.join(".ragon"))
     }
 
     /// What of a client is install.sh's, and what has a name of a release's but is not.
@@ -976,14 +1019,12 @@ mod platform {
             None => {}
         }
         let stale_record = record.and_then(|(file, app)| app.is_none().then_some(file));
-        let purged = codex_home.filter(|dir| options.purge && is_ragons_home(home, dir));
-        match (options.purge, codex_home) {
-            (true, Some(dir)) if purged.is_none() => {
-                println!("Kept: {} (CODEX_HOME names it, so it may not be Ragon's alone; --purge removes ~/.ragon only).", dir.display());
-            }
-            (true, Some(home)) => plan.push(format!("{} (--purge: sessions, settings, the remembered node)", home.display())),
-            (false, Some(home)) => println!("Kept: {} (sessions, settings; --purge removes it).", home.display()),
-            _ => {}
+        let (purged, kept_homes) = purge_choice(home, codex_home, options.purge);
+        for line in &kept_homes {
+            println!("{line}");
+        }
+        if let Some(dir) = &purged {
+            plan.push(format!("{} (--purge: sessions, settings, the remembered node)", dir.display()));
         }
         // The primaries' CAs the installer put in the system store (A11; Linux only, macOS keeps
         // them elsewhere): named in the plan, since the store changes and sudo asks. The hand-made
@@ -1124,11 +1165,13 @@ mod platform {
                 let _ = std::fs::remove_dir(home.join(relative));
             }
         }
-        if let Some(home) = purged
-            && home.exists()
-            && let Err(error) = std::fs::remove_dir_all(home)
-        {
-            left.push(format!("{}: {error}", home.display()));
+        if let Some(dir) = purged.filter(|dir| std::fs::symlink_metadata(dir).is_ok()) {
+            // Looked at again: the steps above take time, and a link now would lead to somebody else's files.
+            if !is_real_folder(&dir) {
+                left.push(format!("{}: no longer the folder it was; look at it, and remove it by hand if it is yours", dir.display()));
+            } else if let Err(error) = std::fs::remove_dir_all(&dir) {
+                left.push(format!("{}: {error}", dir.display()));
+            }
         }
         let kept: Vec<_> = client.kept.iter().map(|(path, _)| path.clone()).collect();
         if let Some(line) = by_hand("rm -f", &kept).filter(|_| left.is_empty()) {
@@ -1231,8 +1274,6 @@ mod platform {
     pub fn run(options: &Options, exe: &Path, bin: &Path, codex_home: Option<&Path>) -> i32 {
         let files = release_files(".exe");
         let present = release_files_in(bin, &files);
-        let own_home = codex_home.filter(|dir| is_ragons_home(ragon_node_locator::home_dir().as_deref(), dir));
-        let purge = own_home.filter(|_| options.purge);
         let app = app_dir();
         let app_installed = app.as_ref().is_some_and(|dir| dir.join("Ragon.exe").is_file());
         // The app's rules go only with the app; while it is installed it still listens.
@@ -1258,13 +1299,12 @@ mod platform {
         }
         let mirror = mirror_files(bin);
         plan.extend(mirror.iter().map(|file| file.display().to_string()));
-        match (options.purge, codex_home) {
-            (_, Some(dir)) if own_home.is_none() => {
-                println!("Kept: {} (it may not be Ragon's alone: --purge removes only ~/.ragon, when that is a real folder and CODEX_HOME names no other).", dir.display());
-            }
-            (true, Some(home)) => plan.push(format!("{} (--purge: sessions, settings, the remembered node)", home.display())),
-            (false, Some(home)) => println!("Kept: {} (sessions, settings; --purge removes it).", home.display()),
-            _ => {}
+        let (purge, kept_homes) = purge_choice(ragon_node_locator::home_dir().as_deref(), codex_home, options.purge);
+        for line in &kept_homes {
+            println!("{line}");
+        }
+        if let Some(dir) = &purge {
+            plan.push(format!("{} (--purge: sessions, settings, the remembered node)", dir.display()));
         }
         if app_installed {
             println!("Kept: the desktop app and its firewall rules (remove it in Settings > Apps > Installed apps).");
@@ -1318,7 +1358,7 @@ mod platform {
         let remaining = release_files_in(bin, &files);
         let log = std::env::temp_dir().join("ragon-uninstall-left.txt");
         let _ = std::fs::remove_file(&log);
-        let script = cleanup_script(std::process::id(), bin, &remaining, parent.as_deref(), purge, &log);
+        let script = cleanup_script(std::process::id(), bin, &remaining, parent.as_deref(), purge.as_deref(), &log);
         let spawn = |flags: u32| {
             std::process::Command::new("powershell.exe")
                 .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(&script)])
@@ -1334,7 +1374,7 @@ mod platform {
             Ok(_) => println!(
                 "The rest of {}{} is removed as soon as this command exits; anything that could not be is listed in {}.",
                 bin.display(),
-                purge.map(|home| format!(" and {}", home.display())).unwrap_or_default(),
+                purge.as_ref().map(|home| format!(" and {}", home.display())).unwrap_or_default(),
                 log.display()
             ),
             Err(error) => left.push(format!("{} (could not start the removal: {error}); delete it once ragon has exited", bin.display())),
@@ -1691,16 +1731,115 @@ mod tests {
         }
     }
 
+    /// A link to a folder: a junction on Windows, which needs no right that a user may lack.
+    fn link_folder(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).status().unwrap().success());
+    }
+
+    /// An empty home folder of this test.
+    fn purge_home(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("ragon-purge-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    /// #2328: with `--purge` a `CODEX_HOME` elsewhere leaves `~/.ragon` standing, and both are named.
+    #[test]
+    fn a_ragon_folder_that_purge_keeps_is_named() {
+        let home = purge_home("kept");
+        let (own, other) = (home.join(".ragon"), home.join("elsewhere"));
+        // Nothing is there: nothing is kept.
+        assert_eq!(purge_choice(Some(&home), Some(&own), true), (None, vec![]));
+        assert_eq!(purge_choice(Some(&home), None, true), (None, vec![]));
+        for dir in [&own, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let (gone, lines) = purge_choice(Some(&home), Some(&other), true);
+        assert_eq!((gone, lines.len()), (None, 2), "{lines:?}");
+        for dir in [&own, &other] {
+            assert!(lines.iter().any(|line| line.starts_with(&format!("Kept: {} (", dir.display()))), "{lines:?}");
+        }
+        assert_eq!(purge_choice(Some(&home), Some(&own), true), (Some(own.clone()), vec![]));
+        let (gone, lines) = purge_choice(Some(&home), Some(&own), false);
+        assert_eq!((gone, lines.len()), (None, 1), "{lines:?}");
+        assert!(lines[0].ends_with("(sessions, settings; --purge removes it)."), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #2328: another spelling of `~/.ragon` is the same folder, and is not named beside it.
+    #[test]
+    fn another_spelling_of_the_ragon_folder_is_the_same_folder() {
+        let home = purge_home("spelling");
+        let own = home.join(".ragon");
+        std::fs::create_dir_all(own.join("sessions")).unwrap();
+        let text = own.to_str().unwrap();
+        let mut spellings = vec![format!("{text}{}", std::path::MAIN_SEPARATOR), format!("{text}/sessions/..")];
+        if cfg!(windows) {
+            spellings.extend([text.replace('\\', "/"), home.join(".RAGON").to_str().unwrap().to_string(), format!(r"\\?\{text}"), format!(r"\\?\{text}\")]);
+        }
+        for spelling in spellings {
+            assert_eq!(purge_choice(Some(&home), Some(Path::new(&spelling)), true), (Some(own.clone()), vec![]), "{spelling}");
+            assert!(is_ragons_home(Some(&home), Path::new(&spelling)), "{spelling}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #2328: two folders whose names differ by case only are two where the system says so.
+    #[test]
+    fn two_folders_that_differ_by_case_are_two() {
+        let home = purge_home("case");
+        // Windows does this for one folder at a time, and not on every machine.
+        #[cfg(windows)]
+        if !std::process::Command::new("fsutil").args(["file", "setCaseSensitiveInfo"]).arg(&home).arg("enable").status().is_ok_and(|status| status.success()) {
+            println!("SKIPPED: this Windows makes no case-sensitive folder");
+            return;
+        }
+        let (own, shouted) = (home.join(".ragon"), home.join(".RAGON"));
+        for dir in [&own, &shouted] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        if std::fs::read_dir(&home).unwrap().count() == 1 {
+            assert!(cfg!(target_os = "macos"), "a Mac's disk may take both names for one folder");
+            return;
+        }
+        assert!(!is_ragons_home(Some(&home), &shouted));
+        let (gone, lines) = purge_choice(Some(&home), Some(&shouted), true);
+        assert_eq!((gone, lines.len()), (None, 2), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #2328: the Kelvin sign is a `k` to a lower-cased string, and another letter to Windows.
+    #[test]
+    fn two_homes_that_only_lower_case_alike_are_two() {
+        let base = purge_home("kelvin");
+        let (home, other) = (base.join("k"), base.join("\u{212A}"));
+        for dir in [&home, &other] {
+            std::fs::create_dir_all(dir.join(".ragon")).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), if cfg!(target_os = "macos") { 1 } else { 2 });
+        assert_eq!(is_ragons_home(Some(&home), &other.join(".ragon")), cfg!(target_os = "macos"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Tracker #1722: `--purge` on Windows removed whatever folder `CODEX_HOME` named.
     #[test]
     fn only_the_ragon_folder_of_this_home_is_ragons_to_purge() {
-        let home = std::env::temp_dir().join(format!("ragon-purge-home-{}", std::process::id()));
+        let home = purge_home("home");
         let own = home.join(".ragon");
+        let others = [home.join(".codex"), home.clone(), own.join("sessions"), home.join("elsewhere").join(".ragon")];
+        for dir in others.iter().chain([&own]) {
+            std::fs::create_dir_all(dir).unwrap();
+        }
         assert!(is_ragons_home(Some(&home), &own));
-        for other in [home.join(".codex"), home.clone(), own.join("sessions"), home.join("elsewhere").join(".ragon"), PathBuf::from(".ragon")] {
-            assert!(!is_ragons_home(Some(&home), &other), "{} is not Ragon's alone", other.display());
+        for other in others.iter().map(PathBuf::as_path).chain([Path::new(".ragon")]) {
+            assert!(!is_ragons_home(Some(&home), other), "{} is not Ragon's alone", other.display());
         }
         assert!(!is_ragons_home(None, &own), "without a home folder nothing shows whose it is");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// #2568: a file of a person's in the install folder keeps the folder, not `bin` and its update lock,
@@ -1720,16 +1859,38 @@ mod tests {
     }
 
     /// `~/.ragon` that is a link to Codex's folder: what it leads to is not Ragon's.
-    #[cfg(unix)]
+    /// Also with a separator after it, where the system answers for the folder behind the link (#2723).
     #[test]
     fn a_ragon_folder_that_is_a_link_is_not_purged() {
-        let home = std::env::temp_dir().join(format!("ragon-purge-link-{}", std::process::id()));
+        let home = purge_home("link");
+        let (own, codex) = (home.join(".ragon"), home.join(".codex"));
+        std::fs::create_dir_all(&codex).unwrap();
+        link_folder(&codex, &own);
+        let slashed = PathBuf::from(format!("{}{}", own.display(), std::path::MAIN_SEPARATOR));
+        for named in [&own, &slashed, &codex] {
+            assert!(!is_ragons_home(Some(&home), named), "{}: the link leads to Codex's folder", named.display());
+            // One folder: one line, and it names the link.
+            let (gone, lines) = purge_choice(Some(&home), Some(named), true);
+            assert_eq!((gone, lines.len()), (None, 1), "{}: {lines:?}", named.display());
+            assert!(lines[0].starts_with(&format!("Kept: {} (a link", own.display())), "{lines:?}");
+        }
         let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(home.join(".codex")).unwrap();
-        std::os::unix::fs::symlink(home.join(".codex"), home.join(".ragon")).unwrap();
-        let ours = is_ragons_home(Some(&home), &home.join(".ragon"));
+    }
+
+    /// A `CODEX_HOME` that is itself a link to `~/.ragon` is somebody's own arrangement: it stays, named once.
+    #[test]
+    fn a_codex_home_that_is_a_link_to_the_ragon_folder_is_kept() {
+        let home = purge_home("link-to");
+        let (own, codex) = (home.join(".ragon"), home.join(".codex"));
+        std::fs::create_dir_all(&own).unwrap();
+        link_folder(&own, &codex);
+        for named in [codex.clone(), PathBuf::from(format!("{}{}", codex.display(), std::path::MAIN_SEPARATOR))] {
+            assert!(!is_ragons_home(Some(&home), &named), "{}", named.display());
+            let (gone, lines) = purge_choice(Some(&home), Some(&named), true);
+            assert_eq!((gone, lines.len()), (None, 1), "{lines:?}");
+            assert!(lines[0].starts_with(&format!("Kept: {} (", own.display())), "{lines:?}");
+        }
         let _ = std::fs::remove_dir_all(&home);
-        assert!(!ours, "the link leads to Codex's folder");
     }
 
     #[test]
@@ -2150,6 +2311,28 @@ mod tests {
             let kept: &[&str] = if purge { &[] } else { &[".ragon/config.toml", ".ragon/sessions/one.jsonl"] };
             assert_eq!(tree(&home), kept, "purge: {purge}");
             assert_eq!(home.join(".ragon").exists(), !purge);
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    /// #2723: the whole uninstall leaves a linked `~/.ragon` and what is behind it, however it is written.
+    #[cfg(unix)]
+    #[test]
+    fn purge_leaves_a_linked_ragon_home_and_what_it_leads_to() {
+        if this_machine_trusts_a_primary() {
+            return;
+        }
+        for (name, end) in [("plain", ""), ("separator", "/")] {
+            let (home, bin) = client_home(&format!("purge-link-{name}"));
+            let (own, codex) = (home.join(".ragon"), home.join(".codex"));
+            std::fs::rename(&own, &codex).unwrap();
+            link_folder(&codex, &own);
+            let options = Options { purge: true, yes: true, ..Options::default() };
+            let named = PathBuf::from(format!("{}{end}", own.display()));
+            assert_eq!(run_at(Some(&home), &options, &bin, Some(&named)), 0, "{name}");
+            assert!(!bin.join("ragon").exists(), "{name}: the client goes");
+            assert_eq!(std::fs::read_to_string(codex.join("sessions/one.jsonl")).ok().as_deref(), Some("{}"), "{name}");
+            assert!(own.is_symlink(), "{name}: the link stays");
             let _ = std::fs::remove_dir_all(&home);
         }
     }
