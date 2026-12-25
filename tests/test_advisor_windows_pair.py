@@ -8,6 +8,7 @@ import pytest
 
 from dreamference.advisor.packed_advisor_source import PackedAdvisorSource
 from dreamference.advisor.store import ModelStore
+from dreamference.advisor.windows_pair_box import WindowsPairBox
 from dreamference.advisor.windows_pair_loader import WindowsPairLoader
 from dreamference.advisor.windows_pair_plan import MIN_MARGIN, WindowsPairPlan
 from dreamference.advisor.windows_pair_storage import WindowsPairStorage
@@ -24,6 +25,23 @@ BIAS = f"{PREFIX}24.self_attn.dt_bias"
 NORM = "model.language_model.norm.weight"
 HEAD = "lm_head.weight"
 ROW_SCALE = ".ragon_row_scale"
+# The engine's tests read the same table: a case is its verdict and its exact words for both sides.
+MEMORY = json.loads(
+    (Path(__file__).parent / "fixtures/advisor/windows_pair_memory.json").read_text(
+        encoding="utf-8"
+    )
+)
+READINGS = ("dedicated", "in_use", "host", "commit", "process_commit", "page_file")
+# A box with room for either half, as options; a later option replaces an earlier one.
+ROOMY = {
+    "--dedicated-mib": 98304,
+    "--in-use-mib": 0,
+    "--host-mib": 24613,
+    "--commit-mib": 131072,
+    "--process-commit-mib": 131072,
+    "--page-file-mib": 98304,
+}
+PLAN = ["plan", *(str(word) for name, mib in ROOMY.items() for word in (name, mib, mib))]
 E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 
 
@@ -35,22 +53,24 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str = "true")
 
 
 @pytest.mark.parametrize("value", ["", "false", '"true"'])
-def test_windows_pack_requires_boolean_opt_in(tmp_path, monkeypatch, capsys, value):
+@pytest.mark.parametrize("command", ["pack", "plan"])
+def test_windows_tools_require_boolean_opt_in(tmp_path, monkeypatch, capsys, command, value):
     config(tmp_path, monkeypatch, value)
     destination = tmp_path / "output"
-    assert AdvisorWindowsWeights.run(["pack", str(tmp_path), str(destination)]) == 2
+    options = PLAN if command == "plan" else ["pack", str(tmp_path), str(destination)]
+    assert AdvisorWindowsWeights.run(options) == 2
     assert "advisor_windows_pair" in capsys.readouterr().out
     assert not destination.exists()
 
 
 def test_windows_plan_fits_both_halves(tmp_path, monkeypatch, capsys):
     config(tmp_path, monkeypatch)
-    assert AdvisorWindowsWeights.run(["plan"]) == 0
+    assert AdvisorWindowsWeights.run(PLAN) == 0
     message = capsys.readouterr().out
     assert "weights 88671735808 B + cache 508638720 B + scratch 244320768 B" in message
     assert "weights 88188108800 B + cache 428354816 B + scratch 244320768 B" in message
-    assert "83.924 of 84.000 GiB; margin +81750016 B" in message
-    assert "83.399 of 84.000 GiB; margin +645041408 B" in message
+    assert "83.674 of 84.000 GiB; margin +350185472 B" in message
+    assert "83.149 of 84.000 GiB; margin +913476864 B" in message
     assert "does not fit" not in message
 
 
@@ -83,9 +103,9 @@ def test_windows_plan_counts_what_the_loader_holds():
 def test_windows_plan_refuses_8_bit_everywhere(tmp_path, monkeypatch, capsys):
     config(tmp_path, monkeypatch)
     monkeypatch.setattr(WindowsPairStorage, "four_bit", staticmethod(lambda _name: False))
-    assert AdvisorWindowsWeights.run(["plan"]) == 1
+    assert AdvisorWindowsWeights.run(PLAN) == 1
     message = capsys.readouterr().out
-    assert "margin -1564313600 B" in message and "margin -825651968 B" in message
+    assert "margin -1295878144 B" in message and "margin -557216512 B" in message
     assert message.count("does not fit") == 2
 
 
@@ -101,6 +121,28 @@ def test_windows_plan_holds_one_session_per_box():
     assert WindowsPairPlan(back.first, back.last, sessions=4).margin() < 0
 
 
+def test_windows_plan_holds_the_bytes_the_engine_plans():
+    assert [stage.peak for stage in WindowsPairPlan.pair()] == MEMORY["planned_bytes"]
+
+
+@pytest.mark.parametrize("case", MEMORY["cases"], ids=lambda case: case["name"])
+def test_windows_plan_answers_as_the_engine(tmp_path, monkeypatch, capsys, case):
+    config(tmp_path, monkeypatch)
+    # The other box has room for either half, so the exit code is this one's verdict.
+    options = []
+    for name in READINGS:
+        option, value = f"--{name.replace('_', '-')}-mib", case[f"{name}_mib"]
+        pair = [str(ROOMY[option])] * 2
+        pair[case["stage"]] = "unknown" if value is None else str(value)
+        options += [option, *pair]
+    options += ["--rows-mib", str(case["rows_mib"])]
+    assert AdvisorWindowsWeights.run(["plan", *options]) == int(bool(case["refusal"]))
+    refusals = [line for line in capsys.readouterr().out.splitlines() if line.startswith("❌")]
+    half = ("embedding + 0-23", "24-44 + norm/head")[case["stage"]]
+    expected = [f"❌ {half} does not fit: {case['refusal']}"] if case["refusal"] else []
+    assert refusals == expected
+
+
 @pytest.mark.parametrize(
     ("options", "short"),
     [
@@ -112,7 +154,7 @@ def test_windows_plan_holds_one_session_per_box():
 )
 def test_windows_plan_names_the_short_box(tmp_path, monkeypatch, capsys, options, short):
     config(tmp_path, monkeypatch)
-    assert AdvisorWindowsWeights.run(["plan", *options]) == 1
+    assert AdvisorWindowsWeights.run([*PLAN, *options]) == 1
     refusals = [line for line in capsys.readouterr().out.splitlines() if "does not fit" in line]
     assert len(refusals) == 1 and refusals[0].startswith(f"❌ {short} does not fit")
 
@@ -120,26 +162,52 @@ def test_windows_plan_names_the_short_box(tmp_path, monkeypatch, capsys, options
 @pytest.mark.parametrize(("in_use", "code"), [("269", 0), ("270", 1)])
 def test_windows_plan_refuses_at_the_last_mib(tmp_path, monkeypatch, capsys, in_use, code):
     config(tmp_path, monkeypatch)
-    assert AdvisorWindowsWeights.run(["plan", "--in-use-mib", in_use, "0"]) == code
+    assert AdvisorWindowsWeights.run([*PLAN, "--in-use-mib", in_use, "0"]) == code
     assert ("embedding + 0-23 does not fit" in capsys.readouterr().out) is bool(code)
 
 
-@pytest.mark.parametrize(
-    ("options", "box", "other"),
-    [
-        (["--in-use-mib", "-1", "256"], "embedding + 0-23: -1 MiB", "24-44 + norm/head: weights"),
-        (["--in-use-mib", "256", "-1"], "24-44 + norm/head: -1 MiB", "embedding + 0-23: weights"),
-        (["--dedicated-mib", "0", "98304"], "embedding + 0-23: 0 MiB", "24-44 + norm/head: wei"),
-        (["--dedicated-mib", "98304", "-5"], "24-44 + norm/head: -5 MiB", "embedding + 0-23: wei"),
-    ],
-)
-def test_windows_plan_refuses_an_invalid_reading(
-    tmp_path, monkeypatch, capsys, options, box, other
-):
+@pytest.mark.parametrize("missing", [name for name in ROOMY if name != "--page-file-mib"])
+def test_windows_plan_never_accepts_a_reading_left_out(tmp_path, monkeypatch, capsys, missing):
     config(tmp_path, monkeypatch)
-    assert AdvisorWindowsWeights.run(["plan", *options]) == 1
+    options = [(name, str(mib), str(mib)) for name, mib in ROOMY.items() if name != missing]
+    assert AdvisorWindowsWeights.run(["plan", *(word for pair in options for word in pair)]) == 1
     message = capsys.readouterr().out
-    assert f"❌ {box}" in message and other in message
+    assert message.count("not known, and the stage does not load without it") == 2
+
+
+def test_windows_plan_refuses_every_box_without_readings(tmp_path, monkeypatch, capsys):
+    config(tmp_path, monkeypatch)
+    assert AdvisorWindowsWeights.run(["plan"]) == 1
+    assert capsys.readouterr().out.count("the GPU's dedicated memory and its use: not known") == 2
+
+
+@pytest.mark.parametrize(("dedicated", "in_use"), [(98128, -500), (98128, 98129), (0, 0), (-5, 0)])
+def test_windows_plan_refuses_an_invalid_reading_when_called_directly(dedicated, in_use):
+    front, _ = WindowsPairPlan.pair()
+    with pytest.raises(ValueError, match="MiB is not a"):
+        front.margin(dedicated, in_use)
+    box = WindowsPairBox(dedicated, in_use, 24613, 131072, 131072)
+    assert front.refusal(box).startswith("the GPU's dedicated memory and its use: not known")
+
+
+def test_windows_plan_names_no_fixed_cut_and_one_way_out():
+    ways = (
+        "Read this computer's memory again.",
+        "Set the dedicated GPU memory to 96 GiB.",
+        "Close what else uses the GPU.",
+        "Close other programs.",
+        "Turn off the automatic size and choose Custom size",
+        "Remove the memory limit of the Windows job that starts it.",
+    )
+    refusals = [case["refusal"] for case in MEMORY["cases"] if case["refusal"]]
+    assert all(sum(way in why for way in ways) == 1 and "cut" not in why for why in refusals)
+    assert all(any(way in why for why in refusals) for way in ways)
+
+
+@pytest.mark.parametrize("rows", ["-1", "unknown"])
+def test_windows_plan_refuses_an_invalid_rows_size(rows):
+    with pytest.raises(SystemExit):
+        AdvisorWindowsWeights.run([*PLAN, "--rows-mib", rows])
 
 
 @pytest.mark.parametrize(

@@ -751,9 +751,10 @@ jobs:
           # Use a token that can update the fork and submit requests to microsoft/winget-pkgs.
           WINGET_FORK: ${{ vars.WINGET_FORK }}
         run: |
+          fork_lower="$(printf '%s' "$WINGET_FORK" | tr '[:upper:]' '[:lower:]')"
           if [[ -z "$WINGET_TOKEN" ]]; then
             echo "::notice::Skipping WinGet publication: WINGET_TOKEN is not set."
-          elif [[ ! "$WINGET_FORK" =~ ^[A-Za-z0-9-]+/winget-pkgs$ || "${WINGET_FORK,,}" == microsoft/winget-pkgs ]]; then
+          elif [[ ! "$WINGET_FORK" =~ ^[A-Za-z0-9-]+/winget-pkgs$ || "$fork_lower" == microsoft/winget-pkgs ]]; then
             echo "::notice::Skipping WinGet publication: set WINGET_FORK to the submission fork (owner/winget-pkgs)."
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
