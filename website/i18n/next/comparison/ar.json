@@ -3,7 +3,7 @@
   "comparison.row.licence": "الترخيص",
   "comparison.row.where": "مكان التشغيل",
   "comparison.row.phone_home": "اتصالات العودة إلى المزوّد",
-  "comparison.ragon.licence": "وفق ملف LICENSE",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "على جهازك",
   "comparison.ragon.phone_home": "0، مُتحقَّق منه بفحص audit egress",
   "comparison.ollama.licence": "MIT",
