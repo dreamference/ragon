@@ -1110,6 +1110,12 @@ fn literal(text: &str) -> String {
     out
 }
 
+/// The permissions a request asks for, in a block: outside one, a messenger takes the asterisks of a
+/// pattern for bold text and leaves them out.
+fn permissions_block(permissions: &Value) -> String {
+    format!("\n```\n{}\n```", literal(&permissions.to_string()))
+}
+
 /// The approval of a command: the command in a block of its own, as much of it as `adapter`'s
 /// messenger has room for beside `below`, and above it how many characters are not shown. None when
 /// the messenger has no room for a useful part.
@@ -3738,6 +3744,13 @@ impl Hub {
                 if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
                     text.push_str(&format!("\nIn: {}", literal(&place(cwd)).replace('\n', "\\n")));
                 }
+                // Both whole: the end of a host's name says whose it is.
+                if let Some(host) = params.pointer("/networkApprovalContext/host").and_then(Value::as_str) {
+                    text.push_str(&format!("\nTo reach: {}", crate::grouplog::plain(host)));
+                }
+                if !params["additionalPermissions"].is_null() {
+                    text.push_str(&format!("\nWith more permissions:{}", permissions_block(&params["additionalPermissions"])));
+                }
                 (text, vec!["Approve once".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "item/fileChange/requestApproval" => {
@@ -3755,7 +3768,7 @@ impl Hub {
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
                     text.push_str(&format!(": {}", cut(reason, 500)));
                 }
-                text.push_str(&format!("\n{}", literal(&params.get("permissions").cloned().unwrap_or(Value::Null).to_string())));
+                text.push_str(&permissions_block(&params["permissions"]));
                 (text, vec!["Approve for this answer".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "item/tool/requestUserInput" => {
@@ -3881,12 +3894,6 @@ impl Hub {
                 let shown: Vec<String> = paths.iter().take(10).map(|path| crate::grouplog::plain(&place(path))).collect();
                 let more = if paths.len() > shown.len() { format!(" and {} more", paths.len() - shown.len()) } else { String::new() };
                 text.push_str(&format!("\nFiles: {}{more}", shown.join(", ")));
-            }
-            if let Some(host) = params.pointer("/networkApprovalContext/host").and_then(Value::as_str) {
-                text.push_str(&format!("\nTo reach: {}", crate::grouplog::plain(&cut(host, 200))));
-            }
-            if !params["additionalPermissions"].is_null() {
-                text.push_str(&format!("\nWith more permissions: {}", literal(&params["additionalPermissions"].to_string())));
             }
             text.push_str(if ask.owner_only { "\nOnly the owner can answer this." } else { "\nOnly the owner or a named member can answer this." });
         }
