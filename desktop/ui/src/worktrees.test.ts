@@ -35,6 +35,11 @@ describe("worktree threads", () => {
     expect(repoRoot("D:\\p/Documents/Ragon", ["D:\\p\\Documents\\Ragon"])).toBe("D:\\p\\Documents\\Ragon");
     expect(repoRoot("D:/p/app/web", ["D:\\p\\app"])).toBe("D:\\p\\app");
     expect(repoRoot("D:/p/app2", ["D:\\p\\app"])).toBeNull();
+    // Windows does not tell folders apart by case: git's root may differ from the folder only in it (#2561).
+    expect(repoRoot("d:\\P\\documents\\ragon\\web", ["D:\\p\\Documents\\Ragon"])).toBe("D:\\p\\Documents\\Ragon");
+    expect(repoRoot("D:\\p\\Documents\\RAGON2", ["D:\\p\\Documents\\Ragon"])).toBeNull();
+    // Elsewhere case matters, and a backslash is part of a name.
+    expect(repoRoot("/w/App", ["/w/app"])).toBeNull();
     // Elsewhere a backslash is part of a name.
     expect(repoRoot("/w\\app", ["/w/app"])).toBeNull();
   });

@@ -15,12 +15,30 @@ import type { Listen } from "./turns";
 
 export type FolderViewMode = "code" | "files";
 
-/** Normalises a folder path for the per-folder view preference. */
+const isWindowsPath = (path: string) => /^([A-Za-z]:[\\/]|\\\\)/.test(path);
+
+/** Normalises a folder path for the per-folder view preference; a Windows path is spelled with backslashes, as git spells it. */
 export function folderViewKey(cwd: string): string {
   const trimmed = cwd.trim();
   if (/^[\\/]+$/.test(trimmed)) return "/";
-  if (/^[A-Za-z]:[\\/]+$/.test(trimmed)) return `${trimmed.slice(0, 2)}\\`;
-  return trimmed.replace(/[\\/]+$/, "");
+  const spelled = isWindowsPath(trimmed) ? trimmed.replaceAll("/", "\\") : trimmed;
+  if (/^[A-Za-z]:\\+$/.test(spelled)) return `${spelled.slice(0, 2)}\\`;
+  return spelled.replace(/[\\/]+$/, "");
+}
+
+/** Folders that Windows does not tell apart by case are compared in lower case; elsewhere case matters. */
+const sameFolderKey = (key: string) => (isWindowsPath(key) ? key.toLowerCase() : key);
+
+/** The saved choice for `cwd`: under its own spelling, else under another spelling of the same folder (saved by an older build). */
+function savedChoice(cwd: string, saved: Record<string, unknown> | undefined): unknown {
+  if (!saved) return undefined;
+  const key = folderViewKey(cwd);
+  if (key in saved) return saved[key];
+  const wanted = sameFolderKey(key);
+  for (const [name, value] of Object.entries(saved)) {
+    if (sameFolderKey(folderViewKey(name)) === wanted) return value;
+  }
+  return undefined;
 }
 
 /**
@@ -33,7 +51,7 @@ export function folderViewMode(
   saved: Record<string, unknown> | undefined,
 ): FolderViewMode {
   if (!cwd || !cwd.trim()) return "code";
-  const picked = saved?.[folderViewKey(cwd)];
+  const picked = savedChoice(cwd, saved);
   if (picked === "code" || picked === "files") return picked;
   return "code";
 }
@@ -45,7 +63,7 @@ export function folderViewMode(
  */
 export function deskViewField(cwd: string | null | undefined, saved: Record<string, unknown> | undefined): { deskView?: "code" | "files" } {
   if (!cwd || !cwd.trim()) return {};
-  const picked = saved?.[folderViewKey(cwd)];
+  const picked = savedChoice(cwd, saved);
   return picked === "code" || picked === "files" ? { deskView: picked } : {};
 }
 
@@ -55,7 +73,10 @@ export function withFolderView(
   cwd: string,
   mode: FolderViewMode,
 ): Record<string, FolderViewMode> {
-  return { ...saved, [folderViewKey(cwd)]: mode };
+  const key = folderViewKey(cwd);
+  const wanted = sameFolderKey(key);
+  const others = Object.entries(saved).filter(([name]) => sameFolderKey(folderViewKey(name)) !== wanted);
+  return { ...Object.fromEntries(others), [key]: mode };
 }
 
 export const DEFAULT_DESK_FOLDER_LABEL = "~/Documents/Ragon/";
