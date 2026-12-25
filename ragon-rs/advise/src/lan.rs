@@ -8,7 +8,7 @@
 use if_addrs::{IfAddr, Interface};
 #[cfg(any(test, target_os = "linux"))]
 use serde_json::Value;
-use std::net::IpAddr;
+use std::net::{IpAddr, ToSocketAddrs};
 
 /// Where the system sends packets for an address.
 struct Route {
@@ -19,11 +19,21 @@ struct Route {
 }
 
 /// Judges the same host the HTTP client dials.
-pub fn is_local(host: &str) -> bool {
+pub(crate) fn is_local(host: &str) -> bool {
     let Ok(ip) = host.parse::<IpAddr>().map(|ip| ip.to_canonical()) else {
         return false;
     };
     ip.is_loopback() || system::interfaces().is_some_and(|all| judge(ip, &all, |ip| system::route(ip, &all), system::is_lan_kind))
+}
+
+/// The same for the gate of the cluster's primary, which a session also calls by a name: every address
+/// of the name has to be local. The certificate then says whether the primary answers there.
+pub fn is_local_gate(host: &str, port: u16) -> bool {
+    if host.parse::<IpAddr>().is_ok() {
+        return is_local(host);
+    }
+    let addresses: Vec<_> = (host, port).to_socket_addrs().map(Iterator::collect).unwrap_or_default();
+    !addresses.is_empty() && addresses.iter().all(|address| is_local(&address.ip().to_string()))
 }
 
 /// The decision, with the interfaces, the route lookup and the kind lookup as arguments.
