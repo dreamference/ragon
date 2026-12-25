@@ -30,6 +30,8 @@ struct Fake {
     left: Vec<String>,
     disabled: bool,
     pool: Option<usize>,
+    /// The server is up, but its pool may not be asked.
+    may_not_ask: bool,
     /// People's sessions open on the node (AU-3).
     people: usize,
 }
@@ -46,7 +48,7 @@ impl Fake {
         }
     }
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), people: 0 }
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
     }
 }
 
@@ -64,6 +66,9 @@ impl Machine for Fake {
         self.benchmark.clone()
     }
     fn session_pool(&self) -> SessionPool {
+        if self.may_not_ask {
+            return SessionPool::MayNotAsk;
+        }
         self.pool.map_or(SessionPool::Unanswered, SessionPool::Known)
     }
     fn model_up(&self) -> bool {
@@ -1539,6 +1544,40 @@ fn an_engine_that_never_reports_a_pool_runs_under_max_parallel() {
             assert_eq!(tick.started.len(), max_parallel, "{engine}, max_parallel = {max_parallel}");
         }
     }
+}
+
+/// Tracker #2471: the server counts as up, and only a run's own `ragon` has the token it wants.
+#[cfg(unix)]
+#[test]
+fn a_gate_that_wants_a_token_before_it_tells_its_sessions_leaves_max_parallel_as_the_limit() {
+    let refused = Some((401, "{\"error\":{\"message\":\"Sign in\"}}"));
+    for health in [refused, Some((403, "")), Some((200, "ok")), Some((200, ""))] {
+        for max_parallel in [1, 2] {
+            let server = ModelStandIn::new(health, refused);
+            let mut rig = three_due(max_parallel);
+            let mut machine = server.machine(rig._dir.path());
+            rig.scheduler.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+            let tick = rig.scheduler.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+            assert_eq!(tick.started.len(), max_parallel, "health {health:?}, max_parallel = {max_parallel}");
+        }
+    }
+}
+
+/// Tracker #2471: a heartbeat never waits, so each one was skipped.
+#[test]
+fn a_heartbeat_runs_when_the_pool_may_not_be_asked_and_max_parallel_is_still_the_limit() {
+    let mut rig = rig_with(AutomationKind::Heartbeat, HOURLY, "UTC", None);
+    rig.machine.may_not_ask = true;
+    rig.tick(T0 + 10 * MIN);
+    let tick = rig.tick(T0 + HOUR + 10_000);
+    assert_eq!((tick.started.len(), tick.skipped.len()), (1, 0), "{tick:?}");
+
+    let mut busy = self::rig(HOURLY);
+    busy.machine.may_not_ask = true;
+    busy.machine.running = 1;
+    busy.tick(T0 + 10 * MIN);
+    assert!(busy.tick(T0 + HOUR + 10_000).started.is_empty(), "max_parallel is one");
+    assert_eq!(busy.tick(T0 + HOUR + 40 * MIN).skipped[0].1, "node busy");
 }
 
 #[cfg(unix)]

@@ -375,6 +375,8 @@
 /ragon-rs/src/install_record.rs                   @dreamference/release
 /ragon-rs/src/uninstall_mac.rs                    @dreamference/release
 /ragon-rs/src/uninstall_mac_tests.rs              @dreamference/release
+/ragon-rs/src/uninstall_venv.rs                   @dreamference/release
+/ragon-rs/src/uninstall_venv_tests.rs             @dreamference/release
 /ragon-rs/tests/update_standin_release.rs        @dreamference/release
 /ragon-rs/src/release_signature.rs               @dreamference/release @dreamference/security
 /dreamference/release_signature.py              @dreamference/release @dreamference/security
@@ -460,6 +462,7 @@
 /codex-patches/0057-fork-in-thread-list.patch    @dreamference/agent
 /codex-patches/0063-node-silence-in-transcript.patch @dreamference/agent
 /codex-patches/0066-move-to-the-same-file.patch  @dreamference/agent
+/codex-patches/0070-failed-write-keeps-the-file.patch @dreamference/agent
 /codex-patches/0067-advisor-skip-key.patch @dreamference/agent
 /codex-patches/0065-failed-write-delta.patch     @dreamference/agent
 /codex-patches/0069-feature-switch-values.patch    @dreamference/agent
@@ -1364,6 +1367,7 @@
 /tests/advisor_box.py                           @dreamference/nodes
 /tests/test_advisor_two_boxes.py                @dreamference/nodes
 /tests/fixtures/advisor/release_manifest.json     @dreamference/nodes
+/tests/fixtures/advisor/windows_pair_memory.json    @dreamference/nodes
 /ragon-rs/advise/src/setup.rs                    @dreamference/agent
 /ragon-rs/advise/tests/setup.rs                  @dreamference/agent
 /tests/test_gmail_service_ascii_digits.py       @dreamference/web
@@ -1659,3 +1663,5 @@
 /tests/test_ide_store_version.py                  @dreamference/desktop
 /tests/test_container_telemetry_opt_out.py  @dreamference/quality
 /tests/test_siglip_replaced_on_update.py  @dreamference/quality
+/website/src/site_readme_check.py @dreamference/docs
+/tests/test_site_readme.py @dreamference/docs
