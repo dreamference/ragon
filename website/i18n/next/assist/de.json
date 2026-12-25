@@ -16,7 +16,7 @@
   "assist.sources": "Aus diesen Seiten",
   "assist.listening": "Hört zu. Zum Beenden erneut auf das Mikrofon drücken.",
   "assist.transcribing": "Sprache wird in Text umgewandelt …",
-  "assist.mic_failed": "Die Sprache konnte nicht in Text umgewandelt werden. Bitte tippen Sie Ihre Frage.",
+  "assist.mic_failed": "Die Sprache konnte nicht in Text umgewandelt werden. Tippen Sie Ihre Frage bitte ein.",
   "assist.down": "Der Assistent antwortet gerade nicht.",
   "assist.search_label": "In der Dokumentation suchen",
   "assist.search": "Suchen",
@@ -26,9 +26,9 @@
   "assist.lead_email": "Ihre E-Mail",
   "assist.lead_send": "E-Mail absenden",
   "assist.lead_done": "Danke. Wir schreiben Ihnen.",
-  "assist.lead_failed": "Ihre E-Mail konnte nicht gespeichert werden. Bitte schreiben Sie uns direkt.",
+  "assist.lead_failed": "Ihre E-Mail konnte nicht gespeichert werden. Schreiben Sie uns bitte direkt.",
   "assist.privacy": "Beantwortet von einem Ragon-Knoten, den wir betreiben. Nichts wird gespeichert, außer Sie hinterlassen Ihre E-Mail.",
   "assist.privacy_link": "Datenschutz",
   "assist.privacy_heading": "Der Assistent auf dieser Website",
-  "assist.privacy_body": "Ihre getippte oder gesprochene Frage geht an einen von uns betriebenen Ragon-Knoten, der aus dieser Website und ihrer Dokumentation antwortet. Frage, Audio und Antwort werden nicht gespeichert; wir zählen nur die Anfragen, und Ihre Netzwerkadresse bleibt kurz im Arbeitsspeicher, um zu begrenzen, wie oft ein Besucher fragen kann. Wenn Sie Ihre E-Mail hinterlassen, speichern wir sie zusammen mit diesem Gespräch und nutzen sie, um Sie zu kontaktieren."
+  "assist.privacy_body": "Ihre getippte oder gesprochene Frage geht an einen von uns betriebenen Ragon-Knoten, der aus dieser Website und ihrer Dokumentation antwortet. Weder Frage noch Audio noch Antwort werden gespeichert; wir zählen nur die Anfragen, und Ihre Netzwerkadresse bleibt kurz im Arbeitsspeicher, um zu begrenzen, wie oft ein Besucher fragen kann. Wenn Sie Ihre E-Mail hinterlassen, speichern wir sie zusammen mit diesem Gespräch und nutzen sie, um Sie zu kontaktieren."
 }
