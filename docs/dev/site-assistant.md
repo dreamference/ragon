@@ -31,23 +31,18 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    `retrieval.py`; they stand first, so the model server reads them once) and the 12 the search finds. It names
    up to six likely ones, then up to three of those that answer, or `NONE`, and then says of each one alone
    whether it answers (`YES`, `PART`, `NO`). A passage without a `YES` or `PART` is dropped, and a reply that is
-   anything else counts as `NONE` or `NO`. Nothing it writes is shown.
+   anything else counts as `NONE` or `NO`. **Nothing it writes is shown**, on any
+   subject: the service holds no text of the model that could be cut, wrong or in the wrong language.
    Sentences of the pages that say more than is true are listed with their tracker issues (`BLANKET`), and the
    passages that hold them are left out; a test fails when a page is put right and its line can go.
-5. **Free text is the exception**, for "how do I use it" questions in English (`freetext.py`). All of these must
-   hold, else step 4 answers: neither the question nor the pages found have a word of prices, privacy or
-   hardware (`SUBJECT`, wide on purpose); the model, asked only for the kind, says `OTHER`; every sentence of
-   the answer has its content words, negations included, in **one** block of the pages it was given; addresses,
-   commands and numbers stand there in the same words; the last sentence ends. The list of words only saves
-   work: a word it lacks lets a sentence through only if the page says it in the same words.
-6. A question that is not English is translated by the model to search and to choose with; the translation is
+5. A question that is not English is translated by the model to search and to choose with; the translation is
    not shown. The visitor gets the passage from the page in their language. Where the site has none, or its
    figures differ from the English ones, the English passage is shown with a line that says so
-   (`languages.py`). There is no free text in another language.
-7. `NONE` becomes the panel's "don't know, ask here" line with links to the likely pages. A reply the model did
+   (`languages.py`).
+6. `NONE` becomes the panel's "don't know, ask here" line with links to the likely pages. A reply the model did
    not finish (`finish_reason` other than `stop`) is dropped. One time limit (60 seconds) covers all calls; a
    `wait` event before each call, which the panel ignores, keeps it from giving up.
-8. Source links come from the index, never from the model's text.
+7. Source links come from the index, never from the model's text.
 
 A shown passage can still miss the question: the model may choose the wrong one. The visitor then reads a true
 sentence of the site under its title, not a false one. A mistake on a page is shown as it stands on the page.
@@ -60,8 +55,8 @@ to the leads file (mode 0600, at most 5 MiB).
 
 | Threat | What stands against it | What is left |
 | --- | --- | --- |
-| Prompt injection | No tools, commands, accounts or memory; the only untrusted input is the visitor's own question; the panel writes text with `textContent` | A visitor can make the model choose a passage that does not fit, or say "don't know". Free text can only put together words of one block of how-to text, which can still be put together wrongly |
-| Use as a free model | Nothing but passages and sentences made of the pages' words comes back; caps on every reply, limits, no history | Any question costs up to eight short calls. The limits bound the cost |
+| Prompt injection | No tools, commands, accounts or memory; the only untrusted input is the visitor's own question; the panel writes text with `textContent` | A visitor can make the model choose a passage that does not fit, or say "don't know". No text of theirs or of the model comes back |
+| Use as a free model | Nothing but passages of the pages comes back; caps on every reply, limits, no history | Any question costs up to six short calls. The limits bound the cost |
 | Denial of service | Limits, queue of 1 + 2, 16 connections, 10 s socket timeout, a dedicated node | A slow sender can hold connections (the timeout is per read); many addresses (IPv6) can use up the global limit. The proxy in front needs its own request timeouts and rate limit. Failing is mild: the panel shows docs search and the address |
 | Hostile audio | 1 MiB cap, rate limit | The speech server decodes untrusted media: the largest parser exposed. Keep its container without network and up to date |
 | Cross-site calls, DNS rebinding | Allowed origins and Host names, JSON content type | Not authentication: a script can send any header |
