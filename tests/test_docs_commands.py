@@ -178,3 +178,20 @@ def test_accounts_guide_distinguishes_first_sign_in_paths() -> None:
     assert "On a fresh installation, Ragon opens the sign-in screen directly" in first_sign_in
     assert "before accounts were added, you may first see an upgrade note" in first_sign_in
     assert "Press Enter to open the sign-in screen" in first_sign_in
+
+
+def _accounts_section(heading: str) -> str:
+    """The text of one second-level section of the accounts page, on one line."""
+    page = (ROOT / "docs" / "nodes" / "accounts.md").read_text(encoding="utf-8")
+    _, found, rest = page.partition(f"\n## {heading}\n")
+    assert found, f"the accounts page has no section {heading!r}"
+    return " ".join(rest.partition("\n## ")[0].split())
+
+
+def test_accounts_guide_says_who_resets_a_forgotten_password() -> None:
+    """A person who forgot the password learns who resets it, how, and who cannot (tracker #3018)."""
+    section = _accounts_section("A forgotten password")
+    assert "admin of your node" in section
+    assert "`ragon-admin node user reset <name>`" in section
+    assert "Dreamference and its support cannot reset it" in section
+    assert "accounts exist only on your node" in section
