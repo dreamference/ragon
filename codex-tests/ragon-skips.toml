@@ -14,12 +14,11 @@ package = "codex-code-mode-host"
 test = "stdio"
 reason = "Does not compile at rust-v0.158.0: it builds a ToolDefinition without input_schema_max_bytes, a field the same release added. Upstream's defect; the crate's other test targets run."
 
-# cli-name: 3 tests
+# cli-name: 2 tests
 [[test]]
 reason = """Patch 0001 sets clap's name to `ragon`, so usage lines read `Usage: ragon ...` and `--version` prints `ragon X.Y.Z`; these tests match `codex`."""
 filter = """
-  (binary_id(codex-cli::bin/codex) & test(=exec_server_args_tests::exec_server_help_documents_remote_options))
-| (binary_id(codex-cli::bin/codex) & test(=tests::plugin_marketplace_help_uses_plugin_namespace))
+  (binary_id(codex-cli::bin/codex) & test(=tests::plugin_marketplace_help_uses_plugin_namespace))
 | (binary_id(codex-cli::sandbox_cloud_config) & test(=sandbox_fetches_and_enforces_cloud_managed_permission_profile))
 """
 
