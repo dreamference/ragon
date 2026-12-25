@@ -236,3 +236,224 @@ describe("App", () => {
     expect(host.textContent).not.toContain("already works in the local checkout");
   });
 });
+
+/**
+ * The chat's composer in the whole window, on an open chat in a project. The stand-in keeps the
+ * queue the app-server would keep and announces each change to it, as the server does.
+ */
+async function openChat({ prefs = {}, turns = [] as unknown[] } = {}) {
+  const queue: { id: string; input: unknown; clientUserMessageId: string }[] = [];
+  const stored: Record<string, unknown> = { welcomed: true, ...prefs };
+  let queued = 0;
+  window.location.hash = "#work";
+  const requests = fakeBridge();
+  const bridge = window.electronBridge!;
+  const answer = bridge.sendMessageFromView;
+  const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
+  bridge.sendMessageFromView = async (out) => {
+    const message = out as Sent;
+    if (message.type === "work/target") return { cwd: null, thread: "thread-1" };
+    if (message.type === "prefs/read") return stored;
+    if (message.type === "prefs/write") return Object.assign(stored, message.values);
+    const request = message.type === "work/send" ? message.message : undefined;
+    if (!request?.method) return answer(out);
+    const { method, params } = request;
+    const reply = (result: unknown, changed = false) => {
+      requests.push(request);
+      queueMicrotask(() => {
+        say({ id: request.id, result });
+        if (changed) say({ method: "thread/queue/changed", params: { threadId: "thread-1" } });
+      });
+      return undefined;
+    };
+    switch (method) {
+      case "thread/resume": return reply({ thread: { ...THREAD, turns } });
+      case "thread/fork": return reply({ thread: { ...THREAD, id: "thread-2" } });
+      case "skills/list": return reply({ data: [{ cwd: THREAD.cwd, errors: [], skills: [
+        { name: "changelog", description: "Write the changelog", path: "/skills/changelog/SKILL.md", scope: "user", enabled: true },
+        { name: "deploy", description: "Ship it", path: "/skills/ship-it/SKILL.md", scope: "user", enabled: true },
+      ] }] });
+      case "thread/queue/list": return reply({ data: [...queue] });
+      case "thread/queue/add":
+        queued += 1;
+        queue.push({ id: `queued-${queued}`, input: params.input, clientUserMessageId: String(params.clientUserMessageId) });
+        return reply({}, true);
+      case "thread/queue/delete":
+        queue.splice(queue.findIndex((item) => item.id === params.queuedSubmissionId), 1);
+        return reply({}, true);
+      default: return answer(out);
+    }
+  };
+  await act(async () => root.render(<App />));
+  await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/resume"));
+  const box = await vi.waitFor(() => {
+    const found = host.querySelector<HTMLTextAreaElement>('.composer textarea[aria-label="Message"]');
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  const write = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+    box.setSelectionRange(text.length, text.length);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  /** Presses a key in the composer; says whether the window took it (else the browser types it). */
+  const press = async (key: string, held: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...held });
+    await act(async () => { box.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  const click = (selector: string, within: ParentNode = host) => act(async () => within.querySelector<HTMLElement>(selector)!.click());
+  const run = () => act(async () => say({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1", items: [], status: "inProgress", error: null } } }));
+  const sent = (method: string) => requests.filter((request) => request.method === method).map((request) => request.params);
+  const rows = () => Array.from(host.querySelectorAll(".queue .queued-text"), (row) => row.textContent);
+  return { requests, queue, box, write, press, click, run, sent, rows, say };
+}
+
+const words = (text: string) => [{ type: "text", text, text_elements: [] }];
+
+/** Chooses files in the window's own file input, as the system's picker hands them back. */
+async function choose(names: string[]): Promise<void> {
+  window.electronBridge!.pathForFile = (file: File) => `/pictures/${file.name}`;
+  const input = host.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+  Object.defineProperty(input, "files", { configurable: true, value: names.map((name) => new File(["x"], name, { type: "image/png" })) });
+  await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+}
+
+async function addMenuItem(label: string): Promise<void> {
+  await act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Add"]')!.click());
+  const item = Array.from(host.querySelectorAll<HTMLButtonElement>('.add-menu [role="menuitem"]')).find((button) => button.textContent === label);
+  expect(item?.textContent).toBe(label);
+  await act(async () => item!.click());
+}
+
+describe("The composer in the window", () => {
+  it("does not send an attachment whose chip was removed (#3425)", async () => {
+    const chat = await openChat();
+    await choose(["first.png", "second.png", "third.png"]);
+    const chips = () => Array.from(host.querySelectorAll(".attachment-name"), (name) => name.textContent);
+    expect(chips()).toEqual(["first.png", "second.png", "third.png"]);
+    await chat.click('button[aria-label="Remove second.png"]');
+    expect(chips()).toEqual(["first.png", "third.png"]);
+    await chat.write("look");
+    await chat.press("Enter");
+    await vi.waitFor(() => expect(chat.sent("turn/start")).toHaveLength(1));
+    expect(chat.sent("turn/start")[0].input).toEqual([
+      ...words("look"), { type: "localImage", path: "/pictures/first.png" }, { type: "localImage", path: "/pictures/third.png" },
+    ]);
+  });
+
+  it("queues a follow-up with the other button under a running turn (#3445)", async () => {
+    const chat = await openChat();
+    await chat.run();
+    await chat.write("then run the tests");
+    await chat.click(".composer button.other-follow-up");
+    await vi.waitFor(() => expect(chat.rows()).toEqual(["then run the tests"]));
+    expect(chat.queue.map((item) => item.input)).toEqual([words("then run the tests")]);
+    expect(chat.sent("turn/steer")).toEqual([]);
+    expect(chat.sent("turn/start")).toEqual([]);
+    expect(chat.box.value).toBe("");
+  });
+
+  it("queues what Enter sends under a running turn when follow-ups are set to queue (#3445)", async () => {
+    const chat = await openChat({ prefs: { followUp: "queue" } });
+    await chat.run();
+    await chat.write("later, please");
+    await chat.press("Enter");
+    await vi.waitFor(() => expect(chat.rows()).toEqual(["later, please"]));
+    expect(chat.sent("turn/steer")).toEqual([]);
+    await chat.write("but this one now");
+    await chat.click(".composer button.other-follow-up");
+    await vi.waitFor(() => expect(chat.sent("turn/steer")).toEqual([{ threadId: "thread-1", input: words("but this one now"), expectedTurnId: "turn-1" }]));
+    expect(chat.rows()).toEqual(["later, please"]);
+  });
+
+  it("removes the queued message whose Remove button was clicked, and never sends it (#3427)", async () => {
+    const chat = await openChat({ prefs: { followUp: "queue" } });
+    await chat.run();
+    for (const text of ["keep the first", "drop the second", "keep the third"]) {
+      await chat.write(text);
+      await chat.press("Enter");
+    }
+    await vi.waitFor(() => expect(chat.rows()).toEqual(["keep the first", "drop the second", "keep the third"]));
+    await chat.click('button[aria-label="Remove from the queue"]', host.querySelectorAll(".queue .queued")[1]);
+    await vi.waitFor(() => expect(chat.rows()).toEqual(["keep the first", "keep the third"]));
+    // The server starts what its queue holds when the turn ends; the removed message is not in it.
+    expect(chat.queue.map((item) => item.input)).toEqual([words("keep the first"), words("keep the third")]);
+    expect(chat.sent("thread/queue/delete")).toEqual([{ threadId: "thread-1", queuedSubmissionId: "queued-2" }]);
+    expect([...chat.sent("turn/steer"), ...chat.sent("turn/start")]).toEqual([]);
+  });
+
+  it("steers a queued message into the running turn with Steer now (#3450)", async () => {
+    const chat = await openChat({ prefs: { followUp: "queue" } });
+    await chat.run();
+    for (const text of ["wait for later", "use the other branch"]) {
+      await chat.write(text);
+      await chat.press("Enter");
+    }
+    await vi.waitFor(() => expect(chat.rows()).toEqual(["wait for later", "use the other branch"]));
+    await chat.click(".link-button", host.querySelectorAll(".queue .queued")[1]);
+    await vi.waitFor(() => expect(chat.rows()).toEqual(["wait for later"]));
+    expect(chat.sent("turn/steer")).toEqual([{ threadId: "thread-1", input: words("use the other branch"), expectedTurnId: "turn-1" }]);
+    expect(chat.queue.map((item) => item.input)).toEqual([words("wait for later")]);
+  });
+
+  it("takes the last message back on Esc Esc: a version from before it, with its words to edit (#3455)", async () => {
+    const turn = (id: string, text: string) => ({ id, status: "completed", error: null, items: [{ type: "userMessage", id: `${id}-said`, clientId: null, content: words(text) }] });
+    const chat = await openChat({ turns: [turn("turn-a", "set up the project"), turn("turn-b", "delete the old tests")] });
+    await chat.press("Escape");
+    expect(chat.sent("thread/fork")).toEqual([]);
+    await chat.press("Escape");
+    await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>('.composer textarea[aria-label="Message"]')!.value).toBe("delete the old tests"));
+    expect(chat.sent("thread/fork")).toEqual([{ threadId: "thread-1", beforeTurnId: "turn-b", model: "test-model" }]);
+  });
+
+  it("lists skills at $ and sends the chosen one with the message (#3465)", async () => {
+    const chat = await openChat();
+    await vi.waitFor(() => expect(chat.sent("skills/list")).toHaveLength(1));
+    await chat.write("$");
+    const offered = () => Array.from(host.querySelectorAll('[aria-label="Skills"] .completion-label'), (label) => label.textContent);
+    await vi.waitFor(() => expect(offered()).toEqual(["$changelog", "$deploy"]));
+    await chat.press("ArrowDown");
+    await chat.press("Enter");
+    expect(chat.box.value).toBe("$deploy ");
+    expect(chat.sent("turn/start")).toEqual([]);
+    await chat.write("$deploy to staging");
+    await chat.press("Enter");
+    await vi.waitFor(() => expect(chat.sent("turn/start")).toHaveLength(1));
+    expect(chat.sent("turn/start")[0].input).toEqual([...words("$deploy to staging"), { type: "skill", name: "deploy", path: "/skills/ship-it/SKILL.md" }]);
+  });
+
+  it.each([
+    { enterBehaviour: "enter", draft: "one line", newLine: { shiftKey: true }, sends: {} },
+    { enterBehaviour: "ctrlEnter", draft: "one line", newLine: {}, sends: { ctrlKey: true } },
+    { enterBehaviour: "multiline", draft: "two\nlines", newLine: {}, sends: { ctrlKey: true } },
+    { enterBehaviour: "multiline", draft: "one line", newLine: { shiftKey: true }, sends: {} },
+  ])("sends or starts a new line on Enter as set to $enterBehaviour, with $draft (#3442)", async ({ enterBehaviour, draft, newLine, sends }) => {
+    const chat = await openChat({ prefs: { enterBehaviour } });
+    await chat.write(draft);
+    // Left to the browser, which puts the new line into the box.
+    expect(await chat.press("Enter", newLine)).toBe(false);
+    expect(chat.sent("turn/start")).toEqual([]);
+    expect(chat.box.value).toBe(draft);
+    expect(await chat.press("Enter", sends)).toBe(true);
+    await vi.waitFor(() => expect(chat.sent("turn/start").map((params) => params.input)).toEqual([words(draft)]));
+    expect(chat.box.value).toBe("");
+  });
+
+  it("opens the file picker from Files and folders in the add menu (#3523)", async () => {
+    await openChat();
+    const opened = vi.fn();
+    host.querySelector('input[type="file"][multiple]')!.addEventListener("click", opened);
+    await addMenuItem("Files and folders");
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(host.querySelector(".add-menu")).toBeNull();
+  });
+
+  it("opens a new project from Work in a project in the add menu (#3526)", async () => {
+    await openChat();
+    expect(host.querySelector(".project-dialog")).toBeNull();
+    await addMenuItem("Work in a project");
+    await vi.waitFor(() => expect(host.querySelector(".project-dialog h2")?.textContent).toBe("New project"));
+    expect(host.querySelector(".add-menu")).toBeNull();
+  });
+});
