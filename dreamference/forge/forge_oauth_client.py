@@ -327,24 +327,27 @@ class ForgeOauthClient:
             ], False
         state = ForgeSettings.state()
         if state.get(STATE_ISSUER) == issuer and state.get(STATE_CLIENT) == record.client_id:
-            return cls.reload(issuer)
+            return cls.reload(issuer, record.client_id)
         return cls.load_source(issuer, record.client_id)
 
     @classmethod
-    def reload(cls, issuer: str) -> tuple[list[str], bool]:
-        """Ask for a restart when the forge's sign-in page fails and a new start would mend it.
+    def reload(cls, issuer: str, client_id: str) -> tuple[list[str], bool]:
+        """Mend the forge's sign-in page when it fails: load a lost source, or ask for a restart.
 
         Forgejo asks the issuer again whenever the page is opened, but its container keeps the
         address and the CA it was started with: started before the node had them, it fails for good.
 
         Args:
             issuer: The primary gate's issuer URL.
+            client_id: The registered client's id.
 
         Returns:
             tuple[list[str], bool]: Lines to print, and whether the forge must restart.
         """
         if cls.sign_in_status() != HTTPStatus.INTERNAL_SERVER_ERROR:
             return [], False
+        if cls.source_id() is None:
+            return cls.load_source(issuer, client_id)
         last, now = ForgeSettings.state().get(STATE_RELOAD) or 0, int(time.time())
         # abs(): a clock that was set back must not hold the restart off for longer.
         if abs(now - last) < RELOAD_PAUSE_S or not cls.reachable_from_a_new_container(issuer):
