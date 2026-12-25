@@ -1055,7 +1055,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let latest = tag.trim_start_matches('v');
 
     let exe = match stage.or(source.install_dir.as_deref()) {
-        Some(dir) => dir.canonicalize()?.join("ragon"),
+        Some(dir) => dir.canonicalize()?.join(installed_name("ragon")),
         None => std::env::current_exe()?.canonicalize()?,
     };
     let install_dir = exe
@@ -4598,3 +4598,38 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "update_e2e.rs"]
 mod e2e;
+
+/// `ragon update` on Windows from the published release to the build under test (tracker #1021, #699).
+/// windows.yml installs the one, signs and serves the other, starts this test by name and compares
+/// the programs afterwards; only GitHub and the release key are stood in for.
+#[cfg(all(test, windows))]
+mod windows_candidate {
+    use super::*;
+
+    fn given(name: &str) -> String {
+        std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set; windows.yml sets it"))
+    }
+
+    #[test]
+    #[ignore = "needs an installed release and a served candidate; windows.yml runs it by name"]
+    fn the_installed_release_updates_to_the_candidate() {
+        let folder = PathBuf::from(given("RAGON_UPDATE_TEST_FOLDER"));
+        let running = installed_launcher_version(&folder, &installed_name("ragon")).unwrap();
+        let key = std::fs::read_to_string(given("RAGON_UPDATE_TEST_KEY")).unwrap();
+        let source = ReleaseSource {
+            api: loopback_origin(&given("RAGON_UPDATE_TEST_API")).expect("a loopback address"),
+            install_dir: Some(folder),
+            extra_keys: release_signature::parse_keys(&key).unwrap(),
+            offer_prerelease: false,
+            running: Some(running.leak()),
+            here: None,
+            app_running: || false,
+        };
+        let updated = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(update_release_from(source));
+        updated.unwrap_or_else(|error| panic!("not updated: {error:#}"));
+    }
+}
