@@ -1347,6 +1347,11 @@ fn size(messenger: &str, text: &str) -> usize {
 /// What a person in a direct chat of `messenger` is asked when the agent wants to run a command: the
 /// approval if there is one, and the rig to look at the rest.
 async fn asked(messenger: &str, params: Value) -> (Rig, String, Option<(String, String)>) {
+    asked_for(messenger, "commandExecution", params).await
+}
+
+/// The same for any kind of request.
+async fn asked_for(messenger: &str, kind: &str, params: Value) -> (Rig, String, Option<(String, String)>) {
     static RIGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let mut rig = rig(&format!("ask-{messenger}-{}", RIGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)), false);
     let (tx, out) = mpsc::unbounded_channel();
@@ -1356,7 +1361,7 @@ async fn asked(messenger: &str, params: Value) -> (Rig, String, Option<(String, 
     rig.hub.on_inbound(Inbound::Text { chat: chat.clone(), text: "go".into() }).await;
     assert_eq!(rig.texts("turn/start"), ["go"], "{messenger}");
     let _ = rig.shown();
-    rig.ask(4, "commandExecution", params).await;
+    rig.ask(4, kind, params).await;
     let mut cards = Vec::new();
     for out in rig.shown() {
         match out {
@@ -1432,6 +1437,42 @@ async fn bug_2962_an_approval_that_cannot_be_shown_whole_is_not_offered() {
         // A yes typed now approves nothing: it is the person's next message.
         rig.hub.on_inbound(Inbound::Text { chat: format!("{messenger}:7"), text: "yes".into() }).await;
         assert_eq!(rig.answered().await.len(), 1, "{messenger}");
+    }
+}
+
+#[tokio::test]
+async fn bug_2962_permissions_are_shown_whole_or_not_offered() {
+    let paths = |folder: &str, count: usize| -> Vec<String> { (0..count).map(|n| format!("{folder}/part-{n:04}")).chain([format!("{folder}/the-last-one")]).collect() };
+    for (messenger, limit) in MESSENGERS {
+        for count in [2, 50, 2_000] {
+            let wanted = json!({ "fileSystem": { "write": paths("/data", count) } });
+            let (rig, notice, card) = asked_for(messenger, "permissions", json!({ "permissions": wanted })).await;
+            match card {
+                Some((_, text)) => {
+                    assert!(text.contains(&wanted.to_string()), "{messenger} {count}: a part is not shown: {text}");
+                    assert!(size(messenger, &text) <= limit, "{messenger} {count}");
+                    assert!(count < 2_000, "{messenger}: offered");
+                }
+                None => {
+                    assert!(count > 2, "{messenger}: not offered");
+                    assert!(notice.contains("too long"), "{messenger}: {notice}");
+                    assert_eq!(rig.answered().await, vec![(json!(4), json!({ "permissions": {}, "scope": "turn" }))], "{messenger} {count}");
+                }
+            }
+        }
+    }
+    // In a group a command can bring permissions of its own.
+    for (count, offered) in [(20, true), (500, false)] {
+        let mut rig = rig(&format!("wide-{count}"), false);
+        rig.allow(&["42"]);
+        let folder = rig.set_folder("one");
+        rig.say("42", true, "go").await;
+        let wanted = json!({ "fileSystem": { "read": paths(folder.as_str(), count) } });
+        rig.ask(4, "commandExecution", json!({ "command": "ls", "cwd": folder, "additionalPermissions": wanted })).await;
+        let cards = rig.approvals();
+        assert_eq!(cards.len(), usize::from(offered), "{count}: {cards:?}");
+        assert!(cards.iter().all(|(_, text)| text.contains("the-last-one")), "{count}: {cards:?}");
+        assert_eq!(rig.answered().await.len(), usize::from(!offered), "{count}");
     }
 }
 
