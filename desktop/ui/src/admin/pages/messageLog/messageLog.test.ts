@@ -97,9 +97,9 @@ describe("KW-6 message log page", () => {
   });
 
   it("asks only for a page inside the bounds the policy states", () => {
-    expect(messageLogRequest(0, 50)).toEqual({ type: "admin/messageLog", after: 0, limit: 50 });
+    expect(messageLogRequest("p", 0, 50)).toEqual({ type: "admin/v1/messageLog", node: "p", after: 0, limit: 50 });
     for (const [after, limit] of [[-1, 50], [0, 0], [0, 201], [1.5, 50], [0, 1.5], [Number.NaN, 50]]) {
-      expect(() => messageLogRequest(after, limit), `${after},${limit}`).toThrow();
+      expect(() => messageLogRequest("p", after, limit), `${after},${limit}`).toThrow();
     }
   });
 
@@ -141,7 +141,7 @@ describe("KW-6 message log page", () => {
     expect(on.messageLogOn!()).toBe(true);
     seen.length = 0;
     expect(await on.messageLog!(0, 50)).toEqual({ records: [record(0)], next: null, keepDays: 30 });
-    expect(seen).toEqual([{ type: "admin/messageLog", after: 0, limit: 50 }]);
+    expect(seen).toEqual([{ type: "admin/v1/messageLog", node: "p", after: 0, limit: 50 }]);
     await expect(on.messageLog!(0, 1000)).rejects.toThrow();
     expect(seen).toHaveLength(1);
     reply = { status: 404, body: null };
@@ -153,8 +153,8 @@ describe("KW-6 message log page", () => {
     const fetched = vi.fn(async () => Response.json({ records: [], next: null, keepDays: 30 }));
     vi.stubGlobal("fetch", fetched);
     try {
-      expect(await webAdminMessage(messageLogRequest(4096, 50))).toMatchObject({ status: 200, body: { keepDays: 30 } });
-      expect(fetched).toHaveBeenCalledExactlyOnceWith("/api/admin/message-log?after=4096&limit=50", expect.objectContaining({ method: "GET", credentials: "same-origin" }));
+      expect(await webAdminMessage(messageLogRequest("p", 4096, 50))).toMatchObject({ status: 200, body: { keepDays: 30 } });
+      expect(fetched).toHaveBeenCalledExactlyOnceWith("/api/admin/v1/nodes/p/message-log?after=4096&limit=50", expect.objectContaining({ method: "GET", credentials: "same-origin" }));
     } finally { vi.unstubAllGlobals(); }
   });
 });

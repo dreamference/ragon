@@ -116,10 +116,10 @@ describe("the forwarder checks in the main process", () => {
 
   it("forwards a page of the message log as a GET with its cursor, and refuses one the policy does not allow", async () => {
     const { seen, forwarder } = recorder();
-    await forwarder.forward({ type: "admin/messageLog", after: 4096, limit: 50 });
-    expect(seen[0]).toMatchObject({ method: "GET", url: "https://primary.example:3100/api/admin/message-log?after=4096&limit=50", body: null });
+    await forwarder.forward({ type: "admin/v1/messageLog", node: NODE, after: 4096, limit: 50 });
+    expect(seen[0]).toMatchObject({ method: "GET", url: `https://primary.example:3100/api/admin/v1/nodes/${NODE}/message-log?after=4096&limit=50`, body: null });
     for (const bad of [{ limit: 201 }, { limit: 0 }, { after: -1 }, { after: 1.5 }, { chat: "wechat:u" }]) {
-      await expect(forwarder.forward({ type: "admin/messageLog", ...bad })).rejects.toThrow();
+      await expect(forwarder.forward({ type: "admin/v1/messageLog", node: NODE, ...bad })).rejects.toThrow();
     }
     expect(seen).toHaveLength(1);
   });
