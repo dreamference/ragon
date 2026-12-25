@@ -95,18 +95,6 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 4. Half 1 stays loaded. Half 0 loads its layers for each question and frees them after the answer. While the Advisor is set up the two
    boxes serve it only; a command switches them back.
 
-### The packed halves of a Windows pair
-
-The Windows engine opens packed weights (`ragon-advisor-nvfp4-i8-v2`), not the published checkpoint. The packed halves are published nowhere: setup makes this box's half with `WindowsPairSource`, which packs a file when the model store asks for it.
-
-- Disk: 88.7 GB for half 0 or 88.2 GB for half 1, and beside it one checkpoint file of at most 8.9 GB. Setup counts both before it starts. The download is the whole checkpoint, 204.5 GB in 33 weight files, on each box.
-- Checks: each checkpoint file against its pinned hash, and each packed file against `dreamference/advisor/data/windows_pair_manifest.json`. A box whose arithmetic differs is refused at its first file. Packing gave the same bytes on arm64 Linux and, for the two checkpoint files tried, on x86-64 Linux; it has not run on Windows yet.
-- Time: about 10 seconds for a checkpoint file on a 32-core x86-64 box, with at most 5 GB of memory. The download takes far longer.
-- An interrupted setup goes on after the last finished packed file. The checkpoint file in work stays in `model/checkpoint` for it and is deleted at the end.
-- The engine gets the SHA-256 of the packed `manifest.json`. That is not the model store's digest, which also covers `tokenizer.json`.
-
-To pin another pack, run `python -m dreamference.cli.advisor_windows_weights pack CHECKPOINT NEW_DIR`, replace the manifest file with the new `manifest.json`, and set the numbers in `windows_pair_pins.py`.
-
 ## What an advisor machine does not run
 
 An advisor machine needs no desktop session and runs nothing beside its half of the model: no search, image search, speech-to-text, mail, embedding or text-to-speech service, and never the [code forge](forge.md). Updates, the watchdog and status go on. Setup stops these services before the model loads and says so in one line, and `ragon-admin server start` stops one that runs all the same. `ragon-admin status` and `ragon-admin advisor status` show what is off. Containers are stopped, not removed, and the forge's data stays on the disk.
@@ -142,6 +130,18 @@ A session belongs to the pairing it started under. After this box is set up with
 - Set `advisor_effort_rule = true` under `[features]` in the Dreamference config to ask short lookup questions, such as “Where is the retry limit defined?”, at low reasoning effort. Every other question, and every question while the switch is off (the default), is asked at high effort.
 - Set `advisor_stream = true` under `[features]` in the Dreamference config to see the advice as the pair hands it over, in the terminal and in the desktop and web windows of the session. Skipping the question stops the work of both boxes, and an answer that breaks off shows “the advisor did not answer”. An answer in the wrong form is asked for once more, within the same time limit, and starts on a new line. A terminal that has no room for the text for a moment gets the rest when it has; one that takes no more text by the time limit ends `ragon advise` with an error. After a skip or the time limit `ragon advise` starts no further text of the answer and ends at once with status 1; the one text that the system was already writing may still appear, whole or cut off. This holds for the last text too; a skip after it is written comes too late, and the answer counts. It is off by default, and the answer then appears when it is whole.
 - `ragon node use <node>` warns before a coding session starts on the advisor node: it slows every consult, but the session still runs.
+
+## The packed halves of a Windows pair
+
+The Windows engine opens packed weights (`ragon-advisor-nvfp4-i8-v2`), not the published checkpoint. The packed halves are published nowhere: setup makes this box's half with `WindowsPairSource`, which packs a file when the model store asks for it.
+
+- Disk: 88.7 GB for half 0 or 88.2 GB for half 1, and beside it one checkpoint file of at most 8.9 GB. Setup counts both before it starts. The download is the whole checkpoint, 204.5 GB in 33 weight files, on each box.
+- Checks: each checkpoint file against its pinned hash, and each packed file against `dreamference/advisor/data/windows_pair_manifest.json`. A box whose arithmetic differs is refused at its first file. Packing gave the same bytes on arm64 Linux and, for the two checkpoint files tried, on x86-64 Linux; it has not run on Windows yet.
+- Time: about 10 seconds for a checkpoint file on a 32-core x86-64 box, with at most 5 GB of memory. The download takes far longer.
+- An interrupted setup goes on after the last finished packed file. The checkpoint file in work stays in `model/checkpoint` for it and is deleted at the end.
+- The engine gets the SHA-256 of the packed `manifest.json`. That is not the model store's digest, which also covers `tokenizer.json`.
+
+To pin another pack, run `python -m dreamference.cli.advisor_windows_weights pack CHECKPOINT NEW_DIR`, replace the manifest file with the new `manifest.json`, and set the numbers in `windows_pair_pins.py`.
 
 ## Limits
 
