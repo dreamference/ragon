@@ -4466,10 +4466,15 @@ class DreamferenceCLIController:
         unknown = "Unknown"
         is_moe = unknown
         try:
-            hf_resp = requests.get(
-                f"https://huggingface.co/{model_name}/raw/main/config.json", timeout=3
+            # An air-gapped node asks nobody: the name decides.
+            hf_resp = (
+                None
+                if cls._is_airgapped()
+                else requests.get(
+                    f"https://huggingface.co/{model_name}/raw/main/config.json", timeout=3
+                )
             )
-            if hf_resp.status_code == _HTTP_OK:
+            if hf_resp is not None and hf_resp.status_code == _HTTP_OK:
                 model_cfg = hf_resp.json()
                 moe_keys = [
                     "num_experts_per_tok",
