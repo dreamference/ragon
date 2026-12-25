@@ -1,0 +1,33 @@
+/* The Ragon UI, in Ragon's own colours with the shape of the Codex app
+   (specs/DREAMFERENCE_RAGON_DESKTOP_PARITY.md §3): a quiet sans at weights up to 600, 8/12/16 px
+   radii, hairlines used rarely and whitespace between turns, a centred thread column, the composer
+   as a card, one accent. Every colour, radius, font and duration is a token on :root (§3.6) so the
+   Appearance settings can override them. Two themes (§3.6, item 11, approved): light on
+   :root, and dark, which redefines every colour token but --accent. The dark set is written twice
+   with the same body: under `:root[data-theme="dark"]` (Settings › Appearance › Dark, or the system
+   theme as the page reads it) and under the system's `prefers-color-scheme: dark` unless the page
+   says light, so a browser on `ragon web` shows the system's theme before any script has run.
+   html[data-theme] is set by theme.ts and, in the desktop app, first by the preload, before the
+   first paint. Text meets WCAG AA in both (contrast.test.ts). The fonts are bundled (fonts/, OFL
+   1.1): nothing is fetched at run time. The same page runs in the desktop app
+   (html[data-host="electron"]: a frameless window whose header is the title bar) and in a browser
+   on `ragon web`, phones included (the @media rules at the end). */
+
+/* Atkinson Hyperlegible, regular and bold, Latin: the readable font Settings › Appearance offers (DESKTOP §16 B23). */
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("./fonts/atkinson-hyperlegible-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url("./fonts/atkinson-hyperlegible-latin-700-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+

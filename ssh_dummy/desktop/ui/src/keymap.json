@@ -1,0 +1,1115 @@
+{
+ "comment": "The keyboard shortcuts of DESKTOP_PARITY \u00a72.19 (the Linux bindings), as data: keymap.test.ts checks that no two actions share a binding in one context and that every action marked built has a handler in the UI (keyAction(\"<id>\")) and none marked planned does. Contexts: global (anywhere in the window), composer (the composer has focus), approval (an approval is open for the shown thread), terminal, file, preview. A binding of two keys separated by a space is a sequence (Escape Escape). Rebinding (Settings, item 10) stores overrides in the window's preferences, never here.",
+ "actions": [
+  {
+   "id": "commandMenu",
+   "group": "General",
+   "label": "Open command menu",
+   "note": "Finds a command, a chat, a project or a setting.",
+   "keys": [
+    "Ctrl+Shift+P",
+    "Ctrl+K"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "newWindow",
+   "group": "General",
+   "label": "Open a new window",
+   "note": "A second window with its own chat and layout.",
+   "keys": [
+    "Ctrl+Alt+Shift+N"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "settings",
+   "group": "General",
+   "label": "Open settings",
+   "note": "Opens these pages.",
+   "keys": [
+    "Ctrl+,"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "shortcuts",
+   "group": "General",
+   "label": "Show keyboard shortcuts",
+   "note": "Lists every key and what it does.",
+   "keys": [
+    "Ctrl+/"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "openFolder",
+   "group": "General",
+   "label": "Open folder",
+   "note": "Choose a folder to work in.",
+   "keys": [
+    "Ctrl+O"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "back",
+   "group": "General",
+   "label": "Go back",
+   "note": "Returns to the page you came from.",
+   "keys": [
+    "Ctrl+["
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "forward",
+   "group": "General",
+   "label": "Go forward",
+   "note": "Goes to the page you came back from.",
+   "keys": [
+    "Ctrl+]"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "fontBigger",
+   "group": "General",
+   "label": "Make the font bigger",
+   "note": "Everything in the window grows one step.",
+   "keys": [
+    "Ctrl+Shift+=",
+    "Ctrl+=",
+    "Ctrl++"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "fontSmaller",
+   "group": "General",
+   "label": "Make the font smaller",
+   "note": "Everything in the window shrinks one step.",
+   "keys": [
+    "Ctrl+-"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "fontReset",
+   "group": "General",
+   "label": "Reset the font size",
+   "note": "Back to the size the app started with.",
+   "keys": [
+    "Ctrl+0"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "toggleSidebar",
+   "group": "General",
+   "label": "Toggle sidebar",
+   "note": "Shows or hides the list of chats.",
+   "keys": [
+    "Ctrl+Shift+S",
+    "Ctrl+B"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "bottomPanel",
+   "group": "General",
+   "label": "Toggle bottom panel",
+   "note": "Shows or hides the panel under the chat.",
+   "keys": [
+    "Ctrl+J"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "terminal",
+   "group": "General",
+   "label": "Toggle terminal",
+   "note": "Shows or hides a terminal in the chat's folder.",
+   "keys": [
+    "Ctrl+`"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "clearTerminal",
+   "group": "General",
+   "label": "Clear terminal",
+   "note": "Empties the terminal that has the focus.",
+   "keys": [
+    "Ctrl+L",
+    "Ctrl+K"
+   ],
+   "context": "terminal",
+   "status": "built"
+  },
+  {
+   "id": "clearUnread",
+   "group": "General",
+   "label": "Clear all unreads",
+   "note": "Marks every chat as read.",
+   "keys": [
+    "Shift+Escape"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "undoAction",
+   "group": "General",
+   "label": "Undo last action",
+   "note": "Takes back an archive, a pin or a new name.",
+   "keys": [
+    "Ctrl+Z"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "redoAction",
+   "group": "General",
+   "label": "Redo last action",
+   "note": "Does again what you took back.",
+   "keys": [
+    "Ctrl+Shift+Z",
+    "Ctrl+Y"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "closeTab",
+   "group": "General",
+   "label": "Close tab",
+   "note": "Closes the tab in front.",
+   "keys": [
+    "Ctrl+W",
+    "Ctrl+F4"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "reopenTab",
+   "group": "General",
+   "label": "Reopen closed tab",
+   "note": "Brings back the tab closed last.",
+   "keys": [
+    "Ctrl+Shift+T"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "closeOtherTabs",
+   "group": "General",
+   "label": "Close other tabs",
+   "note": "Keeps only the tab in front.",
+   "keys": [
+    "Ctrl+Alt+W"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "fullScreen",
+   "group": "General",
+   "label": "Toggle full screen",
+   "note": "The window fills the screen, or stops doing so.",
+   "keys": [
+    "F11"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "quit",
+   "group": "General",
+   "label": "Quit Ragon",
+   "note": "Closes every window of the app.",
+   "keys": [
+    "Ctrl+Q"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "newChat",
+   "group": "Chats",
+   "label": "Start a new chat",
+   "note": "An empty chat in the current project.",
+   "keys": [
+    "Ctrl+N",
+    "Ctrl+Shift+O"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "temporaryChat",
+   "group": "Chats",
+   "label": "Start a new temporary chat",
+   "note": "A chat that is not kept.",
+   "keys": [
+    "Ctrl+Shift+N"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "copyLastCodeBlock",
+   "group": "Chats",
+   "label": "Copy last code block",
+   "note": "Copies the newest code in the answer.",
+   "keys": [
+    "Ctrl+Shift+;"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "standaloneChat",
+   "group": "Chats",
+   "label": "Start a new standalone chat",
+   "note": "A chat that belongs to no project.",
+   "keys": [
+    "Ctrl+Alt+O"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "quickChat",
+   "group": "Chats",
+   "label": "Open quick chat",
+   "note": "Starts a new question in Ask.",
+   "keys": [
+    "Ctrl+Alt+N"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "archiveChat",
+   "group": "Chats",
+   "label": "Archive chat",
+   "note": "Puts the open chat away; Settings keeps it.",
+   "keys": [
+    "Ctrl+Shift+A"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "markUnread",
+   "group": "Chats",
+   "label": "Mark as unread",
+   "note": "Shows the open chat as unread again.",
+   "keys": [
+    "Ctrl+Shift+U"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "pinChat",
+   "group": "Chats",
+   "label": "Toggle pin",
+   "note": "Keeps the open chat at the top of the list.",
+   "keys": [
+    "Ctrl+Alt+P"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "renameChat",
+   "group": "Chats",
+   "label": "Rename chat",
+   "note": "Gives the open chat another name.",
+   "keys": [
+    "Ctrl+Alt+R"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "sideChat",
+   "group": "Chats",
+   "label": "Open side chat",
+   "note": "Asks beside the open chat without adding to it.",
+   "keys": [
+    "Ctrl+Alt+S"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "searchChats",
+   "group": "Chats",
+   "label": "Search chats",
+   "note": "Looks for a chat among all of them.",
+   "keys": [],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "findInChat",
+   "group": "Chats",
+   "label": "Find in chat",
+   "note": "Finds words in the open chat.",
+   "keys": [
+    "Ctrl+F"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "findNext",
+   "group": "Chats",
+   "label": "Find next",
+   "note": "The next place the words were found.",
+   "keys": [
+    "Ctrl+G"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "findPrevious",
+   "group": "Chats",
+   "label": "Find previous",
+   "note": "The place before that the words were found.",
+   "keys": [
+    "Shift+F3"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "previousChat",
+   "group": "Chats",
+   "label": "Go to the previous chat",
+   "note": "Moves one chat up the list.",
+   "keys": [
+    "Ctrl+Shift+[",
+    "Ctrl+Shift+Tab",
+    "Ctrl+PageUp"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "nextChat",
+   "group": "Chats",
+   "label": "Go to the next chat",
+   "note": "Moves one chat down the list.",
+   "keys": [
+    "Ctrl+Shift+]",
+    "Ctrl+Tab",
+    "Ctrl+PageDown"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "nextAttention",
+   "group": "Chats",
+   "label": "Next chat needing attention",
+   "note": "Opens a chat that waits for you or has news.",
+   "keys": [
+    "Ctrl+Alt+A"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "recentChat1",
+   "group": "Chats",
+   "label": "Go to recent chat 1",
+   "note": "One of the chats you opened last.",
+   "keys": [
+    "Ctrl+Alt+1"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "recentChat2",
+   "group": "Chats",
+   "label": "Go to recent chat 2",
+   "note": "One of the chats you opened last.",
+   "keys": [
+    "Ctrl+Alt+2"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "recentChat3",
+   "group": "Chats",
+   "label": "Go to recent chat 3",
+   "note": "One of the chats you opened last.",
+   "keys": [
+    "Ctrl+Alt+3"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "recentChat4",
+   "group": "Chats",
+   "label": "Go to recent chat 4",
+   "note": "One of the chats you opened last.",
+   "keys": [
+    "Ctrl+Alt+4"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "recentChat5",
+   "group": "Chats",
+   "label": "Go to recent chat 5",
+   "note": "One of the chats you opened last.",
+   "keys": [
+    "Ctrl+Alt+5"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "recentChat6",
+   "group": "Chats",
+   "label": "Go to recent chat 6",
+   "note": "One of the chats you opened last.",
+   "keys": [
+    "Ctrl+Alt+6"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "goToChat1",
+   "group": "Chats",
+   "label": "Go to chat 1",
+   "note": "A chat by its place in the list.",
+   "keys": [
+    "Alt+1"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "goToChat2",
+   "group": "Chats",
+   "label": "Go to chat 2",
+   "note": "A chat by its place in the list.",
+   "keys": [
+    "Alt+2"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "goToChat3",
+   "group": "Chats",
+   "label": "Go to chat 3",
+   "note": "A chat by its place in the list.",
+   "keys": [
+    "Alt+3"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "goToChat4",
+   "group": "Chats",
+   "label": "Go to chat 4",
+   "note": "A chat by its place in the list.",
+   "keys": [
+    "Alt+4"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "goToChat5",
+   "group": "Chats",
+   "label": "Go to chat 5",
+   "note": "A chat by its place in the list.",
+   "keys": [
+    "Alt+5"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "goToChat6",
+   "group": "Chats",
+   "label": "Go to chat 6",
+   "note": "A chat by its place in the list.",
+   "keys": [
+    "Alt+6"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "goToChat7",
+   "group": "Chats",
+   "label": "Go to chat 7",
+   "note": "A chat by its place in the list.",
+   "keys": [
+    "Alt+7"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "goToChat8",
+   "group": "Chats",
+   "label": "Go to chat 8",
+   "note": "A chat by its place in the list.",
+   "keys": [
+    "Alt+8"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "goToChat9",
+   "group": "Chats",
+   "label": "Go to chat 9",
+   "note": "A chat by its place in the list.",
+   "keys": [
+    "Alt+9"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "modelPicker",
+   "group": "Input",
+   "label": "Select effort",
+   "note": "Chooses the model and how long it thinks.",
+   "keys": [
+    "Ctrl+Shift+M"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "recentModels",
+   "group": "Input",
+   "label": "Open recent models",
+   "note": "The models you used last.",
+   "keys": [
+    "Alt+M"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "projectPicker",
+   "group": "Input",
+   "label": "Open project picker",
+   "note": "Chooses the project the next chat belongs to.",
+   "keys": [
+    "Ctrl+Alt+Shift+O"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "send",
+   "group": "Input",
+   "label": "Send the message",
+   "note": "Sends what is written in the message box.",
+   "keys": [
+    "Enter"
+   ],
+   "context": "composer",
+   "status": "built"
+  },
+  {
+   "id": "newLine",
+   "group": "Input",
+   "label": "Start a new line",
+   "note": "Goes to a new line in the message box.",
+   "keys": [
+    "Shift+Enter"
+   ],
+   "context": "composer",
+   "status": "built"
+  },
+  {
+   "id": "restorePrompt",
+   "group": "Input",
+   "label": "Restore the previous prompt",
+   "note": "Brings back what you wrote before.",
+   "keys": [
+    "ArrowUp"
+   ],
+   "context": "composer",
+   "status": "built"
+  },
+  {
+   "id": "nextPrompt",
+   "group": "Input",
+   "label": "Go toward the newest prompt",
+   "note": "Goes from an older prompt to a newer one.",
+   "keys": [
+    "ArrowDown"
+   ],
+   "context": "composer",
+   "status": "built"
+  },
+  {
+   "id": "stopTurn",
+   "group": "Input",
+   "label": "Stop the running turn",
+   "note": "Stops the answer that is being written.",
+   "keys": [
+    "Escape"
+   ],
+   "context": "composer",
+   "status": "built"
+  },
+  {
+   "id": "editPrevious",
+   "group": "Input",
+   "label": "Edit the previous message",
+   "note": "Press it twice to change your last message.",
+   "keys": [
+    "Escape Escape"
+   ],
+   "context": "composer",
+   "status": "built"
+  },
+  {
+   "id": "approve",
+   "group": "Input",
+   "label": "Approve request",
+   "note": "Lets the agent do what it asks for.",
+   "keys": [
+    "Enter"
+   ],
+   "context": "approval",
+   "status": "built"
+  },
+  {
+   "id": "decline",
+   "group": "Input",
+   "label": "Decline request",
+   "note": "Refuses what the agent asks for.",
+   "keys": [
+    "Escape"
+   ],
+   "context": "approval",
+   "status": "built"
+  },
+  {
+   "id": "voice",
+   "group": "Input",
+   "label": "Dictate",
+   "note": "Speak, and the words go into the message box.",
+   "keys": [
+    "Ctrl+Shift+V"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "viewAsk",
+   "group": "Input",
+   "label": "Switch to Ask",
+   "note": "Questions and answers, without a folder.",
+   "keys": [
+    "Alt+Shift+1"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "viewWork",
+   "group": "Input",
+   "label": "Switch to Work",
+   "note": "The agent works in a folder.",
+   "keys": [
+    "Alt+Shift+2"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "togglePet",
+   "group": "General",
+   "label": "Show or hide the pet",
+   "note": "The small companion above your other windows.",
+   "keys": [
+    "Super+Alt+P"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "activityView",
+   "group": "Input",
+   "label": "Toggle activity view",
+   "note": "Shows or hides the news from your chats.",
+   "keys": [
+    "Ctrl+Alt+U"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "environmentAction1",
+   "group": "Workspace",
+   "label": "Run environment action 1",
+   "note": "The first action of the project's environment.",
+   "keys": [
+    "Super+Shift+D"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "searchFiles",
+   "group": "Workspace",
+   "label": "Search files",
+   "note": "Opens a file of the project by name.",
+   "keys": [
+    "Ctrl+P"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "fileTree",
+   "group": "Workspace",
+   "label": "Toggle navigation panel",
+   "note": "Shows or hides the project's files.",
+   "keys": [
+    "Ctrl+Shift+E"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "reviewTab",
+   "group": "Workspace",
+   "label": "Open the review",
+   "note": "The changes the agent made.",
+   "keys": [
+    "Ctrl+Shift+G"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "chatTabsToggle",
+   "group": "Workspace",
+   "label": "Switch between Chat and tabs",
+   "note": "Moves between the chat and the tabs beside it.",
+   "keys": [
+    "Ctrl+Alt+B"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "cycleLayout",
+   "group": "Workspace",
+   "label": "Cycle layout",
+   "note": "Goes through the ways to place chat and tabs.",
+   "keys": [
+    "Ctrl+Alt+Shift+B"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "toggleBrowser",
+   "group": "Workspace",
+   "label": "Toggle browser panel",
+   "note": "Shows or hides the browser beside the chat.",
+   "keys": [
+    "Ctrl+Shift+B"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusMainChat",
+   "group": "Workspace",
+   "label": "Focus main chat",
+   "note": "Puts the cursor back in the chat.",
+   "keys": [
+    "Alt+L"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab1",
+   "group": "Workspace",
+   "label": "Focus tab 1",
+   "note": "A tab by its place in the row.",
+   "keys": [
+    "Ctrl+1"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab2",
+   "group": "Workspace",
+   "label": "Focus tab 2",
+   "note": "A tab by its place in the row.",
+   "keys": [
+    "Ctrl+2"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab3",
+   "group": "Workspace",
+   "label": "Focus tab 3",
+   "note": "A tab by its place in the row.",
+   "keys": [
+    "Ctrl+3"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab4",
+   "group": "Workspace",
+   "label": "Focus tab 4",
+   "note": "A tab by its place in the row.",
+   "keys": [
+    "Ctrl+4"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab5",
+   "group": "Workspace",
+   "label": "Focus tab 5",
+   "note": "A tab by its place in the row.",
+   "keys": [
+    "Ctrl+5"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab6",
+   "group": "Workspace",
+   "label": "Focus tab 6",
+   "note": "A tab by its place in the row.",
+   "keys": [
+    "Ctrl+6"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab7",
+   "group": "Workspace",
+   "label": "Focus tab 7",
+   "note": "A tab by its place in the row.",
+   "keys": [
+    "Ctrl+7"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab8",
+   "group": "Workspace",
+   "label": "Focus tab 8",
+   "note": "A tab by its place in the row.",
+   "keys": [
+    "Ctrl+8"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab9",
+   "group": "Workspace",
+   "label": "Focus tab 9",
+   "note": "A tab by its place in the row.",
+   "keys": [
+    "Ctrl+9"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "fullView",
+   "group": "Workspace",
+   "label": "Toggle full view",
+   "note": "The tab in front fills the window.",
+   "keys": [
+    "Ctrl+Shift+F"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "goToLine",
+   "group": "Workspace",
+   "label": "Go to line",
+   "note": "Jumps to a line of the open file.",
+   "keys": [
+    "Ctrl+L"
+   ],
+   "context": "file",
+   "status": "built"
+  },
+  {
+   "id": "addressBar",
+   "group": "Workspace",
+   "label": "Focus browser address bar",
+   "note": "Type another address for the page.",
+   "keys": [
+    "Ctrl+L"
+   ],
+   "context": "preview",
+   "status": "built"
+  },
+  {
+   "id": "previewOpen",
+   "group": "Workspace",
+   "label": "Open browser tab",
+   "note": "A new page beside the chat.",
+   "keys": [
+    "Ctrl+T"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "previewBack",
+   "group": "Workspace",
+   "label": "Go back in the browser",
+   "note": "The page before this one.",
+   "keys": [
+    "Alt+ArrowLeft"
+   ],
+   "context": "preview",
+   "status": "built"
+  },
+  {
+   "id": "previewForward",
+   "group": "Workspace",
+   "label": "Go forward in the browser",
+   "note": "The page after this one.",
+   "keys": [
+    "Alt+ArrowRight"
+   ],
+   "context": "preview",
+   "status": "built"
+  },
+  {
+   "id": "previewReload",
+   "group": "Workspace",
+   "label": "Reload the browser page",
+   "note": "Loads the page again.",
+   "keys": [
+    "Ctrl+R"
+   ],
+   "context": "preview",
+   "status": "built"
+  },
+  {
+   "id": "previewReloadHard",
+   "group": "Workspace",
+   "label": "Reload the browser page without its cache",
+   "note": "Loads every part of the page again.",
+   "keys": [
+    "Ctrl+Shift+R"
+   ],
+   "context": "preview",
+   "status": "built"
+  },
+  {
+   "id": "copyUrl",
+   "group": "Workspace",
+   "label": "Copy the preview's address",
+   "note": "Copies the address of the page shown.",
+   "keys": [
+    "Ctrl+Shift+C"
+   ],
+   "context": "preview",
+   "status": "built"
+  },
+  {
+   "id": "commentMode",
+   "group": "Workspace",
+   "label": "Toggle comment mode",
+   "note": "Point at a part of the page and write about it.",
+   "keys": [
+    "Ctrl+Shift+."
+   ],
+   "context": "preview",
+   "status": "built"
+  },
+  {
+   "id": "copyConversationPath",
+   "group": "Workspace",
+   "label": "Copy conversation path",
+   "note": "Where the open chat is kept on this computer.",
+   "keys": [
+    "Ctrl+Alt+Shift+C"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "copyDeepLink",
+   "group": "Workspace",
+   "label": "Copy deeplink",
+   "note": "A link that opens this chat in the app.",
+   "keys": [
+    "Ctrl+Alt+L"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "copyWorkingDirectory",
+   "group": "Workspace",
+   "label": "Copy working directory",
+   "note": "The folder the open chat works in.",
+   "keys": [
+    "Ctrl+Shift+C"
+   ],
+   "context": "global",
+   "status": "built"
+  }
+ ]
+}

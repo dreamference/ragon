@@ -1,0 +1,32 @@
+// A thin rail of ticks at the left of the message column, one per user message (spec R36): the tick
+// of the part on screen is bright and follows the scrolling; a click scrolls to its message.
+import { useEffect, useState, type RefObject } from "react";
+
+import { activeMessage } from "./position";
+
+export function PositionRail(props: { container: RefObject<HTMLElement | null>; count: number; chat: string | null }) {
+  const [at, setAt] = useState<number | null>(null);
+  const messages = () => [...(props.container.current?.querySelectorAll<HTMLElement>(".item.user") ?? [])];
+  useEffect(() => {
+    const element = props.container.current;
+    if (!element) return;
+    const update = () => {
+      const found = messages();
+      const base = element.getBoundingClientRect().top - element.scrollTop;
+      setAt(activeMessage(found.map((node) => node.getBoundingClientRect().top - base), element));
+    };
+    update();
+    element.addEventListener("scroll", update, { passive: true });
+    return () => element.removeEventListener("scroll", update);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.container, props.count, props.chat]);
+  if (props.count < 2) return null;
+  return (
+    <nav className="position-rail" aria-label="Chat position">
+      {Array.from({ length: props.count }, (_, index) => (
+        <button key={index} type="button" className="position-tick" aria-label={`Jump to user message ${index + 1}`} aria-current={at === index ? "true" : undefined}
+          onClick={() => messages()[index]?.scrollIntoView({ block: "start", behavior: "smooth" })} />
+      ))}
+    </nav>
+  );
+}

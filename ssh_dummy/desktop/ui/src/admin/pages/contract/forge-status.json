@@ -1,0 +1,48 @@
+{
+  "backup": {
+    "at": 1764890000,
+    "errorCode": null,
+    "latestHeld": null,
+    "ok": true,
+    "recorded": true,
+    "sentTo": [
+      "node-b",
+      "node-c"
+    ],
+    "set": "forge-20261205-063000"
+  },
+  "enabled": true,
+  "frozen": false,
+  "githubMirror": {
+    "at": null,
+    "enabled": false,
+    "failedCount": 0,
+    "heldCount": 0,
+    "ok": null,
+    "stopped": false
+  },
+  "host": "gx10-1a2b",
+  "nodeId": "node-primary-1",
+  "ownerReady": true,
+  "recordName": null,
+  "repositories": [
+    {
+      "archived": false,
+      "mirror": false,
+      "name": "owner/alpha",
+      "private": false
+    },
+    {
+      "archived": true,
+      "mirror": false,
+      "name": "owner/old",
+      "private": true
+    }
+  ],
+  "repositoriesReadable": true,
+  "repositoryCount": 2,
+  "role": "record",
+  "running": true,
+  "webPort": 3100,
+  "webShared": true
+}

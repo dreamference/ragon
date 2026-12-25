@@ -1,0 +1,24 @@
+{
+  "backup": {
+    "at": 1764890000,
+    "errorCode": null,
+    "latestHeld": null,
+    "ok": true,
+    "recorded": true,
+    "sentTo": [
+      "node-b",
+      "node-c"
+    ],
+    "set": "forge-20261205-063000"
+  },
+  "budgetGb": 10.0,
+  "freeGb": 215.4,
+  "usage": {
+    "dumps": 0,
+    "logs_artefacts": 512,
+    "other": 0,
+    "repositories": 2048,
+    "total": 2560
+  },
+  "warnings": []
+}
