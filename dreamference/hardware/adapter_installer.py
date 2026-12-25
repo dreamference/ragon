@@ -15,6 +15,7 @@ import datetime
 import logging
 import os
 import shutil
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -231,7 +232,8 @@ class AdapterInstaller:
         name them, then the snapshot and its refs. A repository with no other snapshot goes whole.
 
         A step that leaves a file stops the deletion: a blob whose links are gone is found by no
-        later run.
+        later run. A folder of the repository that cannot be read stops it before the first step:
+        it may hold another revision that uses the same blobs.
 
         Args:
             repo: The repository.
@@ -247,19 +249,27 @@ class AdapterInstaller:
         snapshot = folder / "snapshots" / commit
         own = {snapshot}
         try:
+            present = cls._listed(folder)
             from huggingface_hub import scan_cache_dir
 
             nothing = scan_cache_dir(hub).delete_revisions()
             others = [
-                path for path in snapshot.parent.glob("*") if path.is_dir() and path.name != commit
+                path
+                for path in present
+                # `stat` raises where `is_dir` says no: a link to a folder out of reach.
+                if path.parent == snapshot.parent
+                and path.name != commit
+                and stat.S_ISDIR(path.stat().st_mode)
             ]
             blobs = cls._linked_blobs(folder, snapshot).difference(
                 *(cls._linked_blobs(folder, other) for other in others)
             )
             refs = {
                 path
-                for path in (folder / "refs").rglob("*")
-                if path.is_file() and path.read_bytes().strip() == commit.encode()
+                for path in present
+                if folder / "refs" in path.parents
+                and path.is_file()
+                and path.read_bytes().strip() == commit.encode()
             }
             own = {snapshot, *blobs, *refs} if others else {folder}
             for blob in sorted(blobs):
@@ -340,6 +350,35 @@ class AdapterInstaller:
         return sorted(left)
 
     @classmethod
+    def _listed(cls, folder: Path) -> list[Path]:
+        """Everything in a folder at any depth; links are listed, not followed.
+
+        `Path.glob` and `Path.rglob` pass over a folder they may not read, so it looks empty.
+
+        Args:
+            folder: The folder; one that is not there holds nothing.
+
+        Returns:
+            list[Path]: The files, folders and links in it.
+
+        Raises:
+            OSError: When a folder cannot be listed or an entry cannot be looked at.
+        """
+
+        def refuse(error: OSError) -> None:
+            if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                raise error
+
+        paths = [
+            Path(root, name)
+            for root, folders, files in os.walk(folder, onerror=refuse)
+            for name in (*folders, *files)
+        ]
+        for path in paths:
+            path.lstat()  # a folder may give its names and still refuse a look at them
+        return paths
+
+    @classmethod
     def _linked_blobs(cls, folder: Path, snapshot: Path) -> set[Path]:
         """The blobs of a cached repository that a snapshot links to and that still exist.
 
@@ -353,7 +392,7 @@ class AdapterInstaller:
         kept = folder / "blobs"
         # One hop only: a blob may itself be a link into the cache's store shared by repositories.
         targets = [
-            (link.parent, link.readlink()) for link in snapshot.rglob("*") if link.is_symlink()
+            (link.parent, link.readlink()) for link in cls._listed(snapshot) if link.is_symlink()
         ]
         blobs = {
             kept / target.name

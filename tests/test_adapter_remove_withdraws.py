@@ -279,6 +279,101 @@ def test_files_that_cannot_be_deleted_are_named_and_the_next_run_finishes(
     assert left_behind(repo, kept) == []
 
 
+def on_disk(repo):
+    """Every file and link of a repository, with what it holds or points to."""
+    return {
+        str(path.relative_to(repo)): path.readlink() if path.is_symlink() else path.read_bytes()
+        for path in repo.rglob("*")
+        if path.is_symlink() or path.is_file()
+    }
+
+
+@pytest.fixture(params=["this Python", "Python 3.14"])
+def path_questions(request, monkeypatch):
+    """From Python 3.14 a path that cannot be looked at is said to be absent, with no error."""
+    if request.param == "Python 3.14":
+        quiet = {
+            "exists": os.path.exists,
+            "is_dir": os.path.isdir,
+            "is_file": os.path.isfile,
+            "is_symlink": os.path.islink,
+        }
+        for name, ask in quiet.items():
+            monkeypatch.setattr(Path, name, lambda path, ask=ask: ask(path))
+
+
+@pytest.mark.usefixtures("path_questions")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no unreadable folders by mode")
+@pytest.mark.parametrize("mode", [0o000, 0o311, 0o444])
+@pytest.mark.parametrize(
+    ("layout", "locked"),
+    [
+        *(
+            (layout, locked)
+            for layout in ("one revision", "two revisions")
+            for locked in (".", "blobs", "refs", "snapshots", f"snapshots/{RUST}")
+        ),
+        ("two revisions", f"snapshots/{NEWER}"),
+        ("two revisions", f"snapshots/{NEWER}/nested"),
+    ],
+)
+def test_a_folder_that_cannot_be_read_is_not_empty_and_nothing_is_deleted(
+    typed, capsys, layout, locked, mode
+):
+    repo, kept = lay_out(layout)
+    if locked.endswith("nested"):
+        # The only link of the other revision to a blob that both use.
+        (repo / locked).mkdir()
+        (repo / locked / "one.bin").symlink_to("../../../blobs/one")
+        kept = sorted([*kept, repo / locked / "one.bin", repo / "blobs" / "one"])
+    before = on_disk(repo)
+    (repo / locked).chmod(mode)
+    try:
+        code, out = typed(), capsys.readouterr().out
+    finally:
+        (repo / locked).chmod(0o755)
+    assert on_disk(repo) == before
+    assert code == 1
+    assert "Permission denied" in out and str(repo / locked) in out
+    assert "✅" not in out and "ragon-admin adapter remove rust" in out
+    assert AdapterStore.get("rust") is not None
+    assert typed() == 0
+    assert left_behind(repo, kept) == []
+
+
+@pytest.mark.usefixtures("path_questions")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no unreadable folders by mode")
+@pytest.mark.parametrize("disk_is", ["missing", "locked", "holding a locked folder"])
+def test_another_revision_on_a_disk_that_cannot_be_reached_is_not_taken_for_none(
+    typed, tmp_path, disk_is
+):
+    repo, _ = lay_out("two revisions")
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    newer = repo / "snapshots" / NEWER
+    shutil.move(newer, disk / NEWER)
+    newer.symlink_to(disk / NEWER)
+    (disk / NEWER / "shared.bin").unlink()
+    (disk / NEWER / "shared.bin").symlink_to(repo / "blobs" / "shared")
+    locked = disk if disk_is == "locked" else disk / NEWER
+    if disk_is == "missing":
+        disk.rename(tmp_path / "unmounted")
+    else:
+        locked.chmod(0o000)
+    before = on_disk(repo)
+    try:
+        code = typed()
+    finally:
+        if disk_is == "missing":
+            (tmp_path / "unmounted").rename(disk)
+        locked.chmod(0o755)
+    assert code == 1 and on_disk(repo) == before
+    assert AdapterStore.get("rust") is not None
+    assert typed() == 0
+    assert (newer / "shared.bin").read_bytes() == b"shared"
+    assert not (repo / "snapshots" / RUST).exists()
+
+
 def test_a_disk_error_the_library_does_not_catch_is_said_and_keeps_the_record(
     typed, capsys, monkeypatch
 ):
