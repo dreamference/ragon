@@ -168,6 +168,7 @@ class ClusterDoor:
             await self.answer(writer, 400, "Bad Request", "bad_request")
             return
         method, path, headers = request
+        head = ModelGateService.judged_head(head)
         pem = ClusterTls.authority_pem()
         if path == CA_PATH and method in READ_METHODS:
             await ModelGateService.respond_raw(

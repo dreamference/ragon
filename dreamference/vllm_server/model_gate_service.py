@@ -178,7 +178,16 @@ CHUNKED_TOKEN: Final[bytes] = b"chunked"
 EXPECT_CONTINUE: Final[bytes] = b"100-continue"
 NO_USER: Final[str] = "-"
 CRLF: Final[bytes] = b"\r\n"
-URL_SCHEME_SEP: Final[str] = "://"
+# The absolute form of a target: a scheme and a host without user data, then the path or the query.
+ABSOLUTE_FORM: Final[re.Pattern[str]] = re.compile(r"https?://[^/?#\\@]+(?=[/?]|$)", re.IGNORECASE)
+TARGET_CHARACTERS: Final[re.Pattern[str]] = re.compile(r"[\x21\x22\x24-\x7e\x80-\xff]+")
+# A `%` that starts no escape, and the escapes of the characters that never need one (RFC 3986).
+BROKEN_ESCAPE: Final[re.Pattern[str]] = re.compile(r"%(?![0-9A-Fa-f]{2})")
+NEEDLESS_ESCAPE: Final[re.Pattern[str]] = re.compile(
+    r"%(?:2[DdEe]|3[0-9]|4[1-9A-Fa-f]|5[0-9AaFf]|6[1-9A-Fa-f]|7[0-9AaEe])"
+)
+# The engine routes that print its launch settings, the engine key among them.
+ENGINE_SETTINGS_PATHS: Final[tuple[str, ...]] = ("/server_info", "/get_server_info")
 SECONDS_PER_MINUTE: Final[int] = 60
 SHORT_ETA_MAX_HOURS: Final[int] = 3
 SHORT_ETA_MIN_MINUTES: Final[int] = 5
@@ -684,6 +693,62 @@ class ModelGateService:
     # -- HTTP ----------------------------------------------------------------------------------
 
     @classmethod
+    def origin_form(cls, target: str) -> str | None:
+        """The one form of a request target that is judged, and the one that is forwarded.
+
+        The absolute form loses its scheme and host, and an escaped letter, digit or one of `-._~`
+        is written plainly; every other escape and the query stay as sent.
+
+        Args:
+            target: The target of the request line.
+
+        Returns:
+            Optional[str]: The target, beginning with `/`; None if two parsers could read it
+            differently (a fragment, user data, another scheme, a broken escape).
+        """
+        absolute = ABSOLUTE_FORM.match(target)
+        if absolute is not None:
+            target = target[absolute.end() :]
+            target = target if target.startswith("/") else "/" + target
+        path, mark, query = target.partition("?")
+        if (
+            not path.startswith("/")
+            or TARGET_CHARACTERS.fullmatch(target) is None
+            or BROKEN_ESCAPE.search(path) is not None
+        ):
+            return None
+        plain = NEEDLESS_ESCAPE.sub(lambda escape: chr(int(escape[0][1:], 16)), path)
+        return plain + mark + query
+
+    @classmethod
+    def judged_head(cls, head: bytes) -> bytes:
+        """A head `parse_head` accepted, with the target it judged: what may be forwarded."""
+        method, target, rest = head.split(b" ", 2)
+        judged = cls.origin_form(target.decode("latin-1"))
+        return head if judged is None else b" ".join((method, judged.encode("latin-1"), rest))
+
+    @staticmethod
+    def ambiguous(path: str) -> bool:
+        """Whether an engine that decodes or folds a path could read another route than the gate.
+
+        A model's name below `/v1/models/` may hold an encoded slash or percent sign; a `.` or
+        `..` segment has no place in any path.
+        """
+        plain = path
+        while (decoded := urllib.parse.unquote(plain)) != plain:
+            plain = decoded
+        segments = plain.replace("\\", "/").split("/")
+        if not {".", ".."}.isdisjoint(segments):
+            return True
+        if path.startswith("/v1/models/"):
+            return False
+        return (
+            "" in segments[1:-1]
+            or len(segments) != len(path.split("/"))
+            or gate_auth.ENCODED_PERCENT in path
+        )
+
+    @classmethod
     def parse_head(cls, head: bytes) -> tuple[str, str, list[tuple[bytes, bytes]]] | None:
         """Parse a request's line and headers.
 
@@ -691,8 +756,8 @@ class ModelGateService:
             head: The request line and headers, ending with an empty line.
 
         Returns:
-            Optional[tuple]: `(method, path, headers)`, the path without its query; None if
-            the head is not an HTTP/1.x request.
+            Optional[tuple]: `(method, path, headers)`, the path of `origin_form` without its
+            query; None if the head is not an HTTP/1.x request with one readable target.
         """
         lines = head.split(b"\r\n")
         parts = lines[0].split(b" ")
@@ -700,11 +765,10 @@ class ModelGateService:
             return None
         method = parts[0].decode("latin-1")
         target = parts[1].decode("latin-1")
-        # Absolute form only: a `://` in an origin-form target's query
-        # (`/health_generate?u=http://x/v1/models`) must not make it a read-only path.
-        if not target.startswith("/") and URL_SCHEME_SEP in target:
-            target = "/" + target.split(URL_SCHEME_SEP, 1)[1].partition("/")[2]
-        path = target.split("?", 1)[0] or "/"
+        judged = cls.origin_form(target)
+        if judged is None:
+            return None
+        path = judged.split("?", 1)[0]
         headers = []
         # A bare LF or CR (or NUL) inside a line would be read as a line end by a lenient
         # parser downstream (httparse in the app-server): refuse the request as malformed.
@@ -1606,6 +1670,7 @@ class ModelGateService:
                 await self.respond_bad_request(writer)
                 return
             method, path, headers = request
+            head = self.judged_head(head)
             state = self.state(self.state_dir)
             context = (peer_address, state, head)
             if (
@@ -3908,6 +3973,9 @@ class ModelGateService:
     ) -> bool:
         """Refuses a path that is the gate's own to call, or that a node does not have.
 
+        So is one that can be read as two routes and, where the gate adds the engine's key, a
+        route that prints it.
+
         Args:
             reader: The client.
             writer: The client, for the answer.
@@ -3918,7 +3986,17 @@ class ModelGateService:
             bool: True when the request was answered here.
         """
         method, path = request
-        if path in gate_adapters.REFUSED_PATHS:
+        if self.ambiguous(path):
+            status, reason = HTTP_BAD_REQUEST, "Bad Request"
+            body = GateAdapters.refusal(
+                HTTP_BAD_REQUEST, "ambiguous_path", "This path can be read as more than one route."
+            )[1]
+        elif path.rstrip("/") in ENGINE_SETTINGS_PATHS and self.adapters.listing() is not None:
+            status, reason = FORBIDDEN, "Forbidden"
+            body = GateAdapters.refusal(
+                FORBIDDEN, "engine_settings_refused", "The engine's settings hold its key."
+            )[1]
+        elif path in gate_adapters.REFUSED_PATHS:
             self.log(f"refused {method} {path}: only the gate loads adapters")
             status, reason = FORBIDDEN, "Forbidden"
             body = GateAdapters.refusal(
