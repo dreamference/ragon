@@ -32,7 +32,7 @@ from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.system import TEXT_TARGET
 from dreamference.advisor.windows_pair_files import SERVES, WindowsPairFiles
-from dreamference.advisor.windows_service_manager import WindowsServiceManager
+from dreamference.advisor.windows_service_manager import LINK_RULE, WindowsServiceManager
 
 WINDOWS_DISABLED: Final = "Enable [features] advisor_windows_pair for Windows Advisor Preview."
 _STOP: Final = "stop"
@@ -627,6 +627,11 @@ class AdvisorService:
         manager.grant_model_access(model.resolve())
         pair.stage(state, own, peer_key)
         if half == 1:
+            self.say(
+                f"Setup opens TCP port {LINK_PORT} in the Windows firewall for the other computer: "
+                f"incoming, for {engine.name} only, on private and domain networks (rule "
+                f"{LINK_RULE}). ragon-admin advisor remove closes it again."
+            )
             manager.open_link_port(engine, LINK_PORT)
         state.installed = True
         state.write(root)
