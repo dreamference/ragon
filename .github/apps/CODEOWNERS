@@ -1697,3 +1697,5 @@
 /desktop/ui/src/reviewActions.test.tsx           @dreamference/desktop
 /desktop/ui/src/updateNotice.test.tsx            @dreamference/desktop
 /desktop/ui/src/desktopMain.testkit.ts           @dreamference/desktop
+/desktop/ui/src/appRevertTurn.test.tsx           @dreamference/desktop
+/desktop/ui/src/appWorktrees.test.tsx            @dreamference/desktop
