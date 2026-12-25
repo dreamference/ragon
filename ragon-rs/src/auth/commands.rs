@@ -274,6 +274,47 @@ fn own_node_id() -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
+/// The system whose folders are read for the id that every account may read, and where they start.
+fn system() -> (&'static str, PathBuf) {
+    #[cfg(test)]
+    if let Some(given) = TEST_SYSTEM.lock().unwrap().clone() {
+        return given;
+    }
+    (std::env::consts::OS, PathBuf::from("/"))
+}
+
+/// What [`system`] answers in a test.
+#[cfg(test)]
+pub(crate) static TEST_SYSTEM: std::sync::Mutex<Option<(&'static str, PathBuf)>> = std::sync::Mutex::new(None);
+
+/// The id of this machine's node, from where every account may read it: on Linux the file that Avahi
+/// advertises the node from, on a Mac the daemon's own id file. `None` when the node left none there
+/// (a Linux node that is not advertised), and on Windows, where [`own_node_id`] is every account's.
+fn public_node_id() -> Option<String> {
+    let (os, root) = system();
+    let read = |path: &str| std::fs::read_to_string(root.join(path.trim_start_matches('/'))).ok();
+    let id = match os {
+        "linux" => advertised_node_id(&read("/etc/avahi/services/ragon-node.service")?)?.to_string(),
+        "macos" => read(&format!("{}/node-id", ragon_supervisor::macos_launchd::COMMON_DIR))?.trim().to_string(),
+        _ => return None,
+    };
+    ragon_supervisor::followed_primary::is_node_id(&id).then_some(id)
+}
+
+/// The `node` record of the node's own block in an Avahi service file (dreamference/node/node_service_file.py
+/// writes it): the forge's block beside it is not the node's.
+fn advertised_node_id(text: &str) -> Option<&str> {
+    let block = text.split("<service>").skip(1).find(|block| block.contains("<type>_ragon-node._tcp</type>"))?;
+    let block = block.split("</service>").next()?;
+    block.split("<txt-record>node=").nth(1)?.split("</txt-record>").next()
+}
+
+/// Whether the node with the id `gate_id` is this machine's. Only its id says so: a gate on localhost
+/// may be another machine's behind a tunnel, and an installed service need not be the one that answers.
+fn is_this_machine(gate_id: &str) -> bool {
+    [own_node_id, public_node_id].iter().any(|id| id().as_deref() == Some(gate_id))
+}
+
 fn http_error(error: reqwest::Error) -> anyhow::Error {
     anyhow::anyhow!("could not reach the accounts server: {error}")
 }
@@ -469,8 +510,8 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
         && !info.accounts
     {
         // With accounts off the gate has no setup page: the primary is this machine when it
-        // names this machine's own id and follows no other.
-        doc["local"] = Value::Bool(info.follows.is_none() && own_node_id().as_deref() == Some(info.node_id.as_str()));
+        // names this machine's own id and follows no other, whichever account asks.
+        doc["local"] = Value::Bool(info.follows.is_none() && is_this_machine(&info.node_id));
     }
     let entry = primary.entry();
     let session = entry.as_ref().and_then(|e| e.pointer("/tokens/access_token")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
