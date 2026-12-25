@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from amounts import invented  # noqa: E402
-from claims import unsupported  # noqa: E402
+from claims import OPEN, OPENER, unsupported, without_slogan  # noqa: E402
 from limits import Gate, RateLimiter  # noqa: E402
 from retrieval import UNFILLED, Passage, SiteIndex  # noqa: E402
 
@@ -80,6 +80,10 @@ SYSTEM_PROMPT: Final[str] = (
     "answer the part they settle. "
     "A matter the pages leave open is still answered: when something may differ, was not measured or has no "
     "figure, say what the pages do say and that the rest is open, without beginning with Yes or No. "
+    "When the pages say that something was not measured or that no figure is given, answer exactly that; it is "
+    f"not a reason to reply {NO_ANSWER}. "
+    "The software is free for companies too: asked about commercial or business use, say what the pages say "
+    "is free and under which licence. "
     "A question about connecting a computer to a node is about clients: name the client systems the pages give, "
     "and if the one asked about is not among them, say the pages do not list it. "
     "Asked who makes or is behind Ragon, answer that Dreamference makes it and add nothing about the company "
@@ -256,7 +260,8 @@ class Assistant:
         addresses = self.addresses(known)
         sent = 0
         for again in ("", AGAIN):
-            system = f"{SYSTEM_PROMPT}{note}{again}\n\nPAGES\n\n{known}"
+            pages = without_slogan(known) if again else known
+            system = f"{SYSTEM_PROMPT}{note}{again}\n\nPAGES\n\n{pages}"
             # With the privacy block, or in a language the check cannot read, nothing is shown unchecked.
             holding = bool(block) or code != "en"
             whole = ""
@@ -270,7 +275,7 @@ class Assistant:
                     yield self.withdrawn()
                     return
                 kept.append(ready)
-                holding = holding or unsupported(whole)
+                holding = holding or bool(OPENER.match(whole)) or unsupported(whole)
                 if not holding and len(whole) >= OPENER_CHARS:
                     for one in kept:
                         sent += len(one)
@@ -280,6 +285,9 @@ class Assistant:
             if whole and code != "en":
                 checked = str(self.model.complete(CHECK_PROMPT, whole, ANSWER_TOKENS))
             if not unsupported(checked):
+                opener = OPENER.match(whole)
+                if opener and not sent and OPEN.search(whole):
+                    kept = [whole[opener.end() :]]
                 for one in kept:
                     sent += len(one)
                     yield {"type": "delta", "text": one}
