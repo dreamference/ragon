@@ -587,7 +587,13 @@ fn remote(places: &Places, host: &str) -> night_run::Remote {
 
 /// One run of the queue's runnable tasks, with the node's model server as the judge; nothing when
 /// the model server does not answer (the run waits for it rather than fail every attempt).
+///
+/// None on an air-gapped node: a plain command of a task, its test for one, would reach the network
+/// (the unelevated sandbox cannot cut it), as with the jobs such a node refuses.
 pub fn run_once(places: &Places, ragon: &Path, node: &Handed) -> Vec<String> {
+    if node.airgapped {
+        return vec![ragon_supervisor::night_service::AIRGAPPED.to_string()];
+    }
     let host = node.host.as_str();
     let mut options = night_run::Options::new(ragon.to_path_buf());
     options.remote = Some(night_run::Remote { airgapped: node.airgapped, ..remote(places, host) });
@@ -678,8 +684,9 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("{USAGE}");
         return 2;
     };
-    // By hand it runs as the user who typed it, whose own level each task reads.
-    work(&places, &Handed { host, airgapped: false }, once, &AtomicBool::new(false), &|line| eprintln!("night node: {line}"))
+    // By hand it runs as the user who typed it, at that user's level.
+    let airgapped = crate::airgapped::resolve(None).level == ragon_airgapped::Level::On;
+    work(&places, &Handed { host, airgapped }, once, &AtomicBool::new(false), &|line| eprintln!("night node: {line}"))
 }
 
 /// The worker under the service manager: with what the node's service handed over, and a log in the
