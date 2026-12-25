@@ -130,3 +130,11 @@ def test_architecture_diagrams_render_without_a_remote_script(built_docs: Path) 
     for name in ("service-routes.svg", "build-route.svg"):
         assert f'src="../../assets/{name}"' in page
         assert (built_docs / "assets" / name).is_file()
+
+
+@pytest.mark.parametrize("language", LANGUAGES, ids=lambda language: language["code"])
+def test_the_privacy_page_names_itself_in_every_other_language(language: dict[str, str]) -> None:
+    page = (WEBSITE / language["code"] / "privacy" / "index.html").read_text(encoding="utf-8")
+    alternates = re.findall(r'<link rel="alternate" hreflang="[^"]+" href="([^"]+)">', page)
+    expected = [SITE + BUILDER.privacy_path(other["code"]) for other in LANGUAGES]
+    assert sorted(alternates) == sorted([*expected, SITE + BUILDER.privacy_path("en")])
