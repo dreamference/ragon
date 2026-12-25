@@ -65,3 +65,26 @@ jobs:
           cd ragon-rs/supervisor
           cargo test --test drills -- --exact --include-ignored --nocapture "registered::$ROW" 2>&1 | tee row.log
           grep -q "^test result: ok. 1 passed" row.log
+  installer:
+    name: Installer rows, ${{ matrix.build }} build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [first, second]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The first build's installer
+        if: matrix.build == 'first'
+        shell: bash
+        run: |
+          git fetch --depth 1 origin 872ff33488d8f8a9a74f6a5e3c3c7b2e5d69b53b
+          git checkout FETCH_HEAD -- install.ps1
+      - name: Rows
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-node.tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "the node installer's tests failed" }
