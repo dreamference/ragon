@@ -277,6 +277,21 @@ mod path_tests {
     use super::*;
 
     #[test]
+    fn a_link_this_session_may_not_follow_is_named() {
+        // #2734: Windows 11 26H2 over ssh makes a junction and then refuses to go through it (error 448).
+        let folder = crate::testing::scratch("blocked-link");
+        let link = folder.join("from-ragon/doc");
+        let set = LinkSet {
+            agent: "ragon",
+            source: Source::Within(Vec::new()),
+            links: BTreeMap::from([("doc".to_string(), folder.clone())]),
+        };
+        let refused = |_: &Path| Err(io::Error::from_raw_os_error(UNTRUSTED_MOUNT_POINT));
+        assert_eq!(blocked_link(&folder, std::slice::from_ref(&set), refused), Some(link));
+        assert_eq!(blocked_link(&folder, &[set], |_| Ok(())), None);
+    }
+
+    #[test]
     fn a_junction_target_reads_back_in_its_plain_form() {
         assert_eq!(plain_path(Path::new(r"\\?\C:\Users\Jane Doe\.claude\skills\a")), PathBuf::from(r"C:\Users\Jane Doe\.claude\skills\a"));
         assert_eq!(plain_path(Path::new(r"\??\C:\Users\j\.claude\skills\a")), PathBuf::from(r"C:\Users\j\.claude\skills\a"));
