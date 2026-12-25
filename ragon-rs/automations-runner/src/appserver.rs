@@ -34,6 +34,10 @@ pub trait Transport {
     fn send(&mut self, msg: &Value) -> std::io::Result<()>;
     /// Waits up to `timeout` for one message.
     fn recv(&mut self, timeout: Duration) -> Recv;
+    /// The limit that ended the other side, when it is one of ours that a limit ended.
+    fn ended_by(&self) -> Option<String> {
+        None
+    }
 }
 
 /// An in-memory transport: the stub app-server of the tests holds the other ends.
@@ -65,6 +69,7 @@ pub struct ChildTransport {
     child: Child,
     stdin: ChildStdin,
     rx: Receiver<Recv>,
+    contained: Option<crate::contain::Contained>,
 }
 
 /// The longest line read from the app-server. The largest item the pinned Codex completes carries
@@ -107,6 +112,28 @@ impl ChildTransport {
         env: &[(String, String)],
         cwd: &std::path::Path,
     ) -> std::io::Result<ChildTransport> {
+        Self::start(argv, env, cwd, |_| {})
+    }
+
+    /// As [`ChildTransport::spawn`], in a process group or a Job Object of its own that `caps` holds (contain.rs, contain_windows.rs).
+    pub fn spawn_contained(
+        argv: &[OsString],
+        env: &[(String, String)],
+        cwd: &std::path::Path,
+        caps: crate::contain::Caps,
+    ) -> std::io::Result<ChildTransport> {
+        let mut started = Self::start(argv, env, cwd, crate::contain::prepare)?;
+        // Without its limits no run goes on: the error drops, and so kills, the app-server.
+        started.contained = Some(crate::contain::Contained::hold(&started.child, caps)?);
+        Ok(started)
+    }
+
+    fn start(
+        argv: &[OsString],
+        env: &[(String, String)],
+        cwd: &std::path::Path,
+        prepare: impl FnOnce(&mut Command),
+    ) -> std::io::Result<ChildTransport> {
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| std::io::Error::other("empty command"))?;
@@ -117,6 +144,7 @@ impl ChildTransport {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        prepare(&mut cmd);
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
@@ -124,11 +152,19 @@ impl ChildTransport {
         std::thread::spawn(move || {
             let _ = receive_messages(BufReader::new(stdout), tx);
         });
-        Ok(ChildTransport { child, stdin, rx })
+        Ok(ChildTransport {
+            child,
+            stdin,
+            rx,
+            contained: None,
+        })
     }
 
-    /// Kills the child (by its own handle) and reaps it.
+    /// Kills the child (by its own handle), with everything it started when it is contained, and reaps it.
     pub fn kill(&mut self) {
+        if let Some(contained) = &mut self.contained {
+            contained.end();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -148,6 +184,10 @@ impl Transport for ChildTransport {
             Err(RecvTimeoutError::Timeout) => Recv::Timeout,
             Err(RecvTimeoutError::Disconnected) => Recv::Closed,
         }
+    }
+
+    fn ended_by(&self) -> Option<String> {
+        self.contained.as_ref()?.reason()
     }
 }
 
@@ -458,6 +498,13 @@ impl Transport for RuntimeTransport {
         match self {
             RuntimeTransport::Child(c) => c.recv(timeout),
             RuntimeTransport::Socket(s) => s.recv(timeout),
+        }
+    }
+
+    fn ended_by(&self) -> Option<String> {
+        match self {
+            RuntimeTransport::Child(c) => c.ended_by(),
+            RuntimeTransport::Socket(s) => s.ended_by(),
         }
     }
 }

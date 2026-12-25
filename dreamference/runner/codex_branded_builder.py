@@ -185,11 +185,10 @@ MONITOR_PATH_LINK: Final[str] = str(Path.home() / ".local" / "bin" / "ragon-node
 
 # Scheduled automations' standalone runner (`ragon-rs/automations-runner/`,
 # specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §8 phase 3): invoked beside `ragon` by the
-# scheduler in `ragon web` and `ragon automations serve`, never linked onto PATH. Linux only until
-# phase 12.
+# scheduler in `ragon web` and `ragon automations serve`, never linked onto PATH. On every system.
 AUTOMATIONS_RUNNER_PACKAGE: Final[str] = "ragon-automations-runner"
 AUTOMATIONS_RUNNER_BIN_NAME: Final[str] = "ragon-automation-run-one"
-BUILDS_AUTOMATIONS_RUNNER: Final[bool] = sys.platform.startswith("linux")
+BUILDS_AUTOMATIONS_RUNNER: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"))
 
 # Scheduled automations' standalone CLI (`ragon-rs/automations-cli/`,
 # specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §6.3, §8 phase 6): dispatched beside `ragon` by
@@ -220,6 +219,13 @@ BUILDS_WATCHDOG: Final[bool] = sys.platform.startswith(("linux", "darwin", "win3
 EXPORT_PACKAGE: Final[str] = "ragon-telemetry-export"
 EXPORT_BIN_NAME: Final[str] = "ragon-telemetry-export"
 BUILDS_EXPORT: Final[bool] = sys.platform in ("darwin", "win32")
+
+# The node's name-service client (`ragon-rs/names/`, specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md
+# §13): built in the same Cargo run as `ragon`, installed beside it for
+# `ragon-admin web public name claim|update|release` and never linked onto PATH.
+NAME_PACKAGE: Final[str] = "ragon-names"
+NAME_BIN_NAME: Final[str] = "ragon-name"
+BUILDS_NAME: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"))
 
 # Upstream's release profile keeps line tables (`debug = "line-tables-only"`, `strip = false`) so
 # its CI can archive symbols, and strips only when it packages. Built as-is, ragon-codex is 1.4 GB
@@ -505,11 +511,12 @@ class CodexBrandedBuilder:
             (BUILDS_SIGNAL, SIGNAL_BIN_NAME),
             (BUILDS_DELEGATE, DELEGATE_BIN_NAME),
             (BUILDS_MONITOR, MONITOR_BIN_NAME),
-            (BUILDS_AUTOMATIONS_RUNNER, AUTOMATIONS_RUNNER_BIN_NAME),
+            (BUILDS_AUTOMATIONS_RUNNER, AUTOMATIONS_RUNNER_BIN_NAME + EXE_SUFFIX),
             (BUILDS_AUTOMATIONS_CLI, AUTOMATIONS_CLI_BIN_NAME),
             (BUILDS_RESCUE, RESCUE_BIN_NAME + EXE_SUFFIX),
             (BUILDS_WATCHDOG, WATCHDOG_BIN_NAME + EXE_SUFFIX),
             (BUILDS_EXPORT, EXPORT_BIN_NAME + EXE_SUFFIX),
+            (BUILDS_NAME, NAME_BIN_NAME + EXE_SUFFIX),
         ):
             if built:
                 required.append(str(Path(INSTALL_DIR, "bin", name)))
@@ -586,9 +593,26 @@ class CodexBrandedBuilder:
         schema.mkdir(parents=True, exist_ok=True)
         shutil.copy(EXPERIMENTAL_PROTOCOL_EXPORT, schema)
         shutil.copy(STABLE_PROTOCOL_EXPORT, schema)
+        cls._include_exported_leaf_members(source_dir)
         return cls.stamp_version(
             str(Path(source_dir, "codex-rs", "Cargo.toml")), cls.ragon_version()
         )
+
+    @classmethod
+    def _include_exported_leaf_members(cls, source_dir: str) -> None:
+        """List standalone `ragon-rs` binary crates in the exported workspace's `members`."""
+        workspace_manifest = Path(source_dir, "codex-rs", "Cargo.toml")
+        names_manifest = Path(source_dir, RAGON_CRATE_DEST, "names", "Cargo.toml")
+        if not (workspace_manifest.is_file() and names_manifest.is_file()):
+            return
+        manifest_text = workspace_manifest.read_text(encoding="utf-8")
+        member_entry = '"ragon/names"'
+        members_header = "members = [\n"
+        if member_entry not in manifest_text and members_header in manifest_text:
+            manifest_text = manifest_text.replace(
+                members_header, f"{members_header}    {member_entry},\n", 1
+            )
+            workspace_manifest.write_text(manifest_text, encoding="utf-8")
 
     @classmethod
     def _drop_standalone_workspace_roots(cls, source_dir: str) -> None:
@@ -1152,24 +1176,18 @@ class CodexBrandedBuilder:
                 extra binaries are appended.
             environment (dict): The build environment, in case a target needs a variable set.
         """
-        if BUILDS_SIGNAL:
-            command += ["-p", SIGNAL_PACKAGE, "--bin", SIGNAL_BIN_NAME]
-            installed_names.append((SIGNAL_BIN_NAME, SIGNAL_BIN_NAME))
-        if BUILDS_DELEGATE:
-            command += ["-p", DELEGATE_PACKAGE, "--bin", DELEGATE_BIN_NAME]
-            installed_names.append((DELEGATE_BIN_NAME, DELEGATE_BIN_NAME))
-        if BUILDS_MONITOR:
-            command += ["-p", MONITOR_PACKAGE, "--bin", MONITOR_BIN_NAME]
-            installed_names.append((MONITOR_BIN_NAME, MONITOR_BIN_NAME))
-        if BUILDS_RESCUE:
-            command += ["-p", RESCUE_PACKAGE, "--bin", RESCUE_BIN_NAME]
-            installed_names.append((RESCUE_BIN_NAME, RESCUE_BIN_NAME))
-        if BUILDS_WATCHDOG:
-            command += ["-p", WATCHDOG_PACKAGE, "--bin", WATCHDOG_BIN_NAME]
-            installed_names.append((WATCHDOG_BIN_NAME, WATCHDOG_BIN_NAME))
-        if BUILDS_EXPORT:
-            command += ["-p", EXPORT_PACKAGE, "--bin", EXPORT_BIN_NAME]
-            installed_names.append((EXPORT_BIN_NAME, EXPORT_BIN_NAME))
+        for built, package, name in (
+            (BUILDS_SIGNAL, SIGNAL_PACKAGE, SIGNAL_BIN_NAME),
+            (BUILDS_DELEGATE, DELEGATE_PACKAGE, DELEGATE_BIN_NAME),
+            (BUILDS_MONITOR, MONITOR_PACKAGE, MONITOR_BIN_NAME),
+            (BUILDS_RESCUE, RESCUE_PACKAGE, RESCUE_BIN_NAME),
+            (BUILDS_WATCHDOG, WATCHDOG_PACKAGE, WATCHDOG_BIN_NAME),
+            (BUILDS_EXPORT, EXPORT_PACKAGE, EXPORT_BIN_NAME),
+            (BUILDS_NAME, NAME_PACKAGE, NAME_BIN_NAME),
+        ):
+            if built:
+                command += ["-p", package, "--bin", name]
+                installed_names.append((name, name))
         if IS_WINDOWS:
             command += ["-p", WINDOWS_SANDBOX_PACKAGE]
             for helper in WINDOWS_SANDBOX_HELPERS:
@@ -1222,8 +1240,8 @@ class CodexBrandedBuilder:
         environment: dict,
         installed_names: list[tuple[str, str]],
     ) -> bool:
-        """Build `ragon-automation-run-one` against real P1 in the exported tree on Linux."""
-        if not BUILDS_AUTOMATIONS_RUNNER or IS_WINDOWS:
+        """Build `ragon-automation-run-one` against real P1 in the exported tree."""
+        if not BUILDS_AUTOMATIONS_RUNNER:
             return True
         return cls._build_automations_sibling(
             source_dir,

@@ -1424,6 +1424,29 @@ def test_a_pushed_primary_removes_the_key_of_the_former_one(push_recording, fail
     assert text.endswith(f" AAAAfixture primary={PUSH_PRIMARY} ragon-node\n")
 
 
+@pytest.mark.parametrize("failure", ["follow", "record"])
+def test_a_failed_push_keeps_the_host_pin_that_was_there(push_recording, failure, monkeypatch):
+    """#2531: only a pin that the attempt added is taken back, as `keep_pin` does for node add."""
+    pins = NodePairing.known_hosts()
+    pins.parent.mkdir(parents=True, exist_ok=True)
+    pins.write_text(f"{NodePairing.host_alias(NODE)} ssh-ed25519 AAAAhost\n")
+
+    def refuse(record, *, confirmed=True):
+        if confirmed:
+            raise OSError("No space left on device")
+        publish(record, confirmed=False)
+
+    publish = NodePairing.publish
+    if failure == "follow":
+        monkeypatch.setattr(push_recording, "failure", failure)
+    else:
+        monkeypatch.setattr(NodePairing, "publish", refuse)
+
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert not NodePairing.record_path(NODE).exists()
+    assert pins.read_text() == f"{NodePairing.host_alias(NODE)} ssh-ed25519 AAAAhost\n"
+
+
 def test_a_push_cut_off_after_its_record_is_finished_by_the_next(push_recording, monkeypatch):
     """#1559: the former key's removal is the last step, so a repeat has to do it."""
     push_recording.authorized.parent.mkdir(parents=True)

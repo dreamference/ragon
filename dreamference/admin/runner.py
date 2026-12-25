@@ -3324,7 +3324,7 @@ class AdminRunner:
         ok = ForgeService.on(show_password=False) == 0
         cls._register_forge_secrets()
         if not ok:
-            why = ForgeService.last_failure
+            why = ForgeService.last_failure.removesuffix(".")
             summary = f"Could not start Forge: {why}." if why else "Could not start Forge."
             return {"ok": False, "summary": summary, "fields": {}}
         return {
@@ -4045,6 +4045,11 @@ class AdminRunner:
             summary = f"Applied {done_count} host fix(es)."
         else:
             summary = f"Applied {done_count} fix(es); {remaining} step(s) need manual action."
+            # On an air-gapped node: which package to bring, and how.
+            for item in steps:
+                manual = str(item.get("manual") or "") if isinstance(item, Mapping) else ""
+                if manual.startswith("This node is air-gapped"):
+                    summary += f" {manual}"
         return {
             "ok": True,
             "summary": summary,

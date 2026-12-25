@@ -45,6 +45,9 @@ from dreamference.vllm_server.model_gate_claude_thinking import ModelGateClaudeT
 from dreamference.vllm_server.model_gate_claude_web import ModelGateClaudeWeb as Web
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 # As the vendor's reference has them, not as the code under test does.
 VERSIONS = {
     "web_search": ("web_search_20250305", "web_search_20260209", "web_search_20260318"),

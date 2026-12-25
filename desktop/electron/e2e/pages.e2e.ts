@@ -131,6 +131,10 @@ test("Customize: the tools stand on the title's line, tabs and cards start at th
     await view.getByRole("button", { name: "Plugins", exact: true }).click();
     const tools = await box(".page-tools");
     expect(Math.abs(tools.y + tools.height / 2 - title.y - title.height / 2), "the tools are off the title's line").toBeLessThanOrEqual(2);
+    // The same with wider letters, as another machine's fonts have them (tracker #2666).
+    await view.locator(".page-title p").evaluate((element) => { element.style.letterSpacing = "3px"; });
+    const wide = await box(".page-tools");
+    expect(Math.abs(wide.y + wide.height / 2 - title.y - title.height / 2), "wide letters push the tools off the title's line").toBeLessThanOrEqual(2);
     expect((await box(".review-scopes button")).x, "the tabs").toBe(title.x);
     expect((await view.locator(".review-scopes button").evaluateAll((all) => all.map((one) => { const s = getComputedStyle(one); return `${s.fontSize} ${s.fontWeight} ${getComputedStyle(one.parentElement!).columnGap}`; }))).filter((look) => look !== "13px 500 4px")).toEqual([]);
   } finally { await close(); }

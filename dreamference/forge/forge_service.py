@@ -360,7 +360,10 @@ class ForgeService:
             print(
                 "❌ The forge's image or network could not be prepared; the node works without the forge."
             )
-            cls.last_failure = "the forge's docker image or network could not be prepared"
+            cls.last_failure = (
+                ForgeContainer.fetch_refusal()
+                or "the forge's docker image or network could not be prepared"
+            )
             return False
         role = cls.decide_role()
         cls.install_units()
@@ -439,6 +442,12 @@ class ForgeService:
         Returns:
             int: 0 when the forge runs.
         """
+        refusal = ForgeContainer.fetch_refusal()
+        if refusal:
+            # Before the switch: a forge that cannot be brought here is not left turned on.
+            print(f"❌ {refusal}")
+            cls.last_failure = refusal
+            return 1
         ForgeSettings.set_enabled(True)
         return 0 if cls.setup(show_password=show_password) else 1
 

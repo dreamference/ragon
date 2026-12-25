@@ -57,6 +57,7 @@ NOTHING_TO_SWITCH_OFF = {
     "chat/matrix_homeserver.py:run_command": "Tuwunel's Sentry reports are off unless enabled",
     "chat/searxng_sidecar.py:run_command": "SearXNG has no usage statistics",
     "chat/searxng_sidecar.py:write_settings_as_owner": NO_NETWORK,
+    "chat/speech_sidecar.py:weights_in_volume": NO_NETWORK,
     "forge/forge_container.py:docker": "passes on run_arguments' argv",
     "forge/forge_container.py:run_arguments": "the update check is off in forge_app_ini.py",
     "remote/cloud_task_sandbox.py:_container": NO_NETWORK,

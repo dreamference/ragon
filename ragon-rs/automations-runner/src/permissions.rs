@@ -14,6 +14,21 @@ pub const SKIP_FULL_ACCESS_AIRGAPPED: &str = "full access is off at /airgapped o
 pub const SKIP_NO_LIVE_APP_SERVER: &str = "no live app-server";
 pub const SKIP_FEATURE_OFF: &str = "automations are off by requirements";
 
+/// Why a run is skipped on Windows where nothing would hold its commands.
+pub const SKIP_WINDOWS_SANDBOX: &str = "scheduled automations need the elevated Windows sandbox: run install.ps1 again and accept the Administrator prompt, or choose it with [windows] sandbox = \"elevated\" in config.toml";
+
+/// Whether the commands of a run on Windows are held as on Linux: the elevated sandbox is chosen for
+/// the run's folder (`config/read`) and set up (`windowsSandbox/readiness`). The app-server calls the
+/// other sandboxes ready too, but they leave a command its network or are no security boundary yet.
+pub fn windows_sandbox_holds(config: &Value, readiness: &Value) -> bool {
+    let elevated = match config.pointer("/config/windows/sandbox").and_then(Value::as_str) {
+        Some(mode) => mode == "elevated",
+        // The feature that chose it before `[windows] sandbox`.
+        None => config.pointer("/config/features/elevated_windows_sandbox") == Some(&Value::Bool(true)),
+    };
+    elevated && readiness.get("status").and_then(Value::as_str) == Some("ready")
+}
+
 /// What `configRequirements/read` says that matters to a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Requirements {

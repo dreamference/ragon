@@ -22,6 +22,7 @@ from dreamference.cli.installed_version import InstalledVersion
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
 from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
+from dreamference.config.airgap_refusal_error import AirgapRefusalError
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.config.setup_logging import command_span, setup_logging
@@ -3838,7 +3839,7 @@ class DreamferenceCLIController:
         """
         name_parser = subparsers.add_parser(
             _ARG_NAME,
-            help="A name under the project's domain (off by default: `[features] public_names`)",
+            help="A name on a configured name service (off by default: `[features] public_names`)",
         )
         verbs = name_parser.add_subparsers(dest="name_command", required=True)
         claim = verbs.add_parser("claim", help="Claim a name for the relay box; names are public")
@@ -3857,7 +3858,7 @@ class DreamferenceCLIController:
             verb_parser.add_argument(
                 "--service",
                 default=None,
-                help="The name service's https address (`RAGON_NAME_SERVICE` by default)",
+                help="The name service's https address (required unless `RAGON_NAME_SERVICE` is set)",
             )
 
     @classmethod
@@ -4466,10 +4467,15 @@ class DreamferenceCLIController:
         unknown = "Unknown"
         is_moe = unknown
         try:
-            hf_resp = requests.get(
-                f"https://huggingface.co/{model_name}/raw/main/config.json", timeout=3
+            # An air-gapped node asks nobody: the name decides.
+            hf_resp = (
+                None
+                if cls._is_airgapped()
+                else requests.get(
+                    f"https://huggingface.co/{model_name}/raw/main/config.json", timeout=3
+                )
             )
-            if hf_resp.status_code == _HTTP_OK:
+            if hf_resp is not None and hf_resp.status_code == _HTTP_OK:
                 model_cfg = hf_resp.json()
                 moe_keys = [
                     "num_experts_per_tok",
@@ -5043,6 +5049,19 @@ class DreamferenceCLIController:
         sys.exit(0)
 
     @classmethod
+    def _end_node_sidecars(cls, remove: bool) -> None:
+        """Takes this node's embedding and speech services with the model server.
+
+        Args:
+            remove (bool): Whether the containers are removed too, or only stopped.
+        """
+        from dreamference.chat.api_sidecars import ApiSidecars
+
+        end = ApiSidecars.remove_on_node if remove else ApiSidecars.stop_on_node
+        for problem in end():
+            print(f"⚠️  {problem}")
+
+    @classmethod
     def _ensure_node_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
         """Start the sidecars a node runs by default; a failure warns and never blocks the model.
 
@@ -5419,6 +5438,9 @@ class DreamferenceCLIController:
 
             # Do not block: exit after health check passes (server keeps running)
 
+        except AirgapRefusalError as exc:
+            # Nothing was started or replaced; another engine would need a download as well.
+            raise SystemExit(str(exc)) from None
         except RuntimeError as exc:
             # Before the container ran (the image, Docker, the hardware): the default engine
             # hands over to SGLang; otherwise SGLang is named and the error reported as before.
@@ -5467,6 +5489,20 @@ class DreamferenceCLIController:
             config: The resolved configuration (token, default model, draft model).
         """
         cls.display_header()
+        try:
+            cls._download_models(args, config)
+        except AirgapRefusalError as refusal:
+            sys.exit(str(refusal))
+        sys.exit(0)
+
+    @classmethod
+    def _download_models(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
+        """Download what `model download` asks for.
+
+        Args:
+            args: The parsed `model download` arguments.
+            config: The resolved configuration (token, default model, draft model).
+        """
         auto_t = getattr(args, "tensorize", False)
         if getattr(args, "all", False):
             download_all_models(hf_token=config.hf_token, auto_tensorize=auto_t)
@@ -5491,7 +5527,6 @@ class DreamferenceCLIController:
                     "with 'ragon-admin init "
                     "--model <model_name>'"
                 )
-        sys.exit(0)
 
     @classmethod
     def _handle_audit(cls, args: argparse.Namespace) -> None:
@@ -6044,6 +6079,7 @@ class DreamferenceCLIController:
                 from dreamference.node import NodeAdvertiser
 
                 NodeAdvertiser.on_server_stopped()
+                cls._end_node_sidecars(remove=False)
                 if ModelMatrixRegistry.diffusion_enabled():
                     DiffusionServerManager(
                         host=f"http://localhost:{args.diffusion_port}"
@@ -6057,6 +6093,7 @@ class DreamferenceCLIController:
                 from dreamference.node import NodeAdvertiser
 
                 NodeAdvertiser.on_server_stopped()
+                cls._end_node_sidecars(remove=True)
                 if ModelMatrixRegistry.diffusion_enabled():
                     DiffusionServerManager(
                         host=f"http://localhost:{args.diffusion_port}"
@@ -6109,7 +6146,10 @@ class DreamferenceCLIController:
                 sys.exit(AccountsEnterpriseAdmin.run(args))
 
             if args.node_command == _ARG_ENABLE:
-                enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
+                try:
+                    enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
+                except AirgapRefusalError as refusal:
+                    sys.exit(str(refusal))
                 if enabled and not args.no_forge:
                     # The forge is part of the node (FORGEJO O1); a node works without it, so its
                     # failure is reported and does not fail the enable.

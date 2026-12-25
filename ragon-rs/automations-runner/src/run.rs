@@ -25,8 +25,9 @@ use crate::browser_report::BrowserReport;
 use crate::env::{BACKGROUND, CLASS_KEY};
 use crate::limits::{Limits, SEAT_WAIT};
 use crate::permissions::{
-    Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, SKIP_NO_LIVE_APP_SERVER, approval_policy_param,
-    describe_approval, describe_sandbox, mode_is_full_access, policy_is_contained,
+    Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, SKIP_NO_LIVE_APP_SERVER, SKIP_WINDOWS_SANDBOX,
+    approval_policy_param, describe_approval, describe_sandbox, mode_is_full_access, policy_is_contained,
+    windows_sandbox_holds,
 };
 use crate::turn_clock::TurnClock;
 use crate::worktree;
@@ -435,6 +436,13 @@ where
         Ok(v) => v,
         Err(e) => return ctx.fail(format!("could not read the configuration: {e}")),
     };
+    if cfg!(windows) {
+        match client.request("windowsSandbox/readiness", Value::Null, SETUP_WAIT) {
+            Ok(readiness) if windows_sandbox_holds(&config, &readiness) => {}
+            Ok(_) => return ctx.skip(SKIP_WINDOWS_SANDBOX),
+            Err(e) => return ctx.fail(format!("could not read the state of the Windows sandbox: {e}")),
+        }
+    }
     let default_mode = config
         .pointer("/config/sandbox_mode")
         .and_then(Value::as_str)
@@ -919,6 +927,13 @@ where
         Ok(v) => v,
         Err(e) => return ctx.fail(format!("could not read the configuration: {e}")),
     };
+    if cfg!(windows) {
+        match client.request("windowsSandbox/readiness", Value::Null, SETUP_WAIT) {
+            Ok(readiness) if windows_sandbox_holds(&config, &readiness) => {}
+            Ok(_) => return ctx.skip(SKIP_WINDOWS_SANDBOX),
+            Err(e) => return ctx.fail(format!("could not read the state of the Windows sandbox: {e}")),
+        }
+    }
     let default_mode = config
         .pointer("/config/sandbox_mode")
         .and_then(Value::as_str)
@@ -1581,7 +1596,8 @@ fn wait_for_turn<T: Transport>(
                 return if late {
                     end(RunState::TimedOut, Some("time limit reached".to_owned()), final_message, file_changed)
                 } else {
-                    end(RunState::Failed, Some("app-server exited".to_owned()), final_message, file_changed)
+                    let why = client.transport_mut().ended_by().unwrap_or_else(|| "app-server exited".to_owned());
+                    end(RunState::Failed, Some(why), final_message, file_changed)
                 };
             }
             Err(e) => return end(RunState::Failed, Some(e.to_string()), final_message, file_changed),

@@ -972,6 +972,8 @@ pub struct Hub {
     refusal_told: HashSet<(String, String)>,
     /// Seconds since the epoch; a test replaces it (GR-14's 30 days).
     clock: Box<dyn Fn() -> u64 + Send>,
+    /// Milliseconds since the epoch, for the silence rule (§16.2); a test replaces it.
+    silence_clock: Box<dyn Fn() -> u64 + Send>,
     /// The names the user's own attachments were saved under, per thread: never offered back.
     uploaded: HashMap<String, HashSet<String>>,
     /// Pending approvals by their nonce.
@@ -1078,6 +1080,7 @@ impl Hub {
             retention: crate::grouplog::Retention::default(),
             refusal_told: HashSet::new(),
             clock: Box::new(crate::store::now_secs),
+            silence_clock: Box::new(now_ms),
             approvals: HashMap::new(),
             ambiguous_autos: HashSet::new(),
             next_approval: 0,
@@ -1203,6 +1206,12 @@ impl Hub {
     /// Replaces the clock the group records read (seconds since the epoch).
     pub fn with_clock(mut self, clock: Box<dyn Fn() -> u64 + Send>) -> Hub {
         self.clock = clock;
+        self
+    }
+
+    /// Replaces the clock the silence rule reads (milliseconds since the epoch).
+    pub fn with_silence_clock(mut self, clock: Box<dyn Fn() -> u64 + Send>) -> Hub {
+        self.silence_clock = clock;
         self
     }
 
@@ -1757,7 +1766,7 @@ impl Hub {
                     Some(thread) => {
                         let entry = self.threads.chats.entry(chat.to_string()).or_default();
                         entry.current = Some(thread.id.clone());
-                        entry.last_ms = Some(now_ms());
+                        entry.last_ms = Some((self.silence_clock)());
                         self.save_threads(Some(chat));
                         self.notice(chat, format!("Continuing \"{}\".", thread.name));
                     }
@@ -1880,7 +1889,7 @@ impl Hub {
     /// A message after a long silence goes to a new thread, said in one line (§16.2). Then the
     /// conversation has moved now.
     fn fresh_after_silence(&mut self, chat: &str) {
-        let now = now_ms();
+        let now = (self.silence_clock)();
         // A topic is the user saying which thread a message belongs to: no gap rule (MOONSHOT D2).
         if topic_of(chat).is_some() {
             self.threads.chats.entry(chat.to_string()).or_default().last_ms = Some(now);
@@ -2404,7 +2413,7 @@ impl Hub {
             }
         }
         let chat = turn.chat.clone();
-        self.threads.chats.entry(chat.clone()).or_default().last_ms = Some(now_ms());
+        self.threads.chats.entry(chat.clone()).or_default().last_ms = Some((self.silence_clock)());
         self.save_threads(Some(&chat));
         if withheld {
             self.after_turn(&chat, thread).await;

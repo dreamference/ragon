@@ -119,6 +119,17 @@ def _tcp_open(host: str, port: int) -> bool:
         return False
 
 
+def _gate_down(host: str, node_id: str) -> bool:
+    """Whether the pinned primary's door, proven to be its own, says that its gate does not run."""
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+
+    try:
+        pinned = AccountsSecondary.ca_path(node_id).read_bytes()
+    except OSError:
+        return False  # Nobody could prove to be the primary.
+    return primary_door.PrimaryDoor(host, node_id, PROBE_TIMEOUT_S).gate_is_down(pinned)
+
+
 def _admin_argv(*args: str) -> list[str]:
     """`ragon-admin <args>`: the user's install (as `ragon web` runs it), else the one on PATH."""
     installed = Path("~/.local/bin/ragon-admin").expanduser()
@@ -330,6 +341,7 @@ class Emergency:
     advertisement: Callable[[], dict[str, Any]] = _advertisement
     own_id: Callable[[], str] = _own_id
     reachable: Callable[[str, int], bool] = _tcp_open
+    gate_down: Callable[[str, str], bool] = _gate_down
     spawn: Callable[[list[str]], None] = _spawn_detached
     model_port: Callable[[], int] = _model_port
     locate: Callable[[str], str | None] = _locate_primary
@@ -403,8 +415,16 @@ class Emergency:
         return primary, address
 
     def _answers(self, host: str, port: int) -> bool:
-        """Whether the primary answers, at its door too: its model port may be closed."""
-        return self.reachable(host, port) or self.reachable(host, primary_door.DOOR_PORT)
+        """Whether the primary answers, at its door too: its model port may be closed.
+
+        The door's socket is systemd's and accepts connections without a gate behind it. That counts as
+        no answer only when the primary itself says so there; a door that proves nothing is an answer.
+        """
+        if self.reachable(host, port):
+            return True
+        return self.reachable(host, primary_door.DOOR_PORT) and not self.gate_down(
+            host, self._pinned()
+        )
 
     def helper_present(self) -> bool:
         """Whether the root helper is installed and this user may run it without a password."""

@@ -1637,6 +1637,37 @@ fn an_engine_that_never_reports_a_pool_runs_under_max_parallel() {
     }
 }
 
+/// Tracker #2514: an external server has no Ragon pool to tell, which is not a Ragon that did not answer.
+#[cfg(unix)]
+#[test]
+fn an_external_server_without_a_pool_runs_under_max_parallel() {
+    let ok = r#"{"status":"ok"}"#;
+    let unsupported = r#"{"error":{"code":501,"message":"This server does not support metrics endpoint."}}"#;
+    let unexpected = r#"{"error":"Unexpected endpoint or method. (GET /health)"}"#;
+    let series = "# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing 0\n";
+    let mut waiting = Vec::new();
+    for (engine, health, metrics) in [
+        ("no /health (Ollama)", (404, "404 page not found"), (404, "404 page not found")),
+        ("llama.cpp without --metrics", (200, ok), (501, unsupported)),
+        ("status ok and no /metrics", (200, ok), (404, "{}")),
+        ("llama.cpp with --metrics", (200, ok), (200, series)),
+        ("llama.cpp behind a proxy that says ok", (200, "ok"), (200, series)),
+        ("a 200 for every unknown route (LM Studio)", (200, unexpected), (200, unexpected)),
+    ] {
+        for max_parallel in [1, 2] {
+            let server = ModelStandIn::new(Some(health), Some(metrics));
+            let mut rig = three_due(max_parallel);
+            let mut machine = server.machine(rig._dir.path());
+            rig.scheduler.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+            let tick = rig.scheduler.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+            if tick.started.len() != max_parallel {
+                waiting.push(format!("{engine}, max_parallel = {max_parallel}: {} started", tick.started.len()));
+            }
+        }
+    }
+    assert!(waiting.is_empty(), "{waiting:#?}");
+}
+
 /// Tracker #2471: the server counts as up, and only a run's own `ragon` has the token it wants.
 #[cfg(unix)]
 #[test]
@@ -1679,6 +1710,8 @@ fn a_ragon_serve_that_does_not_answer_just_now_holds_the_runs_and_the_inbox_says
         ("ok", None),
         ("ok", Some((503, "busy"))),
         ("ok", Some((404, "not found"))),
+        ("ok", Some((501, ""))),
+        ("ok", Some((200, "llamacpp:requests_processing 0\nragon:batch 4\n"))),
         ("ok", Some((200, ""))),
         ("ok", Some((200, "sglang:num_running_reqs 0\nragon:batch 4\n"))),
         ("", None),

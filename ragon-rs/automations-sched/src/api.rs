@@ -129,11 +129,16 @@ pub fn owner_collection(owner: &str) -> Result<String, String> {
     Ok(format!("{ROUTE}/owners/{segment}/entries"))
 }
 
+/// What a scheduler that was never admitted means for the reader (docs/night-shift/scheduled-tasks.md).
+const NOT_RUN_HERE: &str = "Nothing on this PC runs scheduled automations now. They run only in the elevated Windows sandbox, which install.ps1 sets up.";
+
 pub struct Api {
     store: AutomationStore,
     machine: String,
     control: Arc<Control>,
     dispatch_available: AtomicBool,
+    /// Whether this system may never admit a scheduler (Windows without the elevated sandbox).
+    needs_sandbox: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -153,6 +158,7 @@ impl Api {
             machine: machine.into(),
             control,
             dispatch_available: AtomicBool::new(true),
+            needs_sandbox: false,
             wake,
             airgapped,
         }
@@ -174,8 +180,28 @@ impl Api {
         )
     }
 
+    /// The system the scheduler is for, as [`std::env::consts::OS`] spells it.
+    pub(crate) fn on_system(mut self, system: &str) -> Self {
+        self.needs_sandbox = system == "windows";
+        self
+    }
+
     pub(crate) fn set_dispatch_available(&self, available: bool) {
         self.dispatch_available.store(available, Ordering::Relaxed);
+    }
+
+    /// Why nothing on this machine runs automations now, or `None` once a scheduler was admitted.
+    /// Linux and macOS admit theirs a moment after the start; Windows only with its sandbox.
+    fn not_run_here(&self) -> Option<&'static str> {
+        (self.needs_sandbox && !self.dispatch_available.load(Ordering::Relaxed)).then_some(NOT_RUN_HERE)
+    }
+
+    /// 200 with `body`, which also says so when nothing here runs automations.
+    fn done(&self, mut body: Value) -> ApiResponse {
+        if let Some(why) = self.not_run_here() {
+            body["not_run_here"] = json!(why);
+        }
+        reply(200, body)
     }
 
     /// Canonical machine identifier of this store's scheduler.
@@ -398,7 +424,7 @@ impl Api {
         match self.store.list() {
             Ok(all) => {
                 let next_due = self.next_due();
-                reply(200, json!({ "machine": self.machine, "automations": all.iter().map(|automation| self.view(automation, &next_due)).collect::<Vec<_>>() }))
+                self.done(json!({ "machine": self.machine, "automations": all.iter().map(|automation| self.view(automation, &next_due)).collect::<Vec<_>>() }))
             }
             Err(err) => from_store(&err),
         }
@@ -457,6 +483,9 @@ impl Api {
         sidecar.node.get_or_insert_with(|| self.machine.clone());
         if let Err(err) = sidecar.validate() {
             return from_store(&err);
+        }
+        if let Some(why) = self.not_run_here() {
+            return error(409, format!("The automation was not saved. {why}"));
         }
         if file.status == AutomationStatus::Active
             && let Some(refused) = self.active_limit(file.kind, None)
@@ -518,6 +547,9 @@ impl Api {
             None => None,
         };
         let activating = patch.status == Some(AutomationStatus::Active) && file.status != AutomationStatus::Active;
+        if activating && let Some(why) = self.not_run_here() {
+            return error(409, format!("The automation was not resumed. {why}"));
+        }
         if (activating || (kind != file.kind && file.status == AutomationStatus::Active))
             && let Some(refused) = self.active_limit(kind, Some(id))
         {
@@ -526,7 +558,7 @@ impl Api {
         match self.store.update(id, &patch, merged.as_ref(), now_ms) {
             Ok(updated) => {
                 (self.wake)();
-                reply(200, json!({ "automation": self.view(&updated, &self.next_due()) }))
+                self.done(json!({ "automation": self.view(&updated, &self.next_due()) }))
             }
             Err(err) => from_store(&err),
         }
@@ -543,7 +575,7 @@ impl Api {
         match self.store.remove_to_trash(id, now_ms) {
             Ok(_) => {
                 (self.wake)();
-                reply(200, json!({ "deleted": id }))
+                self.done(json!({ "deleted": id }))
             }
             Err(err) => from_store(&err),
         }
@@ -725,7 +757,8 @@ impl Api {
         let mut out = Vec::new();
         for task_id in names {
             let expected_run_id: String = format!("night-{task_id}").chars().take(128).collect();
-            if existing.iter().any(|r| r.night_task_id.as_deref() == Some(task_id.as_str()) || r.run_id == expected_run_id) {
+            // A repeating automation's own run also names the task it queued ("Queued ..."); it is not the task's result.
+            if existing.iter().any(|r| (r.automation_id == "night-shift" && r.night_task_id.as_deref() == Some(task_id.as_str())) || r.run_id == expected_run_id) {
                 continue;
             }
             if let Some(rec) = self.synthesize_night_run_for_task(&task_id) {

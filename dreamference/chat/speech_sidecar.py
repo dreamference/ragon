@@ -17,6 +17,7 @@ Nothing here prints: a failure is kept in `SpeechSidecar.problem` for the CLI to
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from typing import ClassVar, Final
 
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
@@ -36,6 +37,37 @@ STT_MODELS_URL: Final[str] = "http://127.0.0.1:8000/v1/models"
 # `docker run` returns seconds before the server listens; a busy node takes longer.
 STT_LISTEN_LIMIT_S: Final[int] = 120
 STT_FETCH_LIMIT_S: Final[int] = 900
+# The container's entry point. At every boot it looks whether the volume holds the whole model:
+# then the server runs with HF_HUB_OFFLINE, else it would ask the model hub about files it has;
+# with anything missing it runs online and can fetch that. The arguments are the image's own
+# command. Without arguments it only answers: exit code 0 for a whole model, 1 for any other.
+STT_BOOT_SCRIPT: Final[str] = f"""\
+import json, os, pathlib, sys
+
+def whole():
+    home = os.environ.get("HF_HOME") or os.path.expanduser("~/.cache/huggingface")
+    hub = pathlib.Path(os.environ.get("HF_HUB_CACHE") or os.path.join(home, "hub"))
+    repo = hub / "models--{STT_MODEL.replace("/", "--")}"
+    blobs = repo / "blobs"
+    if any(not (blobs / p.name.split(".")[0]).exists() for p in blobs.glob("*.incomplete")):
+        return False
+    files = repo / "snapshots" / (repo / "refs" / "main").read_text().strip()
+    for name in ("config.json", "tokenizer.json"):
+        json.loads((files / name).read_text())
+    # The server does not list a model without its card.
+    sizes = [(files / name).stat().st_size for name in ("model.bin", "README.md")]
+    return all(sizes) and any((files / f"vocabulary.{{end}}").is_file() for end in ("txt", "json"))
+
+try:
+    found = whole()
+except Exception:
+    found = False
+if not sys.argv[1:]:
+    sys.exit(0 if found else 1)
+if found:
+    os.environ["HF_HUB_OFFLINE"] = "1"
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
 
 
 class SpeechSidecar:
@@ -61,22 +93,81 @@ class SpeechSidecar:
         return result.stdout.strip() if result.returncode == 0 else ""
 
     @classmethod
-    def run_command(cls) -> list[str]:
+    def image_command(cls) -> list[str]:
+        """What the image runs by itself, which the boot script then runs in its place.
+
+        Returns:
+            list[str]: The image's entry point and command; empty when the image is not here.
+        """
+        config = cls._docker_json("image", "inspect", STT_IMAGE, "--format", "{{json .Config}}")
+        if not isinstance(config, dict):
+            return []
+        return [*(config.get("Entrypoint") or []), *(config.get("Cmd") or [])]
+
+    @staticmethod
+    def _docker_json(*arguments: str) -> object:
+        """The JSON a docker command prints, or None when it fails or prints anything else."""
+        try:
+            result = subprocess.run(
+                ["docker", *arguments], capture_output=True, text=True, timeout=30, check=False
+            )
+            return json.loads(result.stdout) if result.returncode == 0 else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    @classmethod
+    def weights_in_volume(cls) -> bool:
+        """Whether the cache volume already holds the whole speech model.
+
+        Returns:
+            bool: What the container's own boot script says of the volume. Nothing is made or
+            fetched to find out: a volume that is not there is not created.
+        """
+        look = ["docker", "volume", "inspect", STT_CACHE_VOLUME]
+        run = [
+            "docker", "run", "--rm", *ContainerLogOptions.args("speech-check"),
+            "--pull=never", "--network", "none",
+            "-v", f"{STT_CACHE_VOLUME}:/home/ubuntu/.cache/huggingface:ro",
+            "--entrypoint", "python", STT_IMAGE, "-c", STT_BOOT_SCRIPT,
+        ]  # fmt: skip
+        try:
+            return all(
+                subprocess.run(
+                    argv, capture_output=True, text=True, timeout=120, check=False
+                ).returncode
+                == 0
+                for argv in (look, run)
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    @classmethod
+    def run_command(cls, image_command: Sequence[str] = ()) -> list[str]:
         """Builds the `docker run` command.
+
+        Args:
+            image_command (Sequence[str]): The image's own command (`image_command`), to be run
+                behind the boot script, which decides at every start whether the server may ask
+                the model hub. Without it the image runs as it is.
 
         Returns:
             List[str]: The argv: on the sidecar network, published on loopback only.
         """
+        from dreamference.config.airgapped_resolver import AirgappedResolver
+
         # Imported here: the web tools load this module without the model server's.
         from dreamference.vllm_server.vllm_server_manager import TELEMETRY_OPT_OUT_ARGS
 
+        boot = ["-c", STT_BOOT_SCRIPT, *image_command] if image_command else []
         return [
             "docker", "run", "-d", *ContainerLogOptions.args("speech"), "--name", STT_CONTAINER_NAME,
             *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             "-p", f"127.0.0.1:{STT_HOST_PORT}:8000",
             "-v", f"{STT_CACHE_VOLUME}:/home/ubuntu/.cache/huggingface",
             *TELEMETRY_OPT_OUT_ARGS,
-            STT_IMAGE,
+            *(["--pull=never"] if AirgappedResolver.node_is_airgapped() else []),
+            *(["--entrypoint", "python"] if boot else []),
+            STT_IMAGE, *boot,
         ]  # fmt: skip
 
     @classmethod
@@ -84,7 +175,9 @@ class SpeechSidecar:
         """Makes the server run on the sidecar network and fetches its model.
 
         A stopped container on the sidecar network is started; one on another network (the
-        default bridge) is replaced.
+        default bridge), or one that does not run this version's boot script, is replaced.
+        Behind the air gap nothing is fetched: with the image or the model missing, `problem`
+        names it and no container is touched.
 
         Args:
             wait_for_model (bool): Wait until the server listens and has its model (~500 MB
@@ -95,42 +188,140 @@ class SpeechSidecar:
             bool: True if the server has its model once this returns; without `wait_for_model`,
             if the container runs and its background fetch was started.
         """
-        cls.problem = ""
+        command = cls.image_command()
+        state = cls.state()
+        mode = SidecarNetwork.network_mode(STT_CONTAINER_NAME)
+        replace = bool(mode and mode != SIDECAR_NETWORK) or cls._command_changed(state, command)
+        cls.problem = cls._refusal(replace or not state, command)
+        if cls.problem:
+            return False
         if not SidecarNetwork.ensure():
             cls.problem = f"Could not create the Docker network {SIDECAR_NETWORK}."
             return False
-        mode = SidecarNetwork.network_mode(STT_CONTAINER_NAME)
-        if mode and mode != SIDECAR_NETWORK:
+        if replace:
             subprocess.run(
                 ["docker", "rm", "-f", STT_CONTAINER_NAME],
                 capture_output=True,
                 timeout=60,
                 check=False,
             )
-        state = cls.state()
-        if not state:
-            result = subprocess.run(
-                cls.run_command(), capture_output=True, text=True, timeout=600, check=False
-            )
-            if result.returncode != 0:
-                cls.problem = (
-                    f"Could not start the speech-to-text server: {result.stderr.strip()[:200]}"
-                )
-                return False
-        elif state != RUNNING:
-            started = subprocess.run(
-                ["docker", "start", STT_CONTAINER_NAME],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-            if started.returncode != 0:
-                cls.problem = (
-                    f"Could not start {STT_CONTAINER_NAME}: {started.stderr.strip()[:200]}"
-                )
-                return False
+        up = cls._create(command) if replace or not state else cls._wake(state, command)
+        if not up:
+            return False
         return cls._fetch_model() if wait_for_model else cls._fetch_model_in_background()
+
+    @classmethod
+    def _command_changed(cls, state: str, command: list[str]) -> bool:
+        """Whether a container is there that does not run this version's boot script.
+
+        Without the image's own command (its name is gone) there is nothing to replace it with.
+        """
+        if not state or not command:
+            return False
+        ran = cls._docker_json("inspect", STT_CONTAINER_NAME, "--format", "{{json .Config.Cmd}}")
+        return not isinstance(ran, list) or ran[:2] != ["-c", STT_BOOT_SCRIPT]
+
+    @classmethod
+    def _refusal(cls, create: bool, command: list[str]) -> str:
+        """Why the air gap forbids this start; empty when nothing is missing, or without it.
+
+        Args:
+            create (bool): The start would make a container, which needs the image.
+            command (list[str]): The image's own command; empty when the image is not here.
+
+        Returns:
+            str: The sentence that names what is missing and how to bring it.
+        """
+        from dreamference.config.airgapped_resolver import AirgappedResolver
+
+        if not AirgappedResolver.node_is_airgapped():
+            return ""
+        if create and not command:
+            return (
+                AirgappedResolver.refuse_fetch(
+                    f"the Docker image '{STT_IMAGE}'",
+                    "load it from a file made elsewhere (`docker load -i`), or lift the air gap "
+                    "with `ragon airgapped default off`.",
+                )
+                or ""
+            )
+        return cls._model_refusal() if command and not cls.weights_in_volume() else ""
+
+    @classmethod
+    def _model_refusal(cls) -> str:
+        """The sentence for a missing speech model behind the air gap; empty without it."""
+        from dreamference.config.airgapped_resolver import AirgappedResolver
+
+        return (
+            AirgappedResolver.refuse_fetch(
+                f"the speech model {STT_MODEL}",
+                f"copy it into the Docker volume {STT_CACHE_VOLUME} from a machine that has "
+                "internet, or lift the air gap with `ragon airgapped default off`.",
+            )
+            or ""
+        )
+
+    @classmethod
+    def _create(cls, command: list[str]) -> bool:
+        """Runs a new container, after pulling the image when it is not here.
+
+        Args:
+            command (list[str]): The image's own command; empty when the image is not here.
+
+        Returns:
+            bool: True once the container runs; otherwise `problem` says why not.
+        """
+        started = "Could not start the speech-to-text server"
+        if not command:
+            if not cls._docker(started, 600, "pull", STT_IMAGE):
+                return False
+            command = cls.image_command()
+        return cls._docker(started, 600, *cls.run_command(command)[1:])
+
+    @classmethod
+    def _wake(cls, state: str, command: list[str]) -> bool:
+        """Starts the container that is there.
+
+        One that booted before its model was whole runs online until its next start: behind the
+        air gap that start is now.
+
+        Args:
+            state (str): The container's state.
+            command (list[str]): The image's own command; empty when the image is not here.
+
+        Returns:
+            bool: True once the container runs; otherwise `problem` says why not.
+        """
+        from dreamference.config.airgapped_resolver import AirgappedResolver
+
+        failed = f"Could not start {STT_CONTAINER_NAME}"
+        if state != RUNNING:
+            return cls._docker(failed, 60, "start", STT_CONTAINER_NAME)
+        if not command or not AirgappedResolver.node_is_airgapped() or cls._booted_offline():
+            return True
+        return cls._docker(failed, 60, "restart", STT_CONTAINER_NAME)
+
+    @staticmethod
+    def _booted_offline() -> bool:
+        """Whether the running server was told not to ask the model hub."""
+        look = "grep -qz '^HF_HUB_OFFLINE=1$' /proc/1/environ"
+        result = subprocess.run(
+            ["docker", "exec", STT_CONTAINER_NAME, "sh", "-c", look],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        return result.returncode == 0
+
+    @classmethod
+    def _docker(cls, failed: str, limit: int, *arguments: str) -> bool:
+        """Runs one docker command; when it fails, `problem` is `failed` and docker's reason."""
+        result = subprocess.run(
+            ["docker", *arguments], capture_output=True, text=True, timeout=limit, check=False
+        )
+        if result.returncode != 0:
+            cls.problem = f"{failed}: {result.stderr.strip()[:200]}"
+        return result.returncode == 0
 
     @classmethod
     def _curl(cls, *arguments: str) -> list[str]:
@@ -167,25 +358,14 @@ class SpeechSidecar:
         Returns:
             bool: True if the server has the model; otherwise `problem` says why not.
         """
-        # Inside the container: the published port accepts connections before the server listens.
-        try:
-            listed = subprocess.run(
-                cls._curl(*cls._until_it_listens(), STT_MODELS_URL),
-                capture_output=True,
-                text=True,
-                timeout=STT_LISTEN_LIMIT_S + 30,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            cls.problem = f"The server did not answer within {STT_LISTEN_LIMIT_S} s."
+        listing = cls._listing()
+        if listing is None:
             return False
-        if listed.returncode != 0:
-            cls.problem = (
-                f"The server did not answer within {STT_LISTEN_LIMIT_S} s: {cls._reason(listed)}"
-            )
-            return False
-        if cls._lists_the_model(listed.stdout):
+        if cls._lists_the_model(listing):
             return True
+        cls.problem = cls._model_refusal()
+        if cls.problem:
+            return False
         try:
             fetched = subprocess.run(
                 cls._curl("-X", "POST", f"{STT_MODELS_URL}/{STT_MODEL}"),
@@ -201,6 +381,32 @@ class SpeechSidecar:
             cls.problem = f"Its model {STT_MODEL} could not be fetched: {cls._reason(fetched)}"
             return False
         return True
+
+    @classmethod
+    def _listing(cls) -> str | None:
+        """What the server says it has, once it listens.
+
+        Returns:
+            str | None: Its list of models; None if it did not answer, and `problem` says why.
+        """
+        # Inside the container: the published port accepts connections before the server listens.
+        try:
+            listed = subprocess.run(
+                cls._curl(*cls._until_it_listens(), STT_MODELS_URL),
+                capture_output=True,
+                text=True,
+                timeout=STT_LISTEN_LIMIT_S + 30,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            cls.problem = f"The server did not answer within {STT_LISTEN_LIMIT_S} s."
+            return None
+        if listed.returncode != 0:
+            cls.problem = (
+                f"The server did not answer within {STT_LISTEN_LIMIT_S} s: {cls._reason(listed)}"
+            )
+            return None
+        return listed.stdout
 
     @classmethod
     def fetch_script(cls, model: str) -> str:
@@ -227,8 +433,13 @@ class SpeechSidecar:
         fetched; another is asked for once, within `STT_FETCH_LIMIT_S`.
 
         Returns:
-            bool: True once Docker started it; its own outcome is not known here.
+            bool: True once Docker started it; its own outcome is not known here. Behind the air
+            gap `start` has seen the model in the volume, and nothing is asked for.
         """
+        from dreamference.config.airgapped_resolver import AirgappedResolver
+
+        if AirgappedResolver.node_is_airgapped():
+            return True
         script = cls.fetch_script(STT_MODEL)
         started = subprocess.run(
             ["docker", "exec", "-d", STT_CONTAINER_NAME, "sh", "-c", script],

@@ -41,6 +41,9 @@ from dreamference.vllm_server.model_gate_service import (
 )
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 SERVICE = Path(model_gate.__file__).with_name("model_gate_service.py")
 
 
