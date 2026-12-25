@@ -681,6 +681,9 @@ def test_the_patches_stay_small():
     # Tracker #2645: 0076 gives the hook after a tool the command of a patch that the shell tool applied.
     # Its allowance is its own size.
     assert sizes.pop("0076-hook-after-a-shell-patch.patch") <= 472
+    # Tracker #2635: 0077 copies files through ragon-rs/whole-write, which keeps the file at the
+    # destination when the copy fails. Its allowance is its own size.
+    assert sizes.pop("0077-failed-copy-keeps-the-file.patch") <= 806
     # Tracker #2789: 0071 closes the Windows sandbox account's loopback with the filters of
     # ragon-rs/windows_loopback.rs. Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0071-sandbox-loopback.patch") <= 8_505
