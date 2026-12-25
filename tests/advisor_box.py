@@ -105,9 +105,11 @@ def _become(config: dict) -> None:
         ModelStore,
         SshLinkProbe,
         process_engine,
+        start_memory,
     )
     from dreamference.cli import advisor_command
 
+    start_memory.ZONEINFO = Path.home() / "no-zoneinfo"  # a raise on the test machine is not read
     process_engine.LINK_PORT, process_engine.DEFAULT_PORT = config["link"], config["front"]
     if config["other"] == "manifest":
         original = fixtures.blob
