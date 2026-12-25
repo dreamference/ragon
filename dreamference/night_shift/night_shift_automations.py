@@ -966,7 +966,8 @@ class NightShiftAutomations:
     ) -> dict[str, Any] | None:
         task_id = str(task.get("id", "")).strip()
         status = str(task.get("status", ""))
-        if not task_id or not AUTOMATION_ID_RE.fullmatch(task_id) or status == TASK_STATUS_QUEUED:
+        at_work = status in ("", TASK_STATUS_QUEUED, TASK_STATUS_RUNNING)
+        if not task_id or not AUTOMATION_ID_RE.fullmatch(task_id) or at_work:
             return None
         raw_res = task.get("result")
         result: dict[str, Any] = raw_res if isinstance(raw_res, dict) else {}
@@ -977,14 +978,16 @@ class NightShiftAutomations:
             "automation_id": WINDOW_AUTOMATION_ID,
             "scheduled_at_ms": sched_ms,
             "started_at_ms": cls._history_ms(task, TASK_STATUS_RUNNING) or sched_ms,
-            "ended_at_ms": now,
+            "ended_at_ms": cls._latest_history_ms(task)
+            or cls._task_file_mtime_ms(night_dir, task_id)
+            or now,
             "state": state,
             "machine": machine,
             "sandbox": "workspace-write",
             "approval_policy": "never",
             "findings": findings,
             "read": False,
-            "archived": not findings,
+            "archived": not findings or task.get("decision") == DECISION_DROPPED,
             "pinned": False,
             "night_task_id": task_id,
         }
@@ -1097,14 +1100,36 @@ class NightShiftAutomations:
             record["final_message"] = final_msg
 
     @classmethod
-    def _preserve_user_flags(cls, run_path: Path, record: dict[str, Any]) -> None:
+    def _latest_history_ms(cls, task: dict[str, Any]) -> int | None:
+        history = task.get("history")
+        if not isinstance(history, list):
+            return None
+        for entry in reversed(history):
+            at = entry.get("at") if isinstance(entry, dict) else None
+            if isinstance(at, str) and (ms := cls._parse_iso_ms(at, 0)):
+                return ms
+        return None
+
+    @classmethod
+    def _task_file_mtime_ms(cls, night_dir: Path, task_id: str) -> int | None:
+        """When the task's file was written, as the API reads it for a task with no times."""
+        try:
+            return (night_dir / "tasks" / f"{task_id}.json").stat().st_mtime_ns // 1_000_000
+        except OSError:
+            return None
+
+    @classmethod
+    def _task_moved_on(cls, run_path: Path, record: dict[str, Any]) -> bool:
+        """Whether `record` says something the stored run does not; a kept pin is copied to it."""
         existing = cls._read_json_dict(run_path)
         if existing is None:
-            return
-        record["read"] = bool(existing.get("read", False))
+            return True
         record["pinned"] = bool(existing.get("pinned", False))
-        if existing.get("archived") is True:
-            record["archived"] = True
+        if existing.get("state") != record["state"]:
+            return True
+        # Only a later end is news: before 0.9.12 a stored record carried the window end's clock.
+        stored = existing.get("ended_at_ms")
+        return not isinstance(stored, int) or record["ended_at_ms"] > stored
 
     @classmethod
     def record_worked_tasks(
@@ -1115,7 +1140,12 @@ class NightShiftAutomations:
         *,
         scheduled_at_ms: int | None = None,
     ) -> list[str]:
-        """Writes a `night-shift` `RunRecord` for each worked task, linked via `night_task_id` (§4.8)."""
+        """Writes a `night-shift` `RunRecord` for each worked task, linked via `night_task_id` (§4.8).
+
+        A stored record whose task has not moved on since (same state and no later end) is left as it
+        is, with the person's marks and a discarded branch. A new result is unread and, when it has
+        findings, unarchived; the pin stays.
+        """
         if not tasks:
             return []
 
@@ -1132,7 +1162,8 @@ class NightShiftAutomations:
                     continue
                 run_id = str(record["run_id"])
                 run_path = runs_dir / f"{run_id}.json"
-                cls._preserve_user_flags(run_path, record)
+                if not cls._task_moved_on(run_path, record):
+                    continue
                 cls.atomic_write_bytes(
                     run_path,
                     (json.dumps(record, indent=2) + "\n").encode("utf-8"),

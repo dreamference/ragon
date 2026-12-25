@@ -13,7 +13,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { TLSSocket } from "node:tls";
-import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
+import { stringify as stringifyToml } from "smol-toml";
+import { parseToml } from "./toml";
 
 export type AutomationHttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
 

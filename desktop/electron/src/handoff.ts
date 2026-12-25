@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
-import { parse } from "smol-toml";
 import { git } from "./git";
+import { parseToml } from "./toml";
 
 const MAX_FILE = 64 * 1024 * 1024;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -27,7 +27,7 @@ type Transfer = {
 export async function enabled(home: string | null): Promise<boolean> {
   if (!home) return false;
   try {
-    const features = parse(await fs.readFile(path.join(home, "config.toml"), "utf8")).features;
+    const features = parseToml(await fs.readFile(path.join(home, "config.toml"), "utf8")).features;
     return features !== null && typeof features === "object" && "remote_sessions" in features && features.remote_sessions === true;
   } catch {
     return false;

@@ -15,8 +15,8 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { parseToml } from "./toml";
 
-import { parse as parseToml } from "smol-toml";
 
 /** The caps of ragon-rs/log/src/telemetry/mod.rs. */
 export const RECORD_MAX_BYTES = 4096;

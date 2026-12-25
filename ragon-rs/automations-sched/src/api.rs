@@ -706,7 +706,8 @@ impl Api {
         }
         // A read refreshes the stored record only when the task has moved on since it was stored. An unchanged task
         // must not undo what the record holds: a discarded branch (#2651), the machine that stored it, the person's marks.
-        if fresh.state == record.state && fresh.ended_at_ms == record.ended_at_ms {
+        // Only a later end is news: before 0.9.12 a record stored at the window end carried that clock.
+        if fresh.state == record.state && fresh.ended_at_ms <= record.ended_at_ms {
             return;
         }
         // A new result is unread and, when it has findings, unarchived again (#2360); the pin stays.
