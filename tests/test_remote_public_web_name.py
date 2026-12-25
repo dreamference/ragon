@@ -247,6 +247,7 @@ def test_ragon_name_is_built_and_required_for_is_current_beside_ragon(
         "AUTOMATIONS_CLI",
         "RESCUE",
         "WATCHDOG",
+        "EXPORT",
     ):
         monkeypatch.setattr(cbb, f"BUILDS_{flag}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)
