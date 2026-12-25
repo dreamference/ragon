@@ -610,7 +610,7 @@ def test_the_blind_runs_questions_get_the_text_that_answers_them(
 
 @pytest.mark.parametrize(
     "rule",
-    ["join several facts", "do not begin with Yes or No", "is about clients", "Dreamference makes"],
+    ["join several facts", "without beginning with Yes or No", "is about clients", "Dreamference makes"],
 )
 def test_the_rules_for_the_other_faults_are_given(
     site: SiteIndex, rule: str, tmp_path: Path
@@ -683,3 +683,33 @@ def test_a_claim_with_its_exceptions_is_answered(
     events, assistant = _asked(site, tmp_path, "What leaves my machine?", answer)
     assert _text(events).split() == answer.split()
     assert len(assistant.model.systems) == 1
+
+
+def test_the_second_ask_leaves_the_slogan_out_of_the_pages(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    # tracker #2948: the model copied the sentence both times
+    claim = "Ragon sends nothing to us or anyone else."
+    events, assistant = _asked(site, tmp_path, "What leaves my machine?", claim, HONEST)
+    first, second = (s.partition("\nPAGES\n")[2] for s in assistant.model.systems)
+    assert "nothing to us or to anyone else" in first
+    assert "nothing to us or to anyone else" not in second and "Public search engines" in second
+
+
+@pytest.mark.parametrize(
+    ("answer", "shown"),
+    [
+        (
+            "No. The price is introductory. It holds for a term, but a later term may differ.",
+            "The price is introductory. It holds for a term, but a later term may differ.",
+        ),
+        ("Yes. The pages do not say how long it lasts.", "The pages do not say how long it lasts."),
+        ("No. The Business plan covers up to 40 nodes.", "No. The Business plan covers up to 40 nodes."),
+    ],
+)
+def test_an_open_matter_is_not_opened_with_yes_or_no(
+    site: SiteIndex, answer: str, shown: str, tmp_path: Path
+) -> None:
+    # tracker #2948
+    events, _ = _asked(site, tmp_path, "What does the Business plan cost?", answer)
+    assert _text(events).split() == shown.split()
