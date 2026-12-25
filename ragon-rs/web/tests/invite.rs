@@ -137,7 +137,7 @@ async fn the_service_gets_the_secret_in_the_body_and_the_address_of_the_browser(
     assert!(asked[1].starts_with("POST /internal/invite/redeem HTTP/1.1\r\n"), "{}", asked[1]);
     for request in &asked {
         let (head, _) = request.split_once("\r\n\r\n").unwrap();
-        assert!(head.contains(&format!("X-Ragon-Peer: {PEER}")) && !head.contains("the-secret"), "{head}");
+        assert!(head.to_ascii_lowercase().contains(&format!("\r\nx-ragon-peer: {PEER}\r\n")) && !head.contains("the-secret"), "{head}");
     }
     let body = |at: usize| serde_json::from_str::<Value>(asked[at].split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body(0), json!({ "secret": "the-secret" }));
