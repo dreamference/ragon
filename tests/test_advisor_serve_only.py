@@ -272,8 +272,8 @@ def test_a_windows_half_claims_nothing_that_it_did_not_stop(advisor, monkeypatch
     monkeypatch.setattr("sys.platform", "win32")
     advisor.server_start()
     assert "Off here" not in capsys.readouterr().out
-    rows = status_rows(monkeypatch)
-    assert rows["Machine Role"] == "advisor" and "Off Here" not in rows
+    rows = dict(Cli._advisor_machine_rows())
+    assert rows == {"Machine Role": "advisor"}
 
 
 def test_a_service_that_does_not_stop_is_named(advisor, monkeypatch, capsys):
