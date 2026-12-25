@@ -235,7 +235,13 @@ async fn desk_send_allowed_with_env(
             )
         }
         Some(("app-server", sub)) => {
-            if root_bypass || root_profile.is_some() || sub.subcommand_name().is_some() {
+            // The hidden launches for the remote-control service and the managed daemon are not an attended client (#2562).
+            if root_bypass
+                || root_profile.is_some()
+                || sub.subcommand_name().is_some()
+                || get_bool(sub, "remote_control")
+                || get_bool(sub, "managed_daemon")
+            {
                 return Some(false);
             }
             let stdio = get_bool(sub, "stdio");
@@ -667,6 +673,9 @@ mod desk_send_subcommand_tests {
             vec!["ragon", "app-server", "generate-ts"],
             vec!["ragon", "app-server", "generate-json-schema"],
             vec!["ragon", "app-server", "--listen", "off"],
+            // #2562: a hidden launch for the remote-control service or the managed daemon is not an attended client.
+            vec!["ragon", "app-server", "--remote-control"],
+            vec!["ragon", "app-server", "--managed-daemon"],
             vec!["ragon", "-a", "never", "app-server"],
             vec!["ragon", "--yolo", "app-server"],
             vec!["ragon", "--approve-for-me", "app-server"],
