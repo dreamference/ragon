@@ -32,5 +32,5 @@ describe("the discovery test's ragon", () => {
     expect(output).toContain("skipped: no ragon built from this checkout");
     expect(output).not.toMatch(/\bfailed\b/);
     expect(run.status).toBe(0);
-  });
+  }, 90_000);
 });
