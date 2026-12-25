@@ -1261,3 +1261,44 @@ fn heartbeat_active_cap_of_twenty_and_quiet_no_findings_reports() {
     assert_eq!(report_items.len(), 1);
     assert_eq!(report_items[0]["run_id"], "run-hb-loud");
 }
+
+fn write_interrupted_night_task(rig: &Rig, task_id: &str, status: &str) {
+    let tasks = rig.store.codex_home().join("night/tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    std::fs::write(
+        tasks.join(format!("{task_id}.json")),
+        serde_json::to_vec(&json!({
+            "id": task_id,
+            "repo": "/nonexistent/night-repo",
+            "task": "Fix flaky suite",
+            "status": status,
+            "history": [
+                { "at": "2026-12-05T01:00:00+00:00", "status": "queued" },
+                { "at": "2026-12-05T01:05:00+00:00", "status": status }
+            ],
+            "result": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+// Bug #2360.
+#[test]
+fn a_read_interrupted_night_run_takes_the_final_state_of_the_finished_task() {
+    let rig = rig();
+    let task_id = "20261205-0100-int";
+    let run_id = format!("night-{task_id}");
+    write_interrupted_night_task(&rig, task_id, "interrupted");
+    let marked = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/read"), &[], json!({ "value": true }));
+    assert_eq!(marked.status, 200, "{:?}", marked.body);
+    assert_eq!(marked.body["run"]["state"], "timed_out");
+
+    write_interrupted_night_task(&rig, task_id, "done");
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["state"], "done", "{:?}", runs[0]);
+    assert!(runs[0]["error"].is_null(), "{:?}", runs[0]);
+    assert_eq!(runs[0]["read"], true, "the mark stays");
+}
