@@ -361,7 +361,7 @@ Ragon stays free and open source. Companies that want someone to answer can buy 
 | Plan | Price | What you get |
 |---|---|---|
 | Community | Free | Questions and bug reports go to the [public issue tracker](https://github.com/dreamference/ragon/issues). No reply time is promised. |
-| Business | 5,000 USD a month. Billed yearly (60,000 USD a year). Up to 40 nodes. Introductory price. A node is a machine that serves the model. Users and client computers are unlimited. | Support in business hours, with a reply within one working day. Security notices, and long-term support from the 1.0 release. Available from the 0.9.13 release. |
+| Business | 5,000 USD a month. Billed yearly (60,000 USD a year). Up to 40 nodes. Introductory price. A node is a machine that serves the model. Users and client computers are unlimited. | Support in business hours, with a reply within one working day. Security notices, and long-term support from the 1.0 release. A video call for serious problems. Available from the 0.9.13 release. |
 | Enterprise | From 10,000 USD a month. Billed yearly (from 120,000 USD a year). Larger clusters and your own terms, agreed in writing. | Faster replies, a named engineer, and help with roll-out and company sign-in, as agreed. Available from the 0.9.13 release. |
 
 The email address is on the [product site](https://ragon.dreamference.ai/#companies).
