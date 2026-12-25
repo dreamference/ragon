@@ -105,7 +105,8 @@ BELONGS: Final[tuple[tuple[re.Pattern[str], str, str], ...]] = (
             r"\btelemetry\b|\b(?:processed|stored) there\b|"
             r"\b(?:stays?|kept|remains?) (?:on|in|inside|within) (?:your|the|this) (?:own )?"
             r"(?:hardware|machines?|computers?|network|house|building|company)\b|"
-            r"\b(?:leaves?|leaving) (?:your|the|this) (?:own )?(?:hardware|machines?|computers?|network|house|building)\b",
+            r"\b(?:nothing|never|not|no (?:code|data|prompts?)|what data)\b[^.\n]{0,30}\b(?:leaves?|leaving) "
+            r"(?:your|the|this) (?:own )?(?:hardware|machines?|computers?|network|house|building)\b",
             re.IGNORECASE,
         ),
         "/docs/reference/privacy/",
