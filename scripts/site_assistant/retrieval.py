@@ -66,7 +66,8 @@ PLANS: Final[str] = "plans"
 # "Free" as said of a program, not of disk or memory.
 FREE: Final[str] = (
     r"^free$|\bfree (?:and|of charge|to use|for|forever|software|plan|version|trial)\b|"
-    r"\b(?:is|are|be|stays?|remains?|really|completely|always|for|a) free\b(?! (?:at|when|waits?|chat|memory|disk|space)\b)"
+    r"\b(?:is|are|be|stays?|remains?|really|completely|always|for|a) free\b"
+    r"(?! (?:at|when|waits?|chat|memory|disk|space)\b)"
 )
 # Passages that belong together: whatever speaks of the subject on the left is shown with the passage on the right
 # (its address, and a part of its title or text), which has the other half or the conditions. The rule goes by
@@ -128,7 +129,8 @@ SCOPES: Final[tuple[re.Pattern[str], ...]] = tuple(
         r"macs?|macbooks?|imac|macos|apple|m[1-9]",
         r"windows|win ?1[01]|powershell",
         r"amd|ryzen|strix|radeon",
-        r"away|travel\w*|abroad|on the road|remote(?:ly)?|far away|another site|from (?:outside|anywhere|home|work|the office)|"
+        r"away|travel\w*|abroad|on the road|remote(?:ly)?|far away|another site|"
+        r"from (?:outside|anywhere|home|work|the office)|"
         r"outside (?:the|our|my) (?:office|house|building|network)|overlay|"
         r"netbird|relay|vpn",
         "vs ?code|editors?|ide|extension",
@@ -153,8 +155,8 @@ ALL_ROWS: Final[re.Pattern[str]] = re.compile(
     r"(?:All|None|Any|Each|Both) of (?:these|those|them)\b|(?:These|Those|They)\b"
 )
 # Sentences of the pages that say more than is true, or are true of one feature and read as if of all of Ragon,
-# with their tracker issues. A passage that holds one is left
-# out. When a page is put right, a test fails until its line here is gone.
+# with their tracker issues. A passage that holds one is left out. When a page is put right, a test fails until
+# its line here is gone.
 BLANKET: Final[dict[str, int]] = {
     "With /airgapped on, all of it is off": 3267,
     "/airgapped on turns all of it off": 3267,
@@ -169,7 +171,8 @@ MAIL_LINK: Final[str] = "companies-mail"
 SKIPPED_TAGS: Final[frozenset[str]] = frozenset(
     {"header", "footer", "nav", "script", "style", "svg", "head", "button"}
 )
-# The documentation on prices, privacy (who gets in, and who no longer does) and hardware: with the site's pages it is offered for every question.
+# The documentation on prices, privacy (who gets in, and who no longer does) and hardware: with the site's pages it
+# is offered for every question.
 CORE_DOCS: Final[tuple[str, ...]] = (
     "reference/privacy.md",
     "get-started/system-requirements.md",
