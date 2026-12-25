@@ -12,6 +12,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -203,7 +204,12 @@ def test_the_ragon_job_runs_the_chat_crates_tests_of_the_hooks_secret():
 
 ADVISOR = "ragon-advisor-packed.exe"
 FIRST_WITH_ADVISOR = (0, 9, 12)
-needs_pwsh = pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs PowerShell")
+PWSH = shutil.which("pwsh") or "pwsh"  # with RAGON_REQUIRE_PWSH, as in CI, a missing one fails
+needs_pwsh = pytest.mark.skipif(
+    sys.platform == "win32"
+    or (shutil.which("pwsh") is None and not os.environ.get("RAGON_REQUIRE_PWSH")),
+    reason="needs PowerShell on Linux or macOS: shell scripts and a folder stand in for Windows",
+)
 
 
 def test_the_pin_of_a_release_with_the_advisor_names_its_program():
@@ -278,7 +284,7 @@ class Runner:
         }
         (self.folder / "step.ps1").write_text(script(), encoding="utf-8")
         done = subprocess.run(
-            ["pwsh", "-NoProfile", "-NonInteractive", "-File", "step.ps1"],
+            [PWSH, "-NoProfile", "-NonInteractive", "-File", "step.ps1"],
             cwd=self.folder, env=environment, capture_output=True, text=True, timeout=120, check=False,
         )  # fmt: skip
         return done.returncode, done.stdout + done.stderr
@@ -334,7 +340,7 @@ def test_the_packager_itself_refuses_a_build_without_the_advisors_program(tmp_pa
     runner = Runner(tmp_path)
     (runner.staged / ADVISOR).unlink()
     done = subprocess.run(
-        ["pwsh", "-NoProfile", "-File", str(PACKAGER), "-BuildDir", str(runner.staged),
+        [PWSH, "-NoProfile", "-File", str(PACKAGER), "-BuildDir", str(runner.staged),
          "-Version", "0.9.12", "-OutDir", str(tmp_path / "out")],
         env={**os.environ, "SystemRoot": str(tmp_path / "windows")},
         capture_output=True, text=True, timeout=120, check=False,
@@ -369,7 +375,7 @@ def test_the_packager_starts_a_program_without_the_boxs_own_settings(tmp_path, e
         encoding="utf-8",
     )
     done = subprocess.run(
-        ["pwsh", "-NoProfile", "-File", str(tmp_path / "start.ps1")],
+        [PWSH, "-NoProfile", "-File", str(tmp_path / "start.ps1")],
         env={**os.environ, "HIP_PATH": "x", "RAGON_ADVISOR_WINDOWS_PAIR": "1"},
         capture_output=True, text=True, timeout=120, check=False,
     )  # fmt: skip
