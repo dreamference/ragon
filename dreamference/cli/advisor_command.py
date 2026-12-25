@@ -22,6 +22,7 @@ from dreamference.advisor import (
 )
 from dreamference.advisor.hf_model_source import MANIFEST_SHA256
 from dreamference.advisor.link_authorization import STATE_REL
+from dreamference.advisor.model_source import ModelSource
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli.advisor_parser import AdvisorParser
 from dreamference.cli.advisor_usage_error import AdvisorUsageError
@@ -72,14 +73,24 @@ class AdvisorCommand:
 
         engine = ProcessAdvisorEngine(root, peer_address)
         engine.peer_ready = lambda: SshPeerStatus(pair).ready(peer_name())
+        source: ModelSource = HuggingFaceSource()
+        manifest_sha256, stage_manifest = MANIFEST_SHA256, ""
+        if windows:
+            from dreamference.advisor.windows_pair_pins import WindowsPairPins
+            from dreamference.advisor.windows_pair_source import WindowsPairSource
+
+            pins = WindowsPairPins.release()
+            source = WindowsPairSource(root, source, pins)
+            manifest_sha256, stage_manifest = pins.store_sha256, pins.manifest_sha256
         return AdvisorEnv(
             root=root,
             engine=engine,
-            source=HuggingFaceSource(),
+            source=source,
             system=SystemdHost(),
             probe=SshLinkProbe(),
             keys=SshLinkKeys(pair),
-            manifest_sha256=MANIFEST_SHA256,
+            manifest_sha256=manifest_sha256,
+            stage_manifest=stage_manifest,
             peer_id=lambda peer: pair.trust(peer).node,
             windows=windows,
             windows_service=WindowsServiceManager() if windows else None,

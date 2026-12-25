@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.making_source import MakingSource
 from dreamference.advisor.manifest_entry import ManifestEntry
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.model_source import ModelSource
@@ -38,7 +39,7 @@ class ModelStore:
         lines = sorted(f"{e.name}\t{e.sha256}\t{e.half}" for e in entries)
         return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
-    def _authentic(self, source: ModelSource) -> list[ManifestEntry]:
+    def authentic(self, source: ModelSource) -> list[ManifestEntry]:
         """The source's manifest, only when it equals the digest the build pinned.
 
         The hashes come from the same source as the bytes, so they prove transport integrity only;
@@ -65,7 +66,7 @@ class ModelStore:
 
     def wanted(self, source: ModelSource, half: int) -> list[ManifestEntry]:
         """The manifest entries this half needs."""
-        return [e for e in self._authentic(source) if e.half in (None, half)]
+        return [e for e in self.authentic(source) if e.half in (None, half)]
 
     @staticmethod
     def _mark(path: Path) -> tuple[int, int, int]:
@@ -99,14 +100,19 @@ class ModelStore:
         except OSError:
             return False
 
-    def _need_space(self, size: int) -> None:
+    def _need_space(self, size: int, action: str) -> None:  # action: "download" or "make"
         folder = next(path for path in (self.dir, *self.dir.parents) if path.is_dir())
         free = shutil.disk_usage(folder).free
         if size > free:
             raise RuntimeError(
-                f"{size / GB:.1f} GB are still to download, and the disk of {folder} "
+                f"{size / GB:.1f} GB are still to {action}, and the disk of {folder} "
                 f"has {free / GB:.1f} GB free"
             )
+
+    def obtain(self, source: ModelSource, entry: ManifestEntry) -> None:
+        """Fetches one file of an authentic manifest unless it is here with its hash."""
+        if not self._verify(entry):
+            self._download(source, entry, self._path(entry))
 
     def _download(self, source: ModelSource, entry: ManifestEntry, path: Path) -> None:
         """Writes one file through a temporary name; a wrong hash keeps nothing."""
@@ -151,12 +157,17 @@ class ModelStore:
         size = sum(entry.size for entry in missing)
         if missing:
             total = sum(entry.size for entry in wanted)
-            say(f"The model takes {total / GB:.1f} GB on this box; {size / GB:.1f} GB to download.")
-            self._need_space(size)
+            action, scratch = "download", 0
+            if isinstance(source, MakingSource):
+                action, scratch = "make", source.scratch(missing)
+            say(f"The model takes {total / GB:.1f} GB on this box; {size / GB:.1f} GB to {action}.")
+            self._need_space(size + scratch, action)
         for entry in missing:
             if not self.intact():
                 raise RuntimeError(CHANGED)
             self._download(source, entry, self._path(entry))
+        if isinstance(source, MakingSource):
+            source.finish()
         return [entry.name for entry in missing]
 
     def inventory(self) -> dict[str, int]:

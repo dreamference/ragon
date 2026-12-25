@@ -338,7 +338,8 @@ class AdvisorService:
                     raise ValueError(PEER_CHANGED)
                 state = AdvisorState.read(root)
                 state.begin_setup(half, peer, peer_node, link)
-                state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
+                state.files = self.store.inventory()
+                state.manifest = self.env.stage_manifest or self.env.manifest_sha256 or ""
                 before = InstalledStage(root, state.program).record()
                 self._register_windows_stage(manager, state, peer_key, registered)
                 # A stage that runs keeps what it was started with.
