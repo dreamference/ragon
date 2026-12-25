@@ -22,37 +22,32 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
 1. Caps: question 500 characters, body 24 KiB, audio 1 MiB (the panel records at most 30 s).
 2. Limits, in memory: 5 a minute and 40 a day per visitor, 30 a minute and 1000 a day for everybody
    (spoken input counts too). One answer runs, two wait up to 30 s, the next is told to try later.
-3. A question that is not English is translated by the model, because the pages are English.
-4. The index holds `docs/` (not `docs/dev/`, not release notes) and the English front, companies and privacy
-   pages **as the website builder renders them**, cut at their own sections and headings; sample sessions and
-   navigation are left out. A passage with an unfilled `[[...]]` stops the service at start.
-5. Fixed passages by subject (`TOPICS` in `retrieval.py`): prices, plans, reply times and company matters get
-   the companies page's plans, reply times and procurement answers, first in what the model reads; hardware, privacy, sign-in and
-   air-gap questions get the section that answers them; sign-in, password, client and website-cookie questions
-   and questions about somebody leaving get the named documentation sections (`SECTIONS`), and who makes Ragon
-   comes from the site's footer. A table row in these sections and in the block is given with each cell under its
-   column's name.
-   A block on what leaves the machine (`PRIVACY_BLOCK`: the table and air-gap section of the privacy
-   reference, the remote-access text, the Mac page's egress-audit statement) goes with every question that is not
-   plainly about prices or hardware. It is read from `docs/` when the service starts; a section that is renamed
-   stops the start. BM25 adds up to four more, or eight when there are no fixed passages. The model answers at
-   temperature 0. Nothing found, no answer.
-6. The model gets fixed rules, one block of pages (the fixed passages first) and the question. No tools, no history, an answer of at
-   most 400 tokens. `NOANSWER` becomes the panel's "don't know, ask here" line.
-7. The answer leaves in whole sentences. It is withdrawn (same line) when it holds a web address the passages
-   do not spell the same way, an unfilled `[[...]]`, or an amount they do not state (`amounts.py`: money, node
-   counts, durations, any number from 100 on) or a `ragon-admin` command no public text names.
-   A finished answer is also refused (`claims.py`) when it says that nothing is sent without naming web search,
-   downloads or updates, and mail or messengers, or names the egress audit without Linux and Windows. Such a
-   claim is also refused when it opens the answer, or shuts out its own exceptions ("to anyone", "not even"),
-   with the exceptions listed or not. The model is asked once more, then the visitor gets the "don't know" line.
-   With the privacy block, or an answer that does not read as English whatever the page's language (the check
-   then reads an English translation; no translation, no answer), the answer is held until it is checked. While
-   it is held the service sends `wait` events, which the panel ignores, so that it does not give up.
-   One time limit (60 seconds) covers both asks; an answer cut off by it is withdrawn.
-8. Source links come from the index, never from the model's text. A "don't know" after the model was asked
-   (it said it is not sure, or the answer was withdrawn) carries them too, so the visitor gets the best page
-   and no guess.
+3. The index holds `docs/` (not `docs/dev/`, not release notes) and the English front, companies and privacy
+   pages **as the website builder renders them**, cut into passages at their own headings; a long section is cut
+   between paragraphs, and a table row keeps its column names and the paragraph above the table. Slogans and
+   comparisons with other products are left out. A passage with an unfilled `[[...]]` stops the service at start.
+4. **What a visitor reads is passages of the pages, word for word, under their titles.** The model chooses them
+   by number. It is offered every passage on prices, privacy and hardware (`CORE_DOCS` and the site's pages in
+   `retrieval.py`; they stand first, so the model server reads them once) and the 12 the search finds. It names
+   up to six likely ones, then up to three of those that answer, or `NONE`. A reply that is anything but numbers
+   it was offered counts as `NONE`. Nothing it writes is shown.
+5. **Free text is the exception**, for "how do I use it" questions in English (`freetext.py`). All of these must
+   hold, else step 4 answers: neither the question nor the pages found have a word of prices, privacy or
+   hardware (`SUBJECT`, wide on purpose); the model, asked only for the kind, says `OTHER`; every sentence of
+   the answer has its content words, negations included, in **one** block of the pages it was given; addresses,
+   commands and numbers stand there in the same words; the last sentence ends. The list of words only saves
+   work: a word it lacks lets a sentence through only if the page says it in the same words.
+6. A question that is not English is translated by the model to search and to choose with; the translation is
+   not shown. The visitor gets the passage from the page in their language. Where the site has none, or its
+   figures differ from the English ones, the English passage is shown with a line that says so
+   (`languages.py`). There is no free text in another language.
+7. `NONE` becomes the panel's "don't know, ask here" line with links to the likely pages. A reply the model did
+   not finish (`finish_reason` other than `stop`) is dropped. One time limit (60 seconds) covers all calls; a
+   `wait` event before each call, which the panel ignores, keeps it from giving up.
+8. Source links come from the index, never from the model's text.
+
+A shown passage can still miss the question: the model may choose the wrong one. The visitor then reads a true
+sentence of the site under its title, not a false one. A mistake on a page is shown as it stands on the page.
 
 Kept: counters (printed when the service stops). Not kept: questions, audio, answers, addresses (a salted
 hash lives in memory for the limits). A visitor who leaves an e-mail has it appended, with the conversation,
@@ -62,8 +57,8 @@ to the leads file (mode 0600, at most 5 MiB).
 
 | Threat | What stands against it | What is left |
 | --- | --- | --- |
-| Prompt injection | No tools, commands, accounts or memory; the only untrusted input is the visitor's own question; the panel writes text with `textContent` | A visitor can make the model say something wrong or off-topic **to themselves**, and screenshot it. A wrong shell command without a web address is not detected |
-| Use as a free model | Retrieval gate, refusal rule, an answer cap of 400 tokens, limits, no history | Both gates can be talked around: any question naming a Ragon topic reaches the model. The limits bound the cost, not the topic |
+| Prompt injection | No tools, commands, accounts or memory; the only untrusted input is the visitor's own question; the panel writes text with `textContent` | A visitor can make the model choose a passage that does not fit, or say "don't know". Free text can only put together words of one block of how-to text, which can still be put together wrongly |
+| Use as a free model | Nothing but passages and sentences made of the pages' words comes back; retrieval gate, caps on every reply, limits, no history | Any question naming a Ragon topic costs up to five short calls. The limits bound the cost |
 | Denial of service | Limits, queue of 1 + 2, 16 connections, 10 s socket timeout, a dedicated node | A slow sender can hold connections (the timeout is per read); many addresses (IPv6) can use up the global limit. The proxy in front needs its own request timeouts and rate limit. Failing is mild: the panel shows docs search and the address |
 | Hostile audio | 1 MiB cap, rate limit | The speech server decodes untrusted media: the largest parser exposed. Keep its container without network and up to date |
 | Cross-site calls, DNS rebinding | Allowed origins and Host names, JSON content type | Not authentication: a script can send any header |
@@ -99,8 +94,8 @@ that no longer fits fails and says so.
 5. On the relay box: the forward rule and the restricted tunnel account.
 6. Start the service with `--origin https://ragon.dreamference.ai --public-name <the new name> --trust-forwarded`.
 7. Deliver the leads file to the enterprise mailbox (**not built**) and set how long leads are kept.
-8. Have the privacy text approved and the translations checked.
-9. Read a batch of real test answers and accept the risk of wrong ones.
+8. Have the privacy text approved and the translations checked, with the lines in `languages.py`.
+9. Read a batch of real test answers and accept the risk of passages that miss the question.
 10. Set `WEBSITE_ASSISTANT=1` and `WEBSITE_ASSISTANT_URL=https://<the new name>/assist` in the site build.
 
 To switch off: unset the two variables and rebuild, or stop the service (the panel then shows the fallback).
