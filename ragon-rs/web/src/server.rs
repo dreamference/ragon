@@ -2395,10 +2395,10 @@ fn user_airgap_files() -> Vec<PathBuf> {
     if let Some(path) = std::env::var_os("DREAMFERENCE_CONFIG_PATH").filter(|path| !path.is_empty()) {
         files.push(PathBuf::from(path));
     }
-    if let Some(user) = ragon_airgapped::user_config_file()
-        && !files.contains(&user)
-    {
-        files.push(user);
+    for user in ragon_airgapped::user_config_file().iter().flat_map(|user| ragon_airgapped::with_old_home(user)) {
+        if !files.contains(&user) {
+            files.push(user);
+        }
     }
     files
 }

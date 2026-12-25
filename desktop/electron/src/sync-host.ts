@@ -28,7 +28,7 @@ import net from "node:net";
 import path from "node:path";
 
 import { askRoot, canonicalRoot } from "./ask";
-import { codexHome, userHome } from "./bridge";
+import { codexHome, oldHome, userHome } from "./bridge";
 import type { ServerObserver } from "./server";
 import { parseToml } from "./toml";
 
@@ -214,6 +214,14 @@ const readToml = (file: string): Json | null => {
   }
 };
 
+/** `[sync] exclude` of the user whose home folder is `home`. */
+function excluded(home: string): string[] {
+  const user = readToml(path.join(home, ".config", "dreamference", "config.toml"));
+  const sync = user && isObject(user.sync) ? user.sync : null;
+  const folders = sync && Array.isArray(sync.exclude) ? sync.exclude : [];
+  return folders.map((folder) => expand(folder, home)).filter((folder): folder is string => folder !== null);
+}
+
 /** The host's configuration, or null when it must not run: not paired, no hub found yet, or the audit's session. */
 export function readConfig(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): HostConfig | null {
   if (env.RAGON_APP_AUDIT) return null;
@@ -232,9 +240,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env, platform: NodeJ
   const hub = hubBase(isObject(status) ? status.hub : null);
   if (!hub) return null;
   const own = userHome(env, platform);
-  const user = own ? readToml(path.join(own, ".config", "dreamference", "config.toml")) : null;
-  const sync = user && isObject(user.sync) ? user.sync : null;
-  const exclude = sync && Array.isArray(sync.exclude) ? sync.exclude.map((folder) => expand(folder, own)).filter((folder): folder is string => folder !== null) : [];
+  // A folder excluded in the old home folder stays excluded.
+  const exclude = [own, oldHome(env, platform)].flatMap((folder) => folder ? excluded(folder) : []);
   return { device: id, secret, hub, exclude };
 }
 

@@ -2673,7 +2673,7 @@ pub fn updated_config_for(existing: &str, catalog_path: &Path, host: &str, accou
     // `network_access = false` stays the user's; it then holds for the read-only sandbox too, which
     // has no key of its own and is given the network by patch 0031 (airgapped.rs).
     let sandbox = table(doc.as_table_mut(), "sandbox_workspace_write");
-    set_if_absent(sandbox, "network_access", true);
+    set_network_access(sandbox, home::old_home_refuses_network());
     // The built-in `skill-installer` downloads a skill from github.com/openai/skills into
     // `$CODEX_HOME/skills`, which the sandbox mounts read-only: `ragon exec` then cannot install
     // one at all, and the TUI needs an approval for each. Only when absent, so
@@ -2707,6 +2707,15 @@ fn table<'a>(parent: &'a mut Table, key: &str) -> &'a mut Table {
     parent[key]
         .as_table_mut()
         .unwrap_or_else(|| unreachable!("{key} was just made a table"))
+}
+
+/// The workspace-write sandbox has the network unless the file says otherwise. `refused`: a "no network"
+/// in the old home folder holds here too, whatever this file says (home.rs).
+fn set_network_access(sandbox: &mut Table, refused: bool) {
+    if refused {
+        sandbox.insert("network_access", value(false));
+    }
+    set_if_absent(sandbox, "network_access", true);
 }
 
 fn set_if_absent(table: &mut Table, key: &str, setting: impl Into<toml_edit::Value>) {
@@ -3952,6 +3961,19 @@ mod tests {
         assert!(STREAM_IDLE_TIMEOUT_MS > 3 * 185_000);
         let own = format!("[model_providers.{PROVIDER}]\nstream_idle_timeout_ms = 120000\n");
         assert_eq!(timeout(&own), Some(120_000));
+    }
+
+    #[test]
+    fn a_refusal_in_the_old_home_folder_keeps_the_network_off() {
+        let after = |text: &str, refused| {
+            let mut document: toml_edit::DocumentMut = text.parse().unwrap_or_default();
+            set_network_access(table(document.as_table_mut(), "sandbox_workspace_write"), refused);
+            document["sandbox_workspace_write"]["network_access"].as_bool()
+        };
+        let allowed = "[sandbox_workspace_write]\nnetwork_access = true\n";
+        assert_eq!((after("", false), after(allowed, false)), (Some(true), Some(true)));
+        assert_eq!((after("", true), after(allowed, true)), (Some(false), Some(false)));
+        assert_eq!(after("[sandbox_workspace_write]\nnetwork_access = false\n", false), Some(false));
     }
 
     #[test]

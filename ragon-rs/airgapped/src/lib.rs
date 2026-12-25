@@ -516,6 +516,35 @@ pub fn home_from(
         .map(PathBuf::from)
 }
 
+/// On Windows the folder that `HOME` names beside another `USERPROFILE`. Ragon kept its files there
+/// before it went by the profile folder. They stay there: a level or a refusal set in them still
+/// holds (the strictest of both places), and nothing is written, moved or deleted there.
+pub fn old_home_dir() -> Option<PathBuf> {
+    let old = old_home_from(
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+        cfg!(windows),
+    )?;
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    let same = real(&old).is_some_and(|old| home_dir().and_then(|home| real(&home)) == Some(old));
+    (!same).then_some(old)
+}
+
+/// [`old_home_dir`] on given values: none where both name one folder, however it is spelled.
+pub fn old_home_from(
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let home = home.filter(|home| windows && !home.is_empty())?;
+    let profile = userprofile.filter(|profile| !profile.is_empty())?;
+    let spelled = |path: &std::ffi::OsStr| {
+        let path = path.to_string_lossy().replace('/', "\\");
+        path.trim_end_matches('\\').to_lowercase()
+    };
+    (spelled(&home) != spelled(&profile)).then(|| PathBuf::from(home))
+}
+
 /// `$CODEX_HOME`, or `~/.ragon` when a shell-environment policy stripped the variable.
 pub fn codex_home() -> Option<PathBuf> {
     match std::env::var_os("CODEX_HOME") {
@@ -534,26 +563,40 @@ pub fn session_file(id: &str) -> Option<PathBuf> {
 
 /// The user-level configuration file, the one `/airgapped default` writes.
 pub fn user_config_file() -> Option<PathBuf> {
-    Some(
-        home_dir()?
-            .join(".config")
-            .join("dreamference")
-            .join("config.toml"),
-    )
+    Some(user_config_in(&home_dir()?))
+}
+
+/// The user-level configuration file of the user whose home folder is `home`.
+fn user_config_in(home: &Path) -> PathBuf {
+    home.join(".config").join("dreamference").join("config.toml")
+}
+
+/// `file` and, where it is this user's own [`user_config_file`], the one in [`old_home_dir`] after
+/// it: whoever reads the air gap from the user-level file reads both, and the strictest counts.
+pub fn with_old_home(file: &Path) -> Vec<PathBuf> {
+    with_old_home_in(file, home_dir().as_deref(), old_home_dir().as_deref())
+}
+
+/// [`with_old_home`] for given home folders.
+pub fn with_old_home_in(file: &Path, home: Option<&Path>, old: Option<&Path>) -> Vec<PathBuf> {
+    let own = home.is_some_and(|home| user_config_in(home) == file);
+    let old = old.filter(|_| own).map(user_config_in);
+    std::iter::once(file.to_path_buf()).chain(old).collect()
 }
 
 /// The configuration files to read, in the order they are named when two agree: the one
-/// `DREAMFERENCE_CONFIG_PATH` names or `./dreamference.toml`, then the user-level file.
+/// `DREAMFERENCE_CONFIG_PATH` names or `./dreamference.toml`, then the user-level file, then the one
+/// in [`old_home_dir`].
 pub fn config_files(cwd: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     match std::env::var_os("DREAMFERENCE_CONFIG_PATH") {
         Some(path) if !path.is_empty() => files.push(PathBuf::from(path)),
         _ => files.push(cwd.join("dreamference.toml")),
     }
-    if let Some(user) = user_config_file()
-        && !files.contains(&user)
-    {
-        files.push(user);
+    for user in user_config_file().iter().flat_map(|user| with_old_home(user)) {
+        if !files.contains(&user) {
+            files.push(user);
+        }
     }
     files
 }
@@ -643,7 +686,9 @@ fn writable_roots_here() -> Vec<PathBuf> {
 pub fn level_files_exposed() -> bool {
     let roots = writable_roots_here();
     codex_home().is_some_and(|home| within(&home, &roots))
-        || user_config_file().is_some_and(|file| within(&file, &roots))
+        || user_config_file().is_some_and(|file| {
+            with_old_home(&file).iter().any(|file| within(file, &roots))
+        })
 }
 
 /// The user's runtime directory: `$XDG_RUNTIME_DIR`, or `/run/user/<uid>` when a shell-environment
@@ -2529,6 +2574,58 @@ mod tests {
         );
         assert_eq!(home_from(None, Some(OsString::new())), None);
         assert_eq!(home_from(None, None), None);
+    }
+
+    #[test]
+    fn the_old_home_is_the_one_home_names_beside_the_windows_profile() {
+        let old = |home: &str, profile: &str, windows| {
+            old_home_from(Some(home.into()), Some(profile.into()), windows)
+        };
+        let shell = Some(PathBuf::from(r"E:\shell-home"));
+        assert_eq!(old(r"E:\shell-home", r"D:\profile", true), shell);
+        assert_eq!(old(r"E:\shell-home", r"D:\profile", false), None);
+        // One folder, spelled in several ways.
+        for home in [r"D:\profile", r"d:\Profile\", "D:/profile", "D:/profile/"] {
+            assert_eq!(old(home, r"D:\profile", true), None, "{home}");
+        }
+        assert_eq!(old("", r"D:\profile", true), None);
+        assert_eq!(old(r"E:\shell-home", "", true), None, "the only home is not an old one");
+    }
+
+    #[test]
+    fn an_air_gap_set_in_the_old_home_still_holds_beside_the_profile_folder() {
+        let dir = std::env::temp_dir().join(format!("ragon-old-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (profile, shell) = (dir.join("profile"), dir.join("shell-home"));
+        let set = |home: &Path, level: &str| {
+            let file = user_config_in(home);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+        };
+        let windows = true;
+        let (home, userprofile) = (Some(shell.clone().into()), Some(profile.clone().into()));
+        let old = old_home_from(home, userprofile, windows);
+        let now = || {
+            let files = with_old_home_in(&user_config_in(&profile), Some(&profile), old.as_deref());
+            let read = |file: PathBuf| read_file(&file).map(|text| (file, text));
+            resolve_read(None, None, &files.into_iter().filter_map(read).collect::<Vec<_>>())
+        };
+        assert_eq!(now().level, Level::Off);
+        // The state an update finds: the setting is in the old place only.
+        set(&shell, "on");
+        assert_eq!(now().level, Level::On);
+        assert_eq!(now().source, Source::ConfigFile(user_config_in(&shell)), "it says where");
+        // Set off in the new place, it is still on in the old one; the other way round too.
+        set(&profile, "off");
+        assert_eq!(now().level, Level::On);
+        set(&shell, "off");
+        assert_eq!(now().level, Level::Off);
+        set(&profile, "on");
+        assert_eq!(now().level, Level::On);
+        // Another file than the user's own has no old place.
+        let other = dir.join("config.toml");
+        assert_eq!(with_old_home_in(&other, Some(&profile), Some(&shell)), vec![other]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

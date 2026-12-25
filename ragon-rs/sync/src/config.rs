@@ -84,10 +84,21 @@ impl Settings {
     /// As `load`, but a file that is there and does not read or parse is an error, never the
     /// defaults: the agent must not take a typo for an empty `[sync] exclude`.
     pub fn load_checked() -> Result<Settings, String> {
-        match ragon_airgapped::user_config_file() {
-            Some(path) => Settings::read(&path, home().as_deref()),
+        match home() {
+            Some(home) => Settings::load_from(&home, ragon_airgapped::old_home_dir().as_deref()),
             None => Ok(Settings::default()),
         }
+    }
+
+    /// `[sync]` of the user whose home folder is `home`. A folder excluded in the `old` home folder
+    /// (`ragon_airgapped::old_home_dir`) stays excluded.
+    fn load_from(home: &Path, old: Option<&Path>) -> Result<Settings, String> {
+        let read = |home: &Path| Settings::read(&home.join(".config").join("dreamference").join("config.toml"), Some(home));
+        let mut settings = read(home)?;
+        if let Some(old) = old {
+            settings.exclude.extend(read(old)?.exclude);
+        }
+        Ok(settings)
     }
 
     pub fn read(config: &Path, home: Option<&Path>) -> Result<Settings, String> {
@@ -289,6 +300,22 @@ mod tests {
         std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(add_exclude(&config, Path::new("/w/secret")), Ok(true));
         assert_eq!(std::fs::metadata(&config).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_folder_excluded_in_the_old_home_folder_stays_excluded() {
+        let dir = scratch("old-home");
+        let (home, old) = (dir.join("profile"), dir.join("shell-home"));
+        for (home, text) in [(&home, "[sync]\nexclude = [\"~/new\"]\n"), (&old, "[sync]\nexec = true\nexclude = [\"~/private\"]\n")] {
+            std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+            std::fs::write(home.join(".config/dreamference/config.toml"), text).unwrap();
+        }
+        let settings = Settings::load_from(&home, Some(&old)).unwrap();
+        assert_eq!(settings.exclude, vec![home.join("new"), old.join("private")]);
+        assert!(!settings.exec, "only what holds back counts there");
+        std::fs::write(old.join(".config/dreamference/config.toml"), "[sync\n").unwrap();
+        assert!(Settings::load_from(&home, Some(&old)).is_err(), "a typo there is not an empty list");
+        assert_eq!(Settings::load_from(&home, None).unwrap().exclude, vec![home.join("new")]);
     }
 
     #[test]

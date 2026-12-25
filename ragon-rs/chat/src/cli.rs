@@ -444,8 +444,10 @@ fn wecom_off(dir: &Path) -> i32 {
 /// Whether the user-level air gap is `on`: the environment, then the user's config file, never a
 /// repository's (RAGON_CHAT §3).
 pub fn user_airgapped(user_config: &Path) -> bool {
-    let configs: Vec<(PathBuf, String)> =
-        std::fs::read_to_string(user_config).ok().map(|text| vec![(user_config.to_path_buf(), text)]).unwrap_or_default();
+    let configs: Vec<(PathBuf, String)> = ragon_airgapped::with_old_home(user_config)
+        .into_iter()
+        .filter_map(|file| std::fs::read_to_string(&file).ok().map(|text| (file, text)))
+        .collect();
     let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
     ragon_airgapped::resolve_from(None, environment.as_deref(), &configs).level == ragon_airgapped::Level::On
 }

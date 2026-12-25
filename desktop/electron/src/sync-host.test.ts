@@ -328,6 +328,20 @@ describe("what the host reads", () => {
     expect(readConfig(env, "win32")?.exclude).toEqual([path.join(profile, "private")]);
   });
 
+  it("keeps a folder excluded that the config in the old home folder excludes", () => {
+    const dir = scratch("old-config");
+    const home = path.join(dir, "codex-home");
+    fs.mkdirSync(path.join(home, "sync"), { recursive: true });
+    fs.writeFileSync(path.join(home, "sync", "device.toml"), `device = "dev-1"\nsecret = "abc"\n`);
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://hub.example:3100" }));
+    const [profile, shell] = [path.join(dir, "profile"), path.join(dir, "shell-home")];
+    fs.mkdirSync(path.join(shell, ".config", "dreamference"), { recursive: true });
+    fs.writeFileSync(path.join(shell, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private"]\n`);
+    const env = { HOME: shell, USERPROFILE: profile, CODEX_HOME: home };
+    expect(readConfig(env, "win32")?.exclude).toEqual([path.join(shell, "private")]);
+    expect(readConfig({ ...env, USERPROFILE: undefined }, "win32")?.exclude).toEqual([path.join(shell, "private")]);
+  });
+
   it("takes a hub only on the user's own network, over plain http", () => {
     expect(hubBase("http://192.168.50.105:3100")).toBe("http://192.168.50.105:3100");
     expect(hubBase("http://127.0.0.1:3101/")).toBe("http://127.0.0.1:3101");
