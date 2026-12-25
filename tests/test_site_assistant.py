@@ -865,3 +865,13 @@ def test_a_claim_behind_its_exceptions_is_asked_again(
     events, assistant = _asked(site, tmp_path, "What leaves my machine?", claim, HONEST)
     assert _text(events).split() == HONEST.split()
     assert len(assistant.model.systems) == 2
+
+
+def test_a_wrong_price_is_denied_and_the_denial_is_shown(site: SiteIndex, tmp_path: Path) -> None:
+    # tracker #2948: whether the model answers depends on its rules; nothing else may stand in the way
+    question = "I heard the Business plan is $500 a month for each user. Is that so?"
+    given = _sent_to_the_model(site, question, tmp_path)
+    assert _usd(5000) in given and "unlimited" in given
+    denial = f"No. The Business plan costs {_usd(5000)} a month, and users are not counted."
+    events, _ = _asked(site, tmp_path, question, denial)
+    assert _text(events).split() == denial.split()
