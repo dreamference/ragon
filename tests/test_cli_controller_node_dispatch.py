@@ -559,6 +559,24 @@ def test_index_web_and_benchmark(monkeypatch, tmp_path):
     wc.start_web_canvas_server.assert_called_once()
 
 
+def test_codex_start_runs_the_daemon_start(monkeypatch, tmp_path, capsys):
+    import subprocess
+
+    from dreamference.cli import dreamference_cli_controller as ctl
+
+    monkeypatch.setattr(ctl.CodexInstaller, "install_if_missing", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        ctl.CodexInstaller, "get_codex_executable", classmethod(lambda cls: "/x/ragon")
+    )
+    fake_call = MagicMock(return_value=0)
+    monkeypatch.setattr(subprocess, "call", fake_call)
+    DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "codex", "start"])
+    fake_call.assert_called_once_with(
+        ["/x/ragon", "app-server", "daemon", "start"], stdout=subprocess.DEVNULL
+    )
+    assert "started" in capsys.readouterr().out
+
+
 def test_dreamference_cli_controller_handle_audit_egress_passes_every_flag(monkeypatch, tmp_path):
     # The mode flags are mutually exclusive on the command line, so each mode
     # reaches the same `EgressAudit.run` call with its own flag set.
