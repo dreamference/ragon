@@ -457,8 +457,8 @@ class RemoteHooks:
             record: `remote.json`.
 
         Returns:
-            str: The commands that work for this record: `on` and `off` need the cleanup record,
-            which a setup of an earlier version dropped.
+            str: The commands that work for this record: without the cleanup record, which a setup of
+            an earlier version dropped, only `off`, after its owner deleted the DNS records.
         """
         if record.get(JOURNAL):
             return (
@@ -466,8 +466,9 @@ class RemoteHooks:
                 "what is left"
             )
         return (
-            "it has no cleanup record (an earlier version's setup dropped it), so it cannot be opened "
-            "again; delete its A, AAAA and CAA records in Cloudflare by hand"
+            "it has no cleanup record (an earlier version's setup dropped it): "
+            "`ragon-admin remote hooks off` lists the DNS records to delete in Cloudflare by hand and, "
+            "once they are gone, closes the name; then `hooks on` works again"
         )
 
     @classmethod
@@ -579,7 +580,11 @@ class RemoteHooks:
         journal = record.get(JOURNAL)
         if journal is None:
             if held or any(cls.certificate_files(name, staging=stage) for stage in (False, True)):
-                _say("Existing hooks certificate state has no cleanup record; choose a fresh name.")
+                _say(
+                    f"❌ {held}: {cls.reopen_hint(record)}."
+                    if held
+                    else "Existing hooks certificate state has no cleanup record; choose a fresh name."
+                )
                 return False
             record[JOURNAL] = {"name": name, "marker": secrets.token_hex(16), "removed": {}}
             RemoteSettings.write(record)
@@ -690,7 +695,10 @@ class RemoteHooks:
             if not cls.remove_node_files():
                 left.append("the listener's files")
             cls.restart_listener()
-        if not journal or not HooksCertificate.restore(name, journal):
+        restored = (
+            HooksCertificate.restore(name, journal) if journal else cls._records_are_gone(name)
+        )
+        if not restored:
             left.append("the DNS and CAA records")
         if not cls.remove_certificate(name):
             left.append("the certificate files")
@@ -700,6 +708,33 @@ class RemoteHooks:
         RemoteSettings.write({k: v for k, v in record.items() if k not in (RECORD_KEY, JOURNAL)})
         _say(f"✅ {name} is closed: the box, the tunnel, the records and the certificate are gone.")
         return 0
+
+    @classmethod
+    def _records_are_gone(cls, name: str) -> bool:
+        """Whether Cloudflare holds no record of a name whose cleanup record is lost; lists what it holds.
+
+        Nothing is deleted here: without the cleanup record nothing proves which records are ragon's.
+
+        Args:
+            name: The hooks name.
+
+        Returns:
+            bool: True only when Cloudflare answered for every kind and holds none.
+        """
+        zone = HooksCertificate.zone_id(name)
+        if zone is None:
+            return False
+        kinds = ("A", "AAAA", "CAA")
+        lists = [RemoteRelayCertificate._records(zone, name, k, HooksCertificate) for k in kinds]
+        held = [item for records in lists for item in records or []]
+        if held:
+            _say(
+                f"❌ {name} has no cleanup record (an earlier version's setup dropped it), so its DNS "
+                "records are not deleted for you. Delete these in Cloudflare:"
+            )
+        for item in held:
+            _say(f"   {item['type']} {item.get('content') or json.dumps(item.get('data'))}")
+        return not held and None not in lists
 
     @classmethod
     def close_before_switch(cls, record: dict[str, Any], dns_name: str) -> bool:
@@ -808,6 +843,8 @@ class RemoteHooks:
         """
         with cls.lock():
             current_record = RemoteSettings.read() or {}
+            if current_record.get(RECORD_KEY) and not current_record.get(JOURNAL):
+                _say(f"❌ {current_record[RECORD_KEY]}: {cls.reopen_hint(current_record)}.")
             if current_record.get(RECORD_KEY) != record.get(RECORD_KEY) or not (
                 current_record.get(JOURNAL) or {}
             ).get("active"):
