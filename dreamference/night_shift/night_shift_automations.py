@@ -977,14 +977,14 @@ class NightShiftAutomations:
             "automation_id": WINDOW_AUTOMATION_ID,
             "scheduled_at_ms": sched_ms,
             "started_at_ms": cls._history_ms(task, TASK_STATUS_RUNNING) or sched_ms,
-            "ended_at_ms": now,
+            "ended_at_ms": cls._latest_history_ms(task) or now,
             "state": state,
             "machine": machine,
             "sandbox": "workspace-write",
             "approval_policy": "never",
             "findings": findings,
             "read": False,
-            "archived": not findings,
+            "archived": not findings or task.get("decision") == DECISION_DROPPED,
             "pinned": False,
             "night_task_id": task_id,
         }
@@ -1097,14 +1097,24 @@ class NightShiftAutomations:
             record["final_message"] = final_msg
 
     @classmethod
-    def _preserve_user_flags(cls, run_path: Path, record: dict[str, Any]) -> None:
+    def _latest_history_ms(cls, task: dict[str, Any]) -> int | None:
+        history = task.get("history")
+        if not isinstance(history, list):
+            return None
+        for entry in reversed(history):
+            at = entry.get("at") if isinstance(entry, dict) else None
+            if isinstance(at, str) and (ms := cls._parse_iso_ms(at, 0)):
+                return ms
+        return None
+
+    @classmethod
+    def _task_moved_on(cls, run_path: Path, record: dict[str, Any]) -> bool:
+        """Whether `record` says something the stored run does not; a kept pin is copied to it."""
         existing = cls._read_json_dict(run_path)
         if existing is None:
-            return
-        record["read"] = bool(existing.get("read", False))
+            return True
         record["pinned"] = bool(existing.get("pinned", False))
-        if existing.get("archived") is True:
-            record["archived"] = True
+        return any(existing.get(key) != record[key] for key in ("state", "ended_at_ms"))
 
     @classmethod
     def record_worked_tasks(
@@ -1115,7 +1125,12 @@ class NightShiftAutomations:
         *,
         scheduled_at_ms: int | None = None,
     ) -> list[str]:
-        """Writes a `night-shift` `RunRecord` for each worked task, linked via `night_task_id` (§4.8)."""
+        """Writes a `night-shift` `RunRecord` for each worked task, linked via `night_task_id` (§4.8).
+
+        A stored record whose task has not moved on since (same state and end time) is left as it
+        is, with the person's marks and a discarded branch. A new result is unread and, when it has
+        findings, unarchived; the pin stays.
+        """
         if not tasks:
             return []
 
@@ -1132,7 +1147,8 @@ class NightShiftAutomations:
                     continue
                 run_id = str(record["run_id"])
                 run_path = runs_dir / f"{run_id}.json"
-                cls._preserve_user_flags(run_path, record)
+                if not cls._task_moved_on(run_path, record):
+                    continue
                 cls.atomic_write_bytes(
                     run_path,
                     (json.dumps(record, indent=2) + "\n").encode("utf-8"),
