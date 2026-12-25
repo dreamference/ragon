@@ -51,6 +51,9 @@ from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.removed_nodes import MAX_REASON, RemovedNodes
 
+# The forced command of a box whose node answers the Advisor. A line that names no program is read as
+# the native Windows node on Windows, and every setup is then refused there (`NativeNode.here`).
+SERVE_JOB = "ragon-admin node serve-job --key"
 TEXT = "multi-user.target"
 DESKTOP = "graphical.target"
 
@@ -1241,7 +1244,7 @@ def test_windows_unpair_keeps_its_records_until_the_service_has_stopped(
     tag = NodeServe.key_tag(key)
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
-    auth.write_text(NodePairing.authorized_line(key, f"node serve-job --key {tag}") + "\n")
+    auth.write_text(NodePairing.authorized_line(key, f"{SERVE_JOB} {tag}") + "\n")
 
     def unpair() -> bool:
         if incoming:
@@ -1295,7 +1298,7 @@ def _let_in(*keys: str) -> Path:
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
     lines = [
-        NodePairing.authorized_line(key, f"node serve-job --key {NodeServe.key_tag(key)}")
+        NodePairing.authorized_line(key, f"{SERVE_JOB} {NodeServe.key_tag(key)}")
         for key in keys
     ]
     auth.write_text("\n".join(lines) + "\n")
@@ -2163,6 +2166,7 @@ def test_an_advisor_command_changes_only_under_the_lock_and_asks_only_without_it
 
 
 def test_a_linux_setup_asks_its_peer_only_without_the_lock(env, monkeypatch):
+    _let_in("ssh-ed25519 AAAApeer")  # what tells that this node answers the Advisor
     key = Path.home() / "key"
     key.write_text("key")
     NodePairing._save(PEER_RECORD)
@@ -3067,7 +3071,7 @@ def box_for(env, watch, windows_setup, tmp_path, monkeypatch) -> Callable[..., t
             (env.root / "link.bind").write_text("bind")
         if path == "set up":
             assert run(env, "remove", "--purge") == 0
-        line = NodePairing.authorized_line(OTHER_KEY, f"node serve-job --key {OTHER_TAG}")
+        line = NodePairing.authorized_line(OTHER_KEY, f"{SERVE_JOB} {OTHER_TAG}")
         with NodeServe.authorized_keys().open("a") as auth:
             auth.write(line + "\n")
         box = Box(env, watch.scm, tmp_path / "saved")
