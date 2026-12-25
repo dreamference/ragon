@@ -982,6 +982,13 @@ class RemoteAccess:
         Returns:
             int: The exit status.
         """
+        # Like every certificate command: `remote.json` is read, changed and written under the lock of
+        # the hooks commands and of `remote setup`, so none of them undoes what another recorded.
+        with RemoteHooks.lock():
+            return cls._certificate_issue(staging)
+
+    @classmethod
+    def _certificate_issue(cls, staging: bool) -> int:
         record = RemoteSettings.read()
         if record is None or record.get("box_only"):
             print("❌ Remote access is not set up on this node (ragon-admin remote setup).")
@@ -1026,26 +1033,31 @@ class RemoteAccess:
         Returns:
             int: The exit status.
         """
-        record = RemoteSettings.read()
-        if record is None or not (
-            record.get("public_certificate") or record.get("relay_name") or record.get("hooks_name")
-        ):
-            print(
-                "The control plane has no public certificate (ragon-admin remote certificate issue)."
-            )
-            return 0
         failed = False
-        if record.get("public_certificate"):
-            failed |= not cls._renew_control_plane(record["dns_name"])
-        if record.get("relay_name"):
-            if RemoteRelayCertificate.renew(record):
-                print("✅ The relay's certificate is current on the box.")
-            else:
-                failed = True
+        with RemoteHooks.lock():
+            record = RemoteSettings.read()
+            if record is None or not (
+                record.get("public_certificate")
+                or record.get("relay_name")
+                or record.get("hooks_name")
+            ):
+                print(
+                    "The control plane has no public certificate "
+                    "(ragon-admin remote certificate issue)."
+                )
+                return 0
+            if record.get("public_certificate"):
+                failed |= not cls._renew_control_plane(record["dns_name"])
+            if record.get("relay_name"):
+                if RemoteRelayCertificate.renew(record):
+                    print("✅ The relay's certificate is current on the box.")
+                else:
+                    failed = True
+        # Takes the lock itself; a name that was closed in between is no failure.
         if record.get("hooks_name"):
             if RemoteHooks.renew(record):
                 print("✅ The hooks certificate is current on the node.")
-            else:
+            elif (RemoteSettings.read() or {}).get("hooks_name"):
                 failed = True
         return 1 if failed else 0
 
@@ -1082,6 +1094,11 @@ class RemoteAccess:
         Returns:
             int: The exit status.
         """
+        with RemoteHooks.lock():
+            return cls._certificate_relay(staging, name)
+
+    @classmethod
+    def _certificate_relay(cls, staging: bool, name: str | None) -> int:
         record = RemoteSettings.read()
         if record is None or record.get("box_only"):
             print("❌ Remote access is not set up on this node (ragon-admin remote setup).")
@@ -1150,6 +1167,11 @@ class RemoteAccess:
         Returns:
             int: The exit status.
         """
+        with RemoteHooks.lock():
+            return cls._certificate_relay_off()
+
+    @classmethod
+    def _certificate_relay_off(cls) -> int:
         record = RemoteSettings.read()
         if record is None or not record.get("relay_name"):
             print("The relay has no certificate of its own.")
@@ -1167,6 +1189,11 @@ class RemoteAccess:
         Returns:
             int: The exit status.
         """
+        with RemoteHooks.lock():
+            return cls._certificate_off()
+
+    @classmethod
+    def _certificate_off(cls) -> int:
         record = RemoteSettings.read()
         if record is None:
             print("Remote access is not set up.")
