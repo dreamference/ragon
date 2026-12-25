@@ -3,9 +3,8 @@
 /* The makers' official logos, each on a white plate (the artwork is made for light grounds). A maker with no
    official file is not in the list at all, so the row is as long as the logos we have. */
 .machines-logos {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 1px;
   padding: 0;
   margin: 0;
@@ -14,12 +13,10 @@
 }
 
 .machines-logos .maker {
-  flex: 1 1 160px;
-  max-width: 280px;
   display: grid;
   place-items: center;
   min-height: 96px;
-  padding: 24px 32px;
+  padding: 20px 12px;
   background: #ffffff;
 }
 
@@ -29,12 +26,29 @@
   height: auto;
 }
 
-/* A phone: three plates to a line, so five logos take two rows; every mark shrinks by the same factor. */
+/* A wordmark its maker only publishes in near-white, unchanged, on the dark ground it is made for. */
+.machines-logos .maker-logo-dark {
+  box-sizing: content-box;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: #111111;
+}
+
+@media (max-width: 1000px) {
+  .machines-logos {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* A phone: three plates to a line, so twelve logos take four rows; every mark shrinks by the same factor. */
 @media (max-width: 600px) {
+  .machines-logos {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
   .machines-logos .maker {
-    flex-basis: 30%;
     min-height: 72px;
-    padding: 16px 8px;
+    padding: 16px 6px;
   }
 
   .machines-logos .maker-logo {

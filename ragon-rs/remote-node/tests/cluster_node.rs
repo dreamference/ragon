@@ -498,8 +498,18 @@ impl Engine {
     }
 }
 
+/// A port nobody listens on, given out once in this program. It is below the range the system hands out by
+/// itself: a port of that range is free again as soon as it is known, and can go to a server of another test.
 fn free_port() -> u16 {
-    TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let first = 20_000 + (std::process::id() % 100) as u16 * 100;
+    loop {
+        let port = first + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(port < 32_768, "no free port below the system's own range");
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// The ports of the node below `home` in front of `engine`; every caller is another machine unless

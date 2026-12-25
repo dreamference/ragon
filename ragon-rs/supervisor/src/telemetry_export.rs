@@ -67,6 +67,10 @@ impl Exporter {
                 command.env(name, value);
             }
         }
+        // The exporter reads the switches where the supervisor does.
+        if let Some(home) = ragon_log::telemetry::chosen_home() {
+            command.env("CODEX_HOME", home);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

@@ -1,4 +1,4 @@
-"""The egress audit's forge line and its default model server."""
+"""The egress audit's forge line, its phone notification line and its default model server."""
 
 import pytest
 
@@ -15,6 +15,31 @@ def forge(monkeypatch, enabled=True, role=ROLE_RECORD, mirror=True, airgapped=Fa
     monkeypatch.setattr(ForgeGithubMirror, "settings", classmethod(lambda cls: {"enabled": mirror}))
     monkeypatch.setattr(ForgeGithubMirror, "destinations", classmethod(lambda cls: list(hosts)))
     monkeypatch.setattr(ForgeGithubMirror, "airgapped", classmethod(lambda cls: airgapped))
+
+
+@pytest.mark.parametrize("systemctl", ["/usr/bin/systemctl", None])
+def test_phone_notifications_are_declared_only_while_they_can_be_sent(
+    monkeypatch, tmp_path, systemctl
+):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr("shutil.which", lambda *a, **k: systemctl)
+    monkeypatch.setattr(EgressAudit, "_unit_enabled", classmethod(lambda cls, unit, user: False))
+    monkeypatch.setattr(EgressAudit, "_bridge_exceptions", classmethod(lambda cls: []))
+    (tmp_path / "web").mkdir()
+    on = "[features]\nremote_sessions = true\n"
+    files = {"web/phone-push-key": "00", "web/phone-page": "", "config.toml": on}
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+    # Through the audit's own list, as `ragon-admin audit egress` prints it.
+    [line] = [line for line in EgressAudit.declared_exceptions() if "Phone notifications" in line]
+    assert "push service" in line and "/airgapped on" in line
+    for name, text in files.items():
+        (tmp_path / name).unlink()
+        assert EgressAudit.phone_push_lines() == [], name
+        (tmp_path / name).write_text(text)
+    for off in ("[features]\nremote_sessions = false\n", 'features = "x"\n', "not toml"):
+        (tmp_path / "config.toml").write_text(off)
+        assert EgressAudit.phone_push_lines() == [], off
 
 
 def test_no_forge_line_when_its_unit_is_off(monkeypatch):

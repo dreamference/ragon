@@ -1394,7 +1394,7 @@ async fn an_answers_only_socket_of_an_internet_session_is_held_to_both() {
                 session_gone: Arc::new(|| true),
                 turns: Arc::new(FreeTurns),
             };
-            upgrade.on_upgrade(move |socket| ragon_web_server::relay::run_tab_held(socket, held, None, None, true, true, false, Some(public)))
+            upgrade.on_upgrade(move |socket| ragon_web_server::relay::run_tab_held(socket, held, None, None, true, true, false, Some(public), false))
         }),
     );
     let serving = tokio::spawn(async move { axum::serve(listener, router).await });
@@ -1453,6 +1453,8 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("DELETE", "/api/projects/folder", "/api/projects/folder?folder=/tmp"),
     ("POST", "/api/projects/file", "/api/projects/file?folder=/tmp&path=a.txt"),
     ("POST", "/api/phone/cloud-task", "/api/phone/cloud-task"),
+    ("POST", "/api/phone/push", "/api/phone/push"),
+    ("DELETE", "/api/phone/push", "/api/phone/push"),
     ("POST", "/api/bridge/conversation", "/api/bridge/conversation"),
     ("POST", "/api/telegram/check", "/api/telegram/check"),
     ("POST", "/api/telegram/launch-pair", "/api/telegram/launch-pair"),

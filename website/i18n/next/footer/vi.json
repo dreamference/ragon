@@ -17,6 +17,7 @@
   "footer.legal_license": "Giấy phép",
   "footer.legal_privacy": "Quyền riêng tư",
   "footer.legal_cookies": "Cài đặt cookie",
+  "footer.legal_security": "Bảo mật",
   "footer.trademark": "Mã nguồn mở theo GNU AGPL v3. NVIDIA, DGX và DGX Spark là nhãn hiệu của NVIDIA Corporation; các tên khác là nhãn hiệu của chủ sở hữu. Ragon và Dreamference không liên kết với các bên này.",
   "footer.trust": "Ragon không gửi gì cả",
   "footer.guides": "Hướng dẫn",
@@ -44,5 +45,6 @@
   "footer.issues": "Theo dõi sự cố",
   "footer.architecture": "Kiến trúc",
   "footer.history": "Lịch sử SWE-bench",
-  "footer.discussions": "Thảo luận"
+  "footer.discussions": "Thảo luận",
+  "footer.companies": "Ragon dành cho doanh nghiệp"
 }

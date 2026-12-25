@@ -26,15 +26,19 @@ pub fn run_cli(args: &[String]) -> i32 {
             return node_job_windows::run_cli(args);
         }
         match ragon_supervisor::cli::parse(args) {
-            Ok(opts) if opts.command == "run" => match opts.advertise.clone() {
-                Some(node_id) => ragon_supervisor::cli::run_with_owned(
-                    args,
-                    Box::new(win::WinNode::new(node_id, &opts)),
-                ),
-                // No advertisement, but the same air-gap reader: a sidecar that reaches out must
-                // hear the node's level whether or not the node is advertised.
-                None => ragon_supervisor::cli::run_with_owned(args, Box::new(win::WinLocal::new(&opts))),
-            },
+            Ok(opts) if opts.command == "run" => {
+                // Before anything reads a switch: the service reads what Admin writes.
+                ragon_supervisor::telemetry::use_node_config(&opts.state_dir);
+                match opts.advertise.clone() {
+                    Some(node_id) => ragon_supervisor::cli::run_with_owned(
+                        args,
+                        Box::new(win::WinNode::new(node_id, &opts)),
+                    ),
+                    // No advertisement, but the same air-gap reader: a sidecar that reaches out must
+                    // hear the node's level whether or not the node is advertised.
+                    None => ragon_supervisor::cli::run_with_owned(args, Box::new(win::WinLocal::new(&opts))),
+                }
+            }
             _ => ragon_supervisor::cli::run(args),
         }
     }

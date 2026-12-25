@@ -17,6 +17,7 @@
   "footer.legal_license": "Lasisi",
   "footer.legal_privacy": "Sirri",
   "footer.legal_cookies": "Saitunan kukis",
+  "footer.legal_security": "Tsaro",
   "footer.trademark": "Buɗaɗɗen tushe a ƙarƙashin GNU AGPL v3. NVIDIA, DGX da DGX Spark alamun kasuwanci ne na NVIDIA Corporation; sauran sunaye alamun kasuwanci ne na masu su. Ragon da Dreamference ba su da alaƙa da su.",
   "footer.trust": "Ragon ba ya aika komai",
   "footer.guides": "Jagorori",
@@ -44,5 +45,6 @@
   "footer.issues": "Mai bin diddigin matsaloli",
   "footer.architecture": "Tsarin gini",
   "footer.history": "Tarihin SWE-bench",
-  "footer.discussions": "Tattaunawa"
+  "footer.discussions": "Tattaunawa",
+  "footer.companies": "Ragon don kamfanoni"
 }

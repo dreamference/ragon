@@ -42,28 +42,133 @@ const OLDER_CLIENT_ANSWER: &str = "this node needs the full pairing code. Update
      the node, then run the command it shows";
 const OLDER_CLIENT_USED: &str = "A client with an older Ragon used this code, so the code is withdrawn and nothing was \
      enrolled. Update Ragon on the client, then make a new code.";
+const BASE32_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+const PIN_BYTES: usize = 16;
+const PIN_BASE32_LEN: usize = 26;
+const PIN_BASE64_LEN: usize = 43;
+const PIN_GROUP: usize = 4;
 
-pub(super) fn pairing_parts(text: &str) -> Option<(String, [u8; 32])> {
-    let (code, pin) = text.trim().split_once('.')?;
-    if pin.len() != 43 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PairingPin {
+    Prefix128([u8; PIN_BYTES]),
+    Full256([u8; 32]),
+}
+
+impl PairingPin {
+    fn matches(&self, cert_der: &[u8]) -> bool {
+        let digest: [u8; 32] = Sha256::digest(cert_der).into();
+        match self {
+            Self::Prefix128(prefix) => digest[..PIN_BYTES] == *prefix,
+            Self::Full256(full) => digest == *full,
+        }
+    }
+}
+
+pub(super) fn encode_pin_base32(prefix: &[u8; PIN_BYTES]) -> String {
+    let bits = u128::from_be_bytes(*prefix);
+    let mut raw = String::with_capacity(PIN_BASE32_LEN);
+    for index in 0..25 {
+        let shift = 123 - index * 5;
+        raw.push(BASE32_ALPHABET[((bits >> shift) & 0x1f) as usize] as char);
+    }
+    raw.push(BASE32_ALPHABET[((bits & 0x7) << 2) as usize] as char);
+    raw.as_bytes()
+        .chunks(PIN_GROUP)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn decode_pin_base32(text: &str) -> Option<[u8; PIN_BYTES]> {
+    let cleaned: Vec<u8> = text
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace() && *byte != b'-')
+        .collect();
+    if cleaned.len() != PIN_BASE32_LEN {
         return None;
     }
-    Some((
-        parse_code(code)?,
-        URL_SAFE_NO_PAD.decode(pin).ok()?.try_into().ok()?,
-    ))
+    let mut bits = 0u128;
+    for (index, raw) in cleaned.into_iter().enumerate() {
+        let val = match raw.to_ascii_lowercase() {
+            b'a'..=b'z' => u128::from(raw.to_ascii_lowercase() - b'a'),
+            b'2'..=b'7' => u128::from(raw - b'2' + 26),
+            _ => return None,
+        };
+        if index + 1 == PIN_BASE32_LEN {
+            if val & 0b11 != 0 {
+                return None;
+            }
+            bits = (bits << 3) | (val >> 2);
+        } else {
+            bits = (bits << 5) | val;
+        }
+    }
+    Some(bits.to_be_bytes())
+}
+
+pub(super) fn format_pairing_code(code: &str, pin: &str) -> String {
+    if code.len() == 8 && code.bytes().all(|byte| byte.is_ascii_digit()) {
+        format!("{}-{}.{pin}", &code[..4], &code[4..])
+    } else {
+        format!("{code}.{pin}")
+    }
+}
+
+pub(super) fn pairing_parts(text: &str) -> Option<(String, PairingPin)> {
+    let (code, pin) = text.trim().split_once('.')?;
+    let digits = parse_code(code)?;
+    if let Some(prefix) = decode_pin_base32(pin) {
+        return Some((digits, PairingPin::Prefix128(prefix)));
+    }
+    let trimmed = pin.trim();
+    if trimmed.len() != PIN_BASE64_LEN {
+        return None;
+    }
+    let full: [u8; 32] = URL_SAFE_NO_PAD.decode(trimmed).ok()?.try_into().ok()?;
+    Some((digits, PairingPin::Full256(full)))
 }
 
 pub(super) fn parse_pairing_code(text: &str) -> Option<String> {
     let (code, pin) = pairing_parts(text)?;
-    Some(format!("{code}.{}", URL_SAFE_NO_PAD.encode(pin)))
+    let encoded = match pin {
+        PairingPin::Prefix128(prefix) => encode_pin_base32(&prefix),
+        PairingPin::Full256(full) => URL_SAFE_NO_PAD.encode(full),
+    };
+    Some(format!("{code}.{encoded}"))
+}
+
+pub(super) fn is_short_pairing_code(text: &str) -> bool {
+    if parse_pairing_code(text).is_some() {
+        return false;
+    }
+    let trimmed = text.trim();
+    let Some((digits, pin)) = trimmed.split_once('.') else {
+        return parse_code(trimmed).is_some();
+    };
+    if parse_code(digits).is_none() {
+        return false;
+    }
+    if !pin
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ' '))
+    {
+        return false;
+    }
+    let compact_len = pin
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace() && *ch != '-')
+        .count();
+    let raw_len = pin.chars().filter(|ch| !ch.is_ascii_whitespace()).count();
+    compact_len < PIN_BASE32_LEN || (!pin.contains('-') && raw_len < PIN_BASE64_LEN)
 }
 
 pub(super) fn new_tls() -> Result<(TlsAcceptor, String), String> {
     let made = rcgen::generate_simple_self_signed(vec![PAIRING_NAME.into()])
         .map_err(|error| error.to_string())?;
     let cert = made.cert.der().clone();
-    let pin = URL_SAFE_NO_PAD.encode(Sha256::digest(&cert));
+    let digest: [u8; 32] = Sha256::digest(&cert).into();
+    let prefix: [u8; PIN_BYTES] = digest[..PIN_BYTES].try_into().expect("16-byte prefix");
+    let pin = encode_pin_base32(&prefix);
     let key = PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()).into();
     let config = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -82,7 +187,7 @@ fn provider() -> Arc<CryptoProvider> {
 
 #[derive(Debug)]
 struct PairingCertificate {
-    pin: [u8; 32],
+    pin: PairingPin,
     provider: Arc<CryptoProvider>,
 }
 
@@ -95,8 +200,7 @@ impl ServerCertVerifier for PairingCertificate {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        let digest: [u8; 32] = Sha256::digest(end_entity).into();
-        if digest == self.pin {
+        if self.pin.matches(end_entity) {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(Error::InvalidCertificate(
@@ -142,7 +246,7 @@ impl ServerCertVerifier for PairingCertificate {
 
 pub(super) fn pairing_client(
     address: SocketAddr,
-    pin: [u8; 32],
+    pin: PairingPin,
 ) -> Result<(reqwest::Client, String), String> {
     let provider = provider();
     // Rustls verifies possession of the pinned leaf's private key during the handshake.
@@ -836,7 +940,8 @@ mod tests {
         });
         let nonce = "1a".repeat(16);
         let request = json!({"nonce":nonce,"proof":client_proof(&digits, &nonce)});
-        let (wrong_client, wrong_url) = pairing_client(address, [0; 32]).unwrap();
+        let (wrong_client, wrong_url) =
+            pairing_client(address, PairingPin::Prefix128([0; PIN_BYTES])).unwrap();
         assert!(
             wrong_client
                 .post(wrong_url)
@@ -985,6 +1090,79 @@ mod tests {
         let answer = answer.json::<Value>().await.unwrap();
         let bundle = answer["bundle"].as_str().unwrap();
         assert_eq!(answer["mac"], server_mac(&digits, &nonce, bundle));
+        assert!(server.await.unwrap().is_ok());
+    }
+
+    #[test]
+    async fn the_pairing_pin_is_grouped_case_insensitive_and_verifies_the_listener() {
+        let vector = [
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
+            0x32, 0x10,
+        ];
+        assert_eq!(
+            encode_pin_base32(&vector),
+            "aeru-kz4j-vpg6-77w4-xkmh-mvbs-ca"
+        );
+        assert_eq!(
+            decode_pin_base32("AERU KZ4J-VPG6-77W4-XKMH-MVBS-CA"),
+            Some(vector)
+        );
+        assert_eq!(decode_pin_base32("aeru-kz4j-vpg6-77w4-xkmh-mvbs-cb"), None);
+        assert_eq!(
+            format_pairing_code("12345678", "aeru-kz4j-vpg6-77w4-xkmh-mvbs-ca"),
+            "1234-5678.aeru-kz4j-vpg6-77w4-xkmh-mvbs-ca"
+        );
+        let (tls, pin) = new_tls().unwrap();
+        let groups: Vec<&str> = pin.split('-').collect();
+        assert_eq!(
+            groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
+            vec![4, 4, 4, 4, 4, 4, 2],
+            "{pin}"
+        );
+        assert!(
+            pin.chars()
+                .all(|ch| ch == '-' || matches!(ch, 'a'..='z' | '2'..='7')),
+            "{pin}"
+        );
+        let code = new_code();
+        let upper_typed = format!("{}-{}.{}", &code[..4], &code[4..], pin.to_ascii_uppercase());
+        let compact_typed = format!("{code}.{}", pin.replace('-', ""));
+        for typed in [&upper_typed, &compact_typed] {
+            let parsed =
+                super::super::Request::from_args(&["join".into(), "--code".into(), typed.clone()]);
+            assert_eq!(
+                parsed,
+                super::super::Request::Join {
+                    code: format!("{code}.{pin}"),
+                    node: None,
+                },
+                "{typed}"
+            );
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let session_code = code.clone();
+        let server = tokio::task::spawn_blocking(move || {
+            serve(
+                &Handle::current(),
+                listener,
+                &session_code,
+                tls,
+                Instant::now() + REQUEST_TIMEOUT,
+                || true,
+                |_| Some(json!({"node":"fixture"})),
+            )
+        });
+        let (digits, nonce, response) = exchange(&upper_typed, address, "fixture", "laptop")
+            .await
+            .unwrap();
+        assert_eq!(digits, code);
+        assert_eq!(response.status(), 200);
+        let answer = response.json::<Value>().await.unwrap();
+        assert_eq!(
+            answer["mac"],
+            server_mac(&digits, &nonce, answer["bundle"].as_str().unwrap())
+        );
         assert!(server.await.unwrap().is_ok());
     }
 }

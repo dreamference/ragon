@@ -132,3 +132,19 @@ def test_the_docs_workflow_writes_the_count_and_runs_daily() -> None:
     assert "website/src/stars.txt" in workflow and ".stargazers_count" in workflow
     # The count is written before the pages are assembled and checked.
     assert workflow.index("stargazers_count") < workflow.index("Assemble the site")
+
+
+def test_a_release_publish_starts_the_site_build_on_main_and_deploys_nothing_from_the_tag() -> None:
+    """#1672: a release run has the tag's facts and may not deploy to github-pages, so it dispatches."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    jobs = dict(
+        re.findall(r"(?m)^  ([a-z-]+):\n((?:    .*\n|\s*\n)+)", text.split("\njobs:\n", 1)[1])
+    )
+
+    assert "if: github.event_name != 'release'" in jobs["build"]
+    assert "needs: build" in jobs["deploy"] and "needs: deploy" in jobs["verify"]
+    dispatch = jobs["dispatch-release"]
+    assert "if: github.event_name == 'release'" in dispatch
+    assert "actions: write" in dispatch
+    assert "gh workflow run docs.yml" in dispatch and "--ref main" in dispatch
+    assert "always()" not in jobs["deploy"] and "always()" not in jobs["verify"].split("steps:")[0]

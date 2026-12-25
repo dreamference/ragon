@@ -16,7 +16,7 @@ Sources checked on 2026-12-22. Next review due 2027-03-22.
 | Topic | Ragon | Codex |
 | --- | --- | --- |
 | Where the model runs | On your own node, ready after install. [Models](https://ragon.dreamference.ai/docs/models/overview/) | On OpenAI's service by default. The CLI can also use a local provider you set up yourself, with `--oss`. [Advanced configuration](https://learn.chatgpt.com/codex/config-file/config-advanced) |
-| Where you use it | Terminal, desktop app, browser, paired phone and messengers. [Apps](https://ragon.dreamference.ai/docs/apps/overview/) | Terminal, editor extension, desktop app and a cloud agent on the web. [Codex repository](https://github.com/openai/codex) |
+| Where you use it | Terminal, desktop app, browser, a phone signed in to your account and messengers. [Apps](https://ragon.dreamference.ai/docs/apps/overview/) | Terminal, editor extension, desktop app and a cloud agent on the web. [Codex repository](https://github.com/openai/codex) |
 | What you pay | No subscription. The software is free and you supply the hardware. [Ragon overview](https://ragon.dreamference.ai/docs/) | A ChatGPT plan, or an API key billed by use. [Pricing](https://learn.chatgpt.com/codex/pricing) |
 | Source code | AGPL. [Ragon repository](https://github.com/dreamference/ragon) | The CLI is open source under Apache-2.0. [Codex repository](https://github.com/openai/codex) |
 | Sandbox | Codex's sandbox modes, plus an air-gapped mode for agent commands. [Privacy and security](https://ragon.dreamference.ai/docs/reference/privacy/) | Read-only, workspace-write and full-access modes. [Sandboxing](https://learn.chatgpt.com/codex/sandboxing) |

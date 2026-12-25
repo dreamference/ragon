@@ -1,0 +1,43 @@
+diff --git a/codex-rs/features/src/lib.rs b/codex-rs/features/src/lib.rs
+--- a/codex-rs/features/src/lib.rs
++++ b/codex-rs/features/src/lib.rs
+@@ -812,10 +812,38 @@ pub struct FeaturesToml {
+     removed_apps_mcp_path_override: Option<FeatureToml<RemovedAppsMcpPathOverrideConfigToml>>,
+     pub network_proxy: Option<FeatureToml<NetworkProxyConfigToml>>,
+     /// Boolean feature toggles keyed by canonical or legacy feature name.
+-    #[serde(flatten)]
++    #[serde(flatten, deserialize_with = "deserialize_entries")]
+     entries: BTreeMap<String, bool>,
+ }
+ 
++/// A name that is no Codex feature may be an opt-in switch of the launcher: a damaged value
++/// leaves it off instead of making the whole configuration unreadable.
++fn deserialize_entries<'de, D: serde::Deserializer<'de>>(
++    deserializer: D,
++) -> Result<BTreeMap<String, bool>, D::Error> {
++    #[derive(Deserialize)]
++    #[serde(untagged)]
++    enum Value {
++        Switch(bool),
++        Damaged(serde::de::IgnoredAny),
++    }
++    let mut entries = BTreeMap::new();
++    for (key, value) in BTreeMap::<String, Value>::deserialize(deserializer)? {
++        match value {
++            Value::Switch(on) => {
++                entries.insert(key, on);
++            }
++            Value::Damaged(_) if is_known_feature_key(&key) => {
++                return Err(serde::de::Error::custom(format!(
++                    "invalid type for `features.{key}`, expected a boolean"
++                )));
++            }
++            Value::Damaged(_) => {}
++        }
++    }
++    Ok(entries)
++}
++
+ impl Features {
+     fn apply_toml(&mut self, features: &FeaturesToml) {
+         let entries = features.entries();

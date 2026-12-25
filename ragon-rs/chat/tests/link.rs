@@ -765,31 +765,50 @@ async fn a_bound_chat_body() {
     let mut bindings = ragon_chat::bindings::Bindings::default();
     bindings.bind("matrix", "@owner:example", ragon_chat::bindings::Binding { username: "owner-user".into(), key: OWNER_KEY.into(), chat: "matrix:!room:example".into() });
     bindings.save(&chat_dir).unwrap();
-    let (events_tx, events) = mpsc::unbounded_channel::<Value>();
-    let (owner_agent, _owner_commands) = AgentHandle::channel();
-    // The bound account's link, opened before the first message so that the hub has taken its
-    // `connected` by then (a `connected` taken after the message resumes the thread it just started).
+    let (link_events_tx, mut link_events) = mpsc::unbounded_channel::<Value>();
+    let (events_tx, mut events) = mpsc::unbounded_channel::<Value>();
+    // Force the loaded-host order where `initialized` reaches the app-server before `CONNECTED`
+    // reaches the hub: a `connected` processed after the first message resumes the thread it started.
+    tokio::spawn(async move {
+        while let Some(event) = link_events.recv().await {
+            if event["method"] == ragon_chat::agent::CONNECTED {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if events_tx.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    // Drop the unused owner receiver so periodic hub sweeps (`push_repo_notices`) fail fast instead
+    // of blocking forever on an unserved channel.
+    let (owner_agent, _) = AgentHandle::channel();
     let (bridge, commands) = AgentHandle::channel();
-    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir.clone(), ragon: None, key: Some(OWNER_KEY.into()) }, commands, events_tx.clone()));
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir.clone(), ragon: None, key: Some(OWNER_KEY.into()) }, commands, link_events_tx));
     let (frame, reply) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "initialize");
     reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
     let (frame, _) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "initialized");
     let linked = bridge.clone();
-    let hub = Hub::new(HubConfig::new(chat_dir), owner_agent, Box::new(|| false))
+    let mut hub_config = HubConfig::new(chat_dir);
+    hub_config.repo_notice_interval = Duration::from_millis(50);
+    let mut hub = Hub::new(hub_config, owner_agent, Box::new(|| false))
         .with_owner_account(Box::new(|| Some("owner-user".to_string())))
         .with_user_links(Box::new(move |key| {
             // The hub asks for the link of the chat's binding key, and of no other.
             assert_eq!(key, OWNER_KEY);
             linked.clone()
         }));
-    let mut hub = hub;
+    let connected = tokio::time::timeout(Duration::from_secs(10), events.recv())
+        .await
+        .expect("the link never said it connected")
+        .unwrap();
+    assert_eq!(connected["method"], ragon_chat::agent::CONNECTED);
+    hub.on_event(connected).await;
     let (out_tx, mut out) = mpsc::unbounded_channel();
     hub.add_adapter("matrix", out_tx);
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events));
-    tokio::time::sleep(Duration::from_millis(500)).await;
 
     // An inbound message from the bound chat: the bound link signs in with the key, and the account's
     // turn starts under the bridge policy.
@@ -981,7 +1000,7 @@ async fn a_bound_telegram_chat_pushes_and_merges_its_checkout() {
     assert_eq!(next_frame(&mut frames).await.0["method"], "initialized");
     assert_eq!(tokio::time::timeout(Duration::from_secs(10), events.recv()).await.unwrap().unwrap()["method"], ragon_chat::agent::CONNECTED);
 
-    let (owner, _owner_commands) = AgentHandle::channel();
+    let (owner, _) = AgentHandle::channel();
     let mut hub = Hub::new(HubConfig::new(chat_dir), owner, Box::new(|| false))
         .with_owner_account(Box::new(|| Some("owner-user".into())))
         .with_user_links(Box::new(move |key| {
@@ -1050,7 +1069,7 @@ async fn another_accounts_binding_key_gets_403_at_the_socket_and_the_chat_is_tol
     bindings.bind("matrix", "@other:example", ragon_chat::bindings::Binding { username: "other-user".into(), key: OTHER_KEY.into(), chat: "matrix:!other:example".into() });
     bindings.save(&chat_dir).unwrap();
     let (events_tx, events) = mpsc::unbounded_channel::<Value>();
-    let (owner_agent, _owner_commands) = AgentHandle::channel();
+    let (owner_agent, _) = AgentHandle::channel();
     let factory_state = state_dir.clone();
     let factory_events = events_tx.clone();
     let mut hub = Hub::new(HubConfig::new(chat_dir), owner_agent, Box::new(|| false))

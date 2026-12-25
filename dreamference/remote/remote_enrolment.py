@@ -57,6 +57,10 @@ HTTP_UPGRADE: Final[int] = 426
 HTTP_ERROR: Final[int] = 500
 # The first byte of a TLS connection (a handshake record).
 TLS_HANDSHAKE: Final[bytes] = b"\x16"
+PIN_BYTES: Final[int] = 16
+PIN_GROUP: Final[int] = 4
+CODE_LENGTH: Final[int] = 8
+CODE_GROUP: Final[int] = 4
 OLDER_CLIENT: Final[str] = "older-client"
 OLDER_CLIENT_ANSWER: Final[str] = (
     "this node needs the full pairing code. Update Ragon on this computer, make a new code on "
@@ -75,6 +79,38 @@ class RemoteEnrolment:
             str: Eight random digits.
         """
         return f"{secrets.randbelow(10**8):08d}"
+
+    @classmethod
+    def certificate_pin(cls, cert_der: bytes) -> str:
+        """Encode a pairing certificate's 128-bit SHA-256 prefix as grouped lowercase base32.
+
+        Args:
+            cert_der: The DER-encoded X.509 certificate.
+
+        Returns:
+            str: The 26-character lowercase RFC 4648 base32 pin in four-character groups.
+        """
+        digest = hashlib.sha256(cert_der).digest()[:PIN_BYTES]
+        raw = base64.b32encode(digest).decode("ascii").lower().rstrip("=")
+        return "-".join(raw[index : index + PIN_GROUP] for index in range(0, len(raw), PIN_GROUP))
+
+    @classmethod
+    def format_pairing_code(cls, code: str, pin: str) -> str:
+        """Format the eight-digit code and certificate pin for typing by hand.
+
+        Args:
+            code: The eight-digit code.
+            pin: The certificate pin.
+
+        Returns:
+            str: `<4 digits>-<4 digits>.<grouped pin>`.
+        """
+        grouped = (
+            f"{code[:CODE_GROUP]}-{code[CODE_GROUP:]}"
+            if len(code) == CODE_LENGTH and code.isdigit()
+            else code
+        )
+        return f"{grouped}.{pin}"
 
     @classmethod
     def pairing_tls(cls) -> tuple[ssl.SSLContext, str]:
@@ -109,7 +145,7 @@ class RemoteEnrolment:
                 )
             )
             context.load_cert_chain(cert_file, key_file)
-        pin = base64.urlsafe_b64encode(cert.fingerprint(hashes.SHA256())).decode().rstrip("=")
+        pin = cls.certificate_pin(cert.public_bytes(serialization.Encoding.DER))
         return context, pin
 
     @classmethod

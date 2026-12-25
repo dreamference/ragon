@@ -136,11 +136,11 @@ class AdvisorService:
             if self._peer_node(state.peer) != state.peer_node:
                 raise RuntimeError(PEER_CHANGED)
             own = self.env.keys.private_key().read_bytes()
+            before = SetupSnapshot.take(self.env.root, None if keep_desktop else self.env.system)
         except RuntimeError as error:
             self.say(KEYS_FAILED.format(error=error))
             return 1
         self._say_model(state.half or 0, fetched)
-        before = SetupSnapshot.take(self.env.root, None if keep_desktop else self.env.system)
         state.installed = False  # until this half listens
         state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
         state.build, state.split = self.env.engine.identity()

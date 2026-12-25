@@ -19,7 +19,7 @@ The diagram shows the default ports in a typical local setup.
 | Model server | Ragon node | Runs the local model and answers requests from Ragon clients. |
 | Terminal agent | Your terminal, on the node or another computer | Reads and edits your workspace, runs commands and sends requests to the model. |
 | Desktop app | The computer where you open it | Runs Ask and Work and connects to your node. |
-| Web app | Served by `ragon web` and opened in a browser | Provides Ask and Work, including access for paired devices. |
+| Web app | Served by `ragon web` and opened in a browser | Provides Ask and Work, including access for other devices signed in with a Ragon account. |
 | Helper services | The node, where installed and enabled | Search the web, find images, transcribe speech and connect to Google services you authorize. |
 
 Installation and service management vary by node platform. See [Nodes](../nodes/overview.md) and [Sidecars](../nodes/sidecars.md).

@@ -46,6 +46,8 @@ pub mod node_sidecars;
 pub mod node_tls;
 pub mod phone;
 pub mod phone_browser;
+pub mod phone_hosts;
+pub mod phone_push;
 pub mod limits;
 pub mod ocr;
 pub mod old_servers;

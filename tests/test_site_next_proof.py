@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.util
 import json
 import re
 from pathlib import Path
 from types import ModuleType
+
+import pytest
 
 WEBSITE = Path(__file__).resolve().parent.parent / "website"
 NEXT_SRC = WEBSITE / "src" / "next"
@@ -130,7 +134,7 @@ def test_proof_rendered_page_leaves_no_placeholder_unfilled() -> None:
 
 
 README = WEBSITE.parent / "README.md"
-README_FIGURE_ROW = "| **0** | **$0** | **262K** |"
+README_FIGURE_ROW = "| **0** | **262K** | **$0** |"
 
 
 def _readme_figure_cells() -> list[str]:
@@ -147,9 +151,6 @@ def test_readme_figures_row_holds_the_strip_values() -> None:
 def test_readme_figures_labels_name_the_same_facts() -> None:
     readme = README.read_text(encoding="utf-8")
     strings = _strings()
-    assert "phone-home connections, verified by `audit egress`" in readme
-    assert "per token, forever" in readme
-    assert "tokens of context" in readme
     assert strings["proof.stat1.label"] in readme
     assert strings["proof.stat2.label"] in readme
     assert strings["proof.stat3.label"] in readme
@@ -157,7 +158,7 @@ def test_readme_figures_labels_name_the_same_facts() -> None:
 
 def test_readme_figures_context_is_262k_tokens() -> None:
     readme = README.read_text(encoding="utf-8")
-    assert "262K-token context" in readme
+    assert README_FIGURE_ROW in readme and "tokens of context" in readme
     assert "262K" in _strings()["proof.stat2.value"]
 
 
@@ -167,13 +168,64 @@ def test_readme_figures_egress_check_is_audit_egress() -> None:
     assert "audit egress" in _strings()["proof.summary"]
 
 
-def test_readme_figures_download_size_is_about_20_gb() -> None:
+MODEL_REGISTRY = WEBSITE.parent / "dreamference" / "hardware" / "model_matrix_registry.py"
+FACTS = WEBSITE.parent / "docs" / "facts.json"
+GIGABYTES = re.compile(r"(\d+(?:[.,]\d+)*)[\s\u00a0-]*(?:GB|GiB|gigabytes)\b", re.IGNORECASE)
+WEIGHTS_WORDS = re.compile(r"\bweights?\b|\bdownload|\bmodel \(", re.IGNORECASE)
+
+
+def _weights_gigabytes() -> str:
+    """Return the weights' size the default model's registry entry gives, e.g. ``20``."""
+    stated = re.findall(
+        r"\(~(\d+) GB of weights against", MODEL_REGISTRY.read_text(encoding="utf-8")
+    )
+    assert len(stated) == 1, "the registry gives the default model's weights once"
+    return stated[0]
+
+
+def _wrong_weights_sizes(text: str, gigabytes: str) -> list[str]:
+    """Return the sentences and table rows that give the weights, or an approximate size, wrongly."""
+    wrong = []
+    for block in re.split(r"\n\s*\n|\n(?=\s*[|\-*#])", text):
+        for sentence in re.split(r"(?<=[.!?])\s+", " ".join(block.split())):
+            stated = GIGABYTES.findall(sentence) if WEIGHTS_WORDS.search(sentence) else []
+            stated += re.findall(r"~\s*(\d+(?:\.\d+)?)\s*GB", sentence)
+            if any(size != gigabytes for size in stated):
+                wrong.append(sentence)
+    return wrong
+
+
+def test_readme_figures_download_size_agrees_with_its_evidence() -> None:
+    gigabytes = _weights_gigabytes()
+    facts = json.loads(FACTS.read_text(encoding="utf-8"))["facts"]
+    fact = next(fact for fact in facts if fact["id"] == "weights_size")
+    assert fact["value"] == f"{gigabytes} GB"
+    assert WEBSITE.parent / fact["evidence"] == MODEL_REGISTRY
+    assert _wrong_weights_sizes(README.read_text(encoding="utf-8"), gigabytes) == []
+    stated = {size for value in _strings().values() for size in GIGABYTES.findall(value)}
+    assert stated <= {gigabytes}
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Model weights are 99 GB.",
+        "The weights take 99GB of disk.",
+        "It downloads 21.5 GiB on first use.",
+        "It downloads the model (~99 GB).",
+        "| Weights | 99 GB |",
+        "About 20 GB of weights, or 99 GB\nof weights unpacked.",
+    ],
+)
+def test_readme_figures_refuse_another_weights_size(claim: str) -> None:
     readme = README.read_text(encoding="utf-8")
-    assert "(~20 GB)" in readme
-    gigabytes = set()
-    for value in _strings().values():
-        gigabytes.update(re.findall(r"~?\d+ GB", value))
-    assert gigabytes <= {"20 GB", "~20 GB"}
+    assert _wrong_weights_sizes(f"{readme}\n\n{claim}\n", _weights_gigabytes())
+
+
+def test_readme_figures_accept_the_weights_size_of_the_registry() -> None:
+    gigabytes = _weights_gigabytes()
+    claim = f"About {gigabytes} GB of weights. A DGX Spark has 128 GB of memory."
+    assert _wrong_weights_sizes(claim, gigabytes) == []
 
 
 COMPARISON_SECTION = NEXT_SRC / "sections" / "comparison.html"
@@ -365,3 +417,21 @@ def test_comparison_rendered_page_fills_the_table_with_the_cells() -> None:
         "not stated (app licence not established)",
     ):
         assert f"<td>{cell}</td>" in block, cell
+
+
+def test_readme_maker_plates_embed_the_official_files() -> None:
+    """The README shows the site's twelve marks, in the site's order, each file byte for byte."""
+    marks = json.loads((WEBSITE / "src" / "brand-assets.json").read_text(encoding="utf-8"))["marks"]
+    by_file = {mark["file"]: mark for mark in marks if mark.get("file")}
+    site = (WEBSITE / "en" / "index.html").read_text(encoding="utf-8")
+    strip = site.split('id="hero-machines"')[1].split("</section>")[0]
+    shown = [by_file[src] for src in re.findall(r'src="/([^"]+)"', strip)]
+    assert len(shown) == 12
+    readme = README.read_text(encoding="utf-8")
+    plates = re.findall(r"images/readme/plate-([a-z]+)\.svg", readme)
+    assert plates == [mark["id"] for mark in shown]
+    for mark in shown:
+        plate = WEBSITE.parent / "images" / "readme" / f"plate-{mark['id']}.svg"
+        data = plate.read_text(encoding="utf-8").split(";base64,")[1].split('"')[0]
+        assert base64.b64decode(data) == (WEBSITE / mark["file"]).read_bytes(), mark["id"]
+        assert hashlib.sha256(base64.b64decode(data)).hexdigest() == mark["sha256"], mark["id"]

@@ -997,6 +997,15 @@ mod platform {
                 left.push(format!("{}: {error}", file.display()));
             }
         }
+        // `ragon update` leaves its lock in `bin`. It goes when nothing else is in the install folder: a node
+        // that stays keeps it.
+        let lock = bin.join(crate::update::DESTINATION_LOCK_FILE);
+        let holds_only = |dir: &Path, only: &Path| {
+            std::fs::read_dir(dir).is_ok_and(|mut entries| entries.all(|entry| entry.is_ok_and(|entry| entry.path() == only)))
+        };
+        if holds_only(bin, &lock) && install_dir.as_deref().is_some_and(|dir| holds_only(dir, bin)) {
+            let _ = std::fs::remove_file(&lock);
+        }
         // Each folder only once it is empty: anything else in it is not the release's.
         let _ = std::fs::remove_dir(bin);
         if let Some(dir) = &install_dir {

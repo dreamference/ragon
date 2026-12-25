@@ -1,5 +1,5 @@
-//! The host control sockets a sandboxed command at `on` is denied, found under a made-up root and
-//! runtime folder: every name on the lists by its literal path, so a misspelt one leaves a socket
+//! The host control sockets a sandboxed command at `on` is denied, found under a made-up root,
+//! runtime folder and home: every name on the lists by its literal path, so a misspelt one leaves a socket
 //! reachable and fails here.
 
 #![cfg(unix)]
@@ -23,7 +23,7 @@ fn file(path: &Path) {
 #[test]
 fn every_listed_socket_is_found_by_its_own_path() {
     let base = base("sockets");
-    let (root, runtime) = (base.join("root"), base.join("runtime"));
+    let (root, runtime, home) = (base.join("root"), base.join("runtime"), base.join("home"));
     let files = [
         "run/docker.sock",
         "run/containerd/containerd.sock",
@@ -42,6 +42,8 @@ fn every_listed_socket_is_found_by_its_own_path() {
     for name in folders {
         std::fs::create_dir_all(runtime.join(name)).unwrap();
     }
+    let gate = home.join(".local/state/dreamference/model-gate/runtime");
+    file(&gate.join("app-server.sock"));
     let mut expected: Vec<PathBuf> = files
         .iter()
         .chain(&["run/podman"])
@@ -52,9 +54,10 @@ fn every_listed_socket_is_found_by_its_own_path() {
                 .chain(&folders)
                 .map(|name| runtime.join(name)),
         )
+        .chain([gate])
         .collect();
     expected.sort();
-    assert_eq!(host_sockets_in(&root, Some(&runtime)), expected);
+    assert_eq!(host_sockets_in(&root, Some(&runtime), Some(&home)), expected);
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -68,7 +71,7 @@ fn a_folder_this_user_cannot_open_is_not_a_socket() {
     if std::fs::read_dir(&podman).is_ok() {
         eprintln!("skipped: this user opens any folder");
     } else {
-        assert_eq!(host_sockets_in(&base, None), Vec::<PathBuf>::new());
+        assert_eq!(host_sockets_in(&base, None, None), Vec::<PathBuf>::new());
     }
     std::fs::set_permissions(&podman, std::fs::Permissions::from_mode(0o755)).unwrap();
     let _ = std::fs::remove_dir_all(&base);

@@ -4,6 +4,8 @@ Your people sign in to Ragon with the company account they already have (any Ope
 
 It takes five steps in **Admin → Accounts → Enterprise sign-in**, below. The primary node keeps the accounts, the provider settings and the links between a Ragon account and a provider identity. This page is for the administrator who sets it up and for the security team that reviews it.
 
+Companies that want help with roll-out and company sign-in can ask for it: see [Ragon for companies](https://ragon.dreamference.ai/#companies).
+
 There is one provider per primary. It is off after an install or an upgrade, and every account, key, pairing and session keeps working on its original path until you change the mode.
 
 ## Set up one provider (Keycloak as the worked example)

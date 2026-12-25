@@ -57,6 +57,7 @@ A watch is read-only: the administrator sees the account's threads and progress 
 - for that background server: `ragon app-server daemon update` updates it. It asks your primary, runs `ragon update` if the primary allows updates, and restarts the server from the updated `ragon`. While a chat is at work, the server is not restarted, and the update takes effect when it is next started. On Windows, run it from a terminal without administrator rights;
 - in the desktop app: controlling a paired computer, connections over SSH and the list of [cloud tasks](remote.md#cloud-tasks-on-your-primary); on macOS and Windows also `ragon app` fetching the app's installer when it is not installed;
 - on the primary: the registry of computers that run commands for a session, the settings an operator gives an account for its remote sessions, uncommitted changes in a cloud task, and [voice in shared remote sessions](remote.md#running-sessions-from-another-computer);
+- on the phone page: opening a chat of a [linked computer](#using-the-phone-page) from its notification, and notifications while the page is closed;
 - on a computer that runs such commands: `ragon exec-server` with `--remote-transport direct`, which refuses to start while the switch is off.
 
 The switch is `remote_sessions = true` under `[features]` in the agent configuration, `~/.ragon/config.toml`, of the computer it is for. The primary reads that file when its server starts, so after a change there run `ragon server stop` and then `ragon server start`. No other file on the primary turns the switch on or off.
@@ -72,6 +73,20 @@ and sign in. Use the primary's address on the local network or on your
 [private overlay](remote.md). You can open a session and respond to its approval prompts from
 the phone. For work that keeps running after you close the browser, use
 [cloud tasks on your primary](remote.md#cloud-tasks-on-your-primary).
+
+With `remote_sessions` on, **Notify me when a session needs me** asks this phone's browser to show a
+notification when a turn ends or an approval is waiting, on the primary or on a computer linked to
+your account, also while the page is closed. Tapping it opens that chat on that computer. It is off
+until you turn it on in each browser, and turning it off, signing out or removing the computer's
+access stops it. Things to know:
+
+- The message goes through the push service of the browser's maker (Google, Mozilla, Apple or
+  Microsoft). It is encrypted, and names only the kind of event and internal ids, never chat text,
+  a project or a computer.
+- Nothing is sent while the primary's air gap is on.
+- After `ragon web` restarts, open the page once so that notifications go on.
+- The browser needs an `https` address for the page, and Safari on an iPhone offers no
+  notifications for it.
 
 !!! warning "Public web sign-in"
     Anyone who obtains a public-facing administrator's password can sign in to the node as that
