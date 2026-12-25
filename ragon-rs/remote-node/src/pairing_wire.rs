@@ -20,9 +20,8 @@ use ragon_supervisor::json::{self, Value};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use sha2::{Digest, Sha256};
-use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
 
-use crate::cluster_certificate::node_name;
+use crate::primary_trust;
 
 pub const CA_PATH: &str = "/ragon/v1/ca.pem";
 pub const INFO_PATH: &str = "/ragon/v1/info";
@@ -34,8 +33,6 @@ pub const COMPLETE_PATH: &str = "/ragon/v1/nodes/pairing/complete";
 pub const DEFAULT_PORT: u16 = 8000;
 /// A primary's door, the one address of its cluster (`DOOR_PORT`).
 pub const DOOR_PORT: u16 = 443;
-/// Names a primary in the certificate of its door (`PRIMARY_ORGANIZATION`).
-const PRIMARY_ORGANIZATION: &str = "ragon-primary";
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an address may take to connect while the name has another one to try.
@@ -139,13 +136,8 @@ fn fingerprint(der: &[u8]) -> String {
     Sha256::digest(der).iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(":")
 }
 
-/// Holds the verified certificate of every connection to one primary against that primary's id.
-///
-/// The door's authority signs a certificate for every machine of the cluster, and a former primary
-/// keeps its own, so neither the signature nor the role is enough. The root helper writes the role
-/// (host_root_helper.py, `sign-node`, `sign-primary`), and the primary has its node name put in
-/// beside the door's names. A machine's own authority, at the model port, signs for itself only: its
-/// certificate has no role and no node name.
+/// Holds the verified certificate of every connection to one primary against that primary's id
+/// ([`primary_trust::check`]).
 #[derive(Debug)]
 struct Holder {
     /// The port is the door's, where a certificate without a role is refused too.
@@ -163,19 +155,9 @@ impl Holder {
 
     /// Checks a connection's certificate, before anything is sent on it.
     fn check(&self, certificate: &[u8]) -> Result<(), String> {
-        const ANOTHER: &str = "it showed another machine's certificate, not a primary's";
-        let (_, parsed) = X509Certificate::from_der(certificate).map_err(|_| ANOTHER)?;
-        let roles: Vec<_> = parsed.subject().iter_organization().collect();
-        if roles.iter().any(|role| role.as_str() != Ok(PRIMARY_ORGANIZATION)) {
-            return Err(ANOTHER.into());
-        }
+        primary_trust::check(certificate, None, self.at_door)?;
         self.first.get_or_init(|| certificate.to_vec());
-        let Some(node) = self.node.get().filter(|_| self.at_door || !roles.is_empty()) else { return Ok(()) };
-        let names = parsed.subject_alternative_name().ok().flatten();
-        let named = node_name(node).is_some_and(|own| {
-            names.is_some_and(|names| names.value.general_names.iter().any(|name| matches!(name, GeneralName::DNSName(name) if *name == own)))
-        });
-        if named { Ok(()) } else { Err(format!("its certificate does not name node {node}")) }
+        primary_trust::check(certificate, self.node.get().map(String::as_str), self.at_door)
     }
 
     /// Takes the id that the primary said on the first connection, and keeps it for the later ones.

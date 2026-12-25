@@ -250,3 +250,81 @@ def test_the_gate_reads_what_the_node_writes(node, tmp_path, monkeypatch):
     model_gate.ModelGate.write_node_info()
     kept = json.loads((tmp_path / "gate" / "node.json").read_text())
     assert (kept["api_services"]["embeddings"]["port"], kept["claude_api"]) == (8201, True)
+
+
+def server(monkeypatch, command):
+    """`ragon-admin server stop|remove` with the model servers themselves left out."""
+    from dreamference.node import NodeAdvertiser
+    from dreamference.vllm_server import DiffusionServerManager
+
+    for manager in (VLLMServerManager, DiffusionServerManager):
+        for name in ("stop_server", "remove_server"):
+            monkeypatch.setattr(manager, name, lambda self, *a, **k: None)
+    monkeypatch.setattr(DiffusionServerManager, "remove_leftover", staticmethod(lambda *a: None))
+    monkeypatch.setattr(NodeAdvertiser, "on_server_stopped", classmethod(lambda cls: None))
+    Cli.run_cli(["server", command])
+
+
+def statuses(node):
+    return {name: box["status"] for name, box in node.docker.containers().items()}
+
+
+@pytest.mark.parametrize(
+    ("command", "left"),
+    [("stop", {EMBEDDINGS: "exited", TTS: "exited"}), ("remove", {})],
+)
+def test_server_stop_and_remove_take_the_nodes_two_services_and_nothing_else(
+    node, monkeypatch, command, left
+):
+    """#2327: no other ragon-admin command stops these two containers."""
+    node.start()
+    subprocess.run(["docker", "run", "-d", "--name", "somebody-elses", "image"], check=True)
+    assert node.running() == {EMBEDDINGS, TTS, "somebody-elses"}
+    server(monkeypatch, command)
+    assert statuses(node) == {**left, "somebody-elses": "running"}
+
+
+@pytest.mark.parametrize("command", ["stop", "remove"])
+@pytest.mark.parametrize(
+    "labels",
+    [
+        [],
+        ["ragon.component={component}"],
+        ["ragon.component={component}", "ragon.node=node-2"],
+    ],
+    ids=["unlabelled", "no node", "another node"],
+)
+def test_server_stop_and_remove_leave_a_container_that_is_not_this_nodes(
+    node, monkeypatch, capsys, command, labels
+):
+    """#2632: the name alone does not say whose container it is."""
+    for name, component in ((EMBEDDINGS, "embeddings"), (TTS, "speech")):
+        flags = [f for text in labels for f in ("--label", text.format(component=component))]
+        subprocess.run(["docker", "run", "-d", "--name", name, *flags, "image"], check=True)
+    server(monkeypatch, command)
+    assert statuses(node) == {EMBEDDINGS: "running", TTS: "running"}
+    said = [line for line in capsys.readouterr().out.splitlines() if "left as it is" in line]
+    assert len(said) == 2 and EMBEDDINGS in said[0] and TTS in said[1]
+
+
+def test_an_air_gapped_node_has_its_speech_again_after_server_stop(node, monkeypatch, capsys):
+    """#2631: the model is fetched once, so a stopped container has to be kept and started."""
+    node.start()
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+    server(monkeypatch, "stop")
+    capsys.readouterr()
+    node.start()
+    assert statuses(node) == {EMBEDDINGS: "running", TTS: "running"}
+    assert "⚠️" not in capsys.readouterr().out
+
+
+def test_an_air_gapped_node_does_not_start_a_stopped_container_of_somebody_else(
+    node, monkeypatch, capsys
+):
+    """#2631, #2632: only the node's own speech container is started again."""
+    subprocess.run(["docker", "run", "-d", "--name", TTS, "image"], check=True)
+    subprocess.run(["docker", "stop", TTS], check=True)
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+    node.start()
+    assert statuses(node)[TTS] == "exited"
+    assert "text-to-speech service was not started" in capsys.readouterr().out

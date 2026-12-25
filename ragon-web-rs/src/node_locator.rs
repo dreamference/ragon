@@ -498,11 +498,31 @@ fn hex4(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<u32> {
     u32::from_str_radix(&code, 16).ok()
 }
 
-/// The user's home folder: `HOME`, or `USERPROFILE` on Windows.
+/// The user's home folder: `HOME`; on Windows `USERPROFILE`, else `HOME` (Git Bash sets a
+/// `HOME` of its own, which the desktop app and Windows itself do not use).
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
+    home_from(
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+        cfg!(windows),
+    )
+}
+
+/// [`home_dir`] on given values.
+fn home_from(
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let order = if windows {
+        [userprofile, home]
+    } else {
+        [home, userprofile]
+    };
+    order
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
         .map(PathBuf::from)
 }
 
@@ -1091,6 +1111,28 @@ pub fn is_overlay_name(host: &str, remembered: Option<&Node>) -> bool {
     name.ends_with(OVERLAY_DOMAIN)
         || node_peer(&name).is_some()
         || remembered.is_some_and(|node| !node.remote.is_empty() && same_host(&node.remote, &name))
+}
+
+/// Whether a primary shows its cluster's certificate at `host` and `port`, its own id in it. For
+/// `localhost` a door shows the model port's own, and at a VPN name every port does.
+#[must_use]
+pub fn shows_door(host: &str, port: u16) -> bool {
+    port == DOOR_PORT && !is_overlay_name(host, None) && !host.eq_ignore_ascii_case("localhost")
+}
+
+/// The file with the authority that the machine pinned at `pin` shows at `host` and `port`, as the
+/// launcher's `pin::path_at`. A node first met at its door has the cluster's authority as the pin:
+/// the machine's own beside it signs what its model port shows, and any port at its VPN name; the
+/// door's beside a pin of the machine's own signs what port [`DOOR_PORT`] shows. Neither counts
+/// without the pin, and without them the pin does.
+pub fn authority_file(pin: &Path, host: &str, port: u16) -> PathBuf {
+    let door = port == DOOR_PORT && !is_overlay_name(host, None);
+    let beside = pin.with_file_name(if door { "door-ca.pem" } else { "machine-ca.pem" });
+    if pin.is_file() && beside.is_file() {
+        beside
+    } else {
+        pin.to_path_buf()
+    }
 }
 
 /// The node a peer name names: a node prefix, an id of at least eight hex digits and dashes, a
@@ -1787,6 +1829,26 @@ fn json_number_strict(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> O
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_home_is_the_profile_folder_when_home_names_another_one() {
+        let (shell, profile) = (
+            || Some(std::ffi::OsString::from("E:\\shell-home")),
+            || Some(std::ffi::OsString::from("D:\\profile")),
+        );
+        assert_eq!(
+            super::home_from(shell(), profile(), true),
+            Some(std::path::PathBuf::from("D:\\profile"))
+        );
+        assert_eq!(
+            super::home_from(shell(), None, true),
+            Some(std::path::PathBuf::from("E:\\shell-home"))
+        );
+        assert_eq!(
+            super::home_from(shell(), profile(), false),
+            Some(std::path::PathBuf::from("E:\\shell-home"))
+        );
+    }
+
     use super::*;
 
     fn node() -> Node {

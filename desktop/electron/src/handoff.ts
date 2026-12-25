@@ -63,6 +63,16 @@ async function commit(root: string, ref: string): Promise<string | null> {
   return (await git(root, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"]).catch(() => "")).trim() || null;
 }
 
+/** The Git operation the checkout is in the middle of: `stash push` drops its state, and no bundle carries it. */
+async function unfinished(root: string): Promise<string | null> {
+  for (const [marker, operation] of [["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"],
+    ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"], ["sequencer", "cherry-pick or revert"]]) {
+    const file = path.resolve(root, (await git(root, ["rev-parse", "--git-path", marker])).trim());
+    if (await fs.stat(file).then(() => true, () => false)) return operation;
+  }
+  return null;
+}
+
 async function branch(root: string): Promise<string | null> {
   return (await git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => "")).trim() || null;
 }
@@ -273,6 +283,8 @@ export async function send(home: string, request: Request, threadId: string, cwd
   const thread = await stopAndRead(request, threadId, source);
   const history = await rollout(home, thread);
   const { root } = source;
+  const operation = await unfinished(root);
+  if (operation) throw new Error(`Finish or abort the ${operation} in this project before handing off.`);
   const head = await commit(root, "HEAD");
   if (!head) throw new Error("Commit the initial project files before handing off.");
   if (source.folder && (await git(root, ["cat-file", "-t", head + ":" + source.folder]).catch(() => "")).trim() !== "tree") {

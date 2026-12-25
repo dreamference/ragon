@@ -1228,3 +1228,68 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         StatusCode::SERVICE_UNAVAILABLE
     );
 }
+
+/// Tracker #2507: a machine that was the primary of the cluster still has a certificate with the
+/// cluster's names. The credential of an owner goes to the node of that pairing, and to no other.
+#[tokio::test]
+async fn an_owners_credential_never_reaches_a_former_primary() {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+
+    let scratch = scratch("former");
+    let home = scratch.0.join("home");
+    write_node_role(&home, "node-primary", json!({ "name": "Primary", "auth": "primary" }));
+    write_paired_node_record(&home, MEMBER_NODE_ID);
+    let codex = scratch.0.join("codex");
+    let primary = Server::new(Config::for_test(&scratch.0, codex.clone(), 3100)).unwrap();
+    let api = Api::open(&codex, "node-primary", Arc::default(), Arc::new(|| {}), Arc::new(|| false));
+    assert!(install_automations(&primary, &home, Arc::new(api)));
+    let cookie = format!("{}={}", auth::SESSION_COOKIE, primary.mint_internal_session());
+
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let key = KeyPair::generate().unwrap();
+    let ca = params.self_signed(&key).unwrap().pem();
+    let issuer = Issuer::new(params, key);
+    let pin = codex.join("nodes").join(MEMBER_NODE_ID).join("ca.pem");
+    std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    std::fs::write(&pin, &ca).unwrap();
+
+    // The authority from the node's pin, and the one written into the pairing.
+    for ca_pem in [None, Some(ca)] {
+        for (node, reached) in [(MEMBER_NODE_ID, true), (OTHER_NODE_ID, false)] {
+            let dir = scratch.0.join(node);
+            let key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::new(vec!["localhost".into(), format!("{node}.node.ragon.internal")]).unwrap();
+            params.distinguished_name.push(DnType::OrganizationName, "ragon-primary");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("server.pem"), params.signed_by(&key, &issuer).unwrap().pem()).unwrap();
+            std::fs::write(dir.join("server.key"), key.serialize_pem()).unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(tls::load(&dir).unwrap().unwrap());
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let sent = Arc::new(AtomicUsize::new(0));
+            let count = sent.clone();
+            let machine = tokio::spawn(async move {
+                while let Ok((tcp, _)) = listener.accept().await {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else { continue };
+                    count.fetch_add(tls.read(&mut [0u8; 4096]).await.unwrap_or(0), Ordering::SeqCst);
+                    let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await;
+                    let _ = tls.shutdown().await;
+                }
+            });
+            let pairing = OwnerPairing {
+                owner: "node-member".into(),
+                node_id: Some(MEMBER_NODE_ID.into()),
+                url: format!("https://localhost:{port}"),
+                device_cookie: "ragon_device=a-credential".into(),
+                ca_pem: ca_pem.clone(),
+                account_id: None,
+                require_node_pairing: Some(true),
+            };
+            save_owner_pairing(&primary.config.state_dir, &pairing).unwrap();
+            call_router(&primary, authed_req("GET", "/api/automations/index", &cookie, None)).await;
+            assert_eq!(sent.load(Ordering::SeqCst) > 0, reached, "{node}, pinned in the pairing: {}", ca_pem.is_some());
+            machine.abort();
+        }
+    }
+}

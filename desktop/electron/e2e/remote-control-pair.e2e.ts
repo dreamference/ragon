@@ -39,7 +39,9 @@ async function instance(home: string, issuer: string, ca: string, enabled: boole
   }));
   const ragon = writeStandIn(home, askRoot);
   if (remoteSocket) {
-    const source = fs.readFileSync(ragon, "utf8");
+    // On Windows the stand-in is a program with its script beside it (node-bin.ts, tracker #2702).
+    const script = ragon.replace(/\.exe$/i, ".js");
+    const source = fs.readFileSync(script, "utf8");
     const start = 'require("readline").createInterface({ input: process.stdin }).on("line", (line) => {';
     expect(source).toContain(start);
     const fixture = source.replace(start, "function receive(line, say) {")
@@ -58,7 +60,7 @@ async function instance(home: string, issuer: string, ca: string, enabled: boole
           require("readline").createInterface({ input: socket }).on("line", (line) => receive(line, (value) => socket.write(JSON.stringify(value) + "\\n")));
         }).listen(${JSON.stringify(remoteSocket)}).on("error", (error) => process.stderr.write("relay socket: " + error.code + "\\n"));
       `);
-    fs.writeFileSync(ragon, fixture);
+    fs.writeFileSync(script, fixture);
   }
   const app = await launch({
     args: [main, `--user-data-dir=${path.join(home, "chromium")}`],
@@ -74,7 +76,7 @@ test("switch on pairs two desktop windows, steers only on the host and returns l
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "paired-desktop-"));
   const hostHome = path.join(temp, "host");
   const clientHome = path.join(temp, "client");
-  const hostSocket = path.join(temp, "agent.sock");
+  const hostSocket = process.platform === "win32" ? `\\\\.\\pipe\\${path.basename(temp)}` : path.join(temp, "agent.sock");
   const ca = path.join(temp, "ca.pem");
   const key = path.join(temp, "key.pem");
   execFileSync("openssl", [

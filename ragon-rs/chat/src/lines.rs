@@ -67,6 +67,8 @@ pub enum Line<'a> {
     Paired,
     /// The pairing code was wrong or already used.
     WrongCode,
+    /// The accounts server did not judge the code (it did not answer, or it refused this node).
+    CodeNotChecked,
     /// A quick-reply label: show the next page.
     LabelMore,
     /// A quick-reply label: fetch the stored answer.
@@ -192,6 +194,9 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::Paired, En) => "Paired. Send a message to start.".into(),
         (Line::Paired, Ko) => "연결되었습니다. 메시지를 보내 시작하세요.".into(),
         (Line::Paired, Zh) => "已配对。发送消息即可开始。".into(),
+        (Line::CodeNotChecked, En) => crate::bindings::CODE_NOT_CHECKED.into(),
+        (Line::CodeNotChecked, Ko) => "코드를 확인하지 못했습니다. 계정 서버가 응답하지 않았거나 이 노드를 거부했습니다. 틀린 코드로 세지 않았습니다. 잠시 후 다시 시도하거나 노드 관리자에게 문의하세요.".into(),
+        (Line::CodeNotChecked, Zh) => "无法检查该配对码:账户服务器没有响应,或拒绝了本节点。这次不计为错误的配对码。请稍后重试,或联系节点管理员。".into(),
         (Line::WrongCode, En) => "That pairing code is not valid.".into(),
         (Line::WrongCode, Ko) => "이 연결 코드는 유효하지 않습니다.".into(),
         (Line::WrongCode, Zh) => "此配对码无效。".into(),
@@ -253,6 +258,7 @@ mod tests {
             Line::More,
             Line::Paired,
             Line::WrongCode,
+            Line::CodeNotChecked,
             Line::LabelMore,
             Line::LabelAnswer,
             Line::LabelApprove,

@@ -47,8 +47,45 @@ impl Drop for Host {
     }
 }
 
+/// The interpreter that runs the accounts host: `RAGON_TEST_PYTHON`, else the one of an activated
+/// virtual environment (a Windows venv has `Scripts\python.exe` and no `python3`), else `python3`
+/// (`python` on Windows, where the Store's `python3` stub is no interpreter).
+fn interpreter(named: Option<String>, venv: Option<PathBuf>, windows: bool) -> String {
+    if let Some(named) = named.filter(|name| !name.is_empty()) {
+        return named;
+    }
+    if let Some(venv) = venv {
+        let own = if windows { venv.join("Scripts").join("python.exe") } else { venv.join("bin").join("python3") };
+        if own.is_file() {
+            return own.to_string_lossy().into_owned();
+        }
+    }
+    if windows { "python" } else { "python3" }.into()
+}
+
+#[test]
+fn the_accounts_host_finds_its_python_without_a_name_given() {
+    let venv = std::env::temp_dir().join(format!("pairing-live-venv-{}", std::process::id()));
+    std::fs::create_dir_all(venv.join("Scripts")).unwrap();
+    std::fs::create_dir_all(venv.join("bin")).unwrap();
+    std::fs::write(venv.join("Scripts").join("python.exe"), "").unwrap();
+    std::fs::write(venv.join("bin").join("python3"), "").unwrap();
+    let on = |named: Option<&str>, venv: Option<&Path>, windows| interpreter(named.map(String::from), venv.map(Path::to_path_buf), windows);
+    assert_eq!(on(Some("mine"), Some(&venv), true), "mine");
+    assert_eq!(on(None, Some(&venv), true), venv.join("Scripts").join("python.exe").to_string_lossy());
+    assert_eq!(on(None, Some(&venv), false), venv.join("bin").join("python3").to_string_lossy());
+    assert_eq!(on(None, None, true), "python");
+    assert_eq!(on(Some(""), None, false), "python3");
+    assert_eq!(on(None, Some(&venv.join("nothing")), true), "python");
+    let _ = std::fs::remove_dir_all(&venv);
+}
+
 fn start(state: &Path) -> Host {
-    let python = std::env::var("RAGON_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
+    let python = interpreter(
+        std::env::var("RAGON_TEST_PYTHON").ok(),
+        std::env::var_os("VIRTUAL_ENV").map(PathBuf::from),
+        cfg!(windows),
+    );
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/accounts_host.py");
     let mut command = Command::new(&python);
     command.arg(fixture).arg(state).stdout(Stdio::piped()).stderr(Stdio::piped());

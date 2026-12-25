@@ -194,6 +194,8 @@ pub fn pin_path_ok(host: Host, text: &str) -> Result<(), Refusal> {
 /// A node's pinned CA, read and checked: exactly one certificate, at a path Codex may be handed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {
+    /// The node it is the pin of.
+    pub node_id: String,
     pub ca_path: PathBuf,
     pub fingerprint: String,
     pub pem: String,
@@ -233,7 +235,7 @@ fn read_pin(host: Host, ca_path: PathBuf, node_id: &str) -> Result<Pin, Refusal>
         .ok_or_else(|| Refusal::NotPinned(node_id.to_string()))?;
     let pem = crate::remote_join::one_certificate(&text).map_err(|_| Refusal::PinNotOneCertificate)?;
     let fingerprint = fingerprint(&pem)?;
-    Ok(Pin { ca_path, fingerprint, pem })
+    Ok(Pin { node_id: node_id.to_string(), ca_path, fingerprint, pem })
 }
 
 /// What Ragon's own attach needs, after every check.
@@ -243,14 +245,12 @@ pub struct Plan {
     pub pin: Pin,
 }
 
-/// A client that trusts the plan's pinned CA and nothing else: no proxy, no system roots, no
+/// A client that trusts the plan's node by its pinned CA and nothing else: no proxy, no system roots, no
 /// redirect, https only for a secure target, every call bounded.
 pub fn pinned_client(plan: &Plan) -> Result<reqwest::Client, Refusal> {
-    let certificate = reqwest::Certificate::from_pem(plan.pin.pem.as_bytes()).map_err(|_| Refusal::PinNotOneCertificate)?;
-    crate::destination::apply(reqwest::Client::builder())
+    let trust = crate::auth::pin::trust(plan.pin.pem.as_bytes(), &plan.pin.node_id, &plan.target.http_url());
+    crate::proxy::trusting(crate::destination::apply(reqwest::Client::builder()), &trust)
         .no_proxy()
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(certificate)
         .https_only(plan.target.secure)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))

@@ -540,12 +540,25 @@ async fn a_primary_whose_model_port_is_closed_is_reached_at_its_door_over_the_vp
     let stranger = ca("stranger");
     let (other_ca, sent) = node(&stranger, &[OVERLAY], NODE, Info::Answer).await;
     let (other_id, _) = node(&gate, &[OVERLAY], "22222222-2222-4222-8222-222222222222", Info::Answer).await;
-    for wrong in [other_ca, other_id] {
-        let refused = ragon_launcher::node::overlay_session(&at(wrong), Some(&home), &remembered(closed)).await.unwrap_err();
-        assert!(refused.to_string().contains("did not prove it is"), "{refused}");
+    let refused = ragon_launcher::node::overlay_session(&at(other_id), Some(&home), &remembered(closed)).await.unwrap_err();
+    assert!(refused.to_string().contains("did not prove it is") && !refused.is::<ragon_launcher::node::Down>(), "{refused}");
+    assert!(proxy::overlay_binding().is_none());
+
+    // Tracker #2401: another certificate there, or no TLS at all, is refused too and sent nothing, but the
+    // node is only silent: an older door and another web server show the same.
+    let (no_tls, count, read) = plain().await;
+    for unknown in [other_ca, no_tls] {
+        let refused = ragon_launcher::node::overlay_session(&at(unknown), Some(&home), &remembered(closed)).await.unwrap_err();
+        let text = refused.to_string();
+        assert!(refused.is::<ragon_launcher::node::Down>(), "{text}");
+        assert!(text.contains("did not answer on port") && text.contains("port 443"), "{text}");
+        assert!(!text.contains("is not your node") && !text.contains("reset-pin"), "{text}");
         assert!(proxy::overlay_binding().is_none());
     }
     assert!(sent.lock().unwrap().is_empty(), "a stranger is sent nothing");
+    assert!(count.load(Ordering::SeqCst) >= 1, "it was asked");
+    let read = read.lock().unwrap().clone();
+    assert!(!read.starts_with(b"GET ") && !read.starts_with(b"POST "), "a plain request was sent");
 
     // One that answers at the model port and fails there is refused, whoever is at the door.
     let model_port = |name: &str, port: u16| {

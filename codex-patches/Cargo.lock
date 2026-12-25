@@ -3362,6 +3362,7 @@ dependencies = [
  "opentelemetry_sdk",
  "pretty_assertions",
  "prost",
+ "ragon-whole-write",
  "rcgen",
  "rustix 1.1.4",
  "rustls",
@@ -12959,6 +12960,7 @@ dependencies = [
  "chrono",
  "iana-time-zone",
  "jiff",
+ "libc",
  "rand 0.9.3",
  "serde",
  "serde_json",
@@ -12973,6 +12975,7 @@ version = "0.1.0"
 dependencies = [
  "iana-time-zone",
  "libc",
+ "ragon-airgapped",
  "ragon-automations",
  "ragon-node-locator",
  "ragon-safegit",
@@ -13470,6 +13473,13 @@ dependencies = [
  "toml 0.9.11+spec-1.1.0",
  "tower",
  "x509-parser 0.18.1",
+]
+
+[[package]]
+name = "ragon-whole-write"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

@@ -344,8 +344,11 @@ class ForgeOauthClient:
         return [f"🔑 The forge offers sign-in with a Ragon account of {host}."], True
 
     @classmethod
-    def ca_file(cls) -> Path | None:
-        """Return the CA that signs the primary's gate: the pinned one, or this node's own.
+    def ca_file(cls, issuer: str) -> Path | None:
+        """Return the CA that signs what `issuer` shows: the pinned primary's, or this node's own.
+
+        Args:
+            issuer: The issuer's address, whose port says which authority of a pinned primary it is.
 
         Returns:
             Path | None: The file, or None when it is not there.
@@ -355,7 +358,11 @@ class ForgeOauthClient:
         from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
         pinned = NodeSettings.pinned_primary()
-        path = AccountsSecondary.ca_path(pinned) if pinned else ModelGateTls.directory() / CA_CERT
+        path = (
+            AccountsSecondary.ca_path_at(pinned, issuer)
+            if pinned
+            else ModelGateTls.directory() / CA_CERT
+        )
         return path if path.is_file() else None
 
     @classmethod
@@ -394,7 +401,7 @@ class ForgeOauthClient:
         address = cls.resolve(name) if name else None
         if name and address:
             hosts.append((name, address))
-        ca = cls.ca_file()
+        ca = cls.ca_file(issuer)
         if ca is None:
             return hosts, [], {}
         return hosts, [(str(ca), CA_MOUNT_FILE)], {"SSL_CERT_DIR": CERT_DIRS}

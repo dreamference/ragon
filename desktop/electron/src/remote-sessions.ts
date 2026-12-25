@@ -3,8 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { parse } from "smol-toml";
 import WebSocket from "ws";
-import { pinnedCaFrom } from "./admin-connection";
+import { gateCaFrom } from "./admin-connection";
 import { pinnedHttps } from "./admin-forward";
+import { primarySocket } from "./primary-trust";
 import type { Requester } from "../../shared/login";
 import type { RemoteControllerAction, RemoteHostAction, RemoteSessionEvent } from "../../shared/remote-sessions";
 
@@ -16,7 +17,7 @@ export const PAIRING_CODE = /^[A-HJ-NP-Z2-9]{8}$/i;
 const THREAD = /^[a-zA-Z0-9_-]{1,128}$/;
 const TIMEOUT = 15_000;
 const LIMIT = 8 << 20;
-type Credentials = { url: string; ca: string; token: string; scope: string };
+type Credentials = { url: string; ca: string; node: string; token: string; scope: string };
 type Device = { id: string; name: string };
 type HostInfo = { connected: boolean; server_id: string; name: string };
 
@@ -48,10 +49,10 @@ function credentials(home: string): Credentials | null {
   try {
     const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
     const url = new URL(claims.iss);
-    const ca = pinnedCaFrom(home, node);
+    const ca = gateCaFrom(home, node, url);
     if (!ca || url.protocol !== "https:" || url.pathname !== "/" || url.username || url.password || url.search || url.hash ||
         claims["https://ragon.dev/auth"]?.org !== node || typeof claims.sub !== "string") return null;
-    return { url: url.origin, ca, token, scope: JSON.stringify([url.origin, node, claims.sub]) };
+    return { url: url.origin, ca, node, token, scope: JSON.stringify([url.origin, node, claims.sub]) };
   } catch {
     return null;
   }
@@ -178,7 +179,7 @@ export class RemoteSessions {
   private async gate<T>(auth: Credentials, route: string, params?: object): Promise<T> {
     const body = params === undefined ? null : JSON.stringify(params);
     const reply = await pinnedHttps({
-      url: new URL(route, auth.url).href, ca: auth.ca, method: body === null ? "GET" : "POST", body,
+      url: new URL(route, auth.url).href, ca: auth.ca, node: auth.node, method: body === null ? "GET" : "POST", body,
       headers: { Authorization: `Bearer ${auth.token}`, "Originator": "desktop",
         ...(body === null ? {} : { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) }) },
       maxBytes: LIMIT,
@@ -248,23 +249,42 @@ export class RemoteSessions {
         this.close(window);
         const attempt = Symbol();
         this.opening.set(window, attempt);
-        let hosts: HostInfo[];
-        try {
-          ({ hosts } = await this.gate<{ hosts: HostInfo[] }>(auth, "/ragon/v1/control/hosts"));
+        // Another window action, account or switch may have overtaken this one while it waited.
+        const current = () => {
           if (this.opening.get(window) !== attempt || credentials(home)?.scope !== auth.scope || !remoteSessionsEnabled(home)) {
             throw new Error("The remote connection changed");
+          }
+        };
+        let host: HostInfo | undefined;
+        let link: ReturnType<typeof primarySocket>["socket"];
+        try {
+          const { hosts } = await this.gate<{ hosts: HostInfo[] }>(auth, "/ragon/v1/control/hosts");
+          current();
+          host = hosts.find((entry) => entry.server_id === message.device && entry.connected === true);
+          if (!host) throw new Error("The paired device is offline");
+          // The upgrade carries the token and the device's secret: the primary proves itself first.
+          const { socket, proven } = primarySocket(new URL(auth.url), auth);
+          const timer = setTimeout(() => socket.destroy(), TIMEOUT);
+          await proven.finally(() => clearTimeout(timer));
+          link = socket;
+          try {
+            current();
+          } catch (error) {
+            link.destroy();
+            throw error;
           }
         } finally {
           if (this.opening.get(window) === attempt) this.opening.delete(window);
         }
-        const host = hosts.find((entry) => entry.server_id === message.device && entry.connected === true);
-        if (!host) throw new Error("The paired device is offline");
         const ws = new WebSocket(auth.url.replace(/^https:/, "wss:"), {
-          ca: auth.ca, rejectUnauthorized: true, followRedirects: false, handshakeTimeout: TIMEOUT, maxPayload: LIMIT,
+          createConnection: () => link, followRedirects: false, maxPayload: LIMIT,
           // The device secret alone names the host; a `Ragon-Watch` beside it is refused.
           headers: { Authorization: `Bearer ${auth.token}`, "Originator": "desktop",
             "Ragon-Paired-Client": paired[host.server_id] },
         });
+        // `handshakeTimeout` has no effect on a socket that is handed in.
+        const upgrade = setTimeout(() => ws.terminate(), TIMEOUT);
+        for (const event of ["open", "close"]) ws.once(event, () => clearTimeout(upgrade));
         const connection = new RemoteConnection(ws, { id: host.server_id, name: host.name || host.server_id }, auth,
           (notification) => this.emit(window, { notification }), () => {
             if (this.connections.get(window) === connection) {

@@ -148,19 +148,19 @@ pub fn error_line(status: u16, document: &Value) -> String {
 
 /// Asks the placement route at `base` (`https://host:port/`): the answer's document, or the refusal
 /// in one sentence.
-pub async fn send(client: &reqwest::Client, base: &str, bearer: &str) -> Result<Value, String> {
+pub async fn send(client: &reqwest::Client, base: &str, bearer: &str) -> anyhow::Result<Value> {
     let (status, document) = ask(client, base, bearer).await?;
-    if status == 200 { Ok(document) } else { Err(error_line(status, &document)) }
+    if status == 200 { Ok(document) } else { Err(anyhow::Error::msg(error_line(status, &document))) }
 }
 
 /// The placement route's status and document.
-async fn ask(client: &reqwest::Client, base: &str, bearer: &str) -> Result<(u16, Value), String> {
+async fn ask(client: &reqwest::Client, base: &str, bearer: &str) -> anyhow::Result<(u16, Value)> {
     let response = client
         .get(format!("{base}{PATH}"))
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", bearer.trim()))
         .send()
         .await
-        .map_err(|error| format!("The primary could not be reached: {}", error.without_url()))?;
+        .map_err(|error| anyhow::Error::from(error.without_url()).context("The primary could not be reached"))?;
     let status = response.status().as_u16();
     let text = response.text().await.unwrap_or_default();
     Ok((status, serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)))
@@ -197,7 +197,7 @@ pub async fn run(place: &Place) -> Result<Vec<String>, String> {
     };
     let plan = prepare(std::env::consts::OS, &home, &id, &address, bearer.as_deref(), None).map_err(|refusal| refusal.to_string())?;
     let client = pinned_client(&plan).map_err(|refusal| refusal.to_string())?;
-    match ask(&client, &plan.target.http_url(), bearer.as_deref().unwrap_or_default()).await? {
+    match ask(&client, &plan.target.http_url(), bearer.as_deref().unwrap_or_default()).await.map_err(|error| format!("{error:#}"))? {
         (200, view) => Ok(render_view(&view)),
         (404, _) => Ok(render_view(&single_box_view(&id))),
         (status, document) => Err(error_line(status, &document)),
@@ -342,6 +342,6 @@ mod tests {
         let request = seen.join().unwrap();
         assert!(request.starts_with("GET /ragon/v1/sessions/placement HTTP/1.1"), "{request}");
         assert!(request.to_ascii_lowercase().contains("authorization: bearer sk-ragon-a\r\n"), "{request}");
-        assert_eq!(refused, "The node you chose (S) cannot take a session now.");
+        assert_eq!(refused.to_string(), "The node you chose (S) cannot take a session now.");
     }
 }

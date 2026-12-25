@@ -652,8 +652,10 @@ test("896 Cloud then Worktree: the worktree keeps its base and takes the uncommi
     await expect.poll(() => received(session.home).find((m) => m.method === "thread/start" && !m.params?.ephemeral)?.params?.cwd as string | undefined)
       .toMatch(/[\\/]\.ragon[\\/]worktrees[\\/]/);
     const checkout = received(session.home).find((m) => m.method === "thread/start" && !m.params?.ephemeral)!.params!.cwd as string;
-    expect(fs.readFileSync(path.join(checkout, "README.md"), "utf8")).toBe("uncommitted local work\n");
-    expect(fs.readFileSync(path.join(checkout, "BRANCH_MARKER.txt"), "utf8")).toBe("branch:main\n");
+    // Git for Windows checks files out with CRLF line ends by default.
+    const inCheckout = (name: string) => fs.readFileSync(path.join(checkout, name), "utf8").replaceAll("\r\n", "\n");
+    expect(inCheckout("README.md")).toBe("uncommitted local work\n");
+    expect(inCheckout("BRANCH_MARKER.txt")).toBe("branch:main\n");
     expect(fixture.executedJobs).toEqual([]);
   } finally {
     fixture.releaseJobExecution();

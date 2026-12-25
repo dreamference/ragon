@@ -742,6 +742,14 @@ def test_a_running_task_keeps_only_what_is_left_of_its_memory_allowance(fake_hos
     assert asked == ["night-t.scope"]
 
 
+def test_the_fake_host_counts_no_agent_run_of_this_machine(fake_host, monkeypatch):
+    # An agent run of this machine holds memory back; a test's host must not see it (#2431).
+    monkeypatch.setattr(
+        NightShiftHost, "agent_run_places", classmethod(lambda cls: [(8 * 1024**3, 0)])
+    )
+    test_a_running_task_keeps_only_what_is_left_of_its_memory_allowance(fake_host, monkeypatch)
+
+
 def test_a_task_cannot_write_the_skills_the_users_next_session_reads(setup, monkeypatch):
     # A local task runs with the user's CODEX_HOME, and the launcher makes `$CODEX_HOME/skills`
     # writable unless the config names `writable_roots`: a hostile task could plant a skill there
@@ -1950,6 +1958,10 @@ class FakeHost(NightShiftHost):
     @classmethod
     def scope_memory_current(cls, unit):
         return 0
+
+    @classmethod
+    def agent_run_places(cls):
+        return []  # never this machine's own cloud tasks and automations
 
 
 @pytest.fixture

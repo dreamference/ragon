@@ -330,6 +330,7 @@ def test_generated_notes_waive_only_the_localized_asset(tmp_path):
     (artifacts / "ragon-engine-9.9.9-windows-gfx1151.zip").write_bytes(b"win")
     (artifacts / "ragon-engine-macos-arm64-9.9.9.tar.gz").write_bytes(b"mac")
     (artifacts / "ragon-rescue-x86_64-pc-windows-msvc.gz").write_bytes(b"rescue")
+    (artifacts / "ragon-telemetry-export-x86_64-pc-windows-msvc.gz").write_bytes(b"export")
     (artifacts / "ragon-sidecars-9.9.9-windows-x86_64.zip").write_bytes(b"side")
     # The asset check also wants a non-empty SHA256SUMS listing every file, and its signature.
     sums = "".join(

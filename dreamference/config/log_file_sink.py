@@ -8,10 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
-try:  # POSIX only; the Windows rules of §6.1 are a later phase
-    import fcntl
-except ImportError:  # pragma: no cover
-    fcntl = None  # type: ignore[assignment]
+from dreamference.config.file_lock import FileLock
 
 try:  # Windows only
     import msvcrt
@@ -151,30 +148,33 @@ class LogFileSink:
     def _own(self, suffix: str) -> Path:
         return self.directory / f"{self.component}.{suffix}"
 
+    def _size(self) -> int:
+        try:
+            return self.path.stat().st_size
+        except OSError:
+            return 0
+
     def rotate(self) -> bool:
         """Rotate under the lock; return whether this process did it."""
         lock_fd = os.open(self.directory / f"{self.component}.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            if fcntl is not None:
-                try:
-                    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
-                    self._open()
-                    return False
+        with os.fdopen(lock_fd, "r+b") as lock:
+            # On Windows this locks the first byte; the Rust sink locks the whole file, so they exclude each other.
             try:
-                if self.path.stat().st_size < self.max_bytes:
-                    self._open()  # another process rotated first
-                    return False
+                FileLock.lock(lock, wait=False)
             except OSError:
                 self._open()
                 return False
-            if os.name == WINDOWS_OS_NAME:
-                self.close()
-            self._shift()
-            self._open()
-            return True
-        finally:
-            os.close(lock_fd)
+            try:
+                if self._size() < self.max_bytes:
+                    self._open()  # another process rotated first, or the file is gone
+                    return False
+                if os.name == WINDOWS_OS_NAME:
+                    self.close()
+                self._shift()
+                self._open()
+                return True
+            finally:
+                FileLock.unlock(lock)
 
     def _shift(self) -> None:
         last = KEEP_FILES - 1

@@ -332,6 +332,16 @@ test("New thread with a folder named starts nothing until the first message, whi
   }
 });
 
+/** The command lines of the processes started for `home` that still run (Linux; elsewhere none are looked for). */
+function running(home: string): string[] {
+  if (process.platform !== "linux") return [];
+  return fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
+    const read = (file: string) => { try { return fs.readFileSync(`/proc/${pid}/${file}`, "utf8"); } catch { return ""; } };
+    const command = read("cmdline");
+    return command && (command.includes(home) || read("environ").includes(home)) ? [`${pid} ${command.replaceAll("\0", " ").slice(0, 200)}`] : [];
+  });
+}
+
 // A read the file system never answers (a macOS folder-access prompt left open, here a FIFO nobody
 // writes) holds a libuv worker, and Node's teardown waits for it: a Mac kept the main process alive,
 // windowless, after SIGTERM. Started without Playwright, as the SIGTERM test above.
@@ -356,6 +366,8 @@ test("SIGTERM quits the app while a read of the user's folders hangs", async () 
     expect(await ended).toBe(true);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    // Chromium's helpers end a little after the main process and still write into the home (tracker #2473).
+    await expect.poll(() => running(home), { message: "processes the app left behind", timeout: 15_000 }).toEqual([]);
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

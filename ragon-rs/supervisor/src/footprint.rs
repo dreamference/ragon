@@ -44,6 +44,11 @@ pub trait Footprint: Send + Sync {
     fn pids(&self, pgid: i32, leader: i32) -> BTreeSet<i32>;
     /// The memory of one process in bytes, 0 when it is gone.
     fn bytes(&self, pid: i32) -> u64;
+    /// When the process started, in the platform's own unit: with the pid it names one process, so a
+    /// pid that was given to another one is told apart. None when it is gone or cannot be told.
+    fn started(&self, _pid: i32) -> Option<u64> {
+        None
+    }
     /// The sum over [`Footprint::pids`].
     fn total(&self, pgid: i32, leader: i32) -> u64 {
         self.pids(pgid, leader).into_iter().map(|p| self.bytes(p)).sum()
@@ -76,6 +81,8 @@ mod mac {
     /// `ri_phys_footprint`'s index in `rusage_info_v0` read as `u64`s: 16 bytes of uuid, then
     /// user time, system time, idle wake-ups, interrupt wake-ups, page-ins, wired, resident.
     const PHYS_FOOTPRINT_INDEX: usize = 9;
+    /// `ri_proc_start_abstime`, the field after it.
+    const START_INDEX: usize = 10;
 
     unsafe extern "C" {
         fn proc_listpids(kind: u32, typeinfo: u32, buffer: *mut c_void, buffersize: i32) -> i32;
@@ -97,12 +104,20 @@ mod mac {
         buf
     }
 
-    pub fn footprint(pid: i32) -> u64 {
+    fn usage(pid: i32) -> Option<[u64; 64]> {
         // Larger than any rusage_info version, zeroed.
         let mut info = [0u64; 64];
         // SAFETY: the buffer outsizes rusage_info_v0.
         let rc = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V0, info.as_mut_ptr().cast()) };
-        if rc == 0 { info[PHYS_FOOTPRINT_INDEX] } else { 0 }
+        (rc == 0).then_some(info)
+    }
+
+    pub fn footprint(pid: i32) -> u64 {
+        usage(pid).map_or(0, |info| info[PHYS_FOOTPRINT_INDEX])
+    }
+
+    pub fn started(pid: i32) -> Option<u64> {
+        usage(pid).map(|info| info[START_INDEX])
     }
 }
 
@@ -117,6 +132,9 @@ impl Footprint for SystemFootprint {
     }
     fn bytes(&self, pid: i32) -> u64 {
         mac::footprint(pid)
+    }
+    fn started(&self, pid: i32) -> Option<u64> {
+        mac::started(pid)
     }
 }
 
@@ -137,6 +155,13 @@ mod procfs {
             Some((pid, ppid, pgrp))
         })
         .collect()
+    }
+
+    /// Field 22 of /proc/<pid>/stat: clock ticks from boot to the process's start.
+    pub fn started(pid: i32) -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The first field after the name is the third.
+        stat[stat.rfind(')')? + 2..].split(' ').nth(19)?.parse().ok()
     }
 
     pub fn rss(pid: i32) -> u64 {
@@ -162,6 +187,9 @@ impl Footprint for SystemFootprint {
     fn bytes(&self, pid: i32) -> u64 {
         procfs::rss(pid)
     }
+    fn started(&self, pid: i32) -> Option<u64> {
+        procfs::started(pid)
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +213,20 @@ mod tests {
         let me = std::process::id() as i32;
         assert!(SystemFootprint.bytes(me) > 0);
         assert!(SystemFootprint.pids(0, me).contains(&me));
+    }
+
+    #[test]
+    fn a_process_keeps_its_start_and_a_later_one_has_another() {
+        let me = std::process::id() as i32;
+        let mine = SystemFootprint.started(me).expect("this process runs");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(SystemFootprint.started(me), Some(mine));
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let theirs = SystemFootprint.started(child.id() as i32);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(theirs.expect("the child ran") > mine);
+        assert_eq!(SystemFootprint.started(child.id() as i32), None);
     }
 
     #[test]

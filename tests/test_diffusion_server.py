@@ -5,11 +5,13 @@ from dreamference.hardware import (
     model_is_diffusion,
     resolve_model_hf_repo,
 )
+from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_DIFFUSION_MODEL_ALIAS,
     DEFAULT_MODEL_ALIAS,
     ModelMatrixRegistry,
 )
+from dreamference.node.node_job import NodeJob
 from dreamference.vllm_server import DEFAULT_VLLM_IMAGE, DiffusionServerManager
 from dreamference.vllm_server.diffusion_server_manager import CONTAINER_SERVICE_PATH
 
@@ -68,6 +70,7 @@ def test_the_sidecar_hands_the_token_to_docker_run_in_its_environment(monkeypatc
         returncode, stderr = 0, ""
 
     monkeypatch.setattr(dsm.subprocess, "run", lambda cmd, **kw: runs.append((cmd, kw)) or Done())
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
     mgr = DiffusionServerManager()
     assert mgr.start_server(
         DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, hf_token="hf_secret"
@@ -281,3 +284,16 @@ def test_imports_under_the_main_guard_are_not_load_requirements(tmp_path):
         encoding="utf-8",
     )
     assert _imports_outside_main_guard(str(module)) == {"torch", "transformers", "numpy"}
+
+
+def test_the_diffusion_container_is_offline_when_its_weights_are_cached(monkeypatch):
+    for cached in (True, False):
+        monkeypatch.setattr(
+            ModelDownloader,
+            "is_model_complete",
+            classmethod(lambda c, k, r=None, tokenizer=True, cached=cached: cached),
+        )
+        cmd = DiffusionServerManager().build_launch_command(
+            DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=8001
+        )
+        assert ("HF_HUB_OFFLINE=1" in cmd) is cached

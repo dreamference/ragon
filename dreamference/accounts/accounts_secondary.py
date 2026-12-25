@@ -31,8 +31,10 @@ from dreamference.accounts.accounts_source import (
     NODE_KEY_HEADER,
     AccountsSource,
 )
+from dreamference.config.ports import DOOR_PORT
 from dreamference.node.join_transport import PAIRING_PATH
-from dreamference.node.primary_connection import PrimaryConnection
+from dreamference.node.node_pairing import NodePairing
+from dreamference.node.primary_connection import DOOR_CA, MACHINE_CA, PrimaryConnection
 from dreamference.node.primary_door import PrimaryDoor
 from dreamference.node.service_key import ServiceKey
 
@@ -160,6 +162,33 @@ class AccountsSecondary:
         return Path("~/.ragon/nodes").expanduser() / node_id / "ca.pem"
 
     @classmethod
+    def machine_ca_path(cls, node_id: str) -> Path:
+        """Where the authority of its model port is kept when the pin is its cluster's."""
+        return cls.ca_path(node_id).with_name(MACHINE_CA)
+
+    @classmethod
+    def ca_path_at(cls, node_id: str, url: str) -> Path:
+        """The file with the authority that the port of `url` shows, as the launcher's `pin::path_at`.
+
+        The door's port (not at a VPN name) shows the cluster's authority, every other the machine's
+        own. Neither file beside the pin counts without the pin, and without them the pin does.
+
+        Args:
+            node_id: The pinned node's id.
+            url: An `https` address of it.
+
+        Returns:
+            Path: The file; it may be absent, when nothing is pinned.
+        """
+        pin = cls.ca_path(node_id)
+        parts = urllib.parse.urlsplit(url)
+        door = (parts.port or DOOR_PORT) == DOOR_PORT and not NodePairing.is_overlay_name(
+            parts.hostname or ""
+        )
+        beside = pin.with_name(DOOR_CA if door else MACHINE_CA)
+        return beside if pin.is_file() and beside.is_file() else pin
+
+    @classmethod
     def fetch_ca(cls, address: str, port: str | int | None, node_id: str) -> bytes:
         """A node's CA at first contact (§6): `/ragon/v1/ca.pem`, then the handshake must chain to it.
 
@@ -268,17 +297,16 @@ class AccountsSecondary:
 
         With a pinned CA only the chain counts: the advertisement gives an address, while the
         node's certificate names only its DNS names, and the CA is that one node's alone (§6).
-        At the door, where the CA is the whole cluster's, the certificate has to name the primary
-        (`PrimaryDoor`).
+        Where the CA is the whole cluster's, the certificate has to name the primary, at either port
+        (`PrimaryConnection`).
         """
-        opener = None
-        if self.ca_file:
+        opener = context = None
+        if self.ca_file and self.node_id:
+            opener = PrimaryConnection.opener(self.node_id, self.ca_file)
+        elif self.ca_file:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             context.load_verify_locations(cafile=str(self.ca_file))
             context.check_hostname = False
-            if self.node_id:
-                pinned = self.ca_file.read_bytes()
-                opener = PrimaryConnection.opener(context, self.node_id, pinned)
         else:
             context = ssl.create_default_context()
         request = urllib.request.Request(url, data=body or None, headers=headers, method=method)

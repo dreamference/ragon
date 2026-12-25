@@ -72,6 +72,17 @@ esac
     def read_payload(self):
         return json.loads(self.payload.read_text())
 
+    def test_the_formula_brings_the_automations_runner_where_the_release_has_it(self):
+        command = ["bash", str(PUBLISHER), "--formula", VERSION, str(self.sums)]
+        runner = 'resource "ragon-automation-run-one" do'
+        before = subprocess.run(command, env=self.env, capture_output=True, text=True, check=True)
+        self.assertNotIn(runner, before.stdout)
+        with self.sums.open("a") as sums:
+            for target in TARGETS:
+                sums.write(f"{'a' * 64}  ragon-automation-run-one-{target}.gz\n")
+        after = subprocess.run(command, env=self.env, capture_output=True, text=True, check=True)
+        self.assertEqual(after.stdout.count(runner), len(TARGETS))
+
     def test_missing_token_skips_without_accessing_the_tap(self):
         del self.env["HOMEBREW_TAP_TOKEN"]
         self.sums.unlink()

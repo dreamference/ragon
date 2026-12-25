@@ -193,14 +193,12 @@ pub(crate) fn consult(
                     let mut builder = reqwest::Client::builder()
                         .no_proxy()
                         .redirect(reqwest::redirect::Policy::none())
-                        .use_rustls_tls()
-                        .tls_built_in_root_certs(false)
                         .https_only(ep.https);
-                    if ep.https {
-                        let ca = reqwest::Certificate::from_pem(ep.ca_pem.as_ref().ok_or(Error::Failed)?.as_bytes())
-                            .map_err(|_| Error::Failed)?;
-                        builder = builder.add_root_certificate(ca);
-                    }
+                    builder = if ep.https {
+                        builder.use_preconfigured_tls(crate::client::pinned(ep).map_err(|_| Error::Failed)?)
+                    } else {
+                        builder.use_rustls_tls().tls_built_in_root_certs(false)
+                    };
                     let client = builder.build().map_err(|_| Error::Failed)?;
                     let scheme = if ep.https { "https" } else { "http" };
                     let host = if ep.host.contains(':') {

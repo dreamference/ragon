@@ -1187,6 +1187,18 @@ fn exercise_foreign_owner(third_machine: bool) {
     assert!(calls.lock().unwrap().len() >= 6);
 }
 
+// Bug #2462.
+#[test]
+fn doctor_reads_a_requirements_switch_that_is_not_plain_true_as_off() {
+    let h = Harness::new();
+    for (value, enabled) in [("true", true), ("false", false), ("\"true\"", false), ("1", false), ("[true]", false)] {
+        std::fs::write(h.env.codex_home.join("requirements.toml"), format!("[features]\nin_app_local_automation = {value}\n")).unwrap();
+        let out = h.run(&["doctor", "--json"]);
+        let json: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(json["automations_enabled"], enabled, "value {value}: {}", out.stdout);
+    }
+}
+
 #[test]
 fn doctor_reports_tick_age_stale_never_invalid_requirements_and_memory() {
     let mut h = Harness::new();
@@ -1667,6 +1679,87 @@ fn an_https_primary_is_trusted_through_the_join_pin_alone() {
         .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
         .env("RAGON_AUTOMATIONS_API_URL", url);
     assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "tls-only-job");
+}
+
+/// The TLS of the machine `node` of a cluster that is or was its primary, at this machine's address.
+fn cluster_tls_config(ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, node: &str) -> rustls::ServerConfig {
+    tls_config_of(ca, "ragon-primary", vec![lan_ip().to_string(), format!("{node}.node.ragon.internal")])
+}
+
+/// The TLS of a machine with a certificate of that organization.
+fn tls_config_of(ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, organization: &str, names: Vec<String>) -> rustls::ServerConfig {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(names).unwrap();
+    params.distinguished_name.push(rcgen::DnType::OrganizationName, organization);
+    let cert = params.signed_by(&key, ca).unwrap();
+    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.der().clone()], key.serialize_der().try_into().unwrap())
+        .unwrap()
+}
+
+/// Tracker #2507: a certificate that no cluster signed passes under the authority a person wrote down for
+/// it, whatever organization it is of, with another primary signed in to.
+#[test]
+fn a_primary_with_a_certificate_of_ones_own_is_still_asked() {
+    let h = Harness::new();
+    let ca = fixture_ca();
+    std::fs::create_dir_all(h.env.codex_home.join("web")).unwrap();
+    std::fs::write(h.env.codex_home.join("web/primary-ca.pem"), ca.pem()).unwrap();
+    std::fs::write(h.env.codex_home.join("auth.json"), r#"{"version":2,"active":"primary-node","entries":{}}"#).unwrap();
+    let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+    let mut env = h.env.clone();
+    env.primary_api_url = Some(format!("https://{}", listener.local_addr().unwrap()));
+    env.api_cookie = Some("ragon_device=synthetic-fixture".into());
+    let _request = serve_tls_once(listener, tls_config_of(&ca, "Example", vec![lan_ip().to_string()]));
+    let reply = ApiClient::primary(&env).unwrap().unwrap().request("GET", "/api/automations", None).unwrap();
+    assert_eq!(reply.body["automations"][0]["id"], "tls-only-job");
+}
+
+/// Tracker #2507: a former primary still has a certificate with the cluster's names. It gets no cookie,
+/// neither over HTTPS nor over the plain HTTP that the address is configured with.
+#[test]
+fn a_former_primary_of_the_cluster_gets_no_cookie() {
+    let mut passed = Vec::new();
+    // Who is asked for: the one node joined, the one signed in to of two of its cluster, and that one
+    // again under the authority written down for the primary.
+    for case in ["joined", "signed in", "written down"] {
+        for scheme in ["https", "http"] {
+            let h = Harness::new();
+            let ca = fixture_ca();
+            let nodes = h.env.codex_home.join("nodes");
+            for node in ["primary-node", "former-node"].iter().take(if case == "joined" { 1 } else { 2 }) {
+                std::fs::create_dir_all(nodes.join(node)).unwrap();
+                std::fs::write(nodes.join(node).join("ca.pem"), ca.pem()).unwrap();
+            }
+            if case != "joined" {
+                std::fs::write(h.env.codex_home.join("auth.json"), r#"{"version":2,"active":"primary-node","entries":{}}"#).unwrap();
+            }
+            if case == "written down" {
+                std::fs::create_dir_all(h.env.codex_home.join("web")).unwrap();
+                std::fs::write(h.env.codex_home.join("web/primary-ca.pem"), ca.pem()).unwrap();
+            }
+            for node in ["primary-node", "former-node"] {
+                let _ = std::fs::remove_dir_all(h.env.codex_home.join("web/https-primaries"));
+                let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+                let addr = listener.local_addr().unwrap();
+                let _request = serve_tls_once(listener, cluster_tls_config(&ca, node));
+                let mut env = h.env.clone();
+                env.primary_api_url = Some(format!("{scheme}://{addr}"));
+                env.api_cookie = Some("ragon_device=synthetic-fixture".into());
+                let asked = ApiClient::primary(&env).and_then(|client| client.unwrap().request("GET", "/api/automations", None));
+                match asked {
+                    Ok(reply) if node == "primary-node" => assert_eq!(reply.body["automations"][0]["id"], "tls-only-job"),
+                    Ok(_) => passed.push(format!("{case}, {scheme}")),
+                    // Refused for who it is, and so not asked in plain HTTP either.
+                    Err(error) => assert!(node == "former-node" && error.contains("its certificate does not name node primary-node"), "{case}, {scheme}, {node}: {error}"),
+                }
+            }
+        }
+    }
+    assert!(passed.is_empty(), "a former primary passed for:\n{}", passed.join("\n"));
 }
 
 #[test]

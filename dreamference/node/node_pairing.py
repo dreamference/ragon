@@ -1241,7 +1241,11 @@ class NodePairing:
 
     @classmethod
     def _drop_unconfirmed(
-        cls, record: dict[str, Any], earlier: dict[str, Any] | None = None
+        cls,
+        record: dict[str, Any],
+        earlier: dict[str, Any] | None = None,
+        *,
+        keep_pin: bool = False,
     ) -> None:
         """Ends a pairing the node did not confirm: its own record goes, an earlier pairing's stays.
 
@@ -1256,6 +1260,7 @@ class NodePairing:
         Args:
             record: The attempt that failed.
             earlier: The record that was there before the key was authorised.
+            keep_pin: As in `_end_unauthorized`.
         """
         node_id = record["node"]
         kept = cls.stored(node_id)
@@ -1275,7 +1280,7 @@ class NodePairing:
             cls._check_same(record)
 
         try:
-            cls._drop_pairing(record, still_open)
+            cls._drop_pairing(record, still_open, keep_pin=keep_pin)
         except OSError as error:
             _say(f"⚠️  {error}")
 
@@ -1287,6 +1292,8 @@ class NodePairing:
         there: dict[str, Any] | None = None,
         login: tuple["FleetSession", str, str] | None = None,
         known_hosts: Path | None = None,
+        *,
+        keep_pin: bool = False,
     ) -> None:
         """Ends an attempt whose key the node may have: its record goes once that key is gone.
 
@@ -1299,6 +1306,7 @@ class NodePairing:
             there: The record with the address that the attempt used, when the login gave one.
             login: The open login of the attempt, its `ragon-admin` and the key it authorised.
             known_hosts: The private pin file of a push.
+            keep_pin: As in `_end_unauthorized`: the attempt takes back no pin that it did not add.
         """
         node_id = record["node"]
         own = cls.same_pairing(cls.stored(node_id), record)
@@ -1308,13 +1316,13 @@ class NodePairing:
                     cls._note_taken_back(record)
                 else:
                     cls._say_account_kept(record)
-            cls._drop_unconfirmed(record, earlier)
+            cls._drop_unconfirmed(record, earlier, keep_pin=keep_pin)
             return
         if not cls._key_taken_back(there or record, login, known_hosts):
             cls._say_kept(record)
             return
         cls._note_taken_back(record)
-        cls._drop_unconfirmed(record, earlier)
+        cls._drop_unconfirmed(record, earlier, keep_pin=keep_pin)
         if cls.stored(node_id) is None:
             _say("The node has given the key back; pairing removed.")
 
@@ -2224,6 +2232,8 @@ class NodePairing:
         cls._hold_pin(node)
         keep_empty = hosts.is_file() and not cls._pinned_host_keys(hosts, node)
         pins = sorted(cls._pinned_host_keys(probe, node))
+        # A pin that no record explains was there before; one of an unfinished push goes with it.
+        keep_pin = cls.stored(node) is None and bool(cls._pinned_host_keys(hosts, node))
         if not cls._append_host_keys(hosts, node, pins):
             return False
         authorized = False
@@ -2242,8 +2252,8 @@ class NodePairing:
                         "❌ SSH cleanup could not be confirmed on the secondary. Retry to reconcile it."
                     )
             elif kept is not None and kept.get(UNCONFIRMED) is True:
-                cls._end_unconfirmed(kept, None, record, login, probe)
-            if cls.stored(node) is None and not cls.removal_path(node).is_file():
+                cls._end_unconfirmed(kept, None, record, login, probe, keep_pin=keep_pin)
+            if not keep_pin and cls.stored(node) is None and not cls.removal_path(node).is_file():
                 cls._unpin_host_keys(hosts, node, keep_empty=keep_empty)
 
     @classmethod
@@ -2772,7 +2782,13 @@ class NodePairing:
         return ""
 
     @classmethod
-    def _drop_pairing(cls, record: dict[str, Any], check: Callable[[], None] | None = None) -> None:
+    def _drop_pairing(
+        cls,
+        record: dict[str, Any],
+        check: Callable[[], None] | None = None,
+        *,
+        keep_pin: bool = False,
+    ) -> None:
         """Ends the advisor stage set up with the node, then deletes the record and the host pin.
 
         All that only while the record is of this pairing. The record goes last, so what stops half
@@ -2782,6 +2798,7 @@ class NodePairing:
             record: The node's record.
             check: Raises OSError when nothing may be deleted; by default when the node was paired
                 again.
+            keep_pin: As in `_end_unauthorized`.
         """
         node_id = record["node"]
         with (
@@ -2789,7 +2806,8 @@ class NodePairing:
             cls.stage_ended(record, check or (lambda: cls._check_same(record))),
         ):
             (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
-            cls._drop_host_pin(known_hosts, node_id)
+            if not keep_pin:
+                cls._drop_host_pin(known_hosts, node_id)
             cls.record_path(node_id).unlink(missing_ok=True)
 
     @classmethod

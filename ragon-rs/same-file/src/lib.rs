@@ -72,6 +72,13 @@ fn write_failed(path: &PathUri, why: impl std::fmt::Display) -> anyhow::Error {
     anyhow::anyhow!("Failed to write file {path}: {why}")
 }
 
+/// The same for a write that failed: with its cause, which also says when a file is damaged and where
+/// its old text is (`ragon-rs/whole-write`).
+pub fn failed_write(path: &PathUri, error: io::Error) -> anyhow::Error {
+    let shown = write_failed(path, &error).to_string();
+    anyhow::Error::from(error).context(shown)
+}
+
 /// Compares the two ends of a move before anything is written; an error refuses the move.
 pub async fn compare(
     source: &PathUri,

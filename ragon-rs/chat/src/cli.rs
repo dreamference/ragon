@@ -2955,8 +2955,28 @@ approval_timeout_s = 81
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
-    #[tokio::test]
-    async fn the_group_commands_run_through_the_audited_store_on_the_primary() {
+    /// `allow` asks for a typed yes when stdin is a terminal, so the commands run in a child of
+    /// this test binary with stdin closed: the test never reads the console.
+    #[test]
+    fn the_group_commands_run_through_the_audited_store_on_the_primary() {
+        const CHILD: &str = "RAGON_CHAT_TEST_STDIN_CLOSED";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(!stdin_is_terminal());
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(group_commands());
+            return;
+        }
+        let test = std::thread::current().name().unwrap().to_string();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let (out, err) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && out.contains("1 passed"), "{out}\n{err}");
+    }
+
+    async fn group_commands() {
         let scratch = std::env::temp_dir().join(format!("ragon-chat-group-cli-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
         let env = Environment { codex_home: scratch.join("codex-home"), home: scratch.join("home"), ragon: PathBuf::from("/nonexistent/ragon"), accounts: None };

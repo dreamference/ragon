@@ -296,8 +296,12 @@ describe("desktop automations bridge", () => {
     }
   });
 
-  // Tracker #1296: `ragon web` starts its scheduler on Linux only, and nothing else on a Mac or on Windows runs one.
-  describe.each(["darwin", "win32"] as const)("where nothing runs a schedule (%s)", (platform) => {
+  // Trackers #1296 and #1350: a Mac and a PC without a scheduler that runs, and a system without one.
+  describe.each([
+    ["darwin", /Nothing on this Mac runs.*ragon web start/],
+    ["win32", /Nothing on this PC runs.*ragon web start.*sandbox/],
+    ["freebsd", /run on Linux, macOS and Windows only/],
+  ] as const)("where nothing runs a schedule (%s)", (platform, why) => {
     const DAILY = { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
     const on = async <T>(run: () => Promise<T>): Promise<T> => {
       const real = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -309,11 +313,25 @@ describe("desktop automations bridge", () => {
       }
     };
 
+    it("refuses it still when the last tick is old or cannot be read", async () => {
+      const { home, codexHome, cleanup } = tempHome();
+      const sidecars = path.join(codexHome, "ragon-automations");
+      fs.mkdirSync(sidecars, { recursive: true });
+      try {
+        for (const state of [JSON.stringify({ last_tick_ms: Date.now() - 600_000 }), JSON.stringify({ last_tick_ms: null }), "[]", "{"]) {
+          fs.writeFileSync(path.join(sidecars, "scheduler.json"), state);
+          await expect(on(() => automationsRequest(codexHome, home, "POST", "/api/automations", DAILY))).rejects.toThrow(why);
+        }
+      } finally {
+        cleanup();
+      }
+    });
+
     it("refuses a new automation and writes nothing", async () => {
       const { home, codexHome, cleanup } = tempHome();
       try {
         for (const status of ["ACTIVE", "PAUSED"]) {
-          await expect(on(() => automationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, status }))).rejects.toThrow(/run on Linux only/);
+          await expect(on(() => automationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, status }))).rejects.toThrow(why);
         }
         expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
       } finally {
@@ -330,10 +348,10 @@ describe("desktop automations bridge", () => {
         localAutomationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, id: "daily" });
         expect(await ask("PATCH", "daily", { name: "Renamed", status: "ACTIVE" })).toMatchObject({ automation: { file: { name: "Renamed" } }, not_run_here: expect.any(String) });
         await ask("PATCH", "daily", { status: "PAUSED" });
-        await expect(ask("PATCH", "daily", { status: "ACTIVE" })).rejects.toThrow(/not resumed.*run on Linux only/);
+        await expect(ask("PATCH", "daily", { status: "ACTIVE" })).rejects.toThrow(why);
         expect(status()).toBe("PAUSED");
-        await expect(ask("POST", "daily/run", {})).rejects.toThrow(/run on Linux only/);
-        await expect(ask("GET", "runs")).rejects.toThrow(/run on Linux only/);
+        await expect(ask("POST", "daily/run", {})).rejects.toThrow(why);
+        await expect(ask("GET", "runs")).rejects.toThrow(why);
         await ask("DELETE", "daily");
         expect(status()).toBeUndefined();
       } finally {
@@ -347,12 +365,55 @@ describe("desktop automations bridge", () => {
         localAutomationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, id: "daily" });
         expect(await on(() => automationsRequest(codexHome, home, "GET", "/api/automations"))).toMatchObject({
           automations: [{ id: "daily", file: { name: "Daily" } }],
-          not_run_here: expect.stringContaining("run on Linux only"),
+          not_run_here: expect.stringMatching(why),
         });
       } finally {
         cleanup();
       }
     });
+  });
+
+  it.each(["darwin", "win32"] as const)("saves where the scheduler of `ragon web` ticks (%s)", async (platform) => {
+    const { home, codexHome, cleanup } = tempHome();
+    const daily = { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
+    fs.mkdirSync(path.join(codexHome, "ragon-automations"), { recursive: true });
+    fs.writeFileSync(path.join(codexHome, "ragon-automations", "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now() - 30_000, next_due_ms: {} }));
+    const ask = (method: string, on: NodeJS.Platform) => automationsRequest(codexHome, home, method, "/api/automations", method === "POST" ? daily : undefined, undefined, on);
+    try {
+      await expect(ask("POST", "freebsd")).rejects.toThrow(/run on Linux, macOS and Windows only/);
+      expect(await ask("POST", platform)).not.toHaveProperty("not_run_here");
+      const listed = await ask("GET", platform);
+      expect(listed).toMatchObject({ automations: [{ file: { name: "Daily" } }] });
+      expect(listed).not.toHaveProperty("not_run_here");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.skipIf(!hasOpenSsl)("saves nothing itself when `ragon web` on Windows says that nothing runs it", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const why = "Nothing on this PC runs scheduled automations now.";
+    // The scheduler ran a moment ago, so the app's own store would take the automation.
+    fs.mkdirSync(path.join(codexHome, "ragon-automations"), { recursive: true });
+    fs.writeFileSync(path.join(codexHome, "ragon-automations", "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now(), next_due_ms: {} }));
+    const ask = (method: string, route: string, body?: unknown) => automationsRequest(codexHome, home, method, `/api/automations${route}`, body, undefined, "win32");
+    try {
+      const web = await signedInWeb(codexHome, (req) =>
+        req.method === "GET" ? { status: 200, body: { automations: [], not_run_here: why } } : { status: 409, body: { error: `The automation was not saved. ${why}` } },
+      );
+      try {
+        await expect(ask("POST", "", { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] })).rejects.toThrow(why);
+        await expect(ask("PATCH", "/daily", { status: "ACTIVE" })).rejects.toThrow(why);
+        expect(await ask("GET", "")).toMatchObject({ automations: [], not_run_here: why });
+        expect(web.seen).toHaveLength(3);
+        expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      } finally {
+        closeLocalWebSession();
+        await web.close();
+      }
+    } finally {
+      cleanup();
+    }
   });
 
   it.skipIf(!hasOpenSsl)("never answers a run's action from the local store", async () => {

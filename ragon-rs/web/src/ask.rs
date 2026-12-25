@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::policy::PromptSource;
+use ragon_automations_sched::host::known_program_data;
 
 /// Whether a thread id is safe as a file name here.
 pub fn valid_thread_id(id: &str) -> bool {
@@ -173,61 +174,13 @@ fn automations_enabled_in(paths: &[PathBuf]) -> bool {
             .get("features")
             .or_else(|| parsed.get("feature_requirements"))
             .and_then(|features| features.get("in_app_local_automation"))
-            .and_then(toml::Value::as_bool)
-            == Some(false);
+            // Present but not `true` (a string, a number) is off, never absent.
+            .is_some_and(|value| value.as_bool() != Some(true));
         if disabled {
             return false;
         }
     }
     true
-}
-
-/// The machine's ProgramData folder from the system's known-folder API, never from the process
-/// environment (`ProgramData` there is the caller's to set, and the machine's requirements are an
-/// administrator's policy). `None` off Windows or when the API fails (the caller falls back to
-/// `C:\ProgramData`).
-#[cfg(windows)]
-fn known_program_data() -> Option<PathBuf> {
-    use std::ffi::{c_void, OsString};
-    use std::os::windows::ffi::OsStringExt;
-
-    #[repr(C)]
-    struct Guid(u32, u16, u16, [u8; 8]);
-    // FOLDERID_ProgramData {62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}
-    static FOLDERID_PROGRAM_DATA: Guid = Guid(0x62AB5D82, 0xFDC1, 0x4DC3, [0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97]);
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn SHGetKnownFolderPath(rfid: *const Guid, flags: u32, token: *mut c_void, path: *mut *mut u16) -> i32;
-    }
-    #[link(name = "ole32")]
-    unsafe extern "system" {
-        fn CoTaskMemFree(pv: *mut c_void);
-    }
-    let mut path = std::ptr::null_mut::<u16>();
-    // SAFETY: `path` is a valid out pointer; on success the API returns a NUL-terminated UTF-16
-    // string that is freed with CoTaskMemFree (also when the call failed but returned memory).
-    unsafe {
-        let result = SHGetKnownFolderPath(&FOLDERID_PROGRAM_DATA, 0, std::ptr::null_mut(), &mut path);
-        if path.is_null() {
-            return None;
-        }
-        let directory = if result == 0 {
-            let mut len = 0;
-            while *path.add(len) != 0 {
-                len += 1;
-            }
-            Some(PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len))))
-        } else {
-            None
-        };
-        CoTaskMemFree(path.cast());
-        directory
-    }
-}
-
-#[cfg(not(windows))]
-fn known_program_data() -> Option<PathBuf> {
-    None
 }
 
 /// Whether `in_app_local_automation` is enabled by requirements (AUTOMATIONS §1.1 row 2).
@@ -623,6 +576,17 @@ if [ "$5" = large ]; then head -c 17000 /dev/zero; else echo '{"results":[]}'; f
         assert!(!configured_automations_enabled(&home));
         std::fs::write(home.join("requirements.toml"), "[features]\nin_app_local_automation = true\n").unwrap();
         assert!(configured_automations_enabled(&home));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // Bug #2462.
+    #[test]
+    fn a_requirements_switch_that_is_not_plain_true_turns_the_gate_off() {
+        let home = scratch("requirements-values");
+        for (value, enabled) in [("true", true), ("false", false), ("\"true\"", false), ("1", false), ("[true]", false)] {
+            std::fs::write(home.join("requirements.toml"), format!("[features]\nin_app_local_automation = {value}\n")).unwrap();
+            assert_eq!(configured_automations_enabled(&home), enabled, "value {value}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

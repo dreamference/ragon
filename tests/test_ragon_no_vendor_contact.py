@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,6 +24,7 @@ import pytest
 
 from dreamference.audit.egress_audit import PASS, TRACED_SYSCALLS, TUI, EgressAudit
 from dreamference.audit.strace_parser import StraceParser
+from dreamference.audit.tui_session import TuiSession
 
 BINARY = os.environ.get("RAGON_E2E_RAGON", "")
 REQUIRED = os.environ.get("RAGON_REQUIRE_BUILT") == "1"
@@ -82,9 +84,37 @@ def node():
     server.server_close()
 
 
+# macOS has no strace. There the program runs inside the system sandbox: a connection to anything but
+# the listed loopback ports, or a read of anything in the planted vendor folder, is refused and ends the
+# program at once (#2506, #2747). Port 9, where the launcher sends the upstream backend's URL, is never
+# listed. The folder itself may be looked at: the built client does, and opens nothing in it. The
+# sandbox compares real paths, and macOS's temporary folder is behind a link.
+def sandboxed(command: list[str], ports, codex_home: Path) -> list[str]:
+    """`command` under the macOS sandbox that opens `ports` on loopback and shuts what is in `codex_home`."""
+    opened = "".join(
+        f'(allow network-outbound (remote ip "localhost:{port}"))' for port in sorted(ports)
+    )
+    vendor = os.path.realpath(codex_home)
+    profile = (
+        "(version 1)(allow default)"
+        "(deny network-outbound (with send-signal SIGKILL))"
+        f"{opened}"
+        f'(deny file-read* (require-all (subpath "{vendor}") (require-not (literal "{vendor}"))) '
+        "(with send-signal SIGKILL))"
+    )
+    return ["sandbox-exec", "-p", profile, *command]
+
+
+def on_mac(platform: str | None = None) -> bool:
+    return (platform or sys.platform) == "darwin"
+
+
 def require_tools() -> None:
     assert Path(BINARY).is_file(), f"RAGON_E2E_RAGON is not a built ragon: {BINARY!r}"
-    assert shutil.which("strace"), "strace is required"
+    if on_mac():
+        assert shutil.which("sandbox-exec"), "sandbox-exec is required on macOS"
+    else:
+        assert shutil.which("strace"), "strace is required"
 
 
 def vendor_home(home: Path) -> Path:
@@ -99,13 +129,31 @@ def vendor_home(home: Path) -> Path:
 def test_exec_opens_no_vendor_sign_in_and_contacts_no_vendor(node, tmp_path):
     require_tools()
     home = tmp_path / "home"
-    vendor_home(home)
+    codex = vendor_home(home)
     repo, _, env = EgressAudit.prepare_session(str(tmp_path / "work"), node)
     # As a user starts it: no CODEX_HOME, so the program picks its own home under HOME.
     env.pop("CODEX_HOME")
     env["HOME"] = str(home)
     trace_path = tmp_path / "trace.txt"
     reply = tmp_path / "reply.txt"
+    if on_mac():
+        done = subprocess.run(
+            sandboxed(
+                [BINARY, "exec", "--skip-git-repo-check", "-o", str(reply), "say hi"],
+                EgressAudit.allowed_ports(node),
+                codex,
+            ),
+            cwd=repo,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+        # A refused connection kills the program (returncode -9): no reply, so no pass.
+        assert done.returncode == 0, (done.returncode, done.stderr[-2000:])
+        assert reply.read_text() == "hi"
+        return
     syscalls = f"{TRACED_SYSCALLS},openat"
     done = subprocess.run(
         [
@@ -134,8 +182,36 @@ def test_exec_opens_no_vendor_sign_in_and_contacts_no_vendor(node, tmp_path):
     assert not reads, reads[:5]
 
 
+# Writes how the program ended to the file in $0: a kill after the reply would otherwise look like a quit.
+RECORD_EXIT = '"$@"; echo $? > "$0"'
+
+
+def mac_tui_session(node: str, work_dir: Path, prompt: str) -> tuple[dict, str]:
+    """The terminal interface in the sandbox: what `TuiSession` saw, and the exit status ("" if unknown)."""
+    home = work_dir / "vendor-home"
+    codex = vendor_home(home)
+    repo, state, env = EgressAudit.prepare_session(str(work_dir / "work"), node)
+    env["HOME"] = str(home)
+    TuiSession.trust(state, repo)
+    status = work_dir / "status"
+    command = sandboxed([BINARY], EgressAudit.allowed_ports(node, TUI), codex)
+    outcome = TuiSession.run(
+        ["/bin/sh", "-c", RECORD_EXIT, str(status), *command], repo, env, state, prompt, 120
+    )
+    return outcome, status.read_text().strip() if status.exists() else ""
+
+
 def test_the_terminal_interface_contacts_no_vendor(node, tmp_path):
     require_tools()
+    if on_mac():
+        outcome, status = mac_tui_session(node, tmp_path, "say hi")
+        # A refused connection or read kills the program: status 137, or no reply.
+        assert (outcome["replied"], outcome["stage"], status) == (True, "quit", "0"), (
+            status,
+            outcome["stage"],
+            outcome["screen"][-2000:],
+        )
+        return
     trace, replied, _ = EgressAudit.trace_session(
         BINARY, node, "say hi", str(tmp_path / "work"), session=TUI
     )

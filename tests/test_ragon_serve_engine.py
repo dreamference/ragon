@@ -130,7 +130,7 @@ def test_ragon_serve_runs_inside_the_same_guarded_container_with_the_nights_flag
     shared = [
         a
         for a in sglang_prefix
-        if not a.startswith(("HF_HUB_OFFLINE", "TORCHINDUCTOR", "HF_TOKEN"))
+        if not a.startswith(("HF_HUB_OFFLINE", "TORCHINDUCTOR", "HF_TOKEN", "SGLANG_"))
     ]
     assert all(a in prefix for a in shared if not a.endswith(":ro") and "sglang-patches" not in a)
     assert prefix[:2] == ["docker", "run"] and flag(prefix, "--name") == "dreamference-vllm-8000"
@@ -320,6 +320,9 @@ def test_the_drift_check_reads_a_flag_given_as_one_token_with_its_value():
 
 def _stub_start(monkeypatch, mgr, calls):
     """Stubs every step of start_server that would touch the machine."""
+    from dreamference.node.node_job import NodeJob
+
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
     monkeypatch.setattr(mgr, "is_docker_available", lambda: True)
     monkeypatch.setattr(
         mgr, "ensure_docker_image", lambda image: calls.setdefault("image", image) and True

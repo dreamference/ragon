@@ -36,7 +36,8 @@ const MAX_BUFFER = 4 << 20;
 export async function requireDeskWork(configHome: string | null): Promise<void> {
   const enabled = configHome
     ? await userFs.readText(path.join(configHome, "config.toml")).then((text) => {
-        const features = parse(text).features;
+        // Editors on Windows may put a byte order mark first; the engine reads past it.
+        const features = parse(text.replace(/^\uFEFF/, "")).features;
         return typeof features === "object" && features !== null && "desk_work" in features && features.desk_work === true;
       }).catch(() => false)
     : false;

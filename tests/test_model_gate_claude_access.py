@@ -604,6 +604,18 @@ asyncio.run(run())
     assert Usage.read(tmp_path / "runtime" / model_gate_key_usage.FILE)[Usage.day()]
 
 
+def test_a_tap_that_ends_after_the_loop_stopped_is_counted_without_an_error(tmp_path):
+    """#2326: a connection that is closed as the process ends has no event loop left."""
+    (tmp_path / "runtime").mkdir()
+
+    async def made():
+        return ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+
+    gate = asyncio.run(made())
+    gate.end_tap({"key": "a" * 32, "requests": 1, "usage": None})
+    assert Usage.read(tmp_path / "runtime" / model_gate_key_usage.FILE)[Usage.day()]
+
+
 def test_what_is_not_a_count_is_not_read(tmp_path):
     path = tmp_path / "usage.json"
     good = dict.fromkeys(model_gate_key_usage.COUNTS, 1)

@@ -166,6 +166,15 @@ PROGRAM_SOURCE = ("codex-patches", "contracts", "desktop", "dreamference", "rago
 PROGRAM = hashlib.sha256(b"program").hexdigest()
 
 
+@pytest.fixture(autouse=True)
+def _no_release_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bug #2416: the builder puts RAGON_VERSION into the build key; the workflow's step runs without it.
+
+    A shell that sets it (a release build host) made the program key of a test differ from the one the step computes.
+    """
+    monkeypatch.delenv("RAGON_VERSION", raising=False)
+
+
 @functools.cache
 def program_key() -> str:
     """The build key of the program of this checkout."""

@@ -152,6 +152,24 @@ It reads images, holds a 262K-token context (a fact planted in the middle of a 1
 found), and while serving leaves about 38 GB of memory free, so several agents can work at once:
 four `ragon` tasks in parallel finished in 23 seconds.
 
+!!! warning "A conversation that fills the context can change another one's answer"
+    This is a fault in SGLang v0.5.21 that Ragon does not repair. When one conversation reaches the context
+    limit while others are running, SGLang can overwrite a few tokens of another conversation's memory, and
+    that conversation's text can come out wrong, without an error. To avoid it, keep to one conversation at a time
+    on SGLang when one may reach the limit, or use the default `ragon-serve`.
+
+    `ragon-admin main-model inspect` shows a line `KV Pool Leak` after SGLang has lost tokens this way. The
+    server keeps running. No such line does not prove that no text was changed.
+
+**After an update**, a server that already runs on SGLang keeps its old settings, and with those it can still
+stop for about ten minutes when a conversation fills the context. Start it again once:
+
+```bash
+ragon-admin server stop && ragon-admin server start --engine sglang
+```
+
+Until then `ragon-admin main-model inspect` says under `Recipe Match` that settings differ from the recipe.
+
 Server settings it runs with when you choose it (from the registry):
 
 | Setting | Value |

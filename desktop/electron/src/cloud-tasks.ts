@@ -20,7 +20,7 @@ import type {
   CloudTaskSnapshot,
   CloudTaskStatus,
 } from "../../shared/cloud-tasks";
-import { pinnedCaFrom } from "./admin-connection";
+import { gateCaFrom } from "./admin-connection";
 import { remoteSessionsEnabled } from "./bridge";
 import { pinnedHttps, type AdminReply, type AdminRequest, type AdminTransport } from "./admin-forward";
 
@@ -185,8 +185,8 @@ function resolvePinnedCa(
 ): string | null {
   const explicit = env[CA_ENV]?.trim();
   if (explicit) return readPemFile(explicit);
-  if (activeNodeId) {
-    const pinned = pinnedCaFrom(codexHome, activeNodeId);
+  if (codexHome && activeNodeId) {
+    const pinned = gateCaFrom(codexHome, activeNodeId, baseUrl);
     if (pinned) return pinned;
   }
   if (isLoopbackHost(baseUrl.hostname) && localHome) {
@@ -286,10 +286,11 @@ async function requestCloudJson(
     const ca = resolvePinnedCa(codexHome, localHome, baseUrl, auth.activeNodeId, env);
     if (!ca) throw new Error(MISSING_PIN_MESSAGE);
     const transport = options.httpsTransport ?? pinnedHttps;
-    reply = await transport({ method, url: fullUrl, ca, headers, body, maxBytes: CLOUD_REPLY_MAX });
+    const node = auth.activeNodeId, operatorCa = !!env[CA_ENV]?.trim();
+    reply = await transport({ method, url: fullUrl, ca, node, operatorCa, headers, body, maxBytes: CLOUD_REPLY_MAX });
   } else {
     const transport = options.httpTransport ?? loopbackHttp;
-    reply = await transport({ method, url: fullUrl, ca: "", headers, body, maxBytes: CLOUD_REPLY_MAX });
+    reply = await transport({ method, url: fullUrl, ca: "", node: null, headers, body, maxBytes: CLOUD_REPLY_MAX });
   }
 
   let data: unknown = null;

@@ -30,6 +30,8 @@ struct Fake {
     left: Vec<String>,
     disabled: bool,
     pool: Option<usize>,
+    /// The server is up, but its pool may not be asked.
+    may_not_ask: bool,
     /// People's sessions open on the node (AU-3).
     people: usize,
 }
@@ -46,7 +48,7 @@ impl Fake {
         }
     }
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), people: 0 }
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, room: Ok(true), asked: Vec::new(), left: Vec::new(), disabled: false, pool: Some(3), may_not_ask: false, people: 0 }
     }
 }
 
@@ -64,6 +66,9 @@ impl Machine for Fake {
         self.benchmark.clone()
     }
     fn session_pool(&self) -> SessionPool {
+        if self.may_not_ask {
+            return SessionPool::MayNotAsk;
+        }
         self.pool.map_or(SessionPool::Unanswered, SessionPool::Known)
     }
     fn model_up(&self) -> bool {
@@ -1319,13 +1324,104 @@ fn a_run_held_by_the_gate_for_hours_is_not_skipped_and_runs_once_after_it_opens(
     assert_eq!(rig.machine.started.len(), 1, "runs after the gate opens");
 }
 
+/// The reason of a "run now" that a benchmark refused.
+const MANUAL_REFUSED: &str = "benchmark running: run now refused";
+
 #[test]
-fn a_manual_run_ignores_the_gate_wait_note() {
+fn run_now_during_a_benchmark_is_refused_and_never_caught_up() {
     let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
     rig.machine.benchmark = Some("a SWE-bench run".to_string());
     rig.control.request_run("watch", "run-manual-1");
+    rig.tick(T0 + 20 * MIN);
+    assert!(rig.machine.started.is_empty(), "a run started while a benchmark held the GPU");
+    let refused = rig.store.find_run("run-manual-1").unwrap();
+    assert_eq!((refused.state, refused.skip_reason.as_deref()), (RunState::Skipped, Some(MANUAL_REFUSED)));
+    rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 30 * MIN);
+    assert!(rig.machine.started.is_empty(), "the refused run started after the benchmark");
+}
+
+/// One tick with the clock a year ahead (a dead clock battery, a bad time server), then the right time.
+#[test]
+fn a_clock_that_was_ahead_and_is_corrected_does_not_stop_the_schedule() {
+    for days_ahead in [3, 400] {
+        let mut rig = rig(HOURLY);
+        rig.tick(T0 + 10 * MIN);
+        rig.tick(T0 + days_ahead * 24 * HOUR);
+        let before = rig.machine.started.len();
+        let right = T0 + 2 * 24 * HOUR;
+        let mut errors = Vec::new();
+        for hour in 1..=6 {
+            rig.machine.running = 0;
+            errors.extend(rig.tick(right + hour * HOUR + MIN).errors);
+        }
+        assert_eq!(rig.machine.started.len() - before, 5, "one run for each hour after the correction: {errors:?}");
+        assert!(errors.iter().any(|text| text.contains("clock went back")), "{errors:?}");
+        // The right time is what the next start of the scheduler goes on from.
+        rig.scheduler = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+        rig.machine.running = 0;
+        rig.tick(right + 7 * HOUR + MIN);
+        assert_eq!(rig.machine.started.len() - before, 6, "{days_ahead} days ahead");
+    }
+}
+
+#[test]
+fn a_damaged_scheduler_file_is_reported_and_the_time_off_is_still_seen() {
+    let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);
-    assert_eq!(rig.machine.started, vec!["run-manual-1".to_string()]);
+    rig.tick(T0 + HOUR + MIN);
+    std::fs::write(rig.store.scheduler_state_path(), b"{ not json").unwrap();
+    let mut again = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    let mut machine = Fake::new();
+    let report = again.tick(&mut machine, &rig.control, T0 + 5 * HOUR + 30 * MIN).unwrap();
+    assert!(report.errors.iter().any(|text| text.contains("scheduler.json")), "{:?}", report.errors);
+    assert_eq!((report.missed, machine.started.len()), (3, 1), "02:00-04:00 are missed, 05:00 is caught up");
+}
+
+#[test]
+fn a_month_off_writes_a_bounded_number_of_records() {
+    let mut rig = rig("RRULE:FREQ=MINUTELY;INTERVAL=1");
+    rig.tick(T0 + MIN / 2);
+    let report = rig.tick(T0 + 30 * 24 * HOUR);
+    assert_eq!(report.missed + 1, 30 * 24 * 60, "every time is accounted for");
+    let records = rig.records();
+    assert_eq!(records.len(), 100 + 2, "100 missed, one for all before them, one run");
+    let earlier: Vec<_> = records.iter().filter_map(|record| record.error.as_deref()).collect();
+    assert_eq!(earlier, ["43099 earlier times missed"]);
+}
+
+/// A "run now" the API has accepted under an id always leaves a record under it.
+#[test]
+fn a_run_now_that_can_no_longer_run_leaves_a_record() {
+    let foreign = Sidecar { node: Some("box-b".into()), ..Sidecar::default() };
+    let mut other = rig_with(AutomationKind::Cron, HOURLY, "UTC", Some(foreign));
+    other.control.request_run("watch", "manual-foreign");
+    other.tick(T0 + 10 * MIN);
+    assert!(other.machine.started.is_empty());
+    let run = other.store.find_run("manual-foreign").expect("a record of the run");
+    assert_eq!((run.state, run.skip_reason.as_deref()), (RunState::Skipped, Some("this automation runs on another machine")));
+
+    let mut broken = rig(HOURLY);
+    broken.control.request_run("watch", "manual-broken");
+    let path = broken.store.automation_toml_path("watch");
+    let text = std::fs::read_to_string(&path).unwrap().replace(HOURLY, "RRULE:nonsense");
+    std::fs::write(path, text).unwrap();
+    broken.tick(T0 + 10 * MIN);
+    let run = broken.store.find_run("manual-broken").expect("a record of the run");
+    assert!(run.skip_reason.as_deref().is_some_and(|reason| reason.starts_with("invalid file")), "{:?}", run.skip_reason);
+}
+
+/// ... and one whose automation is gone does not cost the runs queued beside it.
+#[test]
+fn a_run_now_of_a_deleted_automation_is_reported_and_the_others_go_on() {
+    let mut rig = rig(HOURLY);
+    rig.control.request_run("never-there", "manual-gone");
+    rig.control.request_run("watch", "manual-ok");
+    let report = rig.tick(T0 + 10 * MIN);
+    assert_eq!(rig.machine.started, ["manual-ok"]);
+    assert!(report.errors.iter().any(|text| text.contains("never-there")) || rig.store.find_run("manual-gone").is_ok(), "{:?}", report.errors);
 }
 
 #[test]
@@ -1541,6 +1637,71 @@ fn an_engine_that_never_reports_a_pool_runs_under_max_parallel() {
     }
 }
 
+/// Tracker #2514: an external server has no Ragon pool to tell, which is not a Ragon that did not answer.
+#[cfg(unix)]
+#[test]
+fn an_external_server_without_a_pool_runs_under_max_parallel() {
+    let ok = r#"{"status":"ok"}"#;
+    let unsupported = r#"{"error":{"code":501,"message":"This server does not support metrics endpoint."}}"#;
+    let unexpected = r#"{"error":"Unexpected endpoint or method. (GET /health)"}"#;
+    let series = "# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing 0\n";
+    let mut waiting = Vec::new();
+    for (engine, health, metrics) in [
+        ("no /health (Ollama)", (404, "404 page not found"), (404, "404 page not found")),
+        ("llama.cpp without --metrics", (200, ok), (501, unsupported)),
+        ("status ok and no /metrics", (200, ok), (404, "{}")),
+        ("llama.cpp with --metrics", (200, ok), (200, series)),
+        ("llama.cpp behind a proxy that says ok", (200, "ok"), (200, series)),
+        ("a 200 for every unknown route (LM Studio)", (200, unexpected), (200, unexpected)),
+    ] {
+        for max_parallel in [1, 2] {
+            let server = ModelStandIn::new(Some(health), Some(metrics));
+            let mut rig = three_due(max_parallel);
+            let mut machine = server.machine(rig._dir.path());
+            rig.scheduler.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+            let tick = rig.scheduler.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+            if tick.started.len() != max_parallel {
+                waiting.push(format!("{engine}, max_parallel = {max_parallel}: {} started", tick.started.len()));
+            }
+        }
+    }
+    assert!(waiting.is_empty(), "{waiting:#?}");
+}
+
+/// Tracker #2471: the server counts as up, and only a run's own `ragon` has the token it wants.
+#[cfg(unix)]
+#[test]
+fn a_gate_that_wants_a_token_before_it_tells_its_sessions_leaves_max_parallel_as_the_limit() {
+    let refused = Some((401, "{\"error\":{\"message\":\"Sign in\"}}"));
+    for health in [refused, Some((403, "")), Some((200, "ok")), Some((200, ""))] {
+        for max_parallel in [1, 2] {
+            let server = ModelStandIn::new(health, refused);
+            let mut rig = three_due(max_parallel);
+            let mut machine = server.machine(rig._dir.path());
+            rig.scheduler.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+            let tick = rig.scheduler.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+            assert_eq!(tick.started.len(), max_parallel, "health {health:?}, max_parallel = {max_parallel}");
+        }
+    }
+}
+
+/// Tracker #2471: a heartbeat never waits, so each one was skipped.
+#[test]
+fn a_heartbeat_runs_when_the_pool_may_not_be_asked_and_max_parallel_is_still_the_limit() {
+    let mut rig = rig_with(AutomationKind::Heartbeat, HOURLY, "UTC", None);
+    rig.machine.may_not_ask = true;
+    rig.tick(T0 + 10 * MIN);
+    let tick = rig.tick(T0 + HOUR + 10_000);
+    assert_eq!((tick.started.len(), tick.skipped.len()), (1, 0), "{tick:?}");
+
+    let mut busy = self::rig(HOURLY);
+    busy.machine.may_not_ask = true;
+    busy.machine.running = 1;
+    busy.tick(T0 + 10 * MIN);
+    assert!(busy.tick(T0 + HOUR + 10_000).started.is_empty(), "max_parallel is one");
+    assert_eq!(busy.tick(T0 + HOUR + 40 * MIN).skipped[0].1, "node busy");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_ragon_serve_that_does_not_answer_just_now_holds_the_runs_and_the_inbox_says_why() {
@@ -1549,6 +1710,8 @@ fn a_ragon_serve_that_does_not_answer_just_now_holds_the_runs_and_the_inbox_says
         ("ok", None),
         ("ok", Some((503, "busy"))),
         ("ok", Some((404, "not found"))),
+        ("ok", Some((501, ""))),
+        ("ok", Some((200, "llamacpp:requests_processing 0\nragon:batch 4\n"))),
         ("ok", Some((200, ""))),
         ("ok", Some((200, "sglang:num_running_reqs 0\nragon:batch 4\n"))),
         ("", None),

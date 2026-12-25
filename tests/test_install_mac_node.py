@@ -158,9 +158,10 @@ def engine_tarball(members=None):
     return buffer.getvalue()
 
 
-def mac_release(engine=True, listed=True, tarball=None, corrupt=False, launcher=None):
+def mac_release(engine=True, listed=True, tarball=None, corrupt=False, launcher=None, also=()):
     """A signed release for the Mac: binaries, a fit check that says client only, the engine."""
-    assets = binaries(signed=False, target=MAC_TARGET, launcher=launcher)
+    names = ("ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", *also)
+    assets = binaries(names=names, signed=False, target=MAC_TARGET, launcher=launcher)
     assets["fit.sh"] = (
         b"""echo '{"schema":1,"tier":"client","chip":"Fixture","memory_gb":48,"disk_short_gb":0}'\n"""
     )
@@ -488,17 +489,20 @@ def test_below_48_gb_an_older_mac_is_a_client_for_both(tmp_path, release_server,
 def test_a_small_m5_hears_the_same_from_the_fit_check_and_the_installer(
     tmp_path, release_server, chip, gb
 ):
-    """Below 48 GB both say: counted as a client, installable by hand (tracker #1422)."""
+    """From 32 GB to below 48 GB both say: counted as a client, installable by hand (#1422, #2357).
+
+    Below 32 GB the model does not fit, so neither offers it; the installer only warns.
+    """
     result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB=str(gb))
     assert result.returncode == 0, result.stdout + result.stderr
     fit = fit_check(tmp_path, f"Apple {chip}", gb)
     text = fit_check_text(tmp_path)
     small = gb < 48
     assert (fit["tier"] == "client") == small
-    assert (installer_constant("MAC_CLIENT_NOTE") in result.stdout) == small
-    # Under 16 GB, the smallest size the fit check names, it does not offer the install by hand.
+    by_hand = 32 <= gb < 48
+    assert (installer_constant("MAC_CLIENT_NOTE") in result.stdout) == by_hand
     offered = "This Mac can still be installed as a node by hand (install.sh --role node)" in text
-    assert offered == (16 <= gb < 48)
+    assert offered == by_hand
     assert ("Tier: client only" in text) == small
     if small:
         assert "client only" in installer_constant("MAC_CLIENT_NOTE")
@@ -506,6 +510,18 @@ def test_a_small_m5_hears_the_same_from_the_fit_check_and_the_installer(
     if offered:
         for answer in (text, installer_constant("MAC_CLIENT_NOTE")):
             assert "one short conversation at a time" in answer
+
+
+@pytest.mark.parametrize(
+    "why",
+    [{"FAKE_MACOS": "26.7"}, {"FAKE_NO_CLT": "1"}],
+    ids=["old-macos", "no-command-line-tools"],
+)
+def test_a_refused_m5_is_not_told_it_can_be_installed_by_hand(tmp_path, release_server, why):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5", FAKE_MEM_GB="32", **why)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Nothing was installed." in result.stderr
+    assert installer_constant("MAC_CLIENT_NOTE") not in result.stdout
 
 
 @pytest.mark.parametrize("chip", ["M1", "M3", "M4 Pro"])
@@ -618,6 +634,31 @@ def test_the_engine_is_unpacked_root_owned_and_the_daemon_installed(tmp_path, re
     assert "⚪ model: --no-model" in result.stdout
     # One sudo for the lot: none of it asked again.
     assert not (tmp_path / "sudo-could-ask.log").exists()
+
+
+def test_the_node_daemon_gets_the_telemetry_exporter_beside_its_ragon(tmp_path, release_server):
+    """The daemon's Admin and supervisor look for it beside bin/ragon (#2526)."""
+    release = mac_release(also=("ragon-telemetry-export",))
+    result = installed(tmp_path, release_server, "--no-model", release=release)
+    assert result.returncode == 0, result.stdout + result.stderr
+    prefix = tmp_path / "mac/lib"
+    exporter = prefix / "bin/ragon-telemetry-export"
+    assert exporter.is_file(), result.stdout
+    assert exporter.read_bytes() == b"#!/bin/sh\necho ragon-telemetry-export from the release\n"
+    assert exporter.stat().st_mode & 0o777 == 0o755
+    # `ragon uninstall --node` removes what the record names.
+    record = (prefix / "ragon-install-record").read_text(encoding="utf-8").splitlines()
+    assert f"file\t{sha(exporter.read_bytes())}\t{exporter}" in record
+
+
+def test_a_release_without_the_telemetry_exporter_installs_over_an_older_node(
+    tmp_path, release_server
+):
+    for _ in range(2):
+        result = installed(tmp_path, release_server, "--no-model")
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert not (tmp_path / "mac/lib/bin/ragon-telemetry-export").exists()
+    assert "ragon-telemetry-export" not in (tmp_path / "mac/lib/ragon-install-record").read_text()
 
 
 def run_with_dscl(tmp_path, release_server, answers):

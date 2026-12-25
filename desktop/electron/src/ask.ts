@@ -454,6 +454,21 @@ function unlinkTo(root: string, names: Set<string>): void {
 }
 
 /**
+ * Deletes a marked folder with every file in it. On Windows a process that still works in the folder keeps
+ * the folder itself, empty: the mark goes back into it, so the next sweep takes it. A file that stays is an error.
+ */
+function removeMarked(folder: string): boolean {
+  try {
+    fs.rmSync(folder, { recursive: true, force: true });
+    return true;
+  } catch (error) {
+    fs.writeFileSync(path.join(folder, INCOGNITO_MARK), "Ragon deletes this folder when the app quits or starts.\n", { mode: 0o600 });
+    if (fs.readdirSync(folder).some((name) => name !== INCOGNITO_MARK)) throw error;
+    return false;
+  }
+}
+
+/**
  * Deletes an incognito question: its folder, with every file in it, and the link that names it.
  * Refuses a folder that is not marked incognito, so no other question can be deleted this way.
  * Answers false when there was nothing left to delete.
@@ -463,7 +478,7 @@ export function forgetIncognito(root: string, threadId: string): boolean {
   const folder = folderOf(root, threadId);
   if (!folder) return false;
   if (!fs.existsSync(path.join(folder, INCOGNITO_MARK))) throw new Error("this question is not incognito; it is kept");
-  fs.rmSync(folder, { recursive: true, force: true });
+  removeMarked(folder);
   unlinkTo(root, new Set([path.basename(folder)]));
   return true;
 }
@@ -477,13 +492,18 @@ export function sweepIncognito(root: string): number {
     return 0;
   }
   const gone = new Set<string>();
+  let count = 0;
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^q-[0-9a-f]+$/.test(entry.name)) continue;
     const folder = path.join(root, entry.name);
     if (!fs.existsSync(path.join(folder, INCOGNITO_MARK))) continue;
-    fs.rmSync(folder, { recursive: true, force: true });
-    gone.add(entry.name);
+    try {
+      if (removeMarked(folder)) count += 1;
+      gone.add(entry.name);
+    } catch {
+      // A file in use: the mark is back, the next sweep tries again.
+    }
   }
   if (gone.size) unlinkTo(root, gone);
-  return gone.size;
+  return count;
 }

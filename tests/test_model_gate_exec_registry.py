@@ -460,3 +460,79 @@ def test_forward_registers_nothing_with_the_switch_off(tmp_path, monkeypatch, en
             assert executor.returncode is None
 
     asyncio.run(asyncio.wait_for(scenario(), 55))
+
+
+async def attached(port):
+    """Register the executor and attach one client; returns (registration, executor leg, grant)."""
+    registration = {"security_profile": PROFILE, "executor_public_key": public_key("executor")}
+    status, executor = await post(port, REGISTER, EXECUTOR, registration)
+    assert status == 200
+    return registration, executor
+
+
+def test_a_cut_client_link_is_retryable_until_the_executor_is_back(tmp_path, monkeypatch):
+    """Bug #2420: a cut client link answers 409 environment_offline, then 200, never a final 404."""
+
+    async def scenario():
+        harness_key = public_key("client")
+        async with primary(tmp_path, monkeypatch, True) as (port, _gate):
+            registration, executor = await attached(port)
+            async with socket_at(executor["url"]) as server:
+                status, grant = await post(
+                    port, CONNECT, HARNESS, {"harness_public_key": harness_key}
+                )
+                assert status == 200
+                async with socket_at(grant["url"]) as client:
+                    client.writer.transport.abort()
+                    assert await server.recv_binary() is None
+                status, answer = await post(
+                    port, CONNECT, HARNESS, {"harness_public_key": harness_key}
+                )
+                assert (status, answer["error"]["code"]) == (409, "environment_offline")
+                status, _ = await post(port, CONNECT, FOREIGN, {"harness_public_key": harness_key})
+                assert status == 404
+            status, again = await post(port, REGISTER, EXECUTOR, registration)
+            assert status == 200
+            async with socket_at(again["url"]):
+                status, _ = await post(port, CONNECT, FOREIGN, {"harness_public_key": harness_key})
+                assert status == 404
+                status, back = await post(
+                    port, CONNECT, HARNESS, {"harness_public_key": harness_key}
+                )
+                assert status == 200
+                assert back["executor_registration_id"] == executor["executor_registration_id"]
+
+    asyncio.run(asyncio.wait_for(scenario(), 10))
+
+
+def test_a_client_that_vanished_without_closing_frees_its_slot(tmp_path, monkeypatch):
+    """Bug #2420: a vanished client (no close frame) gives its slot free after the idle limit."""
+    from dreamference.vllm_server import model_gate_exec_registry as registry
+
+    monkeypatch.setattr(registry, "PING_INTERVAL", 0.05, raising=False)
+    monkeypatch.setattr(registry, "IDLE_LIMIT", 0.4, raising=False)
+
+    async def scenario():
+        harness_key = public_key("client")
+        async with primary(tmp_path, monkeypatch, True) as (port, _gate):
+            registration, executor = await attached(port)
+            async with socket_at(executor["url"]) as server:
+                # The executor reads, so it answers pings; the client below never reads.
+                waiting = asyncio.create_task(server.recv_binary())
+                status, grant = await post(
+                    port, CONNECT, HARNESS, {"harness_public_key": harness_key}
+                )
+                assert status == 200
+                async with socket_at(grant["url"]):
+                    status, answer = await post(
+                        port, CONNECT, HARNESS, {"harness_public_key": harness_key}
+                    )
+                    assert (status, answer["detail"]) == (409, "Environment already has a client")
+                    assert await asyncio.wait_for(waiting, 5) is None
+            status, again = await post(port, REGISTER, EXECUTOR, registration)
+            assert status == 200
+            async with socket_at(again["url"]):
+                status, _ = await post(port, CONNECT, HARNESS, {"harness_public_key": harness_key})
+                assert status == 200
+
+    asyncio.run(asyncio.wait_for(scenario(), 15))

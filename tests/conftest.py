@@ -473,6 +473,17 @@ def _airgapped_from_a_stand_in(monkeypatch, fake_ragon_airgapped):
     monkeypatch.setattr(AirgappedResolver, "binary", classmethod(lambda cls: fake_ragon_airgapped))
 
 
+@pytest.fixture
+def airgap_off(monkeypatch):
+    """A node without the air gap, for tests that answer `subprocess.run` themselves.
+
+    Such a test answers the level's question too, and an answer that is no level reads as `on`.
+    """
+    from dreamference.node.node_job import NodeJob
+
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
+
+
 @pytest.fixture(autouse=True)
 def _refuse_real_docker(monkeypatch, request):
     # A test that reached the retired web chat's Gmail start ran `docker rm -f dreamference-gmail`
@@ -3874,17 +3885,23 @@ _DOCKER_STUB_MODULES = {
 }
 
 
+@functools.cache
+def _linux_host_has_docker() -> bool:
+    """Bug #2390: a build host without Docker failed 46 launch-command tests that never talk to a daemon."""
+    return VLLMServerManager().is_docker_available()
+
+
 @pytest.fixture(autouse=True)
 def _docker_stand_in_where_docker_is_absent(request, monkeypatch):
     """Builds Docker launch commands on a host that is not Linux (a Mac has no docker).
 
     The tests assert the command a node would run, never that a daemon answers. Linux hosts keep
-    the real check whether or not docker is installed (it is itself under test); a test that
-    wants "no docker" sets its own answer.
+    the real check where docker answers (it is itself under test), and a stand-in where it does
+    not; a test that wants "no docker" sets its own answer.
     """
     if request.module.__name__.split(".")[-1] not in _DOCKER_STUB_MODULES:
         return
-    if sys.platform != "linux":
+    if sys.platform != "linux" or not _linux_host_has_docker():
         monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
 
 

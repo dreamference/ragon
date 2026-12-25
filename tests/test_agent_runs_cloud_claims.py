@@ -2202,6 +2202,27 @@ def test_two_gates_and_the_end_of_the_hour_at_once_lose_no_result(tmp_path: Path
             assert last.load()["tasks"][name]["status"] == mgc.COMPLETED, name
 
 
+def test_a_state_replaced_while_it_is_read_is_read_in_its_new_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """#2386: a writer's rename between the look at the file and its opening is no changed file."""
+    state = tmp_path / "gate"
+    (state / mgc.STORE_DIR).mkdir(parents=True)
+    tasks = CloudTasks(str(state))
+    tasks.save({"environments": {}, "tasks": {"old": {}}})
+    real_open, replaced = os.open, []
+
+    def open_after_a_replace(path, *args, **kwargs):
+        if Path(path).name == mgc.STATE_FILE and not replaced:
+            replaced.append(path)  # the order that the loaded suite makes: look, replace, open
+            tasks.save({"environments": {}, "tasks": {"new": {}}})
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_after_a_replace)
+    assert set(tasks.load()["tasks"]) == {"new"}
+    assert replaced
+
+
 def test_a_late_worker_does_not_run_when_the_store_cannot_be_looked_up_once(
     line: Line, monkeypatch: pytest.MonkeyPatch
 ):

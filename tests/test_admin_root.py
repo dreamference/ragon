@@ -11,6 +11,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -68,6 +69,21 @@ done
 echo "install ${args[*]}" >> "$LOG"
 exec /usr/bin/install "${args[@]}"
 """
+SHA256SUM = """#!@PYTHON@
+import hashlib
+import sys
+
+paths = sys.argv[1:] or ["-"]
+for path in paths:
+    data = sys.stdin.buffer.read() if path == "-" else open(path, "rb").read()
+    sys.stdout.write(f"{hashlib.sha256(data).hexdigest()}  {path}\\n")
+"""
+FLOCK = """#!@PYTHON@
+import fcntl
+import sys
+
+fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX)
+"""
 
 
 def _keygen(path: Path, comment: str) -> str:
@@ -117,6 +133,10 @@ class Box:
         for name, body in FAKES.items():
             self._fake(name, f"#!/bin/sh\n{body}\n")
         self._fake("install", INSTALL)
+        if shutil.which("sha256sum", path="/usr/bin:/bin") is None:
+            self._fake("sha256sum", SHA256SUM.replace("@PYTHON@", sys.executable))
+        if shutil.which("flock", path="/usr/bin:/bin") is None:
+            self._fake("flock", FLOCK.replace("@PYTHON@", sys.executable))
         for folder in ("etc/avahi/services", "etc/apparmor.d", "etc/systemd/system", "run"):
             (root / folder).mkdir(parents=True)
         # The suite re-points these into a test home; the helper is rendered with the real ones

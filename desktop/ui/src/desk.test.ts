@@ -202,6 +202,23 @@ describe("the plain Work view", () => {
   });
 });
 
+describe("saved folder choices on Windows (#2561)", () => {
+  it("finds a choice saved under another spelling of the same folder", () => {
+    // 0.9.11 saved the default folder with the mixed spelling; case and separators do not tell folders apart there.
+    const saved = { "D:\\p/Documents/Ragon": "files" };
+    expect(folderViewMode("D:\\p\\Documents\\Ragon", saved)).toBe("files");
+    expect(deskViewField("D:\\p\\Documents\\Ragon\\", saved)).toEqual({ deskView: "files" });
+    expect(folderViewMode("d:\\P\\documents\\ragon", { "D:\\p\\Documents\\Ragon": "files" })).toBe("files");
+    expect(folderViewMode("D:\\p\\Documents\\Ragon2", saved)).toBe("code");
+  });
+
+  it("replaces the old spelling when the choice changes, and keeps case apart elsewhere", () => {
+    const next = withFolderView({ "D:\\p/Documents/Ragon": "files" }, "D:\\p\\Documents\\Ragon", "code");
+    expect(next).toEqual({ "D:\\p\\Documents\\Ragon": "code" });
+    expect(folderViewMode("/work/App", { "/work/app": "files" })).toBe("code");
+  });
+});
+
 describe("deskViewField", () => {
   it("names the header's choice for the folder, and nothing when the user has not chosen", () => {
     const saved = { "/home/u/Docs": "files", "/home/u/code": "code", "/home/u/odd": "sideways" };

@@ -1958,7 +1958,7 @@ Lift an account's internet bar.
 
 #### `ragon-admin web public name`
 
-A name under the project's domain (off by default: `[features] public_names`).
+A name on a configured name service (off by default: `[features] public_names`).
 
 #### `ragon-admin web public name claim`
 
@@ -1968,7 +1968,7 @@ Claim a name for the relay box; names are public.
 |---|---|
 | `name` | 3 to 32 letters, digits and hyphens. |
 | `--address` | The relay box's public IP address. |
-| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+| `--service` | The name service's https address (required unless `RAGON_NAME_SERVICE` is set) |
 
 #### `ragon-admin web public name update`
 
@@ -1977,7 +1977,7 @@ Tell the name service the relay box's new address.
 | Option | Description |
 |---|---|
 | `--address` | The relay box's public IP address. |
-| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+| `--service` | The name service's https address (required unless `RAGON_NAME_SERVICE` is set) |
 
 #### `ragon-admin web public name release`
 
@@ -1985,7 +1985,7 @@ Give the name back, or give up a claim that was never answered.
 
 | Option | Description |
 |---|---|
-| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+| `--service` | The name service's https address (required unless `RAGON_NAME_SERVICE` is set) |
 
 ### `ragon-admin cloud`
 

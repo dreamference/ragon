@@ -118,6 +118,15 @@ describe("Revert's question", () => {
     expect(revertQuestion([{ diff: null, items: [ran] }], 0)).toContain("Changes made by shell commands in this turn are not undone.");
   });
 
+  it("says the edits stay on disk when the turn changed files but has no diff", () => {
+    const changed = { type: "fileChange", status: "completed" };
+    expect(revertQuestion([{ diff: null, items: [changed] }], 0)).toBe(
+      "Remove this turn from the chat; it changed files, but they cannot be undone here, so the edits stay on disk? The conversation cannot be brought back from here.",
+    );
+    // A change that was declined or failed wrote nothing the question could speak of.
+    expect(revertQuestion([{ diff: null, items: [{ type: "fileChange", status: "declined" }] }], 0)).toContain("it made no file changes this window knows of");
+  });
+
   it("counts the later turns it removes, and their shell commands", () => {
     const turns = [{ diff: edit, items: [said("a")] }, { diff: null, items: [said("b")] }, { diff: null, items: [ran] }];
     const question = revertQuestion(turns, 0);

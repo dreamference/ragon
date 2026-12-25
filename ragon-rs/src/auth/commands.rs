@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use base64::Engine;
+use ragon_remote_node::primary_trust::Trust;
 use serde_json::{Value, json};
 
 use super::strings::{self, Key, Lang};
@@ -332,11 +333,10 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     let mut builder = base();
     if let Some(bound) = &bound {
         builder = bound.apply(builder);
-    } else if let Some(pem) = &ca_pem
-        && let Ok(cert) = reqwest::Certificate::from_pem(pem)
-    {
-        builder = builder.tls_built_in_root_certs(false).add_root_certificate(cert);
+    } else if let Some(pem) = &ca_pem {
         verified_node_id = verified_node_id.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
+        let trust = Trust { pem: pem.clone(), node: verified_node_id.clone(), at_door: pin::shows_door(&gate), system: false, any_name: false };
+        builder = crate::proxy::trusting(builder, &trust);
     }
     if verified_node_id.is_none()
         && reqwest::Url::parse(&gate).is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
@@ -1226,7 +1226,7 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
     };
     // The private file first: a file that cannot be made private never costs a redeemed key.
     let mut file = create_secret_file(Path::new(&out)).with_context(|| format!("could not create {out}"))?;
-    let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone() };
+    let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone(), node_id: primary.verified_node_id.clone() };
     let bound = match redeemer.redeem(code, SIGNAL_KIND, &identity).await {
         Ok(bound) => bound,
         Err(refused) => {
@@ -1485,7 +1485,8 @@ pub async fn run_pair_for_platform(
         return Ok(Outcome::done(1));
     };
     let minutes = doc.get("expires_in").and_then(Value::as_u64).map_or(60, |secs| secs.div_ceil(60));
-    ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), primary.ca_pem.as_deref())?;
+    let authority = primary.ca_pem.as_deref().map(|pem| ragon_chat::bindings::Authority { pem, node_id: primary.verified_node_id.as_deref() });
+    ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), authority)?;
     let mut node_service_root = None;
     if kind == "telegram" {
         let node_root = std::env::var_os("RAGON_NODE_DIR")
@@ -1506,7 +1507,7 @@ pub async fn run_pair_for_platform(
                 &root.join(ragon_chat::sidecar::SIDECAR_ID),
                 &primary.gate,
                 &primary.node_name(),
-                primary.ca_pem.as_deref(),
+                authority,
             );
             node_service_root = Some(root);
         }

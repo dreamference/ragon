@@ -78,6 +78,15 @@ class ModelGateKeyUsage:
             values = ((usage or {}).get(one) for one in given)
             row[name] += next((v for v in values if type(v) is int and v >= 0), 0)
         self.changed = True
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            # The loop has stopped, so nothing would write later.
+            try:
+                self.write(self.path, self.taken())
+            except OSError as error:
+                self.log(f"the keys' usage is not written: {type(error).__name__} {error.errno}")
+            return
         if self.saving is None or self.saving.done():
             self.saving = asyncio.ensure_future(self.save_soon())
 

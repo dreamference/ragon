@@ -362,6 +362,7 @@ class NodeAdminRuntime:
                 return False
             if previous_ca is None:
                 ca_path.parent.mkdir(parents=True, exist_ok=True)
+                AccountsSecondary.machine_ca_path(primary).unlink(missing_ok=True)
                 ModelGateTls.write_private(ca_path, ca)
             NodeSettings.set_pinned_primary(primary)
             NodeSettings.set_pairing(uuid.uuid4().hex)

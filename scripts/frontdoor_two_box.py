@@ -82,10 +82,12 @@ NO_ROUTE: Final[tuple[dict[str, Any], ...]] = (
         }
     },
 )
-# How long a request that must wait is watched: this, or this many times what the slowest of the
-# same requests with a seat took to say anything.
+# How long a request that must wait is watched: this, or this many times what the fastest
+# request so far took to say anything.
 WATCH_S: Final[float] = 3.0
 SLOWER: Final[int] = 4
+# The end of an answer and the head of the one that gets its seat come on two connections.
+SETTLE_S: Final[float] = 1.0
 # How long after sending a node is killed.
 KILL_AFTER_S: Final[float] = 0.5
 LOOK_S: Final[float] = 0.1
@@ -107,6 +109,10 @@ class NotAsAskedError(Exception):
 
 class MissingError(NotAsAskedError):
     """What the scenario needs is not there at all."""
+
+
+class TooLateError(NotAsAskedError):
+    """Something did not happen in time."""
 
 
 class BadInputError(Exception):
@@ -193,6 +199,7 @@ class Turn(threading.Thread):
         self.sent_at, self.heard_s = time.monotonic(), 0.0
         self.status = 0
         self.completed = False
+        self.left = False  # its client went away on purpose
         self.error = ""  # why it ended without its last event, also when only the connection broke
         self.told = ""  # the code of the error event in the stream
         self.start()
@@ -246,6 +253,7 @@ class Turn(threading.Thread):
 
     def leave(self) -> None:
         """Goes away as a client does that is closed."""
+        self.left = True
         with contextlib.suppress(OSError, ValueError):
             self.socket.shutdown(socket.SHUT_RDWR)
 
@@ -319,8 +327,12 @@ class Suite:
         return turn
 
     def hold(self, key: str) -> Turn:
-        """Starts an answer that takes a seat until its client leaves, in a session of its own."""
-        return self.send(key, LONG, LONG_TOKENS, self.name())
+        """Starts an answer that takes a seat until its client leaves, in a session of its own.
+
+        Its prompt is its own from the first word on: an engine answers requests whose prompts begin
+        alike one after another in one session, so that the seat's answer would not begin.
+        """
+        return self.send(key, f"{self.name()}\n{LONG}", LONG_TOKENS, self.name())
 
     @staticmethod
     def name() -> str:
@@ -362,7 +374,7 @@ class Suite:
         end = time.monotonic() + self.cluster.limit_s
         while not (found := done()):
             if time.monotonic() > end:
-                raise NotAsAskedError(f"not within {self.cluster.limit_s:g} s: {what}")
+                raise TooLateError(f"not within {self.cluster.limit_s:g} s: {what}")
             time.sleep(LOOK_S)
         return found
 
@@ -424,20 +436,43 @@ class Suite:
         """All seats taken, and one more request of another user."""
         cap, keys = self.cluster.user_cap, self.cluster.keys
         held = [self.hold(keys[n // cap]) for n in range(self.cluster.seats)]
-        self.until("an answer on every seat", lambda: all(t.began.is_set() for t in held))
-        yield held, self.hold(keys[-1])
+        with self.holding(held):
+            self.until("an answer on every seat", lambda: all(t.began.is_set() for t in held))
+            self.still_held(held)
+            yield held, self.hold(keys[-1])
+
+    @contextlib.contextmanager
+    def holding(self, held: Sequence[Turn]) -> Iterator[None]:
+        """No verdict of what is done inside stands when an answer that takes a seat ended by itself.
+
+        The door then gave its seat to the next request, as it must. A request that gets no seat in
+        time stays a fault: more free seats do not excuse the door.
+        """
+        try:
+            yield
+        except (MissingError, TooLateError):
+            raise
+        except NotAsAskedError:
+            end = time.monotonic() + SETTLE_S
+            while time.monotonic() < end:
+                self.still_held(held)
+                time.sleep(LOOK_S)
+            raise
+        self.still_held(held)
 
     def must_wait(self, turn: Turn, held: Sequence[Turn], why: str) -> bool:
         """Watches a request that must not be answered yet.
 
-        A slow answer is not a wait: the same requests with a seat show how long an answer takes to
-        begin, and the door must give the request a place in the queue.
+        A slow answer is not a wait: the fastest request so far shows how long an answer takes to
+        begin, and the door must give the request a place in the queue. Not the slowest: an engine
+        may keep a request for half a minute, and the held answers would end during the watch.
 
         Returns:
             True when the door says that the request waits; False when the door has no route for the
             place, so that nothing shows a wait (`proven` says so at the scenario's end).
         """
-        if turn.heard.wait(max(WATCH_S, SLOWER * max(one.heard_s for one in held))):
+        heads = [one.heard_s for one in (*held, *(one for one in self.sent if one.status == OK))]
+        if turn.heard.wait(max(WATCH_S, SLOWER * min(heads))):
             if turn.status == OK:
                 raise NotAsAskedError(f"a request ran although {why}")
             self.until("the end of a refused request", turn.ended.is_set)
@@ -467,7 +502,7 @@ class Suite:
     @staticmethod
     def still_held(held: Sequence[Turn]) -> None:
         """The scenario says nothing when a seat became free by itself."""
-        if any(turn.ended.is_set() for turn in held):
+        if any(turn.ended.is_set() and not turn.left for turn in held):
             raise NotAsAskedError("not shown: an answer that takes a seat ended by itself")
 
     @staticmethod
@@ -546,6 +581,7 @@ class Suite:
             self.still_waits(first, second)
             held[0].leave()
             self.until("an answer once a seat is free", first.began.is_set)
+            held.append(first)
             self.has_position(first, None)
             self.has_position(second, 1)
             self.still_waits(second)
@@ -575,18 +611,19 @@ class Suite:
         """R26: a user's session over the cap waits, and nobody else does."""
         first, second = self.cluster.keys[:2]
         held = [self.hold(first) for _ in range(self.cluster.user_cap)]
-        self.until("the user's answers", lambda: all(turn.began.is_set() for turn in held))
-        more = self.hold(first)
-        waited = self.must_wait(more, held, "its user was at the cap")
-        other = self.send(second, SHORT, SHORT_TOKENS, self.name())
-        self.until("the other user's answer", other.ended.is_set)
-        if not other.completed:
-            raise NotAsAskedError(f"another user was not answered: {other}")
-        self.still_held(held)
-        if more.heard.is_set():
-            raise NotAsAskedError("a request ran although its user was at the cap")
-        held[0].leave()
-        self.until("an answer once the user is below the cap", more.began.is_set)
+        with self.holding(held):
+            self.until("the user's answers", lambda: all(turn.began.is_set() for turn in held))
+            more = self.hold(first)
+            waited = self.must_wait(more, held, "its user was at the cap")
+            other = self.send(second, SHORT, SHORT_TOKENS, self.name())
+            self.until("the other user's answer", other.ended.is_set)
+            if not other.completed:
+                raise NotAsAskedError(f"another user was not answered: {other}")
+            self.still_held(held)
+            if more.heard.is_set():
+                raise NotAsAskedError("a request ran although its user was at the cap")
+            held[0].leave()
+            self.until("an answer once the user is below the cap", more.began.is_set)
         self.proven(waited)
 
     def node_takes_the_primary_only(self) -> None:

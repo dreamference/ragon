@@ -9,7 +9,7 @@
 //! R13). [`meet`] adds the name the primary was reached at (`nodes/.names/<name>` holds the id last
 //! trusted there), because a fresh primary under the old cluster name has another id: by id alone
 //! it would be a first contact. What is pinned is the authority, so a certificate the same
-//! authority renews is no change.
+//! authority renews is no change; another node of that authority at the name is one (tracker #2508).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -145,6 +145,8 @@ pub struct Replaced {
     pub former: Option<String>,
     /// The authority's certificate it presents (PEM).
     pub presented: String,
+    /// Its cluster's authority (PEM), where the machine proved another one than `presented` to be that.
+    pub cluster: Option<String>,
 }
 
 impl std::fmt::Display for Replaced {
@@ -176,11 +178,20 @@ impl Replaced {
         let _names = lock_pins(&record)?;
         let target = path(codex_home, &self.node_id);
         let _lock = lock_pins(&target)?;
-        if held_matches(&target, &self.presented)? != Some(true) {
+        // Another node of a cluster this computer knows, met before: what is held of it stays.
+        let known = self.former.is_some() && holds(codex_home, &self.node_id, &self.presented)?;
+        if !known && held_matches(&target, &self.presented)? != Some(true) {
             write_private(&target, self.presented.as_bytes())?;
             // The page's certificate and those beside the pin went with the old one, as in [`reset`].
             remove(&target.with_file_name("web-ca.pem"))?;
             remove_beside(codex_home, &self.node_id)?;
+        }
+        // By it a former primary that is on again is known for one of the same cluster (tracker #2559).
+        if let Some(cluster) = &self.cluster
+            && !holds(codex_home, &self.node_id, cluster)?
+        {
+            storable(&self.node_id, cluster)?;
+            write_private(&door_path(codex_home, &self.node_id), cluster.as_bytes())?;
         }
         write_private(&record, self.node_id.as_bytes())?;
         Ok(target)
@@ -195,12 +206,13 @@ fn door_path(codex_home: &Path, node_id: &str) -> PathBuf {
 }
 
 const DOOR_FILE: &str = "door-ca.pem";
+const MACHINE_FILE: &str = "machine-ca.pem";
 
 /// Where the machine's own authority is kept for a primary first met at its door, whose pin is the
 /// cluster's (tracker #2321): what its model port shows, and any port at its VPN name. As the door's,
 /// it is no pin itself.
 fn machine_path(codex_home: &Path, node_id: &str) -> PathBuf {
-    path(codex_home, node_id).with_file_name("machine-ca.pem")
+    path(codex_home, node_id).with_file_name(MACHINE_FILE)
 }
 
 /// The file with the authority that the machine of the primary `node_id` shows at its model port and at
@@ -227,6 +239,25 @@ pub(crate) fn is_door(gate: &str) -> bool {
     !crate::proxy::is_overlay_host(gate) && reqwest::Url::parse(gate.trim()).is_ok_and(|url| url.scheme() == "https" && url.port_or_known_default() == Some(ragon_node_locator::DOOR_PORT))
 }
 
+/// Whether the primary shows its cluster's certificate at `gate`, its own id in it. For `localhost` a door
+/// shows the model port's own (`ClusterTls.door_server_context` in dreamference/node/cluster_tls.py).
+pub(crate) fn shows_door(gate: &str) -> bool {
+    is_door(gate) && crate::proxy::parsed_host(gate).is_some_and(|host| ragon_node_locator::shows_door(&host, ragon_node_locator::DOOR_PORT))
+}
+
+/// What a client that calls the primary `node_id` at `gate` trusts: `pem`, the authority of
+/// [`path_at`], for that primary alone.
+pub(crate) fn trust(pem: &[u8], node_id: &str, gate: &str) -> ragon_remote_node::primary_trust::Trust {
+    ragon_remote_node::primary_trust::Trust { pem: pem.to_vec(), node: Some(node_id.to_string()), at_door: shows_door(gate), system: false, any_name: false }
+}
+
+/// The id of the primary whose authority `file` is, when it is one of this store's.
+pub(crate) fn node_of(file: &Path) -> Option<String> {
+    let folder = file.parent()?;
+    let own = ["ca.pem", DOOR_FILE, MACHINE_FILE].iter().any(|name| file.ends_with(name)) && folder.parent()?.ends_with("nodes");
+    own.then(|| folder.file_name()?.to_str().map(str::to_string)).flatten()
+}
+
 /// The file with the authority that the primary `node_id` shows at `gate`: the cluster's at its door,
 /// once that was proven, else the pin; elsewhere [`of_machine`].
 pub(crate) fn path_at(codex_home: &Path, node_id: &str, gate: &str) -> PathBuf {
@@ -239,13 +270,48 @@ pub(crate) fn path_at(codex_home: &Path, node_id: &str, gate: &str) -> PathBuf {
 }
 
 /// The authority kept beside the pin for `gate` when `presented` is that one; `None` leaves the question
-/// to [`meet`].
+/// to [`meet`]. Nothing is written.
 ///
 /// # Errors
 /// The kept file cannot be read.
 pub(crate) fn known_beside(codex_home: &Path, gate: &str, node_id: &str, presented: &str) -> anyhow::Result<Option<PathBuf>> {
     let kept = path_at(codex_home, node_id, gate);
     Ok((kept != path(codex_home, node_id) && held_matches(&kept, presented)? == Some(true)).then_some(kept))
+}
+
+/// [`known_beside`] for the primary met at `host`, the name in `gate`, which is remembered as the one
+/// trusted there; `None` too when it took another one's place ([`replaces`]).
+///
+/// # Errors
+/// The store cannot be read or written.
+pub(crate) fn meet_beside(codex_home: &Path, gate: &str, host: &str, node_id: &str, presented: &str) -> anyhow::Result<Option<PathBuf>> {
+    let record = name_file(codex_home, host);
+    let _names = lock_pins(&record)?;
+    let trusted = trusted_at(codex_home, host)?;
+    if replaces(codex_home, trusted.as_deref(), node_id, presented)? {
+        return Ok(None);
+    }
+    let kept = known_beside(codex_home, gate, node_id, presented)?;
+    if kept.is_some() && trusted.as_deref() != Some(node_id) {
+        write_private(&record, node_id.as_bytes())?;
+    }
+    Ok(kept)
+}
+
+/// The authorities held of `node_id`: its pin, and what was proven by it. None without a pin.
+fn authorities(codex_home: &Path, node_id: &str) -> anyhow::Result<Vec<String>> {
+    let Some(pin) = held(codex_home, node_id)? else { return Ok(Vec::new()) };
+    let mut all = vec![pin];
+    for file in [door_path(codex_home, node_id), machine_path(codex_home, node_id)] {
+        let bytes = read_file(&file).map_err(|why| anyhow::anyhow!("{}: {why}", file.display()))?;
+        all.extend(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()));
+    }
+    Ok(all)
+}
+
+/// Whether `presented` is one of the authorities held of `node_id`.
+fn holds(codex_home: &Path, node_id: &str, presented: &str) -> anyhow::Result<bool> {
+    Ok(authorities(codex_home, node_id)?.iter().any(|one| same(one, presented)))
 }
 
 /// The pin of `node_id`, as text; `None` when there is none.
@@ -354,22 +420,50 @@ pub fn trusted_at(codex_home: &Path, host: &str) -> std::io::Result<Option<Strin
     }
 }
 
-/// Whether `node_id`, of which no pin is held, took the place of the id last `trusted` at its name,
-/// which is held under another certificate. Nothing is written.
+/// Whether `node_id` took the place of the id last `trusted` at its name, of which a pin is held
+/// (FRONTDOOR OP24, tracker #2508). One that was never met did. One that was, a former primary that is
+/// switched on again, did when both are of one cluster: an authority held of the other is `presented` or
+/// held of this one. With none in common they are two clusters of one name, both trusted. Nothing is
+/// written.
 ///
 /// # Errors
-/// A pin cannot be read.
+/// A pin, or what is kept beside it, cannot be read.
 pub(crate) fn replaces(codex_home: &Path, trusted: Option<&str>, node_id: &str, presented: &str) -> anyhow::Result<bool> {
     let Some(former) = trusted.filter(|former| *former != node_id) else { return Ok(false) };
-    Ok(held_matches(&path(codex_home, node_id), presented)?.is_none() && held_matches(&path(codex_home, former), presented)? == Some(false))
+    let theirs = authorities(codex_home, former)?;
+    if theirs.is_empty() {
+        return Ok(false);
+    }
+    let own = authorities(codex_home, node_id)?;
+    Ok(own.is_empty() || theirs.iter().any(|one| same(one, presented) || own.iter().any(|other| same(one, other))))
+}
+
+/// Whether `node_id` and the other id last trusted at `host` are both held with no authority in common: two
+/// clusters of one name, as far as is known here.
+///
+/// # Errors
+/// As [`replaces`], or the record of the name cannot be read.
+pub(crate) fn seems_another_cluster(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> anyhow::Result<bool> {
+    let trusted = trusted_at(codex_home, host)?.filter(|former| former != node_id);
+    let Some(former) = trusted else { return Ok(false) };
+    let both = held(codex_home, &former)?.is_some() && held(codex_home, node_id)?.is_some();
+    Ok(both && !replaces(codex_home, Some(&former), node_id, presented)?)
+}
+
+/// Whether `presented` is an authority of the primary last trusted at `host`: then a machine that does
+/// not prove to be the one it says it is needs no question, it is refused.
+///
+/// # Errors
+/// The record of the name, or what is held of that primary, cannot be read.
+pub(crate) fn is_known_at(codex_home: &Path, host: &str, presented: &str) -> anyhow::Result<bool> {
+    trusted_at(codex_home, host)?.map_or(Ok(false), |id| holds(codex_home, &id, presented))
 }
 
 /// [`check_or_pin`] for a primary reached at `host`, a name or an address without its port.
 ///
 /// First contact is remembered silently. It is a change when the id holds another certificate, or
-/// when the id is new here and `host` was last another id's with another certificate. A
-/// certificate this computer already holds for the id is never a change, so a computer that moves
-/// between two clusters of the same name asks at most once.
+/// when it took the place of another id at `host` ([`replaces`]). Between two clusters of the same
+/// name, both trusted, there is no such change, so a computer that moves between them asks at most once.
 ///
 /// # Errors
 /// The store cannot be read or written, the certificate is too large for it, or the node gives no id.
@@ -752,7 +846,7 @@ mod name_tests {
     const NEW: &str = "-----BEGIN CERTIFICATE-----\nTkVX\n-----END CERTIFICATE-----\n";
 
     fn replaced(host: &str, id: &str, former: Option<&str>) -> Replaced {
-        Replaced { host: host.into(), node_id: id.into(), node_name: "box".into(), former: former.map(str::to_string), presented: NEW.into() }
+        Replaced { host: host.into(), node_id: id.into(), node_name: "box".into(), former: former.map(str::to_string), presented: NEW.into(), cluster: None }
     }
 
     #[test]
@@ -814,15 +908,47 @@ mod name_tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         meet(home, "ragon.local", "id", OLD).unwrap();
-        // Another address, another cluster name, and the authority restored on another box.
+        // Another address and another cluster name.
         assert!(matches!(meet(home, "192.0.2.7", "id", OLD).unwrap(), Outcome::Known(_)));
         assert!(matches!(meet(home, "office.local", "id", OLD).unwrap(), Outcome::Known(_)));
-        assert!(matches!(meet(home, "ragon.local", "restored", OLD).unwrap(), Outcome::Pinned(_)));
+        // The authority restored on another box is one question (tracker #2508).
+        assert_eq!(meet(home, "ragon.local", "restored", OLD).unwrap(), Outcome::Changed);
         // Another cluster at a name never met is a first contact.
         assert!(matches!(meet(home, "other.local", "third", NEW).unwrap(), Outcome::Pinned(_)));
         // A pin the user dropped is met again as at first.
         assert!(reset(home, "third"));
         assert!(matches!(meet(home, "other.local", "fourth", OLD).unwrap(), Outcome::Pinned(_)));
+    }
+
+    /// Tracker #2508: another node at a known name is one question under the same authority too,
+    /// whether it was never met or is a former primary that is switched on again.
+    #[test]
+    fn another_node_of_the_same_authority_at_a_known_name_is_a_change_until_it_is_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let record = |host: &str| trusted_at(home, host).unwrap();
+        for known in [false, true] {
+            let _ = std::fs::remove_dir_all(home.join("nodes"));
+            if known {
+                meet(home, "ragon.local", "b", OLD).unwrap();
+                std::fs::remove_file(name_file(home, "ragon.local")).unwrap();
+            }
+            meet(home, "ragon.local", "a", OLD).unwrap();
+            for _ in 0..2 {
+                assert_eq!(meet(home, "ragon.local", "b", OLD).unwrap(), Outcome::Changed, "met before: {known}");
+                assert!(path(home, "b").exists() == known && record("ragon.local").as_deref() == Some("a"));
+            }
+            // A name of its own is a first contact, and a yes there is none here.
+            meet(home, "b.local", "b", OLD).unwrap();
+            assert_eq!(meet(home, "ragon.local", "b", OLD).unwrap(), Outcome::Changed);
+            Replaced { presented: OLD.into(), ..replaced("ragon.local", "b", Some("a")) }.trust(home).unwrap();
+            assert_eq!(record("ragon.local").as_deref(), Some("b"));
+            for host in ["ragon.local", "b.local", "192.0.2.7"] {
+                assert!(matches!(meet(home, host, "b", OLD).unwrap(), Outcome::Known(_)), "{host}");
+            }
+            // The one it replaced is another node there from now on.
+            assert_eq!(meet(home, "ragon.local", "a", OLD).unwrap(), Outcome::Changed);
+        }
     }
 
     #[test]
@@ -1093,7 +1219,7 @@ mod bundle_tests {
         assert_eq!(trusted_at(home, "mill.local").unwrap().as_deref(), Some("id"));
         // A node without an id would leave such a record behind.
         assert!(meet(home, "new.local", " ", "A").is_err());
-        let blank = Replaced { host: "new.local".into(), node_id: " ".into(), node_name: "box".into(), former: None, presented: "A".into() };
+        let blank = Replaced { host: "new.local".into(), node_id: " ".into(), node_name: "box".into(), former: None, presented: "A".into(), cluster: None };
         assert!(blank.trust(home).is_err());
         assert_eq!(trusted_at(home, "new.local").unwrap(), None);
     }
@@ -1105,7 +1231,7 @@ mod bundle_tests {
         let fits = "A".repeat(MAX_PIN);
         let large = "A".repeat(MAX_PIN + 1);
         let trust = |home: &Path, pem: &str| {
-            Replaced { host: "mill.local".into(), node_id: "id".into(), node_name: "box".into(), former: None, presented: pem.into() }.trust(home).map(drop)
+            Replaced { host: "mill.local".into(), node_id: "id".into(), node_name: "box".into(), former: None, presented: pem.into(), cluster: None }.trust(home).map(drop)
         };
         type Entry<'a> = &'a dyn Fn(&Path, &str) -> anyhow::Result<()>;
         let entries: [(&str, Entry, &str); 5] = [
@@ -1142,5 +1268,18 @@ mod bundle_tests {
         assert!(read_file(&link).is_err());
         assert!(read_file(home.path()).is_err());
         assert_eq!(read_file(&home.path().join("none")), Ok(None));
+    }
+
+    #[test]
+    fn a_file_of_the_store_names_its_primary() {
+        let home = Path::new("/home/u/.ragon");
+        for file in [path(home, "one"), door_path(home, "one"), machine_path(home, "one")] {
+            assert_eq!(node_of(&file).as_deref(), Some("one"), "{}", file.display());
+        }
+        for file in ["/home/u/.ragon/nodes/one/bundle.pem", "/home/u/.local/share/dreamference/tls/ca.pem", "ca.pem"] {
+            assert_eq!(node_of(Path::new(file)), None, "{file}");
+        }
+        assert!(shows_door("https://ragon.local") && shows_door("https://fixture.local:443/"));
+        assert!(!shows_door("https://localhost") && !shows_door("https://fixture.local:8000") && !shows_door("http://fixture.local"));
     }
 }

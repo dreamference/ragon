@@ -219,7 +219,7 @@ pub fn main_with(args: &[String]) -> i32 {
             Vec::new()
         };
         let argv = app_server_command_with(&program, &flags, &limits, linux.then_some(unit.as_str()));
-        ChildTransport::spawn(&argv, &env, cwd)
+        start_limited(argv, &env, cwd, &limits)
             .map(RuntimeTransport::Child)
             .map(Client::new)
             .map_err(|e| e.to_string())
@@ -234,6 +234,33 @@ pub fn main_with(args: &[String]) -> i32 {
     }
     println!("{} {}", record.run_id, state_name(record.state));
     i32::from(matches!(record.state, RunState::Failed))
+}
+
+/// Starts the app-server on Linux, where `argv` already puts it in its scope.
+#[cfg(target_os = "linux")]
+fn start_limited(argv: Vec<OsString>, env: &[(String, String)], cwd: &Path, _: &Limits) -> std::io::Result<ChildTransport> {
+    ChildTransport::spawn(&argv, env, cwd)
+}
+
+/// Starts the app-server on a Mac, held by the runner itself and at a lower priority: no quota of the
+/// processor can be set there. `nice` becomes the app-server, so the pid stays the group's.
+#[cfg(target_os = "macos")]
+fn start_limited(argv: Vec<OsString>, env: &[(String, String)], cwd: &Path, limits: &Limits) -> std::io::Result<ChildTransport> {
+    let mut nice: Vec<OsString> = ["/usr/bin/nice", "-n", "10"].map(OsString::from).into();
+    nice.extend(argv);
+    ChildTransport::spawn_contained(&nice, env, cwd, limits.caps())
+}
+
+/// Starts the app-server on Windows in a Job Object with the limits of the Linux scope.
+#[cfg(windows)]
+fn start_limited(argv: Vec<OsString>, env: &[(String, String)], cwd: &Path, limits: &Limits) -> std::io::Result<ChildTransport> {
+    ChildTransport::spawn_contained(&argv, env, cwd, limits.caps())
+}
+
+/// Nothing holds the limits of a run on this system, so none starts.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn start_limited(_: Vec<OsString>, _: &[(String, String)], _: &Path, _: &Limits) -> std::io::Result<ChildTransport> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the limits of a run cannot be held on this system; refusing to run without them"))
 }
 
 /// Whether a user scope can be created: the version check passes without a user manager.

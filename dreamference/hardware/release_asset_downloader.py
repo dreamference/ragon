@@ -109,6 +109,16 @@ class ReleaseAssetDownloader:
         folder = cls.folder(repo)
         blobs = folder / "blobs"
         snapshot = folder / "snapshots" / source["revision"]
+        if not all((blobs / pin["sha256"]).is_file() for pin in source["files"].values()):
+            # Before the folders are made: a refused download leaves nothing behind.
+            # Imported here: dreamference.config imports this package, so a top-level import is a cycle.
+            from dreamference.config.airgapped_resolver import AirgappedResolver
+
+            AirgappedResolver.require_fetch(
+                f"the weights of '{model_key}' ({repo})",
+                "copy them into the Hugging Face cache (HF_HOME) from a machine that has "
+                "internet, or lift the air gap with `ragon airgapped default off`.",
+            )
         blobs.mkdir(parents=True, exist_ok=True)
         snapshot.mkdir(parents=True, exist_ok=True)
         for name, pin in source["files"].items():

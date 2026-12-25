@@ -11,6 +11,7 @@ REQUIRED = ("ragon", "codex-code-mode-host")
 PROGRAMS = (
     *REQUIRED,
     *COMMANDS[1:],
+    "ragon-automation-run-one",
     "codex-windows-sandbox-setup",
     "codex-command-runner",
 )

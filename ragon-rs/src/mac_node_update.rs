@@ -1,7 +1,8 @@
 //! `ragon update` on a Mac node (specs/DREAMFERENCE_MAC_NODE.md section 6, "Update").
 //!
 //! `install.sh --role node` places the node under `/usr/local/lib/ragon` (root-owned): the
-//! daemon's `bin/ragon`, one `engine-<version>` folder per unpacked engine tarball and `engine`,
+//! daemon's `bin/ragon` with `bin/ragon-telemetry-export` beside it (from 0.9.12; the daemon's Admin and
+//! supervisor look for it there, and a release or an install may be without it), one `engine-<version>` folder per unpacked engine tarball and `engine`,
 //! the symlink the LaunchDaemon `ai.dreamference.ragon-node` runs through. The installed version is the
 //! folder `engine` points at. What an update puts there goes into the install record too
 //! (`install_record.rs`), so that `ragon uninstall --node` knows it.
@@ -23,6 +24,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 
 use crate::mac_engine::ENGINE_BIN;
+use crate::update::EXPORT_COMMAND;
 
 /// The install prefix `install.sh` uses (`RAGON_MAC_PREFIX` there too).
 pub const DEFAULT_PREFIX: &str = "/usr/local/lib/ragon";
@@ -50,6 +52,15 @@ impl MacNode {
     }
     pub fn staged_ragon(&self) -> PathBuf {
         self.prefix.join("bin").join(".ragon.new")
+    }
+    pub fn exporter(&self) -> PathBuf {
+        self.prefix.join("bin").join(EXPORT_COMMAND)
+    }
+    pub fn previous_exporter(&self) -> PathBuf {
+        self.prefix.join("bin").join(format!("{EXPORT_COMMAND}.previous"))
+    }
+    pub fn staged_exporter(&self) -> PathBuf {
+        self.prefix.join("bin").join(format!(".{EXPORT_COMMAND}.new"))
     }
     pub fn engine_link(&self) -> PathBuf {
         self.prefix.join("engine")
@@ -164,9 +175,21 @@ fn symlink(_target: &str, _link: &Path) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "a Mac node exists on macOS only"))
 }
 
+/// What a swap has moved so far: what [`undo`] puts back.
+#[derive(Clone, Copy, Default)]
+struct Moved {
+    ragon: bool,
+    /// The exporter that was there is now `.previous`.
+    old_exporter: bool,
+    /// The release's exporter is in place.
+    new_exporter: bool,
+    /// The engine folder of the same version is moved aside.
+    engine: bool,
+}
+
 /// Puts the old version back after a failed swap. Best effort and in order; returns what could not
 /// be undone.
-fn undo(node: &MacNode, new_version: &str, moved_ragon: bool, moved_aside: bool) -> Vec<String> {
+fn undo(node: &MacNode, new_version: &str, moved: Moved) -> Vec<String> {
     let mut left = Vec::new();
     let mut step = |what: &str, result: anyhow::Result<()>| {
         if let Err(e) = result {
@@ -175,11 +198,17 @@ fn undo(node: &MacNode, new_version: &str, moved_ragon: bool, moved_aside: bool)
     };
     let old_target = format!("{ENGINE_PREFIX}{}", node.version);
     step("engine link", point_link(&node.engine_link(), &old_target));
-    if moved_ragon {
+    if moved.ragon {
         step("ragon", std::fs::rename(node.previous_ragon(), node.ragon()).map_err(Into::into));
     }
+    if moved.old_exporter {
+        step(EXPORT_COMMAND, std::fs::rename(node.previous_exporter(), node.exporter()).map_err(Into::into));
+    } else if moved.new_exporter {
+        // The node had none, so the version that runs again has none either.
+        step(EXPORT_COMMAND, std::fs::remove_file(node.exporter()).map_err(Into::into));
+    }
     let _ = std::fs::remove_dir_all(node.engine_dir(new_version));
-    if moved_aside {
+    if moved.engine {
         step("engine folder", std::fs::rename(node.aside_engine(new_version), node.engine_dir(new_version)).map_err(Into::into));
     }
     left
@@ -199,16 +228,24 @@ fn note_update(node: &MacNode, new_version: &str) -> std::io::Result<()> {
         // A rollback puts the old one back.
         file(&old, node.ragon()),
     ])?;
-    let lines = [
+    let mut lines = vec![
         file(&new, node.staged_ragon()),
         file(&new, node.ragon()),
         file(&old, node.previous_ragon()),
         ("link", target, node.engine_link().display().to_string()),
     ];
+    if node.staged_exporter().is_file() {
+        let new = crate::install_record::sha256(&node.staged_exporter())?;
+        lines.extend([file(&new, node.staged_exporter()), file(&new, node.exporter())]);
+        if node.exporter().is_file() {
+            let old = crate::install_record::sha256(&node.exporter())?;
+            lines.extend([file(&old, node.exporter()), file(&old, node.previous_exporter())]);
+        }
+    }
     crate::install_record::note(&record, &lines)
 }
 
-/// Swaps the staged `ragon` and engine folder in. The staging is `bin/.ragon.new` and
+/// Swaps the staged `ragon`, exporter (when the release has one) and engine folder in. The staging is `bin/.ragon.new` and
 /// `.engine-<new_version>.new` (as the release packs it, with [`ENGINE_BIN`]). Stops when a job is running or queued.
 pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Result<Outcome> {
     if !node.staged_ragon().is_file() {
@@ -230,25 +267,38 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
         }
     };
     let same = new_version == node.version;
-    let (mut moved_ragon, mut moved_aside) = (false, false);
+    let mut moved = Moved::default();
     let placed = (|| -> anyhow::Result<()> {
         let _ = std::fs::remove_file(node.previous_ragon());
         std::fs::rename(node.ragon(), node.previous_ragon()).context("could not move the current ragon aside")?;
-        moved_ragon = true;
+        moved.ragon = true;
         std::fs::rename(node.staged_ragon(), node.ragon()).context("could not put the new ragon in place")?;
+        // A release without the exporter leaves the one that is there, as the client's update does.
+        if node.staged_exporter().is_file() {
+            let _ = std::fs::remove_file(node.previous_exporter());
+            if node.exporter().is_file() {
+                std::fs::rename(node.exporter(), node.previous_exporter())
+                    .context("could not move the current telemetry exporter aside")?;
+                moved.old_exporter = true;
+            }
+            std::fs::rename(node.staged_exporter(), node.exporter())
+                .context("could not put the new telemetry exporter in place")?;
+            moved.new_exporter = true;
+        }
         if same {
             let _ = std::fs::remove_dir_all(node.aside_engine(new_version));
             std::fs::rename(node.engine_dir(new_version), node.aside_engine(new_version))
                 .context("could not move the current engine folder aside")?;
-            moved_aside = true;
+            moved.engine = true;
         }
         std::fs::rename(node.staged_engine(new_version), node.engine_dir(new_version))
             .context("could not put the new engine folder in place")?;
         point_link(&node.engine_link(), &format!("{ENGINE_PREFIX}{new_version}"))
     })();
     if let Err(e) = placed {
-        let left = undo(node, new_version, moved_ragon, moved_aside);
+        let left = undo(node, new_version, moved);
         let _ = std::fs::remove_file(node.staged_ragon());
+        let _ = std::fs::remove_file(node.staged_exporter());
         if !left.is_empty() {
             bail!("{e:#}; and the old version could not be put back ({}); the daemon was not started", left.join("; "));
         }
@@ -264,7 +314,7 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
         }
         Err(error) => {
             let _ = host.stop();
-            let left = undo(node, new_version, moved_ragon, moved_aside);
+            let left = undo(node, new_version, moved);
             if !left.is_empty() {
                 bail!(
                     "the new version {new_version} was not healthy ({error:#}) and the old one could not be put back ({}); \
@@ -405,9 +455,9 @@ where
 }
 
 /// Puts a release into `copy`, the copy of an installed node that `ragon update` works in on a machine
-/// that keeps its previous version: `node/ragon` and `engine`. The files there are links to the
-/// installed ones, so each is replaced and none is written over. Stops and starts nothing.
-pub fn put_into_copy(copy: &Path, ragon: &[u8], engine: &[u8]) -> anyhow::Result<()> {
+/// that keeps its previous version: `node/ragon`, the exporter beside it when the release has one
+/// (`binaries`, as in [`update`]) and `engine`. The files there are links to the installed ones, so each is replaced and none is written over. Stops and starts nothing.
+pub fn put_into_copy(copy: &Path, ragon: &[u8], binaries: &[(String, Vec<u8>)], engine: &[u8]) -> anyhow::Result<()> {
     let (new_ragon, tarball, folder) = (copy.join(".ragon.new"), copy.join(".engine.new.tar.gz"), copy.join("engine"));
     std::fs::write(&new_ragon, ragon)?;
     #[cfg(unix)]
@@ -421,6 +471,11 @@ pub fn put_into_copy(copy: &Path, ragon: &[u8], engine: &[u8]) -> anyhow::Result
     #[cfg(not(unix))]
     let owner = OWNER.to_string();
     std::fs::rename(&new_ragon, copy.join("node").join("ragon"))?;
+    if let Some(exporter) = exporter_in(binaries) {
+        let new = copy.join(format!(".{EXPORT_COMMAND}.new"));
+        write_program(&new, exporter)?;
+        std::fs::rename(&new, copy.join("node").join(EXPORT_COMMAND))?;
+    }
     if folder.exists() {
         std::fs::remove_dir_all(&folder)?;
     }
@@ -429,6 +484,22 @@ pub fn put_into_copy(copy: &Path, ragon: &[u8], engine: &[u8]) -> anyhow::Result
     std::fs::remove_file(&tarball)?;
     if folder.join("sidecars").is_dir() {
         println!("ℹ️  A sidecar service that is new in this release is not set up yet on a machine that keeps its previous version.");
+    }
+    Ok(())
+}
+
+/// The release's telemetry exporter among its downloaded `binaries`, when it carries one.
+fn exporter_in(binaries: &[(String, Vec<u8>)]) -> Option<&[u8]> {
+    binaries.iter().find(|(name, _)| name == EXPORT_COMMAND).map(|(_, bytes)| bytes.as_slice())
+}
+
+/// Writes a program that everyone may run and only its owner may change.
+fn write_program(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }
@@ -457,9 +528,11 @@ where
     let tarball = fetch_engine(tag, assets, download, all_sums).await?;
     let staged_engine = node.staged_engine(&version);
     let staged_ragon = node.staged_ragon();
+    let staged_exporter = node.staged_exporter();
     let clean = || {
         let _ = std::fs::remove_dir_all(&staged_engine);
         let _ = std::fs::remove_file(&staged_ragon);
+        let _ = std::fs::remove_file(&staged_exporter);
     };
     clean();
     let tar_path = node.prefix.join(".engine.new.tar.gz");
@@ -468,11 +541,9 @@ where
             format!("could not write under {}: run `sudo ragon update` (the node's files are root-owned)", node.prefix.display())
         })?;
         extract_engine(&tar_path, &staged_engine, &node.owner)?;
-        std::fs::write(&staged_ragon, ragon)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&staged_ragon, std::fs::Permissions::from_mode(0o755))?;
+        write_program(&staged_ragon, ragon)?;
+        if let Some(exporter) = exporter_in(binaries) {
+            write_program(&staged_exporter, exporter)?;
         }
         Ok(())
     })();
@@ -763,6 +834,10 @@ mod tests {
     }
 
     fn run_update(node: &MacNode, new_ragon: Vec<u8>) -> anyhow::Result<()> {
+        run_update_with(node, vec![("ragon".to_string(), new_ragon)])
+    }
+
+    fn run_update_with(node: &MacNode, binaries: Vec<(String, Vec<u8>)>) -> anyhow::Result<()> {
         let node = &MacNode { owner: owner_for_tests(), ..node.clone() };
         let work = tempfile::tempdir().unwrap();
         let (bytes, sums) = release(work.path());
@@ -772,7 +847,6 @@ mod tests {
             let bytes = bytes.clone();
             async move { anyhow::Ok(bytes) }
         };
-        let binaries = vec![("ragon".to_string(), new_ragon)];
         futures::executor::block_on(update(node, "v0.9.11", &assets, &download, sums.as_bytes(), &binaries))
     }
 
@@ -888,4 +962,77 @@ mod tests {
         let calls = std::fs::read_to_string(&log).unwrap();
         assert!(calls.trim_end().ends_with("old status"), "the old version was started again: {calls}");
     }
+    /// The daemon's Admin and supervisor look for the telemetry exporter beside `bin/ragon` (#2526). An
+    /// update brings it, and records it for the uninstaller; a rollback leaves what was there before,
+    /// which on a node of an older release is nothing.
+    #[test]
+    fn an_update_brings_the_telemetry_exporter_and_a_rollback_takes_it_back() {
+        use crate::install_record::{self, Made, Record};
+        for (had, carried, healthy) in
+            [(false, true, true), (false, true, false), (true, true, true), (true, true, false), (true, false, true), (false, false, true)]
+        {
+            let case = format!("had: {had}, carried: {carried}, healthy: {healthy}");
+            let (dir, node) = node("mac-export");
+            let log = dir.path().join("calls.log");
+            let exporter = node.prefix.join("bin").join("ragon-telemetry-export");
+            put_script(&node.ragon(), script(&log, 0, "old"));
+            std::fs::remove_file(node.staged_ragon()).unwrap();
+            std::fs::remove_dir_all(node.staged_engine("0.9.11")).unwrap();
+            if had {
+                put_script(&exporter, b"old exporter".to_vec());
+            }
+            // Left by a run that was cut short: not this release's, so never put in place.
+            std::fs::write(node.prefix.join("bin/.ragon-telemetry-export.new"), "stale").unwrap();
+            let mut binaries = vec![("ragon".to_string(), script(&log, if healthy { 0 } else { 1 }, "new"))];
+            if carried {
+                binaries.push(("ragon-telemetry-export".to_string(), b"new exporter".to_vec()));
+            }
+            let updated = run_update_with(&node, binaries);
+            assert_eq!(updated.is_ok(), healthy, "{case}: {updated:?}");
+            let wanted = if carried && healthy { Some("new exporter") } else { had.then_some("old exporter") };
+            assert_eq!(std::fs::read_to_string(&exporter).ok().as_deref(), wanted, "{case}");
+            assert!(!node.prefix.join("bin/.ragon-telemetry-export.new").exists(), "{case}");
+            if wanted.is_some() && carried {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&exporter).unwrap().permissions().mode() & 0o777, 0o755, "{case}");
+                let text = std::fs::read_to_string(node.prefix.join(install_record::NAME)).unwrap();
+                let made = Record::parse(&text).unwrap().made(Path::new("/"));
+                let sum = install_record::sha256(&exporter).unwrap();
+                assert!(matches!(made.get(&exporter), Some(Made::File(sums)) if sums.contains(&sum)), "{case}: {text}");
+            }
+        }
+    }
+
+    /// A machine that keeps its previous version updates a copy whose files are links to the installed
+    /// ones: the exporter goes in beside `node/ragon`, and nothing is written over.
+    #[test]
+    fn a_copy_for_a_rollback_gets_the_releases_telemetry_exporter() {
+        use std::os::unix::fs::PermissionsExt;
+        for (had, carried) in [(false, true), (true, true), (true, false), (false, false)] {
+            let case = format!("had: {had}, carried: {carried}");
+            let work = tempfile::tempdir().unwrap();
+            let (bytes, _) = release(work.path());
+            let (copy, installed) = (work.path().join("copy"), work.path().join("installed-exporter"));
+            std::fs::create_dir_all(copy.join("node")).unwrap();
+            let exporter = copy.join("node").join("ragon-telemetry-export");
+            if had {
+                std::fs::write(&installed, "old exporter").unwrap();
+                symlink(installed.to_str().unwrap(), &exporter).unwrap();
+            }
+            let mut binaries = vec![("ragon".to_string(), b"new".to_vec())];
+            if carried {
+                binaries.push(("ragon-telemetry-export".to_string(), b"new exporter".to_vec()));
+            }
+            put_into_copy(&copy, b"new", &binaries, &bytes).unwrap();
+            let wanted = if carried { Some("new exporter") } else { had.then_some("old exporter") };
+            assert_eq!(std::fs::read_to_string(&exporter).ok().as_deref(), wanted, "{case}");
+            if had {
+                assert_eq!(std::fs::read_to_string(&installed).unwrap(), "old exporter", "{case}");
+            }
+            if carried {
+                assert_eq!(std::fs::metadata(&exporter).unwrap().permissions().mode() & 0o777, 0o755, "{case}");
+            }
+        }
+    }
+
 }

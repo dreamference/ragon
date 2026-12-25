@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::strings::{self, Key};
 
 use base64::Engine;
+use ragon_remote_node::primary_trust::Trust;
 use serde_json::{Value, json};
 
 /// What the active `auth.json` entry says about the signed-in user.
@@ -182,6 +183,10 @@ fn send(gate: &str, request: &Request, bearer: Option<&str>) -> Result<(u16, Str
     let file = std::env::var_os(super::CA_ENV).map(std::path::PathBuf::from);
     // At a proven door the paired authority alone, as in every client of the session.
     let alone = file.as_deref().is_some_and(super::pin::is_of_door);
+    let node = file.as_deref().and_then(super::pin::node_of);
+    // The file of a remote session holds two authorities and names no primary: what was met at this gate does.
+    let met = if node.is_none() { crate::proxy::trust_at(gate) } else { None };
+    let at_door = super::pin::shows_door(gate);
     let ca = file.and_then(|path| std::fs::read(path).ok());
     let request = request.clone();
     let bearer = bearer.map(str::to_string);
@@ -190,7 +195,11 @@ fn send(gate: &str, request: &Request, bearer: Option<&str>) -> Result<(u16, Str
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         runtime.block_on(async {
             let mut client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10));
-            if let Some(cert) = ca.and_then(|pem| reqwest::Certificate::from_pem(&pem).ok()) {
+            if let (Some(_), Some(pem)) = (&node, &ca) {
+                client = crate::proxy::trusting(client, &Trust { pem: pem.clone(), node, at_door, system: !alone, any_name: false });
+            } else if let Some(trust) = &met {
+                client = crate::proxy::trusting(client, trust);
+            } else if let Some(cert) = ca.and_then(|pem| reqwest::Certificate::from_pem(&pem).ok()) {
                 client = client.tls_built_in_root_certs(!alone).add_root_certificate(cert);
             }
             let mut call = crate::proxy::bound_for(&url, client).build().map_err(|e| e.to_string())?.request(method, url);

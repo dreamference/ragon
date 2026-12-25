@@ -148,7 +148,10 @@ def close_to_others(path: Path) -> None:
     """This account owns the file and stands alone in its access list."""
     said = run("whoami.exe", "/user", "/fo", "csv", "/nh").stdout
     me = "*" + said.strip().rsplit('"', 2)[1]
-    for words in (("/setowner", me), ("/inheritance:r", "/grant:r", f"{me}:F")):
+    # A folder that hands nothing down leaves a new file entries of its own for the system and the
+    # administrators (#1832), which taking the inherited ones away does not remove.
+    machine = ("/remove", "*S-1-5-18", "/remove", f"*{ADMINS_SID}")
+    for words in (("/setowner", me), ("/inheritance:r", "/grant:r", f"{me}:F"), machine):
         check(run("icacls.exe", str(path), *words).returncode == 0, f"{path.name} {words[0]}")
 
 

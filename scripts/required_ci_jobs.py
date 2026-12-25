@@ -59,6 +59,7 @@ LANDING_JOBS: Final = {
         "lint (ragon-code-rs)",
         "lint (ragon-docs-rs)",
         "lint (ragon-docs-rs/eval/rustpdf)",
+        "lint-watchdog",
     ),
     "search-service-conformance.yml": ("conformance",),
     # Green while it only warns; it goes red on a lowered number once tests/coverage/floors.toml says so.

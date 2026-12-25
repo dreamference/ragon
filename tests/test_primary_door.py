@@ -4,9 +4,12 @@ The door, its certificate and the cluster's authority are the real ones of `test
 Machines that only pretend to be the primary are small TLS servers that record what they are sent.
 """
 
+import contextlib
 import http.server
+import io
 import json
 import socket
+import socketserver
 import ssl
 import threading
 from types import SimpleNamespace
@@ -20,11 +23,13 @@ from dreamference.node import primary_door
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.emergency import MESSAGES, Emergency
+from dreamference.node.node_admin_runtime import KEY_TAG, NodeAdminRuntime
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_settings import NodeSettings
+from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, SERVER_KEY, ModelGateTls
-from tests.test_cluster_door import authority, door, primary, pytestmark  # noqa: F401
+from tests.test_cluster_door import MODEL_PORT, authority, door, primary, pytestmark  # noqa: F401
 
 HOST = "127.0.0.1"
 OTHER = "99999999-2222-4333-8444-555555555555"
@@ -273,6 +278,67 @@ def test_node_primary_pins_a_primary_whose_model_port_is_closed(
     assert fingerprint in capsys.readouterr().out and fingerprint in before
 
 
+@pytest.fixture
+def busy_gate():
+    """A gate that runs behind the door and refuses everything for now."""
+    servers = []
+
+    class Busy(socketserver.StreamRequestHandler):
+        def handle(self):
+            while self.rfile.readline().strip():
+                pass
+            body = json.dumps({"error": {"code": "overloaded"}}).encode()
+            head = f"HTTP/1.1 503 Service Unavailable\r\nContent-Length: {len(body)}\r\n\r\n"
+            self.wfile.write(head.encode() + body)
+
+    def start(path):
+        servers.append(socketserver.ThreadingUnixStreamServer(str(path), Busy))
+        threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("held", ["machine", "cluster", "nothing", "stranger"])
+@pytest.mark.parametrize("gate", ["runs", "busy", "dead"])
+def test_a_follower_takes_over_when_the_door_says_that_the_gate_is_dead(  # noqa: PLR0913 - fixtures
+    at_door,
+    door,  # noqa: F811
+    machine,
+    closed,
+    tmp_path,
+    busy_gate,
+    held,
+    gate,
+):
+    """The door's socket listens on without a gate (tracker #2404); only a proven primary is believed."""
+    own = NodeIdentity.read()
+    if held == "machine":
+        pin((machine / CA_CERT).read_bytes(), own)
+    elif held == "cluster":
+        pin(ClusterTls.authority_pem().encode(), own)
+    elif held == "stranger":
+        pin((ModelGateTls.ensure(tmp_path / "other", ["localhost"]) / CA_CERT).read_bytes(), own)
+    if gate != "runs":
+        ModelGateDoor.socket_path(door.behind_folder, MODEL_PORT).unlink()
+    if gate == "busy":
+        busy_gate(ModelGateDoor.socket_path(door.behind_folder, MODEL_PORT))
+    page = Emergency(
+        advertisement=lambda: {"primary": own, "primary_url": f"https://{HOST}:{closed}"},
+        has_backup=lambda: False,
+        run=lambda *_args, **_options: SimpleNamespace(returncode=0),
+        system=lambda: "Linux",
+        model_port=lambda: closed,
+    )
+    gone = gate == "dead" and held in ("machine", "cluster")
+    assert page.status()["primary"]["reachable"] is not gone
+    refused = page.promote("code", "passphrase")
+    assert refused == {"ok": False, "error": MESSAGES["no_backup" if gone else "primary_up"]}
+    assert at_door == [], "no key is sent"
+
+
 @pytest.mark.usefixtures("primary", "machine")
 def test_first_contact_at_the_door_refuses_another_primary(
     closed,
@@ -305,3 +371,240 @@ def test_a_follower_takes_over_only_from_a_primary_that_is_gone(open_port, monke
     assert page.status()["primary"]["reachable"] is up
     refused = page.promote("code", "passphrase")
     assert refused == {"ok": False, "error": MESSAGES["primary_up" if up else "no_backup"]}
+
+
+@pytest.fixture
+def model_port(machine):
+    """Opens the primary's model port again, or another machine's; it answers `me` as `bea`."""
+    servers = []
+
+    class Side(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return
+
+        def do_GET(self):
+            self.server.seen.append(self.headers["Authorization"])
+            data = b'{"username": "bea"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    def start(folder=machine, pair=None):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*(pair or (folder / SERVER_CERT, folder / SERVER_KEY)))
+        server = http.server.ThreadingHTTPServer((HOST, 0), Side)
+        server.seen = []
+        server.handle_error = lambda *_args: None
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return server
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def said_by(follower):
+    return follower.live_check(BEARER)[2].get("username")
+
+
+@pytest.mark.parametrize("door_is", ["left", "gone"])
+def test_a_primary_pinned_at_its_door_is_known_at_its_reopened_model_port(
+    at_door, machine, closed, model_port, monkeypatch, door_is
+):
+    """`node door --remove` opens the model port and takes the door away (tracker #2330)."""
+    own = NodeIdentity.read()
+    cluster = ClusterTls.authority_pem().encode()
+    path = pin(cluster, own)
+    assert (
+        said_by(AccountsSecondary(AccountsSecondary.gate_url(HOST, closed), path, node_id=own))
+        == "ann"
+    )
+    at_door.clear()
+    if door_is == "gone":
+        monkeypatch.setattr(primary_door, "DOOR_PORT", closed)
+    port = model_port()
+    url = AccountsSecondary.gate_url(HOST, port.server_address[1])
+    assert said_by(AccountsSecondary(url, path, node_id=own)) == "bea"
+    assert port.seen == ["Bearer k"] and at_door == []
+    assert path.read_bytes() == cluster, "the pin stays the cluster's"
+    assert AccountsSecondary.machine_ca_path(own).read_bytes() == (machine / CA_CERT).read_bytes()
+
+
+def test_a_primary_pinned_at_its_door_and_never_asked_there_is_found_there_first(
+    at_door, model_port
+):
+    """The model port's certificate says nothing to this node; the door proves the primary."""
+    own = NodeIdentity.read()
+    path = pin(ClusterTls.authority_pem().encode(), own)
+    port = model_port()
+    url = AccountsSecondary.gate_url(HOST, port.server_address[1])
+    assert [said_by(AccountsSecondary(url, path, node_id=own)) for _ in range(2)] == ["ann", "bea"]
+    assert at_door == [("/ragon/v1/users/me", "Bearer k")] and port.seen == ["Bearer k"]
+
+
+@pytest.mark.usefixtures("primary")
+@pytest.mark.parametrize("who", ["member", "former-primary", "stranger"])
+def test_a_stranger_at_the_model_port_and_at_the_door_is_sent_nothing(
+    machine, model_port, pretender, tmp_path, who
+):
+    """The pin is the cluster's; neither port proves to be the primary, so nothing is sent or kept."""
+    own = NodeIdentity.read()
+    ClusterAuthority.ensure()
+    cluster = ClusterTls.authority_pem().encode()
+    stranger = ModelGateTls.ensure(tmp_path / "stranger", ["localhost", "ragon.local"])
+    if who == "stranger":
+        leaf, key = stranger / SERVER_CERT, stranger / SERVER_KEY
+    else:
+        leaf, key = signed(tmp_path, OTHER, role=who == "former-primary")
+    seen = pretender(leaf, key, cluster, own)
+    port = model_port(stranger)
+    path = pin(cluster, own)
+    url = AccountsSecondary.gate_url(HOST, port.server_address[1])
+    status, _, body = AccountsSecondary(url, path, node_id=own).live_check(BEARER)
+    assert (status, body["error"]["message"]) == (401, UNREACHABLE)
+    assert seen == [] and port.seen == []
+    assert not AccountsSecondary.machine_ca_path(own).exists()
+
+
+@pytest.mark.parametrize("forgery", ["machine-ca.pem", "ca.pem"])
+def test_the_authority_of_a_machine_that_cannot_prove_it_is_not_kept(
+    at_door, closed, tmp_path, monkeypatch, forgery
+):
+    """The door gives another machine's, which has no key under it, or the machine names another cluster."""
+    own = NodeIdentity.read()
+    other = ModelGateTls.ensure(tmp_path / "other", ["localhost"])
+    get = primary_door.PrimaryDoor._get
+
+    def forged(self, link, path):
+        raw = get(self, link, path)
+        return (other / CA_CERT).read_bytes() if path.endswith("/" + forgery) else raw
+
+    monkeypatch.setattr(primary_door.PrimaryDoor, "_get", forged)
+    path = pin(ClusterTls.authority_pem().encode(), own)
+    url = AccountsSecondary.gate_url(HOST, closed)
+    assert said_by(AccountsSecondary(url, path, node_id=own)) == "ann"
+    assert not AccountsSecondary.machine_ca_path(own).exists()
+
+
+@pytest.mark.parametrize("way", ["chosen", "pushed"])
+def test_a_new_pin_does_not_take_over_what_the_old_one_proved(at_door, closed, monkeypatch, way):
+    own = NodeIdentity.read()
+    kept = AccountsSecondary.machine_ca_path(own)
+    kept.parent.mkdir(parents=True)
+    kept.write_text("of a pin that was deleted")
+    monkeypatch.setattr(AccountsMigrate, "register_node_key", classmethod(lambda cls, *_args: None))
+    monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
+    monkeypatch.setattr(AccountsMigrate, "follow_role", classmethod(lambda cls: None))
+    if way == "chosen":
+        AccountsMigrate.pin(advert(own, closed))
+    else:
+        sent = json.loads(NodeAdminRuntime.prepare_push(own, "ssh-ed25519 AAAA primary")(OTHER))
+        del sent[KEY_TAG]
+        monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: OTHER))
+        for name, value in (("auth_primary", None), ("primary_unchosen", True)):
+            monkeypatch.setattr(NodeSettings, name, classmethod(lambda cls, value=value: value))
+        assert NodeAdminRuntime.push_follow(io.StringIO(json.dumps(sent)))
+    assert AccountsSecondary.ca_path(own).is_file() and not kept.exists()
+
+
+@pytest.fixture
+def silent_port():
+    """A TLS server with the given certificate; it answers nothing and keeps every byte it is sent."""
+    stopped = []
+
+    def start(pair):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*pair)
+        listener = socket.create_server((HOST, 0))
+        links, seen = [], []
+
+        def serve():
+            while True:
+                try:
+                    link, _ = listener.accept()
+                except OSError:
+                    return
+                links.append(link)
+                link.settimeout(5)
+                try:
+                    with context.wrap_socket(link, server_side=True) as secured:
+                        seen.append(secured.recv(65536))
+                except OSError:
+                    seen.append(b"")
+
+        worker = threading.Thread(target=serve, daemon=True)
+        worker.start()
+
+        def stop():
+            with contextlib.suppress(OSError):
+                listener.shutdown(socket.SHUT_RDWR)
+            listener.close()
+            worker.join(10)
+            return seen
+
+        stopped.append(stop)
+        return listener.getsockname()[1], stop
+
+    yield start
+    for stop in stopped:
+        stop()
+
+
+@pytest.fixture(params=["alone", "with-the-machines"])
+def cluster_pin(request, at_door, machine):
+    """The cluster's authority as this node's pin, also with the machine's own kept beside it."""
+    own = NodeIdentity.read()
+    path = pin(ClusterTls.authority_pem().encode(), own)
+    if request.param != "alone":
+        AccountsSecondary.machine_ca_path(own).write_bytes((machine / CA_CERT).read_bytes())
+    return path
+
+
+@pytest.fixture(params=["open", "closed"])
+def door_is(request, at_door, closed, monkeypatch):
+    if request.param == "closed":
+        monkeypatch.setattr(primary_door, "DOOR_PORT", closed)
+    return request.param
+
+
+@pytest.mark.parametrize("who", ["member", "former-primary"])
+def test_another_machine_of_the_cluster_at_the_model_port_is_sent_nothing(
+    at_door, cluster_pin, door_is, silent_port, tmp_path, who
+):
+    """The pinned authority signed its certificate, but for another node (tracker #2466)."""
+    own = NodeIdentity.read()
+    port, stop = silent_port(signed(tmp_path, OTHER, role=who == "former-primary"))
+    follower = AccountsSecondary(AccountsSecondary.gate_url(HOST, port), cluster_pin, node_id=own)
+    status, _, body = follower.live_check(BEARER)
+    assert stop() == [b""], "one connection, and no byte of the request on it"
+    if door_is == "open":
+        assert (status, body.get("username")) == (200, "ann")
+        assert at_door == [("/ragon/v1/users/me", "Bearer k")]
+    else:
+        assert (status, body["error"]["message"]) == (401, UNREACHABLE)
+        assert at_door == []
+
+
+@pytest.mark.parametrize("shown", ["cluster", "machine"])
+@pytest.mark.parametrize("held", ["cluster", "cluster-and-machine", "machine"])
+def test_the_pinned_primary_at_its_model_port_is_asked_there(
+    at_door, machine, model_port, tmp_path, held, shown
+):
+    """By its own certificate of the cluster's authority, or by its machine's own (tracker #2466)."""
+    own = NodeIdentity.read()
+    known = (machine / CA_CERT).read_bytes()
+    path = pin(known if held == "machine" else ClusterTls.authority_pem().encode(), own)
+    if held == "cluster-and-machine":
+        AccountsSecondary.machine_ca_path(own).write_bytes(known)
+    pair = signed(tmp_path, own, role=True) if shown == "cluster" else None
+    port = model_port(pair=pair)
+    url = AccountsSecondary.gate_url(HOST, port.server_address[1])
+    said = said_by(AccountsSecondary(url, path, node_id=own))
+    if shown in held:
+        assert said == "bea" and port.seen == ["Bearer k"] and at_door == []
+    else:
+        assert port.seen == [], "a certificate of an authority that is not known here"

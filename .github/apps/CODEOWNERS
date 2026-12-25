@@ -195,6 +195,7 @@
 /ragon-rs/tests/airgapped_sandbox_network.rs     @dreamference/agent
 /tests/test_node_uninstall.py                    @dreamference/agent
 /tests/test_mac_install_record.py                @dreamference/release
+/tests/test_install_sh_venv_folder.py            @dreamference/release
 /tests/test_node_silence.py                      @dreamference/agent
 /tests/test_home_settings.py                     @dreamference/agent
 /tests/built_ragon.py                            @dreamference/quality
@@ -462,6 +463,7 @@
 /codex-patches/0057-fork-in-thread-list.patch    @dreamference/agent
 /codex-patches/0063-node-silence-in-transcript.patch @dreamference/agent
 /codex-patches/0066-move-to-the-same-file.patch  @dreamference/agent
+/codex-patches/0070-failed-write-keeps-the-file.patch @dreamference/agent
 /codex-patches/0067-advisor-skip-key.patch @dreamference/agent
 /codex-patches/0065-failed-write-delta.patch     @dreamference/agent
 /codex-patches/0069-feature-switch-values.patch    @dreamference/agent
@@ -588,6 +590,7 @@
 /desktop/ui/src/admin/accessLive.test.ts          @dreamference/desktop
 /desktop/electron/src/nodes.real.test.ts          @dreamference/desktop
 /desktop/electron/src/nodes.discovery.real.test.ts @dreamference/desktop
+/desktop/electron/src/nodes.discovery.pick.test.ts @dreamference/desktop
 /desktop/electron/src/real-packaged.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/accessDevices.test.ts       @dreamference/desktop
 /dreamference/config/labs_registry.py             @dreamference/agent
@@ -1501,6 +1504,8 @@
 /tests/test_remote_public_acme_http.py @dreamference/nodes @dreamference/security
 /desktop/electron/src/ssh-connections.ts        @dreamference/desktop
 /desktop/electron/src/ssh-connections.test.ts   @dreamference/desktop
+/desktop/electron/src/symlink-support.ts      @dreamference/desktop
+/desktop/electron/src/symlink-support.test.ts @dreamference/desktop
 /desktop/electron/e2e/ssh-connections.e2e.ts    @dreamference/desktop
 /desktop/shared/ssh-connection.ts               @dreamference/desktop
 /desktop/electron/src/advisor.ts                @dreamference/desktop
@@ -1664,3 +1669,5 @@
 /tests/test_siglip_replaced_on_update.py  @dreamference/quality
 /website/src/site_readme_check.py @dreamference/docs
 /tests/test_site_readme.py @dreamference/docs
+/tests/test_airgap_fetch_refusals.py @dreamference/quality
+/scripts/qa/windows_qa_parts.py @dreamference/release

@@ -162,9 +162,11 @@ first time it meets the node (the file is `~/.ragon/nodes/<node id>/ca.pem`), wi
 The terminal, the desktop app and the editor extension on your computer share it. A certificate
 renewed by the same authority changes nothing.
 
-If the primary was replaced or set up again, its authority is another one. `ragon` then stops and
-asks once whether to trust the new one; the app and the extension ask in their window. Without a
-terminal, for example in a script, it stops and names the command that says yes:
+If the primary was replaced or set up again, `ragon` stops and asks once whether to trust the new
+one; the app and the extension ask in their window. It asks also when another machine of the same
+cluster answers at the primary's name: one that its backup was restored on, or a former primary that
+was switched on again. Without a terminal, for example in a script, it stops and names the command that
+says yes:
 
 ```bash
 ragon login --reset-pin
@@ -270,7 +272,8 @@ pairing, repeat `node add` from the current primary to bind its ID to its key.
 
 The primary's backup holds the accounts, the settings, the users' folders (Ask and sessions), the
 pairing with its nodes and the certificate authority. Restored on another machine, it makes that
-machine the primary. The nodes accept it without being paired again.
+machine the primary. The nodes accept it without being paired again. Each computer that signs in to it
+[asks once](#trusting-the-nodes-certificate) whether to trust the new machine.
 
 1. **On the primary**, open Backups in [Admin mode](../apps/admin.md). Choose the destination, set
    the passphrase and back up now. The result names anything that is not in the backup. A primary

@@ -521,14 +521,17 @@ def test_electron_is_fetched_once_before_any_desktop_test() -> None:
         assert all(m.start() > fetch for m in re.finditer(r"npm test|vitest", script)), name
 
 
-def test_the_release_build_tests_every_ragon_rs_package() -> None:
+def test_the_release_build_tests_every_ragon_rs_package(tmp_path: Path) -> None:
     """Audit row 45: a crate added under ragon-rs/ must join the release's `cargo test`, or this fails.
 
     The export's codex-rs workspace holds the launcher and every crate reachable from it by path
     dependency, minus the ones the export excludes (those declare their own `[workspace]`). A `-p`
     naming anything else makes Cargo abort package selection; such a crate is tested by manifest.
+    The leaf step lists the leaf crates as members, except those the builder's export lists already.
     """
     import tomllib
+
+    from dreamference.runner.codex_branded_builder import RAGON_CRATE_DEST, CodexBrandedBuilder
 
     root = ROOT / "ragon-rs"
     manifests = {
@@ -602,7 +605,20 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
     leaf_step = steps["Test the leaf ragon-rs crates"]
     assert set(re.findall(r"-p (\S+)", leaf_step)) == leaves
     listed = set(re.findall(r'"ragon/([\w-]+)"', leaf_step))
-    assert listed == {d.name for d in manifests if names[d] in leaves}
+    # What the builder itself lists in an export that holds every crate.
+    for directory in manifests:
+        crate = tmp_path / RAGON_CRATE_DEST / directory.relative_to(root)
+        crate.mkdir(parents=True, exist_ok=True)
+        shutil.copy(directory / "Cargo.toml", crate)
+    workspace = tmp_path / "codex-rs" / "Cargo.toml"
+    workspace.write_text("[workspace]\nmembers = [\n]\n", encoding="utf-8")
+    CodexBrandedBuilder._include_exported_leaf_members(str(tmp_path))
+    built = {
+        Path(member).name
+        for member in tomllib.loads(workspace.read_text(encoding="utf-8"))["workspace"]["members"]
+    }
+    assert not listed & built, "a member listed twice"
+    assert listed | built == {d.name for d in manifests if names[d] in leaves}
 
 
 def test_programs_with_their_own_lockfile_run_their_whole_suite_and_stop_a_release() -> None:

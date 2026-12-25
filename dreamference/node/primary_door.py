@@ -13,8 +13,12 @@ from dreamference.node.primary_trust import PrimaryTrust
 
 CA_PATH: Final = "/ragon/v1/ca.pem"
 INFO_PATH: Final = "/ragon/v1/info"
+MACHINE_CA_PATH: Final = "/ragon/v1/machine-ca.pem"
 # The most of a public document that is read.
 DOCUMENT_LIMIT: Final = 64 * 1024
+# What a door says while the gate behind it does not run (`ClusterDoor.MESSAGES`); a gate that runs and
+# is busy has other words.
+GATE_DOWN: Final = "model_down"
 
 
 class PrimaryDoor:
@@ -35,6 +39,8 @@ class PrimaryDoor:
         self.address = address
         self.node = node
         self.timeout = timeout
+        # Whether the last `connect` found the pinned authority to be the cluster's own.
+        self.pinned_is_clusters = False
 
     def connect(self, pinned: bytes) -> ssl.SSLSocket:
         """Opens a connection under the authority that this node pinned for the primary (PEM).
@@ -47,9 +53,38 @@ class PrimaryDoor:
             ValueError: An authority is no certificate.
         """
         try:
-            return self._open(pinned)
+            return self.direct(pinned)
         except ssl.SSLCertVerificationError:
             return self._open(self._vouched(pinned))
+
+    def direct(self, pinned: bytes) -> ssl.SSLSocket:
+        """Opens a connection when the pinned authority is the cluster's own, and no other way.
+
+        Raises:
+            OSError: Nobody answers, or the door shows no certificate of that authority that names the
+                primary's id.
+            ValueError: The authority is no certificate.
+        """
+        self.pinned_is_clusters = False
+        link = self._open(pinned)
+        self.pinned_is_clusters = True
+        return link
+
+    def machine_authority(self, pinned: bytes) -> bytes:
+        """The authority (PEM) that the primary's model port shows, for a node that pinned the cluster's.
+
+        The door that has the primary's id in its certificate gives it. Then the machine proves that it
+        has the key under it, and says itself that `pinned` is its cluster's (tracker #2321).
+
+        Raises:
+            OSError: Nobody answers, the door is older, or one of the two proofs fails.
+            ValueError: What it gives is no certificate.
+        """
+        own = self._get(self._open(pinned), MACHINE_CA_PATH)
+        cluster = ssl.PEM_cert_to_DER_cert(self._vouched(own).decode("ascii").strip())
+        if cluster != ssl.PEM_cert_to_DER_cert(pinned.decode("ascii").strip()):
+            raise OSError(f"the machine at {self.address} is of another cluster")
+        return own
 
     def first_contact(self) -> bytes:
         """Returns the authority that the door shows (PEM), for a node that has none pinned.
@@ -69,6 +104,29 @@ class PrimaryDoor:
         self._identify(self._get(self._open(authority), INFO_PATH))
         return authority
 
+    def gate_is_down(self, pinned: bytes) -> bool:
+        """Whether the pinned primary's own door says that its gate does not run.
+
+        The door's socket is systemd's and listens on without a gate. Only that primary's word counts:
+        its certificate under the cluster's authority with its id in it, or the one of its model port.
+        Whatever else comes back, or nothing at all, is no such word.
+        """
+        try:
+            try:
+                link = self._open(pinned)
+            except ssl.SSLCertVerificationError:
+                link = self._own_word(pinned)
+            status, raw = self._ask(link, INFO_PATH)
+            said = json.loads(raw)
+        except (OSError, ValueError):
+            return False
+        error = said.get("error") if isinstance(said, dict) else None
+        return (
+            status == HTTPStatus.SERVICE_UNAVAILABLE
+            and isinstance(error, dict)
+            and error.get("code") == GATE_DOWN
+        )
+
     def _dial(self) -> socket.socket:
         return socket.create_connection((self.address, DOOR_PORT), self.timeout)
 
@@ -86,20 +144,20 @@ class PrimaryDoor:
         return link
 
     def _vouched(self, pinned: bytes) -> bytes:
-        """The cluster's authority, by the word of the machine whose own authority is `pinned`.
+        """The cluster's authority, by the word of the machine whose own authority is `pinned`."""
+        self._identify(self._get(self._own_word(pinned), INFO_PATH))
+        return self._get(self._own_word(pinned), CA_PATH)
+
+    def _own_word(self, pinned: bytes) -> ssl.SSLSocket:
+        """Connects to the machine whose own authority is `pinned`, for what it says itself.
 
         For the name `localhost` a door shows the model port's own certificate
         (`ClusterTls.door_server_context`): only who holds that key gets through this handshake.
         """
         proof = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         proof.load_verify_locations(cadata=pinned.decode("ascii"))
-
-        def said(path: str) -> bytes:
-            with self._dial() as raw:
-                return self._get(proof.wrap_socket(raw, server_hostname=GATE_PROOF_NAME), path)
-
-        self._identify(said(INFO_PATH))
-        return said(CA_PATH)
+        with self._dial() as raw:
+            return proof.wrap_socket(raw, server_hostname=GATE_PROOF_NAME)
 
     def _identify(self, raw: bytes) -> None:
         """Refuses a machine that says another id, or that it follows another primary."""
@@ -113,15 +171,22 @@ class PrimaryDoor:
 
     def _get(self, link: ssl.SSLSocket, path: str) -> bytes:
         """One public document over a connection of its own, which it closes."""
+        status, raw = self._ask(link, path)
+        if status != HTTPStatus.OK:
+            raise OSError(f"its door did not answer {path} (status {status})")
+        return raw
+
+    def _ask(self, link: ssl.SSLSocket, path: str) -> tuple[int, bytes]:
+        """The status and the body of one answer; the connection is closed after it."""
         connection = http.client.HTTPConnection(self.address, DOOR_PORT, timeout=self.timeout)
         connection.sock = link
         try:
             connection.request("GET", path)
             with connection.getresponse() as answer:
                 raw = answer.read(DOCUMENT_LIMIT + 1)
-                if answer.status != HTTPStatus.OK or len(raw) > DOCUMENT_LIMIT:
-                    raise OSError(f"its door did not answer {path} (status {answer.status})")
-                return raw
+                if len(raw) > DOCUMENT_LIMIT:
+                    raise OSError(f"its door's answer to {path} is too large")
+                return answer.status, raw
         except http.client.HTTPException as error:
             raise OSError(f"its door did not answer {path} ({error})") from error
         finally:

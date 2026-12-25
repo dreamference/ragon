@@ -492,6 +492,63 @@ class ModelDownloader:
         return cache_dir.is_dir() and any(cls._snapshot_complete(s) for s in cache_dir.iterdir())
 
     @classmethod
+    def is_model_complete(
+        cls, model_key: str, revision: str | None = None, tokenizer: bool = True
+    ) -> bool:
+        """Whether an engine that may not ask the Hub can load the model from the local cache.
+
+        Stricter than `is_model_downloaded`, which only decides whether a download is due: this
+        names what a loader opens, and looks only where the loader looks.
+
+        Args:
+            model_key (str): Short alias or HuggingFace repo ID.
+            revision (Optional[str]): The commit the engine is told to load; None means it is
+                told none and follows the cache's `refs/main`.
+            tokenizer (bool): The checkpoint needs its own tokenizer; a drafter uses its
+                target's.
+
+        Returns:
+            bool: True if the config, all weights, the tokenizer and the model's own code are
+            there and no blob of the repository is still being written.
+        """
+        if ModelMatrixRegistry.get_release_source(model_key) is not None:
+            from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader
+
+            return ReleaseAssetDownloader.is_present(model_key)
+        repo_id = ModelMatrixRegistry.resolve_hf_repo(model_key)
+        if not repo_id or REPO_SEPARATOR not in repo_id:
+            return False
+        from dreamference.hardware.checkpoint_files import CheckpointFiles
+
+        hub = cls.get_hf_cache_dir()
+        return CheckpointFiles.is_complete(hub, repo_id, revision, tokenizer)
+
+    @classmethod
+    def offline_env_args(
+        cls,
+        model_key: str,
+        revision: str | None = None,
+        draft_key: str | None = None,
+        draft_revision: str | None = None,
+    ) -> list[str]:
+        """The `docker run` arguments that keep a container off the Hub for weights on the disk.
+
+        Args:
+            model_key (str): The model the container loads (an alias or a repository ID).
+            revision (Optional[str]): The commit the engine is told to load, if any.
+            draft_key (Optional[str]): The drafter it loads with it, if any.
+            draft_revision (Optional[str]): The drafter's commit, if the engine is told one.
+
+        Returns:
+            list[str]: `-e HF_HUB_OFFLINE=1` when everything the engine opens is in the local
+            cache, else empty (the container then fetches what is missing).
+        """
+        complete = cls.is_model_complete(model_key, revision) and (
+            not draft_key or cls.is_model_complete(draft_key, draft_revision, tokenizer=False)
+        )
+        return ["-e", "HF_HUB_OFFLINE=1"] if complete else []
+
+    @classmethod
     def _snapshot_complete(cls, snapshot: Path) -> bool:
         """Whether a snapshot holds a whole checkpoint, as far as the files in it tell.
 
@@ -555,6 +612,13 @@ class ModelDownloader:
             _say(f"✅ Model '{model_key}' ({repo_id}) found in local cache ({cache_size}).")
             success = True
         else:
+            from dreamference.config.airgapped_resolver import AirgappedResolver
+
+            AirgappedResolver.require_fetch(
+                f"the weights of '{model_key}' ({repo_id})",
+                "copy them into the Hugging Face cache (HF_HOME) from a machine that has "
+                "internet, or lift the air gap with `ragon airgapped default off`.",
+            )
             at = f" at {revision[:12]}" if revision else ""
             _say(f"📥 Pre-downloading HuggingFace weights for '{model_key}' ({repo_id}){at}...")
             token_val = hf_token or os.getenv("HF_TOKEN") or os.getenv("DREAMFERENCE_HF_TOKEN")

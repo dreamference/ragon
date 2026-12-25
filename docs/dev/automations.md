@@ -36,12 +36,12 @@ Automations are Codex's scheduled tasks, run by Ragon. The file format is upstre
 
 - **Owner.** A run happens on the machine that owns the automation (or asks the primary on a paired client node). Actions on another machine's automation are forwarded to that machine's `/api/automations` by `automations-cli/src/remote.rs`.
 - **Catch-up.** A due time more than `ON_TIME_GRACE_MS` (2 minutes) behind the clock is a catch-up, not an on-time firing (`engine.rs`). A standalone automation runs once if it is less than `catch_up_hours` late (12 by default); several missed times give one run; older ones are recorded as `missed`. A heartbeat skips a missed time and fires the next one.
-- **Job cap.** `MAX_ACTIVE_STANDALONE` is 50 and `MAX_ACTIVE_HEARTBEATS` is 20 (`api.rs`). Runs at once on a node: the model server's session pool minus two sessions kept for people, or `[automations] max_parallel` (1 or 2) on an engine that reports no pool (SGLang, vLLM). A run waits up to 30 minutes in a FIFO queue, then is skipped with "node busy"; when the engine does not say its pool, or has no session beyond the two, the reason and an inbox note after five minutes say that instead.
+- **Job cap.** `MAX_ACTIVE_STANDALONE` is 50 and `MAX_ACTIVE_HEARTBEATS` is 20 (`api.rs`). Runs at once on a node: the model server's session pool minus two sessions kept for people, or `[automations] max_parallel` (1 or 2) on an engine that reports no pool (SGLang, vLLM, llama.cpp, Ollama, LM Studio) or whose pool may not be asked (a server inside the VPN, or one that answers 401 or 403 without a token). A run waits up to 30 minutes in a FIFO queue, then is skipped with "node busy"; when the engine does not say its pool, or has no session beyond the two, the reason and an inbox note after five minutes say that instead.
 - **Busy machine.** A benchmark, a `ragon-swe-*` unit or the GPU lock (`~/.ragon-gpu.lock`) skips the run with "benchmark running" and catches up after it.
 - **Model down.** A failed health check of the model server retries every 5 minutes for up to 30 minutes (`MODEL_WINDOW_MS`), then skips with "model down".
 - **Paused** automations are not scheduled at all, and resuming does not catch up.
 - **Skips are run records.** Three skips in a row raise one inbox item.
-- **The reports endpoint** caps a report at `REPORT_CHARS` (3 500) for the phone bridges.
+- **The reports endpoint** caps a report at `REPORT_CHARS` (3 500) for the phone bridges, each free text of the desktop app's own reports at `REPORT_FIELD_CHARS` (4 000) and one answer to a bridge at 1 MB. A bridge is handed only what the store's report index (`ragon-rs/automations/src/report_index.rs`) lists: results saved with `report_eligible`, that is finished with `/airgapped` off from start to end, in the order they were saved. An index or a listed record that cannot be verified gives 503 and no reports; results from before the index stay local.
 
 ## A run
 

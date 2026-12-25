@@ -166,16 +166,32 @@ fn process_alive(_pid: i32) -> bool {
     false
 }
 
+/// Set on a background run whose `index.log` must hold status records and no names
+/// (Observability spec §1, O4).
+pub const STATUS_ONLY_LOG: &str = "RAGON_DOCS_STATUS_ONLY_LOG";
+
+/// Points a background run's output at `log`. With `[features] telemetry` on, the run is told to
+/// write status records only, and its error stream, which quotes names and paths, is dropped.
+fn log_to(command: &mut Command, log: File) -> Result<()> {
+    if config::telemetry_on() {
+        command.env(STATUS_ONLY_LOG, "1");
+        command.stdout(log).stderr(Stdio::null());
+    } else {
+        command.env_remove(STATUS_ONLY_LOG);
+        command.stdout(log.try_clone()?).stderr(log);
+    }
+    Ok(())
+}
+
 /// Starts `ragon-docs <args>` in a session of its own, so it outlives this one.
 #[cfg(unix)]
 pub fn spawn_detached(exe: &std::path::Path, args: &[String], log: File) -> Result<Child> {
     use std::os::unix::process::CommandExt;
+    let mut command = Command::new(exe);
+    command.args(args).stdin(Stdio::null());
+    log_to(&mut command, log)?;
     let child = unsafe {
-        Command::new(exe)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log)
+        command
             .pre_exec(|| {
                 libc::setsid();
                 Ok(())
@@ -190,11 +206,10 @@ pub fn spawn_detached(exe: &std::path::Path, args: &[String], log: File) -> Resu
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let child = Command::new(exe)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
+    let mut command = Command::new(exe);
+    command.args(args).stdin(Stdio::null());
+    log_to(&mut command, log)?;
+    let child = command
         .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
         .spawn()?;
     Ok(child)
@@ -202,12 +217,10 @@ pub fn spawn_detached(exe: &std::path::Path, args: &[String], log: File) -> Resu
 
 #[cfg(all(not(unix), not(windows)))]
 pub fn spawn_detached(exe: &std::path::Path, args: &[String], log: File) -> Result<Child> {
-    let child = Command::new(exe)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
-        .spawn()?;
+    let mut command = Command::new(exe);
+    command.args(args).stdin(Stdio::null());
+    log_to(&mut command, log)?;
+    let child = command.spawn()?;
     Ok(child)
 }
 

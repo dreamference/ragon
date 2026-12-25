@@ -64,6 +64,7 @@ class Engine:
         self.meanwhile = None  # runs once, while the primary's question is on its way
         self.owner = "ragon-engine"
         self.server = None
+        self.target = None  # of the last generation
         self.port = 0
         self.start()
 
@@ -87,6 +88,7 @@ class Engine:
                 self.wfile.write((answer or "").encode())
 
             def do_POST(self):
+                engine.target = self.path
                 asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 self.send_response(200)
                 self.end_headers()
@@ -438,6 +440,14 @@ def test_a_node_that_serves_only_its_primary_still_works_for_it(linux, rig):
     answer = _raw(rig.link, ask + b"\r\n" + body, ClusterTls.primary_client_context())
     assert b" 200 " in answer and b"generated for m" in answer
     assert b"sessions_busy" in _raw(rig.link, REPORT, ClusterTls.primary_client_context())
+
+
+def test_the_engine_of_a_node_gets_the_path_that_was_judged(linux, rig):
+    body = b'{"model": "m", "messages": []}'
+    ask = b"POST http://node/v1/%%63hat/completions HTTP/1.1\r\nhost: node\r\n"
+    ask = (ask + b"content-length: %d\r\n\r\n") % len(body) + body
+    assert b" 200 " in _raw(rig.link, ask, ClusterTls.primary_client_context())
+    assert rig.engine.target == "/v1/chat/completions"
 
 
 def test_the_port_opens_with_the_pairing_and_closes_with_the_removal(unpaired):

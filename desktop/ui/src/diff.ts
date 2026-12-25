@@ -271,7 +271,7 @@ export function underDirectory(diff: string, directory: string): string {
 /** What Revert's confirmation needs to know of the turns it removes (a `TurnView`'s fields). */
 export interface RevertedTurn {
   diff: string | null;
-  items: { type: string }[];
+  items: { type: string; status?: string }[];
 }
 
 /**
@@ -293,7 +293,11 @@ export function revertQuestion(turns: RevertedTurn[], index: number): string {
   const later = turns.length - 1 - index;
   const removed = turns.slice(index);
   const what = `${later > 0 ? `this turn and the ${later} after it` : "this turn"} from the chat`;
-  const files = turns[index]?.diff?.trim() ? " and undo the file changes it made" : "; it made no file changes this window knows of, so files stay as they are";
+  // The engine sends no diff for an edit it could not record: the completed `fileChange` item still says one happened.
+  const unrecorded = turns[index]?.items.some((item) => item.type === "fileChange" && item.status === "completed");
+  const files = turns[index]?.diff?.trim() ? " and undo the file changes it made"
+    : unrecorded ? "; it changed files, but they cannot be undone here, so the edits stay on disk"
+    : "; it made no file changes this window knows of, so files stay as they are";
   const shell = removed.some((turn) => turn.items.some((item) => item.type === "commandExecution"))
     ? ` Changes made by shell commands in ${later > 0 ? "these turns" : "this turn"} are not undone.`
     : "";

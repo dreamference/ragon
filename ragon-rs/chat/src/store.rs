@@ -200,6 +200,7 @@ impl TelegramConfig {
 
 /// One lock for `wechat-state.json` in this process (see `WechatState::update`).
 static WECHAT_STATE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static MATRIX_STATE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// `wechat.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §6.1), 0600: what iLink's
 /// binding returned, and the consent. `"enabled": true` is what the egress audit's declared
@@ -460,6 +461,17 @@ impl MatrixState {
             groups: value.get("groups").and_then(Value::as_array).map(|rooms| rooms.iter().filter_map(|room| Some(room.as_str()?.to_string())).collect()).unwrap_or_default(),
             peers: names("peers"),
         }
+    }
+
+    /// Changes the file under this process's lock, on what it holds now, when `change` says it did
+    /// something: the syncer and the renderer both write it.
+    pub fn update(dir: &Path, change: impl FnOnce(&mut MatrixState) -> bool) -> std::io::Result<()> {
+        let _guard = MATRIX_STATE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = Self::load(dir);
+        if change(&mut state) {
+            state.save(dir)?;
+        }
+        Ok(())
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {

@@ -18,7 +18,8 @@ use ragon_automations_sched::api::{PairedOwners, owner_collection};
 use ragon_automations_sched::host::{node_refusal, primary_of_node};
 use ragon_automations_sched::serve::now_ms;
 use ragon_automations_sched::{Api, ApiResponse};
-use rustls::pki_types::{CertificateDer, ServerName};
+use ragon_remote_node::primary_trust::{self, Given};
+use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -189,7 +190,7 @@ pub fn save_owner_pairing(state_dir: &Path, pairing: &OwnerPairing) -> io::Resul
         return Err(invalid("non-loopback owner pairings must use https://"));
     }
     if let Some(pem) = &pairing.ca_pem {
-        let _ = parse_pinned_roots(pem.as_bytes()).map_err(|e| invalid(&e))?;
+        primary_trust::given(&[Given { pem: pem.as_bytes().to_vec(), node: None }]).map_err(|e| invalid(&e))?;
     }
     if pairing
         .account_id
@@ -543,7 +544,8 @@ struct VerifiedPairing {
     owner: String,
     endpoint: OwnerEndpoint,
     cookie_token: String,
-    tls_roots: Option<Arc<rustls::RootCertStore>>,
+    /// Trusts this owner alone, by its pinned authority; None for plain HTTP on this machine.
+    tls: Option<Arc<rustls::ClientConfig>>,
     account_id: Option<String>,
     fingerprint: String,
     /// A paired node, not a user's own computer.
@@ -874,6 +876,8 @@ impl ProductionPairedOwners<'_> {
                 .join("nodes")
                 .join(node_id.unwrap_or(&pairing.owner))
                 .join("ca.pem");
+            let pinned_ca_path =
+                ragon_node_locator::authority_file(&pinned_ca_path, &endpoint.host, endpoint.port);
             let file_ca = if pairing.ca_pem.is_none() {
                 read_regular_file(&pinned_ca_path, MAX_CA_FILE_BYTES, false)
                     .map_err(|_| api_error(503, "pinned node CA is unreadable"))?
@@ -881,7 +885,7 @@ impl ProductionPairedOwners<'_> {
                 None
             };
 
-            let (tls_roots, ca_digest) = if endpoint.https {
+            let (tls, ca_digest) = if endpoint.https {
                 let pem_bytes = match (&pairing.ca_pem, file_ca) {
                     (Some(inline), _) => inline.as_bytes().to_vec(),
                     (None, Some(disk)) => disk,
@@ -889,9 +893,11 @@ impl ProductionPairedOwners<'_> {
                         return Err(api_error(503, "HTTPS owner pairing requires a pinned CA"));
                     }
                 };
-                let roots = parse_pinned_roots(&pem_bytes)
+                let ca_digest = hex_sha256(&pem_bytes);
+                let owner = Given { pem: pem_bytes, node: node_id.map(str::to_string) };
+                let config = primary_trust::given(&[owner])
                     .map_err(|_| api_error(503, "paired owner CA certificate is invalid"))?;
-                (Some(Arc::new(roots)), hex_sha256(&pem_bytes))
+                (Some(Arc::new(config)), ca_digest)
             } else {
                 if pairing.ca_pem.is_some() || file_ca.is_some() || !is_loopback_host(&endpoint.host) {
                     return Err(api_error(
@@ -927,7 +933,7 @@ impl ProductionPairedOwners<'_> {
                 owner: pairing.owner,
                 endpoint,
                 cookie_token,
-                tls_roots,
+                tls,
                 account_id: pairing.account_id,
                 fingerprint,
                 is_node: !node_stamp.is_empty(),
@@ -1386,14 +1392,7 @@ fn send_owner_once(
 
     let wire = build_http_request(&pairing.endpoint, &pairing.cookie_token, method, path, payload)?;
 
-    let raw = if let Some(roots) = &pairing.tls_roots {
-        let client_config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| OwnerSendError::DestinationAuth)?
-        .with_root_certificates(roots.clone())
-        .with_no_client_auth();
+    let raw = if let Some(config) = &pairing.tls {
         let clean_host = pairing
             .endpoint
             .host
@@ -1402,7 +1401,7 @@ fn send_owner_once(
             .to_string();
         let server_name =
             ServerName::try_from(clean_host).map_err(|_| OwnerSendError::DestinationAuth)?;
-        let mut conn = rustls::ClientConnection::new(Arc::new(client_config), server_name)
+        let mut conn = rustls::ClientConnection::new(config.clone(), server_name)
             .map_err(|_| OwnerSendError::DestinationAuth)?;
         while conn.is_handshaking() {
             conn.complete_io(&mut tcp)
@@ -1691,20 +1690,6 @@ fn parse_owner_url(raw: &str) -> Result<OwnerEndpoint, String> {
         port,
         authority,
     })
-}
-
-fn parse_pinned_roots(pem: &[u8]) -> Result<rustls::RootCertStore, String> {
-    let mut roots = rustls::RootCertStore::empty();
-    let mut count = 0usize;
-    for cert in rustls::pki_types::pem::PemObject::pem_slice_iter(pem) {
-        let cert: CertificateDer<'static> = cert.map_err(|_| "invalid PEM certificate")?;
-        roots.add(cert).map_err(|_| "rejected CA certificate")?;
-        count += 1;
-    }
-    if count == 0 {
-        return Err("no CA certificate found in PEM".into());
-    }
-    Ok(roots)
 }
 
 fn resolve_allowed_endpoint_addrs(endpoint: &OwnerEndpoint) -> Result<Vec<SocketAddr>, OwnerSendError> {

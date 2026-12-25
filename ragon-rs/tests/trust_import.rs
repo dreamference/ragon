@@ -55,7 +55,7 @@ fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let presented = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
         let replaced =
-            pin::Replaced { host: "ragon.local".into(), node_id: "n1".into(), node_name: "box".into(), former: None, presented: presented.clone() };
+            pin::Replaced { host: "ragon.local".into(), node_id: "n1".into(), node_name: "box".into(), former: None, presented: presented.clone(), cluster: None };
         let started = Instant::now();
         trust_replaced(&codex_home, &replaced).unwrap();
         if slow {

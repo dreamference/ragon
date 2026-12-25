@@ -2429,3 +2429,55 @@ fn removing_a_collection_deletes_only_its_index_and_leaves_the_files() {
     assert_eq!(std::fs::read_to_string(&alpha).unwrap(), alpha_body);
     assert_eq!(std::fs::read_to_string(&beta).unwrap(), beta_body);
 }
+
+/// Bug #2529: with `[features] telemetry` on, the log of a background run names no collection and
+/// holds no worker failure text.
+#[test]
+fn a_background_run_logs_no_names_with_telemetry_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let folder = home.join("secretfolder");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(home.join(".ragon")).unwrap();
+    std::fs::write(
+        home.join(".ragon/config.toml"),
+        "[features]\ntelemetry = true\n",
+    )
+    .unwrap();
+    let docs = |args: &[&str]| {
+        let status = Command::new(exe())
+            .args(args)
+            .current_dir(home)
+            .env("HOME", home)
+            .env("CODEX_HOME", home.join(".ragon"))
+            .env("DREAMFERENCE_CONFIG_PATH", home.join("no-config.toml"))
+            .env("XDG_RUNTIME_DIR", home.join("run"))
+            .env("RAGON_DOCS_TEST_EMBEDDER", "1")
+            .env("RAGON_DOCS_TEST_HOST", "direct")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    };
+    let log = home.join(".ragon/docs/index.log");
+    let wait = || {
+        for _ in 0..600 {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            if text.contains('\n') {
+                return text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the background run wrote nothing to index.log");
+    };
+    docs(&["add", "secretfolder", "--name", "secretname"]);
+    wait();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    // The folder is gone, so the run fails and its failure text names it.
+    std::fs::remove_dir(&folder).unwrap();
+    docs(&["reindex", "secretname"]);
+    let text = wait();
+    assert!(!text.contains("secretname"), "{text}");
+    assert!(!text.contains("secretfolder"), "{text}");
+    assert_eq!(text, "outcome=failed\n");
+}

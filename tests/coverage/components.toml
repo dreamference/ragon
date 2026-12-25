@@ -353,6 +353,12 @@ teams = ["web"]
 package = "ragon-web-server"
 paths = ["ragon-rs/web/src/"]
 
+[rust."rust:ragon-whole-write"]
+class = "S"
+teams = ["agent"]
+package = "ragon-whole-write"
+paths = ["ragon-rs/whole-write/src/"]
+
 # Split paths are in the form emitted by their parent coverage reader.
 [rust."rust:ragon-launcher:update"]
 class = "S"

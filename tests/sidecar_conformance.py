@@ -829,7 +829,7 @@ class LivePlatform:
         The second value holds the port proxies whose command line does not say what they publish.
         """
         proxies, unread = {}, set()
-        for found in system.process_iter(["name", "cmdline"]):
+        for found in _readable_processes(system, ["name", "cmdline"]):
             words = found.info["cmdline"] or [""]
             if "docker-proxy" not in (found.info["name"], Path(words[0]).name):
                 continue
@@ -1002,6 +1002,28 @@ def _probe_listeners(system, ports: set[int], owned: set) -> list[tuple[str, int
     return held
 
 
+def _readable_processes(system, attrs: list[str]):
+    """`process_iter`, except that a process which cannot be read is skipped, not fatal (#2550).
+
+    On macOS a process that ends while its command line is read makes psutil fail with
+    `sysctl(KERN_PROCARGS2) -> errno 0`, an OSError that `process_iter` does not catch: it stops the
+    whole iteration, and a full parallel suite starts and ends processes all the time. A stand-in
+    without `pids` and `Process` keeps its own `process_iter`.
+    """
+    import psutil
+
+    if not (hasattr(system, "pids") and hasattr(system, "Process")):
+        yield from system.process_iter(attrs)
+        return
+    for pid in system.pids():
+        try:
+            found = system.Process(pid)
+            found.info = found.as_dict(attrs, ad_value=None)
+        except (psutil.Error, OSError, SystemError):
+            continue
+        yield found
+
+
 def _tcp_listeners(system, process, ports: set[int], unread: set[int]) -> list[Any]:
     """Every listening TCP connection on the machine, falling back on macOS without root.
 
@@ -1024,7 +1046,7 @@ def _tcp_listeners(system, process, ports: set[int], unread: set[int]) -> list[A
     for candidate_pid in candidate_pids:
         try:
             conns = process(candidate_pid).net_connections(kind="tcp")
-        except psutil.Error:
+        except (psutil.Error, OSError, SystemError):
             continue
         for conn in conns:
             if conn.status == "LISTEN":

@@ -121,10 +121,15 @@ fn field(dir: &Path, key: &str) -> Option<String> {
     value(&status_fields(dir), key).map(str::to_owned)
 }
 
-fn wait_until(secs: u64, what: &str, mut done: impl FnMut() -> bool) {
+fn wait_until(secs: u64, what: &str, done: impl FnMut() -> bool) {
+    wait_until_or(secs, what, String::new, done);
+}
+
+/// `wait_until` that adds what `show` reads to its message when it gives up.
+fn wait_until_or(secs: u64, what: &str, show: impl Fn() -> String, mut done: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(secs);
     while !done() {
-        assert!(Instant::now() < until, "timed out after {secs} s waiting for {what}");
+        assert!(Instant::now() < until, "timed out after {secs} s waiting for {what}{}", show());
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -805,27 +810,43 @@ fn what_the_engine_prints_is_kept_as_sizes_while_telemetry_is_on() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(root.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
         let port = free_port();
+        // Tracker #2573: a busy machine can cost the drill one engine start more than its one kill
+        // (an engine that ends by itself, or misses its probes, is started again). This file makes
+        // that start on purpose: the engine after the kill prints its lines and then fails.
+        let once = root.join("fail-once");
+        let once_arg = once.to_string_lossy().into_owned();
         let mut command = Command::new(SUPERVISOR);
         command
             .args(["server", "run", "--state-dir"])
             .arg(&dir)
             .args(["--port", &port.to_string()])
-            .args(engine_args(port, &["--print", TEXT]))
+            .args(engine_args(port, &["--print", TEXT, "--fail-once", &once_arg]))
             .env("CODEX_HOME", &root)
             .env("XDG_STATE_HOME", root.join("s"))
             .env("LOCALAPPDATA", root.join("s"));
         let mut sup = Supervisor::spawn(&mut command, &dir);
-        wait_until(30, "healthy", || healthy_pid(&dir).is_some());
+        let show = || {
+            ["status.txt", "supervisor.log", "engine.log"]
+                .map(|name| format!("\n--- {name}\n{}", std::fs::read_to_string(dir.join(name)).unwrap_or_default()))
+                .concat()
+        };
+        wait_until_or(30, "healthy", show, || healthy_pid(&dir).is_some());
         let first = healthy_pid(&dir).unwrap();
+        std::fs::write(&once, b"").unwrap();
         kill_pid(first);
-        wait_until(30, "a second engine", || healthy_pid(&dir).is_some_and(|pid| pid != first));
+        wait_until_or(30, "an engine after the kill", show, || healthy_pid(&dir).is_some_and(|pid| pid != first));
+        assert!(!once.exists(), "no start failed on purpose");
         let log = || std::fs::read_to_string(dir.join("engine.log")).unwrap_or_default();
         let line = format!("child output bytes={}", "out ".len() + TEXT.len());
-        // Two streams of two engines.
         let kept = if on { line.as_str() } else { TEXT };
-        wait_until(10, "both engines' lines", || log().matches(kept).count() == 4);
+        // One line on each of two streams for every engine start: the first, the one that failed,
+        // and each one after it that the supervisor made.
+        let starts = || field(&dir, "restarts").and_then(|n| n.parse::<usize>().ok()).map(|n| n + 1);
+        wait_until_or(10, "a line per stream of every engine start", show, || {
+            starts().is_some_and(|n| n >= 3 && log().matches(kept).count() == 2 * n)
+        });
         std::fs::write(dir.join("stop"), b"").unwrap();
-        wait_until(15, "the supervisor's end", || sup.try_wait().unwrap().is_some());
+        wait_until_or(15, "the supervisor's end", show, || sup.try_wait().unwrap().is_some());
         for (path, text) in files(&root) {
             for word in ["marigold", "maple", "sequoia"] {
                 let own = !on && path.ends_with("engine.log");

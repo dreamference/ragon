@@ -35,7 +35,8 @@ CODEX = {
         "experimental_windows_sandbox",
     ),
     *("guardian_approval", "in_app_local_automation", "memories", "network_proxy"),
-    *("non_prefixed_mcp_tool_names", "plugins", "remote_plugin", "remote_sessions", "view_image"),
+    *("non_prefixed_mcp_tool_names", "plugins", "remote_plugin", "remote_sessions", "shell_tool"),
+    *("view_image",),
 }
 # No switch of a user's: a test's recorder, a Cargo feature, a requirements table and made-up names.
 NOT_A_SWITCH = {"browser_sim_recorder", "default", "feature_requirements", "other", "web"}

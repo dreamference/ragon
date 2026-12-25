@@ -7,6 +7,7 @@ runs it alone (owner Q105, 2026-11-10).
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,8 @@ from dreamference.node.service_key import ServiceKey
 LOG_NAME: Final[str] = "first-run.log"
 # What one command line of `ragon-admin` is when run from this same Python, wherever it is installed.
 ADMIN_CODE: Final[str] = "import sys; from dreamference.cli import main; sys.exit(main())"
+# The one sentence of `AirgappedResolver.refuse_fetch`, as a step wrote it into the log.
+AIRGAP_REFUSAL: Final[re.Pattern[str]] = re.compile(r"This node is air-gapped, so [^\n]*")
 LOOPBACK_NAMES: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", "::1"})
 SMOKE_PROMPT: Final[str] = "Reply with the single word: ready"
 # The first answer of a freshly loaded model, with the launcher's own wait for the server.
@@ -138,8 +141,9 @@ class FirstRun:
         """
         if not cls.serves_here(config):
             return True, f"skipped: the model server is {config.vllm_host}, not this machine"
+        start = cls.log_size(log)
         if cls.admin(log, config, config_path, ["model", "download", *model_flag]) != 0:
-            return False, "the download failed"
+            return False, cls.airgap_refusal(log, start) or "the download failed"
         return True, "the weights are in the Hugging Face cache"
 
     @classmethod
@@ -166,8 +170,9 @@ class FirstRun:
         if served and model_key_for_served_id(served, wanted) == wanted:
             # A second `init` must not restart a server that already answers.
             return True, f"already serving {wanted}"
+        start = cls.log_size(log)
         if cls.admin(log, config, config_path, ["server", "start", *model_flag]) != 0:
-            return False, "the model server did not start"
+            return False, cls.airgap_refusal(log, start) or "the model server did not start"
         return True, f"serving {wanted}"
 
     @classmethod
@@ -239,6 +244,35 @@ class FirstRun:
         return cls.logged(
             log, [*command, *arguments], env, None, f"ragon-admin {' '.join(arguments)}"
         )
+
+    @classmethod
+    def log_size(cls, log: Path) -> int:
+        """Where the next step's output begins in the log.
+
+        Args:
+            log: The first run's log.
+
+        Returns:
+            int: Its size in bytes, 0 before it exists.
+        """
+        return log.stat().st_size if log.exists() else 0
+
+    @classmethod
+    def airgap_refusal(cls, log: Path, start: int) -> str | None:
+        """The sentence a failed step ended with when the air gap refused its download.
+
+        Args:
+            log: The first run's log.
+            start: Where that step's output begins, so an earlier run's sentence is not repeated.
+
+        Returns:
+            str | None: The sentence that names what is missing, or None for any other failure.
+        """
+        with log.open("rb") as written:
+            written.seek(start)
+            text = written.read().decode("utf-8", "replace")
+        found = AIRGAP_REFUSAL.search(text)
+        return found.group(0).strip() if found else None
 
     @classmethod
     def logged(

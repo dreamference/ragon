@@ -308,9 +308,24 @@ fn a_task_for_a_node_that_is_not_paired_fails_and_says_how_to_pair() {
     let (dir, _) = queue("unpaired", "queued", "Fix it", json!({}));
     let mut transport = Fake::new(|_, _| ok(json!({})));
     transport.paired = false;
-    hand_off(&dir, &transport, &tasks_of(&dir));
+    let lines = hand_off(&dir, &transport, &tasks_of(&dir));
     assert_eq!(task(&dir)["status"], "failed");
-    assert!(text(&task(&dir)["result"], "last_message").contains("ragon node pair"));
+    let actual = text(&task(&dir)["result"], "last_message");
+    let command = actual.split('`').nth(1).expect("quoted pairing command");
+    let words: Vec<String> = command.split(' ').skip(1).map(String::from).collect();
+    assert_ne!(
+        crate::node::Request::from_args_on(&words[1..], true, false),
+        crate::node::Request::Usage,
+        "command in {actual:?} answers only with Usage on Mac/Windows",
+    );
+    assert_ne!(
+        crate::node::Request::from_args_on(&words[1..], false, true),
+        crate::node::Request::Usage,
+        "command in {actual:?} answers only with Usage on a Linux client",
+    );
+    let expected = "spark is not a paired node: pair once with `ragon node pair <user@host> [port]`, then queue the task again.";
+    assert_eq!(actual, expected);
+    assert_eq!(lines, vec![format!("{ID}: {expected}")]);
     assert!(transport.calls().is_empty());
 }
 

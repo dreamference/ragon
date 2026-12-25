@@ -325,8 +325,12 @@ impl Mac {
             return refused;
         }
         let agent = self.library.join("LaunchAgents").join(format!("{NODE_LABEL}.plist"));
-        let mut links: Vec<PathBuf> = [self.prefix.join("bin"), self.node(), self.state.join(".config").join("dreamference"), self.logs(), agent.clone()]
+        // What goes in the system's own Application Support, or where the watchdog keeps its data, is removed
+        // as root too: a link on the way there leads out of the node just as one in its own folders does.
+        let watchdog_data = (self.watchdog.parent() == Some(&self.prefix)).then(|| self.watchdog_data.clone());
+        let mut links: Vec<PathBuf> = [self.prefix.join("bin"), self.node(), self.state.join(".config").join("dreamference"), self.logs(), self.sidecars(), agent.clone()]
             .into_iter()
+            .chain(watchdog_data)
             .chain(DAEMONS.map(|(label, _)| self.plist(label)))
             .flat_map(|path| path.ancestors().map(Path::to_path_buf).collect::<Vec<_>>())
             .filter(|path| is(path) == Is::Link)
@@ -599,6 +603,10 @@ impl Mac {
         self.delete(&self.plist(WATCHDOG_LABEL), report);
         if purge && is(&self.watchdog_data) != Is::Absent {
             let data = self.watchdog_data.to_string_lossy();
+            // The watchdog's own folder is a real folder. A link or a file there is somebody's: it stays, named.
+            if is(&self.watchdog_data) != Is::Folder {
+                return report.left.push(format!("the key and the records of the primary's watchdog, {data}: it is not a folder, so it may not be Ragon's; it stays"));
+            }
             let removed = self.root(&["rm", "-rf", &data]);
             if is(&self.watchdog_data) != Is::Absent {
                 let why = removed.err().unwrap_or_else(|| "it is still there".into());

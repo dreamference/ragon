@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -86,7 +91,8 @@ def test_save_refuses_a_state_over_the_limit_and_leaves_no_temp_file(
     monkeypatch.setattr(mgc, "STATE_LIMIT", 20)
     with pytest.raises(ValueError):
         tasks.save({"environments": {}, "tasks": {"x": {"p": "y" * 100}}})
-    assert sorted(p.name for p in tmp_path.iterdir()) == [mgc.STATE_FILE]
+    # Windows keeps its lock file there.
+    assert {p.name for p in tmp_path.iterdir()} - {mgc.LOCK_FILE} == {mgc.STATE_FILE}
     monkeypatch.undo()
     assert tasks.load() == {"environments": {}, "tasks": {}}
 
@@ -327,6 +333,9 @@ def test_one_members_large_results_leave_room_for_the_others(small_store):
     assert create(tasks, env, "bob")[0] == 200
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a Windows primary runs no cloud task, so no result comes"
+)
 def test_a_result_that_cannot_fit_keeps_the_diff_and_reports_its_location(tmp_path, monkeypatch):
     tasks, env = store(tmp_path)
     monkeypatch.setattr(mgc, "USER_LIMIT", 4096, raising=False)
@@ -369,3 +378,113 @@ def test_a_full_store_answers_like_an_unwritable_one(tmp_path, monkeypatch):
     (tmp_path / mgc.STATE_FILE).unlink()  # it says that the task ended, and that would stand
     state["tasks"][identifier].update(status=mgc.RUNNING)
     assert tasks.accept_report(state, state["tasks"][identifier], report)[0] == 503
+
+
+# -- the store's lock ---------------------------------------------------------------------------
+
+HOLDER = """
+import sys
+from dreamference.vllm_server.model_gate_cloud import CloudTasks
+with CloudTasks(sys.argv[1]).changing():
+    print("held", flush=True)
+    sys.stdin.read()
+"""
+
+
+@pytest.fixture
+def like_windows(monkeypatch):
+    """No `fcntl`, no opening of a folder, and `msvcrt`, whose lock belongs to one open file."""
+    if sys.platform == "win32":
+        return
+    import fcntl
+
+    real_open = os.open
+
+    def open_file(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is None and Path(path).is_dir():
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    def locking(descriptor, mode, _size):
+        try:
+            fcntl.flock(descriptor, mode)
+        except BlockingIOError as error:
+            raise PermissionError(errno.EACCES, "Permission denied") from error
+
+    fake = SimpleNamespace(
+        LK_NBLCK=fcntl.LOCK_EX | fcntl.LOCK_NB, LK_UNLCK=fcntl.LOCK_UN, locking=locking
+    )
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    monkeypatch.setattr(mgc, "fcntl", None, raising=False)
+    monkeypatch.setattr(os, "open", open_file)
+
+
+@pytest.mark.parametrize("folder", ["", mgc.STORE_DIR])
+def test_the_store_can_be_changed_where_a_folder_cannot_be_opened(tmp_path, like_windows, folder):
+    (tmp_path / folder).mkdir(exist_ok=True)
+    tasks = CloudTasks(str(tmp_path))
+    env = tasks.add_environment("acme", REPO)
+    assert env in tasks.load()["environments"]
+    assert tasks.remove_environment(env)
+    assert (tmp_path / folder / mgc.STATE_FILE).is_file()
+
+
+def test_the_lock_file_keeps_a_second_holder_out_and_lets_a_waiter_in(tmp_path, like_windows):
+    first, second = CloudTasks(str(tmp_path)), CloudTasks(str(tmp_path))
+    taken = threading.Event()
+
+    def wait_for_it():
+        with second._starts(wait=float("inf")) as held:
+            if held:
+                taken.set()
+
+    waiter = threading.Thread(target=wait_for_it, daemon=True)
+    with first.changing() as state:
+        first.save(state)  # the thread that has the lock gets it again
+        with pytest.raises(BlockingIOError), second.changing(wait=0):
+            pass
+        waiter.start()
+        assert not taken.wait(0.2)
+    assert taken.wait(10)
+    waiter.join(10)
+
+
+def test_a_wait_without_an_end_stops_at_an_error_that_is_not_a_held_lock(
+    tmp_path, like_windows, monkeypatch
+):
+    def broken(_lock):
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(CloudTasks, "_try_lock", staticmethod(broken))
+    with (
+        pytest.raises(OSError, match="Invalid"),
+        CloudTasks(str(tmp_path))._starts(wait=mgc.math.inf),
+    ):
+        pass
+
+
+def test_a_waiting_job_ends_after_its_day_where_no_worker_runs(tmp_path, like_windows):
+    tasks, env = store(tmp_path)
+    identifier = create(tasks, env, "alice")[1]["id"]
+    state = tasks.load()
+    state["tasks"][identifier].update(status=mgc.RUNNING, error=None)
+    assert tasks._ends_wait(identifier, state["tasks"][identifier])
+
+
+def test_another_process_is_kept_out_until_the_holder_dies(tmp_path):
+    tasks = CloudTasks(str(tmp_path))
+    with subprocess.Popen(
+        [sys.executable, "-c", HOLDER, str(tmp_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        cwd=Path(__file__).parents[1],
+    ) as holder:
+        try:
+            assert holder.stdout.readline().strip() == "held"
+            with pytest.raises(BlockingIOError), tasks.changing(wait=0.1):
+                pass
+        finally:
+            holder.kill()
+    assert tasks.add_environment("acme", REPO) in tasks.load()["environments"]

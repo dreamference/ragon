@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { Refusal, accountSegment, createFolder, ownFolder, relativeParts, removeEmptyFolder, safeFolderName, writeProjectFile, FILE_LIMIT } from "./projectfolders";
+import { skipWithoutLinks } from "./symlink-support";
 
 let scratch: string;
 let home: string;
@@ -34,7 +35,7 @@ describe("a project's own folder in the desktop app", () => {
     expect(await accountSegment(home)).toBe("ann");
   });
 
-  it("refuses a second project of the same name and writes only inside the account's own folders", async () => {
+  it("refuses a second project of the same name and writes only inside the account's own folders", async (context) => {
     const made = await createFolder(home, "ann", "My App");
     expect(made).toBe(path.join(scratch, "ragon-projects", "ann", "my-app"));
     await expect(createFolder(home, "ann", "my app")).rejects.toMatchObject({ code: "taken", message: "You already have a project called my app." });
@@ -44,6 +45,7 @@ describe("a project's own folder in the desktop app", () => {
     expect(await ownFolder(home, "ann", theirs)).toBeNull();
     await expect(writeProjectFile(home, "ann", theirs, "a.txt", Buffer.from("x"))).rejects.toBeInstanceOf(Refusal);
     await expect(writeProjectFile(home, "ann", made, "big.bin", Buffer.alloc(FILE_LIMIT + 1))).rejects.toMatchObject({ code: "too-large" });
+    skipWithoutLinks(context);
     fs.symlinkSync(scratch, path.join(made, "out"));
     await expect(writeProjectFile(home, "ann", made, "out/x.txt", Buffer.from("x"))).rejects.toMatchObject({ code: "bad-path" });
     for (const bad of ["", "../x", "/etc/x", "a//b", ".git/config", "a\\b", "C:x", ".git.", "a/.git /x", "nul.txt", "CON", "com1.log", "x.", "x "]) expect(() => relativeParts(bad), bad).toThrow(Refusal);

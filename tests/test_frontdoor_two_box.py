@@ -6,9 +6,11 @@ The engines are stand-ins that read a prompt and write an answer at a given spee
 the suite works and is red when the product is not right. It is no two-box run: that needs machines.
 """
 
+import collections
 import contextlib
 import http.client
 import json
+import math
 import os
 import re
 import shutil
@@ -47,6 +49,8 @@ import frontdoor_two_box as suite  # noqa: E402
 
 USER_CAP, SEATS_EACH = 2, 2
 USERS = ("t-anna", "t-ben", "t-carla", "t-dora")
+ENDED = "not shown: an answer that takes a seat ended by itself"
+FREED = "an answer once a seat is free"
 CONTROL = "import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=30).read()"
 
 
@@ -56,10 +60,29 @@ class PacedEngine(Engine):
     READS, WRITES = 40_000, 50
     ROOM = 200_000
     THINKS_S = 0  # before it says anything
+    LASTS_S = math.inf  # a long answer ends by itself after this
+    SLOT_S = 0  # a request beside another one waits so long for its session slot
+    ONE_A_PROMPT = False  # a request waits for the answer to the same prompt
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.busy, self.prompts = 0, collections.defaultdict(threading.Lock)
 
     def answer(self, call, body):
+        prompt = json.loads(body)["input"]
+        turn = self.prompts[prompt] if self.ONE_A_PROMPT else contextlib.nullcontext()
+        self.busy += 1
+        try:
+            time.sleep(self.SLOT_S if self.busy > 1 else 0)
+            with turn:
+                self.write(call, body)
+        finally:
+            self.busy -= 1
+
+    def write(self, call, body):
         asked = json.loads(body)
         tokens = 3 if "yes" in asked["input"] else asked["max_output_tokens"]
+        tokens = min(tokens, self.LASTS_S * self.WRITES)
         time.sleep(self.THINKS_S)
         call.send_response(200)
         call.send_header("Content-Type", "text/event-stream")
@@ -67,7 +90,7 @@ class PacedEngine(Engine):
         try:
             self.say(call, {"type": "response.created", "response": {"model": self.model}})
             time.sleep(len(body) / self.READS)
-            for _ in range(tokens):
+            for _ in range(int(tokens)):
                 self.say(call, {"type": "response.output_text.delta", "delta": "1 "})
                 time.sleep(1 / self.WRITES)
             self.say(call, {"type": "response.completed", "response": {"usage": USAGE}})
@@ -332,6 +355,31 @@ def test_the_queue_scenario_is_red_when_more_requests_run_than_there_are_seats(r
     assert "a request ran although all seats were taken" in row["detail"], said
 
 
+def engines(rig, **how):
+    """Changes how each machine's engine answers."""
+    for machine in (rig.front, *rig.boxes.values()):
+        vars(machine.engine).update(how)
+
+
+@pytest.mark.parametrize("name", ["queue-when-all-seats-are-taken", "queue-position", "user-cap"])
+def test_a_held_answer_that_ends_by_itself_shows_nothing(rig, name):
+    """The door gave the free seat to the request that waited, as it must (issue 2503)."""
+    engines(rig, LASTS_S=1.5)
+    code, (row,), said = rig.run(name)
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert row["detail"] == ENDED, said
+
+
+@pytest.mark.parametrize(
+    "how", [{"ONE_A_PROMPT": True, "LASTS_S": 10}, {"SLOT_S": 3, "LASTS_S": 11}]
+)
+def test_answers_that_an_engine_begins_late_still_hold_the_seats(rig, how):
+    """As a real engine does with equal prompts, and with a session slot it protects."""
+    engines(rig, **how)
+    code, (row,), said = rig.run("queue-when-all-seats-are-taken")
+    assert (code, row["result"]) == (suite.GOOD, "pass"), said
+
+
 def test_a_node_that_answers_a_client_is_red(rig):
     for node_id, box in rig.boxes.items():  # as a machine that is no paired node
         (box.folder / "node.json").write_text(json.dumps({"node_id": node_id}))
@@ -409,20 +457,21 @@ class Waiting:
     """A request that waits; leaving frees its seat."""
 
     def __init__(self, key="key"):
-        self.key, self.session = key, object()
+        self.key, self.session, self.left = key, object(), False
         self.began = threading.Event()
         self.began.set()
         self.heard = getattr(self, "heard", None) or threading.Event()
+        self.ended = getattr(self, "ended", None) or threading.Event()
 
     def leave(self):
-        pass
+        self.left = True
 
 
 class Told(suite.Suite):
     """All seats taken at a door that answers the question for the position from a list."""
 
     def __init__(self, *answers):
-        self.model, self.turns, self.answers = "m", [], list(answers)
+        self.model, self.turns, self.sent, self.answers = "m", [], [], list(answers)
 
     @contextlib.contextmanager
     def full(self):
@@ -545,6 +594,63 @@ def test_late_headers_alone_do_not_show_that_a_request_waited(monkeypatch, name)
     monkeypatch.setattr(suite, "OPEN_ISSUES", {name: 1112})
     row = suite.run_scenario(Late(), name)
     assert (row["result"], row.get("issue")) == ("expected-fail", 1112), row
+
+
+class Ending(Told):
+    """Two seats, and an answer that ends by itself at a moment of the scenario."""
+
+    full, still_held = suite.Suite.full, staticmethod(suite.Suite.still_held)
+
+    def __init__(self, moment, which, *positions):
+        super().__init__(*places(*positions))
+        self.cluster = type("Cluster", (), {"user_cap": 1, "seats": 2, "keys": ["a", "b", "c"]})
+        self.moment, self.which, self.made = moment, which, []
+
+    def hold(self, key):
+        self.made.append(Waiting(key))
+        return self.made[-1]
+
+    def must_wait(self, *_):
+        self.comes("the watch")
+        return True
+
+    def until(self, what, done):
+        self.comes(what)
+        super().until(what, done)
+
+    def comes(self, moment):
+        if moment == self.moment:
+            self.made[self.which].ended.set()
+
+
+@pytest.mark.parametrize(
+    ("name", "moment", "which", "positions"),
+    [
+        ("queue-position", "the watch", 1, [None]),  # it runs, so it has no place any more
+        ("queue-position", FREED, 1, [1, 2, 1, None, None]),
+        ("queue-position", FREED, 2, [1, 2, 1, None, None]),  # the first waiter's own answer
+        ("queue-when-all-seats-are-taken", FREED, 1, []),  # whose seat did it get?
+        ("user-cap", "an answer once the user is below the cap", 1, []),
+    ],
+)
+def test_no_verdict_stands_when_a_held_answer_ended_by_itself(name, moment, which, positions):
+    door = Ending(moment, which, *positions)
+    if name == "user-cap":
+        door.cluster.user_cap = 2
+        door.send = Late.send.__get__(door)
+    row = suite.run_scenario(door, name)
+    assert (row["result"], row.get("detail")) == ("fail", ENDED), row
+
+
+def test_a_waiter_that_gets_no_seat_is_a_fault_also_when_the_held_answers_ended():
+    """A door that leaves a free seat unused must not be excused (issue 2503)."""
+    held = [Waiting()]
+    held[0].ended.set()
+    with pytest.raises(suite.NotAsAskedError, match="not within 0 s: a seat"):
+        door = Told()
+        door.cluster = type("Cluster", (), {"limit_s": 0})
+        with suite.Suite.holding(door, held):
+            suite.Suite.until(door, "a seat", lambda: False)
 
 
 class Early(Told):

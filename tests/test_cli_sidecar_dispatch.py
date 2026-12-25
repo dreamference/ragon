@@ -76,13 +76,24 @@ def test_voice_cli_lifecycle(monkeypatch, capsys):
     # Restore the implementation that the suite normally disables for server-start tests.
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    # Not air-gapped, and no probe of the speech volume: the Docker calls are scripted below.
+    from dreamference.node.node_job import NodeJob
+
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
+    monkeypatch.setattr(SpeechSidecar, "weights_in_volume", classmethod(lambda cls: False))
     container = "dreamference-stt"
+    image = speech_sidecar.STT_IMAGE
     state = _inspect(container, "{{.State.Status}}")
     network = _inspect(container, "{{.HostConfig.NetworkMode}}")
     script = [
-        (_INSPECT_NETWORK, 0, _SIDECAR_NETWORK),
-        (network, 1, ""),
+        (
+            ["docker", "image", "inspect", image, "--format", "{{json .Config}}"],
+            0,
+            '{"Entrypoint": null, "Cmd": ["uvicorn", "speaches"]}',
+        ),
         (state, 1, ""),
+        (network, 1, ""),
+        (_INSPECT_NETWORK, 0, _SIDECAR_NETWORK),
         (
             [
                 *_docker_run("speech", container),
@@ -91,7 +102,8 @@ def test_voice_cli_lifecycle(monkeypatch, capsys):
                 "-v",
                 f"{container}-cache:/home/ubuntu/.cache/huggingface",
                 *_OPT_OUT,
-                speech_sidecar.STT_IMAGE,
+                *("--entrypoint", "python", image),
+                *("-c", speech_sidecar.STT_BOOT_SCRIPT, "uvicorn", "speaches"),
             ],
             0,
             "",

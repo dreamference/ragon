@@ -14,6 +14,21 @@ pub const SKIP_FULL_ACCESS_AIRGAPPED: &str = "full access is off at /airgapped o
 pub const SKIP_NO_LIVE_APP_SERVER: &str = "no live app-server";
 pub const SKIP_FEATURE_OFF: &str = "automations are off by requirements";
 
+/// Why a run is skipped on Windows where nothing would hold its commands.
+pub const SKIP_WINDOWS_SANDBOX: &str = "scheduled automations need the elevated Windows sandbox: run install.ps1 again and accept the Administrator prompt, or choose it with [windows] sandbox = \"elevated\" in config.toml";
+
+/// Whether the commands of a run on Windows are held as on Linux: the elevated sandbox is chosen for
+/// the run's folder (`config/read`) and set up (`windowsSandbox/readiness`). The app-server calls the
+/// other sandboxes ready too, but they leave a command its network or are no security boundary yet.
+pub fn windows_sandbox_holds(config: &Value, readiness: &Value) -> bool {
+    let elevated = match config.pointer("/config/windows/sandbox").and_then(Value::as_str) {
+        Some(mode) => mode == "elevated",
+        // The feature that chose it before `[windows] sandbox`.
+        None => config.pointer("/config/features/elevated_windows_sandbox") == Some(&Value::Bool(true)),
+    };
+    elevated && readiness.get("status").and_then(Value::as_str) == Some("ready")
+}
+
 /// What `configRequirements/read` says that matters to a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Requirements {
@@ -32,20 +47,29 @@ impl Requirements {
             Some(r) if r.is_object() => r,
             _ => return Requirements::default(),
         };
+        // A restriction that cannot be read allows nothing: it is not the same as none.
         let list = |key: &str| {
-            req.get(key).and_then(Value::as_array).map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect::<Vec<_>>()
+            req.get(key).filter(|value| !value.is_null()).map(|value| {
+                value
+                    .as_array()
+                    .and_then(|items| items.iter().map(|item| item.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>())
+                    .unwrap_or_default()
             })
+        };
+        // Under either spelling, and on only when every one that is there is a real `true`.
+        let features = req.get("featureRequirements").filter(|value| !value.is_null());
+        let in_app_local_automation = match features {
+            Some(features) if !features.is_object() => Some(false),
+            _ => ["in_app_local_automation", "inAppLocalAutomation"]
+                .iter()
+                .filter_map(|key| features?.get(*key))
+                .map(|value| value == &Value::Bool(true))
+                .reduce(|one, other| one && other),
         };
         Requirements {
             allowed_approval_policies: list("allowedApprovalPolicies"),
             allowed_sandbox_modes: list("allowedSandboxModes"),
-            in_app_local_automation: req
-                .get("featureRequirements")
-                .and_then(|f| f.get("in_app_local_automation"))
-                .and_then(Value::as_bool),
+            in_app_local_automation,
         }
     }
 

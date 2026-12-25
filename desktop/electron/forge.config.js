@@ -21,9 +21,24 @@ const resources = path.join(__dirname, "resources");
 // Windows (DESKTOP_PARITY Phase 3 item 12): the bundled commands are `.exe`s, and the app's icon an `.ico`.
 const win32 = process.platform === "win32";
 const exe = win32 ? ".exe" : "";
-const extraResource = ["ragon", "codex-code-mode-host", "rg"]
+// The elevated sandbox's two helpers, which Codex looks for beside its own executable: without them
+// `ragon sandbox setup --elevated` fails with "program not found".
+const sandboxHelpers = ["codex-windows-sandbox-setup", "codex-command-runner"];
+const extraResource = ["ragon", "codex-code-mode-host", ...(win32 ? sandboxHelpers : []), "rg"]
   .map((name) => path.join(resources, `${name}${exe}`))
   .filter((file) => fs.existsSync(file));
+
+// A packaged Windows app that carries `ragon.exe` without one of them stops the build. One with no
+// `ragon.exe` at all (a build of the window alone) has nothing that would look for them.
+function checkSandboxHelpers(outputPath) {
+  const packaged = path.join(outputPath, "resources");
+  if (!fs.existsSync(path.join(packaged, "ragon.exe"))) return;
+  for (const name of sandboxHelpers) {
+    if (!fs.existsSync(path.join(packaged, `${name}.exe`))) {
+      throw new Error(`${packaged} has no ${name}.exe: the elevated sandbox cannot be set up from this app`);
+    }
+  }
+}
 
 // What `Ragon --version` prints for the bundled `ragon` (src/version.ts, RAGON_VERSION_FILE):
 // `ragon --version`'s first line, read once here, at build time, so the app never runs `ragon` to
@@ -239,6 +254,7 @@ module.exports = {
     // NODE_OPTIONS or --inspect, loads only its own (integrity-checked) asar, and encrypts cookies.
     postPackage: async (_forgeConfig, result) => {
       for (const outputPath of result.outputPaths) {
+        if (result.platform === "win32") checkSandboxHelpers(outputPath);
         // Not shipped: the SUID sandbox helper. The AppArmor profile of linux/postinst grants the
         // user namespace Chromium's sandbox uses instead, as the Codex app does.
         fs.rmSync(path.join(outputPath, "chrome-sandbox"), { force: true });

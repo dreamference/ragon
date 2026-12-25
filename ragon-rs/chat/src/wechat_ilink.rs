@@ -964,8 +964,13 @@ impl Poller {
     }
 
     async fn pairing_hint(&self, user: &str, context: &str, text: &str) {
+        self.tell_unpaired(user, context, &Line::NotPaired, text).await;
+    }
+
+    /// An answer to a sender with no binding yet, which [`Self::reply`] would drop.
+    async fn tell_unpaired(&self, user: &str, context: &str, line: &Line<'_>, text: &str) {
         if self.api.active(&self.dir).is_some() && !paused(&self.dir) {
-            let _ = self.api.send_text(user, &render(&Line::NotPaired, self.lang(text)), context).await;
+            let _ = self.api.send_text(user, &render(line, self.lang(text)), context).await;
         }
     }
 
@@ -980,9 +985,14 @@ impl Poller {
                     self.wrong_codes = 0;
                     self.reply(&message.from, &context, &line).await;
                 }
-                Err(_) => {
+                // Only a code the primary refused is a wrong guess: an accounts service that is down
+                // or that refused this node must not lock pairing until the bridge restarts (#2414).
+                Err(crate::bindings::Refused::Invalid) => {
                     self.wrong_codes += 1;
                     self.pairing_hint(&message.from, &context, text).await;
+                }
+                Err(crate::bindings::Refused::Unreachable) => {
+                    self.tell_unpaired(&message.from, &context, &Line::CodeNotChecked, text).await;
                 }
             }
         } else if crate::bindings::hint_due(&self.dir, &chat_key(&message.from), store::now_secs()) {

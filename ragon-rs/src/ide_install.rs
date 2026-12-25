@@ -455,6 +455,19 @@ fn release_url(repo: &str) -> (String, Option<String>) {
     }
 }
 
+/// The download URL of each of a release's assets, by name. `authenticated` says a token is at hand.
+fn asset_urls(release: &serde_json::Value, authenticated: bool) -> HashMap<String, String> {
+    release["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|asset| {
+            let url = crate::update::asset_download_url(asset, authenticated)?;
+            Some((asset["name"].as_str()?.to_string(), url.to_string()))
+        })
+        .collect()
+}
+
 /// Downloads and checks the release's `.vsix` into the exclusive temporary folder `dir`; returns its path.
 async fn download_vsix(dir: &Path) -> anyhow::Result<PathBuf> {
     let airgapped = ragon_airgapped::resolve_for_command();
@@ -489,12 +502,7 @@ async fn download_vsix(dir: &Path) -> anyhow::Result<PathBuf> {
     }
     let release: serde_json::Value = response.error_for_status()?.json().await?;
     let (tag, asset) = validated_release(&release, wanted_tag.as_deref())?;
-    let assets: HashMap<String, String> = release["assets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|asset| Some((asset["name"].as_str()?.to_string(), asset["url"].as_str()?.to_string())))
-        .collect();
+    let assets = asset_urls(&release, token.is_some());
     let download = |name: String| {
         let request = assets.get(&name).map(|url| {
             authorized(url, client.get(url).header("Accept", "application/octet-stream"))
@@ -629,6 +637,19 @@ mod tests {
         assert_eq!(vsix_asset("v0.9.11-rc.1"), "ragon-vscode-0.9.11-rc.1.vsix");
         // The script, the workflow and the manifest are outside this crate's export; their side is
         // tests/test_release_dry_run.py.
+    }
+
+    #[test]
+    fn ide_install_downloads_without_a_token_outside_the_api() {
+        // api.github.com allows 60 anonymous requests an hour; the public download address does not count.
+        let release = serde_json::json!({ "assets": [{
+            "name": "SHA256SUMS",
+            "url": "https://api.github.com/repos/o/r/releases/assets/1",
+            "browser_download_url": "https://github.com/o/r/releases/download/v1/SHA256SUMS",
+        }] });
+        let url = |authenticated| asset_urls(&release, authenticated).remove("SHA256SUMS").unwrap();
+        assert_eq!(url(false), "https://github.com/o/r/releases/download/v1/SHA256SUMS");
+        assert_eq!(url(true), "https://api.github.com/repos/o/r/releases/assets/1");
     }
 
     #[test]

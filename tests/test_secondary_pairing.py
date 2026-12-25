@@ -580,8 +580,8 @@ def test_both_clients_say_the_same_of_a_key_that_is_gone_and_of_a_primary_not_re
     text = source.read_text(encoding="utf-8")
     words = KEY_GONE.format(command="ragon node request --switched-on")
     assert f'const KEY_GONE: &str = "{words}";' in text
-    wire = source.with_name("pairing_wire.rs").read_text(encoding="utf-8")
-    assert f'const PRIMARY_ORGANIZATION: &str = "{PRIMARY_ORGANIZATION}";' in wire
+    trust = source.with_name("primary_trust.rs").read_text(encoding="utf-8")
+    assert f'const PRIMARY_ORGANIZATION: &str = "{PRIMARY_ORGANIZATION}";' in trust
     helper = Path(host_root_helper.__file__).read_text(encoding="utf-8")
     assert f'ca_sign "/O={PRIMARY_ORGANIZATION}/CN=' in helper
     advice = AT_THE_PRIMARY.format(command="ragon node request --switched-on")
