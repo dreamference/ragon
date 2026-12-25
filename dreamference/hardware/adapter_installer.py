@@ -233,7 +233,8 @@ class AdapterInstaller:
 
         A step that leaves a file stops the deletion: a blob whose links are gone is found by no
         later run. A folder of the repository that cannot be read stops it before the first step:
-        it may hold another revision that uses the same blobs.
+        it may hold another revision that uses the same blobs. The other repositories of the cache
+        are not looked at: no file of theirs is this one's.
 
         Args:
             repo: The repository.
@@ -250,9 +251,19 @@ class AdapterInstaller:
         own = {snapshot}
         try:
             present = cls._listed(folder)
-            from huggingface_hub import scan_cache_dir
+            from huggingface_hub import DeleteCacheStrategy
 
-            nothing = scan_cache_dir(hub).delete_revisions()
+            nothing = DeleteCacheStrategy(
+                expected_freed_size=0,
+                blobs=frozenset(),
+                refs=frozenset(),
+                repos=frozenset(),
+                snapshots=frozenset(),
+            )
+            if hasattr(nothing, "cache_dir"):
+                # From this the library finds its store of files shared by repositories, and
+                # deletes there what no repository uses; its older versions have no such store.
+                nothing = dataclasses.replace(nothing, cache_dir=hub)
             others = [
                 path
                 for path in present

@@ -2,7 +2,7 @@
 
 A missing library or a failed download is a refusal that names the repository and commit, never
 a half-written path; the removal goes through the hub's cache API and touches only the one
-revision of the one repository, and a cache it cannot scan is left alone, its record kept.
+revision of the one repository, and one the library cannot carry out keeps its files and record.
 """
 
 import dataclasses
@@ -106,25 +106,6 @@ def cache(monkeypatch, tmp_path):
     return folder
 
 
-@pytest.fixture(params=["named first", "named last"])
-def scan_order(request, monkeypatch):
-    """The library keeps the repositories in a set: each order it may give them in, forced."""
-    import huggingface_hub
-
-    real = huggingface_hub.scan_cache_dir
-
-    def scan_cache_dir(path):
-        found = real(path)
-        named = [repo for repo in found.repos if repo.repo_path.name == ADAPTER_FOLDER]
-        others = [repo for repo in found.repos if repo.repo_path.name != ADAPTER_FOLDER]
-        assert named and others
-        ordered = named + others if request.param == "named first" else others + named
-        return dataclasses.replace(found, repos=tuple(ordered))
-
-    monkeypatch.setattr(huggingface_hub, "scan_cache_dir", scan_cache_dir)
-
-
-@pytest.mark.usefixtures("scan_order")
 @pytest.mark.parametrize("other", ["models--org--other", "datasets--org--adapter"])
 def test_removing_an_adapter_keeps_another_repository_at_the_same_commit(cache, other):
     removed = _cached(cache, ADAPTER_FOLDER, COMMIT, weights=b"rust")
@@ -135,7 +116,6 @@ def test_removing_an_adapter_keeps_another_repository_at_the_same_commit(cache, 
     assert not removed.exists()
 
 
-@pytest.mark.usefixtures("scan_order")
 @pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
 def test_a_deleted_revision_leaves_the_files_another_revision_uses(cache):
     shared, own = (_blob(cache, ADAPTER_FOLDER, name) for name in ("shared", "own"))
@@ -156,15 +136,17 @@ def test_without_a_matching_revision_nothing_is_deleted(cache, repo, commit):
 
 
 @pytest.mark.parametrize("error", [OSError("unreadable"), ValueError("not a cache")])
-def test_a_cache_that_cannot_be_scanned_is_left_alone_and_the_record_stays(
+def test_a_deletion_the_library_refuses_names_the_files_and_the_record_stays(
     monkeypatch, cache, error
 ):
-    def scan_cache_dir(path):
+    import huggingface_hub
+
+    def execute(self):
         raise error
 
     kept = _cached(cache, ADAPTER_FOLDER, COMMIT, weights=b"rust")
     AdapterStore.put({"name": "rust", "repo": "org/adapter", "commit": COMMIT})
-    _hub(monkeypatch, scan_cache_dir=scan_cache_dir)
+    monkeypatch.setattr(huggingface_hub.DeleteCacheStrategy, "execute", execute)
     with pytest.raises(ValueError) as refused:
         AdapterInstaller.remove("rust")
     assert (
@@ -172,6 +154,31 @@ def test_a_cache_that_cannot_be_scanned_is_left_alone_and_the_record_stays(
     )
     assert (kept / "weights").read_bytes() == b"rust"
     assert AdapterStore.get("rust") is not None
+
+
+def test_a_library_from_before_the_shared_store_removes_an_adapter(monkeypatch, cache):
+    import huggingface_hub
+
+    newer = huggingface_hub.DeleteCacheStrategy
+
+    @dataclasses.dataclass(frozen=True)
+    class Older:
+        """The plan as the library's 1.0.0 has it: no `cache_dir`."""
+
+        expected_freed_size: int
+        blobs: frozenset
+        refs: frozenset
+        repos: frozenset
+        snapshots: frozenset
+
+        def execute(self):
+            newer(**{f.name: getattr(self, f.name) for f in dataclasses.fields(self)}).execute()
+
+    removed = _cached(cache, ADAPTER_FOLDER, COMMIT, weights=b"rust")
+    AdapterStore.put({"name": "rust", "repo": "org/adapter", "commit": COMMIT})
+    monkeypatch.setattr(huggingface_hub, "DeleteCacheStrategy", Older)
+    assert AdapterInstaller.remove("rust") is True
+    assert not removed.exists() and AdapterStore.get("rust") is None
 
 
 def test_without_the_library_nothing_is_deleted_and_the_record_stays(monkeypatch, cache):

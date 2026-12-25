@@ -13,6 +13,7 @@ from dreamference.hardware.adapter_manifest import AdapterManifest
 from dreamference.hardware.adapter_signature import AdapterSignature
 from dreamference.hardware.adapter_store import AdapterStore
 from dreamference.hardware.adapter_verifier import AdapterVerifier
+from dreamference.hardware.model_downloader import ModelDownloader
 
 COMMIT = "3" * 40
 
@@ -100,23 +101,13 @@ def test_a_manifest_name_with_a_slash_is_refused_before_the_store_is_read():
         AdapterInstaller._check_name(manifest, "o/r")
 
 
-def test_deleting_a_snapshot_the_cache_does_not_hold_deletes_nothing(monkeypatch):
-    deleted = []
-    cache = types.SimpleNamespace(
-        repos=[
-            types.SimpleNamespace(
-                repo_type="model",
-                repo_id="o/r",
-                revisions=[types.SimpleNamespace(commit_hash="other")],
-            )
-        ],
-        delete_revisions=lambda *hashes: deleted.append(hashes),
-    )
-    import huggingface_hub
-
-    monkeypatch.setattr(huggingface_hub, "scan_cache_dir", lambda path=None: cache)
+def test_deleting_a_snapshot_the_cache_does_not_hold_deletes_nothing(monkeypatch, tmp_path):
+    kept = tmp_path / "models--o--r" / "snapshots" / ("f" * 40) / "weights"
+    kept.parent.mkdir(parents=True)
+    kept.write_bytes(b"other")
+    monkeypatch.setattr(ModelDownloader, "get_hf_cache_dir", classmethod(lambda cls: tmp_path))
     AdapterInstaller.delete_snapshot("o/r", COMMIT)
-    assert deleted == []
+    assert kept.read_bytes() == b"other"
 
 
 def test_a_served_base_that_is_not_in_the_matrix_is_none(monkeypatch):
