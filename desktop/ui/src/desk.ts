@@ -588,8 +588,13 @@ export class DeskFolderSession {
   private stopListen: (() => void) | null = null;
   private readonly subscribers = new Set<() => void>();
   readonly root: string;
+  private readonly client: RpcClient;
+  private readonly listen: Listen;
 
-  constructor(root: string, private readonly client: RpcClient, private readonly listen: Listen) {
+  // No parameter properties: the tests load this file with a Node that only strips types (#2329).
+  constructor(root: string, client: RpcClient, listen: Listen) {
+    this.client = client;
+    this.listen = listen;
     this.root = deskPath(null, root);
   }
 
