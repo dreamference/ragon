@@ -3885,17 +3885,23 @@ _DOCKER_STUB_MODULES = {
 }
 
 
+@functools.cache
+def _linux_host_has_docker() -> bool:
+    """Bug #2390: a build host without Docker failed 46 launch-command tests that never talk to a daemon."""
+    return VLLMServerManager().is_docker_available()
+
+
 @pytest.fixture(autouse=True)
 def _docker_stand_in_where_docker_is_absent(request, monkeypatch):
     """Builds Docker launch commands on a host that is not Linux (a Mac has no docker).
 
     The tests assert the command a node would run, never that a daemon answers. Linux hosts keep
-    the real check whether or not docker is installed (it is itself under test); a test that
-    wants "no docker" sets its own answer.
+    the real check where docker answers (it is itself under test), and a stand-in where it does
+    not; a test that wants "no docker" sets its own answer.
     """
     if request.module.__name__.split(".")[-1] not in _DOCKER_STUB_MODULES:
         return
-    if sys.platform != "linux":
+    if sys.platform != "linux" or not _linux_host_has_docker():
         monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
 
 
