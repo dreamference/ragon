@@ -2,22 +2,73 @@
 
 from __future__ import annotations
 
-import json
+import importlib.util
 import math
 import re
+import sys
 from collections import Counter
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 # What the published site leaves out (mkdocs.yml exclude_docs), and the release notes, whose old
 # facts would be answered as current ones.
 EXCLUDED: Final[tuple[str, ...]] = ("dev", "overrides", "releases")
 CHUNK_CHARS: Final[int] = 1500
-FRONT_WEIGHT: Final[float] = 0.6
 WORD: Final[re.Pattern[str]] = re.compile(r"[a-z0-9]+")
 HEADING: Final[re.Pattern[str]] = re.compile(r"^#{1,3}\s+(.*)$")
-MARKUP: Final[re.Pattern[str]] = re.compile(r"<[^>]+>|\{[^}\n]*\}|!\[[^\]]*\]\([^)]*\)")
+# Only real tags: a placeholder such as ``<version>`` in a command is part of the text.
+MARKUP: Final[re.Pattern[str]] = re.compile(
+    r"<!--.*?-->|</?(?:a|p|br|div|span|img|code|pre|b|i|em|strong|table|thead|tbody|tr|td|th|ul|ol|li|"
+    r"details|summary|kbd|sub|sup|figure|video|source|picture|bdi|h[1-6])\b[^>]*>|"
+    r"\{[^}\n]*\}|!\[[^\]]*\]\([^)]*\)",
+    re.DOTALL,
+)
+# A place the website builder fills; text with one left in is not what the site says.
+UNFILLED: Final[re.Pattern[str]] = re.compile(r"\[\[[A-Za-z_][\w:.-]*\]\]|(?<!\$)\{\{[^}\n]*\}\}")
+# The English pages of the site: the builder's own renderer, the address, the name the passages carry.
+SITE_PAGES: Final[tuple[tuple[str, str, str], ...]] = (
+    ("render_next", "/", "Ragon website"),
+    ("render_companies", "/en/companies/", "Ragon for companies"),
+    ("render_privacy", "/en/privacy/", "Ragon privacy"),
+)
+# Navigation and sample sessions: not statements about the product.
+SKIPPED_TAGS: Final[frozenset[str]] = frozenset(
+    {"header", "footer", "nav", "script", "style", "svg", "head"}
+)
+SKIPPED_SECTIONS: Final[frozenset[str]] = frozenset({"hero-demo", "docs-map"})
+# A question on one of these subjects is given the named sections whatever the search ranks: word matching
+# alone misses them. The sections are the site's own, so their texts arrive as the site is built.
+TOPICS: Final[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = tuple(
+    (re.compile(rf"\b(?:{words})", re.IGNORECASE), urls)
+    for words, urls in (
+        (
+            r"pric|cost|pay|paid|fees?\b|charg|cheap|expensive|plans?\b|business|enterprise|community|"
+            r"support plan|sla\b|reply|respond|response time|how many nodes|node limit|bill|invoic|discount|"
+            r"refund|trial|quote|contract|subscri|licen|compan",
+            ("/en/companies/#plans", "/en/companies/#replies", "/en/companies/#procurement"),
+        ),
+        (
+            r"sign.?in|log.?in|sso\b|single sign|oidc|openid|saml|ldap|active directory|scim|kerberos|"
+            r"accounts?\b|roles?\b",
+            ("/en/companies/#features",),
+        ),
+        (
+            r"air.?gap|offline|disconnected|without (?:the )?internet",
+            ("/en/companies/#deployment",),
+        ),
+        (
+            r"hardware|machine|computer|memory|ram\b|gpu|chip|spark|apple|mac\b|macs\b|windows|linux|amd|"
+            r"strix|run on|runs? it|requirement|platform",
+            ("/#platforms",),
+        ),
+        (
+            r"telemetry|privacy|private|send|sent|leaves?\b|leaving|collect|phone.?home|tracking|my (?:code|data)",
+            ("/en/privacy/#ragon",),
+        ),
+    )
+)
 STOP: Final[frozenset[str]] = frozenset(
     "a an and are as at be been but by can could did do does for from had has have how i if in into is it its "
     "me my of on or our so some than that the their them then there these they this those to us was we were "
@@ -34,10 +85,130 @@ class Passage:
     text: str
 
 
+def site_builder(root: Path) -> Any:
+    """Return the checkout's website builder module, loaded once per checkout."""
+    path = (root / "website" / "src" / "website_builder.py").resolve()
+    name = f"site_assistant_builder_{abs(hash(str(path)))}"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+class PageReader(HTMLParser):
+    """Cut a built page at its own sections and headings; a table row names its columns."""
+
+    def __init__(self, url: str, name: str) -> None:
+        super().__init__()
+        self.url, self.name = url, name
+        self.passages: list[Passage] = []
+        self._skipped: list[str] = []
+        self._anchor = ""
+        self._section = ""
+        self._title = name
+        self._text: list[str] = []
+        self._heading: list[str] | None = None
+        self._level = ""
+        self._head: list[str] = []
+        self._row: list[str] | None = None
+
+    def flush(self) -> None:
+        """Close the running passage."""
+        lines = [" ".join(line.split()) for line in "".join(self._text).split("\n")]
+        self._text.clear()
+        url = f"{self.url}#{self._anchor}" if self._anchor else self.url
+        chunk = ""
+        for line in filter(None, lines):
+            if chunk and len(chunk) + len(line) >= CHUNK_CHARS:
+                self.passages.append(Passage(self._title, url, chunk))
+                chunk = ""
+            chunk = f"{chunk}\n{line}" if chunk else line
+        if chunk:
+            self.passages.append(Passage(self._title, url, chunk))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Track skipped parts, sections, headings and table rows."""
+        given = dict(attrs)
+        if self._skipped:
+            # A check mark is a picture; its label says what the cell says.
+            if tag == "svg" and given.get("role") == "img":
+                self._add(given.get("aria-label") or "")
+            if tag == self._skipped[-1]:
+                self._skipped.append(tag)
+            return
+        if tag in SKIPPED_TAGS or given.get("id") in SKIPPED_SECTIONS:
+            if tag == "svg" and given.get("role") == "img":
+                self._add(given.get("aria-label") or "")
+            self._skipped.append(tag)
+        elif tag in ("section", "h1", "h2", "h3", "summary", "details"):
+            self.flush()
+            if tag in ("section", "h2") and given.get("id"):
+                self._anchor = str(given["id"])
+            if tag == "section":
+                self._section, self._title = "", self.name
+            if tag in ("h1", "h2", "h3", "summary"):
+                self._heading, self._level = [], tag
+        elif tag == "table":
+            self._head = []
+        elif tag == "tr":
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._row.append("")
+
+    def handle_endtag(self, tag: str) -> None:
+        """Close what ``handle_starttag`` opened."""
+        if self._skipped:
+            if tag == self._skipped[-1]:
+                self._skipped.pop()
+            return
+        if self._heading is not None and tag == self._level:
+            heading = " ".join("".join(self._heading).split())
+            self._heading = None
+            if tag in ("h1", "h2"):
+                self._section = heading
+            parts = [self.name, self._section, heading if heading != self._section else ""]
+            self._title = ": ".join(part for part in parts if part)
+            self._add(f"{heading}\n")
+        elif tag == "tr" and self._row is not None:
+            cells = [" ".join(cell.split()) for cell in self._row]
+            self._row = None
+            if not self._head:
+                self._head = cells
+            elif len(cells) == len(self._head):
+                pairs = "; ".join(
+                    f"{name}: {value}" for name, value in zip(self._head[1:], cells[1:])
+                )
+                self._add(f"{cells[0]}. {pairs}\n")
+            else:
+                self._add(" ".join(cells) + "\n")
+        elif tag in ("p", "li", "div", "details", "summary"):
+            self._add("\n")
+
+    def handle_data(self, data: str) -> None:
+        """Keep the visible text."""
+        if not self._skipped:
+            self._add(data)
+
+    def _add(self, data: str) -> None:
+        if self._heading is not None:
+            self._heading.append(data)
+        elif self._row is not None:
+            if self._row:
+                self._row[-1] += data
+        else:
+            self._text.append(data)
+
+
 class SiteIndex:
-    """BM25 over the public pages' passages; nothing outside ``docs/`` and the English site strings."""
+    """BM25 over the public pages' passages; nothing outside ``docs/`` and the built English pages."""
 
     def __init__(self, passages: list[Passage]) -> None:
+        for passage in passages:
+            if UNFILLED.search(f"{passage.title} {passage.text}"):
+                raise ValueError(f"unfilled place in the passage {passage.title!r} ({passage.url})")
         self.passages = passages
         self._terms = [Counter(self.words(f"{p.title} {p.title} {p.text}")) for p in passages]
         self._lengths = [sum(counts.values()) for counts in self._terms]
@@ -57,7 +228,7 @@ class SiteIndex:
 
     @classmethod
     def from_repository(cls, root: Path) -> SiteIndex:
-        """Build the index from a checkout's public docs and English site strings.
+        """Build the index from a checkout's public docs and the English pages as the site shows them.
 
         Args:
             root: The repository root.
@@ -76,18 +247,24 @@ class SiteIndex:
             parts = stem.parts[:-1] if stem.name == "index" else stem.parts
             url = "/docs/" + "".join(f"{part}/" for part in parts)
             passages.extend(cls.split(path.read_text(encoding="utf-8"), url))
-        website = root / "website" / "i18n"
-        files = [website / "en.json", *sorted((website / "next").glob("*/en.json"))]
-        for path in files:
-            if not path.is_file() or path.parent.name == "assist":
-                continue
-            strings = json.loads(path.read_text(encoding="utf-8"))
-            text = " ".join(MARKUP.sub(" ", value) for value in strings.values())
-            name = "" if path.parent.name == "i18n" else f" ({path.parent.name})"
-            for start in range(0, len(text), CHUNK_CHARS):
-                passages.append(
-                    Passage(f"Ragon website{name}", "/", text[start : start + CHUNK_CHARS])
-                )
+        module = site_builder(root)
+        builder = module.WebsiteBuilder
+        languages = builder.languages()
+        english = next(one for one in languages if one["code"] == "en")
+        pages: list[tuple[str, str, str]] = [
+            (getattr(builder, render)(english, languages), url, name)
+            for render, url, name in SITE_PAGES
+        ]
+        # The panel's own privacy text is on the page only when the panel is, which is when this runs.
+        note = (module.NEXT_SRC_DIR / "assist" / "privacy.html").read_text(encoding="utf-8")
+        if not builder.assist_enabled():
+            filled = builder.fill_page(note, english, languages, "/en/privacy/")
+            pages.append((filled, "/en/privacy/", "Ragon privacy"))
+        for page, url, name in pages:
+            reader = PageReader(url, name)
+            reader.feed(page)
+            reader.flush()
+            passages.extend(reader.passages)
         return cls(passages)
 
     @staticmethod
@@ -116,6 +293,18 @@ class SiteIndex:
         flush()
         return passages
 
+    def facts(self, query: str) -> list[Passage]:
+        """Return the fixed passages of the subjects the question touches, in the site's order.
+
+        Args:
+            query: The question in English.
+
+        Returns:
+            The passages of those sections; empty when the question touches none.
+        """
+        wanted = {url for pattern, urls in TOPICS if pattern.search(query) for url in urls}
+        return [passage for passage in self.passages if passage.url in wanted]
+
     def search(self, query: str, limit: int = 4, minimum: float = 1.5) -> list[Passage]:
         """Return the best passages for a query, or nothing when none is close enough.
 
@@ -141,8 +330,6 @@ class SiteIndex:
                     length = 0.25 + 0.75 * self._lengths[index] / self._average
                     score += rarity * seen * 2.2 / (seen + 1.2 * length)
             if score:
-                # A page of the docs says it better than a run of the front page's strings.
-                score *= FRONT_WEIGHT if self.passages[index].url == "/" else 1.0
                 scored.append((score, index))
         scored.sort(reverse=True)
         if not scored or scored[0][0] < minimum:
