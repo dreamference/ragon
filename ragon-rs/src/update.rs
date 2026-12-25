@@ -271,14 +271,19 @@ fn mac_node_due(mac: &crate::mac_node_update::MacNode, tag: &str) -> bool {
     mac_node_older(mac, tag) || same_release(&mac.version, tag) && !mac.exporter().is_file()
 }
 
-/// [`mac_node_due`] once the release's `assets` are known: one without the exporter for `target` would be
-/// installed again in every run.
-fn mac_node_still_due(mac: &crate::mac_node_update::MacNode, tag: &str, assets: &HashMap<&str, &str>, target: &str) -> bool {
-    mac_node_older(mac, tag) || mac_node_due(mac, tag) && carries_exporter(assets, target)
-}
-
-fn carries_exporter(assets: &HashMap<&str, &str>, target: &str) -> bool {
-    assets.contains_key(format!("{EXPORT_COMMAND}-{target}.gz").as_str())
+/// Whether release `tag` has the telemetry exporter for `target`, for a node that lacks it. The signed
+/// manifest says so (`sums`, the target's own, which the signed SHA256SUMS covers). The release's `assets` are
+/// an unsigned list: one that says otherwise ends the update.
+fn carries_exporter(sums: &HashMap<String, String>, assets: &HashMap<&str, &str>, target: &str, tag: &str) -> anyhow::Result<bool> {
+    let asset = format!("{EXPORT_COMMAND}-{target}.gz");
+    match (sums.contains_key(&asset), assets.contains_key(asset.as_str())) {
+        (true, false) => bail!("release {tag} is missing {asset}, which its signed checksums list; nothing was installed"),
+        (false, true) => bail!(
+            "release {tag} has {asset}, but the signed {} has no checksum for {asset}; nothing was installed",
+            release_signature::SUMS_ASSET
+        ),
+        (listed, _) => Ok(listed),
+    }
 }
 
 fn same_release(installed: &str, tag: &str) -> bool {
@@ -332,13 +337,14 @@ fn node_due(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
 /// After the signed sums (`all_sums`, the verified SHA256SUMS): a node on the release without
 /// sidecars is updated to its own tag only when the release has a sidecar archive, among its
 /// `assets` or listed in the signed sums (listed and not carried, the node update refuses and says
-/// so); one without the exporter only when the release has it for `target`; an older node always is.
-fn node_still_due(node: &crate::node_update::NodeInstall, tag: &str, assets: &HashMap<&str, &str>, all_sums: &[u8], target: &str) -> bool {
+/// so); one without the exporter only when the release has it (`exporter`, [`carries_exporter`]); an older
+/// node always is.
+fn node_still_due(node: &crate::node_update::NodeInstall, tag: &str, assets: &HashMap<&str, &str>, all_sums: &[u8], exporter: bool) -> bool {
     let archive = crate::node_update::sidecar_asset(tag);
     let has = || assets.contains_key(archive.as_str()) || parse_sums(&String::from_utf8_lossy(all_sums)).contains_key(&archive);
     node_older(node, tag)
         || crate::node_update::lacks_release_sidecars(node, tag, has())
-        || node_lacks_exporter(node, tag) && carries_exporter(assets, target)
+        || node_lacks_exporter(node, tag) && exporter
 }
 
 fn say_current(decision: &Decision, latest: &str) {
@@ -1205,9 +1211,11 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             .await?;
 
     // The node kept for the signed sums: on the release without sidecars or the exporter, it is updated
-    // only when the release has them.
-    let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums, &target));
-    let mac = mac.filter(|mac| mac_node_still_due(mac, tag, &assets, &target));
+    // only when the release has them: one without would be installed again in every run.
+    let lacks_exporter = mac.as_ref().is_some_and(|mac| !mac_node_older(mac, tag)) || node.as_ref().is_some_and(|node| node_lacks_exporter(node, tag));
+    let exporter = lacks_exporter && carries_exporter(&sums, &assets, &target, tag)?;
+    let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums, exporter));
+    let mac = mac.filter(|mac| mac_node_older(mac, tag) || exporter);
     let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();
     if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), has_node(&node)) {
         say_current(&version_decision, latest);
@@ -1579,7 +1587,7 @@ where
             wanted.push((asset, installed_name(name)));
         } else if matches!(
             name,
-            AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND | MONITOR_COMMAND
+            AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND | MONITOR_COMMAND | EXPORT_COMMAND
         ) && sums.contains_key(&asset)
         {
             bail!(
@@ -1768,14 +1776,16 @@ fn release_carries_sibling(
 }
 
 /// Ensures the release-wide `SHA256SUMS` and the per-target `.sha256sums` agree when either lists
-/// `ragon-automation-run-one-$target.gz`, `ragon-automations-$target.gz` or `ragon-node-monitor-$target.gz`, where this system has them.
+/// `ragon-automation-run-one-$target.gz`, `ragon-automations-$target.gz` or `ragon-node-monitor-$target.gz`, where this system has them,
+/// or `ragon-telemetry-export-$target.gz`, which only targets that have it are listed with.
 pub fn check_manifest_runner_consistency(
     sums: &HashMap<String, String>,
     signed_sums: &HashMap<String, String>,
     sums_asset: &str,
     target: &str,
 ) -> anyhow::Result<()> {
-    for command in [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND, MONITOR_COMMAND].into_iter().filter(|command| sibling_built_here(command)) {
+    let siblings = [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND, MONITOR_COMMAND].into_iter().filter(|command| sibling_built_here(command));
+    for command in siblings.chain([EXPORT_COMMAND]) {
         let sibling_asset = format!("{command}-{target}.gz");
         if let Some(signed_digest) = signed_sums.get(&sibling_asset) {
             let Some(target_digest) = sums.get(&sibling_asset) else {
@@ -4521,34 +4531,31 @@ mod tests {
         // (the node update then refuses, node_update.rs test
         // a_sidecar_archive_the_signed_sums_list_but_the_release_lacks_stops_the_update_before_anything),
         // keeps it due; neither lets the run end as current.
-        let target = "x86_64-pc-windows-msvc";
         let archive = crate::node_update::sidecar_asset("v0.9.11");
         let sums_asset = "ragon-0.9.11-windows-x86_64.sha256";
         let listing = format!("{}  {sums_asset}\n{}  {archive}\n", "a".repeat(64), "b".repeat(64));
         let without = format!("{}  {sums_asset}\n", "a".repeat(64));
         let assets_with: HashMap<&str, &str> = [(sums_asset, "u1"), (archive.as_str(), "u2")].into();
         let assets_without: HashMap<&str, &str> = [(sums_asset, "u1")].into();
-        assert!(node_still_due(&node, "v0.9.11", &assets_with, listing.as_bytes(), target));
-        assert!(node_still_due(&node, "v0.9.11", &assets_without, listing.as_bytes(), target), "listed in the signed sums, missing from the assets");
-        assert!(node_still_due(&node, "v0.9.11", &assets_with, without.as_bytes(), target));
-        assert!(!node_still_due(&node, "v0.9.11", &assets_without, without.as_bytes(), target));
+        assert!(node_still_due(&node, "v0.9.11", &assets_with, listing.as_bytes(), false));
+        assert!(node_still_due(&node, "v0.9.11", &assets_without, listing.as_bytes(), false), "listed in the signed sums, missing from the assets");
+        assert!(node_still_due(&node, "v0.9.11", &assets_with, without.as_bytes(), false));
+        assert!(!node_still_due(&node, "v0.9.11", &assets_without, without.as_bytes(), false));
         assert!(should_short_circuit_before_manifest(&Decision::UpToDate, false, false, false));
         // An older node is due either way.
-        assert!(node_due(&node, "v0.9.12") && node_still_due(&node, "v0.9.12", &assets_without, without.as_bytes(), target));
+        assert!(node_due(&node, "v0.9.12") && node_still_due(&node, "v0.9.12", &assets_without, without.as_bytes(), false));
         // A node with sidecars on the release is current before and after.
         std::fs::create_dir_all(root.join("current/bin/sidecars")).unwrap();
         std::fs::write(root.join("current/bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
         // #2640: but not without the telemetry exporter, which that updater did not know either, when the
-        // release has one.
-        let exporter = "ragon-telemetry-export-x86_64-pc-windows-msvc.gz";
-        let assets_exporter: HashMap<&str, &str> = [(sums_asset, "u1"), (exporter, "u2")].into();
+        // release has one (`carries_exporter`).
         assert!(node_due(&node, "v0.9.11"));
-        assert!(node_still_due(&node, "v0.9.11", &assets_exporter, without.as_bytes(), target));
-        assert!(!node_still_due(&node, "v0.9.11", &assets_without, without.as_bytes(), target));
+        assert!(node_still_due(&node, "v0.9.11", &assets_without, without.as_bytes(), true));
+        assert!(!node_still_due(&node, "v0.9.11", &assets_without, without.as_bytes(), false));
         std::fs::write(root.join("current/bin/ragon-telemetry-export.exe"), "0.9.11").unwrap();
-        assert!(!node_still_due(&node, "v0.9.11", &assets_exporter, without.as_bytes(), target));
+        assert!(!node_still_due(&node, "v0.9.11", &assets_without, without.as_bytes(), true));
         assert!(!node_due(&node, "v0.9.11"));
-        assert!(!node_still_due(&node, "v0.9.11", &assets_with, listing.as_bytes(), target));
+        assert!(!node_still_due(&node, "v0.9.11", &assets_with, listing.as_bytes(), false));
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
@@ -4716,31 +4723,6 @@ mod tests {
                 );
             },
         );
-    }
-
-    /// #2640: the 0.9.11 updater places the new `ragon` and engine only, so the node is on the release
-    /// without the exporter; the next `ragon update` brings it, once.
-    #[cfg(unix)]
-    #[test]
-    fn a_mac_node_on_the_release_without_its_telemetry_exporter_is_updated_again() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
-        std::fs::write(dir.path().join("bin/ragon"), "0.9.12").unwrap();
-        std::os::unix::fs::symlink("engine-0.9.12", dir.path().join("engine")).unwrap();
-        let mac = crate::mac_node_update::node_at(dir.path()).unwrap();
-        let target = "aarch64-apple-darwin";
-        let carried: HashMap<&str, &str> = [("ragon-telemetry-export-aarch64-apple-darwin.gz", "u1")].into();
-        let not_carried: HashMap<&str, &str> = [("ragon-aarch64-apple-darwin.gz", "u1")].into();
-        // Before the release's files are looked at, and after.
-        assert!(mac_node_due(&mac, "v0.9.12"));
-        assert!(mac_node_still_due(&mac, "v0.9.12", &carried, target));
-        // A release without it would be installed again in every run.
-        assert!(!mac_node_still_due(&mac, "v0.9.12", &not_carried, target));
-        // A node that is newer is not moved back for it; an older one is updated either way.
-        assert!(!mac_node_due(&mac, "v0.9.11") && !mac_node_still_due(&mac, "v0.9.11", &carried, target));
-        assert!(mac_node_due(&mac, "v0.9.13") && mac_node_still_due(&mac, "v0.9.13", &not_carried, target));
-        std::fs::write(mac.exporter(), "0.9.12").unwrap();
-        assert!(!mac_node_due(&mac, "v0.9.12") && !mac_node_still_due(&mac, "v0.9.12", &carried, target));
     }
 
     #[test]
