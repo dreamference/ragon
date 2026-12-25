@@ -227,15 +227,16 @@ class AdapterInstaller:
             commit: The commit whose snapshot goes.
         """
         hub = ModelDownloader.get_hf_cache_dir()
-        folder = hub / f"models--{repo.replace('/', '--')}"
-        if not REVISION.fullmatch(commit) or not folder.is_dir():
-            return
         try:
             from huggingface_hub import scan_cache_dir
 
-            nothing = scan_cache_dir(hub).delete_revisions()
+            cache = scan_cache_dir(hub)
         except (ImportError, OSError, ValueError):
             return
+        folder = hub / f"models--{repo.replace('/', '--')}"
+        if not REVISION.fullmatch(commit) or not folder.is_dir():
+            return
+        nothing = cache.delete_revisions()
         snapshot = folder / "snapshots" / commit
         others = [
             path for path in snapshot.parent.glob("*") if path.is_dir() and path.name != commit
