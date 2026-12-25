@@ -151,6 +151,8 @@ async fn connect(home: &Path) -> Result<codex_uds::UnixStream, Daemon> {
     codex_uds::UnixStream::connect(&socket).await.map_err(|err| match err.kind() {
         // Windows calls the network down when the socket's folder is not there.
         ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::NetworkDown => Daemon::Stopped,
+        // A path too long for a socket is refused before anything is looked at.
+        _ if !exists(&socket) => Daemon::Stopped,
         _ => Daemon::Silent(err.to_string()),
     })
 }
