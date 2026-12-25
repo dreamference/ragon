@@ -36,7 +36,10 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
         state = "ready" if self.server.ready() else "loading"  # type: ignore[attr-defined]
-        self._send(HTTPStatus.OK, {"data": [{"id": MODEL_ID, "object": "model", "state": state}]})
+        answer: dict = {"data": [{"id": MODEL_ID, "object": "model", "state": state}]}
+        if peer := getattr(self.server, "peer", ""):  # at the port of the cluster's primary
+            answer["peer"] = peer
+        self._send(HTTPStatus.OK, answer)
 
     def _request(self) -> tuple[list[dict], int, bool] | None:
         try:

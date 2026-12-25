@@ -2768,3 +2768,99 @@ fn early_refusal(env: &Env) {
     assert_eq!(line["node"].as_str(), Some(N1), "{line}");
     assert_ne!(line["action"].as_str(), Some("admin/run"), "{line}");
 }
+
+// ============================================================================
+// The whole road, on a served model's own answers (#1021 box #854)
+// ============================================================================
+
+/// The node's model gate on loopback, giving these chat completions in turn and the last one from then
+/// on; it also counts the chat requests it was sent.
+async fn replayed_model(replies: Vec<String>) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let Ok(read) = stream.read(&mut chunk).await else { break };
+                if read == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap_or(0)))
+                        .unwrap_or(0);
+                    if raw.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let found = raw.starts_with(b"GET /v1/models") || raw.starts_with(b"POST /v1/chat/completions ");
+            let body = if !raw.starts_with(b"POST /v1/chat/completions ") {
+                json!({ "data": [{ "id": "installed" }] })
+            } else {
+                let nth = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let content = &replies[nth.min(replies.len() - 1)];
+                json!({ "choices": [{ "index": 0, "message": { "role": "assistant", "content": content }, "finish_reason": "stop" }] })
+            }
+            .to_string();
+            let status = if found { "200 OK" } else { "404 Not Found" };
+            let reply = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = stream.write_all(reply.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    (addr, asked)
+}
+
+// Question, the served model's answer, its parsing, the review the conversation holds, the ticket, the
+// typed confirmation, step-up where asked, one run of the reviewed action. Nothing is seeded: the review
+// names only what the answer gave back.
+#[tokio::test]
+async fn a_served_model_s_recorded_answer_is_reviewed_confirmed_and_run() {
+    let recorded: Value = serde_json::from_str(include_str!("fixtures/ask_served_road.json")).unwrap();
+    for (n, case) in recorded["cases"].as_array().unwrap().iter().enumerate() {
+        let text = |field: &str| case[field].as_str().unwrap();
+        let env = env(&format!("served-road-{n}"), true).await;
+        let replies = case["replies"].as_array().unwrap().iter().map(|reply| reply.as_str().unwrap().to_string()).collect();
+        let (model, asked) = replayed_model(replies).await;
+        env.server.admin.set_parts(move |parts| parts.ask_model = model);
+        let (words, action) = (text("question"), text("action"));
+        let question = Spec::post("v1/assistant/answers", json!({ "node": N1, "page": text("page"), "question": words }));
+        let (status, body) = send(&env, &question).await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 0, "{action}: the model was not asked");
+        let proposal = json_of(&body)["review"].clone();
+        assert_eq!((proposal["action"].as_str(), proposal["node"].as_str()), (Some(action), Some(N1)), "{body}");
+        assert_eq!(proposal["inputs"], case["inputs"], "{action}: {body}");
+        let changes = || env.runs.lock().unwrap().iter().filter(|run| run.action == action).count();
+        assert_eq!(changes(), 0, "{action}: a question runs no change");
+        let request = json!({ "node": N1, "action": action, "inputs": proposal["inputs"], "words": words, "review": proposal["id"] });
+        let card = reviewed(&env, &Spec::post("v1/assistant/reviews", request).unseeded()).await;
+        assert_eq!(changes(), 0, "{action}: a review runs nothing");
+        let phrase = card["confirm"]["phrase"].as_str();
+        // Without the typed phrase the reviewed change does not run.
+        let untyped = ask_run(N1, action, proposal["inputs"].clone(), 8540 + n as u32, &ticket(&card), None).with_step_up("good");
+        let (status, body) = send(&env, &untyped).await;
+        assert_eq!((status, changes()), (StatusCode::PRECONDITION_REQUIRED, 0), "{action}: {body}");
+        let mut run = ask_run(N1, action, proposal["inputs"].clone(), 8540 + n as u32, &ticket(&card), phrase);
+        if card["stepUp"].as_bool() == Some(true) {
+            let (status, body) = send(&env, &run).await;
+            assert_eq!((status, changes()), (StatusCode::PRECONDITION_REQUIRED, 0), "{action}: {body}");
+            run = run.with_step_up("good");
+        }
+        let (status, body) = send(&env, &run).await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+        assert_eq!(json_of(&body)["result"]["summary"].as_str(), Some("done"), "{action}: {body}");
+        assert_eq!(changes(), 1, "{action}: one run of the reviewed action");
+        let line = last_audit(&env);
+        assert_eq!((line["action"].as_str(), line["result"].as_str(), line["asked"].as_str()), (Some(action), Some("ok"), Some(words)), "{line}");
+    }
+}

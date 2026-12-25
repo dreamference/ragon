@@ -409,4 +409,17 @@ describe("the Settings navigation, the profile and the pet", () => {
     act(() => cards[0].querySelector("input")!.click());
     expect(props.onChange).toHaveBeenCalledWith({ petImage: null });
   });
+
+  it("Show the pet is a switch: on asks for the pet's window, off asks to close it (test gap #3237)", async () => {
+    const off = await show("pets");
+    expect(box("Show the pet")!.checked).toBe(false);
+    await act(async () => box("Show the pet")!.click());
+    expect(off.onChange).toHaveBeenCalledWith({ petShown: true });
+    expect(off.onChange).toHaveBeenCalledTimes(1);
+    const on = await show("pets", { prefs: { ...DEFAULT_PREFS, petShown: true } as Prefs });
+    expect(box("Show the pet")!.checked).toBe(true);
+    await act(async () => box("Show the pet")!.click());
+    expect(on.onChange).toHaveBeenCalledWith({ petShown: false });
+    expect(on.onChange).toHaveBeenCalledTimes(1);
+  });
 });

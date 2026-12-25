@@ -341,7 +341,7 @@ def _may_link(folder: Path) -> bool:
     """Whether this account can make a symbolic link (an ordinary Windows user cannot)."""
     try:
         (folder / "probe").symlink_to(folder, target_is_directory=True)
-    except OSError:
+    except (OSError, pytest.skip.Exception):  # conftest makes WinError 1314 a skip
         return False
     return True
 
@@ -349,7 +349,7 @@ def _may_link(folder: Path) -> bool:
 def test_it_runs_as_a_program_with_the_standard_library_only(previous, tmp_path):
     script = ROOT / "scripts/release_asset_plan.py"
     if _may_link(tmp_path):
-        command = [sys.executable, "-S", str(script), "--version", VERSION]
+        commands = [[sys.executable, "-S", str(script), "--version", VERSION]]
     else:
         # The check step links the checkout as `source`, a right the child process cannot borrow
         # from the wrapper in conftest.py; the plan itself needs no link, and still runs bare.
@@ -367,8 +367,12 @@ def test_it_runs_as_a_program_with_the_standard_library_only(previous, tmp_path)
             VERSION,
             json.dumps(INPUTS),
         ]
-    done = subprocess.run(command, capture_output=True, text=True, check=False)
-    assert done.returncode == 0 and "::" not in done.stdout, done.stdout + done.stderr
+        # The program itself starts too; off, it stops before the step that needs a link.
+        program = [sys.executable, "-S", str(script), "--version", VERSION, "--mode", "off"]
+        commands = [command, program]
+    for command in commands:
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        assert done.returncode == 0 and "::" not in done.stdout, done.stdout + done.stderr
 
 
 @pytest.mark.parametrize(

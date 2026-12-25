@@ -255,14 +255,9 @@ def test_remove_purge_deletes_the_model(env):
     assert not (env.root / "model").exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #2989: a purge that could not delete a file says that the model was deleted",
-)
-def test_a_purge_that_cannot_delete_a_model_file_does_not_report_success(env, monkeypatch):
+def test_a_purge_that_cannot_delete_a_model_file_does_not_report_success(env, monkeypatch, capsys):
+    run(env, "setup", "--half", "0", "--peer", "p")
     held = env.root / "model" / "held-open.bin"
-    held.parent.mkdir(parents=True)
     held.write_bytes(b"weights")
     unlink = os.unlink
 
@@ -271,10 +266,16 @@ def test_a_purge_that_cannot_delete_a_model_file_does_not_report_success(env, mo
             raise PermissionError(13, "in use", str(path))
         return unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "unlink", refused)
-    code = run(env, "remove", "--purge")
-    assert held.exists()
+    capsys.readouterr()
+    with monkeypatch.context() as context:
+        context.setattr(os, "unlink", refused)
+        code = run(env, "remove", "--purge")
+    said = capsys.readouterr().out
+    assert model_files(env) == [held]  # one refusal does not keep the rest
     assert code != 0
+    assert "the model was deleted" not in said and str(held.parent) in said
+    assert not AdvisorState.read(env.root).installed
+    assert run(env, "remove", "--purge") == 0 and not held.parent.exists()
 
 
 def test_a_corrupted_stored_file_is_fetched_again(env):
@@ -2339,8 +2340,11 @@ def test_a_node_paired_again_while_it_was_asked_keeps_its_new_pairing(
 
 
 @needs_proc
-def test_a_windows_wipe_holds_no_file_open_that_it_deletes(env, watch, monkeypatch):
+@pytest.mark.parametrize("registered", [False, True])
+def test_a_windows_wipe_holds_no_file_open_that_it_deletes(env, watch, registered, monkeypatch):
     """Windows deletes no open file, and the lock of the profile lies in the wiped folder."""
+    if not registered:
+        assert run(env, "remove") == 0
     folders = [Path.home() / folder.removeprefix("~/") for folder in DATA_FOLDERS]
     left, wipe = [], NodeRemove.wipe_here
 
@@ -2458,6 +2462,7 @@ def test_every_path_takes_its_locks_in_the_same_order(env, watch, windows_setup,
         order = [pin.with_suffix(".lock"), NodePairing.nodes_dir() / f".{'a' * 32}.member.lock"]
     order += [NodePairing.known_hosts().with_suffix(".lock")]
     order += [WindowsServiceManager.machine_folder() / "stage.lock"]
+    order += [Path.home() / ".ssh" / ".ragon-advisor.lock"]
     order += [env.root / "link.lock", *(NodePairing.nodes_dir() / f".{n * 32}.lock" for n in "ab")]
     lock, unlock, held = FileLock.lock, FileLock.unlock, threading.local()
     wrong, taken = [], []
@@ -2482,7 +2487,7 @@ def test_every_path_takes_its_locks_in_the_same_order(env, watch, windows_setup,
         assert ENDS[path][0](monkeypatch)
     else:
         assert run(env, *(windows_setup if path in ("set up", "repair") else path.split())) == 0
-    assert {"stage.lock", "link.lock"} <= set(taken)
+    assert {"stage.lock", ".ragon-advisor.lock", "link.lock"} <= set(taken)
     assert (NODE_LOCK in taken) == (path in OF_THE_PAIRING)
     assert wrong == [], "a lock was taken while a later one was held"
 
@@ -2523,11 +2528,6 @@ def test_a_stage_registered_while_a_removal_waits_is_changed_only_under_the_lock
         assert _taken(env.root / "link.lock")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="bug #2990: once a wipe has deregistered the stage, others pass the lock of the box",
-)
 def test_a_command_waits_for_a_wipe_that_has_deregistered_the_stage(env, windows_scm, monkeypatch):
     monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
     with (WindowsServiceManager.machine_folder() / "stage.lock").open("a+b") as wipe:
@@ -2537,6 +2537,60 @@ def test_a_command_waits_for_a_wipe_that_has_deregistered_the_stage(env, windows
                 pass
         finally:
             FileLock.unlock(wipe)
+
+
+@pytest.mark.parametrize("command", ["remove", "stop", "unpair"])
+@pytest.mark.parametrize("administrators", ["both", "the wipe", "the command", "none"])
+@pytest.mark.parametrize("registered", [False, True])
+def test_a_command_beside_a_wipe_opens_nothing_in_the_wiped_folder(
+    env, watch, command, administrators, registered, monkeypatch
+):
+    """#2990, #3711: it opened the lock file that the wipe was to delete, with rights or without."""
+    wipe_may = administrators in ("both", "the wipe")
+    command_may = administrators in ("both", "the command")
+    if registered and not wipe_may:
+        pytest.skip("who is no administrator cannot wipe while a stage is registered")
+    if not registered:
+        assert run(env, "remove") == 0
+    monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
+    machine, wiper = WindowsServiceManager.machine_folder(), threading.current_thread()
+    wipe, codes, opened, real = NodeRemove.wipe_here, [], [], LinkAuthorization._take
+
+    def folder():
+        if not (wipe_may if threading.current_thread() is wiper else command_may):
+            raise PermissionError(errno.EACCES, "access is denied")
+        return machine
+
+    def noted(handle, wait_s):
+        opened.append(Path(handle.name))
+        real(handle, wait_s)
+
+    def asked() -> None:
+        if command != "unpair":
+            codes.append(run(env, command))
+            return
+        try:
+            with NodeServe.stage_ended(PEER_TAG):
+                codes.append(0)
+        except StageStopError:
+            codes.append(1)
+
+    def wiped(keep=()) -> bool:
+        done = wipe(keep=keep)
+        with monkeypatch.context() as context:
+            context.setattr(LinkAuthorization, "_take", staticmethod(noted))
+            beside = threading.Thread(target=asked)
+            beside.start()
+            beside.join(30)
+        return done
+
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(folder))
+    monkeypatch.setattr(NodeRemove, "wipe_here", wiped)
+    assert ENDS["wipe"][0](monkeypatch)
+    folders = [Path.home() / each.removeprefix("~/") for each in DATA_FOLDERS]
+    assert codes == [1, 1] and opened
+    assert not [path for path in opened for each in folders if path.is_relative_to(each)]
+    assert not env.root.exists()
 
 
 @pytest.mark.skipif(
@@ -2742,7 +2796,37 @@ def test_a_full_disk_is_not_taken_for_a_missing_right(windows_pair, monkeypatch)
     """#1454: the lock file of the Windows box could not be made."""
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(_full))
     with pytest.raises(StageStopError, match=FULL):
-        LinkAuthorization._box(installing=True)
+        LinkAuthorization._box(needed=True)
+
+
+def _sharing_violation() -> OSError:
+    """What Windows raises for a file that another program keeps to itself: no missing right."""
+    error = PermissionError(errno.EACCES, "in use by another process")
+    error.winerror = 32
+    return error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(errno.ENOSPC, FULL),
+        OSError(errno.EIO, "Input/output error"),
+        OSError(errno.EMFILE, "Too many open files"),
+        _sharing_violation(),
+    ],
+    ids=["full", "input/output", "too many files", "in use"],
+)
+def test_only_a_missing_right_lets_a_command_go_on_without_the_lock_of_the_box(
+    windows_scm, error, monkeypatch
+):
+    """#2990: whatever else fails, a wipe may hold the box."""
+
+    def fails():
+        raise error
+
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(fails))
+    with pytest.raises(StageStopError, match="Could not take the lock"):
+        LinkAuthorization._box(needed=False)
 
 
 def test_unpair_on_a_full_disk_names_the_disk(windows_pair, monkeypatch, capsys):
