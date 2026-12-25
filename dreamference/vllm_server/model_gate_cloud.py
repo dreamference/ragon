@@ -21,8 +21,10 @@ Every refusal is closed:
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import hmac
+import importlib
 import json
 import math
 import os
@@ -36,6 +38,11 @@ from collections.abc import Awaitable, Callable, Iterator
 from itertools import islice
 from pathlib import Path
 from typing import Any, BinaryIO, Final
+
+try:  # POSIX only
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 
 
 def bounded_text(value: str, limit: int) -> bool:
@@ -62,6 +69,8 @@ STORE_DIR: Final[str] = "cloud-store"
 DIFFS_DIR: Final[str] = "cloud-diffs"
 DIFF_SUFFIX: Final[str] = ".diff"
 STATE_FILE: Final[str] = "cloud-state.json"
+# Windows locks this empty file in the store folder, for it cannot open a folder; it stays there.
+LOCK_FILE: Final[str] = ".cloud-store.lock"
 NOTICES_FILE: Final[str] = "cloud-notices.json"
 NOTICES_MAX: Final[int] = 200
 NOTICES_LIMIT: Final[int] = 256 << 10
@@ -239,8 +248,12 @@ class CloudTasks:
     # -- the file ---------------------------------------------------------------------------
 
     @staticmethod
-    def read_file(path: Path, limit: int) -> bytes:
+    def read_file(path: Path, limit: int, *, replaceable: bool = False) -> bytes:
         """Read bounded data from the same regular file inspected before opening.
+
+        A file that is read and then removed by its name (a left result) must be that same file,
+        or a newer one would go unread. A `replaceable` one (the state, only ever replaced as a
+        whole by a rename) may be the newer regular file that a writer put there meanwhile.
 
         Raises:
             ValueError: When it is no regular file or is over the limit.
@@ -252,7 +265,10 @@ class CloudTasks:
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(os.open(path, flags), "rb") as stream:
             opened = os.fstat(stream.fileno())
-            if not os.path.samestat(before, opened) or opened.st_size > limit:
+            same = (replaceable and stat.S_ISREG(opened.st_mode)) or os.path.samestat(
+                before, opened
+            )
+            if not same or opened.st_size > limit:
                 raise OSError("cloud file changed")
             data = stream.read(opened.st_size + 1)
         if len(data) != opened.st_size:
@@ -260,10 +276,10 @@ class CloudTasks:
         return data
 
     @classmethod
-    def read_document(cls, path: Path, limit: int) -> Any:  # noqa: ANN401
+    def read_document(cls, path: Path, limit: int, *, replaceable: bool = False) -> Any:  # noqa: ANN401
         """Read a bounded JSON document."""
         try:
-            return json.loads(cls.read_file(path, limit))
+            return json.loads(cls.read_file(path, limit, replaceable=replaceable))
         except RecursionError as error:
             raise ValueError("cloud file nesting exceeds limit") from error
 
@@ -313,7 +329,7 @@ class CloudTasks:
         state: Any = {"environments": {}, "tasks": {}}
         for folder in dict.fromkeys((self.store_dir(), self.state_dir)):
             with contextlib.suppress(FileNotFoundError):
-                state = self.read_document(folder / STATE_FILE, STATE_LIMIT)
+                state = self.read_document(folder / STATE_FILE, STATE_LIMIT, replaceable=True)
                 break
         if not isinstance(state, dict) or not isinstance(state.get("tasks"), dict):
             raise ValueError("cloud state is not usable")
@@ -1096,6 +1112,8 @@ class CloudTasks:
         """Whether a job that waited too long is ended here; False when its worker has it after all."""
         if STARTED_AT in task:
             return True  # a node has the job; it asks before each start
+        if fcntl is None:
+            return True  # no worker runs on Windows, so none can have it
         with contextlib.suppress(OSError), contextlib.ExitStack() as stack:
             flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
             directory = os.open(self.state_dir / SPOOL_DIR, flags)
@@ -1155,7 +1173,7 @@ class CloudTasks:
         with contextlib.ExitStack() as stack:
             held = True
             try:
-                folder = os.open(self.store_dir(), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                lock = self._open_lock()
             except (FileNotFoundError, NotADirectoryError):
                 pass  # no store and no spool: there is nobody to agree with
             except OSError:
@@ -1163,36 +1181,72 @@ class CloudTasks:
                     raise
                 held = False
             else:
-                stack.callback(os.close, folder)
-                held = self._lock(folder, wait)
+                stack.callback(os.close, lock)
+                held = self._lock(lock, wait)
+                if held:
+                    stack.callback(self._unlock, lock)
             self._turn.held = held
             stack.callback(setattr, self._turn, "held", False)
             yield held
 
-    @staticmethod
-    def _lock(folder: int, wait: float) -> bool:
-        """Lock an open folder; False when that fails, for any reason, for longer than `wait` seconds.
+    def _open_lock(self) -> int:
+        """Open what `_lock` locks: the store folder itself, or on Windows a file in it.
+
+        Raises:
+            OSError: It cannot be opened now; `FileNotFoundError` when there is no such folder.
+        """
+        folder = self.store_dir()
+        if fcntl is None:
+            # A gate in a Linux container on a Windows machine locks the folder and does not see
+            # this lock (tracker #2581).
+            return os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+        return os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+
+    @classmethod
+    def _lock(cls, lock: int, wait: float) -> bool:
+        """Lock what `_open_lock` opened; False when that fails for longer than `wait` seconds.
 
         Raises:
             OSError: It cannot be locked, for a caller that waits without an end.
         """
-        try:
-            import fcntl
-        except ImportError:
-            return True  # no cloud task runs on such a machine
-        if wait == math.inf:
-            fcntl.flock(folder, fcntl.LOCK_EX)
+        if wait == math.inf and fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
             return True
         end = time.monotonic() + wait
         while True:
             try:
-                fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:  # held by another process, or no lock to be had now (ENOLCK)
+                cls._try_lock(lock)
+            except OSError as error:  # held by another process, or no lock to be had now (ENOLCK)
+                if wait == math.inf and error.errno != errno.EACCES:  # Windows: EACCES is "held"
+                    raise
                 if time.monotonic() >= end:
                     return False
                 time.sleep(STORE_RETRY_S)
             else:
                 return True
+
+    @staticmethod
+    def _try_lock(lock: int) -> None:
+        """Take the lock without a wait; the system frees it when the process dies.
+
+        `config.file_lock` does the same, but this module runs alone in the gate image.
+
+        Raises:
+            OSError: It is held, or cannot be had now.
+        """
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        msvcrt: Any = importlib.import_module("msvcrt")
+        msvcrt.locking(lock, msvcrt.LK_NBLCK, 1)  # `LK_LOCK` gives up after ten seconds
+
+    @staticmethod
+    def _unlock(lock: int) -> None:
+        """Free the lock where closing the file may free it only later (Windows)."""
+        if fcntl is None:
+            msvcrt: Any = importlib.import_module("msvcrt")
+            with contextlib.suppress(OSError):
+                msvcrt.locking(lock, msvcrt.LK_UNLCK, 1)
 
     def _has_turn(self) -> bool:
         """Whether this thread holds the lock of `_starts`."""

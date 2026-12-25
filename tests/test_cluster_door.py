@@ -10,8 +10,10 @@ import asyncio
 import contextlib
 import json
 import os
+import pwd
 import re
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -32,7 +34,12 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from dreamference.accounts import accounts_store
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.config.config_path_resolver import ConfigPathResolver
-from dreamference.node import node_prepare, secondary_pairing
+from dreamference.node import (
+    cluster_door,
+    cluster_door_setup,
+    node_prepare,
+    secondary_pairing,
+)
 from dreamference.node.avahi_bus import COLLISION, ESTABLISHED, AvahiBus
 from dreamference.node.cluster_door import LINGER_S, WEB_SOCKET, ClusterDoor
 from dreamference.node.cluster_door_setup import SERVICE_UNIT, SOCKET_UNIT, ClusterDoorSetup
@@ -50,6 +57,7 @@ from dreamference.node.node_settings import NodeSettings
 from dreamference.node.secondary_pairing import SecondaryPairing
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.vllm_server import model_gate, model_gate_service
+from dreamference.vllm_server.host_root_helper import HostRootHelper
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -70,6 +78,21 @@ os.dup2(int(sys.argv[1]), 3)
 os.environ.update(LISTEN_FDS="1", LISTEN_PID=str(os.getpid()))
 door = ClusterDoor(int(sys.argv[2]), Path(sys.argv[3]))
 asyncio.run(door.serve(door.inherited(), publish=False))
+"""
+# The whole of what the unit runs, signals included; only what looks beyond this machine is left out.
+SERVICE = """
+import asyncio, os, sys
+from pathlib import Path
+from dreamference.node import cluster_door
+from dreamference.node.cluster_name_publisher import ClusterNamePublisher
+from dreamference.node.node_advertiser import NodeAdvertiser
+from dreamference.node.node_pairing import NodePairing
+os.dup2(int(sys.argv[1]), 3)
+os.environ.update(LISTEN_FDS="1", LISTEN_PID=str(os.getpid()))
+NodeAdvertiser.model_port = staticmethod(lambda: int(sys.argv[2]))
+NodePairing.check_older_pairings = ClusterNamePublisher.run = lambda *_: None
+cluster_door.GATE_DIR = Path(sys.argv[3])
+asyncio.run(cluster_door.ClusterDoor.run())
 """
 
 
@@ -182,6 +205,12 @@ class Behind:
         await asyncio.to_thread(self.release.wait, WAIT_S)
         writer.write(b"data: two\n\n")
 
+    async def endless(self, _reader, writer, _seen):
+        writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+        while True:
+            writer.write(b"x" * (1 << 16))
+            await writer.drain()
+
     async def held(self, reader, writer, _seen):
         writer.write(b"HTTP/1.1 200 OK\r\n\r\nheld")
         await writer.drain()
@@ -206,6 +235,7 @@ class Behind:
         "/ws": echo,
         "/slow": slow,
         "/held": held,
+        "/endless": endless,
         "/upload": upload,
         "/refused": refuse,
         "/large": large,
@@ -221,13 +251,19 @@ class Door:
         self.listener = socket.create_server(("0.0.0.0", 0))
         self.port = self.listener.getsockname()[1]
         self.log = (folder / "door.log").open("w+")
-        self.process = subprocess.Popen(
-            [sys.executable, "-c", DOOR, str(self.listener.fileno()), "8000", str(folder / "g")],
+        self.folder, self.home = folder, home
+        self.process = self.start(DOOR)
+        self.relays = {}
+
+    def start(self, script):
+        """Starts a door on the listening socket, which outlives every door as systemd's does."""
+        listener = str(self.listener.fileno())
+        return subprocess.Popen(
+            [sys.executable, "-c", script, listener, "8000", str(self.folder / "g")],
             pass_fds=[self.listener.fileno()],
-            env={**os.environ, "HOME": str(home), "PYTHONPATH": str(REPO)},
+            env={**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO)},
             stderr=self.log,
         )
-        self.relays = {}
 
     def connect(self, address=None, name=HOST, trust=None):
         trust = trust or ClusterTls.directory() / "trust.pem"
@@ -558,6 +594,110 @@ def test_a_client_that_leaves_ends_the_answer(door):
         while b"held" not in link.recv(1 << 16):
             pass
     assert door.behind.ended.wait(WAIT_S)
+
+
+# -- a restart ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def service(door, monkeypatch):
+    """The door as its unit runs it, and `restart` pointed at its process."""
+    door.process.terminate()
+    door.process.wait(WAIT_S)
+    door.process = door.start(SERVICE)
+    assert door.ask("/")[0] == 200  # It runs, so it listens for the signal too.
+
+    def systemctl(*words):
+        assert words[0] == "show"
+        return SimpleNamespace(stdout=f"{door.process.pid}\n")
+
+    monkeypatch.setattr(ClusterDoorSetup, "systemctl", staticmethod(systemctl))
+    return door
+
+
+def restart(service):
+    """Restarts the door as `ragon-admin node door` does; returns its exit code and the seconds."""
+    # Its parent reaps it, as systemd does; until then its number stays in /proc.
+    threading.Thread(target=service.process.wait, daemon=True).start()
+    began = time.monotonic()
+    ClusterDoorSetup.restart()
+    took = time.monotonic() - began
+    code = service.process.poll()
+    if code is None:
+        service.process.kill()
+    return code, took
+
+
+def opened(service, path, more=""):
+    """A connection on which the answer of `path` has begun."""
+    link = service.connect()
+    link.sendall(f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\n{more}\r\n".encode())
+    assert link.recv(1 << 16).startswith(b"HTTP/1.1 ")
+    return link
+
+
+@pytest.mark.parametrize("path", ["/slow", "/ws", "/endless"])
+def test_a_restart_does_not_wait_for_a_connection_that_stays_open(service, path):
+    """A streaming answer, a web socket, and a client that has stopped reading (tracker #2423)."""
+    with opened(service, path, "Upgrade: websocket\r\n" if path == "/ws" else ""):
+        code, took = restart(service)
+        assert code == 0, f"the door still ran after {took:.1f} s"
+        assert took < cluster_door.STOP_S + 3
+        service.process = service.start(SERVICE)
+        assert service.ask("/v1/models")[0] == 200
+
+
+def test_a_restart_does_not_wait_for_a_client_that_says_nothing(service):
+    with socket.create_connection(("127.0.0.1", service.port), WAIT_S):
+        time.sleep(0.5)  # The door has taken the connection and waits for its handshake.
+        code, took = restart(service)
+    assert code == 0 and took < cluster_door.STOP_S
+
+
+def test_an_idle_door_restarts_at_once(service):
+    code, took = restart(service)
+    assert code == 0 and took < cluster_door.STOP_S
+
+
+def test_an_answer_that_ends_in_time_is_whole_and_a_second_signal_changes_nothing(service):
+    with opened(service, "/slow") as link:
+        service.process.terminate()
+        time.sleep(0.5)
+        # The door takes no more: who comes now waits for the next one.
+        waiting = socket.create_connection(("127.0.0.1", service.port), WAIT_S)
+        service.process.terminate()
+        time.sleep(0.5)
+        assert service.process.poll() is None
+        service.behind.release.set()
+        rest = b""
+        while chunk := link.recv(1 << 16):
+            rest += chunk
+        assert rest.endswith(b"data: two\n\n")
+    assert service.process.wait(WAIT_S) == 0
+    service.process = service.start(SERVICE)
+    context = ssl.create_default_context(cafile=str(ClusterTls.directory() / "trust.pem"))
+    with context.wrap_socket(waiting, server_hostname=HOST) as link:
+        link.sendall(f"GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
+        assert service.read(link)[0] == 200
+
+
+def test_a_door_held_by_its_certificate_is_killed(service, monkeypatch):
+    """The process waits for a call to the root helper, which may take a minute."""
+    service.process.terminate()
+    service.process.wait(WAIT_S)
+    held = "import time\nfrom dreamference.node.node_certificate import NodeCertificate\n"
+    held += "NodeCertificate.ensure_primary = lambda *_: time.sleep(60)\n"
+    service.process = service.start(held + SERVICE)
+    assert service.ask("/")[0] == 200
+    monkeypatch.setattr(cluster_door_setup, "ANSWER_S", 2.0)
+    code, _ = restart(service)
+    assert code == -signal.SIGKILL
+
+
+def test_the_door_ends_before_anyone_loses_patience():
+    unit = ClusterDoorSetup.units("someone")[SERVICE_UNIT]
+    limit = float(re.search(r"^TimeoutStopSec=(\d+)$", unit, re.MULTILINE).group(1))
+    assert cluster_door.STOP_S < cluster_door_setup.ANSWER_S < limit
 
 
 # -- when something is missing ------------------------------------------------------------------------
@@ -905,9 +1045,10 @@ def test_the_step_writes_and_starts_both_units_once(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(
         pwd, "getpwnam", lambda name: pwd.struct_passwd((*entry[:5], home, entry[6]))
     )
+    monkeypatch.setattr(ClusterDoorSetup, "helper_outdated", staticmethod(lambda: False))
     assert ClusterDoorSetup.missing(user)
     assert ClusterDoorSetup.install_as_root() == 0
-    assert calls[0] == ("daemon-reload",)
+    assert calls[:2] == [("is-active", SOCKET_UNIT), ("daemon-reload",)]
     # Enabled only once it runs: see the next test.
     assert calls[-1] == ("enable", SOCKET_UNIT, SERVICE_UNIT)
     assert ClusterDoorSetup.installed(user) and not ClusterDoorSetup.missing(user)
@@ -1177,8 +1318,134 @@ def test_a_join_and_a_leave_between_two_looks_leave_the_door_its_own_authority(
         loop.stop()
 
 
+@pytest.mark.parametrize("stale", [True, False])
+def test_an_update_of_a_primary_whose_door_runs_refreshes_an_old_root_helper(
+    tmp_path, monkeypatch, stale
+):
+    """#2336: the door units run, so only the services restart, and the helper stays old."""
+    helper = tmp_path / "sbin" / "ragon-node-root"
+    sudoers_d = tmp_path / "sudoers.d"
+    for folder in (helper.parent, sudoers_d):
+        folder.mkdir(mode=0o755)
+        folder.chmod(0o755)
+    monkeypatch.setattr(HostRootHelper, "helper_path", str(helper))
+    monkeypatch.setattr(HostRootHelper, "sudoers_path", str(sudoers_d / "ragon-agents"))
+    monkeypatch.setattr(HostRootHelper, "root_uid", os.getuid())
+    monkeypatch.setattr(HostRootHelper, "root_gid", os.getgid())
+    monkeypatch.setattr(HostRootHelper, "trust_root", str(tmp_path))
+    monkeypatch.setattr(HostRootHelper, "probe", classmethod(lambda cls: True))
+    helper.write_text("#!/bin/sh\n# an earlier build's\n" if stale else HostRootHelper.render())
+    helper.chmod(0o755)
+    (sudoers_d / "ragon-agents").write_text("")
+    asked = []
+
+    def run_privileged(_cls, command, _purpose, yes=False):
+        asked.append(command)
+        return True
+
+    monkeypatch.setattr(ClusterDoor, "open_here", classmethod(lambda cls: True))
+    monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
+    monkeypatch.setattr(ClusterDoorSetup, "restart", classmethod(lambda cls: None))
+    monkeypatch.setattr(ClusterDoorSetup, "opened", classmethod(lambda cls: 0))
+    monkeypatch.setattr(NodeAdvertiser, "avahi_installed", classmethod(lambda cls: True))
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(run_privileged))
+    assert ClusterDoorSetup.install(yes=True) == 0
+    assert asked == ([ClusterDoorSetup.command()] if stale else [])
+
+
+@pytest.mark.parametrize("fault", ["absent", "no sudoers", "stale", None])
+def test_every_way_to_set_up_a_primary_installs_a_helper_it_cannot_use(
+    tmp_path, monkeypatch, fault
+):
+    """#2629: running door units say nothing about a helper that is gone, old or not allowed."""
+    from dreamference.node.cluster_role import ClusterRole
+
+    helper = tmp_path / "sbin" / "ragon-node-root"
+    sudoers = tmp_path / "sudoers.d" / "ragon-agents"
+    for folder in (helper.parent, sudoers.parent):
+        folder.mkdir(mode=0o755)
+        folder.chmod(0o755)
+    monkeypatch.setattr(HostRootHelper, "helper_path", str(helper))
+    monkeypatch.setattr(HostRootHelper, "sudoers_path", str(sudoers))
+    monkeypatch.setattr(HostRootHelper, "root_uid", os.getuid())
+    monkeypatch.setattr(HostRootHelper, "root_gid", os.getgid())
+    monkeypatch.setattr(HostRootHelper, "trust_root", str(tmp_path))
+    monkeypatch.setattr(
+        HostRootHelper, "probe", classmethod(lambda cls: helper.exists() and sudoers.exists())
+    )
+    if fault != "absent":
+        helper.write_text("#!/bin/sh\n" if fault == "stale" else HostRootHelper.render())
+        helper.chmod(0o755)
+    if fault != "no sudoers":
+        sudoers.write_text("")
+    installs = []
+
+    def install(cls, *, yes=False, name=None):
+        installs.append(name)
+        return 0
+
+    monkeypatch.setattr(ClusterDoor, "open_here", classmethod(lambda cls: True))
+    monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
+    monkeypatch.setattr(ClusterDoorSetup, "restart", classmethod(lambda cls: None))
+    monkeypatch.setattr(ClusterDoorSetup, "opened", classmethod(lambda cls: 0))
+    monkeypatch.setattr(NodeAdvertiser, "avahi_installed", classmethod(lambda cls: True))
+    asked = []
+    monkeypatch.setattr(
+        NodeAdvertiser,
+        "run_privileged",
+        classmethod(lambda cls, command, purpose, yes=False: asked.append(command) or True),
+    )
+    expected = [] if fault is None else [ClusterDoorSetup.command()]
+    # `node door --install`
+    assert ClusterDoorSetup.install(yes=True) == 0
+    assert asked == expected
+    # `node prepare`
+    assert ClusterDoorSetup.missing(pwd.getpwuid(os.getuid()).pw_name) is (fault is not None)
+    # `node primary`
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ClusterDoorSetup, "install", classmethod(install))
+    assert ClusterRole._open_door(None, yes=True) == 0
+    assert installs == ([] if fault is None else [None])
+
+
+@pytest.mark.parametrize("failing", ["daemon-reload", "restart", "enable", "write"])
+def test_a_refresh_that_fails_leaves_the_running_door_in_place(
+    tmp_path, monkeypatch, capsys, failing
+):
+    """#2630: the step that renews the helper of a running primary must not remove its door."""
+    from dreamference.cli.host_root_helper_cmds import HostRootHelperCommand
+
+    removed = []
+    broken = []
+    entry = pwd.getpwuid(os.getuid())
+    home = os.environ["HOME"]
+
+    def systemctl(*words):
+        if words[0] == "disable":
+            removed.append(words)
+        failed = bool(broken) and words[0] == failing
+        return subprocess.CompletedProcess(words, int(failed), "active\n", "boom")
+
+    monkeypatch.setattr(ClusterDoorSetup, "unit_dir", tmp_path)
+    monkeypatch.setattr(ClusterDoorSetup, "systemctl", staticmethod(systemctl))
+    monkeypatch.setattr(HostRootHelperCommand, "install", classmethod(lambda cls: 0))
+    monkeypatch.setenv("SUDO_USER", entry.pw_name)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        pwd, "getpwnam", lambda name: pwd.struct_passwd((*entry[:5], home, entry[6]))
+    )
+    assert ClusterDoorSetup.install_as_root() == 0
+    broken.append(True)
+    if failing == "write":
+        (tmp_path / f".{SOCKET_UNIT}.tmp").mkdir()
+    assert ClusterDoorSetup.install_as_root() == 1
+    assert removed == []
+    assert {SOCKET_UNIT, SERVICE_UNIT} <= {path.name for path in tmp_path.iterdir()}
+
+
 def test_install_and_the_closing_step_need_the_name_on_the_network(network, monkeypatch, capsys):
     """The door of this machine answers in every case; where the name leads is what differs."""
+    monkeypatch.setattr(ClusterDoorSetup, "helper_outdated", staticmethod(lambda: False))
     monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls, path="": None))
     monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
     monkeypatch.setattr(ClusterDoorSetup, "restart", classmethod(lambda cls: None))

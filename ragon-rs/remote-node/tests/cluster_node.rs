@@ -502,14 +502,35 @@ impl Engine {
 /// itself: a port of that range is free again as soon as it is known, and can go to a server of another test.
 fn free_port() -> u16 {
     static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-    let first = 20_000 + (std::process::id() % 100) as u16 * 100;
+    free_port_in(20_000 + (std::process::id() % 100) as u16 * 100, &NEXT)
+}
+
+/// The next free port from `first` on, one that no other program given the same start has taken: a port is
+/// held by an advisory lock on a file of its name for as long as this program runs (tracker #2361, #2364).
+/// Binding it to look is not enough: two programs both find it free, and the second then talks to the first's server.
+fn free_port_in(first: u16, next: &std::sync::atomic::AtomicU16) -> u16 {
+    static HELD: std::sync::Mutex<Vec<fs::File>> = std::sync::Mutex::new(Vec::new());
     loop {
-        let port = first + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = first + next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         assert!(port < 32_768, "no free port below the system's own range");
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        let claim = fs::OpenOptions::new().create(true).write(true).truncate(false).open(std::env::temp_dir().join(format!("ragon-test-port-{port}.lock")));
+        let Ok(claim) = claim else { continue };
+        if claim.try_lock().is_ok() && TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            HELD.lock().unwrap().push(claim);
             return port;
         }
     }
+}
+
+#[test]
+fn two_programs_that_start_at_the_same_port_are_given_different_ones() {
+    // As two test programs are whose process numbers end in the same two digits.
+    let (one, other) = (std::sync::atomic::AtomicU16::new(0), std::sync::atomic::AtomicU16::new(0));
+    let given: Vec<(u16, u16)> = (0..20).map(|_| (free_port_in(31_000, &one), free_port_in(31_000, &other))).collect();
+    let mut all: Vec<u16> = given.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 40, "ports given to both programs: {given:?}");
 }
 
 /// The ports of the node below `home` in front of `engine`; every caller is another machine unless

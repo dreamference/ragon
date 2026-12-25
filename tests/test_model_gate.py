@@ -981,7 +981,10 @@ def _quiet_start(monkeypatch, mgr, gate_starts):
         ModelGate, "remove", classmethod(lambda cls, port: events.append(("remove gate", port)))
     )
     monkeypatch.setattr(
-        "subprocess.run", lambda command, **kwargs: events.append(tuple(command[:2]))
+        "subprocess.run",
+        lambda command, **kwargs: (
+            events.append(tuple(command[:2])) or subprocess.CompletedProcess(command, 0, "", "")
+        ),
     )
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: None)
     return built, events
@@ -1049,6 +1052,50 @@ def test_a_gate_that_cannot_start_ends_the_start_while_sign_in_is_enforced(
     assert "Nothing was started" in said or "engine was not started" in said
     assert "auth_enforce" in said
     assert "port is held" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("listing", ["lists it", "fails"])
+def test_an_old_engine_that_cannot_be_removed_ends_the_start(monkeypatch, enforced, listing):
+    """ragon-tracker#2338: the old engine kept the public port, and the start called it protected."""
+    path = Path.home() / ".config" / "dreamference" / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[node]\nauth_enforce = true\n" if enforced else "", encoding="utf-8")
+    mgr = VLLMServerManager()
+    _, events = _quiet_start(monkeypatch, mgr, gate_starts=True)
+
+    def docker(command, **_):
+        events.append(tuple(command[:2]))
+        if command[:3] == ["docker", "rm", "-f"]:
+            return subprocess.CompletedProcess(command, 1, "", "permission denied")
+        if command[:2] == ["docker", "ps"]:
+            if listing == "fails":
+                return subprocess.CompletedProcess(command, 1, "", "cannot connect")
+            return subprocess.CompletedProcess(command, 0, "0123456789ab\n", "")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("subprocess.run", docker)
+    with pytest.raises(SystemExit) as ended:
+        mgr.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False)
+    assert ("gate", 8000) not in events and ("docker", "run") not in events
+    said = str(ended.value)
+    assert "dreamference-vllm-8000" in said and "permission denied" in said
+    assert ("without a sign-in" in said) is enforced
+
+
+def test_a_refused_removal_of_no_container_does_not_end_the_start(monkeypatch):
+    """Older Docker releases report an error for `rm -f` of a container that does not exist."""
+    mgr = VLLMServerManager()
+    _, events = _quiet_start(monkeypatch, mgr, gate_starts=True)
+
+    def docker(command, **_):
+        events.append(tuple(command[:2]))
+        code = 1 if command[:3] == ["docker", "rm", "-f"] else 0
+        return subprocess.CompletedProcess(command, code, "", "No such container")
+
+    monkeypatch.setattr("subprocess.run", docker)
+    mgr.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False)
+    assert events.index(("gate", 8000)) < events.index(("docker", "run"))
 
 
 def test_server_start_prepares_the_recipes_runtime_patch_before_the_engine(monkeypatch):
