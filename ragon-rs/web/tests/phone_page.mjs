@@ -21,7 +21,7 @@ const flush = async () => {
   for (let quiet = 0; quiet < 2; quiet = pending ? 0 : quiet + 1) await new Promise((r) => setTimeout(r, 2));
 };
 
-async function page({ reject, holdDecision, holdTurn, taskResponse, browser, hash, release = { notifications: true } }) {
+async function page({ reject, holdDecision, holdTurn, taskResponse, browser, hash, csrf, release = { notifications: true } }) {
   const els = { notify: Object.assign(new El(), { hidden: /<button id="notify" hidden>/.test(html) }) };
   const document = {
     getElementById: (id) => (els[id] ||= new El()),
@@ -29,7 +29,7 @@ async function page({ reject, holdDecision, holdTurn, taskResponse, browser, has
   };
   let socket;
   class WebSocket {
-    constructor() { socket = this; this.sent = []; later(() => this.onopen()); }
+    constructor(...asked) { this.asked = asked; socket = this; this.sent = []; later(() => this.onopen()); }
     send(text) {
       const f = JSON.parse(text); this.sent.push(f);
       const m = f.message || {};
@@ -55,7 +55,10 @@ async function page({ reject, holdDecision, holdTurn, taskResponse, browser, has
   }
   // The node: `linked` names the hosts it would open now, `push` keeps what the page asked of it.
   const node = { linked: new Set(), push: [], refuse: false, ...browser?.node };
+  const sent = [];
   const fetch = async (url, options = {}) => {
+    if (options.method) sent.push([options.method, url, options.headers?.["x-ragon-csrf"]]);
+    if (url === "/auth/csrf") return csrf ? new Response(JSON.stringify({ csrf })) : new Response("not found", { status: 404 });
     if (url.endsWith("cloud-task") && taskResponse) return taskResponse;
     if (node.refuse) return new Response("{}", { status: 401 });
     if (url.startsWith("/api/phone/push")) {
@@ -82,7 +85,7 @@ async function page({ reject, holdDecision, holdTurn, taskResponse, browser, has
   ctx.location.hash = hash || "";
   vm.runInNewContext(source, ctx);
   await flush(); await flush(); await flush();
-  return { els, document, node, context: ctx, browserMessage: (data) => browser.message({ data }), get socket() { return socket; } };
+  return { els, document, node, sent, context: ctx, browserMessage: (data) => browser.message({ data }), get socket() { return socket; } };
 }
 const approval = (id, thread) => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: thread, command: "cmd-" + id } });
 const click = async (el) => { el.onclick(); await flush(); await flush(); };
@@ -235,6 +238,24 @@ for (const method of ["item/permissions/requestApproval", "item/tool/requestUser
   await click(p.els.sessions.children[0]);
   p.socket.emit({ id: 9, method: "item/tool/call", params: { threadId: "t1" } });
   assert.equal(p.els.approvals.children.length, 0);
+}
+
+// On the public front the CSRF value goes with the socket, as its subprotocol, and with every change;
+// a route without one (this node's own address, a front with no sign-in of its own) sends none.
+{
+  const release = { notifications: true, route: "internet", risk: "The internet route." };
+  const mine = { options: { applicationServerKey: Uint8Array.from([1, 2, 3]).buffer }, unsubscribe: async () => true, toJSON: () => ({ endpoint: "https://push/1" }) };
+  for (const [csrf, on, asked] of [["c5rf", release, ["ws://h/ws", ["ragon-csrf.c5rf"]]], [undefined, release, ["ws://h/ws"]], ["c5rf", undefined, ["ws://h/ws"]]]) {
+    const browser = { permission: "granted", stored: new Map(), shown: [], pushManager: { getSubscription: async () => mine } };
+    const p = await page({ csrf, release: on, browser });
+    assert.deepEqual(JSON.parse(JSON.stringify(p.socket.asked)), asked);
+    assert.equal(p.els.sessions.children.length, 2, "the sessions are listed");
+    await click(p.els.notify);
+    await click(p.els.notify);
+    await p.els.task.onclick();
+    const value = asked.length > 1 ? csrf : undefined;
+    assert.deepEqual(p.sent, [["POST", "/api/phone/push", value], ["DELETE", "/api/phone/push", value], ["POST", "/api/phone/cloud-task", value]]);
+  }
 }
 
 // An upload reply can arrive in chunks with no declared length.
