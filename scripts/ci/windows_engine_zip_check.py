@@ -39,8 +39,10 @@ MANIFEST: Final[str] = "ENGINE-MANIFEST.txt"
 LIMIT_S: Final[float] = 480.0
 POLL_S: Final[float] = 0.5
 LOG_LINES: Final[int] = 60
-QUESTION: Final[str] = "What is 17 * 3? Answer with the number."
-ANSWER: Final[re.Pattern[str]] = re.compile(r"(?<!\d)51(?!\d)")
+QUESTION: Final[str] = "What is 17 * 3? Reply with only the number."
+# The whole reply, not a part of it: a reply that only mentions 51 can still answer something else. The
+# server sends the model's reasoning apart from the reply.
+ANSWER: Final[str] = "51"
 # Room for the model's reasoning before the answer.
 MAX_TOKENS: Final[int] = 1024
 SDK_VARIABLES: Final[tuple[str, ...]] = ("HIP_PATH", "HIP_PATH_64", "ROCM_PATH")
@@ -133,21 +135,21 @@ def ask(process: subprocess.Popen[bytes], url: str) -> str:
     }
     try:
         reply = json.loads(fetch(f"{url}/v1/chat/completions", body))
-        text = reply["choices"][0]["message"]["content"] or ""
+        text = str(reply["choices"][0]["message"]["content"] or "").strip()
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", "replace")[:500]
         raise CheckFailedError(f"the completion failed: HTTP {error.code} {detail}") from error
     except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError) as error:
         raise CheckFailedError(f"the completion failed: {error!r}") from error
-    if not ANSWER.search(text):
+    if text != ANSWER:
         raise CheckFailedError(f"wrong answer to {QUESTION!r}: {text!r}")
     if process.poll() is not None:
         raise CheckFailedError(f"{exit_reason(process.poll() or 0)} while it answered")
-    return str(text)
+    return text
 
 
 def serve_and_ask(folder: Path, model: Path, log: Path) -> str:
-    """Start the unpacked server, ask it, and stop it whatever happened.
+    """Start the unpacked server, ask it, and stop it whatever happened after its launch.
 
     Args:
         folder: The unpacked zip.
@@ -179,6 +181,20 @@ def serve_and_ask(folder: Path, model: Path, log: Path) -> str:
             )
         except OSError as error:
             raise CheckFailedError(f"{EXE} did not start: {error}") from error
+        # Nothing may stand between the launch and this `try`: its `finally` is what stops the server.
+        try:
+            return ask_within_limit(process, f"http://127.0.0.1:{port}")
+        finally:
+            process.kill()
+            process.wait()
+
+
+def ask_within_limit(process: subprocess.Popen[bytes], url: str) -> str:
+    """Wait for the server and ask it, ending it when `LIMIT_S` is over.
+
+    Raises:
+        CheckFailedError: The time limit could not be set, or the server did not answer rightly in time.
+    """
     timed_out = threading.Event()
 
     def end_at_limit() -> None:
@@ -186,30 +202,47 @@ def serve_and_ask(folder: Path, model: Path, log: Path) -> str:
         process.kill()
 
     timer = threading.Timer(LIMIT_S, end_at_limit)
-    timer.start()
+    try:
+        timer.start()
+    except RuntimeError as error:
+        raise CheckFailedError(f"the time limit could not be set: {error}") from error
     stage = "starting"
     try:
-        wait_until_healthy(process, f"http://127.0.0.1:{port}")
+        wait_until_healthy(process, url)
         stage = "answering"
-        return ask(process, f"http://127.0.0.1:{port}")
+        return ask(process, url)
     except CheckFailedError as error:
         if timed_out.is_set():
             raise CheckFailedError(f"no answer within {LIMIT_S:g} s: still {stage}") from error
         raise
     finally:
         timer.cancel()
-        process.kill()
-        process.wait()
+
+
+def require_model(model: Path) -> None:
+    """Refuse to run without the checkpoint; a check that skipped would let any zip ship.
+
+    Raises:
+        CheckFailedError: The folder lacks the config or the weights, or this account cannot read it.
+    """
+    try:
+        staged = (model / "config.json").is_file() and any(model.glob("*.safetensors"))
+    except OSError:
+        staged = False
+    if not staged:
+        raise CheckFailedError(
+            f"the check's model is not staged: copy the {model.name} checkpoint (config.json, tokenizer "
+            f"and *.safetensors) to {model} on this machine, readable by the runner's account"
+        )
 
 
 def check(zip_path: Path, model: Path) -> str:
     """Run the whole check and return the server's answer.
 
     Raises:
-        CheckFailedError: The zip does not serve, or the model is not on this machine.
+        CheckFailedError: The zip does not serve, or the model is not staged on this machine.
     """
-    if not (model / "config.json").is_file():
-        raise CheckFailedError(f"the check's model is not on this machine: {model}")
+    require_model(model)
     with tempfile.TemporaryDirectory(prefix="engine-zip-", ignore_cleanup_errors=True) as scratch:
         folder, log = Path(scratch) / "engine", Path(scratch) / "server.log"
         folder.mkdir()
