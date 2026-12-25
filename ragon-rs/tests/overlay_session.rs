@@ -485,6 +485,17 @@ async fn a_node_that_gives_no_info_is_not_accused_of_squatting() {
 }
 
 #[test]
+async fn a_refusal_for_a_node_silent_at_both_ports_names_both() {
+    // Tracker #2563: the model port and the door were both asked; the refusal named one.
+    let gate = ca("gate");
+    let home = home("silent-both", Some((NODE, &gate)));
+    let (_held, closed) = closed_port();
+    let refused = auth::prove_overlay(&resolves_to(closed), OVERLAY, closed.port(), &home, NODE).await.unwrap_err();
+    let text = ragon_launcher::node::overlay_refusal(&remembered(closed), &refused);
+    assert!(text.contains(&format!("port {}", closed.port())) && text.contains("port 443"), "{text}");
+}
+
+#[test]
 async fn the_session_url_is_https_at_the_overlay_name_and_a_failed_proof_leaves_nothing_bound() {
     // T1 (launcher half), T3, T19 through `overlay_session`, the function every start calls.
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
