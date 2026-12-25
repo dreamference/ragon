@@ -29,8 +29,11 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
 4. **What a visitor reads is passages of the pages, word for word, under their titles.** The model chooses them
    by number. It is offered every passage on prices, privacy and hardware (`CORE_DOCS` and the site's pages in
    `retrieval.py`; they stand first, so the model server reads them once) and the 12 the search finds. It names
-   up to six likely ones, then up to three of those that answer, or `NONE`. A reply that is anything but numbers
-   it was offered counts as `NONE`. Nothing it writes is shown.
+   up to six likely ones, then up to three of those that answer, or `NONE`, and then says of each one alone
+   whether it answers (`YES`, `PART`, `NO`). A passage without a `YES` or `PART` is dropped, and a reply that is
+   anything else counts as `NONE` or `NO`. Nothing it writes is shown.
+   Sentences of the pages that say more than is true are listed with their tracker issues (`BLANKET`), and the
+   passages that hold them are left out; a test fails when a page is put right and its line can go.
 5. **Free text is the exception**, for "how do I use it" questions in English (`freetext.py`). All of these must
    hold, else step 4 answers: neither the question nor the pages found have a word of prices, privacy or
    hardware (`SUBJECT`, wide on purpose); the model, asked only for the kind, says `OTHER`; every sentence of
@@ -58,7 +61,7 @@ to the leads file (mode 0600, at most 5 MiB).
 | Threat | What stands against it | What is left |
 | --- | --- | --- |
 | Prompt injection | No tools, commands, accounts or memory; the only untrusted input is the visitor's own question; the panel writes text with `textContent` | A visitor can make the model choose a passage that does not fit, or say "don't know". Free text can only put together words of one block of how-to text, which can still be put together wrongly |
-| Use as a free model | Nothing but passages and sentences made of the pages' words comes back; retrieval gate, caps on every reply, limits, no history | Any question naming a Ragon topic costs up to five short calls. The limits bound the cost |
+| Use as a free model | Nothing but passages and sentences made of the pages' words comes back; caps on every reply, limits, no history | Any question costs up to eight short calls. The limits bound the cost |
 | Denial of service | Limits, queue of 1 + 2, 16 connections, 10 s socket timeout, a dedicated node | A slow sender can hold connections (the timeout is per read); many addresses (IPv6) can use up the global limit. The proxy in front needs its own request timeouts and rate limit. Failing is mild: the panel shows docs search and the address |
 | Hostile audio | 1 MiB cap, rate limit | The speech server decodes untrusted media: the largest parser exposed. Keep its container without network and up to date |
 | Cross-site calls, DNS rebinding | Allowed origins and Host names, JSON content type | Not authentication: a script can send any header |
