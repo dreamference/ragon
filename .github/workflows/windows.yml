@@ -860,7 +860,7 @@ jobs:
 
   # The Windows node's engine, ragon-engine-<version>-windows-gfx1151.zip: install.ps1 and
   # `ragon node update` take it from the release's signed SHA256SUMS. The release ships the build
-  # that was measured and signed off, not a new one: ragon-serve.exe and the 15 DLLs it was proven
+  # that was measured and signed off, not a new one: ragon-serve.exe and the DLLs it was proven
   # with, staged on the self-hosted box in the directory .github/release-engine-windows.json names,
   # each with its pinned SHA-256. This job refuses any other file there, packs them with
   # scripts/package_windows_engine.ps1 (which walks the import closure again and starts the
