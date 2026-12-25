@@ -87,8 +87,8 @@ fn read_requirements(env: &Environment) -> ParsedRequirements {
             .get("features")
             .and_then(toml::Value::as_table)
             .and_then(|f| f.get("in_app_local_automation"))
-            .and_then(toml::Value::as_bool)
-            == Some(false)
+            // Present but not `true` (a string, a number) is off, never absent.
+            .is_some_and(|value| value.as_bool() != Some(true))
         {
             disabled = true;
         }

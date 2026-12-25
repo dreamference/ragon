@@ -628,8 +628,8 @@ fn system_requirements_path() -> Option<PathBuf> {
     }
 }
 
-/// Whether one `requirements.toml` sets `[features] in_app_local_automation = false`.
-/// A missing, non-regular or unparsable file disables nothing.
+/// Whether one `requirements.toml` sets `[features] in_app_local_automation` to anything but `true`:
+/// a value of the wrong type (a string, a number) counts as off, never as absent. A missing, non-regular or unparsable file disables nothing.
 fn requirements_disable_automations(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
     if !meta.file_type().is_file() {
@@ -637,7 +637,7 @@ fn requirements_disable_automations(path: &Path) -> bool {
     }
     let Ok(raw) = std::fs::read_to_string(path) else { return false };
     let Ok(table) = raw.parse::<toml::Table>() else { return false };
-    table.get("features").and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).and_then(toml::Value::as_bool) == Some(false)
+    table.get("features").and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).is_some_and(|value| value.as_bool() != Some(true))
 }
 
 /// The machine the scheduler runs on.
