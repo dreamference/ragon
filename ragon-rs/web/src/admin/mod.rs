@@ -1479,6 +1479,11 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     {
         return traces::serve(&server, &caller, &headers, &head.uri, op, params.node.unwrap_or_default(), params.id).await;
     }
+    if let Some((op, params)) = &fixed
+        && op.id == "messageLog"
+    {
+        return message_log_page(&server, &caller, &headers, &head.uri, op, params.node.unwrap_or_default()).await;
+    }
     if let Some((op, _)) = &fixed {
         let discovery_read = matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices");
         let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation" || operations::handles(&op.id);
@@ -1616,7 +1621,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         return not_found();
     }
     // Legacy routes that exist are charged (a `run` already is); the reads a page makes by POST are reads.
-    let legacy_read = matches!(rest.as_str(), "catalogue" | "nodes" | "pick" | "jobs" | "job" | "message-log") || jobs::download_job(&rest).is_some();
+    let legacy_read = matches!(rest.as_str(), "catalogue" | "nodes" | "pick" | "jobs" | "job") || jobs::download_job(&rest).is_some();
     let legacy_known = legacy_read || matches!(rest.as_str(), "logTicket" | "cancel" | "stepUp" | "unlock" | "audit");
     if legacy_known && !(method == Method::POST && rest == "run") {
         let write = !matches!(method, Method::GET | Method::HEAD) && !legacy_read;
@@ -1694,7 +1699,6 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
             };
             step_up_route(&server, &caller, &headers, rest == "unlock", &bytes).await
         }
-        (&Method::GET, "message-log") => message_log_page(&server, &caller, &audit_action, &head.uri).await,
         // Known to the catalogue, built by later rows: answered after every check above.
         (&Method::GET, "audit") => {
             failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({}))
@@ -2197,25 +2201,35 @@ fn catalogue(server: &Server) -> Response {
     answer(StatusCode::OK, json!({ "actions": catalogue.actions(), "messages": catalogue.messages() }))
 }
 
-/// `GET message-log?after=<offset>&limit=<n>` (KW-6): one page of the 30-day message log, while
-/// `[features] message_log` is on and this node serves the primary role. Only an admin reaches it
-/// (`admit` ran); every read or refusal is audited without message text, and any read error other
-/// than `NotFound` answers 503 with no detail.
+/// `GET /nodes/{nodeId}/message-log?after=<offset>&limit=<n>` (KW-6): one page of the primary's 30-day
+/// message log, while `[features] message_log` is on. For a signed-in admin only: an admin key, another
+/// node, a node without the primary role and a switch that is off all answer as a path that does not
+/// exist. Every read or refusal is audited without message text, and any read error other than
+/// `NotFound` answers 503 with no detail.
 async fn message_log_page(
     server: &Arc<Server>,
     caller: &Caller,
-    action: &str,
+    headers: &HeaderMap,
     uri: &axum::http::Uri,
+    op: &registry::Operation,
+    node: &str,
 ) -> Response {
-    if !messages::enabled_for(server) || !server.admin.parts().fleet.serves_primary() {
+    let fleet = server.admin.parts().fleet.clone();
+    if caller.key.is_some() || authoritative_primary(fleet.as_ref()).as_deref() != Some(node) {
         return not_found();
+    }
+    if !messages::enabled_for(server) || !fleet.serves_primary() {
+        return not_found();
+    }
+    if let Some(refused) = rate_limited(server, caller, headers, false, &op.id) {
+        return refused;
     }
     let audit = |inputs: Value, result: &str| {
         server.admin.write(
             caller,
             Record {
-                node: "-",
-                action,
+                node,
+                action: &op.id,
                 inputs,
                 risk: "read",
                 step_up: false,
