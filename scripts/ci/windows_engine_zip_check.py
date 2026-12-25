@@ -29,11 +29,13 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Final
 
 EXE: Final[str] = "ragon-serve.exe"
 MANIFEST: Final[str] = "ENGINE-MANIFEST.txt"
+WEIGHT_INDEX: Final[str] = "model.safetensors.index.json"
 # The whole run, model load included. The engine job's own limit (25 minutes) must stay above it, so
 # that this check, not the runner, ends a server that hangs.
 LIMIT_S: Final[float] = 480.0
@@ -73,13 +75,17 @@ def unpack(zip_path: Path, folder: Path) -> None:
         with zipfile.ZipFile(zip_path) as archive:
             archive.extractall(folder)
         manifest = (folder / MANIFEST).read_text(encoding="utf-8")
-    except (OSError, zipfile.BadZipFile) as error:
+    except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error) as error:
         raise CheckFailedError(f"the zip cannot be unpacked: {error}") from error
     listed = {name: sha for sha, name in re.findall(r"^([0-9a-f]{64})  (.+)$", manifest, re.M)}
     for name, sha in listed.items():
         if not (folder / name).is_file():
             raise CheckFailedError(f"{name} is missing from the zip")
-        if hashlib.sha256((folder / name).read_bytes()).hexdigest() != sha:
+        try:
+            content = (folder / name).read_bytes()
+        except OSError as error:
+            raise CheckFailedError(f"{name} from the zip cannot be read: {error}") from error
+        if hashlib.sha256(content).hexdigest() != sha:
             raise CheckFailedError(f"{name} is not the file the manifest names")
     if EXE not in listed:
         raise CheckFailedError(f"the manifest does not name {EXE}")
@@ -135,12 +141,16 @@ def ask(process: subprocess.Popen[bytes], url: str) -> str:
     }
     try:
         reply = json.loads(fetch(f"{url}/v1/chat/completions", body))
-        text = str(reply["choices"][0]["message"]["content"] or "").strip()
+        content = reply["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", "replace")[:500]
         raise CheckFailedError(f"the completion failed: HTTP {error.code} {detail}") from error
     except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError) as error:
         raise CheckFailedError(f"the completion failed: {error!r}") from error
+    # Ragon's own client takes only a string: the number 51 is an answer no user would see.
+    if not isinstance(content, str):
+        raise CheckFailedError(f"the completion has no text: its content is {content!r}")
+    text = content.strip()
     if text != ANSWER:
         raise CheckFailedError(f"wrong answer to {QUESTION!r}: {text!r}")
     if process.poll() is not None:
@@ -219,21 +229,47 @@ def ask_within_limit(process: subprocess.Popen[bytes], url: str) -> str:
         timer.cancel()
 
 
+def weight_files(model: Path) -> set[str]:
+    """Return the weight files the server opens: those the index names, or the single file without one.
+
+    Raises:
+        OSError: The index is there and cannot be read.
+        ValueError: The index is not one.
+    """
+    try:
+        index = json.loads((model / WEIGHT_INDEX).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"model.safetensors"}
+    except ValueError as error:
+        raise ValueError(f"{WEIGHT_INDEX} is not JSON: {error}") from error
+    shards = index.get("weight_map") if isinstance(index, dict) else None
+    if not isinstance(shards, dict) or not shards:
+        raise ValueError(f"{WEIGHT_INDEX} has no weight_map")
+    if not all(isinstance(name, str) for name in shards.values()):
+        raise ValueError(f"{WEIGHT_INDEX} names a weight file that is not a string")
+    return set(shards.values())
+
+
 def require_model(model: Path) -> None:
     """Refuse to run without the checkpoint; a check that skipped would let any zip ship.
 
+    Every file the server needs is opened, not only looked up: a file can be listed and still be
+    closed to this account, and the server would then fail without saying what to stage.
+
     Raises:
-        CheckFailedError: The folder lacks the config or the weights, or this account cannot read it.
+        CheckFailedError: A file the server needs is missing, or this account cannot read it.
     """
     try:
-        staged = (model / "config.json").is_file() and any(model.glob("*.safetensors"))
-    except OSError:
-        staged = False
-    if not staged:
+        names = {"config.json", "tokenizer.json", *weight_files(model)}
+        names.update(path.name for path in model.glob("*.safetensors"))
+        for name in sorted(names):
+            with (model / name).open("rb"):
+                pass
+    except (OSError, ValueError) as error:
         raise CheckFailedError(
             f"the check's model is not staged: copy the {model.name} checkpoint (config.json, tokenizer "
-            f"and *.safetensors) to {model} on this machine, readable by the runner's account"
-        )
+            f"and *.safetensors) to {model} on this machine, readable by the runner's account ({error})"
+        ) from error
 
 
 def check(zip_path: Path, model: Path) -> str:
