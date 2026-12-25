@@ -5,8 +5,9 @@
 //!
 //! The service has a profile of its own, so what the node's service knows is handed to it in the
 //! queue's folder: the model server, the node's air-gap level (`node.json`, before each start) and the
-//! node's `config.toml`, with the window. A change of the level starts the service again, which ends
-//! the task that runs; the next run works it again.
+//! node's `config.toml`, with the window. An air-gapped node keeps the service stopped: Windows cannot
+//! cut the network of a task's commands (#3699). A level that turns on ends the task that runs; the
+//! first run after the gap works it again.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,9 @@ use crate::json::{self, Value};
 /// The hand-over in the queue's folder, and the copy of the node's config beside it.
 const HANDED: &str = "node.json";
 pub const CONFIG: &str = "config.toml";
+
+/// Why no task runs on an air-gapped node.
+pub const AIRGAPPED: &str = "the node is air-gapped and cannot cut the network of a task's commands; the Night Shift tasks wait until the gap is off";
 
 /// What the node's service tells the one of the Night Shift tasks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,7 +116,7 @@ mod windows {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use super::{Handed, hand_config, of};
+    use super::{AIRGAPPED, Handed, hand_config, of};
     use crate::core::Engine;
     use crate::job_service::{Work, installed, missing, no_service, program};
     use crate::windows_service as services;
@@ -124,7 +128,7 @@ mod windows {
     /// flag. Without `--of-service` it never starts, and says why.
     pub fn process(args: &[String], airgapped: Arc<AtomicBool>) -> Option<Box<dyn Engine + Send>> {
         let (service, host, queue) = of(args)?;
-        Some(Box::new(NightService { service, host, queue, airgapped, level: false }))
+        Some(Box::new(NightService { service, host, queue, airgapped }))
     }
 
     struct NightService {
@@ -132,11 +136,9 @@ mod windows {
         host: String,
         queue: PathBuf,
         airgapped: Arc<AtomicBool>,
-        /// The level the service was last started with.
-        level: bool,
     }
 
-    /// A start that waits for an administrator: held with its reason and tried again, no crash.
+    /// A start that waits for an administrator or for the end of the air gap: held with its reason and tried again, no crash.
     fn waits(why: String) -> io::Error {
         io::Error::new(io::ErrorKind::WouldBlock, why)
     }
@@ -160,8 +162,10 @@ mod windows {
             if services::query(&own)?.is_some_and(|found| found.state != "stopped") {
                 services::stop(&own, STOP)?;
             }
-            self.level = self.airgapped.load(Ordering::SeqCst);
-            Handed { host: self.host.clone(), airgapped: self.level }.write(&self.queue)?;
+            if self.airgapped.load(Ordering::SeqCst) {
+                return Err(waits(AIRGAPPED.to_string()));
+            }
+            Handed { host: self.host.clone(), airgapped: false }.write(&self.queue)?;
             hand_config(&self.queue)?;
             services::start(&own)?;
             Ok(services::query(&own)?.map_or(0, |found| found.pid))
@@ -173,8 +177,9 @@ mod windows {
             if services::query(&own)?.is_none_or(|found| found.state == "stopped") {
                 return Ok(Some(-1));
             }
-            if self.level != self.airgapped.load(Ordering::SeqCst) {
-                self.start()?;
+            if self.airgapped.load(Ordering::SeqCst) {
+                services::stop(&own, STOP)?;
+                return Ok(Some(-1));
             }
             // A config that cannot be read leaves the window as it was.
             let _ = hand_config(&self.queue);
