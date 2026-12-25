@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use crate::lookup::check_relative;
+use crate::paths::{Place, place};
 
 /// Bytes of a run's output kept (the tail).
 pub const TAIL_BYTES: usize = 128 * 1024;
@@ -431,16 +432,18 @@ pub fn ignored_paths(runner: &dyn Runner, repo: &Path) -> Result<Vec<String>, St
     Ok(parse_status(&raw).into_iter().filter(|e| e.code == '!').map(|e| e.path).collect())
 }
 
-/// The submodule `rel` lies inside, if any (`.gitmodules` of the worktree). A task never edits
+/// The submodule `path` lies inside, if any (`.gitmodules` of the worktree). A task never edits
 /// one and cargo never runs in one: even `cargo tree` rewrites a submodule's lockfile.
-pub fn under_submodule(worktree: &Path, rel: &str) -> Option<String> {
+pub fn under_submodule(worktree: &Path, path: &Place) -> Option<String> {
     let text = std::fs::read_to_string(worktree.join(".gitmodules")).ok()?;
-    let rel = rel.trim_start_matches("./").trim_end_matches('/');
     text.lines()
         .filter_map(|l| l.trim().strip_prefix("path"))
         .filter_map(|l| l.trim_start().strip_prefix('='))
         .map(|p| p.trim().trim_end_matches('/').to_string())
-        .find(|p| !p.is_empty() && (rel == p || rel.starts_with(&format!("{p}/"))))
+        .find(|p| {
+            path.is_in(std::slice::from_ref(p))
+                || place(worktree, p, "submodule").is_ok_and(|sub| path.is_in(sub.names()))
+        })
 }
 
 /// One entry of `git status`.

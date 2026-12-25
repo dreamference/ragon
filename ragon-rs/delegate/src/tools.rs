@@ -14,6 +14,7 @@ use crate::exec::{
     NumStat, RunSpec, Runner, check_relative, git, linked_worktree, parse_numstat, repo_root,
     sandbox_check, sandbox_env, sandboxed, status_entries, tail_of, under_submodule, venv_tool,
 };
+use crate::paths::{at, place};
 
 /// The closed list of test runners.
 pub const TEST_RUNNERS: &[&str] = &["pytest", "cargo", "npm"];
@@ -104,15 +105,14 @@ pub fn test_command(req: &RunTestRequest) -> Result<(Vec<String>, PathBuf, PathB
     let worktree = linked_worktree(&req.worktree)?;
     let mut dir = worktree.clone();
     if let Some(cwd) = &req.cwd {
-        check_relative(cwd, "cwd")?;
-        dir = worktree
-            .join(cwd)
+        let place = place(&worktree, cwd, "cwd")?;
+        dir = at(&worktree, place.path())
             .canonicalize()
             .map_err(|e| format!("cwd {cwd} is not readable: {e}"))?;
         if !dir.starts_with(&worktree) || !dir.is_dir() {
             return Err("cwd must be a folder inside the worktree".to_string());
         }
-        if let Some(sub) = under_submodule(&worktree, cwd) {
+        if let Some(sub) = under_submodule(&worktree, &place) {
             return Err(format!("cwd is inside the submodule {sub}; tests never run in a submodule"));
         }
     }
@@ -591,5 +591,169 @@ pub(crate) mod tests {
         assert_eq!(res.branch, "feature");
         assert_eq!(res.files[0].path, "new.txt");
         assert_eq!(res.files[0].status, "?");
+    }
+
+    /// A link at `link` that leads to the folder `target` (a junction on Windows: it needs no right).
+    pub(crate) fn link_folder(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let plain = |p: &Path| p.display().to_string().replace(r"\\?\", "");
+            let made = std::process::Command::new("cmd")
+                .raw_arg(format!(
+                    r#"/d /c mklink /J "{}" "{}""#,
+                    plain(link),
+                    plain(target)
+                ))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
+    /// The short name Windows keeps for `path`, if the drive keeps them.
+    #[cfg(windows)]
+    pub(crate) fn short_name_of(path: &Path) -> Option<String> {
+        use std::os::windows::process::CommandExt;
+        let plain = path.display().to_string().replace(r"\\?\", "");
+        let out = std::process::Command::new("cmd")
+            .raw_arg(format!(r#"/d /c for %I in ("{plain}") do @echo %~snxI"#))
+            .output()
+            .unwrap();
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !name.contains('~') {
+            eprintln!("this drive keeps no short names");
+            return None;
+        }
+        Some(name)
+    }
+
+    /// Two submodules, `codex` and `third_party/sub`, on disk under `dir`, and spellings of a
+    /// folder in one of them that this system resolves to it.
+    pub(crate) fn submodule_spellings(dir: &Path) -> Vec<String> {
+        std::fs::write(
+            dir.join(".gitmodules"),
+            "[submodule \"codex\"]\n\tpath = codex\n[submodule \"sub\"]\n\tpath = third_party/sub\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("codex/codex-rs")).unwrap();
+        std::fs::create_dir_all(dir.join("third_party/sub/codex-rs")).unwrap();
+        link_folder(&dir.join("codex"), &dir.join("way"));
+        link_folder(&dir.join("third_party"), &dir.join("parties"));
+        let mut all: Vec<String> = [
+            "codex/codex-rs",
+            "codex/./codex-rs",
+            "./codex//codex-rs",
+            ".//codex/codex-rs",
+            "././/codex/codex-rs",
+            "third_party/./sub/codex-rs",
+            "third_party//sub/codex-rs",
+            "way/codex-rs",
+            "./way/./codex-rs",
+            "parties/sub/codex-rs",
+        ]
+        .map(String::from)
+        .to_vec();
+        if dir.join("CODEX").exists() {
+            all.extend(
+                [
+                    "CODEX/codex-rs",
+                    "Codex/Codex-RS",
+                    "third_party/SUB/codex-rs",
+                    "WAY/codex-rs",
+                ]
+                .map(String::from),
+            );
+        }
+        #[cfg(windows)]
+        {
+            all.extend(
+                [
+                    r"codex\codex-rs",
+                    r"codex/.\codex-rs",
+                    r".\codex\codex-rs",
+                    r"codex\\codex-rs",
+                    r"Codex\codex-rs",
+                    r"third_party\sub\codex-rs",
+                    r"third_party\sub/codex-rs",
+                    r"way\codex-rs",
+                    "codex./codex-rs",
+                    "codex /codex-rs",
+                    r"third_party\sub.\codex-rs",
+                    "codex::$INDEX_ALLOCATION/codex-rs",
+                ]
+                .map(String::from),
+            );
+            all.extend(
+                short_name_of(&dir.join("third_party")).map(|n| format!("{n}/sub/codex-rs")),
+            );
+        }
+        all
+    }
+
+    #[test]
+    fn run_test_starts_in_no_submodule_however_its_folder_is_written() {
+        let dir = scratch_worktree("rt-sub");
+        let spellings = submodule_spellings(&dir);
+        let s = Script::new(vec![
+            ("-- true", 0, String::new()),
+            ("cargo", 0, "ok\n".into()),
+        ]);
+        let mut r = req(&dir, "cargo", "x");
+        let ran: Vec<&String> = spellings
+            .iter()
+            .filter(|cwd| {
+                r.cwd = Some(cwd.to_string());
+                run_test(&r, &s, "ragon").is_ok()
+            })
+            .collect();
+        assert!(ran.is_empty(), "ran in {ran:?}");
+        assert!(s.seen.borrow().is_empty(), "nothing started");
+    }
+
+    #[test]
+    fn run_test_starts_in_an_ordinary_folder_however_it_is_written() {
+        let dir = scratch_worktree("rt-dir").canonicalize().unwrap();
+        submodule_spellings(&dir);
+        for folder in ["crate/src", "codex-tools", "app/[id]", "-x"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        link_folder(&dir.join("crate"), &dir.join("to-crate"));
+        let mut folders = vec![
+            (".", ""),
+            ("./", ""),
+            ("crate", "crate"),
+            ("./crate/", "crate"),
+            ("crate//src/.", "crate/src"),
+            ("to-crate/src", "crate/src"),
+            ("codex-tools", "codex-tools"),
+            ("app/[id]", "app/[id]"),
+            ("./-x", "-x"),
+            ("third_party", "third_party"),
+        ];
+        if cfg!(windows) {
+            folders.extend([
+                (r"crate\src", "crate/src"),
+                (r".\crate\", "crate"),
+                (r"crate\src/", "crate/src"),
+            ]);
+        }
+        for (cwd, leads) in folders {
+            let s = Script::new(vec![
+                ("-- true", 0, String::new()),
+                ("cargo", 0, "ok\n".into()),
+            ]);
+            let mut r = req(&dir, "cargo", "x");
+            r.cwd = Some(cwd.into());
+            assert!(run_test(&r, &s, "ragon").unwrap().passed, "{cwd}");
+            let (_, start) = unwrap_sandbox(&s.seen.borrow()[1].0).expect("sandboxed");
+            assert_eq!(
+                Path::new(&start),
+                dir.join(leads).canonicalize().unwrap(),
+                "{cwd}"
+            );
+        }
     }
 }
