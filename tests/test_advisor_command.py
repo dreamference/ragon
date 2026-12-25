@@ -1320,8 +1320,7 @@ def _let_in(*keys: str) -> Path:
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
     lines = [
-        NodePairing.authorized_line(key, f"{SERVE_JOB} {NodeServe.key_tag(key)}")
-        for key in keys
+        NodePairing.authorized_line(key, f"{SERVE_JOB} {NodeServe.key_tag(key)}") for key in keys
     ]
     auth.write_text("\n".join(lines) + "\n")
     return auth
