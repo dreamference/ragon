@@ -4,13 +4,14 @@ Packages the Windows HIP engine as the release asset ragon-engine-<version>-wind
 and appends its line to SHA256SUMS.
 
 .DESCRIPTION
-The zip is flat: the engine executable, every DLL it loads that is not part of Windows, and
+The zip is flat: the engine executable, the Advisor's stage program (ragon-advisor-packed.exe, which
+the engine's build makes too), every DLL they load that is not part of Windows, and
 ENGINE-MANIFEST.txt (version, engine commit, SHA-256 of each file). The node unpacks it into
 %ProgramFiles%\Ragon\engine; Windows then finds the DLLs beside the executable, so no ROCm or
 TheRock install is needed on PATH.
 
 How the DLLs are found:
-- The executable's import and delay-import tables are read (a small PE parser below), then
+- Each program's import and delay-import tables are read (a small PE parser below), then
   those of every DLL found, recursively.
 - A DLL is shipped when it sits in -BuildDir or one of -RuntimeDirs (TheRock's bin by default).
   Anything else (System32, the API sets) is part of Windows and is not shipped; a name found
@@ -20,10 +21,14 @@ How the DLLs are found:
 - Libraries HIP loads at run time by name (amd_comgr*, hiprtc*) are not in any import table;
   -Extra adds them by wildcard (the default covers both).
 
-Verification: with -VerifyArgs the staged executable is run from the staging directory with
+Verification: with -VerifyArgs both staged programs are run from the staging directory with
 PATH reduced to System32 and HIP_PATH/ROCM_PATH removed, so a missing DLL fails here and not on
 a node: a loader failure (a DLL or an entry point not found) fails the run, and the exit
-code must be -VerifyExit (0 by default; ragon-serve's usage exit is 2).
+code must be -VerifyExit (0 by default; ragon-serve's usage exit is 2). The Advisor's program
+refuses with exit code 1 while its preview is switched off, which it is here.
+
+A build without the Advisor's program is refused: a node could then set no Advisor up. Only
+-WithoutAdvisor packs one, for a dry run that packages the engine of a release before 0.9.12.
 
 Reproducible: entries are sorted by name and stamped 2000-01-01 00:00, so the same inputs give
 the same zip and the same SHA-256.
@@ -42,7 +47,8 @@ param(
     [string[]]$Extra = @('amd_comgr*.dll', 'hiprtc*.dll'),
     [string]$VerifyArgs = '',
     [int]$VerifyExit = 0,
-    [string]$Arch = 'gfx1151'
+    [string]$Arch = 'gfx1151',
+    [switch]$WithoutAdvisor
 )
 $ErrorActionPreference = 'Stop'
 # `powershell -File` passes `a,b` as one string: accept lists separated by commas or semicolons.
@@ -106,8 +112,11 @@ function Get-PeImports([string]$Path) {
     return $names
 }
 
-$exePath = Join-Path $BuildDir $Exe
-if (-not (Test-Path $exePath)) { throw "no $exePath" }
+$programs = @($Exe)
+if (-not $WithoutAdvisor) { $programs += 'ragon-advisor-packed.exe' }
+foreach ($program in $programs) {
+    if (-not (Test-Path (Join-Path $BuildDir $program))) { throw "no $(Join-Path $BuildDir $program)" }
+}
 $searchDirs = @($BuildDir) + @($RuntimeDirs | Where-Object { Test-Path $_ })
 $system = Join-Path $env:SystemRoot 'System32'
 
@@ -116,7 +125,7 @@ $ship = [ordered]@{}            # lower-case file name -> full path
 $seen = @{}
 $missing = New-Object System.Collections.Generic.List[string]
 $queue = New-Object System.Collections.Generic.Queue[string]
-$queue.Enqueue($exePath)
+foreach ($program in $programs) { $queue.Enqueue((Join-Path $BuildDir $program)) }
 foreach ($dir in $searchDirs) {
     foreach ($pattern in $Extra) {
         Get-ChildItem -Path $dir -Filter $pattern -File -ErrorAction SilentlyContinue | ForEach-Object {
@@ -157,7 +166,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $stage = Join-Path $OutDir $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage | Out-Null
-Copy-Item $exePath (Join-Path $stage $Exe)
+foreach ($program in $programs) { Copy-Item (Join-Path $BuildDir $program) (Join-Path $stage $program) }
 foreach ($path in $ship.Values) { Copy-Item $path (Join-Path $stage (Split-Path $path -Leaf)) }
 $files = Get-ChildItem -File $stage | Sort-Object Name
 $manifest = @("ragon-engine $Version windows $Arch", "engine commit $Commit", '')
@@ -165,23 +174,27 @@ foreach ($f in $files) { $manifest += "$((Get-FileHash -Algorithm SHA256 $f.Full
 [System.IO.File]::WriteAllText((Join-Path $stage 'ENGINE-MANIFEST.txt'), (($manifest -join "`n") + "`n"))
 
 # Verify with no SDK on PATH.
-if ($VerifyArgs -ne '') {
+function Test-Program([string]$Name, [string]$Arguments, [int]$Exit) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = Join-Path $stage $Exe
-    $psi.Arguments = $VerifyArgs
+    $psi.FileName = Join-Path $stage $Name
+    $psi.Arguments = $Arguments
     $psi.WorkingDirectory = $stage
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables['PATH'] = "$system;$env:SystemRoot"
-    foreach ($v in 'HIP_PATH', 'ROCM_PATH', 'HIP_PATH_64') { $psi.EnvironmentVariables.Remove($v) }
+    foreach ($v in 'HIP_PATH', 'ROCM_PATH', 'HIP_PATH_64', 'RAGON_ADVISOR_WINDOWS_PAIR') { $psi.EnvironmentVariables.Remove($v) }
     $proc = [System.Diagnostics.Process]::Start($psi)
     $proc.WaitForExit()
     # NTSTATUS codes of the loader: a DLL missing, an entry point missing, a DLL of the wrong
     # architecture, a DLL whose initialisation failed.
     $loader = @{ -1073741515 = 'a DLL was not found'; -1073741511 = 'an entry point was not found';
                  -1073741701 = 'a DLL has the wrong image format'; -1073741502 = 'a DLL failed to initialise' }
-    if ($loader.ContainsKey($proc.ExitCode)) { throw "$Exe did not load with PATH reduced to System32: $($loader[$proc.ExitCode])" }
-    if ($proc.ExitCode -ne $VerifyExit) { throw "$Exe $VerifyArgs exited $($proc.ExitCode), not $VerifyExit, with PATH reduced to System32" }
-    Write-Host "verified: $Exe $VerifyArgs loads and exits $VerifyExit with PATH reduced to System32"
+    if ($loader.ContainsKey($proc.ExitCode)) { throw "$Name did not load with PATH reduced to System32: $($loader[$proc.ExitCode])" }
+    if ($proc.ExitCode -ne $Exit) { throw "$Name $Arguments exited $($proc.ExitCode), not $Exit, with PATH reduced to System32" }
+    Write-Host "verified: $Name $Arguments loads and exits $Exit with PATH reduced to System32"
+}
+if ($VerifyArgs -ne '') {
+    Test-Program $Exe $VerifyArgs $VerifyExit
+    if (-not $WithoutAdvisor) { Test-Program 'ragon-advisor-packed.exe' '' 1 }
 }
 
 # Zip reproducibly.
