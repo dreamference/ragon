@@ -63,6 +63,10 @@ PREVIEW_NOTE = (
     "Preview: the Advisor is on by default once set up and still being tuned; answers may be slow. "
     "Remove it any time: ragon-admin advisor remove."
 )
+CHAIN_NOTE: Final = (
+    "Preview: sessions ask the Advisor while [features] advisor_mac_chain is on. It is still being "
+    f"tuned; answers may be slow. Remove it any time: {REMOVE_HINT}."
+)
 
 
 class AdvisorService:
@@ -105,7 +109,8 @@ class AdvisorService:
             machines: The names or node ids of the three machines, in the order of their stages.
 
         Returns:
-            int: As `setup`. A machine that is not one of the three stays as it is.
+            int: As `setup`, and 1 on the machine of stage 0 while another stage does not answer; its
+                own stage stays set up. A machine that is not one of the three stays as it is.
         """
         own = self.env.own_names()
         mine = [stage for stage, name in enumerate(machines) if name in own]
@@ -253,9 +258,36 @@ class AdvisorService:
             if isinstance(error, STEP_ERRORS):
                 return 1
             raise
-        self.say(f"✅ Advisor is set up ({self.env.layout.called(state.half)}, link {state.link}).")
+        done = f"set up ({self.env.layout.called(state.half)}, link {state.link})"
+        if state.machines:
+            return self._chain_set_up(state, done)
+        self.say(f"✅ Advisor is {done}.")
         self.say(PREVIEW_NOTE)
         return 0
+
+    def _chain_set_up(self, state: AdvisorState, done: str) -> int:
+        """Says what this machine's setup achieved: only stage 0, the last one, can see the whole."""
+        if state.half:
+            self.say(f"✅ This machine is {done}. The Advisor needs the other stages too.")
+            return 0
+        if not self.env.engine.healthy():
+            self.say(f"❌ This machine is {done}, but the Advisor does not answer yet:")
+            self._say_stages(state)
+            self.say("Run the same command on that machine, then on those before it.")
+            return 1
+        self.say(f"✅ Advisor is {done}.")
+        self.say(CHAIN_NOTE)
+        return 0
+
+    def _say_stages(self, state: AdvisorState) -> None:
+        """Says of each stage, by the name of its machine, whether it answers."""
+        found = self.env.engine.stages()
+        wanted = StageRecord(state.half or 0, state.build, state.manifest, state.split)
+        for stage, machine in enumerate(state.machines):
+            here = " (this machine)" if stage == state.half else ""
+            self.say(
+                f"stage {stage} {machine['name']}{here}: {self._answer(found.get(stage), wanted)}"
+            )
 
     def _bring_up(
         self, state: AdvisorState, own: bytes, keys: list[str], keep_desktop: bool
@@ -402,13 +434,7 @@ class AdvisorService:
             return 1
         layout = state.layout()
         self.say(f"Advisor (Preview): {layout.called(state.half)}, link {state.link}")
-        found = self.env.engine.stages()
-        wanted = StageRecord(state.half or 0, state.build, state.manifest, state.split)
-        for stage, machine in enumerate(state.machines):
-            here = " (this machine)" if stage == state.half else ""
-            self.say(
-                f"stage {stage} {machine['name']}{here}: {self._answer(found.get(stage), wanted)}"
-            )
+        self._say_stages(state)
         healthy = self.env.engine.healthy()
         self.say(f"engine: {'answering' if healthy else 'NOT answering'}")
         whole = self._say_files(state)
