@@ -432,3 +432,34 @@ def test_questions_find_the_public_texts_that_answer_them(
     given = _sent_to_the_model(site, question, tmp_path)
     for text in expected:
         assert text in given, text
+
+
+def test_only_amounts_the_known_text_states_pass() -> None:
+    # tracker #2856
+    import amounts
+
+    known = (
+        "5,000 USD a month, billed yearly (60,000 USD a year). From 10,000 USD a month. "
+        "Up to 40 nodes. A reply within one working day. Long lines get 15 months. 128 GB."
+    )
+    for good in (
+        "It is 5,000 USD a month, or $60,000 a year.",
+        "5.000 USD im Monat.",
+        "Up to 40 nodes, with a reply within 1 working day.",
+        "A full node has 128 GB, and 2 machines work.",
+    ):
+        assert amounts.invented(good, known) == [], good
+    for bad in (
+        "It costs 49 USD a month.",
+        "From $199.",
+        "USD 40 a month.",
+        "Up to 5 nodes.",
+        "We answer within 4 business hours.",
+        "We answer within two working days.",
+        "It is 5.500 USD im Monat.",
+        "It covers 500 users.",
+    ):
+        assert amounts.invented(bad, known), bad
+    # A number the visitor gave may be said back, but never as a price.
+    assert amounts.invented("For 100 nodes ask us.", known, "We have 100 nodes.") == []
+    assert amounts.invented("It is 100 USD.", known, "Is it 100 USD?")
