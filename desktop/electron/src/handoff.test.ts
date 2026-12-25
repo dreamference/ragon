@@ -18,7 +18,8 @@ afterEach(() => {
 });
 
 function setup() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-handoff-test-")));
+  // `native`: Windows may give the temporary folder by its short name (RUNNER~1), and the app names the long one.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-handoff-test-")));
   cleanup.push(root);
   const seed = path.join(root, "origin");
   fs.mkdirSync(seed);
