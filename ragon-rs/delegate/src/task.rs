@@ -1186,6 +1186,14 @@ mod tests {
     }
 
     #[test]
+    fn a_path_that_leaves_the_worktree_is_never_reverted() {
+        assert!(safe_rel("src/a.rs") && safe_rel("a..b"));
+        assert!(!safe_rel("../a.rs") && !safe_rel("/etc/passwd"));
+        #[cfg(windows)]
+        assert!(!safe_rel(r"\x.rs") && !safe_rel("C:x.rs") && !safe_rel(r"C:\x.rs"));
+    }
+
+    #[test]
     fn a_good_task_passes_returns_the_diff_and_never_commits() {
         let (wt, env) = setup("good");
         let w = world(&wt);
