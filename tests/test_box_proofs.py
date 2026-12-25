@@ -497,48 +497,70 @@ def _nightly_started(tmp_path: Path, *args: str, **engine: str) -> subprocess.Po
         return subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
 
 
-def _sid(pid: int) -> int | None:
-    """The session of a process; none for one that just ended."""
-    with contextlib.suppress(OSError):
-        return os.getsid(pid)
-    return None
+def _started(pid: int) -> str | None:
+    """When a process started, as text that differs for a later process with the same pid; none if gone."""
+    with contextlib.suppress(OSError, IndexError):
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    listed = subprocess.run(
+        ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=False
+    ).stdout
+    return listed.strip() or None
 
 
-def _build_sessions(launcher: int) -> set[int]:
-    """The sessions that the children of the launcher `launcher` opened: its build has one."""
+def _build_leaders(launcher: int) -> dict[int, str | None]:
+    """The children of the launcher `launcher` that lead a session (its build does), with their start."""
     listed = subprocess.run(
         ["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, check=False
     ).stdout
     rows = [tuple(map(int, line.split())) for line in listed.splitlines() if line.strip()]
-    children = [pid for pid, parent in rows if parent == launcher]
-    return {pid for pid in children if _sid(pid) == pid}
+    leaders = {}
+    for pid in (pid for pid, parent in rows if parent == launcher):
+        with contextlib.suppress(OSError):
+            if os.getsid(pid) == pid:
+                leaders[pid] = _started(pid)
+    return leaders
+
+
+def _kill_group_of(leader: int, started: str | None) -> None:
+    """Kill the process group `leader` leads, if that process is alive and started as `started`."""
+    if started is not None and _started(leader) == started:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(leader, signal.SIGKILL)
 
 
 def _end(runs: list[subprocess.Popen[bytes]], env: dict[str, str], label: str) -> None:
-    """End the launchers this test started and what they built; give back their holds.
+    """End the launchers this test started, and what a launcher that had to be killed left behind.
 
-    A TERM lets a launcher stop its build and give its hold back by its own trap. One that has not
-    ended in 30 seconds is killed, and so is what lives in its build's session. Only pids that
-    `Popen` returned and the sessions their children opened are signalled, never a name.
+    A TERM lets a launcher stop its build and give its hold back by its own trap; one that did that
+    within 30 seconds is left alone. For one that did not: the launcher is killed (a pid `Popen`
+    returned), then the process group of its build's leader is killed, but only while that leader is
+    alive with the start time seen before (never a group whose leader ended: its number may be
+    another process's now). That is the leader's group, not every process of its session; a
+    compiler in a group of its own stays. Only then are the holds of `label` released, which also
+    ends the shared keeper; when every launcher stopped by itself nothing is released here, so a
+    check made before this call is not undone by it.
     """
-    sessions = {run: _build_sessions(run.pid) for run in runs if run.poll() is None}
-    for run in sessions:
+    leaders = {run: _build_leaders(run.pid) for run in runs if run.poll() is None}
+    for run in leaders:
         run.terminate()
     until = time.monotonic() + 30  # one patience for all of them
-    for run, opened in sessions.items():
+    killed = False
+    for run, found in leaders.items():
         with contextlib.suppress(subprocess.TimeoutExpired):
             run.wait(timeout=max(0.0, until - time.monotonic()))
-        opened |= _build_sessions(run.pid) if run.poll() is None else set()
+        if run.poll() is not None:
+            continue
+        killed = True
+        found |= _build_leaders(run.pid)
         run.kill()
         run.wait()
-        for session in opened:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(session, signal.SIGKILL)
-    # A killed launcher kept its hold; releasing the last hold ends the shared keeper too.
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(
-            [env["MAC_HOLD_BIN"], "release", label], env=env, capture_output=True, timeout=15
-        )
+        for pid, started in found.items():
+            _kill_group_of(pid, started)
+    if killed:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                [env["MAC_HOLD_BIN"], "release", label], env=env, capture_output=True, timeout=15
+            )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
@@ -799,10 +821,56 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
         assert names() == {held[1 - ends]}
         assert legacy_lock() != 0, "the lock is free while the other run still builds"
         finish(1 - ends)
-    finally:
+        assert all("time limit of 180 minutes reached" in run.stdout for run in done.values())
+        assert not names() and legacy_lock() == 0
+    finally:  # after the checks: it gives back no hold of a run that did not
         _end(list(runs.values()), env | path, label)
-    assert all("time limit of 180 minutes reached" in run.stdout for run in done.values())
-    assert not names() and legacy_lock() == 0
+
+
+def _alive(pids: list[int]) -> list[int]:
+    return [pid for pid in pids if _started(pid) is not None]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+def test_the_clean_up_ends_a_launcher_still_at_work(tmp_path):
+    """`_end` on a launcher whose compiler runs: launcher, build, compilers and keeper are gone."""
+    env = _mac_hold(tmp_path, tmp_path / "bin")
+    path = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    compilers = tmp_path / "home" / "compilers"
+    run = _nightly_started(tmp_path, ENGINE="slow", COMPILERS="2", **env)
+
+    ps = ["ps", "-axww", "-o", "pid=,ppid=,command="]
+
+    known: list[int] = []  # the compilers' pids, once they are listed
+
+    def mine() -> list[str]:
+        """Processes of this test: by its folder in the command, the launcher's children, compilers."""
+        listed = subprocess.run(ps, capture_output=True, text=True).stdout.splitlines()
+        return [
+            line.strip()
+            for line in listed
+            if str(tmp_path) in line
+            or int(line.split()[0]) in known
+            or int(line.split()[1]) == run.pid
+        ]
+
+    try:
+        until = time.monotonic() + 30
+        while not (compilers.exists() and compilers.read_text()) and time.monotonic() < until:
+            time.sleep(0.05)
+        known.extend(map(int, compilers.read_text().split()))
+        pids = [run.pid, *known]
+        keepers = [int(line.split()[0]) for line in mine() if "mac-hold _keep" in line]
+        before = mine()
+        print("process list before the clean-up:", *before, sep="\n  ")
+        assert run.poll() is None and keepers and len(_alive(pids)) == len(pids), before
+    finally:
+        _end([run], env | path, "mac-nightly-launcher")
+    after = mine()
+    print("process list after the clean-up:", *after, sep="\n  ")
+    assert run.poll() is not None
+    assert not _alive(pids + keepers), after
+    assert not list((tmp_path / "mac-hold" / "holds").glob("*.hold"))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
