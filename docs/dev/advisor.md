@@ -101,7 +101,7 @@ A session asks the Advisor when `ragon-admin advisor setup` has run on its own b
 - When a session starts on a box without a setup of its own, the launcher asks `/ragon/v1/info` once and hands the hooks `RAGON_ADVISOR_DOOR` (the gate) and `RAGON_ADVISOR_DOOR_NODE` (the primary's id). It clears both first, and the certificate always comes from this computer's own pin of that primary. An advisor that is added later counts from the next session.
 - At `/airgapped on` the gate has to be an address of this machine or its local network, not a name, as for any advisor.
 
-The launcher registers the `PostToolUse` and `Stop` hooks when a session starts, from the recorded setup or the primary's answer. A session start never searches the network. With neither, with one that does not verify, on half 1's box (it has no address to ask) or with `advisor.level` off, it registers none and removes those of an earlier session.
+The launcher registers the `PostToolUse` and `Stop` hooks when a session starts, from the recorded setup or the primary's answer. A session start never searches the network. With neither, with a setup that does not verify, on half 1's box outside a cluster (it has no address to ask) or with `advisor.level` off, it registers none and removes those of an earlier session.
 
 A hook looks at the network only when its event asks for a consult, and not at all for the Advisor of this box (its address is on 127.0.0.1, so half 0). When the setup records another box, the paired node that resolves then must have the recorded address and certificate; otherwise nothing is sent.
 

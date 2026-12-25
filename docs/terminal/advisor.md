@@ -27,7 +27,7 @@ To see which advisor node is found and at what level, run `ragon advise --status
 
 ## When a session asks on its own
 
-Sessions ask the advisor on their own only after it is set up on the machine they run on. This release cannot set it up yet, so for now a consultation happens only when you ask for it.
+Sessions ask the advisor on their own only after it is set up on the machine they run on, or on a pair of machines in the cluster of the primary they use. This release cannot set it up yet, so for now a consultation happens only when you ask for it.
 
 Once it is set up, a line at the start of each new session on that machine names the advisor. A session never waits for a search of the network when it starts. An advisor that you set up while a session is open is asked from the next session on. A session asks it at two moments:
 
