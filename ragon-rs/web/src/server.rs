@@ -692,6 +692,60 @@ impl Server {
         auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).any(|token| answers.contains(&auth::sha256_hex(token)))
     }
 
+    /// The paired device a request carries, unless the owner's session comes with it; its scope holds
+    /// for a socket whatever else opened it.
+    fn paired_device(&self, headers: &HeaderMap) -> Option<PairedDevice> {
+        if self.owner_session(headers) {
+            return None;
+        }
+        auth::device_cookie(&self.config.state_dir, header_str(headers, header::COOKIE))
+            .map(|(token, device)| PairedDevice { token: token.to_owned(), bridge: device.is_bridge(), watch: device.scope == auth::Scope::Watch })
+    }
+
+    /// Which of the request's cookies opens a socket, with the limits it brings; an answers-only
+    /// session comes before any wider one. None when none does.
+    pub fn socket_credential(&self, headers: &HeaderMap) -> Option<SocketCredential> {
+        let cookies = header_str(headers, header::COOKIE);
+        let device = self.paired_device(headers);
+        let answers = {
+            let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            auth::cookies(cookies, auth::SESSION_COOKIE).map(auth::sha256_hex).find(|hash| answers.contains(hash))
+        };
+        let by = if let Some(session) = answers {
+            Admitted::Answers { session }
+        } else if let Some(token) = self.session_token(headers) {
+            Admitted::Session { session: auth::sha256_hex(token), bridge: self.bridge_session(headers) }
+        } else if self.signed_in_browser(headers) {
+            Admitted::Browser { cookie: auth::sha256_hex(browser_cookie(headers)?) }
+        } else if device.as_ref().is_some_and(|device| device.bridge) {
+            Admitted::Device
+        } else {
+            return None;
+        };
+        Some(SocketCredential { by, device })
+    }
+
+    /// Whether what opened a socket has ended since. A binding key ends on the accounts service's
+    /// word only, not while the service cannot be asked: its open sockets outlast a restart of it.
+    /// A person's Bearer opens a socket and is not asked about again; a browser's cookie and an
+    /// internet session have their own checks (relay.rs).
+    pub(crate) async fn socket_credential_ended(&self, credential: &SocketCredential) -> bool {
+        if let Some(device) = &credential.device {
+            let hash = auth::sha256_hex(&device.token);
+            if !auth::load_devices(&self.config.state_dir).iter().any(|known| auth::same_secret(&known.token_sha256, &hash)) {
+                return true;
+            }
+        }
+        match &credential.by {
+            Admitted::Answers { session } => !self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(session),
+            Admitted::Bearer { token, binding: true } => match self.login.check(token).await {
+                Ok(identity) => !identity.is_some_and(|identity| identity.is_binding() && self.served_account() == Some(identity.user_id)),
+                Err(_) => false,
+            },
+            Admitted::Session { .. } | Admitted::Browser { .. } | Admitted::Device | Admitted::Bearer { .. } => false,
+        }
+    }
+
     /// Whether the caller is a phone bridge: a `bridge=1` session (`ragon chat`) or a Signal bridge device.
     pub fn is_bridge_caller(&self, headers: &HeaderMap) -> bool {
         self.bridge_session(headers)
@@ -1115,9 +1169,14 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         match server.served_account() {
             Some(served) if served == identity.user_id => {
                 if !bridge_call || identity.is_binding() {
+                    let credential = SocketCredential {
+                        by: Admitted::Bearer { token: token.to_owned(), binding: identity.is_binding() },
+                        device: server.paired_device(headers),
+                    };
                     if bridge_call && let Ok(value) = HeaderValue::from_str(binding_caller_mark()) {
                         request.headers_mut().insert(BINDING_CALLER_HEADER, value);
                     }
+                    request.extensions_mut().insert(credential);
                     return secured(next.run(request).await);
                 }
             }
@@ -1199,6 +1258,11 @@ if (state && sessionStorage.getItem('ragon-forge-return') !== state) {
             }
         }
         return secured(response);
+    }
+    if matches!(path, "/ws" | "/ws/answers")
+        && let Some(credential) = server.socket_credential(headers)
+    {
+        request.extensions_mut().insert(credential);
     }
     if let Some(device) = browser {
         request.extensions_mut().insert(device);
@@ -2007,13 +2071,59 @@ fn socket_message_max(answers: bool, public: Option<usize>) -> usize {
 async fn answers_websocket(
     state: State<Arc<Server>>,
     from_public: Option<axum::Extension<crate::public::FromPublic>>,
+    credential: Option<axum::Extension<SocketCredential>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     if from_public.is_some() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), headers, upgrade).await
+    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), credential, headers, upgrade).await
+}
+
+/// What `guard` admitted a socket's request with. The upgrade takes the tab's limits from this and
+/// never works them out again from the headers: what they say may have changed since.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SocketCredential {
+    by: Admitted,
+    /// The paired device that came with it, or that it is.
+    pub(crate) device: Option<PairedDevice>,
+}
+
+/// See [`SocketCredential`].
+#[derive(Clone, PartialEq, Eq)]
+enum Admitted {
+    /// An answers-only session, by the hash of its cookie.
+    Answers { session: String },
+    /// Another session of this node, by the hash of its token.
+    Session { session: String, bridge: bool },
+    /// An account sign-in cookie, by its hash.
+    Browser { cookie: String },
+    /// A phone bridge's device cookie.
+    Device,
+    /// A Bearer of the served account; `binding`: a phone bridge's key, not a person's.
+    Bearer { token: String, binding: bool },
+}
+
+/// A paired device's cookie, as it was when `guard` read it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PairedDevice {
+    pub(crate) token: String,
+    bridge: bool,
+    watch: bool,
+}
+
+impl SocketCredential {
+    /// Whether it is a program's, held to the phone-bridge limits.
+    fn is_bridge(&self) -> bool {
+        match &self.by {
+            Admitted::Session { bridge, .. } => *bridge,
+            // A signed-in browser is a person's, whatever device cookie it still has.
+            Admitted::Browser { .. } => false,
+            Admitted::Bearer { binding: true, .. } => true,
+            Admitted::Answers { .. } | Admitted::Device | Admitted::Bearer { .. } => self.device.as_ref().is_some_and(|device| device.bridge),
+        }
+    }
 }
 
 /// Marks an upgrade that [`answers_websocket`] narrows.
@@ -2026,6 +2136,7 @@ async fn websocket(
     from_public: Option<axum::Extension<crate::public::FromPublic>>,
     public: Option<axum::Extension<crate::public::PublicSocketSlot>>,
     narrowed: Option<axum::Extension<AnswersOnly>>,
+    credential: Option<axum::Extension<SocketCredential>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -2039,33 +2150,38 @@ async fn websocket(
         },
         None => None,
     };
-    let device_token = server
-        .paired_device_name(&headers)
-        .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()));
-    // A binding key (a phone bridge reaching `ragon web` as its bound user, AUTH §14.1) is held to
-    // the phone-bridge limits as the bridge's device cookie was.
-    let binding = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
-        _ => false,
+    // Only what `guard` admitted opens a socket, and only while it is still good.
+    let Some(axum::Extension(credential)) = credential else {
+        return StatusCode::UNAUTHORIZED.into_response();
     };
-    let answers = narrowed.is_some() || server.answers_session(&headers);
+    let live = match &credential.by {
+        Admitted::Bearer { token, binding } => {
+            server.verify_served(token).await.is_some_and(|identity| identity.is_binding() == *binding)
+                && server.paired_device(&headers) == credential.device
+        }
+        _ => server.socket_credential(&headers).as_ref() == Some(&credential),
+    };
+    if !live {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let answers = narrowed.is_some() || matches!(credential.by, Admitted::Answers { .. });
     if !answers && auth::cookies(header_str(&headers, header::COOKIE), auth::SESSION_COOKIE)
         .any(|token| token.starts_with("answers-"))
     {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let bridge = server.is_bridge_caller(&headers) || binding || answers;
-    if narrowed.is_some() && !server.is_bridge_caller(&headers) && !binding {
+    let bridge = credential.is_bridge() || answers;
+    if narrowed.is_some() && !credential.is_bridge() {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let watch = server.watch_device(&headers);
+    let watch = credential.device.as_ref().is_some_and(|device| device.watch);
     let limit = socket_message_max(answers, public.as_ref().map(|hold| hold.message_max));
     let upgrade = upgrade.max_message_size(limit);
     let upgrade = if public.is_some() || answers { upgrade.max_frame_size(limit) } else { upgrade };
     let overlay = server.public_host(header_str(&headers, header::HOST));
     let route = crate::phone::route_of(crate::phone::host_of(&headers), overlay, server.through_proxy(&headers) && !overlay);
     let local_route = route != crate::phone::Route::Internet;
-    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, answers, watch, public, local_route))
+    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, Some(credential), browser.map(|d| d.0.0), bridge, answers, watch, public, local_route))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs
@@ -3227,6 +3343,112 @@ mod tests {
         assert!(!server.binding_caller(&with(Some(""))));
         assert!(!server.binding_caller(&with(Some(&mark[..mark.len() - 1]))));
         assert!(!server.binding_caller(&with(Some(&format!("{mark}0")))));
+    }
+
+    /// The status `/ws` or `/ws/answers` gives a request whose credential `end` changes after `guard`
+    /// passed it and before the upgrade.
+    async fn upgrade_after(server: &Arc<Server>, path: &str, credentials: &[(&str, String)], end: impl Fn() + Clone + Send + Sync + 'static) -> u16 {
+        use tokio::io::AsyncReadExt;
+        let app = Router::new()
+            .route("/ws", get(websocket))
+            .route("/ws/answers", get(answers_websocket))
+            .layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+                end();
+                next.run(request)
+            }))
+            .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
+            .with_state(server.clone());
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+        let host = format!("localhost:{}", server.config.port);
+        let mut request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n"
+        );
+        for (name, value) in credentials {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut head = [0_u8; 12];
+        tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut head)).await.unwrap().unwrap();
+        serving.abort();
+        String::from_utf8_lossy(&head[9..]).parse().unwrap()
+    }
+
+    /// An accounts service that knows one phone bridge's binding key of user 7.
+    async fn binding_accounts() -> String {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let me = axum::Json(json!({ "user_id": "7", "username": "user", "key_name": "bridge-test", "binding_verified": true }));
+        let answer = move |headers: HeaderMap| async move {
+            if header_str(&headers, header::AUTHORIZATION) == Some("Bearer key") { me.into_response() } else { StatusCode::UNAUTHORIZED.into_response() }
+        };
+        let app = Router::new().route("/ragon/v1/users/me", get(answer));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        addr
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_keeps_the_credential_the_guard_admitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config { accounts_addr: binding_accounts().await, ..Config::for_test(dir.path(), dir.path().join("home"), 3100) };
+        let state = config.state_dir.clone();
+        std::fs::create_dir_all(&state).unwrap();
+        let serve = |user: &str| std::fs::write(state.join(SERVED_ACCOUNT), json!({ "user_id": user, "username": "user" }).to_string()).unwrap();
+        serve("7");
+        let server = Server::new(config).unwrap();
+        let bearer = |token: &str| ("Authorization", format!("Bearer {token}"));
+        let device = || {
+            let (id, token) = auth::add_device(&state, "signal-bridge").unwrap();
+            (id, ("Cookie", format!("{}={token}", auth::DEVICE_COOKIE)))
+        };
+
+        let mut wrong = Vec::new();
+        let mut expect = |case: String, got: u16, want: u16| if got != want { wrong.push(format!("{case}: {got}, not {want}")) };
+        for path in ["/ws", "/ws/answers"] {
+            let (id, cookie) = device();
+            expect(format!("{path}: a good device"), upgrade_after(&server, path, &[cookie.clone()], || ()).await, 101);
+            let revoke = {
+                let state = state.clone();
+                move || drop(auth::revoke_device(&state, &id))
+            };
+            expect(format!("{path}: a device"), upgrade_after(&server, path, &[cookie], revoke).await, 401);
+
+            let (id, cookie) = device();
+            let revoke = {
+                let state = state.clone();
+                move || drop(auth::revoke_device(&state, &id))
+            };
+            expect(format!("{path}: a device and a Bearer"), upgrade_after(&server, path, &[cookie, bearer("another")], revoke).await, 401);
+
+            let (id, cookie) = device();
+            let narrow = {
+                let state = state.clone();
+                move || drop(auth::set_scope(&state, &id, auth::Scope::Watch))
+            };
+            expect(format!("{path}: a narrowed device"), upgrade_after(&server, path, &[cookie], narrow).await, 401);
+
+            expect(format!("{path}: a good key"), upgrade_after(&server, path, &[bearer("key")], || ()).await, 101);
+            let elsewhere = {
+                let state = state.clone();
+                move || std::fs::write(state.join(SERVED_ACCOUNT), json!({ "user_id": "8", "username": "other" }).to_string()).unwrap()
+            };
+            expect(format!("{path}: a key"), upgrade_after(&server, path, &[bearer("key")], elsewhere).await, 401);
+            serve("7");
+        }
+
+        let session = |answers| format!("{}={}", auth::SESSION_COOKIE, server.new_session_as(false, answers));
+        let evict = {
+            let server = server.clone();
+            move || (0..128).for_each(|_| drop(server.new_session_as(false, true)))
+        };
+        expect("a good session".to_string(), upgrade_after(&server, "/ws", &[("Cookie", session(true))], || ()).await, 101);
+        let both = format!("{}; {}", session(true), session(false));
+        expect(format!("an answers-only session beside an owner's"), upgrade_after(&server, "/ws", &[("Cookie", both), bearer("key")], evict).await, 401);
+        expect("a good session".to_string(), upgrade_after(&server, "/ws", &[("Cookie", session(false))], || ()).await, 101);
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
