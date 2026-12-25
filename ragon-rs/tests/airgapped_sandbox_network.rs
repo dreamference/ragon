@@ -666,6 +666,8 @@ fn run_exec_trial_with_reply(
         .env_remove("DREAMFERENCE_RAGON_AIRGAPPED")
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_API_KEY")
+        // Set by `ragon-admin codex test`; the launcher would then leave the model options out.
+        .env_remove("RAGON_UPSTREAM_TESTS")
         .env_remove("HTTP_PROXY")
         .env_remove("HTTPS_PROXY")
         .env_remove("ALL_PROXY")

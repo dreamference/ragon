@@ -60,7 +60,10 @@ jobs:
         id: a-cli-01
         continue-on-error: true
         # The hosted runner has 16 GB and 4 cores: the defaults (6 compile jobs, 24G) overrun it.
-        run: ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G
+        run: |
+          # Ubuntu 24.04 blocks the unprivileged user namespaces its sandbox and Chromium tests make.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G
       # b-node-04, tracker #35: a node job in a bubblewrap worktree (skips without user namespaces).
       - name: b-node-04 ragon-admin node run through serve-job (tracker 35)
         id: b-node-04

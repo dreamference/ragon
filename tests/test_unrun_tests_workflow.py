@@ -113,3 +113,11 @@ def test_a_named_launcher_makes_the_ragon_claude_sessions_required(tmp_path):
     assert later.read_text(encoding="utf-8") == given
     order = [step.get("id") for step in job["steps"]]
     assert order.index("launcher") < order.index("sessions") < order.index("ide-sessions")
+
+
+def test_the_codex_suite_may_make_user_namespaces():
+    """Ubuntu 24.04 blocks them, and its sandbox and Chromium tests need them (tracker #1142)."""
+    steps = JOBS["built-ragon"]["steps"]
+    suite = next(index for index, step in enumerate(steps) if step.get("id") == "a-cli-01")
+    before = "\n".join(step.get("run", "") for step in steps[: suite + 1])
+    assert "sysctl -w kernel.apparmor_restrict_unprivileged_userns=0" in before

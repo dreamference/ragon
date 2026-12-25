@@ -159,6 +159,8 @@ fn run_case(label: &str, signed_in_ragon_home: bool) {
         .env_remove("CODEX_HOME")
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_API_KEY")
+        // Set by `ragon-admin codex test`; the launcher would then leave the model options out.
+        .env_remove("RAGON_UPSTREAM_TESTS")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
