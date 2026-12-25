@@ -667,11 +667,18 @@ impl Api {
         if fresh.run_id != record.run_id {
             return;
         }
-        let (read, archived, pinned) = (record.read, record.archived, record.pinned);
+        // A read refreshes the stored record only when the task has moved on since it was stored. An unchanged task
+        // must not undo what the record holds: a discarded branch (#2651), the machine that stored it, the person's marks.
+        if fresh.state == record.state && fresh.ended_at_ms == record.ended_at_ms {
+            return;
+        }
+        // A new result is unread and, when it has findings, unarchived again (#2360); the pin stays.
+        let (pinned, machine) = (record.pinned, record.machine.take());
         *record = fresh;
-        record.read = read;
-        record.archived = archived;
         record.pinned = pinned;
+        if machine.as_deref().is_some_and(|m| !m.is_empty()) {
+            record.machine = machine;
+        }
     }
 
     fn save_run_with_night(&self, record: &RunRecord) -> Result<(), AutomationError> {
