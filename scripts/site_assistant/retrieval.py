@@ -94,10 +94,22 @@ BELONGS: Final[tuple[tuple[re.Pattern[str], str, str], ...]] = (
     ),
     (
         re.compile(
-            r"\b(?:openid|oidc|(?<!node )sso|saml|ldap|entra|okta|keycloak)\b", re.IGNORECASE
+            r"/enterprise-sign-in/|\b(?:openid|oidc|(?<!node )sso|saml|ldap|entra|okta|keycloak)\b",
+            re.IGNORECASE,
         ),
         "/en/companies/#features",
         "OpenID Connect provider",
+    ),
+    (
+        re.compile(
+            r"\btelemetry\b|\b(?:processed|stored) there\b|"
+            r"\b(?:stays?|kept|remains?) (?:on|in|inside|within) (?:your|the|this) (?:own )?"
+            r"(?:hardware|machines?|computers?|network|house|building|company)\b|"
+            r"\b(?:leaves?|leaving) (?:your|the|this) (?:own )?(?:hardware|machines?|computers?|network|house|building)\b",
+            re.IGNORECASE,
+        ),
+        "/docs/reference/privacy/",
+        ": What reaches the network, and when\n",
     ),
 )
 # What a title or a question may name: one kind of machine, one way in, one app. A passage whose title names one is
@@ -118,6 +130,9 @@ SCOPES: Final[tuple[re.Pattern[str], ...]] = tuple(
         "discord",
         "kakao(?:talk)?",
         "wechat",
+        # The website itself, which is not the program.
+        r"(?:this|your) (?:site|page|chat|panel|assistant)|(?:this |your )?(?:website|web site)|cookies?|"
+        r"advertis\w*|opt(?:ing)?[ -]out|eu and uk visitors",
     )
 )
 # An option's example value is no statement on what is supported.
@@ -568,7 +583,9 @@ class SiteIndex:
                 }
                 for piece in section.pieces():
                     local = {code: other.passage(piece) for code, other in same.items()}
-                    passages.append(replace(section.passage(piece), core=True, local=local))
+                    passages.append(
+                        replace(section.passage(piece), core=not scope(section.title), local=local)
+                    )
         footer = "".join(
             re.findall(
                 r"<footer.*?</footer>", builder.render_next(languages[0], languages), re.DOTALL
