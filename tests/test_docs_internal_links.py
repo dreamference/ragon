@@ -104,3 +104,18 @@ def test_no_page_has_a_section_twice():
             for section in {s for s in whole if whole.count(s) > 1}
         ]
     assert not twice, twice
+
+
+BROWSER_WORDS = re.compile(
+    r"browser|navegador|navigateur|браузер|tarayıcı|ブラウザ|浏览器|متصفح|ब्राउझर|mai bincike"  # noqa: RUF001
+    r"|kivinjari|trình duyệt|RFC1918",
+    re.IGNORECASE,
+)
+
+
+def test_the_0_9_10_notes_offer_no_browser():
+    """In 0.9.10 every tool of `ragon browser` answered only "is not implemented yet"."""
+    notes = sorted((DOCS / "releases/0.9.10").glob("*.md"))
+    assert len(notes) == 19
+    notes.append(DOCS.parent / "specs/DREAMFERENCE_RELEASE_0.9.10.md")
+    assert [p.name for p in notes if BROWSER_WORDS.search(p.read_text(encoding="utf-8"))] == []
