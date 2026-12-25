@@ -5452,6 +5452,45 @@ class DreamferenceCLIController:
                 vllm_mgr.process.kill()
 
     @classmethod
+    def _prepare_model_load(
+        cls, vllm_mgr, args: argparse.Namespace, config: DreamferenceConfig, engine: str | None
+    ):
+        """Advertise the load, start the sidecars and watch for the model server's progress.
+
+        Args:
+            vllm_mgr: The server's manager.
+            args: The parsed `server start` command line.
+            config: Active DreamferenceConfig.
+            engine (str | None): The engine to serve with.
+
+        Returns:
+            What `_start_diffusion_sidecar` returned, and the started model loading monitor.
+        """
+        # A machine that loads a model is a node; an advertised one says `loading`.
+        from dreamference.node import NodeAdvertiser
+
+        try:
+            NodeAdvertiser.on_server_starting(args.model, args.port)
+            cls._ensure_node_sidecars(config, args.model)
+
+            diffusion_mgr = cls._start_diffusion_sidecar(args, config)
+
+            # Start monitoring thread before server launch
+            from dreamference.hardware import get_model_launch_overrides
+
+            recipe = get_model_launch_overrides(args.model, engine)
+            monitor = create_model_loading_monitor(
+                vllm_mgr, recipe_env_keys=set(recipe.get("env", {}).keys())
+            )
+            monitor.start()
+            return diffusion_mgr, monitor
+        except BaseException:
+            # Ctrl-C while a sidecar is set up: nothing was launched, so, as after a
+            # failed launch, the node must not go on saying `loading`.
+            NodeAdvertiser.on_server_stopped()
+            raise
+
+    @classmethod
     def _handle_server_start(
         cls, args: argparse.Namespace, config: DreamferenceConfig, raw_argv: list[str]
     ) -> None:
@@ -5480,24 +5519,13 @@ class DreamferenceCLIController:
         )
         fallback_reason = None
         vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
-        # A machine that loads a model is a node; an advertised one says `loading`.
         from dreamference.node import NodeAdvertiser
 
-        NodeAdvertiser.on_server_starting(args.model, args.port)
-        cls._ensure_node_sidecars(config, args.model)
-
-        diffusion_mgr = cls._start_diffusion_sidecar(args, config)
-
-        # Start monitoring thread before server launch
-        from dreamference.hardware import get_model_launch_overrides
-
-        recipe_env_keys = set(get_model_launch_overrides(args.model, engine).get("env", {}).keys())
-        monitor = create_model_loading_monitor(vllm_mgr, recipe_env_keys=recipe_env_keys)
-        monitor.start()
-
-        print(f"📊 Model Loading Monitor: Tracking initialization progress for '{args.model}'...\n")
-
+        diffusion_mgr, monitor = cls._prepare_model_load(vllm_mgr, args, config, engine)
         try:
+            print(
+                f"📊 Model Loading Monitor: Tracking initialization progress for '{args.model}'...\n"
+            )
             cls._launch_model_server(vllm_mgr, args, config, engine)
             cls._wait_for_model_server(monitor, vllm_mgr)
 
