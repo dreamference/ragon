@@ -21,8 +21,7 @@ const ENGINE_FLAG: &str = "--telemetry";
 /// web home beside it, which the `web` sidecar is started with (`--node-home {data_dir}`) and which Admin
 /// therefore reads. The service's own profile holds none.
 pub fn use_node_config(state_dir: &std::path::Path) {
-    let data_root = state_dir.parent().unwrap_or(state_dir);
-    telemetry::use_home(data_root.join("web").join(".ragon"));
+    telemetry::use_home(crate::node_home::web_home(state_dir).join(".ragon"));
 }
 
 /// Whether the switch is on now, in the config of the account this process runs as.
