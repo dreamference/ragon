@@ -388,6 +388,47 @@ fn an_update_names_the_installed_release_in_version_and_leaves_it_on_failure() {
     assert_eq!(staged_versions(root.path()), [""; 0]);
 }
 
+/// Has another `ragon update`, to `tag`, run over `bin` once the update on this thread gets to the place
+/// where one can still come in before `VERSION` is written.
+fn update_in_between(bin: &Path, signer: &SigningKey, tag: &'static str) {
+    let (bin, signer) = (bin.to_path_buf(), signer.clone());
+    TEST_BEFORE_VERSION.with(|run| {
+        *run.borrow_mut() = Some(Box::new(move || {
+            std::thread::spawn(move || {
+                update(&serve(tag, false, &signer, false), &bin, &signer, false).expect("the other update installs")
+            })
+            .join()
+            .unwrap();
+        }));
+    });
+}
+
+/// Tracker #2571: the older of two updates of one folder writes last and must not take `VERSION` back.
+#[test]
+fn an_older_update_that_finishes_last_leaves_version_at_the_newer_release() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = installed_old();
+    let version_file = root.path().join("VERSION");
+    std::fs::write(&version_file, format!("v{OLD}\n")).unwrap();
+    update_in_between(&bin, &key, "v0.9.12");
+    update(&serve("v0.9.11", false, &key, false), &bin, &key, false).expect("the older release installs");
+    let named = std::fs::read_to_string(&version_file).unwrap();
+    assert_eq!((version_of(&bin).as_str(), named.as_str()), ("0.9.12", "v0.9.12\n"));
+}
+
+/// Tracker #2571: the same with nothing due, which mends `VERSION` without installing anything.
+#[test]
+fn an_update_with_nothing_due_leaves_version_to_a_newer_release_that_got_in_first() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = installed_old();
+    let version_file = root.path().join("VERSION");
+    std::fs::write(&version_file, "v0.0.1\n").unwrap();
+    update_in_between(&bin, &key, "v0.9.11");
+    update(&serve(&format!("v{OLD}"), false, &key, false), &bin, &key, false).expect("nothing is due");
+    let named = std::fs::read_to_string(&version_file).unwrap();
+    assert_eq!((version_of(&bin).as_str(), named.as_str()), ("0.9.11", "v0.9.11\n"));
+}
+
 /// Tracker #2037: an older updater left `VERSION` behind; `ragon update` on the current release mends it.
 #[test]
 fn an_update_with_nothing_due_mends_a_version_file_left_behind() {
