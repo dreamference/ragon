@@ -10,7 +10,6 @@ import asyncio
 import contextlib
 import json
 import os
-import pwd
 import re
 import shutil
 import signal
@@ -64,6 +63,7 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from tests.test_cluster_certificates import Authority, authority, primary, pytestmark  # noqa: F401
 
+pwd = pytest.importorskip("pwd")  # else Windows collects no test at all (tracker #2669)
 REPO = Path(__file__).resolve().parents[1]
 HOST = "ragon.local"
 MODEL_PORT = 8000

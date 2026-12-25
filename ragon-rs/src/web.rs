@@ -127,8 +127,9 @@ fn primary_page_for(
     if node_id.is_empty() || !node_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
         return None;
     }
-    let pin = crate::remote_attach::load_pin(crate::remote_attach::Host::current().ok()?, codex_home, node_id).ok()?;
-    let ca = reqwest::Certificate::from_pem(pin.pem.as_bytes()).ok()?;
+    let host_os = crate::remote_attach::Host::current().ok()?;
+    // No pin, no search.
+    crate::remote_attach::load_pin(host_os, codex_home, node_id).ok()?;
 
     let mut seen = HashSet::new();
     let mut endpoints = Vec::new();
@@ -147,7 +148,11 @@ fn primary_page_for(
         for address in advert.addresses.iter().filter_map(|address| address.parse().ok()) {
             let socket = SocketAddr::new(address, port);
             if seen.insert((host.clone(), socket)) {
-                endpoints.push((host.clone(), socket));
+                // The authority that this port shows, which need not be the pin itself.
+                let url = format!("https://{host}:{port}");
+                if let Ok(pin) = crate::remote_attach::load_pin_at(host_os, codex_home, node_id, &url) {
+                    endpoints.push((host.clone(), socket, pin));
+                }
             }
         }
     }
@@ -157,7 +162,7 @@ fn primary_page_for(
     tokio::runtime::Handle::current().block_on(async {
         use futures::StreamExt;
         let probes = futures::stream::iter(endpoints)
-            .map(|(host, socket)| verify_primary_web(host, socket, ca.clone()))
+            .map(|(host, socket, pin)| verify_primary_web(host, socket, pin))
             .buffer_unordered(8)
             .filter_map(futures::future::ready);
         tokio::pin!(probes);
@@ -165,15 +170,14 @@ fn primary_page_for(
     })
 }
 
-async fn verify_primary_web(host: String, address: SocketAddr, ca: reqwest::Certificate) -> Option<PrimaryPage> {
+async fn verify_primary_web(host: String, address: SocketAddr, pin: crate::remote_attach::Pin) -> Option<PrimaryPage> {
     // Use the advertised IP for this connection and the advertised DNS hostname for TLS and Host.
-    // Send no credentials and trust only the CA saved when this primary was paired.
+    // Send no credentials and trust only this primary, by the CA saved when it was paired.
     let url = format!("https://{host}:{}", address.port());
-    let client = reqwest::Client::builder()
+    let trust = crate::auth::pin::trust(pin.pem.as_bytes(), &pin.node_id, &url);
+    let client = crate::proxy::trusting(reqwest::Client::builder(), &trust)
         .no_proxy()
         .https_only(true)
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(ca)
         .redirect(reqwest::redirect::Policy::none())
         .resolve(&host, address)
         .timeout(Duration::from_secs(2))
@@ -395,6 +399,63 @@ mod tests {
             let page = primary_page_for(PRIMARY_ID, &codex_home, || vec![first, web_advert(non_web_port), trusted])
                 .expect("paired HTTPS sign-in origin");
             assert_eq!(page.url, format!("https://{PRIMARY_NAME}:{trusted_port}"));
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Tracker #2535: a primary first met at its door has the cluster's authority as the pin, and what
+    /// its web port shows is signed by the machine's own, kept beside it.
+    #[test]
+    async fn the_page_of_a_primary_first_met_at_its_door_is_found() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (tls, own) = tls_fixture(&fixture.path().join("own"));
+        let (_, cluster) = tls_fixture(&fixture.path().join("cluster"));
+        let port = web_fixture(&fixture.path().join("web"), tls, true).await;
+        let codex_home = fixture.path().join(".ragon");
+        let pin = crate::auth::pin::path(&codex_home, PRIMARY_ID);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, cluster).unwrap();
+        std::fs::write(pin.with_file_name("machine-ca.pem"), own).unwrap();
+        tokio::task::spawn_blocking(move || {
+            let page = primary_page_for(PRIMARY_ID, &codex_home, || vec![web_advert(port)]).map(|page| page.url);
+            assert_eq!(page, Some(format!("https://{PRIMARY_NAME}:{port}")));
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Tracker #2507: a former primary of the cluster still has a certificate with the cluster's names.
+    #[test]
+    async fn the_primary_page_is_not_a_former_primarys() {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        let ca = params.self_signed(&key).unwrap().pem();
+        let issuer = Issuer::new(params, key);
+        let shown_by = async |node: &str| {
+            let dir = fixture.path().join(node);
+            let key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::new(vec![PRIMARY_NAME.into(), format!("{node}.node.ragon.internal")]).unwrap();
+            params.distinguished_name.push(DnType::OrganizationName, "ragon-primary");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("server.pem"), params.signed_by(&key, &issuer).unwrap().pem()).unwrap();
+            std::fs::write(dir.join("server.key"), key.serialize_pem()).unwrap();
+            let tls = ragon_web_server::tls::load(&dir).unwrap().unwrap();
+            web_fixture(&dir.join("web"), tls, true).await
+        };
+        let (primary, former) = (shown_by(PRIMARY_ID).await, shown_by("former-primary").await);
+        let codex_home = fixture.path().join(".ragon");
+        let pin = crate::auth::pin::path(&codex_home, PRIMARY_ID);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(pin, ca).unwrap();
+        tokio::task::spawn_blocking(move || {
+            let page = |port| primary_page_for(PRIMARY_ID, &codex_home, || vec![web_advert(port)]).map(|page| page.url);
+            assert_eq!(page(primary), Some(format!("https://{PRIMARY_NAME}:{primary}")));
+            assert_eq!(page(former), None);
         })
         .await
         .unwrap();

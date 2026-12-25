@@ -24,6 +24,9 @@ path = "src/bin/probe.rs"
 if-addrs = "0.15"
 # The hooks' git runs outside the sandbox in the agent's checkout: hardened commands only.
 ragon-safegit = { path = "../safegit" }
+# Which certificate is the pinned node's: the one rule of every client that trusts a primary by an authority.
+ragon-remote-node = { path = "../remote-node" }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
 tokio = { workspace = true, features = ["rt", "macros", "time", "net"] }
 serde_json = { workspace = true }
 toml = { workspace = true }

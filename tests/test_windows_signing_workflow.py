@@ -86,6 +86,76 @@ def _bash_executable() -> str | None:
     return shutil.which("bash")
 
 
+_SHA256SUM_STAND_IN = """\
+import hashlib, re, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+strict = "--strict" in args
+if strict:
+    args.remove("--strict")
+if len(args) != 2 or args[0] != "-c":
+    sys.exit(2)
+text = sys.stdin.read() if args[1] == "-" else Path(args[1]).read_text(encoding="utf-8")
+ok, checked = True, False
+for line in text.splitlines():
+    match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", line)
+    if match is None:
+        if strict:
+            sys.exit(1)
+        continue
+    checked = True
+    digest, name = match.groups()
+    path = Path(name)
+    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest.lower():
+        ok = False
+sys.exit(0 if ok and checked else 1)
+"""
+
+
+def _ensure_sha256sum(tools: Path, base_path: str) -> None:
+    if shutil.which("sha256sum", path=base_path) is not None:
+        return
+    helper = tools / "sha256sum.py"
+    helper.write_text(_SHA256SUM_STAND_IN, encoding="utf-8", newline="\n")
+    tool = tools / "sha256sum"
+    tool.write_text(
+        f'#!/bin/sh\nexec "{sys.executable}" "{helper}" "$@"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    tool.chmod(0o755)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in sha256sum is a shell script")
+def test_sha256sum_stand_in_verifies_sha256_digests_strictly(tmp_path):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    _ensure_sha256sum(tools, str(tools))
+    stand_in = tools / "sha256sum"
+    archive = tmp_path / "sample.gz"
+    archive.write_bytes(b"payload")
+    good = hashlib.sha256(b"payload").hexdigest()
+    sha1 = hashlib.sha1(b"payload").hexdigest()
+
+    def check(stdin: str) -> int:
+        return subprocess.run(
+            [str(stand_in), "--strict", "-c", "-"],
+            cwd=tmp_path,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).returncode
+
+    assert check(f"{good}  sample.gz\n") == 0
+    assert check(f"{good} *sample.gz\n") == 0
+    assert check(f"{'0' * 64}  sample.gz\n") != 0
+    assert check(f"{good}  missing.gz\n") != 0
+    assert check(f"{sha1}  sample.gz\n") != 0
+    assert check("") != 0
+
+
 @pytest.mark.skipif(_bash_executable() is None, reason="needs bash")
 def test_the_published_programs_step_verifies_downloaded_archives_and_skips_desk_bundle(tmp_path):
     bash = _bash_executable()
@@ -129,6 +199,7 @@ def test_the_published_programs_step_verifies_downloaded_archives_and_skips_desk
         if sys.platform == "win32"
         else f"{tools}:/usr/bin:/bin"
     )
+    _ensure_sha256sum(tools, base_path)
 
     def run_step(
         files: dict[str, bytes], sums_text: str

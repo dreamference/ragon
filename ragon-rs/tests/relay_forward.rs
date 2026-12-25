@@ -91,7 +91,7 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for 
 
 /// A forwarder on a free loopback port to `primary` under `pinned`.
 async fn forwarder(primary: SocketAddr, pinned: &Ca, watch: Option<&str>, limit: usize) -> SocketAddr {
-    let upstream = Upstream { host: "localhost".into(), addresses: vec![primary], tls: Some(relay::tls_config(&pinned.cert.pem()).unwrap()) };
+    let upstream = Upstream { host: "localhost".into(), addresses: vec![primary], tls: Some(relay::tls_config(&pinned.cert.pem(), "primary-node", "https://localhost").unwrap()) };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(relay::serve(listener, Arc::new(upstream), watch.map(str::to_string), limit));

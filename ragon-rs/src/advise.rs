@@ -343,7 +343,8 @@ fn discover() -> Discovery {
     let codex_home = ragon_airgapped::codex_home();
     let pin_of = |id: &str| {
         let home = codex_home.as_deref()?;
-        Some(crate::auth::pin::path(home, id)).filter(|path| !id.trim().is_empty() && path.is_file())
+        // The advert is at the model port: the machine's own authority where the pin is the cluster's.
+        Some(crate::auth::pin::of_machine(home, id)).filter(|path| !id.trim().is_empty() && path.is_file())
     };
     let (mut paired, mut unpaired) = (Vec::new(), Vec::new());
     for advert in crate::node::MdnsBrowser.browse(None) {
@@ -381,6 +382,7 @@ fn on_this_box(setup: &ragon_advise::setup::Setup) -> bool {
 pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Setup, config: Option<&str>, discover: impl FnOnce() -> Discovery) {
     env.paired = false;
     env.ca_file = None;
+    env.node = None;
     env.url = None;
     env.set_up = env.set_up && setup.installed && setup.pair.is_some();
     if !env.set_up {
@@ -395,6 +397,7 @@ pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Set
     let Some(selected) = bound_peer(&found, setup, &env.home, config) else { return };
     env.url = Some(setup.url.clone());
     env.ca_file = Some(selected.pin.clone());
+    env.node = Some(selected.advert.node.node.clone());
     env.paired = true;
 }
 
@@ -615,6 +618,8 @@ mod tests {
             (env.paired, env.url.as_deref(), env.ca_file.as_deref()),
             (true, Some("https://two.invalid:9443"), Some(home.path().join("device-b.pem").as_path()))
         );
+        // The client holds the certificate to that node's id (tracker #2534).
+        assert_eq!(env.node.as_deref(), Some("device-b"));
     }
 
     #[test]

@@ -890,7 +890,7 @@ pub async fn prepare_accounts_forward(
     accounts_addr: &str,
 ) -> Result<(tokio::net::TcpListener, crate::accounts_forward::Upstream, std::sync::Arc<rustls::ClientConfig>), String> {
     let upstream = crate::accounts_forward::upstream(home, codex_home)?;
-    let tls = crate::accounts_forward::tls_config(&upstream.ca_pem).map_err(|why| format!("the primary's {why}"))?;
+    let tls = crate::accounts_forward::tls_config(&upstream).map_err(|why| format!("the primary's {why}"))?;
     let listener = tokio::net::TcpListener::bind(accounts_addr).await.map_err(|err| format!("port {accounts_addr} is taken ({err})"))?;
     Ok((listener, upstream, tls))
 }

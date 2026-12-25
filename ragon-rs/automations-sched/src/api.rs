@@ -720,7 +720,8 @@ impl Api {
         let mut out = Vec::new();
         for task_id in names {
             let expected_run_id: String = format!("night-{task_id}").chars().take(128).collect();
-            if existing.iter().any(|r| r.night_task_id.as_deref() == Some(task_id.as_str()) || r.run_id == expected_run_id) {
+            // A repeating automation's own run also names the task it queued ("Queued ..."); it is not the task's result.
+            if existing.iter().any(|r| (r.automation_id == "night-shift" && r.night_task_id.as_deref() == Some(task_id.as_str())) || r.run_id == expected_run_id) {
                 continue;
             }
             if let Some(rec) = self.synthesize_night_run_for_task(&task_id) {

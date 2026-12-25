@@ -204,7 +204,10 @@ pub fn window(args: &[String]) -> Result<Window, String> {
 }
 
 /// Finds the HTTPS gate of the primary with this id; it may block on the network.
-type PrimaryFinder = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+type PrimaryFinder = Arc<dyn Fn(PathBuf, String) -> FoundGate + Send + Sync>;
+
+/// The gate of the primary, when it is found.
+type FoundGate = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Option<String>>> + Send>>;
 
 /// The machine `ragon app` works on: its platform, where the app is, what installs it and where
 /// its primary is. The tests describe one of their own.
@@ -247,7 +250,7 @@ pub async fn open(args: &[String]) -> i32 {
             .and_then(|exe| exe.parent().map(Path::to_path_buf)),
         issuer: crate::auth::signin_rpc::issuer(),
         host: &crate::configured_vllm_host,
-        find_primary: Arc::new(crate::remote_default::primary_gate),
+        find_primary: Arc::new(|home, id| Box::pin(crate::remote_default::primary_gate(home, id))),
         find_app: &|bundles| {
             find_executable().or_else(|| if bundles { find_macos_app() } else { None })
         },
@@ -577,7 +580,7 @@ const IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A client for the installer at `url`, or for the node that serves it. Over HTTPS a node is
 /// trusted by its `pin` alone, as for a remote session; a release URL by the public authorities.
-fn installer_client(
+pub(crate) fn installer_client(
     url: &reqwest::Url,
     home: &Path,
     pin: Option<&Path>,
@@ -592,10 +595,9 @@ fn installer_client(
     if url.scheme() == "https"
         && let Some(pin) = pin
     {
-        let pin = reqwest::Certificate::from_pem(&std::fs::read(pin)?)?;
-        builder = builder
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(pin);
+        let node = crate::auth::pin::node_of(pin).context("the certificate is no node's")?;
+        let trust = crate::auth::pin::trust(&std::fs::read(pin)?, &node, url.as_str());
+        builder = builder.use_preconfigured_tls(trust.config().map_err(anyhow::Error::msg)?);
     }
     Ok(builder.build()?)
 }
@@ -629,9 +631,8 @@ async fn primary_distribution(
     {
         return Ok((primary_installers(url.as_str())?, pin_at(url.as_str())));
     }
-    // The search blocks: off the runtime's thread.
-    let (find, id) = (find.clone(), primary.clone());
-    let found = tokio::task::spawn_blocking(move || find(&id)).await?;
+    // The pin's file is chosen after the search, which may keep the door's authority beside the pin.
+    let found = find(home.to_path_buf(), primary.clone()).await?;
     let found = found.with_context(|| {
         format!(
             "your primary {primary} was not found on the network, and only it serves the desktop installer: run ragon node use <primary address>, or use --download-url"
@@ -1264,9 +1265,10 @@ mod tests {
                 install_dir: Some(self.install_dir()),
                 issuer: None,
                 host: &|| None,
-                find_primary: Arc::new(move |id: &str| {
-                    searches.lock().unwrap().push(id.to_string());
-                    found.clone()
+                find_primary: Arc::new(move |_home, id| {
+                    searches.lock().unwrap().push(id);
+                    let found = found.clone();
+                    Box::pin(async move { Ok(found) })
                 }),
                 find_app: &|_| Some(self.app()).filter(|app| is_executable(app)),
                 run_tool: &|tool, args| {
@@ -1367,6 +1369,69 @@ mod tests {
             assert!(machine.searches().is_empty());
             machine.assert_project_opened().await;
         }
+    }
+
+    /// Tracker #2322: the primary's model port is closed and this client uses another node. Each case has
+    /// a process, a home and a network of its own.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    async fn desktop_installer_comes_from_the_door_while_the_model_port_is_closed() {
+        const NAME: &str = "app::tests::desktop_installer_comes_from_the_door_while_the_model_port_is_closed";
+        let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
+            let run = |case: &str| {
+                let mut run = Command::new("python3");
+                run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap()).args(["--exact", NAME, "--nocapture"]).output().unwrap()
+            };
+            let failed: Vec<String> = std::thread::scope(|scope| {
+                let runs = ["remembered", "open-again", "impostor", "intercepted"].map(|case| (case, scope.spawn(move || run(case))));
+                let ends = runs.map(|(case, run)| (case, run.join().unwrap()));
+                ends.into_iter()
+                    .filter(|(_, end)| !end.status.success())
+                    .map(|(case, end)| format!("{case}: {}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr)))
+                    .collect()
+            });
+            assert!(failed.is_empty(), "{} cases failed\n{}", failed.len(), failed.join("\n"));
+            return;
+        };
+        crate::destination::without_vpn();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let port: u16 = std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap();
+        let primary = ragon_node_locator::Node {
+            node: "fixture-id".into(),
+            name: "fixture".into(),
+            address: "::ffff:127.0.0.1".into(),
+            model_port: port,
+            ..ragon_node_locator::Node::default()
+        };
+        crate::node::write_node_file(&home.join(ragon_node_locator::NODE_FILE), &primary).unwrap();
+        crate::auth::switcher::save_entry(&home, "fixture-id", serde_json::json!({})).unwrap();
+        let pin = crate::auth::pin::path(&home, "fixture-id");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::copy(home.join("machine.pem"), &pin).unwrap();
+        if case == "intercepted" {
+            std::fs::write(home.join("intercepted"), "").unwrap();
+        }
+        // The node this client uses does not answer; the search is the one of `ragon app`.
+        let find: PrimaryFinder = Arc::new(|home, id| Box::pin(crate::remote_default::primary_gate(home, id)));
+        let found = primary_distribution(Some("http://127.0.0.1:9"), &home, &find).await;
+        let at_port = format!("https://fixture.local:{port}/ragon/v1/desktop/");
+        if case == "impostor" || case == "intercepted" {
+            // Another machine at the door serves no installer: what is left is the closed model port.
+            assert!(found.as_ref().map_or(true, |(url, _)| url.as_str() == at_port), "{found:?}");
+            assert!(!pin.with_file_name("door-ca.pem").exists());
+            return;
+        }
+        let (url, trusted) = found.unwrap();
+        let (expected, file) = match case.as_str() {
+            "remembered" => ("https://fixture.local/ragon/v1/desktop/", pin.with_file_name("door-ca.pem")),
+            _ => (at_port.as_str(), pin),
+        };
+        assert_eq!((url.as_str(), trusted.as_deref()), (expected, Some(file.as_path())));
+        // The certificate it is trusted by is the one that is shown there.
+        let client = installer_client(&url, &home, trusted.as_deref(), IDENTITY_TIMEOUT).unwrap();
+        let info = crate::auth::fetch_info(&client, &url.origin().ascii_serialization()).await;
+        assert_eq!(info.unwrap().node_id, "fixture-id");
     }
 
     #[cfg(unix)]
