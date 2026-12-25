@@ -6,9 +6,12 @@ It must run the launcher's and the supervisor's tests in the Codex export, on Gi
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
+from test_box_proofs import _nightly
 
 ROOT = Path(__file__).resolve().parents[1]
 FILE = ROOT / ".github" / "workflows" / "launcher-macos.yml"
@@ -57,3 +60,40 @@ def test_the_accounts_service_of_the_live_pairing_test_finds_its_packages():
     )["run"]
     for package in ("argon2-cffi", "cryptography"):
         assert f"'{package}>=" in builder, package
+
+
+def test_windows_qa_and_the_nightly_mac_give_the_live_pairing_test_its_python():
+    """The two other runs of ragon-rs/tests/pairing_live.rs: each installs and names its Python."""
+    qa = yaml.safe_load((ROOT / ".github/workflows/windows-qa.yml").read_text(encoding="utf-8"))
+    steps = qa["jobs"]["launcher"]["steps"]
+    names = [s.get("name") for s in steps]
+    builder = steps[names.index("Install the builder")]["run"]
+    assert "cryptography>=" not in builder
+    assert "--require-hashes" in builder
+    assert ".github/ci-requirements/launcher-tests.txt" in builder
+    assert names.index("Install the builder") < names.index("Launcher tests")
+    before_cargo = steps[names.index("Launcher tests")]["run"].split("cargo test")[0]
+    assert "$env:RAGON_TEST_PYTHON = (Get-Command python).Source" in before_cargo
+    assert "$env:RAGON_SOURCE_CHECKOUT = $env:GITHUB_WORKSPACE" in before_cargo
+    script = (ROOT / "scripts/qa/mac_nightly_launcher.sh").read_text(encoding="utf-8")
+    assert "-m pip" not in script
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+@pytest.mark.parametrize("uv_rc", ["0", "1"], ids=["installed", "the install failed"])
+def test_the_nightly_mac_fills_its_venv_and_names_it_to_the_launcher_tests(tmp_path, uv_rc):
+    done = _nightly(tmp_path, UV_RC=uv_rc)
+    state, home = tmp_path / "state", tmp_path / "home"
+    python = f"{state}/venv/bin/python"
+    call = (home / "uv-calls").read_text().splitlines()[0]
+    assert call.startswith(f"pip install --python {python} "), call
+    for package in ("rich", "requests", "toml", "pyyaml", "argon2-cffi>=", "cryptography>="):
+        assert package in call, package
+    if uv_rc == "0":
+        assert "status=pass" in done.stdout, done.stdout + done.stderr
+        seen = (home / "cargo-env").read_text().splitlines()
+        assert seen and set(seen) == {f"{python} {state}/clone"}
+    else:
+        assert "status=fail" in done.stdout, done.stdout + done.stderr
+        assert "detail=the test Python failed" in done.stdout
+        assert not (home / "cargo-env").exists()

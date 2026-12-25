@@ -301,6 +301,7 @@ def test_the_mac_script_fails_unless_the_host_readings_ran_and_passed(
 
 NIGHTLY_CARGO = """#!/bin/sh
 [ "$PROOF" = broken ] && echo "error: could not compile the launcher" && exit 101
+echo "${RAGON_TEST_PYTHON:-unset} ${RAGON_SOURCE_CHECKOUT:-unset}" >> "$HOME/cargo-env"
 case "$*" in
   *--exact*) [ "$PROOF" = ok ] && echo "test host_safety_macos::tests::real_host_readings ... ok" && n=1 ;;
   *) n=5 ;;
@@ -460,10 +461,13 @@ def _nightly(
         (bin_dir / "cmake", NIGHTLY_CMAKE),
         (bin_dir / "ninja", NIGHTLY_NINJA),
         (bin_dir / "date", NIGHTLY_DATE),
+        (bin_dir / "uv", '#!/bin/sh\necho "$*" >> "$HOME/uv-calls"\nexit "${UV_RC:-0}"\n'),
         (bin_dir / "pkg-config", "#!/bin/sh\n"),
         (
             state / "venv" / "bin" / "python",
-            f"#!/bin/sh\ncat > /dev/null\necho 'export RAGON_EXPORT={tree}' > \"$2\"\n",
+            # A uv venv has no pip: a `-m` call fails.
+            '#!/bin/sh\n[ "$1" != -m ] || exit 1\ncat > /dev/null\n'
+            f"echo 'export RAGON_EXPORT={tree}' > \"$2\"\n",
         ),
     ):
         path.write_text(text)
