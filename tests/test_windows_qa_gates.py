@@ -63,13 +63,88 @@ def test_the_python_job_gates_on_the_suite_and_the_report_depends_on_it():
     assert "needs.python.result == 'success'" in report["env"]["PASSED"]
 
 
-def _box_proofs():
-    spec = importlib.util.spec_from_file_location(
-        "box_proofs", ROOT / "scripts" / "qa" / "box_proofs.py"
-    )
+def _qa_script(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "qa" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _box_proofs():
+    return _qa_script("box_proofs")
+
+
+def _gating_parts(job: dict) -> list[str]:
+    """Return the job's parts: 1/N to N/N, each once, none cancelled, waived or left out for another."""
+    strategy = job["strategy"]
+    # One red part must not end the others before they have counted their own failures.
+    assert strategy["fail-fast"] is False
+    assert list(strategy["matrix"]) == ["part"], "an include or exclude would hide or add a part"
+    parts = strategy["matrix"]["part"]
+    assert len(parts) > 1
+    assert parts == [f"{n}/{len(parts)}" for n in range(1, len(parts) + 1)]
+    # On a matrix job this one makes needs.<job>.result a success over a red part.
+    assert "continue-on-error" not in job
+    assert "matrix" not in str(job["if"])
+    return parts
+
+
+def test_every_python_test_file_is_in_exactly_one_gating_part(capsys):
+    """Tracker #2781: the suite needs two hours on hosted Windows and its one step ended after 40 minutes."""
+    job = _jobs()["python"]
+    parts = _gating_parts(job)
+    steps = {s.get("name"): s for s in job["steps"]}
+    names = list(steps)
+    assert names.index("Files of this part") < names.index("Test suite")
+    select, suite = steps["Files of this part"], steps["Test suite"]
+    assert "if" not in select and "if" not in suite
+    assert job["env"]["PART"] == "${{ matrix.part }}"
+    assert (
+        'scripts/qa/windows_qa_parts.py "$PART" > "$RUNNER_TEMP/pytest-part.args"' in select["run"]
+    )
+    assert "set -euo pipefail" in select["run"]
+    assert '"@$RUNNER_TEMP/pytest-part.args"' in suite["run"]
+
+    script = _qa_script("windows_qa_parts")
+    on_disk = {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "tests").rglob("*.py")
+        if path.name.startswith("test_") or path.name.endswith("_test.py")
+    }
+    assert "tests/browser_sites/test_browser_sites.py" in on_disk
+    runs = []
+    for part in parts:
+        script.main([part])
+        ignored = capsys.readouterr().out.splitlines()
+        assert all(line.startswith("--ignore=tests/") for line in ignored)
+        runs += sorted(on_disk - {line.removeprefix("--ignore=") for line in ignored})
+    assert sorted(runs) == sorted(on_disk)
+
+    # Room for a slow machine: 1.8 times the measured time fits the step, and the step fits the job.
+    slowest = max(script.seconds(files) for files in script.split(script.test_files(), len(parts)))
+    assert slowest * 1.8 < suite["timeout-minutes"] * 60
+    assert suite["timeout-minutes"] + 15 <= job["timeout-minutes"]
+
+
+def test_a_new_python_test_file_is_in_exactly_one_part(tmp_path):
+    script = _qa_script("windows_qa_parts")
+    for name in ("test_new.py", "test_swe_bench.py", "sub/test_deep.py", "sub/late_test.py"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).touch()
+    (tmp_path / "conftest.py").touch()
+    split = script.split(script.test_files(tmp_path), 3)
+    assert sorted(file for part in split for file in part) == [
+        "sub/late_test.py",
+        "sub/test_deep.py",
+        "test_new.py",
+        "test_swe_bench.py",
+    ]
+
+
+@pytest.mark.parametrize("argv", [[], ["0/6"], ["7/6"], ["6"], [""], ["1/6", "2/6"]])
+def test_a_part_that_does_not_exist_is_an_error(argv):
+    with pytest.raises(SystemExit, match="usage"):
+        _qa_script("windows_qa_parts").main(argv)
 
 
 # A stand-in for cargo that prints what libtest prints; the exit codes are libtest's own: a name
@@ -162,10 +237,13 @@ def test_the_python_job_places_temp_files_under_runner_temp_and_drops_passed_tmp
         encoding="utf-8",
         newline="\n",
     )
+    # A file of another part, which this part must not run.
+    (work / "tests" / "test_other.py").write_text("raise SystemError\n", encoding="utf-8")
 
     runner_temp = tmp_path / "d_runner_temp"
     scripts_dir = runner_temp / "qa-venv" / "Scripts"
     scripts_dir.mkdir(parents=True)
+    (runner_temp / "pytest-part.args").write_text("--ignore=tests/test_other.py\n")
     helper = scripts_dir / "py_forward.py"
     helper.write_text(
         "import importlib.util, subprocess, sys\n"
