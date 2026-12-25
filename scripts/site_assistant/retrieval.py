@@ -62,7 +62,15 @@ SITE_PAGES: Final[tuple[tuple[str, str, str], ...]] = (
 FRONT_SECTIONS: Final[frozenset[str]] = frozenset(
     {"fit", "benchmarks", "platforms", "faq", "companies"}
 )
-SLOGAN_SECTIONS: Final[frozenset[str]] = frozenset({"ragon"})
+# Sentences of the pages that say more than is true, with their tracker issues. A passage that holds one is left
+# out. When a page is put right, a test fails until its line here is gone.
+BLANKET: Final[dict[str, int]] = {
+    "With /airgapped on, all of it is off": 3267,
+    "/airgapped on turns all of it off": 3267,
+    "sends nothing to us or to anyone else": 3628,
+    "Ragon sends nothing:": 3628,
+    "Nothing leaves the machine. The app has": 3628,
+}
 MAIL_LINK: Final[str] = "companies-mail"
 SKIPPED_TAGS: Final[frozenset[str]] = frozenset(
     {"header", "footer", "nav", "script", "style", "svg", "head", "button"}
@@ -328,7 +336,7 @@ class SiteIndex:
             core = relative.as_posix() in CORE_DOCS
             for part in cls.split(path.read_text(encoding="utf-8"), doc_url(relative)):
                 passages.extend(replace(part.passage(piece), core=core) for piece in part.pieces())
-        return cls(passages)
+        return cls([one for one in passages if not any(said in one.text for said in BLANKET)])
 
     @classmethod
     def site(cls, root: Path) -> list[Passage]:
@@ -353,9 +361,7 @@ class SiteIndex:
             reader.feed(page)
             reader.block()
             return [
-                section
-                for anchor, section in reader.sections
-                if (anchor in FRONT_SECTIONS if not path else anchor not in SLOGAN_SECTIONS)
+                section for anchor, section in reader.sections if path or anchor in FRONT_SECTIONS
             ]
 
         passages: list[Passage] = []
