@@ -122,6 +122,7 @@ nav:
           - Memories: terminal/memories.md
           - Review pull requests with GitHub Actions: terminal/github-actions-review.md
           - Advisor (preview): terminal/advisor.md
+          - Advisor on three Macs (preview): terminal/advisor-three-macs.md
       - Contribute and troubleshoot:
           - Troubleshooting: terminal/troubleshooting.md
           - Keyboard shortcuts: terminal/shortcuts.md
