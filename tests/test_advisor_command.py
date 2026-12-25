@@ -255,6 +255,28 @@ def test_remove_purge_deletes_the_model(env):
     assert not (env.root / "model").exists()
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #2989: a purge that could not delete a file says that the model was deleted",
+)
+def test_a_purge_that_cannot_delete_a_model_file_does_not_report_success(env, monkeypatch):
+    held = env.root / "model" / "held-open.bin"
+    held.parent.mkdir(parents=True)
+    held.write_bytes(b"weights")
+    unlink = os.unlink
+
+    def refused(path, *args, **kwargs):
+        if Path(path).name == held.name:  # as Windows refuses a file that is open
+            raise PermissionError(13, "in use", str(path))
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", refused)
+    code = run(env, "remove", "--purge")
+    assert held.exists()
+    assert code != 0
+
+
 def test_a_corrupted_stored_file_is_fetched_again(env):
     run(env, "setup", "--half", "0", "--peer", "p")
     victim = env.root / "model" / "half0" / "w.bin"
@@ -2484,6 +2506,22 @@ def test_a_stage_registered_while_a_removal_waits_is_changed_only_under_the_lock
             WindowsServiceManager.machine_folder() / "stage.lock"
         )
         assert _taken(env.root / "link.lock")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=pytest.fail.Exception,
+    reason="bug #2990: once a wipe has deregistered the stage, others pass the lock of the box",
+)
+def test_a_command_waits_for_a_wipe_that_has_deregistered_the_stage(env, windows_scm, monkeypatch):
+    monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
+    with (WindowsServiceManager.machine_folder() / "stage.lock").open("a+b") as wipe:
+        FileLock.lock(wipe)  # the wipe holds the box, and no stage is registered any more
+        try:
+            with pytest.raises(StageStopError), LinkAuthorization.lock(env.root):
+                pass
+        finally:
+            FileLock.unlock(wipe)
 
 
 @pytest.mark.skipif(
