@@ -21,7 +21,7 @@ service: advice after a failure, from the summary, the patch and the test output
 - Two paired nodes of the first supported kind (a network pair of Spark-class boxes). Later kinds are not
   covered here.
 - The two boxes are paired through the existing node pairing and keys. The link between them is always encrypted.
-- Disk: about 204 GB free on each box. Weight files are downloaded whole, and every weight file of the pinned release holds tensors of both halves, so each box downloads and keeps all of them. Setup prints the exact size, counts only the files that are still missing, and refuses before the download when the disk has no room for them.
+- Disk: about 204 GB free on each box. Weight files are downloaded whole, and every weight file of the pinned release holds tensors of both halves, so each box downloads and keeps all of them. Setup prints the exact size, counts only the files that are still missing, and refuses before the download when the disk has no room for them. A Windows box needs about 100 GB instead, see [the packed halves](#the-packed-halves-of-a-windows-pair).
 - Memory: the Advisor may use nearly all of each box's memory while it is loaded. TODO(P-load report): memory per box.
 - A link that setup measures. Wi-Fi is allowed, and setup refuses a link that is too slow. TODO(P-speed report): minimum link figures.
 - The model comes from Hugging Face (a public 4-bit checkpoint), is verified by hash, and is converted on the box.
@@ -92,6 +92,18 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
    change is reversible.
 4. Half 1 stays loaded. Half 0 loads its layers for each question and frees them after the answer. While the Advisor is set up the two
    boxes serve it only; a command switches them back.
+
+### The packed halves of a Windows pair
+
+The Windows engine opens packed weights (`ragon-advisor-nvfp4-i8-v2`), not the published checkpoint. The packed halves are published nowhere: setup makes this box's half with `WindowsPairSource`, which packs a file when the model store asks for it.
+
+- Disk: 88.7 GB for half 0 or 88.2 GB for half 1, and beside it one checkpoint file of at most 8.9 GB. Setup counts both before it starts. The download is the whole checkpoint, 204.5 GB in 33 weight files, on each box.
+- Checks: each checkpoint file against its pinned hash, and each packed file against `dreamference/advisor/data/windows_pair_manifest.json`. A box whose arithmetic differs is refused at its first file. Packing gave the same bytes on arm64 Linux and, for the two checkpoint files tried, on x86-64 Linux; it has not run on Windows yet.
+- Time: about 10 seconds for a checkpoint file on a 32-core x86-64 box, with at most 5 GB of memory. The download takes far longer.
+- An interrupted setup goes on after the last finished packed file. The checkpoint file in work stays in `model/checkpoint` for it and is deleted at the end.
+- The engine gets the SHA-256 of the packed `manifest.json`. That is not the model store's digest, which also covers `tokenizer.json`.
+
+To pin another pack, run `python -m dreamference.cli.advisor_windows_weights pack CHECKPOINT NEW_DIR`, replace the manifest file with the new `manifest.json`, and set the numbers in `windows_pair_pins.py`.
 
 ## In a session
 
