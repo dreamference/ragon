@@ -1,0 +1,96 @@
+// The browser of tests/test_phone_page_browser.py: a real Chromium that does one step per line of stdin
+// and answers each with one line of stdout ({"ok": value} or {"error": text, "page": text}).
+// Env: BASE, and for the public front FRONT_RULES (Chromium's host map) and FRONT_KEY (the certificate's key).
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { chromium } = require("playwright");
+const env = process.env;
+
+const tabs = new Map();
+let context;
+
+const steps = {
+  // `deaf`: this tab never hears that a request was settled, as a phone that lost those messages.
+  async open({ tab, deaf }) {
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    if (deaf) {
+      await page.routeWebSocket(/\/ws$/, (socket) => {
+        const node = socket.connectToServer();
+        node.onMessage((text) => {
+          if (!String(text).includes("serverRequest/resolved")) socket.send(text);
+        });
+      });
+    }
+    tabs.set(tab, page);
+  },
+  async go({ page, to }) {
+    const answer = await page.goto(new URL(to, env.BASE).href);
+    return answer && answer.status();
+  },
+  async signIn({ page, user, password }) {
+    await page.fill("#username", user);
+    await page.fill("#password", password);
+    const landed = page.waitForNavigation();
+    await page.press("#password", "Enter");
+    return (await landed).status();
+  },
+  async fill({ page, at, text }) {
+    await page.fill(at, text);
+  },
+  async click({ page, at, text }) {
+    await page.locator(at, text ? { hasText: text } : {}).first().click();
+  },
+  // Waits until `at` holds `text`, and returns all it holds.
+  async see({ page, at, text }) {
+    const found = page.locator(at, { hasText: text }).first();
+    await found.waitFor();
+    return found.innerText();
+  },
+  async gone({ page, at, text }) {
+    await page.locator(at, { hasText: text }).first().waitFor({ state: "detached" });
+  },
+  async count({ page, at }) {
+    return page.locator(at).count();
+  },
+  async text({ page, at }) {
+    return page.locator(at).innerText();
+  },
+  // The status of a request the signed-in page makes itself.
+  async ask({ page, method, to }) {
+    return page.evaluate(async ([method, to]) => (await fetch(to, { method })).status, [method, to]);
+  },
+  // What the page's own answer to `click` was.
+  async post({ page, at, to }) {
+    const [answer] = await Promise.all([page.waitForResponse((r) => r.url().endsWith(to)), page.click(at)]);
+    return answer.status();
+  },
+  async close({ tab, page }) {
+    await page.close();
+    tabs.delete(tab);
+  },
+};
+
+(async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "phone-page-"));
+  const front = env.FRONT_RULES
+    ? [`--host-resolver-rules=${env.FRONT_RULES}`, `--ignore-certificate-errors-spki-list=${env.FRONT_KEY}`]
+    : [];
+  context = await chromium.launchPersistentContext(profile, { args: front, viewport: { width: 390, height: 844 } });
+  const lines = require("readline").createInterface({ input: process.stdin });
+  for await (const line of lines) {
+    const step = JSON.parse(line);
+    const page = tabs.get(step.tab);
+    let answer;
+    try {
+      answer = { ok: (await steps[step.do]({ ...step, page })) ?? null };
+    } catch (error) {
+      const shown = page && !page.isClosed() ? await page.evaluate(() => document.body.innerText).catch(() => "") : "";
+      answer = { error: `${step.do}: ${String(error.message).slice(0, 500)}`, page: shown.slice(0, 900) };
+    }
+    console.log(JSON.stringify(answer));
+  }
+  await context.close();
+  fs.rmSync(profile, { recursive: true, force: true });
+})();
