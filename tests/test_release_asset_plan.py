@@ -118,11 +118,32 @@ def test_the_plan_names_every_file_the_last_release_published():
     assert _published_0_9_11() - plan.planned_assets(ROOT, VERSION, INPUTS) == set()
 
 
+def _new_since_0_9_11() -> set[str]:
+    """The files a release of this line carries and v0.9.11 did not, one by one."""
+    names = {SIDECARS, "ragon-sidecars-windows-x86_64.sha256sums"}
+    for machine in ("aarch64", "x86_64"):
+        for name in ("ragon-rescue", "ragon-primary-watchdog", "ragon-name"):
+            names |= {f"{name}-{machine}-{system}.gz" for system in (GNU, MAC, WIN)}
+        # Linux had the automations runner already, and never gets the telemetry exporter.
+        for name in ("ragon-automation-run-one", "ragon-telemetry-export"):
+            names |= {f"{name}-{machine}-{system}.gz" for system in (MAC, WIN)}
+    return names
+
+
 def test_the_plan_adds_only_the_files_new_since_then():
     new = plan.planned_assets(ROOT, VERSION, INPUTS) - _published_0_9_11()
-    known = re.compile(r"ragon-(rescue|primary-watchdog|sidecars)-")
-    assert SIDECARS in new
-    assert [name for name in new if not known.match(name)] == []
+    assert sorted(new) == sorted(_new_since_0_9_11())
+
+
+@pytest.mark.xfail(strict=True, reason="bug #2906: the plan is not what the jobs build")
+@pytest.mark.parametrize("ide", [False, True])
+def test_the_plan_is_exactly_what_the_jobs_build(ide):
+    built = _published_0_9_11() | _new_since_0_9_11()
+    assert len(built) == 104
+    if ide:
+        built |= {f"ragon-vscode-{VERSION}.vsix", "ragon-vscode.sha256sums"}
+    planned = plan.planned_assets(ROOT, VERSION, {**INPUTS, "build_ide_extension": ide})
+    assert sorted(planned) == sorted(built)
 
 
 def test_the_jobs_of_this_commit_build_every_required_file(previous, capsys):
