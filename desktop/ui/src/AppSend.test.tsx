@@ -18,8 +18,14 @@ const THREAD = {
   status: { type: "idle" }, modelProvider: "ragon", source: "vscode",
 };
 
+/** What `model/list` says of the served model: the efforts it takes, and the one it uses until the user chooses. */
+const MODEL = {
+  id: "test-model", model: "test-model", displayName: "Test model", description: "",
+  supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }], defaultReasoningEffort: "medium",
+};
+
 /** The main process and, behind `work/send`, the app-server: it answers every request it reads. */
-function fakeBridge({ stallFirstInitialize = false } = {}) {
+function fakeBridge({ stallFirstInitialize = false, answers: more = {} }: { stallFirstInitialize?: boolean; answers?: Record<string, unknown> } = {}) {
   const requests: Request[] = [];
   const answers: Record<string, unknown> = {
     "thread/start": { thread: THREAD },
@@ -31,6 +37,7 @@ function fakeBridge({ stallFirstInitialize = false } = {}) {
     "configRequirements/read": { requirements: null },
     "collaborationMode/list": { data: [] },
     "fs/readDirectory": { entries: [] },
+    ...more,
   };
   window.ragonWindowType = "electron";
   window.electronBridge = {
@@ -234,6 +241,39 @@ describe("App", () => {
     // A command, not a message: nothing is asked of the agent.
     expect(requests.filter((r) => r.method === "turn/start" || r.method === "thread/start")).toEqual([]);
     expect(host.textContent).not.toContain("already works in the local checkout");
+  });
+
+  // The effort the turn starts with is the one chosen in the composer (tracker #3473).
+  it("starts the turn at the effort chosen in the composer's model menu", async () => {
+    const requests = fakeBridge({ answers: { "model/list": { data: [MODEL] } } });
+    await act(async () => root.render(<App />));
+    // Until the user chooses, the chip shows the model's own effort.
+    await vi.waitFor(() => expect(host.querySelector(".model-chip .model-effort")?.textContent).toBe("Medium"));
+
+    // The chip opens the menu; the effort is chosen under "Reasoning effort".
+    await act(async () => { host.querySelector<HTMLButtonElement>(".model-chip")!.click(); });
+    const high = await vi.waitFor(() => {
+      const found = Array.from(host.querySelectorAll<HTMLButtonElement>(".model-menu button")).find((button) => button.textContent === "High");
+      expect(found).toBeDefined();
+      return found!;
+    });
+    await act(async () => { high.click(); });
+    expect(host.querySelector(".model-menu")).toBeNull();
+    expect(host.querySelector(".model-chip .model-effort")?.textContent).toBe("High");
+
+    const textarea = await vi.waitFor(() => {
+      const found = host.querySelector<HTMLTextAreaElement>(".composer textarea");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await act(async () => type(textarea, "what does this window send?"));
+    await act(async () => { host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!.click(); });
+
+    await vi.waitFor(() => expect(requests.map((r) => r.method)).toContain("turn/start"));
+    const turn = requests.find((r) => r.method === "turn/start")!;
+    expect(turn.params.threadId).toBe("thread-1");
+    expect(turn.params.effort).toBe("high");
+    expect(JSON.stringify(turn.params.input)).toContain("what does this window send?");
   });
 });
 
