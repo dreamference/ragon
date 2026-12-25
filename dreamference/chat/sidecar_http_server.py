@@ -70,7 +70,7 @@ class SidecarHTTPServer(ThreadingHTTPServer):
         """Refuse excess connections on the accept thread without waiting for the client."""
         connection = cast("socket.socket", request)  # HTTPServer accepts TCP streams.
         if not self._active.acquire(timeout=ADMISSION_SECONDS):
-            self._refuse(request)
+            self._refuse(connection)
             return
         try:
             connection.settimeout(READ_SECONDS)
