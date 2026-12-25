@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Final
 
@@ -55,3 +56,23 @@ def test_the_first_steps_say_when_ragon_asks_about_a_node_and_when_to_sign_in() 
     quickstart = _page("quickstart.md")
     assert "On a client, you sign in if the node has accounts" in quickstart
     assert "a client has no `ragon-admin`" in quickstart
+
+
+@pytest.mark.parametrize("page", ["will-it-run", "system-requirements"])
+def test_the_memory_pages_offer_a_mac_by_hand_only_where_the_installer_does(page: str) -> None:
+    """The by-hand range is the installer's, not "anything below 48 GB" (#2815)."""
+    installer = (REPO / "install.sh").read_text(encoding="utf-8")
+    low, high = (
+        re.search(rf"^{name}=(\d+)", installer, re.MULTILINE).group(1)
+        for name in ("MAC_BY_HAND_MIN_GB", "MAC_TIGHT_GB")
+    )
+    text = (REPO / "docs" / "get-started" / f"{page}.md").read_text(encoding="utf-8")
+    assert f"From {low} GB to below {high} GB" in text
+    assert "from 16 GB up" not in text
+    assert f"below {high} GB says that the fit check counts" not in text
+
+
+def test_the_requirements_page_names_the_mac_that_is_a_node_below_64_gb() -> None:
+    """The fit check calls a 48 GB Mac an entry node (#3012)."""
+    text = (REPO / "docs" / "get-started" / "system-requirements.md").read_text(encoding="utf-8")
+    assert "below 64 GB on every platform, except a 48 GB Mac with an M3 or later chip" in text
