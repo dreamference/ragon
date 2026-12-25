@@ -92,7 +92,7 @@ describe.skipIf(!python)("sign-in page controls change the node's accounts", () 
   afterEach(async () => {
     await act(async () => root.unmount());
     document.body.innerHTML = "";
-    admin.stop();
+    await admin.stop();
   });
 
   it("gives a linked person a temporary password that signs them in once", async () => {
