@@ -84,7 +84,8 @@ impl Node {
 
     /// As `run`, as the bridge's own account does when sudo hands it a bridge command.
     fn run_as(&self, words: &[&str], typed: &str, bridge: bool) -> (i32, String) {
-        let mut command = Command::new(std::env::current_exe().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args(["--exact", "the_signal_command_the_parent_asked_for", "--nocapture", "--test-threads=1"])
             .env("RAGON_TEST_SIGNAL_ARGS", words.join("\u{1f}"))
             .env("RAGON_TEST_SIGNAL_ROOT", self.dir().join("root"))
@@ -96,7 +97,8 @@ impl Node {
             command.env("RAGON_TEST_SIGNAL_BRIDGE", "1");
         }
         let mut child = command.spawn().unwrap();
-        child.stdin.take().unwrap().write_all(typed.as_bytes()).unwrap();
+        // A command that refuses before it asks never reads what was typed: a closed pipe is no failure.
+        let _ = child.stdin.take().unwrap().write_all(typed.as_bytes());
         let output = child.wait_with_output().unwrap();
         (output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).to_string())
     }
