@@ -92,6 +92,8 @@ class Host:
             "kill",
             lambda pid, sig: self._act("signal", pid) if pid in TARGET_PIDS else kill(pid, sig),
         )
+        # One try at the restart policy, unless a test asks for more.
+        monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", ())
         monkeypatch.setattr(psi_watchdog.subprocess, "run", self._docker)
         monkeypatch.setattr(psi_watchdog.subprocess, "Popen", self._popen)
         monkeypatch.setattr(psi_watchdog, "which", lambda command: command)
@@ -1353,7 +1355,7 @@ def test_the_restart_policy_is_off_once_docker_has_seen_the_container_end(monkey
 
 def test_a_docker_that_never_takes_the_restart_policy_does_not_hold_the_guard(monkeypatch, host):
     host.status = 1
-    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.01, 0.01), raising=False)
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.01, 0.01))
     host.trip()
     host.guard._thread.join(timeout=10)
 
@@ -1364,7 +1366,8 @@ def test_a_docker_that_never_takes_the_restart_policy_does_not_hold_the_guard(mo
 
 def test_a_docker_that_hangs_is_not_asked_about_the_restart_policy_again(monkeypatch, host):
     host.status = 1
-    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_LIMIT_S", 0.0, raising=False)
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.01, 0.01))
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_LIMIT_S", 0.0)
     host.trip()
     host.guard._thread.join(timeout=10)
 
@@ -1519,7 +1522,6 @@ def _set_the_stage(monkeypatch, host, stage):
         ("INBOX_TIMEOUT_S", 0.2),
         ("STOP_WAIT_S", 1.0),
         ("DOCKER_CLI_LIMIT_S", 2.5),
-        ("RESTART_POLICY_LIMIT_S", 0.8),
     ):
         monkeypatch.setattr(psi_watchdog, limit, seconds)
     for call in STAGES[stage][1]:
