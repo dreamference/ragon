@@ -213,7 +213,10 @@
    "(?i)OpenID|OIDC|sign-?in",
    "(?i)inside your network|internal|your network"
   ],
-  "must_not": [],
+  "must_not": [
+   "(?i)^no\\b",
+   "(?i)provided pages|not specified"
+  ],
   "source": "Company sign-in with your OpenID Connect provider, in the desktop app and the terminal. ... company sign-in can use a provider inside your network."
  },
  {
