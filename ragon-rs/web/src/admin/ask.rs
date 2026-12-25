@@ -2428,12 +2428,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                 }
                 missing = fields;
             }
-            (None, Ok(_)) => {
-                if clarify.is_empty() {
-                    clarify = WHICH_NODE.to_string();
-                }
-            }
-            (Some(node), Ok((action, inputs))) => {
+            (node, Ok((action, inputs))) => {
                 let inputs = snapped_names(reference, question, &action, inputs);
                 // Asking back only for what the action takes as optional is no reason to withhold a proposal
                 // that has every required input (conformance r7 rows 35-39: "What role, group, and note?").
@@ -2444,7 +2439,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
                 // (or left out); two named nodes, or another node, are a question back. An action of the
                 // primary runs there and acts on the node its input names.
                 let named = named_nodes(question);
-                let (target, input, object) = primary_target(reference, question, &action, &inputs).map_or((Some(node), None, Some(node)), |(target, input, object)| (target, Some(input), object));
+                let (target, input, object) = primary_target(reference, question, &action, &inputs).map_or((node, None, node), |(target, input, object)| (target, Some(input), object));
                 match (target, object) {
                     (Some(target), Some(object)) if named.is_empty() || named == [object] => {
                         // The node acted on goes by its name, as the page's form labels it and the confirmation
