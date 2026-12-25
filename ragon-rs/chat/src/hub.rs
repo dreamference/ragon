@@ -1058,6 +1058,85 @@ fn cut(text: &str, limit: usize) -> String {
     out
 }
 
+/// What a chat is told about a request that its messenger cannot show whole.
+pub(crate) const TOO_LONG_TO_APPROVE: &str = "A request is too long to approve here, so it was declined. Answer such a request in the app.";
+/// The most characters of a command that an approval shows, and the fewest that are worth showing.
+const COMMAND_SHOWN: usize = 1000;
+const COMMAND_SHOWN_MIN: usize = 100;
+
+/// Whether an approval's text reaches the person whole on `adapter`'s messenger, with room for what
+/// the adapter adds to it: the outcome on Telegram, a code or a list of numbers elsewhere.
+fn fits(adapter: &str, text: &str) -> bool {
+    let limit = match adapter {
+        // UTF-16 units there, 4,096 of them.
+        "telegram" => return text.encode_utf16().count() <= 3900,
+        // Nothing is added: the answers are quick replies.
+        "kakao" => crate::kakao::APPROVAL_TEXT,
+        // One message, so that it arrives whole or not at all.
+        "wechat" => crate::wechat_ilink::MESSAGE_LIMIT - 150,
+        "wecom" => crate::wecom::MESSAGE_LIMIT - 150,
+        // Sent in several messages before the card.
+        "discord" => 6000,
+        _ => 4000,
+    };
+    text.chars().count() <= limit
+}
+
+/// `text` as it is, with every character that cannot be seen and every mark that could open or close
+/// a code block written out.
+fn literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let same = rest.len() - rest.trim_start_matches(c).len();
+        let taken = if matches!(c, '`' | '~') { same } else { c.len_utf8() };
+        if matches!(c, '`' | '~') && same >= 3 {
+            (0..same).for_each(|_| out.extend(c.escape_unicode()));
+        } else if c != '\n' && c != '\t' && crate::grouplog::unseen(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push_str(&rest[..taken]);
+        }
+        rest = &rest[taken..];
+    }
+    out
+}
+
+/// The approval of a command: the command in a block of its own, as much of it as `adapter`'s
+/// messenger has room for beside `below`, and above it how many characters are not shown. None when
+/// the messenger has no room for a useful part.
+fn command_card(adapter: &str, command: Option<&str>, below: &str) -> Option<String> {
+    const HEAD: &str = "Ragon wants to run a command";
+    let Some(command) = command else {
+        return Some(format!("{HEAD}{below}")).filter(|text| fits(adapter, text));
+    };
+    let total = command.chars().count();
+    let card = |shown: usize| {
+        let part: String = command.chars().take(shown).collect();
+        let mut part = literal(&part);
+        let mut note = String::new();
+        if shown < total {
+            part.push('…');
+            note = format!("⚠️ The last {} characters of the command are not shown.\n", total - shown);
+        }
+        if adapter == "kakao" {
+            // KakaoTalk has no code blocks: a mark on every line says what belongs to the command.
+            part = part.split('\n').map(|line| format!("│ {line}")).collect::<Vec<_>>().join("\n");
+        }
+        Some(format!("{HEAD}:\n{note}```\n{part}\n```{below}")).filter(|text| part.chars().count() <= COMMAND_SHOWN + 1 && fits(adapter, text))
+    };
+    if let Some(whole) = card(total) {
+        return Some(whole);
+    }
+    // The text only grows with what is shown, so the most that fits is found by halving.
+    let (mut fits, mut over) = (0, total.min(COMMAND_SHOWN + 1));
+    while over - fits > 1 {
+        let middle = fits + (over - fits) / 2;
+        if card(middle).is_some() { fits = middle } else { over = middle }
+    }
+    if fits < COMMAND_SHOWN_MIN { None } else { card(fits) }
+}
+
 fn thread_name(text: &str) -> String {
     let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
     cut(line, 60)
@@ -3569,20 +3648,13 @@ impl Hub {
                 return;
             }
             "item/commandExecution/requestApproval" => {
-                let mut text = "Ragon wants to run a command".to_string();
-                if let Some(command) = params.get("command").and_then(Value::as_str) {
-                    text.push_str(&format!(":\n```\n{}\n```", cut(command, 1000)));
-                    // Whoever approves has to know that the end of the command is not among what they read.
-                    let hidden = command.chars().count().saturating_sub(1000);
-                    if hidden > 0 {
-                        text.push_str(&format!("\n⚠️ The last {hidden} characters of the command are not shown."));
-                    }
-                }
+                // The command itself is added last, in the room that everything else leaves (`command_card`).
+                let mut text = String::new();
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
-                    text.push_str(&format!("\nWhy: {}", cut(reason, 300)));
+                    text.push_str(&format!("\nWhy: {}", literal(&cut(reason, 300).replace(['\r', '\n'], " "))));
                 }
                 if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
-                    text.push_str(&format!("\nIn: {}", place(cwd)));
+                    text.push_str(&format!("\nIn: {}", literal(&place(cwd)).replace('\n', "\\n")));
                 }
                 (text, vec!["Approve once".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
@@ -3736,24 +3808,36 @@ impl Hub {
             }
             text.push_str(if ask.owner_only { "\nOnly the owner can answer this." } else { "\nOnly the owner or a named member can answer this." });
         }
+        let adapter = adapter_of(&chat);
+        let card = if method == "item/commandExecution/requestApproval" {
+            command_card(adapter, params.get("command").and_then(Value::as_str), &text)
+        } else {
+            // Messengers without buttons list the options below the text.
+            let listed: String = options.iter().map(|option| format!("\n{option}....")).collect();
+            fits(adapter, &format!("{text}{listed}")).then_some(text)
+        };
         self.next_approval += 1;
-        self.insert_approval(
-            approval.clone(),
-            Pending {
-                local: None,
-                chat: chat.clone(),
-                thread,
-                request: id,
-                method: method.to_string(),
-                params,
-                replies,
-                free_text,
-                deadline,
-                seq: self.next_approval,
-                link: Some(agent.id()),
-                group: ask,
-            },
-        );
+        let pending = Pending {
+            local: None,
+            chat: chat.clone(),
+            thread,
+            request: id,
+            method: method.to_string(),
+            params,
+            replies,
+            free_text,
+            deadline,
+            seq: self.next_approval,
+            link: Some(agent.id()),
+            group: ask,
+        };
+        // Nobody approves what they were not shown.
+        let Some(text) = card else {
+            Self::respond(&pending, Self::payload(&pending, &Reply::Decline));
+            self.notice(&chat, TOO_LONG_TO_APPROVE);
+            return;
+        };
+        self.insert_approval(approval.clone(), pending);
         self.send(Outbound::Approval { chat, id: approval, text, options });
     }
 
