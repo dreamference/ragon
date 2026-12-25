@@ -1,0 +1,154 @@
+diff --git a/codex-rs/tui/src/app/history_ui.rs b/codex-rs/tui/src/app/history_ui.rs
+--- a/codex-rs/tui/src/app/history_ui.rs
++++ b/codex-rs/tui/src/app/history_ui.rs
+@@ -289,8 +289,11 @@
+     }
+ 
+     pub(super) fn open_desktop_thread(&mut self, thread_id: ThreadId) {
+-        let url = format!("codex://threads/{thread_id}");
+-        if let Err(err) = open_desktop_thread_url(&url) {
++        // Ragon: this node's own desktop window (`ragon app`), never another vendor's program.
++        let opened = std::env::current_exe()
++            .map_err(|err| format!("could not find `ragon`: {err}"))
++            .and_then(|ragon| open_ragon_thread(&ragon, &thread_id.to_string()));
++        if let Err(err) = opened {
+             self.chat_widget
+                 .add_error_message(desktop_thread_open_error_message(&err));
+             return;
+@@ -425,101 +428,22 @@
+     )
+ }
+ 
+-#[cfg(target_os = "macos")]
+-fn open_desktop_thread_url(url: &str) -> Result<(), String> {
+-    let status = std::process::Command::new("open")
+-        .arg(url)
++/// `ragon app --thread <id>`. No pipes: on Windows the window would inherit them and hold them open.
++fn open_ragon_thread(ragon: &std::path::Path, thread_id: &str) -> Result<(), String> {
++    let status = std::process::Command::new(ragon)
++        .args(["app", "--thread", thread_id])
++        .stdin(std::process::Stdio::null())
++        .stdout(std::process::Stdio::null())
++        .stderr(std::process::Stdio::null())
+         .status()
+-        .map_err(|err| format!("failed to invoke `open`: {err}"))?;
+-
++        .map_err(|err| format!("could not run `ragon app`: {err}"))?;
+     if status.success() {
+         Ok(())
+     } else {
+-        Err(format!("`open {url}` exited with {status}"))
++        Err(format!("`ragon app --thread {thread_id}` failed ({status}); run it in a shell to see why"))
+     }
+ }
+ 
+-#[cfg(target_os = "windows")]
+-fn open_desktop_thread_url(url: &str) -> Result<(), String> {
+-    let script = windows_desktop_app_launch_script(url);
+-    let output = std::process::Command::new("powershell.exe")
+-        .arg("-NoProfile")
+-        .arg("-Command")
+-        .arg(&script)
+-        .output()
+-        .map_err(|err| format!("failed to launch the Desktop app through PowerShell: {err}"))?;
+-
+-    if output.status.success() {
+-        return Ok(());
+-    }
+-
+-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+-    if stderr.is_empty() {
+-        Err(format!(
+-            "failed to launch the Desktop app through PowerShell with {}",
+-            output.status
+-        ))
+-    } else {
+-        Err(stderr)
+-    }
+-}
+-
+-#[cfg(target_os = "windows")]
+-fn windows_desktop_app_launch_script(url: &str) -> String {
+-    let url = powershell_single_quoted_string(url);
+-    format!(
+-        r#"
+-$ErrorActionPreference = 'Stop'
+-$url = {url}
+-
+-$package = Get-AppxPackage -Name OpenAI.Codex -ErrorAction SilentlyContinue
+-if ($null -eq $package) {{
+-    Write-Error 'Desktop app package is not installed'
+-    exit 1
+-}}
+-
+-$manifest = Get-AppxPackageManifest -Package $package.PackageFullName
+-$application = $manifest.Package.Applications.Application |
+-    Where-Object {{
+-        @($_.Extensions.Extension) | Where-Object {{
+-            $_.Category -eq 'windows.protocol' -and $_.Protocol.Name -eq 'codex'
+-        }}
+-    }} |
+-    Select-Object -First 1
+-if ($null -eq $application -or [string]::IsNullOrWhiteSpace($application.Executable)) {{
+-    Write-Error 'Desktop app package does not declare a codex protocol executable'
+-    exit 1
+-}}
+-
+-# Launch the package-declared protocol executable rather than an internal Electron shim.
+-# Windows can deny direct starts of internal executables under WindowsApps.
+-$exe = Join-Path $package.InstallLocation $application.Executable
+-$appDir = Split-Path -Parent $exe
+-$app = Join-Path $appDir 'resources\app.asar'
+-if (-not (Test-Path $exe)) {{
+-    Write-Error "Desktop app executable not found at $exe"
+-    exit 1
+-}}
+-if (-not (Test-Path $app)) {{
+-    Write-Error "Desktop app bundle not found at $app"
+-    exit 1
+-}}
+-
+-Start-Process -FilePath $exe -WorkingDirectory $appDir -ArgumentList @('resources\app.asar', $url)
+-"#
+-    )
+-}
+-
+-#[cfg(target_os = "windows")]
+-fn powershell_single_quoted_string(value: &str) -> String {
+-    format!("'{}'", value.replace('\'', "''"))
+-}
+-
+-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+-fn open_desktop_thread_url(_url: &str) -> Result<(), String> {
+-    Err("The Desktop app is only available on macOS and Windows".to_string())
+-}
+-
+ #[cfg(test)]
+ #[path = "history_ui_tests.rs"]
+ mod tests;
+diff --git a/codex-rs/tui/src/app/history_ui_tests.rs b/codex-rs/tui/src/app/history_ui_tests.rs
+--- a/codex-rs/tui/src/app/history_ui_tests.rs
++++ b/codex-rs/tui/src/app/history_ui_tests.rs
+@@ -24,6 +24,22 @@
+     insta::assert_snapshot!("desktop_thread_open_error_history", render_cell(&cell));
+ }
+ 
++#[cfg(unix)]
++#[test]
++fn app_opens_the_thread_with_ragon_app() {
++    use std::os::unix::fs::PermissionsExt;
++    let dir = tempfile::tempdir().expect("temp dir");
++    let ragon = dir.path().join("ragon");
++    std::fs::write(&ragon, "#!/bin/sh\necho \"$@\" > \"$0.args\"\n").expect("stand-in");
++    std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).expect("chmod");
++
++    assert_eq!(open_ragon_thread(&ragon, "t-1"), Ok(()));
++    assert_eq!(
++        std::fs::read_to_string(dir.path().join("ragon.args")).expect("args"),
++        "app --thread t-1\n"
++    );
++}
++
+ fn render_cell(cell: &impl HistoryCell) -> String {
+     let lines = cell.display_lines(/*width*/ 80);
+     lines
