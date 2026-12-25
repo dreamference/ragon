@@ -945,7 +945,7 @@ async fn update_release_from(mut source: ReleaseSource) -> anyhow::Result<()> {
 /// REST asset `url` when authenticated (private repositories require Bearer auth on the API host,
 /// and `sends_token` never sends a token elsewhere) or when a stand-in omits
 /// `browser_download_url`.
-fn asset_download_url(asset: &serde_json::Value, authenticated: bool) -> Option<&str> {
+pub(crate) fn asset_download_url(asset: &serde_json::Value, authenticated: bool) -> Option<&str> {
     let non_empty = |key: &str| asset[key].as_str().filter(|url| !url.is_empty());
     if authenticated {
         non_empty("url")
