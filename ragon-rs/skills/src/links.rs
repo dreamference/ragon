@@ -72,6 +72,17 @@ pub struct Rebuilt {
     pub quarantined: Vec<PathBuf>,
 }
 
+/// `ERROR_UNTRUSTED_MOUNT_POINT`: Windows made the junction and will not let this session through it.
+const UNTRUSTED_MOUNT_POINT: i32 = 448;
+
+/// The first wanted link that `open` is refused on with that error.
+pub fn blocked_link(skills_root: &Path, wanted: &[LinkSet], open: impl Fn(&Path) -> io::Result<()>) -> Option<PathBuf> {
+    wanted
+        .iter()
+        .flat_map(|set| set.links.keys().map(|name| skills_root.join(format!("{LINK_PREFIX}{}", set.agent)).join(name)))
+        .find(|link| open(link).is_err_and(|error| error.raw_os_error() == Some(UNTRUSTED_MOUNT_POINT)))
+}
+
 /// Brings every `from-*` folder under `skills_root` to `wanted`.
 ///
 /// `stamp` names this run's quarantine folder. The whole pass holds one lock, because Night Shift
