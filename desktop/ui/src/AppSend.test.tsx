@@ -10,6 +10,8 @@ import { App } from "./App";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 type Request = { id: number; method: string; params: Record<string, unknown> };
+/** A message the window sends its own main process (bridge.ts `send`). */
+type Sent = { type: string; message?: Request; cwd?: string; root?: string; values?: Record<string, unknown> };
 
 const THREAD = {
   id: "thread-1", preview: "", cwd: "/scratch/ask/1", createdAt: 1, updatedAt: 1, name: null, turns: [],
@@ -164,5 +166,73 @@ describe("App", () => {
     expect(turn.params.threadId).toBe("thread-1");
     expect(JSON.stringify(turn.params.input)).toContain("what does this window send?");
     expect(requests.indexOf(started[0])).toBeLessThan(requests.indexOf(turn));
+  });
+
+  it("hands the chat back to the local checkout when /local is typed and Enter is pressed (#3360)", async () => {
+    const checkout = "/wt/project-thread-1";
+    const source = "/scratch/project";
+    const link = { checkout, cwd: checkout, source, sourceCwd: source, location: "worktree", snapshot: null };
+    // The window's stored preferences: this chat works in its worktree.
+    let stored: Record<string, unknown> = { welcomed: true, worktreeThreads: { "thread-1": link } };
+    /** Everything the window asked its main process for, as it asked. */
+    const asked: Sent[] = [];
+    window.location.hash = "#work";
+    const requests = fakeBridge();
+    const bridge = window.electronBridge!;
+    const answer = bridge.sendMessageFromView;
+    bridge.sendMessageFromView = async (out) => {
+      const message = out as Sent;
+      asked.push(message);
+      switch (message.type) {
+        case "work/target": return { cwd: null, thread: "thread-1" };
+        case "work/send": {
+          const request = message.message;
+          if (request?.method !== "thread/resume") return answer(out);
+          queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
+            data: { channel: "work://message", payload: { id: request.id, result: { thread: THREAD } } },
+          })));
+          return undefined;
+        }
+        case "prefs/read": return stored;
+        case "prefs/write": stored = { ...stored, ...message.values }; return stored;
+        // A git repository around whichever folder the chat works in, on `main`.
+        case "git/repos": return [message.cwd];
+        case "git/status": return { root: message.root, branch: "main", head: null, upstream: null, ahead: 0, behind: 0, files: [] };
+        case "worktree/handoff": return { snapshot: null };
+        default: return answer(out);
+      }
+    };
+    await act(async () => root.render(<App />));
+    const chip = () => host.querySelector(".worktree-header .chip.location");
+    await vi.waitFor(() => expect(chip()?.textContent?.trim()).toBe("worktree · main"));
+
+    const textarea = await vi.waitFor(() => {
+      const found = host.querySelector<HTMLTextAreaElement>(".composer textarea");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await act(async () => {
+      // As typing leaves the box: the words, the caret after them, then the change.
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "/local");
+      textarea.setSelectionRange(6, 6);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(Array.from(host.querySelectorAll(".completions .completion-label"), (label) => label.textContent)).toEqual(["/local"]);
+    await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+
+    await vi.waitFor(() => expect(chip()?.textContent?.trim()).toBe("local · main"));
+    expect(chip()?.getAttribute("title")).toBe(source);
+    expect(asked.filter((message) => message.type === "worktree/handoff")).toEqual([
+      { type: "worktree/handoff", direction: "toLocal", worktree: checkout, local: source, root: null, thread: "thread-1" },
+    ]);
+    // The chat is remembered as a local one, so the next window opens it there.
+    const saved = asked.filter((message) => message.type === "prefs/write")
+      .map((message) => message.values?.worktreeThreads as Record<string, { location: string }> | undefined)
+      .find((threads) => threads?.["thread-1"]?.location === "local");
+    expect(saved?.["thread-1"]).toEqual({ ...link, location: "local" });
+    expect(textarea.value).toBe("");
+    // A command, not a message: nothing is asked of the agent.
+    expect(requests.filter((r) => r.method === "turn/start" || r.method === "thread/start")).toEqual([]);
+    expect(host.textContent).not.toContain("already works in the local checkout");
   });
 });
