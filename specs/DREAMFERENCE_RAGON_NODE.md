@@ -83,6 +83,8 @@ Not checked, and so the first work of Part 1 (Phase 0 in §14):
 | `ragon-admin` (Python): `server`, `model`, `ragon`, `night`, `swe-bench`, `audit`, `mcp`, … | Python package | | ✔ |
 | Host safety, PSI watchdog | Python | | ✔ |
 
+**An advisor machine serves its half of the advisor model only** (tracker #2862): none of these sidecars, and never the code forge. See [ADVISOR_NODE](./DREAMFERENCE_RAGON_ADVISOR_NODE.md).
+
 **Where the user's code lives.** On the client. The agent's shell commands, its sandbox, the git repository and the code index all run on the client machine; only prompts and completions cross the network. That is why indexing is a client component and why Night Shift is not (§10).
 
 **Web access is split.** `ragon-search` asks the node's SearXNG, so search queries leave for the internet from the node. `ragon-fetch` fetches pages itself, from the client. `/airgapped` levels are resolved on the client, as now.

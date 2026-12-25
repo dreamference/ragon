@@ -27,6 +27,7 @@ DGX Spark and Linux AMD nodes already work this way, and so do the first three o
 
 ## What holds on every platform
 
+- A node that is one half of an [advisor](../terminal/advisor.md) pair runs none of them until the advisor is removed.
 - Every sidecar listens on loopback only. The forge's SSH and web ports follow the node's other firewall rules. On a node that accepts only its primary, a forge that is a read-only mirror listens on loopback too.
 - Each sidecar has a memory cap. The caps are subtracted from the engine's budget at `server start`.
 - A failed sidecar does not take the node out. The feature that needs it answers "not available on this node" with the reason, and `ragon server status` lists each sidecar's state.
