@@ -207,7 +207,7 @@ fn a_program_of_a_generation_reads_only_the_place_of_its_own_installation() {
     // It says of itself which installation it is, and that has to be the one whose folder it lies in.
     fs::write(
         layout.state.join("place.json"),
-        &spoofed.replace("501", "000_other"),
+        spoofed.replace("501", "000_other"),
     )
     .unwrap();
     let found = Place::of_generation(&folders, &own, anybody).unwrap();
@@ -223,7 +223,8 @@ fn the_place_of_a_generation_that_a_user_wrote_is_not_read() {
         }
         Ok(())
     }
-    let users: [(&str, fn(&Path) -> Result<()>); 2] = [
+    type Check = fn(&Path) -> Result<()>;
+    let users: [(&str, Check); 2] = [
         ("state/501", |path| refuse(path, "state/501")),
         ("place.json", |path| refuse(path, "place.json")),
     ];
