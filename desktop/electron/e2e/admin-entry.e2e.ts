@@ -116,8 +116,8 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
     const admin = page.getByRole("button", { name: "Admin", exact: true });
     await test.step("the Admin button is there", () => expect(admin).toBeVisible({ timeout: 60_000 }));
     await test.step("Admin is pressed", () => admin.click());
-    // Admin's grant is kept in memory only: after a restart or a CLI sign-in the page asks for the password once.
-    if (mode === "restart" || mode === "cli") {
+    // Admin's grant is kept in memory only: after a restart, a CLI sign-in or a company sign-in the page asks for the password once.
+    if (mode === "restart" || mode === "cli" || mode === "company") {
       const password = app.page.locator('[data-admin-control="admin-password"]');
       const submit = app.page.locator('[data-admin-control="admin-password-submit"]');
       await password.fill(`${login!.password}-wrong`);
