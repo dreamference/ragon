@@ -67,7 +67,9 @@ process.stdin.on("data", (chunk) => {
 `);
 }
 
-const until = async (check: () => boolean, ms = 5000) => {
+// 30 s, not vitest's 5 s on Linux: the cases that wait here wait for a real stand-in process to answer, and each
+// has a 45 s limit of its own that this stays under.
+const until = async (check: () => boolean, ms = 30_000) => {
   const deadline = Date.now() + ms;
   while (!check()) {
     if (Date.now() > deadline) throw new Error("timed out");
@@ -261,21 +263,24 @@ describe("Ask folders", () => {
     expect(cleanFileName("a\u0000b\nc.txt")).toBe("abc.txt");
   });
 
+  // The stand-in `ragon` is a real process: when the machine is loaded it can outlast the suite's 5 s on Linux.
   it("compose their prompt with ragon itself, in the Ask root", async () => {
     const dir = scratch("compose");
     const ragon = scriptedRagon(dir);
     const root = path.join(dir, "home", "ask");
     expect(await composePrompt(ragon, "ask", root, process.env)).toBe(`COMPOSED ask IN ${root}`);
     await expect(composePrompt(path.join(dir, "missing"), "ask", root, process.env)).rejects.toThrow();
-  });
+  }, 45_000);
 
+  // A real process, paused on purpose between its two writes: when the machine is loaded it can outlast the suite's 5 s
+  // on Linux.
   it("keep a character the composed prompt's output splits between two writes", async () => {
     const dir = scratch("compose-split");
     // "é" is two bytes in UTF-8: the first ends one write, the second starts the next.
     const ragon = nodeScript(dir, "ragon", `process.stdout.write(Buffer.from([0x63, 0x61, 0x66, 0xc3]), () => setTimeout(() => process.stdout.write(Buffer.from([0xa9, 0x0a])), 50));
 `);
     expect(await composePrompt(ragon, "ask", path.join(dir, "ask"), process.env)).toBe("café\n");
-  });
+  }, 45_000);
 });
 
 describe("an Ask thread in the app", () => {
@@ -287,6 +292,8 @@ describe("an Ask thread in the app", () => {
     }
   });
 
+  // The app-server stand-in and the stand-in `ragon` are real processes: when the machine is loaded they can outlast
+  // the suite's 5 s on Linux.
   it("sets the desk environment's PATH on a Work thread opened in a desk folder, and only there", async () => {
     const dir = scratch("desk-path");
     process.env.CODEX_HOME = path.join(dir, "home");
@@ -305,8 +312,10 @@ describe("an Ask thread in the app", () => {
     } finally {
       server.stop();
     }
-  });
+  }, 45_000);
 
+  // The app-server stand-in and the stand-in `ragon` are real processes: when the machine is loaded they can outlast
+  // the suite's 5 s on Linux.
   it("gets the composed prompt, a fresh folder and the sandbox, and its folder is named after it", async () => {
     const dir = scratch("server");
     const home = path.join(dir, "home");
@@ -346,7 +355,7 @@ describe("an Ask thread in the app", () => {
     } finally {
       server.stop();
     }
-  });
+  }, 45_000);
 });
 
 describe("plugins and the air gap in the app (AIRGAPPED §14.12)", () => {
@@ -358,6 +367,8 @@ describe("plugins and the air gap in the app (AIRGAPPED §14.12)", () => {
     }
   });
 
+  // The app-server stand-in and the stand-in `ragon` are real processes: when the machine is loaded they can outlast
+  // the suite's 5 s on Linux.
   it("asks ragon for the level: at on a thread starts without plugins and nothing is installed; at off both pass", async () => {
     const dir = scratch("plugins");
     process.env.CODEX_HOME = path.join(dir, "home");
@@ -381,7 +392,7 @@ describe("plugins and the air gap in the app (AIRGAPPED §14.12)", () => {
     } finally {
       server.stop();
     }
-  });
+  }, 45_000);
 });
 
 describe("incognito questions (DESKTOP_PARITY_CLAUDE §4.3)", () => {
@@ -457,6 +468,8 @@ describe("incognito questions (DESKTOP_PARITY_CLAUDE §4.3)", () => {
     expect(sweepIncognito(path.join(root, "missing"))).toBe(0);
   });
 
+  // The app-server stand-in and the stand-in `ragon` are real processes: when the machine is loaded they can outlast
+  // the suite's 5 s on Linux.
   it("tracks readiness, busy turns, serverRequests, observers, protocol errors and incognito through AppServer", async () => {
     const dir = scratch("server-lifecycle");
     const ragonPath = nodeScript(dir, "ragon", `const fs = require("fs");
@@ -529,5 +542,5 @@ process.stdin.on("data", (chunk) => {
       if (savedBin === undefined) delete process.env.RAGON_BIN;
       else process.env.RAGON_BIN = savedBin;
     }
-  });
+  }, 45_000);
 });

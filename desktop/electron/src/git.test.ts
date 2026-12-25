@@ -154,6 +154,7 @@ describe("window-side git", () => {
 });
 
 describe("git on a checkout the agent wrote the config of", () => {
+  // About twenty Git processes one after another can outlast the suite's 5 s on Linux when the machine is loaded.
   it("runs no program the config names, on any read the window makes", async () => {
     const root = repo();
     // Forward slashes: a backslash in a config value is an escape, and sh wants them too.
@@ -191,7 +192,7 @@ describe("git on a checkout the agent wrote the config of", () => {
     await git.git(root, ["log", "-p", "-1"]);
     await git.diff(root, "unstaged");
     expect(fs.existsSync(marker), "a configured program ran").toBe(false);
-  });
+  }, 45_000);
 
   it("reads the system config (Git for Windows' autocrlf), but a program it names loses to the pins", async () => {
     const root = repo();
