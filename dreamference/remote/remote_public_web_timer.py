@@ -23,7 +23,7 @@ TIMEOUT_S: Final[int] = 60
 AGENT_EVERY_S: Final[int] = 6 * 3600
 # `sh -c` with the two programs as $0 and $1: the alert the unit's OnFailure sends on Linux.
 AGENT_SCRIPT: Final[str] = (
-    '"$0" web public renew || "$1" "Public page: the certificate renewal failed. '
+    '"$0" web public renew || "$1" notice-add --text "Public page: the certificate renewal failed. '
     'See: ragon-admin web public status."'
 )
 
@@ -66,7 +66,8 @@ class PublicWebTimer:
             HEADER
             + "[Unit]\nDescription=Ragon public page: tell the owner the certificate renewal failed\n\n"
             + f"[Service]\n{logs}{slice_lines}"
-            + "ExecStart=%h/.local/bin/owner-notify 'Public page: the certificate renewal failed. "
+            + "ExecStart=%h/.local/bin/ragon-node-monitor notice-add --text "
+            + "'Public page: the certificate renewal failed. "
             + f"See: journalctl --user -u {SERVICE_UNIT}; ragon-admin web public status.'\n"
         )
         timer = (
@@ -82,7 +83,7 @@ class PublicWebTimer:
         """Writes the units and enables the timer; True when systemd took them."""
         if PublicWebLaunchd.here():
             programs = Path.home() / ".local" / "bin"
-            names = [str(programs / name) for name in ("ragon-admin", "owner-notify")]
+            names = [str(programs / name) for name in ("ragon-admin", "ragon-node-monitor")]
             job = {
                 "ProgramArguments": ["/bin/sh", "-c", AGENT_SCRIPT, *names],
                 "StartInterval": AGENT_EVERY_S,
