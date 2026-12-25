@@ -306,6 +306,7 @@ whether the call needs one; a no is open to an unsigned caller.
 | `GET /nodes/{nodeId}/fleet-limits` | `fleetLimits` | yes | the per-node limits of the fleet |
 | `GET /nodes/{nodeId}/traces` | `localTraces` | yes | the traces, measurements and errors of the last `days` (1 to 14) on the primary; 404 while telemetry is off |
 | `GET /nodes/{nodeId}/traces/{id}` | `localTrace` | yes | one trace with its missing steps; 404 while telemetry is off |
+| `GET /nodes/{nodeId}/message-log` | `messageLog` | yes | one page of the 30-day message log of the messenger bridges on the primary, from byte offset `after`; for a signed-in admin, not an admin key; 404 while `[features] message_log` is off |
 | `GET /nodes/{nodeId}/backups` | `listBackups` | yes | the backups a restore can pick from |
 | `GET /nodes/{nodeId}/regular-keys` | `regularKeys` | yes | the model keys of the node, without their secrets |
 | `GET /nodes/{nodeId}/forge/admin-link` | `forgeAdminLink` | yes | a one-time link into the forge admin |
