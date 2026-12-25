@@ -293,7 +293,7 @@ def test_remove_starts_again_exactly_what_ran(box, capsys):
     assert run(box.env, "remove") == 0
     assert box.states() == {SEARCH: "running", IMAGES: "running", STT: "exited", MAIL: "running"}
     assert box.units.on
-    assert "started again" in capsys.readouterr().out
+    assert "Started again" in capsys.readouterr().out
 
 
 def test_remove_starts_no_forge_that_did_not_run(box):
