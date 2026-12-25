@@ -1822,3 +1822,595 @@ async fn row_44_browser_replay_asks_what_it_is_and_follows_clear_forge_twin_on_r
 async fn row_44_phone_replay_asks_what_it_is_and_follows_clear_forge_twin_on_real_server() {
     run_row_44_real_server_replay("phone").await;
 }
+
+/// Ask's acting road on a real node (tracker #3758, #3759; #1021 box #854): the real accounts service,
+/// `admin::runtime::install` and `ragon-admin` under a throwaway HOME, with Ask's acting switch on. The one
+/// stand-in is the served model, which gives back the answers recorded in `fixtures/ask_served_road.json`.
+#[cfg(unix)]
+struct AskNode {
+    served: std::sync::Arc<Server>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    model: tokio::task::JoinHandle<()>,
+    listener: Option<tokio::net::TcpListener>,
+    users: Value,
+    accounts_port: u16,
+    _accounts: Accounts,
+    scratch: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl Drop for AskNode {
+    fn drop(&mut self) {
+        self.model.abort();
+    }
+}
+
+#[cfg(unix)]
+const ASK_NODE: &str = "11111111-1111-4111-8111-111111111111";
+/// The account the recorded answers invite and remove.
+#[cfg(unix)]
+const ASK_MEMBER: (&str, &str) = ("askconf-member", "askconf-member-password");
+
+#[cfg(unix)]
+fn ask_cases() -> Vec<Value> {
+    let recorded: Value =
+        serde_json::from_str(include_str!("fixtures/ask_served_road.json")).unwrap();
+    recorded["cases"].as_array().unwrap().clone()
+}
+
+#[cfg(unix)]
+impl AskNode {
+    async fn start() -> AskNode {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().expect("create the throwaway node");
+        let dir = scratch.path();
+        let home = dir.join("home");
+        let node_cfg = home.join(".config/dreamference");
+        std::fs::create_dir_all(&node_cfg).unwrap();
+        std::fs::write(node_cfg.join("node-id"), format!("{ASK_NODE}\n")).unwrap();
+        let advertised = json!({ "name": "box", "advertise": false, "auth": "primary" });
+        std::fs::write(node_cfg.join("node-advertise.json"), advertised.to_string()).unwrap();
+        let store = home.join(".local/share/dreamference/accounts/accounts.db");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let users = seed(dir, &store);
+        let accounts_port = free_port();
+        let accounts = start_accounts(dir, &store, accounts_port);
+
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let shim = bin.join("ragon-admin");
+        let (root, py) = (repo_root(), python());
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nPYTHONPATH={root:?} exec {py:?} -c 'from dreamference.cli.dreamference_cli_controller import main; main()' \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let config = Config {
+            accounts_addr: format!("127.0.0.1:{accounts_port}"),
+            accounts_url: Some(format!("http://127.0.0.1:{accounts_port}")),
+            ..Config::for_test(
+                dir,
+                home.join(".ragon"),
+                listener.local_addr().unwrap().port(),
+            )
+        };
+        let served = Server::new(config).unwrap();
+        ragon_web_server::admin::runtime::install(&served, &home);
+        let (model_addr, asked, model) = recorded_model().await;
+        let audit = dir.join("admin-audit.jsonl");
+        served.admin.set_parts(move |parts| {
+            parts.audit = std::sync::Arc::new(ragon_web_server::admin::AuditFile::new(audit));
+            parts.ask_model = model_addr;
+            parts.ask_acting = true;
+        });
+        std::fs::write(
+            served.config.state_dir.join("served-account.json"),
+            json!({ "user_id": users["ann"]["user_id"], "username": "ann" }).to_string(),
+        )
+        .unwrap();
+        AskNode {
+            served,
+            asked,
+            model,
+            listener: Some(listener),
+            users,
+            accounts_port,
+            _accounts: accounts,
+            scratch,
+        }
+    }
+
+    /// The audit lines of what Ask asked for: (action, result, words).
+    fn audit(&self) -> Vec<(String, String, String)> {
+        ask_audit(&self.scratch.path().join("admin-audit.jsonl"))
+    }
+
+    fn redeem(&self, code: &str) -> bool {
+        redeem_member(&self.scratch.path().join("home"), code)
+    }
+
+    /// The status and token of a password sign-in at the accounts service.
+    async fn sign_in(&self, name: &str, password: &str) -> (u16, String) {
+        password_grant(self.accounts_port, name, password).await
+    }
+
+    /// One request of the signed-in administrator's page to the server's own router.
+    async fn call(
+        &self,
+        token: &str,
+        path: &str,
+        body: Value,
+        headers: &[(&str, &str)],
+    ) -> (u16, Value) {
+        use tower::ServiceExt;
+
+        let host = format!("127.0.0.1:{}", self.served.config.port);
+        loop {
+            let mut request = axum::http::Request::post(format!("/api/admin/v1/{path}"))
+                .header(header::HOST, &host)
+                .header(header::ORIGIN, format!("http://{host}"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json");
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            let mut request = request
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 50_000));
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(peer));
+            let response = server::router(self.served.clone())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            // The administrator's allowance of changes, and the box's: as long as the server says, then again.
+            match answer["retryAfter"].as_u64() {
+                Some(wait) => self.served.admin.clock.advance(wait),
+                None => return (status, answer),
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn ask_audit(file: &Path) -> Vec<(String, String, String)> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["origin"] == "asked through the box")
+        .map(|line| {
+            let text = |field: &str| line[field].as_str().unwrap_or_default().to_string();
+            (text("action"), text("result"), text("asked"))
+        })
+        .collect()
+}
+
+/// The invited person takes the invitation in the real accounts store.
+#[cfg(unix)]
+fn redeem_member(home: &Path, code: &str) -> bool {
+    let out = Command::new(python())
+        .args(["-I", "scripts/qa/web_browser_e2e_redeem.py"])
+        .arg(home.join(".local/share/dreamference/accounts/accounts.db"))
+        .arg(repo_root())
+        .args([code, ASK_MEMBER.0, ASK_MEMBER.1])
+        .current_dir(repo_root())
+        .env("HOME", home)
+        .output()
+        .expect("python3 redeems the invitation");
+    out.status.success()
+}
+
+#[cfg(unix)]
+async fn password_grant(port: u16, name: &str, password: &str) -> (u16, String) {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    let form =
+        format!("grant_type=password&client_id=ragon-web&username={name}&password={password}");
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let request = format!(
+        "POST /oauth/token HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{form}",
+        form.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    let status = reply
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .expect("an HTTP status");
+    let body: Value = reply
+        .split_once("\r\n\r\n")
+        .and_then(|(_, body)| serde_json::from_str(body).ok())
+        .unwrap_or(Value::Null);
+    (
+        status,
+        body["access_token"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+/// The model gate on loopback: a question gets the completion recorded for it, however often the server asks.
+/// Also the questions it was asked.
+#[cfg(unix)]
+async fn recorded_model() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::{
+        Router,
+        routing::{get, post},
+    };
+
+    let reply = |body: Value| {
+        (
+            [(header::CONTENT_TYPE, "application/json")],
+            body.to_string(),
+        )
+    };
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let router = Router::new()
+        .route("/v1/models", get(move || async move { reply(json!({ "data": [{ "id": "installed" }] })) }))
+        .route("/v1/chat/completions", post(move |body: axum::body::Bytes| async move {
+            let sent = String::from_utf8(body.to_vec()).unwrap();
+            // The conversation so far goes with each question: the last question in it is the one asked.
+            let case = ask_cases()
+                .into_iter()
+                .filter_map(|case| Some((sent.rfind(case["question"].as_str().unwrap())?, case)))
+                .max_by_key(|(at, _)| *at)
+                .expect("a recorded question")
+                .1;
+            seen.lock().unwrap().push(case["question"].as_str().unwrap().to_string());
+            reply(json!({ "choices": [{ "index": 0, "message": { "role": "assistant", "content": case["replies"][0] }, "finish_reason": "stop" }] }))
+        }));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    (
+        addr,
+        asked,
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
+    )
+}
+
+/// Each recorded action was reviewed and ran exactly once, in the administrator's words.
+#[cfg(unix)]
+fn assert_ran_once_each(audit: &[(String, String, String)]) {
+    for case in ask_cases() {
+        let (action, words) = (
+            case["action"].as_str().unwrap(),
+            case["question"].as_str().unwrap(),
+        );
+        let count = |result: &str| {
+            audit
+                .iter()
+                .filter(|(a, r, w)| a == action && r == result && w == words)
+                .count()
+        };
+        assert!(
+            count("reviewed") >= 1,
+            "{action} was not reviewed: {audit:?}"
+        );
+        // The step-up of an action has its own `ok` line.
+        let step_up = usize::from(action == "node.user.remove");
+        assert_eq!(
+            count("ok"),
+            1 + step_up,
+            "{action} did not run once: {audit:?}"
+        );
+    }
+}
+
+/// #3758: a recorded answer of a served model is reviewed, stepped up and run by the real `ragon-admin` on the
+/// real accounts store, over the routes the page uses. The invitation it makes is redeemed, and the account
+/// it removes can no longer sign in; a step-up for anything but the reviewed request runs nothing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Python with ragon-admin's packages: run by the release check with --ignored"]
+async fn ask_s_recorded_answers_are_stepped_up_and_run_by_ragon_admin_on_the_real_accounts_store() {
+    let node = AskNode::start().await;
+    let (password, wrong) = (
+        node.users["ann"]["password"].as_str().unwrap(),
+        "not-the-password",
+    );
+    let (status, token) = node.sign_in("ann", password).await;
+    assert_eq!(status, 200, "ann signs in");
+    let cases = ask_cases();
+    let ask = async |case: &Value| {
+        let (action, words) = (case["action"].as_str().unwrap(), &case["question"]);
+        let (status, answer) = node
+            .call(
+                &token,
+                "assistant/answers",
+                json!({ "node": ASK_NODE, "page": case["page"], "question": words }),
+                &[],
+            )
+            .await;
+        let proposal = &answer["review"];
+        assert_eq!(
+            (status, proposal["action"].as_str(), &proposal["inputs"]),
+            (200, Some(action), &case["inputs"]),
+            "{answer}"
+        );
+        let request = json!({ "node": ASK_NODE, "action": action, "inputs": proposal["inputs"], "words": words, "review": proposal["id"] });
+        let (status, card) = node.call(&token, "assistant/reviews", request, &[]).await;
+        assert_eq!(status, 200, "{card}");
+        card
+    };
+    let run =
+        async |route: &str, card: &Value, nonce: u32, mut body: Value, proof: Option<&str>| {
+            body["confirmPhrase"] = card["confirm"]["phrase"].clone();
+            let nonce = format!("00000000-0000-4000-8000-{nonce:012}");
+            let mut headers = vec![
+                ("admin-review", card["ticket"].as_str().unwrap()),
+                ("idempotency-key", nonce.as_str()),
+            ];
+            headers.extend(proof.map(|proof| ("admin-step-up", proof)));
+            node.call(&token, &format!("nodes/{ASK_NODE}/{route}"), body, &headers)
+                .await
+        };
+
+    let card = ask(&cases[0]).await;
+    assert_eq!(card["confirm"]["phrase"], "box", "{card}");
+    let (status, made) = run(
+        "accounts:invite",
+        &card,
+        1,
+        cases[0]["inputs"].clone(),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{}", made["error"]);
+    let once = made["once"]
+        .as_object()
+        .or_else(|| made["result"]["once"].as_object())
+        .expect("the invitation, shown once");
+    let code = once
+        .values()
+        .filter_map(Value::as_str)
+        .find(|value| !value.contains('/'))
+        .expect("an invitation code");
+    assert!(node.redeem(code), "the invitation is in the accounts store");
+    let (member, member_password) = ASK_MEMBER;
+    assert_eq!(
+        node.sign_in(member, member_password).await.0,
+        200,
+        "the invited account signs in"
+    );
+
+    let step_up = async |card: &Value, action: &str, inputs: Value, typed: &str| {
+        let body = json!({ "action": action, "node": ASK_NODE, "inputsHash": auth::sha256_hex(&inputs.to_string()), "password": typed });
+        node.call(
+            &token,
+            "session/step-ups",
+            body,
+            &[("admin-review", card["ticket"].as_str().unwrap())],
+        )
+        .await
+    };
+    let action = "node.user.remove";
+    let inputs = cases[1]["inputs"].clone();
+    let mut body = inputs.clone();
+    body["confirm"] = json!({ "action": action, "nodeId": ASK_NODE, "target": member });
+    let card = ask(&cases[1]).await;
+    assert_eq!(
+        (card["confirm"]["phrase"].as_str(), card["stepUp"].as_bool()),
+        (Some(member), Some(true)),
+        "{card}"
+    );
+    let (status, answer) = run("accounts:remove", &card, 2, body.clone(), None).await;
+    assert_eq!(
+        (status, answer["error"]["code"].as_str()),
+        (428, Some("step_up_required")),
+        "{answer}"
+    );
+    let (status, answer) = step_up(&card, action, inputs.clone(), wrong).await;
+    assert_eq!(
+        (status, answer["token"].as_str()),
+        (403, None),
+        "a wrong password mints nothing: {answer}"
+    );
+    let elsewhere = [
+        ("other inputs", action, json!({ "name": "dan" })),
+        ("another action", "node.user.purge", inputs.clone()),
+    ];
+    for (nonce, (what, minted_for, hashed)) in (3..).zip(elsewhere) {
+        let (status, minted) = step_up(&card, minted_for, hashed, password).await;
+        assert_eq!(status, 200, "a step-up for {what}: {}", minted["error"]);
+        let (status, answer) = run(
+            "accounts:remove",
+            &card,
+            nonce,
+            body.clone(),
+            minted["token"].as_str(),
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "a step-up for {what} ran the removal: {answer}"
+        );
+    }
+    assert_eq!(
+        node.sign_in(member, member_password).await.0,
+        200,
+        "nothing refused removed the account"
+    );
+    let before = node
+        .audit()
+        .iter()
+        .filter(|(a, r, _)| a == action && r == "ok")
+        .count();
+    let (status, minted) = step_up(&card, action, inputs.clone(), password).await;
+    assert_eq!(status, 200, "{}", minted["error"]);
+    let (status, answer) = run(
+        "accounts:remove",
+        &card,
+        5,
+        body.clone(),
+        minted["token"].as_str(),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_ne!(
+        node.sign_in(member, member_password).await.0,
+        200,
+        "the removed account no longer signs in"
+    );
+    let ran = node
+        .audit()
+        .iter()
+        .filter(|(a, r, _)| a == action && r == "ok")
+        .count();
+    assert_eq!(
+        ran,
+        before + 2,
+        "one step-up and one run: {:?}",
+        node.audit()
+    );
+
+    // The spent token opens nothing for a second review of the same change.
+    let card = ask(&cases[1]).await;
+    let (status, answer) = run("accounts:remove", &card, 6, body, minted["token"].as_str()).await;
+    assert_eq!(status, 403, "a spent step-up ran: {answer}");
+    let asked = node.asked.lock().unwrap().clone();
+    assert!(
+        cases
+            .iter()
+            .all(|case| asked.iter().any(|words| *words == case["question"])),
+        "the model was asked: {asked:?}"
+    );
+}
+
+/// #3759: the same road from Admin's page in Chromium. The driver builds the page from this checkout with
+/// `ASK_ACTIONS_IN_APP` on (what ships has it off) and loads it on the live server's own address; every
+/// request the page makes reaches that server. The driver only clicks and types.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Chromium, playwright and desktop/ui's packages: run by the release check with --ignored"]
+async fn admin_s_page_asks_reviews_confirms_and_runs_on_the_real_server_and_ragon_admin() {
+    assert!(
+        ragon_web_server::assets::ui_asset("index.html").is_some(),
+        "RAGON_WEB_UI_DIST must embed desktop/ui/dist so the server serves the page to a signed-in browser"
+    );
+    let modules = env("RAGON_BROWSER_E2E_MODULES")
+        .expect("RAGON_BROWSER_E2E_MODULES names a folder with node_modules/playwright");
+    let mut node = AskNode::start().await;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(
+        node.served.clone(),
+        vec![node.listener.take().unwrap()],
+        async move {
+            let _ = stopped.await;
+        },
+    ));
+    let driver_cfg = json!({
+        "url": format!("http://127.0.0.1:{}", node.served.config.port),
+        "root": repo_root(),
+        "modules": modules,
+        "scratch": node.scratch.path().join("page"),
+        "admin": node.users["ann"],
+        "cases": ask_cases(),
+    });
+    let (home, audit_file, accounts_port) = (
+        node.scratch.path().join("home"),
+        node.scratch.path().join("admin-audit.jsonl"),
+        node.accounts_port,
+    );
+    let runtime = tokio::runtime::Handle::current();
+    let (sends, status) = tokio::task::spawn_blocking(move || {
+        let mut child =
+            Command::new(env("RAGON_BROWSER_E2E_NODE").unwrap_or_else(|| "node".to_string()))
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ask_page_road.mjs"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .expect("node runs the Ask page driver");
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{driver_cfg}").unwrap();
+        let mut sends = Value::Null;
+        for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+            let Ok(seen) = serde_json::from_str::<Value>(&line.unwrap()) else {
+                continue;
+            };
+            if let Some(sent) = seen.get("sends") {
+                sends = sent.clone();
+                continue;
+            }
+            let member = || {
+                runtime
+                    .block_on(password_grant(accounts_port, ASK_MEMBER.0, ASK_MEMBER.1))
+                    .0
+                    == 200
+            };
+            let value = match seen["probe"].as_str() {
+                Some("redeem") => {
+                    json!(redeem_member(&home, seen["code"].as_str().unwrap()) && member())
+                }
+                Some("member") => json!(member()),
+                Some("ran") => json!(
+                    ask_audit(&audit_file)
+                        .iter()
+                        .filter(|(_, result, _)| result == "ok")
+                        .count()
+                ),
+                other => panic!("the Ask page driver asked for an unknown probe {other:?}"),
+            };
+            writeln!(stdin, "{}", json!({ "value": value })).unwrap();
+        }
+        (sends, child.wait().expect("wait for the Ask page driver"))
+    })
+    .await
+    .unwrap();
+    let _ = stop.send(());
+    let _ = serving.await;
+
+    assert!(
+        status.success(),
+        "the Ask page driver exited with {status}; what Ask did: {:?}",
+        node.audit()
+    );
+    assert_eq!(
+        sends,
+        json!([
+            "assistant/answers",
+            "assistant/reviews",
+            format!("nodes/{ASK_NODE}/accounts:invite"),
+            "assistant/answers",
+            "assistant/reviews",
+            "session/step-ups",
+            format!("nodes/{ASK_NODE}/accounts:remove"),
+        ]),
+        "what the page sent"
+    );
+    assert_ran_once_each(&node.audit());
+    assert_ne!(
+        node.sign_in(ASK_MEMBER.0, ASK_MEMBER.1).await.0,
+        200,
+        "the removed account no longer signs in"
+    );
+}
