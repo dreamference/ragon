@@ -2,9 +2,12 @@
 
 import json
 import subprocess
+import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from rich.console import Console
 
 from dreamference.cli import dreamference_cli_controller as mod
@@ -110,6 +113,20 @@ def test_a_pool_leak_sglang_reported_is_shown_with_its_numbers():
         ran = SimpleNamespace(stdout="", stderr="[2026-12-24 08:25:47] " + log)
         with patch("subprocess.run", return_value=ran):
             assert Ctl._read_kv_pool_facts("c", None) == {"KV Pool Leak": row}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The stand-in docker is a shell script.")
+def test_a_hung_docker_daemon_counts_as_no_docker(tmp_path, monkeypatch):
+    """#2769: `docker ps` against a hung daemon never returns; the check gives up and says no."""
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    docker = tmp_path / "docker"
+    docker.write_text("#!/bin/sh\nexec /bin/sleep 40\n", encoding="utf-8")
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    began = time.monotonic()
+    assert VLLMServerManager().is_docker_available() is False
+    assert time.monotonic() - began < 30
 
 
 def _drift(running, expected):
