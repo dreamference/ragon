@@ -172,6 +172,8 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await click(host.querySelector('button[aria-label="New permanent worktree"]'));
     await until(() => grown().length === 1, "the permanent worktree is made");
     const [permanent] = grown();
+    // The folder is on disk a moment before the page has switched to it, and a chat works where the page is.
+    await until(() => host.querySelector(`.project.permanent button[title="${permanent}"]`), "the page has the permanent worktree");
     expect(fs.readFileSync(path.join(permanent, "a.txt"), "utf8")).toBe("alpha\n");
     expect(run(repo, "worktree", "list", "--porcelain")).toContain(permanent);
     // The oldest checkout on disk: the clean-up would take it first if it did not know it is permanent.
