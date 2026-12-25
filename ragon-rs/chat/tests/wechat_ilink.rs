@@ -1598,3 +1598,92 @@ async fn an_answer_from_an_earlier_pairing_or_setup_is_not_delivered() {
         }
     }
 }
+
+// ------------------------------------------------------------------ pairing and the primary (#2414)
+
+/// A primary's redeem route that answers `status` (200 redeems, 400 is the gate's `invalid_code`),
+/// the number of redeems it got, and its address.
+async fn redeem_primary() -> (String, Arc<std::sync::atomic::AtomicU16>, Arc<std::sync::atomic::AtomicU32>) {
+    use std::sync::atomic::Ordering;
+    let (status, hits) = (Arc::new(std::sync::atomic::AtomicU16::new(200)), Arc::new(std::sync::atomic::AtomicU32::new(0)));
+    let app = Router::new().route("/ragon/v1/bindings/redeem", axum::routing::post({
+        let (status, hits) = (status.clone(), hits.clone());
+        move || async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            let status = StatusCode::from_u16(status.load(Ordering::SeqCst)).unwrap();
+            let body = match status.as_u16() {
+                200 => json!({ "username": "ada", "key": "sk-ragon-1" }),
+                400 => json!({ "error": { "message": "That code is not valid.", "type": "invalid_request_error", "param": null, "code": "invalid_code" } }),
+                _ => json!({ "error": { "message": "No.", "type": "invalid_request_error", "param": null, "code": "forbidden" } }),
+            };
+            (status, axum::Json(body))
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let gate = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    (gate, status, hits)
+}
+
+/// The real poller of an unpaired binder on a node with accounts: its iLink stand-in, chat folder
+/// (inside its own home, which holds the service key) and poller.
+async fn unpaired_poller(tag: &str) -> (Stand, std::path::PathBuf, Poller) {
+    let stand = Stand::default();
+    let root = serve(&stand).await;
+    let home = scratch(tag);
+    let settings = home.join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("service-key"), "test-key").unwrap();
+    let dir = home.join(".ragon/chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    config(&root).save(&dir).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let poller = Poller::new(IlinkApi::new(&root, TOKEN), &config(&root), dir.clone(), tx, Arc::default()).with_accounts(true);
+    (stand, dir, poller)
+}
+
+/// The binder sends `count` well-formed codes, one poll round each.
+async fn send_codes(stand: &Stand, poller: &mut Poller, first: u64, count: u64) {
+    for id in first..first + count {
+        stand.queue_updates(batch(&format!("c{id}"), vec![msg(id, USER, "ABC234", &format!("ctx-{id}"))]));
+        poller.step().await;
+    }
+}
+
+fn paired(dir: &std::path::Path) -> bool {
+    !Bindings::load(dir).identities("wechat").is_empty()
+}
+
+#[tokio::test]
+async fn an_unreachable_primary_does_not_lock_wechat_pairing() {
+    let (stand, dir, mut poller) = unpaired_poller("unreachable").await;
+    // A port nothing listens on.
+    let dead = {
+        let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        format!("http://{}", socket.local_addr().unwrap())
+    };
+    ragon_chat::bindings::write_primary(&dir, &dead, "node", None).unwrap();
+    send_codes(&stand, &mut poller, 1, 10).await;
+    let replies = stand.sent_texts();
+    let (gate, _status, hits) = redeem_primary().await;
+    ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+    send_codes(&stand, &mut poller, 11, 1).await;
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "the code after ten outages reaches the primary");
+    assert!(paired(&dir), "and pairs");
+    assert_eq!(replies.len(), 10, "each try is answered: {replies:?}");
+    assert!(replies.iter().all(|r| r.contains("accounts server")), "the reply says what is wrong: {replies:?}");
+}
+
+#[tokio::test]
+async fn ten_wrong_codes_still_lock_wechat_pairing() {
+    use std::sync::atomic::Ordering;
+    let (stand, dir, mut poller) = unpaired_poller("wrong-codes").await;
+    let (gate, status, hits) = redeem_primary().await;
+    ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+    status.store(400, Ordering::SeqCst);
+    send_codes(&stand, &mut poller, 1, 10).await;
+    status.store(200, Ordering::SeqCst);
+    send_codes(&stand, &mut poller, 11, 1).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 10, "the eleventh code is not tried");
+    assert!(!paired(&dir));
+}
