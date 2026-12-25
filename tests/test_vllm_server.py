@@ -1,13 +1,14 @@
 import contextlib
 import signal
 import subprocess
-import threading
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import requests
+from psi_threads import current
 
 from dreamference.vllm_server import VLLMServerManager, VLLMStartupMonitor
 from dreamference.vllm_server.vllm_server_manager import DEFAULT_VLLM_IMAGE
@@ -1117,7 +1118,7 @@ def test_watchdog_stops_retrying_cgroup_resolution(monkeypatch):
     fake_run = psi_watchdog.subprocess.run
 
     def _run_recording_ours(cmd, **kw):
-        if threading.current_thread() is wd._thread:
+        if current() is wd._thread:
             ours.append(cmd)
         return fake_run(cmd, **kw)
 
@@ -1185,14 +1186,23 @@ def test_watchdog_trip_deadline_fits_inside_the_freeze_window(monkeypatch):
     assert 10.0 + psi_watchdog.PSI_TRIP_DURATION_S + psi_watchdog.PSI_SAMPLE_INTERVAL_S <= 20.0
 
 
-def test_watchdog_thread_does_not_keep_the_process_alive(monkeypatch):
+def test_watchdog_thread_does_not_keep_the_process_alive():
     # A watchdog nobody stopped must not hang the launcher's exit.
-    wd, _ = _watchdog_with_readings(monkeypatch, [])
-    assert wd.start() is True
-    try:
-        assert wd._thread.daemon is True
-    finally:
-        wd.stop()
+    launcher = (
+        "from dreamference.vllm_server import psi_watchdog\n"
+        "psi_watchdog.read_memory_pressure_full = lambda: (0.0, 0.0)\n"
+        "guard = psi_watchdog.MemoryPressureWatchdog('test-container')\n"
+        "guard._ensure_cgroup_resolved = lambda: None\n"
+        "assert guard.start() and guard._thread.is_alive()\n"
+    )
+    ended = subprocess.run(
+        [sys.executable, "-c", launcher],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        cwd=Path(__file__).parents[1],
+    )
+    assert (ended.returncode, ended.stderr) == (0, "")
 
 
 def test_watchdog_declines_to_start_without_psi(monkeypatch):

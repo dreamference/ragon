@@ -23,9 +23,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from psi_threads import current_name, running
 
 from dreamference.vllm_server import psi_guard_unit, psi_watchdog
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
+from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
 NOTHING = {"journal": 0, "file": 0, "inbox": 0}
 ONCE = {"journal": 1, "file": 1, "inbox": 1}
@@ -127,13 +129,13 @@ class Host:
         self.guard._stop.set()
         self.guard._thread.join(timeout=10)  # First: until it ends it may add report threads.
         for thread in (self.guard._thread, *self.guard._report_threads.values()):
-            if thread is None or thread.ident is None:
-                continue  # Never started.
+            if thread is None:
+                continue
             thread.join(timeout=10)
             assert not thread.is_alive()
 
     def _read_pressure(self):
-        if threading.current_thread().name == "psi-watchdog":
+        if current_name() == "psi-watchdog":
             self.sampling.set()
         return (0.0, 27.0) if self.pressure.is_set() else (0.0, 0.0)
 
@@ -192,19 +194,19 @@ def _within(seconds, check):
 
 
 def _waiting_reports():
-    return [thread for thread in threading.enumerate() if thread.name == "psi-report"]
+    return [thread for thread in running() if thread.name == "psi-report"]
 
 
 def _limit_threads(monkeypatch, refuse):
     """Lets Thread.start() raise, as it does without room for a stack, where `refuse` says so."""
-    start = threading.Thread.start
+    start = UnwaitedThread.start
 
     def limited(thread):
         if refuse(thread):
             raise RuntimeError("can't start new thread")
         start(thread)
 
-    monkeypatch.setattr(threading.Thread, "start", limited)
+    monkeypatch.setattr(UnwaitedThread, "start", limited)
 
 
 # Start
@@ -277,20 +279,20 @@ def test_the_last_free_thread_goes_to_the_sampler(tmp_path):
 
 
 def test_the_sampler_hands_out_every_report_thread_before_its_first_sample(monkeypatch, host):
-    start, handed_out, at_first_sample = threading.Thread.start, [], []
+    start, handed_out, at_first_sample = UnwaitedThread.start, [], []
     read = psi_watchdog.read_memory_pressure_full
 
     def noted(thread):
         if thread.name == "psi-report":
-            handed_out.append(threading.current_thread().name)
+            handed_out.append(current_name())
         start(thread)
 
     def sample():
-        if threading.current_thread().name == "psi-watchdog":
+        if current_name() == "psi-watchdog":
             at_first_sample.append(len(handed_out))
         return read()
 
-    monkeypatch.setattr(threading.Thread, "start", noted)
+    monkeypatch.setattr(UnwaitedThread, "start", noted)
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", sample)
     host.pressure.set()
     assert host.guard.start()
@@ -306,14 +308,14 @@ def test_the_sampler_hands_out_every_report_thread_before_its_first_sample(monke
 @pytest.mark.parametrize("error", [OSError, ValueError, MemoryError])
 @pytest.mark.parametrize("host", ["direct", "fallback"], indirect=True)
 def test_no_error_from_a_report_thread_costs_the_kill_or_a_report(monkeypatch, host, error):
-    start = threading.Thread.start
+    start = UnwaitedThread.start
 
     def broken(thread):
         if thread.name == "psi-report":
             raise error("stand-in")
         start(thread)
 
-    monkeypatch.setattr(threading.Thread, "start", broken)
+    monkeypatch.setattr(UnwaitedThread, "start", broken)
     host.trip()
     host.guard._thread.join(timeout=10)
 
@@ -327,7 +329,7 @@ def _fail_once(monkeypatch, owner, name, error=MemoryError, after=False):
     real, failed = getattr(owner, name), []
 
     def once(*args, **kwargs):
-        if failed or threading.current_thread().name != "psi-watchdog":
+        if failed or current_name() != "psi-watchdog":
             return real(*args, **kwargs)
         failed.append(name)
         if after:
@@ -407,8 +409,8 @@ def test_an_error_out_of_the_wait_between_samples_does_not_end_the_sampler(monke
 
 @pytest.mark.parametrize("host", ["direct", "fallback"], indirect=True)
 def test_a_report_thread_that_runs_despite_an_error_gets_no_second(monkeypatch, host):
-    # Thread.start() waits for the new thread, and that wait can run out of memory.
-    start, ran = threading.Thread.start, []
+    # Memory can run out between the new thread's start and the return from start().
+    start, ran = UnwaitedThread.start, []
 
     def runs_and_raises(thread):
         name = thread.name == "psi-report" and thread._args[0]  # Gone when the thread has ended.
@@ -418,7 +420,7 @@ def test_a_report_thread_that_runs_despite_an_error_gets_no_second(monkeypatch, 
             if len(ran) == 1:
                 raise MemoryError
 
-    monkeypatch.setattr(threading.Thread, "start", runs_and_raises)
+    monkeypatch.setattr(UnwaitedThread, "start", runs_and_raises)
     host.trip()
     host.guard._thread.join(timeout=10)
 
@@ -490,7 +492,7 @@ def _ask(guard, asked_by):
 @pytest.mark.parametrize("rule", [(0.0, 27.0), (75.0, 0.0)], ids=["avg60", "avg10"])
 def test_a_stop_while_the_pressure_is_read_prevents_the_kill(monkeypatch, host, asked_by, rule):
     def read():
-        if threading.current_thread().name == "psi-watchdog":
+        if current_name() == "psi-watchdog":
             _ask(host.guard, asked_by)
         return rule
 
@@ -605,7 +607,7 @@ def test_a_second_stop_does_not_wait_for_a_trip_that_cannot_come(monkeypatch, ho
 
 def test_a_sampler_that_runs_although_its_start_failed_kills_nothing(monkeypatch, host):
     # The caller was told that nobody watches, and it may never call stop().
-    start, go = threading.Thread.start, threading.Event()
+    start, go = UnwaitedThread.start, threading.Event()
     run = host.guard._run
     monkeypatch.setattr(host.guard, "_run", lambda: go.wait(10) and run())
 
@@ -614,7 +616,7 @@ def test_a_sampler_that_runs_although_its_start_failed_kills_nothing(monkeypatch
         if thread.name == "psi-watchdog":
             raise MemoryError
 
-    monkeypatch.setattr(threading.Thread, "start", runs_and_raises)
+    monkeypatch.setattr(UnwaitedThread, "start", runs_and_raises)
     host.pressure.set()
     with pytest.raises(MemoryError):
         host.guard.start()
@@ -743,14 +745,14 @@ def test_the_guard_stopped_without_a_trip_ends_every_thread(monkeypatch, host):
     start = host.guard.start
     # The first sample may trip, so a stop must find its handler from then on.
     monkeypatch.setattr(host.guard, "start", lambda: signal.SIGTERM in handlers and start())
-    before = set(threading.enumerate())
+    before = running()
     stopper = threading.Timer(0.2, lambda: handlers[signal.SIGTERM]())
     stopper.start()
 
     assert psi_watchdog.main(["model"]) == 0
 
     stopper.join()
-    assert _within(5, lambda: set(threading.enumerate()) <= before)
+    assert _within(5, lambda: running() <= before)
     assert host.actions == [] and host.record() == NOTHING
 
 
@@ -1121,9 +1123,9 @@ def test_room_for_threads_is_used_as_soon_as_the_fallback_runs(monkeypatch, host
 
 @pytest.mark.parametrize("host", ["direct", "fallback"], indirect=True)
 def test_a_retried_report_thread_that_hangs_as_it_starts_holds_up_no_kill(monkeypatch, host):
-    # Thread.start() waits until the new thread runs, which a stalled host may never let it. Before
+    # Making a thread takes memory for its stack, which a stalled host may never find. Before
     # the first sample that would hold the sampler itself; from the trip on it holds up no kill.
-    start = threading.Thread.start
+    start = UnwaitedThread.start
     starting = threading.Event()
 
     def hang(thread):
@@ -1135,7 +1137,7 @@ def test_a_retried_report_thread_that_hangs_as_it_starts_holds_up_no_kill(monkey
         host.release.wait(30)
         raise RuntimeError("can't start new thread")
 
-    monkeypatch.setattr(threading.Thread, "start", hang)
+    monkeypatch.setattr(UnwaitedThread, "start", hang)
     host.trip()
     assert starting.wait(SOON_S)
     assert host.did() == (["signal"] * 2 if host.guard._direct_kill_ok else ["api kill", "kill"])
@@ -1732,9 +1734,10 @@ LAUNCH_PROCESS = """
 import sys, threading
 from pathlib import Path
 from dreamference.vllm_server import psi_watchdog
+from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
 home, room, target = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
-start, started = threading.Thread.start, []
+start, started = UnwaitedThread.start, []
 one, second = threading.Lock(), threading.Event()
 
 def limited(thread):
@@ -1751,7 +1754,7 @@ def limited(thread):
     elif number == 2:
         second.set()
 
-threading.Thread.start = limited
+UnwaitedThread.start = limited
 psi_watchdog.REPORT_HOLD_S, psi_watchdog.STOP_WAIT_S = 0.5, 2.0
 psi_watchdog.read_memory_pressure_full = lambda: (0.0, 27.0 * (home / "trip").exists())
 guard_class = psi_watchdog.MemoryPressureWatchdog
