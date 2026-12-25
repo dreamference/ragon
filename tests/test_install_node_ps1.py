@@ -226,6 +226,12 @@ def test_uninstall_removes_the_job_service_also_after_the_supervisors_own_uninst
     assert '@("delete", "$NodeServiceName-jobs")' in removal
 
 
+def test_uninstall_stops_the_advisors_stage_before_it_removes_its_program() -> None:
+    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
+    stop = body.index('@("stop", "RagonAdvisor")')
+    assert stop < body.index('@("server", "uninstall"')
+
+
 def test_uninstall_takes_update_rollback_back_before_it_changes_anything() -> None:
     """Its program folder is closed to every writer, so a removal would end halfway (tracker #1254)."""
     body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
