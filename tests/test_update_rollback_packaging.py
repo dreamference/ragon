@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 RESCUE = "ragon-rescue"
 CLIENT = ["ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", "ragon-code"]
+# Each Windows build makes these three beside `ragon`, and no Windows client goes out without them.
+WINDOWS_PROGRAMS = [RESCUE, "ragon-primary-watchdog", "ragon-telemetry-export"]
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
 
 
@@ -115,10 +117,13 @@ def test_a_mac_or_linux_client_is_not_packaged_without_it(tmp_path, target):
     assert archive in (tmp_path / "out" / f"ragon-{target}.sha256sums").read_text()
 
 
-def test_a_windows_client_is_not_packaged_without_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing", WINDOWS_PROGRAMS)
+def test_a_windows_client_is_not_packaged_without_it(tmp_path, monkeypatch, missing):
+    """Bug #2605: a build without the telemetry exporter was packaged and passed."""
     package = _module(ROOT / ".github" / "scripts" / "package_ragon.py")
     target = "x86_64-pc-windows-msvc"
-    folder = _bin(tmp_path, CLIENT, ".exe")
+    others = [name for name in WINDOWS_PROGRAMS if name != missing]
+    folder = _bin(tmp_path, CLIENT + others, ".exe")
     monkeypatch.setattr(package, "IS_WINDOWS", True)
     monkeypatch.setattr(package, "EXE_SUFFIX", ".exe")
     builder = package.CodexBrandedBuilder
@@ -126,11 +131,11 @@ def test_a_windows_client_is_not_packaged_without_it(tmp_path, monkeypatch):
     ragon = str(Path(folder) / "ragon.exe")
     monkeypatch.setattr(builder, "executable_path", classmethod(lambda cls: ragon))
     monkeypatch.setattr(sys, "argv", ["package_ragon.py", str(tmp_path / "out")])
-    with pytest.raises(SystemExit, match=RESCUE):
+    with pytest.raises(SystemExit, match=missing):
         package.main()
-    _bin(tmp_path, [RESCUE, "ragon-primary-watchdog"], ".exe")
+    _bin(tmp_path, [missing], ".exe")
     package.main()
-    assert f"{RESCUE}-{target}.gz" in (tmp_path / "out" / f"ragon-{target}.sha256sums").read_text()
+    assert f"{missing}-{target}.gz" in (tmp_path / "out" / f"ragon-{target}.sha256sums").read_text()
 
 
 def test_the_mac_program_is_signed_and_notarised_and_the_release_stops_without_it():
