@@ -459,6 +459,7 @@
 /tests/test_firefox_extension_idle.py             @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/src/approval_review.rs                @dreamference/agent
+/ragon-rs/tests/code_index_session.rs             @dreamference/code-index
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /ragon-rs/tests/node_update_command_host.rs      @dreamference/nodes
 /ragon-rs/tests/mac_node_update_daemon.rs        @dreamference/release
