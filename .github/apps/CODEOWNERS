@@ -563,6 +563,9 @@
 /desktop/ui/src/admin/AdminPassword.test.tsx      @dreamference/desktop
 /desktop/ui/src/titletips.ts                     @dreamference/desktop
 /desktop/ui/src/titletips.test.ts                @dreamference/desktop
+/desktop/ui/src/ReviewPaneGit.test.tsx          @dreamference/desktop
+/desktop/ui/src/prsbuttons.test.ts               @dreamference/desktop
+/desktop/ui/src/ReviewPaneStage.test.tsx        @dreamference/desktop
 /desktop/ui/src/ReviewPane.test.tsx             @dreamference/desktop
 /desktop/ui/src/adminPrompt.window.test.tsx       @dreamference/desktop
 /desktop/ui/src/admin/restRequest.ts             @dreamference/desktop
