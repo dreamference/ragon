@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import types
@@ -769,52 +770,123 @@ def test_removing_a_pairing_on_windows_takes_the_bridges_lock(
         assert locked == ["lock:untouched", "unlock:written"]
 
 
-def _refuse_node_dir(monkeypatch: pytest.MonkeyPatch, node: Path) -> None:
-    """Make everything inside `node` answer "access denied", as a node's folder does to a plain user."""
-    real_stat = Path.stat
-
-    def stat(self: Path, *args: Any, **kwargs: Any) -> os.stat_result:
-        if node in self.parents:
-            raise PermissionError(13, "Access is denied", str(self))
-        return real_stat(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "stat", stat)
+NODE_TOKEN = "123456:SYNTHETIC-node-3479"
 
 
-@pytest.fixture(params=["explicit", "windows-default"])
-def refused_node(
-    request: pytest.FixtureRequest,
-    chat_home: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> Path:
-    """A supervised node whose folder this account may not look into (bug #3479)."""
-    del chat_home
-    node = tmp_path / "Ragon"
-    node.mkdir()
-    if request.param == "explicit":
-        monkeypatch.setenv("RAGON_NODE_DIR", str(node))
-    else:
-        monkeypatch.setattr(sys, "platform", "win32")
-        monkeypatch.setenv("PROGRAMDATA", str(tmp_path))
-        monkeypatch.delenv("CODEX_HOME")
-    monkeypatch.setattr("dreamference.audit.egress_audit.shutil.which", lambda _name: None)
-    _refuse_node_dir(monkeypatch, node)
+def _installed_node(node: Path) -> Path:
+    """A node's folder as the supervisor and `chat.telegram.setup` leave it, its bridge running."""
+    for folder in ("node", "secrets", "bridge-telegram/secrets"):
+        (node / folder).mkdir(parents=True)
+    (node / "node-id").write_text("node-fixture\n", encoding="utf-8")
+    (node / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": True}]), encoding="utf-8"
+    )
+    for secrets in ("secrets", "bridge-telegram/secrets"):
+        (node / secrets / "telegram-bot-token").write_text(f"{NODE_TOKEN}\n", encoding="utf-8")
+    (node / "bridge-telegram" / "telegram.json").write_text('{"users": [5]}', encoding="utf-8")
+    (node / "bridge-telegram" / "bindings.json").write_text(
+        '{"bindings": {"telegram:5": "u"}}', encoding="utf-8"
+    )
     return node
 
 
-def test_egress_audit_says_it_could_not_read_the_node(refused_node: Path) -> None:
+@pytest.fixture
+def close_access() -> Any:
+    """Take every right away from a real file or folder, and give it back afterwards."""
+    if not hasattr(os, "geteuid") or os.geteuid() == 0:
+        pytest.skip("a mode refuses nothing here")
+    closed: list[tuple[Path, int]] = []
+
+    def close(path: Path, mode: int = 0) -> None:
+        closed.append((path, path.stat().st_mode))
+        path.chmod(mode)
+
+    try:
+        yield close
+    finally:
+        for path, mode in reversed(closed):
+            path.chmod(mode)
+
+
+@pytest.fixture
+def node(chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An installed node named by `RAGON_NODE_DIR`, on a machine without systemd."""
+    del chat_home
+    folder = _installed_node(tmp_path / "Ragon")
+    monkeypatch.setenv("RAGON_NODE_DIR", str(folder))
+    monkeypatch.setattr("dreamference.audit.egress_audit.shutil.which", lambda _name: None)
+    return folder
+
+
+def _clean_audit(monkeypatch: pytest.MonkeyPatch) -> tuple[int, str]:
+    """`EgressAudit.run` with its own judge and report, over a session that stayed at home."""
     from dreamference.audit.egress_audit import EgressAudit
+    from dreamference.audit.strace_parser import StraceParser
 
-    [line] = [line for line in EgressAudit.declared_exceptions() if str(refused_node) in line]
-    assert "administrator" in line
-    assert EgressAudit.unreadable_node_line() == line
+    trace = StraceParser.parse(
+        "7 connect(3, {sa_family=AF_INET, sin_port=htons(8000), "
+        'sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n'
+        '7 execve("/bin/true", ["true"], 0x0 /* 1 var */) = 0\n'
+    )
+    said: list[str] = []
+    monkeypatch.setattr(
+        "dreamference.audit.egress_audit.shutil.which",
+        lambda name: name if name == "strace" else None,
+    )
+    monkeypatch.setattr("dreamference.audit.egress_audit._say", said.append)
+    monkeypatch.setattr(EgressAudit, "trace_session", lambda *a, **k: (trace, True, None))
+    code = EgressAudit.run(ragon_bin="ragon", vllm_host="http://127.0.0.1:8000")
+    return code, "\n".join(said)
 
 
-def test_admin_chat_actions_say_an_unreadable_node_needs_an_administrator(
-    refused_node: Path,
+def test_the_audit_of_a_readable_node_names_its_bridge_and_passes(
+    node: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    del refused_node
+    del node
+    code, said = _clean_audit(monkeypatch)
+    assert code == 0, said
+    assert "bridge-telegram" in said and "Not checked" not in said
+
+
+@pytest.mark.parametrize(
+    "closed",
+    [
+        ".",
+        "node",
+        "secrets",
+        "bridge-telegram",
+        "bridge-telegram/secrets",
+        "node/sidecars-state.json",
+        "secrets/telegram-bot-token",
+    ],
+)
+def test_an_audit_that_could_not_read_the_node_does_not_come_out_clean(
+    node: Path, close_access: Any, monkeypatch: pytest.MonkeyPatch, closed: str
+) -> None:
+    close_access(node / closed)
+    code, said = _clean_audit(monkeypatch)
+    assert code == 2, said
+    assert "trace failed" in said
+    assert "Declared exception: Not checked" in said and str(node) in said
+    assert "needs the model server" not in said
+
+
+@pytest.mark.parametrize(
+    "closed",
+    [
+        ".",
+        "secrets",
+        "bridge-telegram",
+        "bridge-telegram/secrets",
+        "bridge-telegram/bindings.json",
+        "bridge-telegram/telegram.json",
+        "secrets/telegram-bot-token",
+    ],
+)
+def test_admin_chat_actions_say_a_refused_node_needs_an_administrator(
+    node: Path, close_access: Any, closed: str
+) -> None:
+    close_access(node / closed)
     for action, inputs in (
         (AdminChatActions.chat_telegram_setup, {"botToken": "1:x"}),
         (AdminChatActions.chat_telegram_off, {}),
@@ -822,40 +894,45 @@ def test_admin_chat_actions_say_an_unreadable_node_needs_an_administrator(
         (AdminChatActions.chat_telegram_remove, {"id": "5"}),
     ):
         answer = action(inputs)
-        assert answer["ok"] is False and "administrator" in answer["summary"]
+        assert answer["ok"] is False and "administrator" in answer["summary"], answer
+        assert answer.get("refused") != "busy"
     status = AdminChatActions.chat_status({})
     assert status["ok"] is True and "administrator" in status["summary"]
     assert status["fields"]["items"][0]["needsAdministrator"] is True
     assert AdminChatActions.telegram_user_ids() == []
 
 
-def test_an_unreadable_default_node_folder_is_reported_under_an_explicit_codex_home(
-    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_admin_chat_status_does_not_mind_a_folder_it_does_not_read(
+    node: Path, close_access: Any
 ) -> None:
-    from dreamference.audit.egress_audit import EgressAudit
+    close_access(node / "node")
+    status = AdminChatActions.chat_status({})
+    assert status["fields"]["items"][0]["configured"] is True
+    assert "administrator" not in status["summary"]
 
+
+def test_admin_setup_says_a_node_it_may_not_write_needs_an_administrator(
+    node: Path, close_access: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutil.rmtree(node / "secrets")
+    close_access(node, 0o555)
+    monkeypatch.setattr(AdminChatActions, "TELEGRAM_GET_ME", lambda _root, _token: {"id": 9})
+    answer = AdminChatActions.chat_telegram_setup({"botToken": "123456:ABCDEF-test-token"})
+    assert answer["ok"] is False and "administrator" in answer["summary"]
+
+
+@pytest.mark.parametrize("closed", [".", "secrets"])
+def test_a_refused_default_node_folder_is_reported_under_an_explicit_codex_home(
+    chat_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    close_access: Any,
+    closed: str,
+) -> None:
     del chat_home  # it sets CODEX_HOME, as `ragon` does for every command it runs
-    (tmp_path / "Ragon").mkdir()
+    node = _installed_node(tmp_path / "Ragon")
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("PROGRAMDATA", str(tmp_path))
-    monkeypatch.setattr("dreamference.audit.egress_audit.shutil.which", lambda _name: None)
-    _refuse_node_dir(monkeypatch, tmp_path / "Ragon")
-    assert any(str(tmp_path / "Ragon") in line for line in EgressAudit.declared_exceptions())
-
-
-def test_an_audit_that_could_not_read_the_node_does_not_come_out_clean(
-    refused_node: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from dreamference.audit.egress_audit import EgressAudit
-    from dreamference.audit.egress_verdict import PASS, EgressVerdict
-
-    said: list[str] = []
-    monkeypatch.setattr("dreamference.audit.egress_audit.shutil.which", lambda name: name)
-    monkeypatch.setattr("dreamference.audit.egress_audit._say", said.append)
-    monkeypatch.setattr(EgressAudit, "trace_session", lambda *a, **k: (None, True, None))
-    monkeypatch.setattr(EgressAudit, "judge", lambda *a, **k: EgressVerdict(PASS))
-    monkeypatch.setattr(EgressAudit, "render", lambda _trace, verdict, *a: list(verdict.problems))
-    monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
-    assert EgressAudit.run(ragon_bin="ragon", vllm_host="http://127.0.0.1:8000") == 2
-    assert any(str(refused_node) in line for line in said)
-    assert not any("needs the model server" in line for line in said)
+    close_access(node / closed)
+    code, said = _clean_audit(monkeypatch)
+    assert code == 2 and "Declared exception: Not checked" in said and str(node) in said

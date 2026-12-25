@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import shutil
@@ -62,10 +63,32 @@ WINDOWS_PREFIX: Final[str] = "win"
 DEFAULT_PROGRAM_DATA: Final[str] = r"C:\ProgramData"
 RAGON_NODE_SUBDIR: Final[str] = "Ragon"
 NODE_ID_FILE: Final[str] = "node-id"
+BRIDGE_FILES: Final[tuple[str, ...]] = (
+    "telegram.json",
+    "bindings.json",
+    "bindings.v2",
+    "bindings.lock",
+)
 NEEDS_ADMINISTRATOR: Final[str] = (
     "A Ragon node is installed here and this account may not read it. "
     "Telegram belongs to the node: run this as an administrator."
 )
+ACCESS_REFUSED: Final[str] = "This account may not read or write the chat bridge's files."
+
+
+def _telegram_action(action: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """Answer in words when the node, or a file the action meets, refuses this account."""
+
+    @functools.wraps(action)
+    def answer(cls: type[AdminChatActions], inputs: Mapping[str, Any]) -> dict[str, Any]:
+        if cls._node_refused():
+            return cls._access_refused()
+        try:
+            return action(cls, inputs)
+        except PermissionError:
+            return cls._access_refused()
+
+    return answer
 
 
 class AdminChatActions:
@@ -128,12 +151,29 @@ class AdminChatActions:
 
     @classmethod
     def _node_refused(cls) -> bool:
-        """Whether a supervised node is here that this account may not read."""
+        """Whether a supervised node is here with something of its Telegram bridge we may not read."""
         node_dir = cls._supervised_node_dir()
+        if node_dir is None:
+            return False
+        bridge = node_dir / BRIDGE_TELEGRAM_DIR
         return (
-            node_dir is not None
-            and TelegramBridgeSidecar.node_probe(node_dir / NODE_ID_FILE) is None
+            TelegramBridgeSidecar.first_refused(
+                [
+                    node_dir,
+                    node_dir / NODE_ID_FILE,
+                    bridge,
+                    bridge / "pairing",
+                    *(bridge / name for name in BRIDGE_FILES),
+                    *TelegramBridgeSidecar.node_token_paths(node_dir),
+                ]
+            )
+            is not None
         )
+
+    @classmethod
+    def _access_refused(cls) -> dict[str, Any]:
+        why = NEEDS_ADMINISTRATOR if cls._supervised_node_dir() is not None else ACCESS_REFUSED
+        return cls._refused(why, code="unavailable")
 
     @classmethod
     def chat_dir(cls) -> Path:
@@ -346,7 +386,9 @@ class AdminChatActions:
         return bool(data["bindings"])
 
     @classmethod
-    def _bindings_busy(cls) -> dict[str, Any]:
+    def _bindings_busy(cls, error: Exception) -> dict[str, Any]:
+        if isinstance(error, PermissionError):
+            return cls._access_refused()
         return cls._refused(
             "The pairings store could not be read or locked; nothing was changed. Try again.",
             code="busy",
@@ -544,13 +586,12 @@ class AdminChatActions:
         return result
 
     @classmethod
+    @_telegram_action
     def chat_telegram_setup(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`chat.telegram.setup`: verifies the BotFather token and saves it in the secret store."""
         refusal = cls._secondary_refusal("ragon chat telegram setup")
         if refusal is not None:
             return cls._refused(refusal, code="unavailable")
-        if cls._node_refused():
-            return cls._refused(NEEDS_ADMINISTRATOR, code="unavailable")
         token = cls._clean_telegram_token(inputs.get("botToken"))
         if token is None:
             return cls._refused("That does not look like a Telegram bot token.")
@@ -579,18 +620,17 @@ class AdminChatActions:
         }
 
     @classmethod
+    @_telegram_action
     def chat_telegram_off(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`chat.telegram.off`: deletes the Telegram bot token, pairings and pending codes."""
         del inputs
-        if cls._node_refused():
-            return cls._refused(NEEDS_ADMINISTRATOR, code="unavailable")
         cdir = cls._telegram_dir()
         removed = False
         try:
             if cls._drop_kind(cdir, "telegram"):
                 removed = True
-        except (OSError, ValueError):
-            return cls._bindings_busy()
+        except (OSError, ValueError) as error:
+            return cls._bindings_busy(error)
         stuck: list[Path] = []
         for target in [cdir / "telegram.json", *cls._telegram_secret_paths(cdir)]:
             if target.is_file():
@@ -612,11 +652,10 @@ class AdminChatActions:
         }
 
     @classmethod
+    @_telegram_action
     def chat_telegram_users(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`chat.telegram.users`: lists paired Telegram user IDs."""
         del inputs
-        if cls._node_refused():
-            return cls._refused(NEEDS_ADMINISTRATOR, code="unavailable")
         loaded = cls._load_telegram(cls._telegram_dir())
         if loaded is None:
             return {
@@ -632,14 +671,13 @@ class AdminChatActions:
         }
 
     @classmethod
+    @_telegram_action
     def chat_telegram_remove(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`chat.telegram.remove`: unpairs one Telegram user ID."""
-        refused = cls._node_refused()
         cdir = cls._telegram_dir()
-        loaded = None if refused else cls._load_telegram(cdir)
+        loaded = cls._load_telegram(cdir)
         if loaded is None:
-            why = NEEDS_ADMINISTRATOR if refused else "Telegram is off."
-            return cls._refused(why, code="unavailable")
+            return cls._refused("Telegram is off.", code="unavailable")
         raw_id = str(inputs.get("id") or "").strip()
         try:
             user_id = int(raw_id)
@@ -647,8 +685,8 @@ class AdminChatActions:
             return cls._refused("A Telegram user id must be an integer.")
         try:
             accounts = cls._accounts_mode_strict(cdir)
-        except (OSError, ValueError):
-            return cls._bindings_busy()
+        except (OSError, ValueError) as error:
+            return cls._bindings_busy(error)
         users: list[int] = list(loaded["users"])
         if not accounts and user_id not in users:
             return cls._refused("That Telegram user is not paired.")
@@ -665,8 +703,8 @@ class AdminChatActions:
     def _remove_bound_telegram(cls, cdir: Path, user_id: int, remaining: int) -> dict[str, Any]:
         try:
             unbound = cls._unbind(cdir, "telegram", str(user_id))
-        except (OSError, ValueError):
-            return cls._bindings_busy()
+        except (OSError, ValueError) as error:
+            return cls._bindings_busy(error)
         if not unbound:
             return cls._refused("That Telegram user is not paired.")
         return cls._removed_ok(user_id, remaining)
@@ -791,8 +829,8 @@ class AdminChatActions:
         try:
             if cls._drop_kind(cdir, "discord"):
                 removed = True
-        except (OSError, ValueError):
-            return cls._bindings_busy()
+        except (OSError, ValueError) as error:
+            return cls._bindings_busy(error)
         existing = cls._load_discord(cdir)
         if existing is not None and cls._is_snowflake(existing["applicationId"]):
             with contextlib.suppress(ValueError):

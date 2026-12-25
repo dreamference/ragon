@@ -880,20 +880,31 @@ class EgressAudit:
         Returns:
             str | None: The line; None without a node or when this account may look into it.
         """
-        from dreamference.chat.telegram_bridge_sidecar import TelegramBridgeSidecar
+        from dreamference.chat.telegram_bridge_sidecar import (
+            SIDECAR_ID,
+            SUPERVISOR_STATE_FILES,
+            TelegramBridgeSidecar,
+        )
 
         node_dir = cls._supervised_node_dir()
         if node_dir is None:
             return None
-        probe = TelegramBridgeSidecar.node_probe
-        if (
-            probe(node_dir / "node-id") is not None
-            and probe(node_dir / "node", directory=True) is not None
-        ):
+        state_dir = node_dir / "node"
+        refused = TelegramBridgeSidecar.first_refused(
+            [
+                node_dir,
+                node_dir / "node-id",
+                state_dir,
+                node_dir / SIDECAR_ID,
+                *TelegramBridgeSidecar.node_token_paths(node_dir),
+                *(state_dir / name for name in SUPERVISOR_STATE_FILES),
+            ]
+        )
+        if refused is None:
             return None
         return (
             f"Not checked: a Ragon node is installed in {node_dir} and this account may not read "
-            "it, so whether its Telegram bridge runs is not known. Run the audit as an administrator."
+            f"{refused}, so whether its Telegram bridge runs is not known. Run the audit as an administrator."
         )
 
     @classmethod
@@ -934,7 +945,7 @@ class EgressAudit:
         from dreamference.chat.telegram_bridge_sidecar import SIDECAR_ID, TelegramBridgeSidecar
 
         node_dir = cls._supervised_node_dir()
-        if node_dir is None or cls.unreadable_node_line():
+        if node_dir is None:
             return False
         data_dir = node_dir / SIDECAR_ID
         return TelegramBridgeSidecar.has_configured_token(
