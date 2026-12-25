@@ -379,6 +379,43 @@ def test_the_page_fits_without_sideways_scroll_in_every_language(
     assert not problems, "\n".join(problems)
 
 
+@pytest.mark.parametrize("width", [390, 1440])
+def test_the_reply_tables_break_no_word_in_any_language(
+    chrome: Any, base: str, width: int
+) -> None:
+    measure = """(() => {
+      const broken = [];
+      for (const cell of document.querySelectorAll('.cp-replies th, .cp-replies td, .cp-levels th')) {
+        if (cell.closest('thead') && getComputedStyle(cell.closest('thead')).position === 'absolute') continue;
+        for (const node of cell.childNodes) {
+          if (node.nodeType !== 3) continue;
+          for (const found of node.data.matchAll(/[^\\s\\-\\u2010\\u3000-\\u9fff\\uff00-\\uffef]+/g)) {
+            const range = document.createRange();
+            range.setStart(node, found.index);
+            range.setEnd(node, found.index + found[0].length);
+            const tops = new Set([...range.getClientRects()].map((r) => Math.round(r.top / 8)));
+            if (tops.size > 1) broken.push(found[0]);
+          }
+        }
+      }
+      return broken;
+    })()"""
+    problems = []
+    for code in CODES:
+        target, session = OVERLAP._open_session(chrome, f"{base}/{code}/companies/", width)
+        try:
+            found = chrome.send(
+                "Runtime.evaluate",
+                {"expression": measure, "returnByValue": True},
+                session=session,
+            )["result"]["value"]
+        finally:
+            chrome.send("Target.closeTarget", {"targetId": target})
+        if found:
+            problems.append(f"{code}: {found}")
+    assert not problems, "\n".join(problems)
+
+
 @pytest.mark.parametrize("code", CODES)
 def test_the_offer_sentence_heads_the_band_and_the_page(code: str) -> None:
     strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
