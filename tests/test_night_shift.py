@@ -4125,3 +4125,16 @@ def test_the_window_end_keeps_marks_and_a_discarded_branch_of_an_unchanged_task(
     run = _record_twice(tmp_path, task, marks, task)
     assert (run["read"], run["archived"], run["branch"]) == (True, True, None)
     assert run["ended_at_ms"] == int(datetime(2026, 12, 5, 2, 0, tzinfo=UTC).timestamp() * 1000)
+
+
+@pytest.mark.parametrize("status", ["done", "interrupted"])
+def test_the_window_end_keeps_the_marks_of_a_run_stored_with_the_window_end_time(tmp_path, status):
+    # Bug #2806: before 0.9.12 a run record carried the window end's clock as `ended_at_ms`.
+    task = _recorded_task(
+        status, ("2026-12-05T01:00:00Z", "running"), ("2026-12-05T02:00:00Z", status)
+    )
+    window_end = int(datetime(2026, 12, 5, 6, 0, tzinfo=UTC).timestamp() * 1000)
+    marks = {"read": True, "archived": True, "branch": None, "ended_at_ms": window_end}
+    run = _record_twice(tmp_path, task, marks, task)
+    assert (run["read"], run["archived"], run["branch"]) == (True, True, None)
+    assert run["ended_at_ms"] == window_end

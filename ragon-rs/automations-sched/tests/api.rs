@@ -1477,3 +1477,34 @@ fn a_read_of_an_unchanged_night_task_keeps_a_discarded_branch_gone_and_the_store
     assert_eq!(runs[0]["machine"], "box-b", "{:?}", runs[0]);
     assert_eq!(runs[0]["read"], true, "{:?}", runs[0]);
 }
+
+// Bug #2806: before 0.9.12 a run record carried the window end's clock as `ended_at_ms`, later than the task's last
+// history entry. A read of the unchanged task keeps the person's marks and the discarded branch.
+#[test]
+fn a_run_stored_with_the_window_end_time_keeps_its_marks_and_its_discarded_branch() {
+    let rig = rig();
+    let task_id = "20261205-0100-old";
+    let run_id = format!("night-{task_id}");
+    write_night_task(&rig, task_id, "done");
+    let path = rig.store.codex_home().join(format!("night/tasks/{task_id}.json"));
+    let mut task: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    task["result"] = json!({ "branch": format!("night/{task_id}") });
+    std::fs::write(&path, serde_json::to_vec(&task).unwrap()).unwrap();
+    for action in ["read", "archive"] {
+        let done = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/{action}"), &[], json!({ "value": true }));
+        assert_eq!(done.status, 200, "{action}: {:?}", done.body);
+    }
+    let mut stored = rig.store.load_run("night-shift", &run_id).unwrap();
+    let window_end = stored.ended_at_ms.unwrap() + 3_600_000;
+    stored.ended_at_ms = Some(window_end);
+    stored.branch = None;
+    rig.store.save_run(&stored).unwrap();
+
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["read"], true, "{:?}", runs[0]);
+    assert_eq!(runs[0]["archived"], true, "{:?}", runs[0]);
+    assert!(runs[0]["branch"].is_null(), "the discarded branch is not back: {:?}", runs[0]);
+    assert_eq!(runs[0]["ended_at_ms"], window_end, "{:?}", runs[0]);
+}

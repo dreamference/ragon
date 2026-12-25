@@ -1114,7 +1114,11 @@ class NightShiftAutomations:
         if existing is None:
             return True
         record["pinned"] = bool(existing.get("pinned", False))
-        return any(existing.get(key) != record[key] for key in ("state", "ended_at_ms"))
+        if existing.get("state") != record["state"]:
+            return True
+        # Only a later end is news: before 0.9.12 a stored record carried the window end's clock.
+        stored = existing.get("ended_at_ms")
+        return not isinstance(stored, int) or record["ended_at_ms"] > stored
 
     @classmethod
     def record_worked_tasks(
@@ -1127,7 +1131,7 @@ class NightShiftAutomations:
     ) -> list[str]:
         """Writes a `night-shift` `RunRecord` for each worked task, linked via `night_task_id` (§4.8).
 
-        A stored record whose task has not moved on since (same state and end time) is left as it
+        A stored record whose task has not moved on since (same state and no later end) is left as it
         is, with the person's marks and a discarded branch. A new result is unread and, when it has
         findings, unarchived; the pin stays.
         """
