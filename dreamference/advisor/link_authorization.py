@@ -21,6 +21,9 @@ from dreamference.config.file_lock import FileLock
 STATE_REL: Final[str] = ".local/share/dreamference/advisor"
 LOCK_NAME: Final[str] = "link.lock"
 BOX_LOCK_NAME: Final[str] = "stage.lock"
+# In `~/.ssh`, which a wipe leaves: it holds this lock while it deletes the folder of `link.lock`.
+GATE_LOCK_NAME: Final[str] = ".ragon-advisor.lock"
+ACCESS_DENIED: Final[int] = 5  # Windows has the same Python error for a file that is in use
 # Longer than one stop or start of the service, which the service manager gives 20 seconds.
 BOX_WAIT_S: Final[float] = 60.0
 POLL_S: Final[float] = 0.1
@@ -57,7 +60,8 @@ class LinkAuthorization:
     A local change lies in one interval, from the check that allows it to its last write. Nothing
     asks another box or downloads inside; what was checked before that is checked again after it.
 
-    The locks have one order for every path: the box, the profile, the pairing's own.
+    The locks have one order for every path: the box, on Windows the profile's gate, the profile, the
+    pairing's own.
     """
 
     _held = threading.local()
@@ -69,7 +73,8 @@ class LinkAuthorization:
 
         A Windows box has one stage for all profiles, and one lock for the whole box, which is held
         too. Only administrators can take it, as only they can change a service. Who is none goes on
-        without it while no stage is registered or being registered. A thread that holds a lock
+        without it while no stage is registered or being registered. On Windows everybody takes the
+        profile's gate, a lock outside the folders that a wipe deletes. A thread that holds a lock
         passes it again.
 
         Yields:
@@ -128,7 +133,7 @@ class LinkAuthorization:
                 how = cls._stop(root, removed, recorded)
             if wipe and WindowsServiceManager.here():
                 # The wipe deletes the folder of this lock's file, and Windows deletes no open file.
-                # The lock of the box stays: it keeps out every setup and start.
+                # The gate stays, and the lock of the box: they keep out every other command.
                 profile.close()
             yield how
 
@@ -137,8 +142,8 @@ class LinkAuthorization:
     def _locks(cls, root: Path, profile: ExitStack, *, installing: bool = False) -> Iterator[bool]:
         """Takes the lock of the box and then that of the profile, which `profile` releases.
 
-        Who waits for the box has no file of the profile open: Windows could not delete it, and the
-        wipe that holds the box deletes that folder.
+        Who waits for the box or the gate has no file of the profile open: Windows could not delete
+        it, and the wipe that holds them deletes that folder.
         """
         path, held = root / LOCK_NAME, cls._names()
         if str(path) in held:
@@ -151,6 +156,8 @@ class LinkAuthorization:
                 box = cls._box(needed=registered) if windows else None
                 if box is not None:
                     locks.enter_context(cls._hold(box, BOX_WAIT_S))
+                if windows:
+                    locks.enter_context(cls._hold(cls._gate(), BOX_WAIT_S))
                 root.mkdir(parents=True, exist_ok=True, mode=0o700)
                 handle = path.open("a+b")
                 profile.enter_context(cls._hold(handle))
@@ -199,18 +206,34 @@ class LinkAuthorization:
 
     @classmethod
     def _box(cls, *, needed: bool) -> IO[bytes] | None:
-        """The open lock file of the box; None when it cannot be opened and is not `needed`.
+        """The open lock file of the box; None for who is no administrator, when it is not `needed`.
 
         It is asked for without a stage too: a wipe deregisters the stage and then deletes for long.
         """
         try:
             return (WindowsServiceManager.machine_folder() / BOX_LOCK_NAME).open("a+b")
         except OSError as error:
-            if not needed:
+            if not needed and cls._denied(error):
                 return None
-            if error.errno == errno.ENOSPC:
+            if not needed or error.errno == errno.ENOSPC:
                 raise cls._not_taken(error) from error
             raise StageStopError(NOT_ALLOWED) from error
+
+    @staticmethod
+    def _denied(error: OSError) -> bool:
+        """Tells a missing right from every other failure."""
+        code = getattr(error, "winerror", None)
+        return isinstance(error, PermissionError) and code in (None, ACCESS_DENIED)
+
+    @classmethod
+    def _gate(cls) -> IO[bytes]:
+        """The open lock file of this profile that no wipe deletes and that needs no administrator."""
+        path = Path.home() / ".ssh" / GATE_LOCK_NAME
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            return path.open("a+b")
+        except OSError as error:
+            raise cls._not_taken(error) from error
 
     @classmethod
     def _names(cls) -> set[str]:

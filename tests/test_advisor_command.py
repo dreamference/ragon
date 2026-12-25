@@ -2462,6 +2462,7 @@ def test_every_path_takes_its_locks_in_the_same_order(env, watch, windows_setup,
         order = [pin.with_suffix(".lock"), NodePairing.nodes_dir() / f".{'a' * 32}.member.lock"]
     order += [NodePairing.known_hosts().with_suffix(".lock")]
     order += [WindowsServiceManager.machine_folder() / "stage.lock"]
+    order += [Path.home() / ".ssh" / ".ragon-advisor.lock"]
     order += [env.root / "link.lock", *(NodePairing.nodes_dir() / f".{n * 32}.lock" for n in "ab")]
     lock, unlock, held = FileLock.lock, FileLock.unlock, threading.local()
     wrong, taken = [], []
@@ -2486,7 +2487,7 @@ def test_every_path_takes_its_locks_in_the_same_order(env, watch, windows_setup,
         assert ENDS[path][0](monkeypatch)
     else:
         assert run(env, *(windows_setup if path in ("set up", "repair") else path.split())) == 0
-    assert {"stage.lock", "link.lock"} <= set(taken)
+    assert {"stage.lock", ".ragon-advisor.lock", "link.lock"} <= set(taken)
     assert (NODE_LOCK in taken) == (path in OF_THE_PAIRING)
     assert wrong == [], "a lock was taken while a later one was held"
 
