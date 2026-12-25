@@ -162,6 +162,11 @@ pub struct NodeInfo {
 pub trait Fleet: Send + Sync {
     fn nodes(&self) -> Vec<NodeInfo>;
 
+    /// Whether this serving node has the primary role. A fleet list alone cannot establish that.
+    fn serves_primary(&self) -> bool {
+        false
+    }
+
     /// One exact execution or selected node. Missing and duplicate records both deny.
     fn reviewed_node(&self, id: &str) -> Option<NodeInfo> {
         let mut matches = self.nodes().into_iter().filter(|node| node.id == id);

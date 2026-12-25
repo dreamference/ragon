@@ -5813,3 +5813,138 @@ async fn ask_advisor_row_44_clarifies_bare_it_and_links_clear_forge_twin_through
         assert_eq!(reply["review"], Value::Null, "{words}: {reply}");
     }
 }
+
+fn message_log_of(env: &Env, on: bool) {
+    let home = env.server.config.codex_home.clone();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("config.toml"), format!("[features]\nmessage_log = {on}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn kw6_the_message_log_route_answers_an_admin_only_and_pages_the_log() {
+    let env = env("kw6-log", true, &[]).await;
+    message_log_of(&env, true);
+    let home = env.server.config.codex_home.clone();
+    let config = home.join(".config/dreamference");
+    ragon_web_server::auth::private_dir(&config).unwrap();
+    ragon_web_server::auth::write_private(&config.join("node-id"), N1).unwrap();
+    let role = config.join("node-advertise.json");
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+    ragon_web_server::auth::write_private(&role, r#"{"auth":"primary"}"#).unwrap();
+
+    // Missing log directory/file reports enabled=false, empty records, keepDays=30.
+    let (status, empty_body) = send(&env, &Spec::get("message-log")).await;
+    assert_eq!(status, StatusCode::OK, "{empty_body}");
+    let empty = json_of(&empty_body);
+    assert_eq!((empty["enabled"].clone(), empty["records"].clone(), empty["next"].clone(), empty["keepDays"].clone()), (json!(false), json!([]), Value::Null, json!(30)));
+    assert_eq!(json_of(&send(&env, &Spec::get("nodes")).await.1)["messageLog"], true);
+
+    let chat = home.join("chat");
+    ragon_web_server::auth::private_dir(&chat).unwrap();
+    let log_path = chat.join("message-log.jsonl");
+    let now = env.server.admin.clock.now();
+    let mut body = String::new();
+    for (t, text) in [(1, "expired"), (now, "one"), (now, "two"), (now, "three")] {
+        body.push_str(&format!("{}\n", json!({ "t": t, "dir": "in", "chat": "wechat:u", "sender": "u", "text": text })));
+    }
+    ragon_web_server::auth::write_private(&log_path, &body).unwrap();
+
+    // An admin reads a page and follows the cursor; the expired record is never returned and the read is audited without content.
+    let (status, text) = send(&env, &Spec::get("message-log?limit=2")).await;
+    assert_eq!(status, StatusCode::OK);
+    let first = json_of(&text);
+    assert_eq!(first["enabled"], true);
+    let texts: Vec<&str> = first["records"].as_array().unwrap().iter().map(|r| r["text"].as_str().unwrap()).collect();
+    assert_eq!(texts, ["one", "two"]);
+    let audit_line = last_audit(&env);
+    assert_eq!((audit_line["user"].as_str(), audit_line["result"].as_str()), (Some("ana"), Some("ok")));
+    assert!(!audit_line.to_string().contains("one"), "no message text in the audit");
+
+    let next = first["next"].as_u64().unwrap();
+    let (_, text) = send(&env, &Spec::get(&format!("message-log?limit=2&after={next}"))).await;
+    let second = json_of(&text);
+    assert_eq!(second["records"][0]["text"], "three");
+    assert!(second["next"].is_null());
+
+    // A user (not an admin), an anonymous caller, and a write method get the 404 of any unknown path.
+    let (status, body) = send(&env, &Spec::get("message-log").as_token(CY)).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+    let anonymous = Spec { token: None, ..Spec::get("message-log") };
+    let (status, body) = send(&env, &anonymous).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+    assert_eq!(send(&env, &Spec::post("message-log", json!({}))).await.0, StatusCode::NOT_FOUND);
+
+    // A bad query is refused, not guessed at.
+    for query in ["message-log?limit=0", "message-log?limit=9999", "message-log?after=x", "message-log?other=1", "message-log?limit=1&limit=2", "message-log?after=9007199254740992"] {
+        assert_eq!(send(&env, &Spec::get(query)).await.0, StatusCode::BAD_REQUEST, "{query}");
+    }
+
+    // Any read error other than NotFound surfaces as 503 Service Unavailable (audited as error), never enabled=false (#318).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(send(&env, &Spec::get("message-log")).await.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(last_audit(&env)["result"], "error");
+        std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // Non-primary, malformed, oversized, symlinked or missing role advertisement hides the route and inventory flag.
+    for settings in [r#"{"auth":"user","primary":"another-node"}"#, "{}", "{"] {
+        std::fs::write(&role, settings).unwrap();
+        let (status, body) = send(&env, &Spec::get("message-log")).await;
+        assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+        assert!(json_of(&send(&env, &Spec::get("nodes")).await.1).get("messageLog").is_none());
+    }
+    let oversized = format!(r#"{{"auth":"primary","padding":"{}"}}"#, "x".repeat(65536));
+    std::fs::write(&role, oversized).unwrap();
+    assert_eq!(send(&env, &Spec::get("message-log")).await.0, StatusCode::NOT_FOUND);
+    #[cfg(unix)]
+    {
+        let other = config.join("elsewhere");
+        ragon_web_server::auth::write_private(&other, r#"{"auth":"primary"}"#).unwrap();
+        std::fs::remove_file(&role).unwrap();
+        std::os::unix::fs::symlink(other, &role).unwrap();
+        assert_eq!(send(&env, &Spec::get("message-log")).await.0, StatusCode::NOT_FOUND);
+    }
+    std::fs::remove_file(&role).unwrap();
+    assert_eq!(send(&env, &Spec::get("message-log")).await.0, StatusCode::NOT_FOUND);
+    ragon_web_server::auth::write_private(&role, r#"{"auth":"primary"}"#).unwrap();
+
+    // A demoted admin loses access on the next request.
+    env.users.lock().unwrap().insert(ANA.into(), profile("u1", "former-admin", "user"));
+    assert_eq!(send(&env, &Spec::get("message-log")).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn with_message_log_off_the_route_is_a_path_that_does_not_exist() {
+    let env = env("kw6-log-off", true, &[]).await;
+    let home = env.server.config.codex_home.clone();
+    let config = home.join(".config/dreamference");
+    ragon_web_server::auth::private_dir(&config).unwrap();
+    ragon_web_server::auth::write_private(&config.join("node-id"), N1).unwrap();
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+    ragon_web_server::auth::write_private(&config.join("node-advertise.json"), r#"{"auth":"primary"}"#).unwrap();
+    let chat = home.join("chat");
+    ragon_web_server::auth::private_dir(&chat).unwrap();
+    let now = env.server.admin.clock.now();
+    ragon_web_server::auth::write_private(
+        &chat.join("message-log.jsonl"),
+        &format!("{}\n", json!({ "t": now, "dir": "in", "chat": "wechat:u", "sender": "u", "text": "hidden" })),
+    )
+    .unwrap();
+
+    let unknown = send_head(&env, &Spec::get("no-such-path")).await;
+    for written in [false, true] {
+        if written {
+            message_log_of(&env, false);
+        }
+        for path in ["message-log", "message-log?limit=0"] {
+            assert_eq!(send_head(&env, &Spec::get(path)).await, unknown, "{path}");
+        }
+        assert!(json_of(&send(&env, &Spec::get("nodes")).await.1).get("messageLog").is_none());
+    }
+    message_log_of(&env, true);
+    assert_eq!(send(&env, &Spec::get("message-log")).await.0, StatusCode::OK);
+    assert_eq!(json_of(&send(&env, &Spec::get("nodes")).await.1)["messageLog"], true);
+}
