@@ -11,11 +11,14 @@ import subprocess
 import sys
 import threading
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
-from test_ragon_no_vendor_contact import StandIn, on_mac, sandboxed, vendor_home
+import test_ragon_no_vendor_contact as check
+from test_ragon_no_vendor_contact import StandIn, mac_tui_session, on_mac, sandboxed, vendor_home
 
 from dreamference.audit.egress_audit import CHATGPT_BLACKHOLE_PORT, EgressAudit
+from dreamference.audit.tui_session import TuiSession
 
 
 def test_the_mac_run_is_sandboxed_and_the_linux_run_is_traced(tmp_path):
@@ -43,6 +46,29 @@ def serve():
     server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, server.server_address[1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the /bin/sh that records the exit")
+def test_the_mac_terminal_interface_runs_in_the_sandbox_and_its_exit_is_read(monkeypatch, tmp_path):
+    """Bug #2506: the check was skipped on a Mac; a kill after the reply must not look like a quit."""
+    seen = []
+
+    def run(command, cwd, env, home, prompt, timeout):
+        seen.extend(command)
+        assert Path(env["HOME"], ".codex", "auth.json").is_file()
+        subprocess.run([*command[:4], "/bin/sh", "-c", "kill -9 $$"], check=False)
+        return {"replied": True, "stage": "quit", "screen": ""}
+
+    monkeypatch.setattr(TuiSession, "run", run)
+    outcome, status = mac_tui_session("http://127.0.0.1:8000", tmp_path, "say hi")
+    assert status == "137" and outcome["stage"] == "quit"
+    assert seen[4:6] == ["sandbox-exec", "-p"] and "localhost:8000" in seen[6]
+
+
+def test_the_terminal_interface_check_is_not_skipped_on_a_mac():
+    """Bug #2506."""
+    marks = getattr(check.test_the_terminal_interface_contacts_no_vendor, "pytestmark", [])
+    assert not [mark for mark in marks if mark.name.startswith("skip")]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the sandbox is macOS's")
