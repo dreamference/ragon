@@ -111,6 +111,12 @@ BELONGS: Final[tuple[tuple[re.Pattern[str], str, str], ...]] = (
         "/docs/reference/privacy/",
         ": What reaches the network, and when\n",
     ),
+    # No limit on the bill is not a promise that one machine serves everybody.
+    (
+        re.compile(r"\busers (?:are )?(?:not )?counted\b", re.IGNORECASE),
+        "/en/companies/#sizing",
+        ": Sizing\n",
+    ),
 )
 # What a title or a question may name: one kind of machine, one way in, one app. A passage whose title names one is
 # true of that one only, so it is offered only when the question names it too. DGX Spark is not here: the pages

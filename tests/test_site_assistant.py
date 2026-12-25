@@ -854,6 +854,13 @@ def test_a_passage_on_what_stays_comes_with_what_goes_out(site: SiteIndex, tmp_p
         assert "Telegram" in text and "Hugging Face" in text, one.title
 
 
+def test_users_who_are_not_billed_are_not_a_promise_of_speed(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    text = _alone(site, site.core[_number(site, "Are users counted?") - 1], tmp_path)
+    assert "are unlimited" in text and "not measured how many users one machine serves" in text
+
+
 def test_the_text_on_this_website_is_no_answer_about_the_program(
     site: SiteIndex, tmp_path: Path
 ) -> None:
