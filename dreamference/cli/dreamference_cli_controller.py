@@ -5043,6 +5043,14 @@ class DreamferenceCLIController:
         sys.exit(0)
 
     @classmethod
+    def _remove_node_sidecars(cls) -> None:
+        """Takes this node's embedding and speech services with the model server."""
+        from dreamference.chat.api_sidecars import ApiSidecars
+
+        for problem in ApiSidecars.remove_on_node():
+            print(f"⚠️  {problem}")
+
+    @classmethod
     def _ensure_node_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
         """Start the sidecars a node runs by default; a failure warns and never blocks the model.
 
@@ -6044,6 +6052,7 @@ class DreamferenceCLIController:
                 from dreamference.node import NodeAdvertiser
 
                 NodeAdvertiser.on_server_stopped()
+                cls._remove_node_sidecars()
                 if ModelMatrixRegistry.diffusion_enabled():
                     DiffusionServerManager(
                         host=f"http://localhost:{args.diffusion_port}"
@@ -6057,6 +6066,7 @@ class DreamferenceCLIController:
                 from dreamference.node import NodeAdvertiser
 
                 NodeAdvertiser.on_server_stopped()
+                cls._remove_node_sidecars()
                 if ModelMatrixRegistry.diffusion_enabled():
                     DiffusionServerManager(
                         host=f"http://localhost:{args.diffusion_port}"

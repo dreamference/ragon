@@ -250,3 +250,23 @@ def test_the_gate_reads_what_the_node_writes(node, tmp_path, monkeypatch):
     model_gate.ModelGate.write_node_info()
     kept = json.loads((tmp_path / "gate" / "node.json").read_text())
     assert (kept["api_services"]["embeddings"]["port"], kept["claude_api"]) == (8201, True)
+
+
+@pytest.mark.parametrize("command", ["stop", "remove"])
+def test_server_stop_and_remove_take_the_nodes_two_services_and_nothing_else(
+    node, monkeypatch, command
+):
+    """#2327: no other ragon-admin command stops these two containers."""
+    from dreamference.node import NodeAdvertiser
+    from dreamference.vllm_server import DiffusionServerManager
+
+    for manager in (VLLMServerManager, DiffusionServerManager):
+        for name in ("stop_server", "remove_server"):
+            monkeypatch.setattr(manager, name, lambda self, *a, **k: None)
+    monkeypatch.setattr(DiffusionServerManager, "remove_leftover", staticmethod(lambda *a: None))
+    monkeypatch.setattr(NodeAdvertiser, "on_server_stopped", classmethod(lambda cls: None))
+    node.start()
+    subprocess.run(["docker", "run", "-d", "--name", "somebody-elses", "image"], check=True)
+    assert node.running() == {EMBEDDINGS, TTS, "somebody-elses"}
+    Cli.run_cli(["server", command])
+    assert node.running() == {"somebody-elses"}
