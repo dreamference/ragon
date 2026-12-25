@@ -6253,11 +6253,10 @@ mod tests {
         let record = || pin::trusted_at(&home, "fixture.local").unwrap();
         // What is held of the primary trusted at the name, and of the one that answers there now.
         let trusted: [&[(&str, &str)]; 2] = [&[("ca.pem", "cluster.pem")], &[("ca.pem", "machine.pem"), ("door-ca.pem", "cluster.pem")]];
-        let own_alone: &[(&str, &str)] = &[("ca.pem", "another-machine.pem")];
         let met_before: [&[(&str, &str)]; 5] = [
             &[],
             &[("ca.pem", "cluster.pem")],
-            own_alone,
+            &[("ca.pem", "another-machine.pem")],
             &[("ca.pem", "another-machine.pem"), ("door-ca.pem", "cluster.pem")],
             &[("ca.pem", "cluster.pem"), ("machine-ca.pem", "another-machine.pem")],
         ];
@@ -6293,10 +6292,6 @@ mod tests {
         for (a, first) in trusted.into_iter().enumerate() {
             for (b, other) in met_before.into_iter().enumerate() {
                 for gate in [DOOR, &port] {
-                    if other == own_alone && gate != DOOR {
-                        // Nothing that is held says that the two are of one cluster: two clusters of one name.
-                        continue;
-                    }
                     let case = format!("trusted {a}, met before {b}, at {gate}");
                     hold(first, other);
                     let before = kept("");
@@ -6359,6 +6354,38 @@ mod tests {
                 assert!(kept("") == before, "{entry}: {refused}");
             }
         }
+        // Tracker #2559: the new one was met at its model port alone, and then the former one is on again.
+        for gate in [DOOR, &port] {
+            hold(&[("ca.pem", "machine.pem")], &[]);
+            mark("another", "another-id");
+            let asked = met("wait", &port).await.unwrap_err().downcast::<pin::Replaced>().unwrap();
+            assert!(!nodes.join("another-id").exists(), "nothing is written before the answer");
+            crate::auth::trust_replaced(&home, &asked).unwrap();
+            unmark("another");
+            let before = kept("");
+            for entry in ["wait", "start", "login"] {
+                match met(entry, gate).await {
+                    Ok(()) => passed.push(format!("the former one is on again: {entry} at {gate}")),
+                    Err(refused) => assert!(refused.is::<pin::Replaced>(), "{entry} at {gate}: {refused}"),
+                }
+            }
+            if kept("") != before {
+                passed.push(format!("the former one is on again, at {gate}: something was remembered"));
+            }
+        }
+        // With its door closed nothing says that the two are of one cluster, and it is no refusal.
+        mark("door-off", "");
+        met("wait", &port).await.unwrap();
+        unmark("door-off");
+        // Nor are two clusters of one name, both trusted, a question.
+        mark("another", "another-id");
+        mark("trusted", "");
+        for entry in ["wait", "start", "login"] {
+            hold(&[("ca.pem", "stranger.pem")], &[("ca.pem", "another-machine.pem")]);
+            met(entry, &port).await.unwrap_or_else(|asked| panic!("two clusters: {entry}: {asked}"));
+            assert_eq!(record().as_deref(), Some("another-id"));
+        }
+        unmark("trusted");
         // One that does not show its authority is not taken by the pin it was once given.
         hold(trusted[0], met_before[1]);
         let before = kept("");
