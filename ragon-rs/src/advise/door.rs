@@ -43,14 +43,15 @@ impl Door {
     /// without a pinned CA, a plain one on another machine, or one outside the local network at
     /// air-gap `on`.
     pub(super) fn bind(&self, env: &mut Env, codex_home: Option<&Path>, bearer: Option<String>) {
-        let Some(gate) = client::parse_url(&self.gate, None) else { return };
+        // A consult takes plain http only at an address, never at a name that something could resolve.
+        let url = self.gate.replacen("http://localhost", "http://127.0.0.1", 1);
+        let Some(gate) = client::parse_url(&url, None) else { return };
         let ca_file = if gate.https { codex_home.and_then(|home| self.authority(home)) } else { None };
-        let callable = if gate.https { ca_file.is_some() } else { client::is_loopback(&gate.host) || gate.host == "localhost" };
-        if !callable || (env.airgap && !ragon_advise::is_local(&gate.host)) {
+        let callable = if gate.https { ca_file.is_some() } else { client::is_loopback(&gate.host) };
+        if !callable || (env.airgap && !ragon_advise::is_local_gate(&gate.host, gate.port)) {
             return;
         }
-        // A consult takes plain http only at an address, never at a name that something could resolve.
-        env.url = Some(if gate.https { self.gate.clone() } else { self.gate.replacen("//localhost", "//127.0.0.1", 1) });
+        env.url = Some(url);
         env.node = Some(self.node.clone()).filter(|id| !id.is_empty());
         env.token = bearer;
         env.ca_file = ca_file;
@@ -78,16 +79,25 @@ pub(super) fn advisor(env: &Env) -> Resolved {
     Resolved { peer, source: Source::Cluster }
 }
 
-/// Finds out at the start of a session whether the cluster behind `gate` has an advisor, unless this
-/// box has its own or the level is `off`. Without one nothing is set and nothing is said (ADV-N2).
-pub async fn meet(gate: &str) {
+/// What a consult here starts from; `None` when this box has an advisor of its own.
+fn wanted() -> Option<Env> {
     let recorded = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
     let handed: std::collections::BTreeMap<_, _> = setup::exports(&recorded).into_iter().collect();
     let mut env = Env::from_vars(Some(recorded.clone()), &|name| handed.get(name).cloned());
     super::apply_config(&mut env, &super::settings_now(), |name| std::env::var(name).ok());
-    if env.level == Level::Off || super::recorded_advisor(&env, &recorded).is_some() {
-        return;
+    super::recorded_advisor(&env, &recorded).is_none().then_some(env)
+}
+
+/// Finds out at the start of a session whether the cluster behind `gate` has an advisor, unless this
+/// box has its own or the level is `off`. Without one nothing is set and nothing is said (ADV-N2).
+pub async fn meet(gate: &str) {
+    if let Some(env) = wanted().filter(|env| env.level != Level::Off) {
+        hand_over(gate, env).await;
     }
+}
+
+/// Sets the variables of [`Door::handed`] when the cluster behind `gate` has an advisor that may be asked.
+async fn hand_over(gate: &str, mut env: Env) {
     let Some(door) = Door::at(gate).await else { return };
     env.airgap = super::air_gap_on();
     door.bind(&mut env, ragon_airgapped::codex_home().as_deref(), None);
@@ -101,15 +111,22 @@ pub async fn meet(gate: &str) {
 }
 
 /// [`meet`] for a question asked by hand and for `--status`, which no session handed anything: at the
-/// primary this machine knows. It never browses the network.
+/// primary this machine knows, whatever the environment names, and also at the level `off`. It never browses the network, and asks
+/// nobody when this box has an advisor of its own.
 pub async fn meet_known(args: &[String]) {
     let by_hand = args.first().is_some_and(|first| first == "--status" || !first.starts_with("--"));
-    if !by_hand || Door::handed().is_some() {
+    if !by_hand {
         return;
     }
+    // SAFETY: as in `meet`.
+    unsafe {
+        std::env::remove_var(setup::DOOR);
+        std::env::remove_var(setup::DOOR_NODE);
+    }
+    let Some(env) = wanted() else { return };
     let (Some(home), Ok(gate)) = (ragon_airgapped::codex_home(), crate::node::known_host().await) else { return };
     if crate::auth::trust_pinned_ca(&gate, &home).await.is_ok() {
-        meet(&gate).await;
+        hand_over(&gate, env).await;
     }
 }
 
@@ -141,7 +158,7 @@ mod tests {
         let pin = crate::auth::pin::path(home.path(), ID);
         std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
         std::fs::write(&pin, "pem").unwrap();
-        let env = bound(&door, home.path(), true);
+        let env = bound(&door, home.path(), false);
         assert!(env.set_up && env.door && env.paired);
         assert_eq!((env.url.as_deref(), env.ca_file), (Some("https://192.168.1.5:9443"), Some(pin)));
         assert_eq!((env.node.as_deref(), env.token.as_deref()), (Some(ID), Some("account")));
