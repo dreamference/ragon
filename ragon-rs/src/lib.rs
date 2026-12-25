@@ -980,6 +980,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "advise"
     {
+        advise::meet_known(&user_args[index + 1..]).await;
         std::process::exit(advise::run_cli(&user_args[index + 1..]));
     }
     // `loop-guard` shows the loop guard's settings and what it has stopped (loop_guard.rs).
@@ -1367,7 +1368,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The test guard and the finish check, when switched on, for every session, `exec` included
     // (guard.rs); before the notice, which shows their lines.
     guard::register(&codex_home, tui);
-    // The advisor's hooks, when the setup recorded on this box has an advisor to ask (advise.rs).
+    // The advisor's hooks, when the setup recorded on this box has an advisor to ask, or the cluster
+    // has one (advise.rs).
+    advise::meet(&host).await;
     advise::register(&codex_home, tui);
     let one_shot = subcommand
         .and_then(|index| command.find_subcommand(&user_args[index]))
