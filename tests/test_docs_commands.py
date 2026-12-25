@@ -195,6 +195,13 @@ def test_accounts_guide_says_who_resets_a_forgotten_password() -> None:
     assert "`ragon-admin node user reset <name>`" in section
     assert "Dreamference and its support cannot reset it" in section
     assert "accounts exist only on your node" in section
+    # `/users reset` answers 404 (tracker #3634): no page may send an admin to it.
+    page = (ROOT / "docs" / "nodes" / "accounts.md").read_text(encoding="utf-8")
+    assert "/users reset" not in page
+    assert "ends every sign-in" in section
+    assert "API keys and chat pairings stay" in section
+    assert "shell access on the primary" in section
+    assert "**Required**" in section
 
 
 def test_accounts_guide_says_how_to_cut_off_a_lost_phone() -> None:
@@ -214,12 +221,39 @@ def test_accounts_guide_says_how_to_cut_off_a_lost_phone() -> None:
         assert f"`{command}`" in section, f"{way}: {command} is missing"
     for words in ("Revoke all sessions", "Phones and chats", "Tailscale", "already on the phone"):
         assert words in section
+    # Bare `/password` only prints its usage.
+    assert "`/password`" not in section
+    assert "`/password <current> <new>`" in section
+
+    # Who can do what: a person's own steps come before the ones that need the node's admin.
+    start, own, rest = section.partition("### What you can do yourself")
+    own_steps, admins, rest = rest.partition("### What needs your node's admin")
+    admin_steps, open_and_fast, timing = rest.partition("### What stays open, and how fast")
+    assert own and admins and open_and_fast, "the three subsections, in this order"
+    assert "`ragon logout --all`" in start
+    for command in ("/apikey revoke <name>", "/sessions revoke <n>"):
+        assert f"`{command}`" in own_steps and f"`{command}`" not in admin_steps
+    for command in (
+        "ragon-admin node user unbind <name> <kind> <identity>",
+        "ragon chat <messenger> group disallow <group>",
+        "ragon chat <messenger> group members remove <group> <user id>",
+        "ragon signal remove --name <name>",
+        "ragon web revoke <device id or name>",
+        "ragon-admin remote revoke <peer>",
+    ):
+        assert f"`{command}`" in admin_steps and f"`{command}`" not in own_steps
+
+    # What stays open, and what ends it (tracker #3635 and the group allow-list).
+    assert "`ragon chat stop`" in section and "`ragon chat start`" in section
+    assert "`telegram-app`" in section and "its own number" in section
+    for bound in ("5 seconds", "30 seconds", "60 seconds"):
+        assert bound in timing
 
 
 def test_accounts_guide_does_not_say_the_terminal_lists_chat_pairings() -> None:
     """The terminal's `/sessions` lists sign-ins only; pairings are on the Account page."""
     page = (ROOT / "docs" / "nodes" / "accounts.md").read_text(encoding="utf-8")
-    row = next(line for line in page.splitlines() if line.startswith("| `/sessions` |"))
+    row = next(line for line in page.splitlines() if line.startswith("| `/sessions`"))
     assert "lists and revokes your sessions and your phone or chat pairings" not in row
     assert "Account page" in row
 
@@ -233,3 +267,21 @@ def test_accounts_guide_states_what_the_account_commands_do() -> None:
         page.split()
     )
     assert "and read only" not in page
+
+
+def test_accounts_guide_gives_each_account_command_its_real_form() -> None:
+    """The rows and the chat note match `plan` in slash.rs and the bridges' commands (#3306)."""
+    page = (ROOT / "docs" / "nodes" / "accounts.md").read_text(encoding="utf-8")
+    section = _accounts_section("Slash commands")
+    rows = {
+        line.split("`")[1]: line for line in page.splitlines() if line.startswith("| `/")
+    }
+    assert "usage" not in rows["/whoami"]
+    assert "/password <current> <new>" in rows and "twice" not in rows["/password <current> <new>"]
+    assert "`/sessions revoke <id>`" in rows["/sessions"]
+    assert "`/sessions revoke --all`" in rows["/sessions"]
+    assert "everyone's sessions" not in rows["/users"] and "promote" not in rows["/users"]
+    assert "/delete-account <your username>" in rows
+    # Signal reads neither command: it sends them to the model as a question.
+    assert "In a chat (Signal" not in section
+    assert "Signal has neither" in section
