@@ -2340,8 +2340,11 @@ def test_a_node_paired_again_while_it_was_asked_keeps_its_new_pairing(
 
 
 @needs_proc
-def test_a_windows_wipe_holds_no_file_open_that_it_deletes(env, watch, monkeypatch):
+@pytest.mark.parametrize("registered", [False, True])
+def test_a_windows_wipe_holds_no_file_open_that_it_deletes(env, watch, registered, monkeypatch):
     """Windows deletes no open file, and the lock of the profile lies in the wiped folder."""
+    if not registered:
+        assert run(env, "remove") == 0
     folders = [Path.home() / folder.removeprefix("~/") for folder in DATA_FOLDERS]
     left, wipe = [], NodeRemove.wipe_here
 
@@ -2524,11 +2527,6 @@ def test_a_stage_registered_while_a_removal_waits_is_changed_only_under_the_lock
         assert _taken(env.root / "link.lock")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="bug #2990: once a wipe has deregistered the stage, others pass the lock of the box",
-)
 def test_a_command_waits_for_a_wipe_that_has_deregistered_the_stage(env, windows_scm, monkeypatch):
     monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
     with (WindowsServiceManager.machine_folder() / "stage.lock").open("a+b") as wipe:
@@ -2538,6 +2536,36 @@ def test_a_command_waits_for_a_wipe_that_has_deregistered_the_stage(env, windows
                 pass
         finally:
             FileLock.unlock(wipe)
+
+
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("command", ["remove", "stop"])
+def test_a_command_beside_a_wipe_opens_nothing_in_the_wiped_folder(
+    env, watch, command, registered, monkeypatch
+):
+    """#2990: it passed the lock of the box and opened the lock file that the wipe was to delete."""
+    if not registered:
+        assert run(env, "remove") == 0
+    monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
+    wipe, codes, opened, real = NodeRemove.wipe_here, [], [], LinkAuthorization._take
+
+    def noted(handle, wait_s):
+        opened.append(Path(handle.name).name)
+        real(handle, wait_s)
+
+    def wiped(keep=()) -> bool:
+        done = wipe(keep=keep)
+        with monkeypatch.context() as context:
+            context.setattr(LinkAuthorization, "_take", staticmethod(noted))
+            beside = threading.Thread(target=lambda: codes.append(run(env, command)))
+            beside.start()
+            beside.join(30)
+        return done
+
+    monkeypatch.setattr(NodeRemove, "wipe_here", wiped)
+    assert ENDS["wipe"][0](monkeypatch)
+    assert codes == [1, 1] and opened == ["stage.lock"] * 2
+    assert not env.root.exists()
 
 
 @pytest.mark.skipif(
