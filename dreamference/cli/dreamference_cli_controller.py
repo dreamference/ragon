@@ -3541,7 +3541,7 @@ class DreamferenceCLIController:
         advisor_setup_parser.add_argument(
             "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
         )
-        cls._add_windows_advisor_commands(advisor_setup_parser, advisor_subparsers)
+        cls._add_windows_advisor_commands(advisor_subparsers)
         advisor_subparsers.add_parser("status", help="Show the Advisor's state")
         advisor_remove_parser = advisor_subparsers.add_parser(
             "remove", help="Remove the Advisor; the model stays on disk"
@@ -3922,12 +3922,10 @@ class DreamferenceCLIController:
 
     @staticmethod
     def _add_windows_advisor_commands(
-        advisor_setup_parser: argparse.ArgumentParser,
         advisor_subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
     ) -> None:
-        """Register the Windows service executable option and lifecycle commands."""
+        """Register the lifecycle commands of the Windows service."""
         if sys.platform == _WINDOWS:
-            advisor_setup_parser.add_argument("--service-executable", help=argparse.SUPPRESS)
             for verb in ("start", "stop", "restart"):
                 advisor_subparsers.add_parser(verb)
 
@@ -6706,9 +6704,6 @@ class DreamferenceCLIController:
             if words[0] == _ADVISOR_SETUP:
                 words += ["--half", str(args.half), "--peer", args.peer]
                 words += ["--keep-desktop"] if args.keep_desktop else []
-                executable = getattr(args, "service_executable", None)
-                if executable is not None:
-                    words += ["--service-executable", executable]
             elif words[0] == _ADVISOR_REMOVE and args.purge:
                 words.append("--purge")
             elif words[0] == _ADVISOR_TEXT_ONLY:

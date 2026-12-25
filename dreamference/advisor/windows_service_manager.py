@@ -16,12 +16,17 @@ SETUP_ID: Final = re.compile(r"[0-9a-f]{32}")
 _OWN_NAME: Final = re.compile(rf"{DISPLAY_NAME} ({SETUP_ID.pattern})")
 SERVICE_ACCOUNT: Final = rf"NT SERVICE\{SERVICE_NAME}"
 _RUNNING: Final = "Running"
-_EXE_SUFFIX: Final = ".exe"
 _SERVICE: Final = (
     f"$ErrorActionPreference = 'Stop'; $service = Get-Service -Name '{SERVICE_NAME}'; "
 )
 PAIR_FOLDER: Final = "pair"
-_FOLDERS: Final = (PAIR_FOLDER,)
+LINK_FOLDER: Final = "link"
+RUN_FOLDER: Final = "run"
+_FOLDERS: Final = (PAIR_FOLDER, LINK_FOLDER, RUN_FOLDER)
+_NODE: Final = Path("Ragon", "current")
+_HOST: Final = Path("bin", "ragon.exe")
+_ENGINE: Final = Path("engine", "ragon-advisor-packed.exe")
+_LINK_RULE: Final = "Ragon-Advisor-Link"
 _OWN: Final = "own"
 _CLOSED: Final = ("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
 _WAIT: Final = "[TimeSpan]::FromSeconds(20)"
@@ -30,7 +35,7 @@ _MAX_PATH: Final = 260
 _SERVICE_SID: Final = re.compile(r"\bS-1-5-80(?:-[0-9]+){5}\b")
 _IMAGE_PATH: Final = r"HKLM:\SYSTEM\CurrentControlSet\Services" + "\\" + SERVICE_NAME
 _STAGE_IMAGE: Final = re.compile(
-    r'(?:"(?P<program>[^"]+)"|(?P<bare>[^" ]+)) --stage [01] '
+    r'(?:"(?P<program>[^"]+)"|(?P<bare>[^" ]+)) node advisor-stage --stage [01] '
     r'--model-dir (?:"(?P<quoted>[^"]+)"|(?P<plain>[^" ]+)) --peer .*'
 )
 
@@ -159,50 +164,81 @@ class WindowsServiceManager:
         return image, name.removesuffix("\n")
 
     @staticmethod
-    def check_program(executable: Path) -> None:
-        """Refuse a program that the service manager could not start as the stage.
+    def node_folder() -> Path:
+        """Where the installer keeps this box's Ragon node: only administrators write there.
+
+        The registry names it; a variable would be the caller's own.
+        """
+        import winreg
+
+        key = r"SOFTWARE\Microsoft\Windows\CurrentVersion"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as opened:  # type: ignore[attr-defined]
+            return Path(winreg.QueryValueEx(opened, "ProgramFilesDir")[0]) / _NODE  # type: ignore[attr-defined]
+
+    def programs(self) -> tuple[Path, Path]:
+        """The program that the service manager starts, and the engine's stage program it runs.
 
         Raises:
-            ValueError: The path is not an absolute one of an `.exe`.
-            OSError: There is no such file.
+            OSError: This box's Ragon node does not have both.
         """
-        if not executable.is_absolute() or executable.suffix.lower() != _EXE_SUFFIX:
-            raise ValueError("The Advisor stage service executable must be an absolute .exe path.")
-        if not executable.is_file():
-            raise OSError("The Advisor stage service executable is missing.")
+        host, engine = self.node_folder() / _HOST, self.node_folder() / _ENGINE
+        for program in (host, engine):
+            if not program.is_file():
+                raise OSError(
+                    f"The Advisor needs {program}, which the native Ragon node of this box installs "
+                    "and this one does not have. Install or update the node, then run the setup again."
+                )
+        return host, engine
 
-    def install(
-        self, executable: Path, model_dir: Path, half: int, peer: str, setup_id: str
-    ) -> None:
+    def install(self, host: Path, model_dir: Path, half: int, peer: str, setup_id: str) -> None:
         """Register the stage for manual startup under its dedicated virtual service account.
 
         The display name carries the setup's id, so the service never exists without it.
         """
-        self.check_program(executable)
-        image = subprocess.list2cmdline(
-            [
-                str(executable),
-                "--stage",
-                str(half),
-                "--model-dir",
-                str(model_dir.resolve()),
-                "--peer",
-                peer,
-            ]
-        )
+        words = [str(host), "node", "advisor-stage", "--stage", str(half)]
+        words += ["--model-dir", str(model_dir.resolve()), "--peer", peer]
         self._run(
             "install",
             "sc.exe",
             "create",
             SERVICE_NAME,
             "binPath=",
-            image,
+            subprocess.list2cmdline(words),
             "start=",
             "demand",
             "obj=",
             SERVICE_ACCOUNT,
             "DisplayName=",
             f"{DISPLAY_NAME} {setup_id}",
+        )
+
+    def grant(self, path: Path, rights: str) -> None:
+        """Gives the service's account `rights` on one file, beside what it inherits."""
+        self._run(
+            "set who may open the files of",
+            "icacls.exe",
+            str(path),
+            "/grant:r",
+            f"{self.account()}:({rights})",
+        )
+
+    def open_link_port(self, engine: Path, port: int) -> None:
+        """Lets the other half reach this box's stage: that program on that port, never on a public network."""
+        self.close_link_port()
+        program = str(engine).replace("'", "''")
+        self._powershell(
+            "open the port of",
+            f"$ErrorActionPreference = 'Stop'; New-NetFirewallRule -Name '{_LINK_RULE}' "
+            f"-DisplayName '{_LINK_RULE}' -Direction Inbound -Action Allow -Protocol TCP "
+            f"-LocalPort {port} -Program '{program}' -Profile Private,Domain | Out-Null",
+        )
+
+    def close_link_port(self) -> None:
+        """Takes that permission back; fine when there is none."""
+        self._powershell(
+            "close the port of",
+            "$ErrorActionPreference = 'Stop'; "
+            f"Get-NetFirewallRule | Where-Object Name -EQ '{_LINK_RULE}' | Remove-NetFirewallRule",
         )
 
     def grant_model_access(self, model_dir: Path) -> None:
@@ -212,7 +248,7 @@ class WindowsServiceManager:
             "icacls.exe",
             str(model_dir),
             "/grant:r",
-            f"{self._account_sid()}:(OI)(CI)RX",
+            f"{self.account()}:(OI)(CI)RX",
         )
 
     def _revoke_model_access(self, model_dir: Path) -> None:
@@ -222,10 +258,15 @@ class WindowsServiceManager:
                 "icacls.exe",
                 str(model_dir),
                 "/remove:g",
-                self._account_sid(),
+                self.account(),
             )
 
-    def _account_sid(self) -> str:
+    def account(self) -> str:
+        """The service's own account, as `icacls` takes it.
+
+        Raises:
+            OSError: The service manager did not name it.
+        """
         # A numeric SID works for cleanup even after the registration is gone.
         result = self._run("resolve the account SID for", "sc.exe", "showsid", SERVICE_NAME)
         sid = _SERVICE_SID.search(result.stdout)
@@ -264,16 +305,17 @@ class WindowsServiceManager:
             self._revoke_model_access(setup.model)
         if self.exists():
             raise OSError(f"Windows service {SERVICE_NAME} still exists. Retry removal.")
-        self.withdraw()
+        self.close_link_port()
+        self.withdraw(_FOLDERS)
 
-    def withdraw(self) -> None:
-        """Deletes the pair's files of this box, so that it answers no other node about the Advisor.
+    def withdraw(self, folders: tuple[str, ...] = (PAIR_FOLDER,)) -> None:
+        """Deletes the pair's files of this box; without the offer it answers no node about the Advisor.
 
         Raises:
             OSError: A file could not be deleted.
         """
         above = self.machine_path()
-        for name in _FOLDERS:
+        for name in folders:
             if (above / name).is_dir():
                 shutil.rmtree(above / name)
 

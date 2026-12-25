@@ -879,6 +879,42 @@ fn serve_advisor(words: &[String], tag: &str) -> i32 {
     })
 }
 
+/// `ragon node advisor-stage ...`: this box's half of the Advisor pair, for the service manager alone.
+#[cfg(windows)]
+fn run_advisor_stage(words: &[String]) -> i32 {
+    use ragon_supervisor::{advisor_answers, advisor_stage, windows_service};
+
+    let words = words.to_vec();
+    let body = move |stop: std::sync::Arc<std::sync::atomic::AtomicBool>| match advisor_answers::folder() {
+        Some(folder) => advisor_stage::run(&folder, &words, (advisor_stage::LINK_PORT, advisor_stage::FRONT_PORT), &find_half, &stop),
+        None => 1,
+    };
+    windows_service::run_as_service(advisor_stage::SERVICE, Box::new(body)).unwrap_or_else(|e| {
+        eprintln!("ragon node advisor-stage is started by the service {}: {e}", advisor_stage::SERVICE);
+        1
+    })
+}
+
+#[cfg(not(windows))]
+fn run_advisor_stage(_: &[String]) -> i32 {
+    eprintln!("ragon node advisor-stage runs on Windows only.");
+    2
+}
+
+/// Where the other half's box is now: as it advertises itself, or else by its name.
+#[cfg(windows)]
+fn find_half(stage: &ragon_supervisor::advisor_stage::Stage) -> Option<String> {
+    use crate::node::Browser as _;
+    use std::net::ToSocketAddrs as _;
+
+    let wanted = ragon_node_locator::Node { node: stage.node.clone(), name: stage.peer.clone(), ..Default::default() };
+    let advertised = crate::node::MdnsBrowser.browse(Some(&wanted)).into_iter().find(|advert| advert.node.node == stage.node);
+    advertised.map(|advert| advert.node.address).filter(|address| !address.is_empty()).or_else(|| {
+        let named = (stage.peer.as_str(), ragon_supervisor::advisor_stage::LINK_PORT).to_socket_addrs().ok()?;
+        named.map(|address| address.ip()).find(std::net::IpAddr::is_ipv4).map(|ip| ip.to_string())
+    })
+}
+
 /// The two requests a pairing itself needs, which a Mac node's forced command (node_job_macos.rs)
 /// answers here too; None for any other request.
 pub fn serve_pairing(args: &[String], request: &str) -> Option<i32> {
@@ -1110,6 +1146,10 @@ fn serve_night(words: &[String]) -> i32 {
 
 /// `ragon node authorize` (public key on stdin) and `ragon node unauthorize <tag>`: the node half.
 pub fn run_node_side(args: &[String]) -> i32 {
+    // Before anything of a profile is looked at: the service's account has none to speak of.
+    if let Some((_, words)) = args.split_first().filter(|(cmd, _)| *cmd == "advisor-stage") {
+        return run_advisor_stage(words);
+    }
     let Some(home) = home() else {
         eprintln!("no profile directory");
         return 1;
