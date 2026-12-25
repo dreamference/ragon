@@ -1374,8 +1374,18 @@ fn version_answers(release: Option<&'static str>) -> [String; 2] {
             answer = ask("/ragon/v1/version");
             answer.is_some()
         });
+        // The engine that answered, as the status names it: under load (a parallel run on Windows)
+        // the supervisor starts the next engine at the same port before this loop looks once, and
+        // a closed port is then never seen (#3003). A new engine pid is as good a sign as that.
+        let mut first = None;
+        wait_until(30, "the answering engine's pid in the status", || {
+            first = healthy_pid(&dir);
+            first.is_some()
+        });
         ask("/exit");
-        wait_until(30, "the engine to exit", || std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        wait_until(30, "the engine to exit", || {
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_err() || healthy_pid(&dir).is_some_and(|pid| Some(pid) != first)
+        });
         answer.unwrap()
     });
     stop.store(true, Ordering::SeqCst);
