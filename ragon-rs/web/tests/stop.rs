@@ -163,6 +163,58 @@ fn a_stop_request_from_the_supervisor_ends_the_server_cleanly_within_its_grace()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `GET /ragon/v1/ca.pem` of a real `ragon web serve` that holds a certificate of its own answers
+/// the node authority's certificate, to anybody: a client pins it at its first contact.
+#[test]
+fn a_served_node_hands_out_its_certificate_authority_to_a_client_with_no_sign_in() {
+    if std::env::var_os(CHILD_HOME).is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let tls_dir = home.join(ragon_web_server::tls::TLS_DIR);
+    ragon_web_server::node_tls::ensure(&tls_dir, "node-ca", &ragon_web_server::node_tls::names("node-ca", None)).unwrap();
+    let authority = std::fs::read_to_string(tls_dir.join(ragon_web_server::node_tls::CA_CERT)).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let log_path = dir.path().join("server.log");
+    let log = std::fs::File::create(&log_path).unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["server_child", "--exact", "--nocapture", "--test-threads", "1"])
+        .env(CHILD_HOME, &home)
+        .env(CHILD_PORT, port.to_string())
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env_remove("RAGON_NODE_DIR")
+        .env_remove("RAGON_SIDECAR_ID")
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
+    let mut child = command.spawn().unwrap();
+    let server_file = auth::state_dir(&home.join(".ragon")).join("server.json");
+    let started = Instant::now();
+    while !server_file.exists() && child.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Read the answer before judging it, so that the server is ended whatever it says.
+    let answer = std::net::TcpStream::connect(("127.0.0.1", port)).and_then(|mut client| {
+        client.set_read_timeout(Some(Duration::from_secs(10)))?;
+        client.write_all(format!("GET /ragon/v1/ca.pem HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes())?;
+        let mut answer = String::new();
+        client.read_to_string(&mut answer)?;
+        Ok(answer)
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let answer = answer.unwrap_or_else(|why| panic!("no answer: {why}\n{log}"));
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or_else(|| panic!("no answer: {answer}\n{log}"));
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}\n{body}\n{log}");
+    assert!(head.to_ascii_lowercase().contains("content-type: application/x-pem-file"), "{head}");
+    assert_eq!(body, authority);
+    assert!(!body.contains("PRIVATE KEY"), "{body}");
+}
+
 const STOP_HOME: &str = "RAGON_WEB_STOP_COMMAND_TEST_HOME";
 
 #[cfg(target_os = "linux")]
