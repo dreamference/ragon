@@ -33,7 +33,8 @@ fn written(file: &Path) -> String {
 
 // Liveness from the process itself: `tasklist` prints "Access denied" and no row for a plain
 // user's token over ssh (`runas /trustlevel:0x20000`), which read as "gone" (#2735).
-extern "system" {
+#[link(name = "kernel32")]
+unsafe extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
     fn WaitForSingleObject(handle: *mut core::ffi::c_void, millis: u32) -> u32;
     fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
