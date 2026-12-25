@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "رسائل أقدم",
   "admin.messageLog.messageLogText.newer": "رسائل أحدث",
   "admin.messageLog.messageLogText.loading": "جارٍ قراءة سجل الرسائل…",
-  "admin.messageLog.messageLogText.failed": "تعذرت قراءة سجل الرسائل."
+  "admin.messageLog.messageLogText.failed": "تعذرت قراءة سجل الرسائل.",
+  "admin.shell.en.browserOnlyAdmin": "يُفتح Admin لهذه العقدة في المتصفح على العقدة نفسها."
 }

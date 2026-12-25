@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "পুরোনো বার্তা",
   "admin.messageLog.messageLogText.newer": "নতুন বার্তা",
   "admin.messageLog.messageLogText.loading": "বার্তা লগ পড়া হচ্ছে…",
-  "admin.messageLog.messageLogText.failed": "বার্তা লগ পড়া যায়নি।"
+  "admin.messageLog.messageLogText.failed": "বার্তা লগ পড়া যায়নি।",
+  "admin.shell.en.browserOnlyAdmin": "এই নোডের অ্যাডমিন নোডেই ব্রাউজারে খোলা হয়।"
 }
