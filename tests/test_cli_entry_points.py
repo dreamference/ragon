@@ -432,3 +432,75 @@ def test_dreamference_cli_controller_inspect_run_sample_prompts_reports_a_non_20
     assert all(resp.close.called for resp in responses)
     printed = [str(c.args[0]) for c in out.print.call_args_list]
     assert printed.count("[red]Error 500[/red]\n") == 4
+
+
+INIT_HOST = "http://192.0.2.10:8000"
+SETTINGS = "# mine\nmarker_key = 7\n"
+
+
+@pytest.fixture
+def run_init(tmp_path, monkeypatch, capsys):
+    """Runs `ragon-admin … init …` in `tmp_path`; only the processes it would start are recorded."""
+    from dreamference.cli.first_run import FirstRun
+    from dreamference.runner import CodexInstaller
+
+    started = []
+
+    def record(cls, log, command, env, timeout, shown):
+        started.append((shown, env.get("DREAMFERENCE_VLLM_HOST")))
+        if "-o" in command:
+            answer = pathlib.Path(command[command.index("-o") + 1])
+            answer.write_text("ready", encoding="utf-8")
+        return 0
+
+    class NoIndex:
+        def index_workspace(self, force_reindex=False):
+            return {"total_indexed_files": 0, "total_ast_symbols": 0}
+
+    monkeypatch.delenv("DREAMFERENCE_VLLM_HOST", raising=False)
+    monkeypatch.delenv("DREAMFERENCE_CONFIG_PATH", raising=False)
+    monkeypatch.setattr("dreamference.cli.first_run.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        CodexInstaller, "get_codex_executable", classmethod(lambda cls: "/opt/ragon/bin/ragon")
+    )
+    monkeypatch.setattr(FirstRun, "log_path", classmethod(lambda cls: tmp_path / "first-run.log"))
+    monkeypatch.setattr(FirstRun, "logged", classmethod(record))
+    monkeypatch.setattr("dreamference.context_engine.ContextEngine", NoIndex)
+    monkeypatch.setattr(DreamferenceCLIController, "_ask_auth_role", classmethod(lambda cls: None))
+    monkeypatch.setattr(
+        "dreamference.config.config_path_resolver.GLOBAL_DREAMFERENCE_CONFIG_PATH",
+        tmp_path / "home" / "config.toml",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    def run(*argv):
+        DreamferenceCLIController.run_cli(list(argv))
+        return capsys.readouterr().out, started
+
+    return run
+
+
+def test_init_keeps_an_existing_settings_file(run_init, tmp_path, monkeypatch):
+    # Another machine's server, so the first run's steps connect to nothing.
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", INIT_HOST)
+    config = tmp_path / "dreamference.toml"
+    config.write_text(SETTINGS)
+    config.chmod(0o600)
+    before = config.stat()
+
+    out, _ = run_init("init")
+
+    assert config.read_text() == SETTINGS
+    assert (config.stat().st_mode, config.stat().st_ino) == (before.st_mode, before.st_ino)
+    assert "kept as it is" in out
+
+
+def test_init_leaves_a_settings_file_it_cannot_read(run_init, tmp_path):
+    config = tmp_path / "dreamference.toml"
+    config.write_text("marker_key = = 7\n")
+
+    with pytest.raises(SystemExit) as stopped:
+        run_init("init")
+
+    assert "could not be read, so it was not changed" in str(stopped.value.code)
+    assert config.read_text() == "marker_key = = 7\n"
