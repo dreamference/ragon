@@ -14,6 +14,7 @@ filters are the machine's: run no other Ragon meanwhile, and set your own sandbo
 import base64
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -35,9 +36,13 @@ function Reach($Name, $Family, $Kind, $Address, $Port) {{
     $S.Connect([Net.IPAddress]::Parse($Address), $Port)
     $null = $S.Send([Text.Encoding]::ASCII.GetBytes($Name + "`n"))
     Start-Sleep -Milliseconds 200; $S.Close(); "$Name sent"
-  }} catch {{ "$Name refused: $($_.Exception.InnerException.Message)" }}
+  }} catch {{
+    $E = $_.Exception.GetBaseException()
+    if ($E -is [Net.Sockets.SocketException]) {{ "$Name refused: $($E.ErrorCode)" }} else {{ "$Name broke: $E" }}
+  }}
 }}
 whoami.exe
+"language mode: $($ExecutionContext.SessionState.LanguageMode)"
 {calls}
 """
 
@@ -94,7 +99,9 @@ def main() -> int:
     """Runs every row and says which were not as wanted."""
     binaries = Path(sys.argv[1]).resolve()
     ragon = str(binaries / "ragon.exe")
-    top = Path(tempfile.mkdtemp(prefix="ragon-2789-"))
+    # Not mkdtemp: its folder is closed to every other account, the sandbox's too.
+    top = Path(tempfile.gettempdir()) / f"ragon-2789-{os.getpid()}"
+    top.mkdir()
     home, project = top / "home", top / "project"
     home.mkdir()
     project.mkdir()
@@ -119,7 +126,7 @@ def main() -> int:
     base_env = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY")}
     base_env |= {"CODEX_HOME": str(home), "RAGON_HOME": str(home), "NO_PROXY": "127.0.0.1"}
     (home / "config.toml").write_text(
-        '[windows]\nsandbox = "elevated"\n'
+        'sandbox_mode = "workspace-write"\n[windows]\nsandbox = "elevated"\n'
         f"[projects.'{project}']\ntrust_level = \"trusted\"\n"
         "[sandbox_workspace_write]\nnetwork_access = false\n",
         encoding="utf-8",
@@ -151,10 +158,16 @@ def main() -> int:
 
     def row(title: str, command: list[str], env: dict, wanted: set[str], account: str) -> None:
         code, text, seen = run(command, env)
-        good = seen == wanted and account.lower() in text.lower()
+        # Nothing arrived proves something only when every probe was made and got an answer.
+        sent = {name for name in names if f"{name} sent" in text}
+        refused = dict(re.findall(r"^\s*(\S+) refused: (\d+)", text, re.MULTILINE))
+        made = sent | (set(refused) & set(names))
+        good = seen == wanted and account.lower() in text.lower() and made == set(names)
         print(
             f"{'ok  ' if good else 'FAIL'} {title}: exit {code}, {len(seen)} of {len(names)} arrived"
         )
+        codes = sorted(set(refused.values()))
+        print(f"     made {len(made)}: sent {len(sent)}, refused {len(refused)} with {codes}")
         if not good:
             wrong.append(title)
             print(f"     too many: {sorted(seen - wanted)}\n     missing: {sorted(wanted - seen)}")
