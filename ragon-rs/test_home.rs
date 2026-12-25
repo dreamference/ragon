@@ -61,6 +61,10 @@ pub(super) fn in_child(name: &str) -> bool {
         "RAGON_DIRECT_EXECUTOR_PROOF",
         // The node that node.rs's live browse must find (scripts/qa/box_proofs.py advertises it).
         "RAGON_TEST_NODE_ID",
+        // The installed release, key and served candidate of update.rs's windows_candidate (windows.yml).
+        "RAGON_UPDATE_TEST_FOLDER",
+        "RAGON_UPDATE_TEST_KEY",
+        "RAGON_UPDATE_TEST_API",
         // Where an instrumented case writes its coverage; without it the counts are lost.
         "LLVM_PROFILE_FILE",
     ] {
