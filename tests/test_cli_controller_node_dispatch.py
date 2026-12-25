@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 from unittest.mock import call as mock_call
@@ -710,3 +711,32 @@ def test_remote_remove_purge_and_yes_flags_reach_the_command(monkeypatch, tmp_pa
         ("remove", False, True),
         ("remove", True, True),
     ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake launcher is a shell script")
+@pytest.mark.parametrize("daemon_code", [0, 7])
+def test_codex_start_runs_the_launcher_and_returns_its_failure(
+    monkeypatch, tmp_path, capfd, daemon_code
+):
+    from dreamference.cli import dreamference_cli_controller as ctl
+    from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+    asked = tmp_path / "asked"
+    launcher = tmp_path / "ragon"
+    launcher.write_text(f'#!/bin/sh\necho "$@" >> "{asked}"\nexit {daemon_code}\n')
+    launcher.chmod(0o755)
+    # Only the build is stood in for; the installer finds and runs the launcher itself.
+    monkeypatch.setattr(ctl.CodexInstaller, "is_installed", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        CodexBrandedBuilder, "executable_path", classmethod(lambda cls: str(launcher))
+    )
+
+    if daemon_code:
+        assert _go(tmp_path, "codex", "start") == daemon_code
+    else:
+        DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "codex", "start"])
+
+    assert asked.read_text() == "app-server daemon start\n"
+    shown = capfd.readouterr().out
+    assert ("daemon started" in shown) == (daemon_code == 0)
+    assert (f"did not start (exit code {daemon_code})" in shown) == (daemon_code != 0)
