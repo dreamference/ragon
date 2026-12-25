@@ -1114,8 +1114,10 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
         script = """
         import { readFileSync } from "node:fs";
         import { createServer } from "vite";
+        // Vite logs to this stdout; at "warn" only the report is written there, and warnings go to stderr.
         const vite = await createServer({
           configFile: false,
+          logLevel: "warn",
           server: { middlewareMode: true, hmr: false, watch: null },
         });
         try {
