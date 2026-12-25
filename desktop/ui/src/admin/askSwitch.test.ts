@@ -217,12 +217,16 @@ describe("the app's Ask action switch", () => {
 // The switch covers a send only if the send passes connectAdmin. These counts fail when one is added beside it.
 describe("no send goes around the choke point", () => {
   const files = Object.entries(import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }))
-    .filter(([path]) => !/\.test\.tsx?$/.test(path));
+    .filter(([path]) => !/\.(test|testkit)\.tsx?$/.test(path));
   const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
   const uses = (pattern: RegExp) => Object.fromEntries(files
     .map(([path, text]) => [path, code(text).match(pattern)?.length ?? 0] as const).filter(([, count]) => count > 0));
 
   it("reads the whole app", () => { expect(files.length).toBeGreaterThan(100); });
+
+  it("no file of the app imports a test helper, which the counts leave out", () => {
+    expect(uses(/["'][^"'\n]*\.testkit(\.tsx?)?["']/g)).toEqual({});
+  });
 
   it("the page's raw sends are named only where connectAdmin takes them", () => {
     // The editor's panel has no Admin: its stand-in for webAdminMessage only refuses.
