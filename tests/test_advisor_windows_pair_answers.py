@@ -18,9 +18,7 @@ VECTORS = json.loads(
 
 
 @pytest.mark.parametrize("case", VECTORS["cases"], ids=lambda case: case["name"])
-def test_the_python_node_answers_as_the_shared_file_says(
-    case, tmp_path, monkeypatch, capsysbinary
-):
+def test_the_python_node_answers_as_the_shared_file_says(case, tmp_path, monkeypatch, capsysbinary):
     monkeypatch.setenv("HOME", str(tmp_path))
     if not case.get("no_key"):
         (tmp_path / ".ssh").mkdir()
