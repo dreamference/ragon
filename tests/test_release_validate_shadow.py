@@ -46,7 +46,6 @@ def _run(folder: Path, script: str, text: str | None, mode: str | None):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="bug #2905: a crash in shadow mode stops the release run")
 @pytest.mark.parametrize("mode", ["shadow", "", None], ids=["shadow", "empty", "unset"])
 @pytest.mark.parametrize("crash", CRASHES)
 @pytest.mark.parametrize("script", SCRIPTS)
