@@ -536,7 +536,7 @@ class WebsiteBuilder:
         page = PRIVACY_TEMPLATE.read_text(encoding="utf-8")
         if path is None:
             path = f"{cls.page_path(language['code'])}{PRIVACY_SLUG}/"
-        return cls.fill_page(page, language, languages, path)
+        return cls.fill_page(page, language, languages, path, PRIVACY_SLUG)
 
     @classmethod
     def front_links(cls, text: str) -> str:
