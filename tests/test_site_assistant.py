@@ -451,7 +451,8 @@ def test_the_chosen_passages_are_shown_word_for_word(site: SiteIndex, tmp_path: 
     events = list(_assistant(tmp_path, model, site).answer(PRICES[0], "en"))
     first, second = site.core[billed - 1], site.core[users - 1]
     plans = site.core[_number(site, "Ragon for companies", "Three plans") - 1]
-    shown = (first, second, plans)
+    sizing = site.core[_number(site, "Ragon for companies: Sizing") - 1]
+    shown = (first, second, plans, sizing)
     assert _text(events) == "\n\n".join(f"{one.title}\n{one.text}" for one in shown)
     urls = list(dict.fromkeys(one.url for one in shown))
     assert [one["url"] for one in events[-1]["sources"]] == urls
