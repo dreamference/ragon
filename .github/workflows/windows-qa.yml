@@ -178,7 +178,11 @@ jobs:
                 unfinished=$((unfinished + 1))
               fi
               # 5: the file has no test to run here.
-              if [[ -z "$last" || ( "$one" != 0 && "$one" != 5 ) ]]; then red=$((red + 1)); fi
+              if [[ -z "$last" || ( "$one" != 0 && "$one" != 5 ) ]]; then
+                red=$((red + 1))
+                # A file can pass every test and still exit non-zero: name it, or the count has no file.
+                echo "RED tests/$file (exit $one)"
+              fi
             done 3< "$RUNNER_TEMP/pytest-part.txt"
             awk -v rest="$files files, $red red, $unfinished of them without a count" '
               { for (i = 2; i <= NF; i++) if ($(i - 1) ~ /^[0-9]+$/) { w = $i; sub(/,$/, "", w); sub(/^error$/, "errors", w); n[w] += $(i - 1) } }
@@ -192,7 +196,8 @@ jobs:
             echo "### Python test suite on Windows, part $PART (exit $code; gating)"
             echo
             echo '```'
-            grep -aE '^(FAILED|ERROR|UNFINISHED|TOTAL) ' "$RUNNER_TEMP/pytest.log" | tail -n 40
+            grep -aE '^(FAILED|ERROR|UNFINISHED) ' "$RUNNER_TEMP/pytest.log" | tail -n 40
+            grep -aE '^(RED|TOTAL) ' "$RUNNER_TEMP/pytest.log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
