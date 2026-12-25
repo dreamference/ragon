@@ -94,10 +94,19 @@ it("follows a change that grew after it started", async () => {
 
 it("shows the granted folder beside the reason", async () => {
   await openChat();
+  await push({ method: "item/started", params: { threadId: "t1", turnId: "u1", startedAtMs: 0, item: item([{ path: "/srv/shared/a.ts", kind: { type: "add" }, diff: "" }]) } });
   await ask({ reason: "Needs to write outside the project", grantRoot: "/srv/shared" });
   expect(card().textContent).toContain("Needs to write outside the project");
   expect(card().textContent).toContain("Write anywhere under /srv/shared until this chat ends");
   expect(button("Approve once").disabled).toBe(false);
+});
+
+it("does not approve a granted folder whose files it does not know", async () => {
+  await openChat();
+  await ask({ grantRoot: "/srv/shared" });
+  expect(card().textContent).toContain("Write anywhere under /srv/shared until this chat ends");
+  expect(card().textContent).toContain("cannot show (files)");
+  expect(button("Approve once").disabled).toBe(true);
 });
 
 it("finds the files of a resumed chat's waiting change", async () => {
