@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as bridge from "./bridge";
 import { CloudTaskView, cloudStatusLabel, diffCounts } from "./CloudTaskView";
-import { NewThreadOptions, type NewThreadChoice } from "./WorktreeControls";
+import type { WorktreeLink } from "./prefs";
+import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -178,5 +179,56 @@ describe("CloudTaskView and cloud NewThreadOptions", () => {
     await act(async () => root.render(<p>New chat</p>));
     await act(async () => answer({ ...RUNNING, status: "completed" }));
     expect(onUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("the WorktreeHeader's Open menu (DESKTOP_PARITY §2.6)", () => {
+  const link: WorktreeLink = {
+    checkout: "/home/u/.ragon/worktrees/ab12/app", cwd: "/home/u/.ragon/worktrees/ab12/app", source: "/home/u/src/app", sourceCwd: "/home/u/src/app",
+    location: "worktree", snapshot: null,
+  };
+  const noop = () => undefined;
+  const find = (selector: string, text = "") => [...host.querySelectorAll<HTMLElement>(selector)].find((entry) => (entry.textContent ?? "").includes(text))!;
+  const click = (selector: string, text = "") => act(() => find(selector, text).click());
+  const button = () => find('button[aria-label="Open"]');
+  const menu = () => host.querySelector('[role="menu"][aria-label="Open"]');
+  const items = () => [...menu()!.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+  const openMenu = () => click('button[aria-label="Open"]');
+  /** What the header asked to open: the page sends the terminal, the file manager or the editor to the main process. */
+  let onOpen: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    // The Open control is the desktop app's; `ragon web` has neither it nor Hand off.
+    window.ragonWindowType = "electron";
+    onOpen = vi.fn();
+    act(() => root.render(
+      <WorktreeHeader link={link} branch="feature/pin" canHandOff inGit environment={null} onCreateBranch={noop} branchPrefix="ragon/" onHandOff={noop} onOpen={onOpen} onAction={noop} />,
+    ));
+  });
+  afterEach(() => { delete window.ragonWindowType; });
+
+  it("opens the chat's folder menu from its button, and closes it the same way (tracker #3565)", () => {
+    expect(menu()).toBeNull();
+    expect(button().getAttribute("title")).toBe("Open the chat's folder");
+    expect(button().querySelector("svg")!.getAttribute("class")).toBe("icon-svg icon-folder");
+    openMenu();
+    expect(menu()).not.toBeNull();
+    expect(items()).toEqual(["In the editor", "In a terminal", "In the file manager"]);
+    expect(onOpen).not.toHaveBeenCalled();
+    openMenu();
+    expect(menu()).toBeNull();
+  });
+
+  it("opens a terminal in the chat's folder from the menu, which then closes (tracker #3568)", () => {
+    openMenu();
+    click('[role="menuitem"]', "In a terminal");
+    expect(onOpen.mock.calls).toEqual([["terminal"]]);
+    expect(menu()).toBeNull();
+  });
+
+  it("opens the chat's folder in the file manager from the menu, which then closes (tracker #3571)", () => {
+    openMenu();
+    click('[role="menuitem"]', "In the file manager");
+    expect(onOpen.mock.calls).toEqual([["folder"]]);
+    expect(menu()).toBeNull();
   });
 });
