@@ -78,6 +78,10 @@ open(sys.argv[1], "w").write("".join(f"export {k}={shlex.quote(v)}\n" for k, v i
 PY
     # shellcheck disable=SC1090
     . "$ENVF"
+    # ragon-rs/tests/pairing_live.rs runs the accounts service from the clone, in this venv.
+    uv pip install --python "$DIR/venv/bin/python" rich requests toml pyyaml 'argon2-cffi>=23.1.0' 'cryptography>=42.0' \
+        || { echo "the test Python failed"; return 2; }
+    export RAGON_TEST_PYTHON="$DIR/venv/bin/python" RAGON_SOURCE_CHECKOUT="$DIR/clone"
     cd "$RAGON_EXPORT" || return 2
     echo "cargo test --release -p ragon-launcher -p ragon-supervisor -j $JOBS in $RAGON_EXPORT"
     # --no-fail-fast: every failing test is listed, not only the first binary's.
@@ -514,7 +518,7 @@ fi
 first="$(grep -a -m1 -E '^test .* \.\.\. FAILED' "$LOG" | sed -E 's/^test (.*) \.\.\. FAILED/\1/')"
 [ -n "$first" ] && first="test $first"
 [ -z "$first" ] && first="$(grep -a -m1 -E '^error(\[E[0-9]+\])?:' "$LOG" | cut -c1-160)"
-[ -z "$first" ] && first="$(grep -a -m1 -E 'git .* failed|export failed|V8 failed|submodule failed' "$LOG" | cut -c1-120)"
+[ -z "$first" ] && first="$(grep -a -m1 -E 'git .* failed|export failed|V8 failed|submodule failed|test Python failed' "$LOG" | cut -c1-120)"
 [ -z "$first" ] && [ "${irc:-}" = "0" ] && [ "$proved" = 0 ] && first="the box proofs did not run"
 [ -z "$first" ] && first="rc ${irc:-?}, see the log"
 [ "${engine#engine failed: }" != "$engine" ] && first="$first; $engine"
