@@ -111,6 +111,17 @@ class NodeAdvertiser:
             )
         # DGX OS has Avahi (GNOME depends on it); a GB10 reinstalled as Ubuntu Server does not, and
         # without the daemon there is neither a folder to put the file in nor anyone to publish it.
+        if not cls.avahi_installed():
+            from dreamference.config.airgapped_resolver import AirgappedResolver
+
+            refusal = AirgappedResolver.refuse_fetch(
+                "Avahi, which publishes the advertisement,",
+                "install `avahi-daemon` from your own package mirror or media, then run this "
+                "again.",
+            )
+            if refusal:
+                _say(f"❌ {refusal}")
+                return False
         if not cls.avahi_installed() and not cls.run_privileged(
             ["apt-get", "install", "-y", "avahi-daemon"],
             "install Avahi, which publishes the advertisement",

@@ -24,6 +24,25 @@ class AirgappedResolver:
     """Asks the built `ragon` for the level in force, and fails closed."""
 
     @classmethod
+    def refuse_fetch(cls, missing: str, how: str) -> str | None:
+        """The sentence that says a download is not made, when this node is air-gapped.
+
+        Args:
+            missing: What is not on the node (for example "the Hugging Face weights of 'x'").
+            how: How to bring it by hand.
+
+        Returns:
+            str | None: One sentence naming what is missing and how to bring it; None when the
+            node is not air-gapped and the download goes ahead.
+        """
+        # Imported here: the node package imports this one.
+        from dreamference.node.node_job import NodeJob
+
+        if NodeJob.node_airgap_level() == AIRGAPPED_OFF:
+            return None
+        return f"This node is air-gapped, so {missing} is not downloaded: {how}"
+
+    @classmethod
     def binary(cls) -> str:
         """The `ragon` that answers: the built one, never one found on PATH.
 

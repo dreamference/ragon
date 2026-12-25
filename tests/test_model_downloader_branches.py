@@ -249,6 +249,14 @@ def test_tensorizing_stops_when_the_snapshot_directory_is_missing(monkeypatch):
     assert ModelDownloader.tensorize_model(KEY) is False
 
 
+@pytest.fixture(autouse=True)
+def _open_node(monkeypatch):
+    """These tests are about the download itself: the node is not air-gapped."""
+    from dreamference.node.node_job import NodeJob
+
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
+
+
 def _hub_fails(monkeypatch):
     monkeypatch.setattr(ModelMatrixRegistry, "resolve_hf_repo", classmethod(lambda cls, k: KEY))
     monkeypatch.setattr(ModelMatrixRegistry, "get_release_source", classmethod(lambda cls, k: None))

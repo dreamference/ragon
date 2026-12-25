@@ -169,6 +169,16 @@ class ForgeContainer:
         """
         if cls.docker(["image", "inspect", cls.image], timeout=30).returncode == 0:
             return True
+        from dreamference.config.airgapped_resolver import AirgappedResolver
+
+        refusal = AirgappedResolver.refuse_fetch(
+            "the forge's image, which is missing,",
+            "load it from a file made elsewhere (`docker load -i`), or lift the air gap with "
+            "`ragon airgapped default off`.",
+        )
+        if refusal:
+            print(f"⚠️  {refusal}")
+            return False
         print(f"⬇️  Pulling the forge's image ({cls.image.split('@')[0]}, pinned by digest)…")
         return cls.docker(["pull", cls.image], timeout=1800).returncode == 0
 
