@@ -102,7 +102,9 @@ def test_windows_yml_installs_a_signed_release_and_refuses_a_tampered_one():
 
 def test_windows_yml_updates_the_published_release_to_the_programs_it_packaged():
     """The `ragon` job updates to its own build, and a candidate changed after signing is refused."""
-    steps = [s.get("name") for s in yaml.safe_load(WINDOWS_YML.read_text())["jobs"]["ragon"]["steps"]]
+    steps = [
+        s.get("name") for s in yaml.safe_load(WINDOWS_YML.read_text())["jobs"]["ragon"]["steps"]
+    ]
     step = _signing_step("ragon")
     assert steps.index("Package") < steps.index(step["name"])
     run = step["run"]
