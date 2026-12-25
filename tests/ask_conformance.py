@@ -104,6 +104,7 @@ CONTROL_LINES = (
     "fleetLimits",
     "localTraces",
     "localTrace",
+    "messageLog",
     "regularKeys",
     "forgeAdminLink",
     "feedback",
