@@ -15,6 +15,8 @@ const SEALED: &str = "[security]\nSECRET_KEY = sk-1\nINTERNAL_TOKEN = it-1\n[oau
 /// repositories, which go in as files (`-h`), as Forgejo's dump copies the repository tree.
 const FAKE_FORGEJO: &str = r#"#!/bin/sh
 here=$(dirname "$0")
+# `forgejo admin regenerate hooks` after a restore: succeeds, and leaves a trace of its own.
+if [ "$1" = "admin" ]; then echo "$@" >> "$here/admin-calls"; exit 0; fi
 while [ $# -gt 0 ]; do
   if [ "$1" = "--file" ]; then out=$2; fi
   shift
@@ -150,4 +152,100 @@ fn a_backup_without_the_sealing_keys_keeps_the_set_that_has_them() {
     // And a set taken from the damaged repository would not pass the restore check either.
     let damaged = ragon_forge_native::backup::repositories_sound(&paths.repositories(), Path::new("git"));
     assert!(damaged.unwrap_err().contains("missing or damaged"));
+}
+
+/// A forge with one repository, a stand-in `forgejo`, and the override secret, as the backup test has.
+fn live_forge(dir: &Path) -> (std::path::PathBuf, Paths, std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = dir.join("forge");
+    let paths = Paths::at(&root);
+    std::fs::create_dir_all(paths.database().parent().unwrap()).unwrap();
+    sqlite::execute(&paths.database(), "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);").unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("a.txt"), "hi\n").unwrap();
+    git(&work, &["add", "a.txt"]);
+    git(&work, &["commit", "-q", "-m", "one"]);
+    let repo = paths.repositories().join("forge-admin").join("p1.git");
+    std::fs::create_dir_all(repo.parent().unwrap()).unwrap();
+    git(dir, &["clone", "-q", "--bare", work.to_str().unwrap(), repo.to_str().unwrap()]);
+    let install = dir.join("install");
+    let from = install.join("dump-from");
+    std::fs::create_dir_all(from.join("custom/conf")).unwrap();
+    std::fs::write(install.join("forgejo"), FAKE_FORGEJO).unwrap();
+    std::fs::set_permissions(install.join("forgejo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(from.join("forgejo-db.sql"), "CREATE TABLE t (x INTEGER);\n").unwrap();
+    std::fs::write(from.join("custom/conf/app.ini"), SEALED).unwrap();
+    std::os::unix::fs::symlink(paths.repositories(), from.join("repos")).unwrap();
+    std::fs::create_dir_all(paths.secrets()).unwrap();
+    std::fs::write(paths.secrets().join("repositories.json"), r#"{"default_scope": "full"}"#).unwrap();
+    (root, paths, install, repo)
+}
+
+/// `restore SET` puts the data of a backup back: the database, the repository, the secrets; the
+/// damaged data folder is kept aside, and the forge's hooks are regenerated.
+#[test]
+fn restore_set_brings_back_the_data_of_a_backup_and_keeps_the_damaged_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, paths, install, repo) = live_forge(dir.path());
+    let taken = forge(&root, &install, &["backup", "--node-id", "n"]);
+    assert!(taken.status.success(), "{}", String::from_utf8_lossy(&taken.stderr));
+    let set = paths.dumps().join(&sets(&paths)[0]);
+    let good_db = std::fs::read(set.join("forgejo.db")).unwrap();
+
+    // The damage: the repository is lost, the database has a row the set does not, a secret is gone.
+    std::fs::remove_dir_all(&repo).unwrap();
+    sqlite::execute(&paths.database(), "INSERT INTO t VALUES (2);").unwrap();
+    std::fs::remove_file(paths.secrets().join("repositories.json")).unwrap();
+    let damaged_db = std::fs::read(paths.database()).unwrap();
+    assert_ne!(damaged_db, good_db);
+
+    let out = forge(&root, &install, &["restore", set.to_str().unwrap()]);
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{stderr}");
+    assert!(stdout.contains("forge restored from"), "{stdout}");
+    // The data is the set's again.
+    assert_eq!(std::fs::read(paths.database()).unwrap(), good_db);
+    assert_eq!(sqlite::integrity(&paths.database()).unwrap(), "ok");
+    let show = Command::new("git").arg("--git-dir").arg(&repo).args(["show", "main:a.txt"]).output().unwrap();
+    assert!(show.status.success(), "{}", String::from_utf8_lossy(&show.stderr));
+    assert_eq!(show.stdout, b"hi\n");
+    assert_eq!(
+        std::fs::read_to_string(paths.secrets().join("repositories.json")).unwrap(),
+        r#"{"default_scope": "full"}"#
+    );
+    // The sealing keys came back in the re-rendered app.ini, and the hooks were regenerated.
+    let ini = std::fs::read_to_string(paths.app_ini()).unwrap();
+    assert!(ini.contains("SECRET_KEY = sk-1") && ini.contains("INTERNAL_TOKEN = it-1"), "{ini}");
+    let calls = std::fs::read_to_string(install.join("admin-calls")).unwrap();
+    assert!(calls.trim().starts_with("admin regenerate hooks --config "), "{calls}");
+    // What was there before is kept, not deleted.
+    let aside = stdout.lines().find_map(|l| l.strip_prefix("the previous data folder is kept at ")).unwrap();
+    assert_eq!(std::fs::read(Path::new(aside).join("data/forgejo.db")).unwrap(), damaged_db);
+}
+
+/// A set that does not restore is refused before anything is moved.
+#[test]
+fn restore_set_with_a_broken_set_leaves_the_data_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, paths, install, _repo) = live_forge(dir.path());
+    let taken = forge(&root, &install, &["backup", "--node-id", "n"]);
+    assert!(taken.status.success(), "{}", String::from_utf8_lossy(&taken.stderr));
+    let set = paths.dumps().join(&sets(&paths)[0]);
+    std::fs::write(set.join("dump.tar.gz"), b"not an archive").unwrap();
+    let before = std::fs::read(paths.database()).unwrap();
+    let out = forge(&root, &install, &["restore", set.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("does not restore"), "{err}");
+    assert_eq!(std::fs::read(paths.database()).unwrap(), before, "the live data is untouched");
+    assert!(!root.join("data.restoring-0").exists());
+    let leftovers: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("data."))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }
