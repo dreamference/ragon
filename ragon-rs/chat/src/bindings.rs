@@ -1172,7 +1172,7 @@ mod tests {
         matrix_and_wechat().save(&real).unwrap();
         std::os::unix::fs::symlink(&real, &linked).unwrap();
         let before = std::fs::read(path(&real)).unwrap();
-        let primary = Primary { gate: "http://gate.test".into(), node: "node".into(), service_key: "key".into(), ca_pem: None };
+        let primary = Primary { gate: "http://gate.test".into(), node: "node".into(), service_key: "key".into(), ca_pem: None, node_id: None };
         let redeemed = || Redeemed { username: "ada".into(), key: "key-2".into() };
         for kind in ["kakao", "wechat", "wecom"] {
             assert!(persist(&linked, &primary, kind, "w", "chat", redeemed()).is_err(), "{kind}");
