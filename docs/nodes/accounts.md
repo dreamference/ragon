@@ -100,6 +100,50 @@ ragon logout                         # this machine only
 ragon logout --all                   # every machine; API keys stay until revoked by name
 ```
 
+## A forgotten password
+
+If you forget your password, the admin of your node resets it with `ragon-admin node user reset <name>`,
+run on the primary; admins also have `/users reset <name>`. You get a one-time password and set a new one
+at the next sign-in. Dreamference and its support cannot reset it, because accounts exist only on your node.
+An admin who forgot their own password runs the same `ragon-admin` command on the primary.
+An account that only uses [company sign-in](enterprise-sign-in.md) has no password on the node: ask your
+company's provider.
+
+## A lost or stolen phone
+
+**Do this first.** On a computer where you are signed in, run:
+
+```bash
+ragon logout --all
+```
+
+`ragon logout --all` ends every sign-in of your account, the web page on the phone and its notifications
+included. Your computers are signed out too. Then sign in again with `ragon login` and change your password
+with `/password` inside `ragon`, because the phone may have saved the old one.
+
+No such computer? Open the web page on any other computer, sign in, and on the **Account** page use
+**Revoke all sessions**, then change your password there. If you cannot sign in at all, ask your node's admin
+to run `ragon-admin node user reset <name>` on the primary: it ends every sign-in and replaces your password.
+
+None of these ends chat pairings, API keys, paired devices or remote access. End each one the phone had:
+
+- **Chat pairing** (Telegram, Discord and the other messengers): on the **Account** page, under
+  **Phones and chats**, revoke it. In another chat that is still paired, `/sessions` lists the pairings and
+  `/sessions revoke <n>` removes one. An admin can use `ragon-admin node user list --sessions` to see them and
+  `ragon-admin node user unbind <name> <kind> <identity>` to remove one.
+- **Signal:** the bridge answers the Note to Self of your Signal account, which the phone can still write. On
+  the node, run `ragon signal remove`.
+- **API key** kept on the phone: `/apikey` lists your keys and `/apikey revoke <name>` ends one. An admin can run
+  `ragon-admin node user key <name> --revoke <key name>`.
+- **Paired device and sync** (only if you paired the phone with a code from `ragon web pair`): on the primary,
+  `ragon web devices` lists them and `ragon web revoke <device id or name>` ends one.
+- **Remote access**: if the phone joined your node's [private network](remote.md), run
+  `ragon-admin remote peers` and then `ragon-admin remote revoke <peer>` on the node. If it reaches the node
+  through Tailscale or another VPN, remove the phone there.
+
+No command erases what is already on the phone, such as messenger history and pages it has shown. Use the
+phone maker's lock or erase for that.
+
 ## Slash commands
 
 These work in the terminal, and the desktop app and `ragon web` have the same actions in their
@@ -109,17 +153,18 @@ account menu and Account page.
 |---|---|
 | `/whoami` | user, role, node and primary, and today's usage |
 | `/password` | changes your password: the current one, then the new one twice |
-| `/apikey`, `/apikey list`, `/apikey revoke <name>` | mints, lists and revokes your API keys |
-| `/sessions` | lists and revokes your sessions and your phone or chat pairings |
+| `/apikey`, `/apikey new [name]`, `/apikey revoke <name>` | lists, mints and revokes your API keys |
+| `/sessions` | lists and revokes your signed-in sessions; phone and chat pairings are on the web [Account page](#a-lost-or-stolen-phone) |
 | `/logout` | signs this machine out |
 | `/users` | admins only: list, reset, remove, promote, demote, and see everyone's sessions |
 | `/delete-account` | removes your account after you type your username; the last admin cannot |
 
-In a chat (Signal, Telegram, Matrix) only `/whoami` and `/sessions` exist, and read only.
+In a chat (Signal, Telegram, Matrix) only `/whoami` and `/sessions` exist. There `/sessions` lists your paired chats and
+`/sessions revoke <n>` unpairs one.
 
 ## API keys
 
-A key looks like `sk-ragon-…` and is shown once, when you mint it with `/apikey` or an admin mints
+A key looks like `sk-ragon-…` and is shown once, when you mint it with `/apikey new` or an admin mints
 it with `ragon-admin node user key <name>`. Ragon stores only a hash, so a lost key is replaced,
 not recovered. You may hold several and revoke each by name. Use a key where a tool wants an API
 key for an OpenAI-compatible server.

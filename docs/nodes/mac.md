@@ -39,7 +39,7 @@ The install checks the Mac first: the chip (Apple M5 or later is needed), the ma
 Once the node runs, the model listens on port 8000 on your local network, not only on the Mac itself, and the node announces itself there with Bonjour: `ragon` on your other computers finds it with no setup, or you name it as `http://<mac-name>.local:8000`. The node keeps checking its own model on the Mac itself.
 
 !!! warning "Use a Mac node on a trusted network only"
-    Nothing stands in front of the model on a Mac node. Unlike a DGX Spark node it has no model gate: it does not check a sign-in or an API key, does not use HTTPS and does not count requests per user. It does not act on a network marked public either, so the port stays open there too. Run it only on a home or office network you trust. On any other network, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`) or turn the macOS firewall on with incoming connections blocked, and install with `--no-advertise` so other computers are not told the node is there.
+    Nothing stands in front of the model on a Mac node: it has no model gate, does not check a sign-in or an API key, does not use HTTPS and does not count requests per user. It does not act on a network marked public either, so the port stays open there too. Run it only on a home or office network you trust. On any other network, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`) or turn the macOS firewall on with incoming connections blocked, and install with `--no-advertise` so other computers are not told the node is there. A DGX Spark node differs: it has a model gate on port 8000, which by default also serves a request that brings no sign-in or key.
 
 ## What works
 

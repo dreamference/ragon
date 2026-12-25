@@ -22,37 +22,45 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
 1. Caps: question 500 characters, body 24 KiB, audio 1 MiB (the panel records at most 30 s).
 2. Limits, in memory: 5 a minute and 40 a day per visitor, 30 a minute and 1000 a day for everybody
    (spoken input counts too). One answer runs, two wait up to 30 s, the next is told to try later.
-3. A question that is not English is translated by the model, because the pages are English.
+3. A question that is not English is translated by the model for search, because the pages are English; the
+   model itself is asked the visitor's original question and told to reply in that language (an English draft for
+   a non-English question on a non-English page is re-asked once and withdrawn if still English).
 4. The index holds `docs/` (not `docs/dev/`, not release notes) and the English front, companies and privacy
-   pages **as the website builder renders them**, cut at their own sections and headings; sample sessions and
+   pages **as the website builder renders them**, cut at their own sections and headings; sample sessions, buttons and
    navigation are left out. A passage with an unfilled `[[...]]` stops the service at start.
-5. Fixed passages by subject (`TOPICS` in `retrieval.py`): prices, plans, reply times and company matters get
-   the companies page's plans, reply times and procurement answers, first in what the model reads; hardware, privacy, sign-in and
-   air-gap questions get the section that answers them; sign-in, password, client and website-cookie questions
+5. Fixed passages by subject (`TOPICS` in `retrieval.py`): prices, plans, reply times, lifecycle, trust and company matters get
+   the companies page's plans, reply times, lifecycle, trust and procurement answers, first in what the model reads; hardware, speed/benchmarks, fit-check, privacy, sign-in and
+   air-gap questions get the section that answers them; sign-in, password, lost-phone, system-requirements, client and website-cookie questions
    and questions about somebody leaving get the named documentation sections (`SECTIONS`), and who makes Ragon
    comes from the site's footer. A table row in these sections and in the block is given with each cell under its
    column's name.
    A block on what leaves the machine (`PRIVACY_BLOCK`: the table and air-gap section of the privacy
-   reference, the remote-access text, the Mac page's egress-audit statement) goes with every question that is not
+   reference, the remote-access text, the Mac page's egress-audit statement, and the context-fragment and unencrypted-messenger warnings) goes with every question that is not
    plainly about prices or hardware. It is read from `docs/` when the service starts; a section that is renamed
    stops the start. BM25 adds up to four more, or eight when there are no fixed passages. The model answers at
    temperature 0. Nothing found, no answer.
 6. The model gets fixed rules, one block of pages (the fixed passages first) and the question. No tools, no history, an answer of at
    most 400 tokens. `NOANSWER` becomes the panel's "don't know, ask here" line.
 7. The answer leaves in whole sentences. It is withdrawn (same line) when it holds a web address the passages
-   do not spell the same way, an unfilled `[[...]]`, or an amount they do not state (`amounts.py`: money, node
-   counts, durations, any number from 100 on) or a `ragon-admin` command no public text names.
-   A finished answer is also refused (`claims.py`) when it says that nothing is sent without naming web search,
-   downloads or updates, and mail or messengers, or names the egress audit without Linux and Windows. Such a
-   claim is also refused when it opens the answer, or shuts out its own exceptions ("to anyone", "not even"),
-   with the exceptions listed or not. The model is asked once more, then the visitor gets the "don't know" line.
+   do not spell the same way, an unfilled `[[...]]`, an amount they do not state (`amounts.py`: money, node
+   counts, durations, any number from 100 on), a `ragon-admin` command no public text names, or when it is
+   truncated at `max_tokens` or the character cap.
+   A finished answer is also refused (`claims.py`) when it says that nothing is sent without its exceptions
+   (true statements from `privacy.md` with adjacent-sentence feature exceptions or about repositories alone pass),
+   claims the air gap blocks user-configured MCP servers or omits air-gap exclusions after saying only the model
+   server is reached, claims nobody else sees connected mail or that the egress audit proves no connection ever
+   leaves, or names the egress audit without Linux and Windows. Blanket "nothing is sent" claims are also refused
+   when they open the answer or shut out their own exceptions ("to anyone", "not even"). The model is asked once
+   more, then the visitor gets the "don't know" line.
    With the privacy block, or an answer that does not read as English whatever the page's language (the check
-   then reads an English translation; no translation, no answer), the answer is held until it is checked. While
-   it is held the service sends `wait` events, which the panel ignores, so that it does not give up.
-   One time limit (60 seconds) covers both asks; an answer cut off by it is withdrawn.
-8. Source links come from the index, never from the model's text. A "don't know" after the model was asked
-   (it said it is not sure, or the answer was withdrawn) carries them too, so the visitor gets the best page
-   and no guess.
+   then reads an English translation for both `amounts.py` and `claims.py`; refused, untranslated or non-English
+   check replies withdraw the answer), the answer is held until it is checked. While it is held (including before
+   question translation) the service sends `wait` events, which the panel ignores, so that it does not give up.
+   One time limit (60 seconds) covers question translation, both asks and check translation; an answer cut off by
+   it is withdrawn.
+8. Source links come from the index (fixed subject pages first, deduplicated across anchors on the same page when
+   other pages match), never from the model's text. A "don't know" after the model was asked (it said it is not
+   sure, or the answer was withdrawn) carries them too, so the visitor gets the best page and no guess.
 
 Kept: counters (printed when the service stops). Not kept: questions, audio, answers, addresses (a salted
 hash lives in memory for the limits). A visitor who leaves an e-mail has it appended, with the conversation,
