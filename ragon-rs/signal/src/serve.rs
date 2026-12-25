@@ -1696,6 +1696,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bug_2958_a_declined_approval_and_a_full_queue_of_a_member_are_lines_with_the_role_member() {
+        let dir = std::env::temp_dir().join(format!("signal-member-refusals-{:032x}", rand::random::<u128>()));
+        let (mut daemon, _, _) = tagged_by_a_stranger(&dir);
+        let state = daemon.state_dir.clone();
+        let mut todo = Vec::new();
+        for n in 0..=crate::group_turns::WAITING + 1 {
+            todo = daemon.group_turns.message("room", "member", &format!("m{n}"));
+        }
+        daemon.carry_out_groups(todo).await;
+        let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
+        let rows: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|r: &Value| r["change"] == "refusal").collect();
+        assert_eq!(rows.len(), 1, "{log}");
+        assert_eq!((rows[0]["kind"].as_str(), rows[0]["user"].as_str(), rows[0]["role"].as_str()), (Some("refused-queue-full"), Some("member"), Some("member")), "{log}");
+        assert!(!log.contains("m0"), "no message text: {log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn bug_2956_a_strangers_tag_leaves_no_line_while_messenger_groups_is_off() {
         let dir = std::env::temp_dir().join(format!("signal-strangers-off-{:032x}", rand::random::<u128>()));
         let (mut daemon, from, tag) = tagged_by_a_stranger(&dir);
