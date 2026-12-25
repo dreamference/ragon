@@ -69,6 +69,7 @@ SYSTEM_PROMPT: Final[str] = (
     "Never invent commands, numbers, prices, dates or promises. "
     "Asked about hardware or platforms, name every supported machine the pages give, each with its chip, "
     "memory size and operating system version. "
+    "Always state the operating system version a machine needs. "
     "If a machine cannot run the model as a node, begin with No, then say whether it can be a client. "
     "Something marked planned, or available from a release newer than the current one, is not available yet: "
     "say so and name the release; that answers whether it is available now. "
