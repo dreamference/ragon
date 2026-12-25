@@ -477,19 +477,19 @@ pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_n
     run_tab_with_bridge(socket, server, None, None, bridge, false, false).await;
 }
 
-/// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
-/// every message, so a device revoked or narrowed to `watch` while its tab is open is held to it
-/// at once, as its next HTTP request is.
+/// `credential`: what the tab was opened with, looked up again for every message and while the tab
+/// is idle, so a device revoked or narrowed to `watch`, a phone bridge's key that was withdrawn or
+/// an ended answers-only session is held to it at once, as its next HTTP request is.
 pub async fn run_tab_with_bridge(
     socket: WebSocket,
     server: Arc<Server>,
-    device_token: Option<String>,
+    credential: Option<crate::server::SocketCredential>,
     browser_device: Option<String>,
     bridge: bool,
     answers: bool,
     watch: bool,
 ) {
-    run_tab_held(socket, server, device_token, browser_device, bridge, answers, watch, None, false).await;
+    run_tab_held(socket, server, credential, browser_device, bridge, answers, watch, None, false).await;
 }
 
 /// Waits for an internet session's end; never resolves for a tab without one.
@@ -507,7 +507,7 @@ async fn session_end(ended: &mut Option<futures::future::BoxFuture<'static, ()>>
 pub async fn run_tab_held(
     socket: WebSocket,
     server: Arc<Server>,
-    device_token: Option<String>,
+    credential: Option<crate::server::SocketCredential>,
     browser_device: Option<String>,
     bridge: bool,
     answers: bool,
@@ -602,8 +602,9 @@ pub async fn run_tab_held(
                 session_ended = true;
                 break;
             }
-            _ = check_device.tick(), if browser_device.is_some() => {
+            _ = check_device.tick(), if browser_device.is_some() || credential.is_some() => {
                 if let Some(cookie) = &browser_device && !tab.server.browser_device_alive(cookie).await { break; }
+                if let Some(credential) = &credential && tab.server.socket_credential_ended(credential).await { break; }
                 continue;
             }
             frame = from_browser.next() => frame,
@@ -627,12 +628,18 @@ pub async fn run_tab_held(
             session_ended = true;
             break;
         }
-        if let Some(token) = device_token.as_deref() {
+        if let Some(crate::server::PairedDevice { token, .. }) = credential.as_ref().and_then(|credential| credential.device.as_ref()) {
             let Some(device) = crate::auth::device_for_token(&tab.server.config.state_dir, token) else {
                 let _ = out.send(json!({ "answer": id, "error": "This device's pairing was revoked." }));
                 break;
             };
             tab.watch = device.scope == crate::auth::Scope::Watch;
+        }
+        if let Some(credential) = &credential
+            && tab.server.socket_credential_ended(credential).await
+        {
+            let _ = out.send(json!({ "answer": id, "error": "This link's sign-in has ended." }));
+            break;
         }
         let answer = match tab.handle(call.get("message").cloned().unwrap_or(Value::Null)).await {
             Ok(result) => json!({ "answer": id, "result": result }),

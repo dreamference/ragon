@@ -33,12 +33,22 @@ impl Drop for Scratch {
     }
 }
 
-/// A scratch folder short enough for a Unix socket path.
+/// A scratch folder short enough for a Unix socket path, made new: nothing this test did not make is removed.
 fn scratch(tag: &str) -> Scratch {
-    let dir = PathBuf::from("/tmp").join(format!("lw-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let root = Path::new("/tmp");
+    std::fs::create_dir_all(root).unwrap();
+    let dir = root.join(format!("lw-{tag}-{}", auth::random_hex(4)));
+    std::fs::create_dir(&dir).expect("a new scratch folder");
     Scratch { dir }
+}
+
+#[test]
+fn two_scratch_folders_of_one_tag_are_apart() {
+    let first = scratch("same");
+    let kept = first.dir.join("keep");
+    std::fs::write(&kept, "first").unwrap();
+    drop(scratch("same"));
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "first");
 }
 
 /// A stand-in for `ragon`: `prompt show <name> --composed` prints a marker naming the prompt and the
@@ -1287,6 +1297,26 @@ async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() 
     });
     assert!(ended.await.is_ok(), "an oversized message ends the link");
     assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
+
+    // The open socket ends with its session, which 128 newer ones push out.
+    for _ in 0..128 {
+        ragon_web_server::ask_client::sign_in_answers(&server.config.state_dir, port).await.unwrap();
+    }
+    let _ = browser.sink.send(Message::text(json!({ "call": 901, "message": { "type": "work/start" } }).to_string())).await;
+    let told = async {
+        while let Some(Ok(frame)) = browser.stream.next().await {
+            if let Message::Text(text) = &frame
+                && let Ok(answer) = serde_json::from_str::<Value>(text)
+                && answer["answer"] == 901
+            {
+                return Some(answer);
+            }
+        }
+        None
+    };
+    // Told so, or closed already by the look at an idle socket.
+    let told = tokio::time::timeout(Duration::from_secs(10), told).await.expect("the socket ends");
+    assert!(told.as_ref().is_none_or(|answer| answer.get("error").is_some()), "{told:?}");
 
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
