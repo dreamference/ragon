@@ -1,6 +1,7 @@
 """The gate's credential check (specs/DREAMFERENCE_AUTH.md §10): every row of the table, both modes."""
 
 import asyncio
+import http.client
 import json
 import os
 import sys
@@ -25,7 +26,15 @@ from dreamference.vllm_server.model_gate_auth import (
 )
 from dreamference.vllm_server.model_gate_compat import ModelGateCompat
 from dreamference.vllm_server.model_gate_managed import BUNDLE_PATH
-from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_service import (
+    CA_PATH,
+    HEALTH_PATHS,
+    INFO_PATH,
+    PROBE_PATH,
+    READ_ONLY_PATHS,
+    VERSION_PATH,
+    ModelGateService,
+)
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
 PASSWORD = "pw-alice-1"
@@ -408,6 +417,118 @@ def test_the_helpers_read_the_carriers_and_the_client_kind():
     assert not ModelGateAuth.gated("POST", "/health")
     assert ModelGateAuth.gated("POST", "/v1/responses")
     assert json.dumps(INVALID_BODY).encode() == INVALID_BYTES
+
+
+def ask(live, method, path, bearer=None):
+    """One request with its path sent as written; the status and what the engine saw of it."""
+    Engine.seen = []
+    Engine.release.set()
+    connection = http.client.HTTPConnection("127.0.0.1", live["port"], timeout=10)
+    try:
+        headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+        connection.request(method, path, body=b"{}" if method == "POST" else None, headers=headers)
+        response = connection.getresponse()
+        response.read()
+        return response.status, Engine.seen
+    finally:
+        connection.close()
+
+
+ENGINE_ONLY = ("/generate", "/generate_from_file", "/health_generate", "/flush_cache")
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE"])
+@pytest.mark.parametrize("path", [*ENGINE_ONLY, "/tokenize", "/no_such_path", "/"])
+def test_an_engine_path_off_the_open_list_needs_a_sign_in(live, method, path):
+    enforce(live, True)
+    assert ask(live, method, path) == (401, [])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/generate/",
+        "//generate",
+        "/%67enerate",
+        "/GENERATE",
+        "/./generate",
+        "/health/../generate",
+        "/health/%2e%2e/generate",
+        "/health/generate",
+        "/v1/models/../../generate",
+        "/v1/models/%2e%2e/%2E%2e/generate",
+        "/v1/models/..%2f..%2fgenerate",
+        "/v1/models/../files",
+        "//v1/chat/completions",
+        "/V1/chat/completions",
+        "/%761/chat/completions",
+        "/v1",
+    ],
+)
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_another_spelling_of_a_closed_path_is_no_way_round(live, method, path):
+    enforce(live, True)
+    assert ask(live, method, path) == (401, [])
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE"])
+def test_the_open_engine_paths_are_open_for_reading_only(live, method):
+    enforce(live, True)
+    for path in model_gate_auth.OPEN_ENGINE_PATHS:
+        assert ask(live, method, path) == (401, []), path
+
+
+def test_a_sign_in_opens_the_engine_paths_and_a_bad_one_does_not(live):
+    token = sign_in(live)["access_token"]
+    enforce(live, True)
+    for path in ENGINE_ONLY:
+        assert ask(live, "POST", path, token) == (200, [path])
+        assert ask(live, "POST", path, "sk-ragon-wrong") == (401, [])
+
+
+@pytest.mark.parametrize("bearer", [None, "sk-ragon-wrong"])
+def test_the_read_only_probes_stay_open_when_sign_in_is_required(live, bearer):
+    enforce(live, True)
+    probes = [path for path in READ_ONLY_PATHS if path != PROBE_PATH]
+    for path in [*probes, "/health/", "/v1/models/", "/v1/models/org/a-model", "/v1/models/a..b"]:
+        for method in ("GET", "HEAD"):
+            status, _ = ask(live, method, path, bearer)
+            assert status != 401, f"{method} {path}"
+    assert ask(live, "GET", "/health", bearer) == (200, ["/health"])
+    assert ask(live, "GET", "/health?x=1", bearer)[0] == 200
+    assert set(model_gate_auth.OPEN_ENGINE_PATHS) == {
+        path for path in probes if not path.startswith("/v1/")
+    }
+
+
+def test_what_the_gate_and_the_accounts_answer_stays_open_when_sign_in_is_required(live):
+    routes = [
+        ("GET", PROBE_PATH),
+        *(("GET", path) for path in HEALTH_PATHS),
+        ("GET", INFO_PATH),
+        ("GET", VERSION_PATH),
+        ("GET", CA_PATH),
+        ("GET", "/.well-known/jwks.json"),
+        ("GET", "/.well-known/openid-configuration"),
+        ("GET", "/ragon/v1/setup"),
+        ("GET", "/oauth/userinfo"),
+        ("GET", "/ragon/v1/nodes"),
+        ("GET", "/codex/device"),
+        ("POST", "/api/accounts/deviceauth/token"),
+        ("OPTIONS", "/generate"),
+    ]
+    before = {route: ask(live, *route) for route in routes}
+    enforce(live, True)
+    assert {route: ask(live, *route) for route in routes} == before
+    assert all(seen == [] for _, seen in before.values()), before
+
+
+@pytest.mark.parametrize("bearer", [None, "sk-ragon-wrong"])
+def test_with_sign_in_off_the_engine_paths_are_passed_on_and_not_counted(live, bearer):
+    for path in (*ENGINE_ONLY, "/no_such_path", "/generate/", "/%67enerate"):
+        assert ask(live, "POST", path, bearer) == (200, [path])
+    assert live["service"].auth.unauthenticated == {}
+    assert not [line for line in live["lines"] if "auth refused" in line or "request user" in line]
 
 
 def test_a_forged_or_expired_jwt_is_refused_locally():

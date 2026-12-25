@@ -60,6 +60,18 @@ URL_CREDENTIAL_NAMES: Final[frozenset[str]] = frozenset(
 )
 # Routes that stay open at 1.0 (§10): the model list and the probes.
 OPEN_PATHS: Final[tuple[str, ...]] = ("/v1/models",)
+# The engine's own read-only probes, open for the health checks and the metrics readers. Every
+# other path the gate would pass to the engine needs a sign-in when sign-in is required.
+OPEN_ENGINE_PATHS: Final[tuple[str, ...]] = (
+    "/health",
+    "/metrics",
+    "/get_model_info",
+    "/get_server_info",
+    "/server_info",
+    "/model_info",
+    "/version",
+    "/ping",
+)
 
 INVALID_BODY: Final[dict[str, Any]] = {
     "error": {
@@ -159,6 +171,22 @@ class ModelGateAuth:
             method in ("GET", "HEAD")
             and any(route == p or route.startswith(p + "/") for p in OPEN_PATHS)
         )
+
+    @classmethod
+    def is_open(cls, method: str, path: str) -> bool:
+        """Whether a request is served without a sign-in also when sign-in is required.
+
+        A closed list, compared as the path was sent: another spelling (`//health`, `/%68ealth`,
+        `/HEALTH`) is not on it, and a `..` below the model list leads out of it.
+        """
+        if method not in ("GET", "HEAD"):
+            return False
+        route = path.rstrip("/")
+        if route in OPEN_ENGINE_PATHS:
+            return True
+        if not route.startswith("/v1/") or cls.gated(method, path):
+            return False
+        return {".."}.isdisjoint(urllib.parse.unquote(route).replace("\\", "/").split("/"))
 
     @classmethod
     def url_has_credential(cls, head: bytes) -> bool:
@@ -469,7 +497,7 @@ class ModelGateAuth:
             dict[str, Any]: `verdict` (`serve` or `refuse`), `user` (a name, `-` for none), and
             `sub` for a validated credential (with `key`, an API key's reference), or `body` and `status` for a refusal.
         """
-        if not self.gated(method, path):
+        if not self.gated(method, path) and (self.is_open(method, path) or not self.enforce()):
             return {"verdict": SERVE, "user": None, "credentialed": False}
         if self.url_has_credential(head):
             return self.refusal(401, INVALID_BODY)
