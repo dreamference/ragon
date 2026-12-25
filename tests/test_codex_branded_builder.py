@@ -1069,9 +1069,10 @@ def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, mo
     assert CodexBrandedBuilder.is_current() is True
 
 
-def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suffix", ["", ".exe"])
+def test_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeypatch, suffix):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
-    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", suffix)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
@@ -1085,12 +1086,12 @@ def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
-        path = tmp_path / "bin" / name
+        path = tmp_path / "bin" / (name + suffix)
         path.parent.mkdir(exist_ok=True)
         path.write_text("#!/bin/sh\n", encoding="utf-8")
         path.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is False
-    runner = tmp_path / "bin" / "ragon-automation-run-one"
+    runner = tmp_path / "bin" / ("ragon-automation-run-one" + suffix)
     runner.write_text("#!/bin/sh\n", encoding="utf-8")
     runner.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is True
