@@ -32,7 +32,7 @@ new file mode 100644
 +/// Every other launch, with arguments the parser accepts for it.
 +const REFUSED: &[(&str, &[&str])] = &[
 +    ("agents", &["agents"]),
-+    ("tcp-tunnel", &["tcp-tunnel"]),
++    ("tcp-tunnel", &["tcp-tunnel", "--proxy-url", "https://p.invalid", "--proxy-origins-file", "f", "--target", "h.invalid:443"]),
 +    ("exec", &["exec", "hi"]),
 +    ("review", &["review"]),
 +    ("login", &["login"]),
@@ -48,7 +48,7 @@ new file mode 100644
 +    ("debug", &["debug", "models"]),
 +    ("execpolicy", &["execpolicy", "check", "--rules", "r", "ls"]),
 +    ("apply", &["apply", "task"]),
-+    ("queue", &["queue"]),
++    ("queue", &["queue", "--thread", "session", "--message", "hi"]),
 +    ("archive", &["archive", "session"]),
 +    ("delete", &["delete", "session"]),
 +    ("migrate-rollouts", &["migrate-rollouts"]),
@@ -119,7 +119,7 @@ new file mode 100644
 +const RESUME: &[Flag] = &[("include_non_interactive", &["--include-non-interactive"], true)];
 +
 +const APP_SERVER: &[Flag] = &[
-+    ("code_mode_host", &["--code-mode-host", "ws://127.0.0.1:1"], true),
++    ("code_mode_host", &["--code-mode-host", "http://127.0.0.1:1"], true),
 +    ("strict_config", &["--strict-config"], true),
 +    ("listen", &["--listen", "off"], false),
 +    ("listen", &["--listen", "stdio://"], true),
