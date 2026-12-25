@@ -47,5 +47,6 @@
   "approvalGrant": "It also allows writing in {folder} for the rest of the session.",
   "dirtyLanded": "Ragon changed {files} on disk. Your unsaved edits are still in the editor; saving them replaces that change.",
   "dirtyCompare": "Compare",
-  "dirtyCompareTitle": "{file} (on disk ↔ your unsaved edits)"
+  "dirtyCompareTitle": "{file} (on disk ↔ your unsaved edits)",
+  "requirementsUnread": "Ragon could not read {file}, so what it can restrict is off: {why}"
 }
