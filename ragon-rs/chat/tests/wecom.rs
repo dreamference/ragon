@@ -51,6 +51,8 @@ struct Stand {
     live: Arc<Mutex<Option<mpsc::UnboundedSender<Option<Value>>>>>,
     subscribed: Arc<Mutex<u32>>,
     closed: Arc<Mutex<u32>>,
+    /// How many of the next pings find the whole host busy before their pong is sent.
+    slow_pongs: Arc<Mutex<u32>>,
     /// The secret the server accepts.
     secret: Arc<Mutex<String>>,
 }
@@ -110,6 +112,12 @@ async fn connection(stand: Stand, mut socket: WebSocket) {
                         }
                         Some(json!({ "headers": { "req_id": req_id }, "errcode": if ok { 0 } else { 40001 }, "errmsg": if ok { "ok" } else { "invalid secret" } }))
                     }
+                    Some("ping") if std::mem::take(&mut *stand.slow_pongs.lock().unwrap()) > 0 => {
+                        // Holds up the only thread, so the bridge too, with the pong still to come.
+                        std::thread::sleep(Duration::from_millis(250));
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Some(json!({ "headers": { "req_id": req_id }, "errcode": 0, "errmsg": "ok" }))
+                    }
                     Some("ping") => Some(json!({ "headers": { "req_id": req_id }, "errcode": 0, "errmsg": "ok" })),
                     _ => None,
                 };
@@ -166,8 +174,15 @@ fn stand_secret(stand: &Stand) {
     *stand.secret.lock().unwrap() = SECRET.to_string();
 }
 
+/// Short waits for everything but the heartbeat: a beat whose pong is late drops the link and what
+/// waited to be sent, and a loaded host stalls a test for longer than a short beat (tracker #2450).
+/// A test about the beat itself asks for [`beating`].
 fn fast() -> Timing {
-    Timing { heartbeat: Duration::from_millis(100), draft_every: Duration::from_millis(10), end_grace: Duration::from_millis(300), refusal_every: Duration::from_secs(30), rate_limit: 30, rate_window: Duration::from_secs(60), backoff_start: Duration::from_millis(20) }
+    Timing { heartbeat: Duration::from_secs(30), draft_every: Duration::from_millis(10), end_grace: Duration::from_millis(300), refusal_every: Duration::from_secs(30), rate_limit: 30, rate_window: Duration::from_secs(60), backoff_start: Duration::from_millis(20) }
+}
+
+fn beating() -> Timing {
+    Timing { heartbeat: Duration::from_millis(100), ..fast() }
 }
 
 /// A message callback as the service sends it.
@@ -310,7 +325,7 @@ async fn default_rig(tag: &str) -> Rig {
 
 #[tokio::test]
 async fn the_connection_subscribes_with_the_bot_and_beats() {
-    let rig = default_rig("subscribe").await;
+    let rig = rig("subscribe", false, beating(), config()).await;
     let subscribe = rig.stand.frames("aibot_subscribe");
     assert_eq!((subscribe[0]["body"]["bot_id"].as_str(), subscribe[0]["body"]["secret"].as_str()), (Some(BOT), Some(SECRET)));
     assert!(subscribe[0]["headers"]["req_id"].as_str().is_some_and(|id| !id.is_empty()));
@@ -377,7 +392,8 @@ async fn a_refused_secret_stops_the_link_and_says_so_without_the_secret() {
 
 #[tokio::test]
 async fn turning_wecom_off_closes_the_connection() {
-    let rig = default_rig("off").await;
+    // The link reads its settings at each beat.
+    let rig = rig("off", false, beating(), config()).await;
     std::fs::remove_file(WecomConfig::path(&rig.dir)).unwrap();
     until("the connection closed", || *rig.stand.closed.lock().unwrap() >= 1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -607,6 +623,16 @@ async fn a_question_with_options_is_answered_by_its_number_and_a_yes_cannot_pick
     assert_eq!(rig.responses.lock().unwrap()[0].1, json!({ "answers": { "q1": { "answers": ["Blue"] } } }));
 }
 
+/// Tracker #2450: the whole test runs on one thread, so a busy host holds the bridge and the
+/// stand-in service up together; that must not end the link the other tests talk over.
+#[tokio::test]
+async fn a_stalled_host_keeps_the_link_up() {
+    let rig = default_rig("stalled").await;
+    *rig.stand.slow_pongs.lock().unwrap() = 1;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(rig.stand.subscriptions(), 1, "the link was dropped and opened again");
+}
+
 // ---------------------------------------------------------------------------------- groups
 
 #[tokio::test]
@@ -789,7 +815,7 @@ async fn the_socket_rechecks_replies_that_were_already_rendered() {
     let dir = scratch("queued-frame");
     let mut cfg = config();
     cfg.save(dir.path()).unwrap();
-    let timing = fast();
+    let timing = beating();
     let (to_socket, incoming) = mpsc::channel(4);
     let (events, _rx) = mpsc::channel(4);
     let link = wecom::Link::new(&url, &cfg, dir.path().into(), events, incoming, timing);
@@ -1078,7 +1104,7 @@ async fn a_queued_part_is_not_written_once_the_air_gap_is_on() {
     let url = serve(&stand).await;
     let dir = scratch("gap-queued");
     config().save(dir.path()).unwrap();
-    let timing = fast();
+    let timing = beating();
     let level = Arc::new(AtomicBool::new(false));
     let read = level.clone();
     let (to_socket, incoming) = mpsc::channel(4);
