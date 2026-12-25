@@ -280,3 +280,37 @@ fn a_back_lost_in_the_middle_costs_one_answer_and_is_said() {
     assert_eq!(node.chat("hello").0, 200);
     assert_eq!(service.stop(), 0);
 }
+
+/// A question larger than the pipe holds, to an engine that reads none of it: the write never returns.
+#[test]
+fn a_stop_ends_an_engine_that_does_not_read_a_long_question() {
+    let node = TestBox::new("unread", "echo '{\"state\":\"up\"}'; echo $$ > \"$box/pid\"; exec sleep 300");
+    let service = node.start(0, Some("10.0.0.7"));
+    node.wait_for("up");
+    let port = node.front;
+    std::thread::spawn(move || ask(port, "POST /v1/chat/completions", &chat(&"x".repeat(300_000))));
+    std::thread::sleep(Duration::from_secs(2));
+    let start = Instant::now();
+    service.stop.store(true, Ordering::SeqCst);
+    while !service.body.is_finished() && start.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let done = service.body.is_finished();
+    let pid = node.read("pid");
+    let alive = Command::new("kill").args(["-0", pid.trim()]).output().unwrap().status.success();
+    let _ = Command::new("kill").args(["-9", pid.trim()]).output();
+    assert!(done && !alive, "after {:?}: service ended {done}, engine alive {alive}, says {:?}", start.elapsed(), node.state());
+}
+
+#[test]
+fn a_stop_ends_an_engine_that_does_not_answer_a_short_question() {
+    let node = TestBox::new("unanswered", "echo '{\"state\":\"up\"}'; exec sleep 300");
+    let service = node.start(0, Some("10.0.0.7"));
+    node.wait_for("up");
+    let port = node.front;
+    std::thread::spawn(move || ask(port, "POST /v1/chat/completions", &chat("short")));
+    std::thread::sleep(Duration::from_secs(2));
+    let start = Instant::now();
+    assert_eq!(service.stop(), 0);
+    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
+}
