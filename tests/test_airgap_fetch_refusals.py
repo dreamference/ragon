@@ -676,6 +676,19 @@ def _speech_offline(tmp_path, **env):
     return offline == "1"
 
 
+# The speech server boots in a Linux container: `docker run` starts its image with the script above
+# as the command, and the three tests below run that script on the host the way the container does.
+# It ends in os.execvp, which on Linux and macOS replaces the process, so what the server it starts
+# prints comes back. On Windows the output is not handed back, so there the boot is not rehearsed on
+# the host.
+boots_in_a_linux_container = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the speech server boots in a Linux container only; its entry point ends in os.execvp, "
+    "which on Windows hands no output back",
+)
+
+
+@boots_in_a_linux_container
 def test_the_speech_server_boots_offline_with_a_whole_model(tmp_path):
     _cached(tmp_path / "hub", speech_sidecar.STT_MODEL, SPEECH_FILES)
     assert _speech_offline(tmp_path)
@@ -683,6 +696,7 @@ def test_the_speech_server_boots_offline_with_a_whole_model(tmp_path):
     assert _speech_offline(tmp_path / "other", HF_HUB_CACHE=str(tmp_path / "hub"))
 
 
+@boots_in_a_linux_container
 @pytest.mark.parametrize("files", SPEECH_BROKEN.values(), ids=SPEECH_BROKEN)
 def test_the_speech_server_boots_online_with_a_broken_model(files, tmp_path):
     _cached(tmp_path / "hub", speech_sidecar.STT_MODEL, files)
@@ -690,6 +704,7 @@ def test_the_speech_server_boots_online_with_a_broken_model(files, tmp_path):
     assert _speech_boot(tmp_path).returncode == 1
 
 
+@boots_in_a_linux_container
 def test_the_speech_server_boots_online_until_its_first_download_is_done(tmp_path):
     assert not _speech_offline(tmp_path)
     _cached(tmp_path / "hub", speech_sidecar.STT_MODEL, SPEECH_FILES, ref=False)
