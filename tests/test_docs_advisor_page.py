@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.windows_pair_pins import WindowsPairPins
+
 REPO: Final[Path] = Path(__file__).resolve().parents[1]
 
 
@@ -106,3 +108,17 @@ def test_the_page_on_three_macs_promises_nothing_and_quotes_the_product() -> Non
     assert lost in page and lost in hook
     assert "stays an ordinary node" in page and "stays an ordinary node" in service
     assert "not answering" in page and "set up differently; run its setup again" in service
+
+
+def test_the_disk_space_of_a_windows_half_is_what_the_pins_need() -> None:
+    page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
+    dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
+    pins = WindowsPairPins.release()
+    own = [sum(e.size for e in pins.entries() if e.half in (None, half)) for half in (0, 1)]
+    need = (max(own) + pins.largest_file) / 1e9
+    assert 95 < need < 100 and "**About 100 GB of free disk space.**" in page
+    assert f"About {max(own) / 1e9:.0f} GB stay in use" in page
+    assert f"{own[0] / 1e9:.1f} GB for half 0 or {own[1] / 1e9:.1f} GB for half 1" in dev
+    assert f"at most {pins.largest_file / 1e9:.1f} GB" in dev
+    assert "A download of 204 GB" in page and "204.5 GB in 33 weight files" in dev
+    assert len(pins.first_files) == 33
