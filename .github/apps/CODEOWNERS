@@ -462,6 +462,7 @@
 /codex-patches/0057-fork-in-thread-list.patch    @dreamference/agent
 /codex-patches/0063-node-silence-in-transcript.patch @dreamference/agent
 /codex-patches/0066-move-to-the-same-file.patch  @dreamference/agent
+/codex-patches/0070-failed-write-keeps-the-file.patch @dreamference/agent
 /codex-patches/0067-advisor-skip-key.patch @dreamference/agent
 /codex-patches/0065-failed-write-delta.patch     @dreamference/agent
 /codex-patches/0069-feature-switch-values.patch    @dreamference/agent
