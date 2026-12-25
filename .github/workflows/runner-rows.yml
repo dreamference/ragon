@@ -1,0 +1,185 @@
+# One-off rows on a throwaway branch; never to land. GitHub's own machines only, read-only token.
+name: Runner rows
+on:
+  push:
+    branches: [r12/2789-win-proof]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: runner-rows
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+jobs:
+  first:
+    name: Rows, first build
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Fetch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51675753075 -R dreamference/ragon -n ragon-windows-x86_64-pc-windows-msvc -D dist
+          (cd dist && sha256sum -c ragon-x86_64-pc-windows-msvc.sha256sums)
+          mkdir "$RUNNER_TEMP/first"
+          for name in ragon codex-code-mode-host codex-windows-sandbox-setup codex-command-runner; do
+            gunzip -c "dist/$name-x86_64-pc-windows-msvc.gz" > "$RUNNER_TEMP/first/$name.exe"
+          done
+          ls -l "$RUNNER_TEMP/first"
+      - name: Rows
+        shell: pwsh
+        run: python .github/scripts/runner_rows.py rows first "$env:RUNNER_TEMP\first"
+
+  second:
+    name: Rows, second build
+    runs-on: windows-2025
+    timeout-minutes: 350
+    steps:
+      - name: Long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Codex submodule
+        run: git submodule update --init --depth 1 codex
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install the builder
+        run: |
+          pip install --no-deps -e .
+          pip install requests rich
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: MSVC environment
+        uses: ./codex/.github/actions/setup-msvc-env
+        with:
+          target: x86_64-pc-windows-msvc
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Build
+        shell: bash
+        run: python -c "import sys; from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; sys.exit(0 if B.build(force=True) else 1)"
+      - name: Collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          mkdir "$RUNNER_TEMP/second"
+          for name in ragon codex-code-mode-host codex-windows-sandbox-setup codex-command-runner; do
+            cp "$bin/$name.exe" "$RUNNER_TEMP/second/"
+          done
+          (cd "$RUNNER_TEMP/second" && sha256sum ./*.exe)
+      - name: Rows
+        shell: pwsh
+        run: python .github/scripts/runner_rows.py rows second "$env:RUNNER_TEMP\second"
+      # The platform's own listing, only when a row was not as expected; never a program.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: listing
+          path: listing
+          if-no-files-found: ignore
+          retention-days: 7
+
+  units:
+    name: Unit tests
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - name: Long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Codex submodule
+        run: git submodule update --init --depth 1 codex
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install the builder
+        run: |
+          pip install --no-deps -e .
+          pip install requests rich
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: MSVC environment
+        uses: ./codex/.github/actions/setup-msvc-env
+        with:
+          target: x86_64-pc-windows-msvc
+      - name: Export
+        shell: bash
+        run: |
+          python -c "import sys; from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; sys.exit(0 if B.prepare_source(r'C:\exp') else 1)"
+      - name: Tests
+        shell: pwsh
+        run: python .github/scripts/runner_rows.py tests C:\exp\codex-rs
+
+  packaged:
+    name: Packaged app
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 33013af31562c1dcc999d7797d9418a94fecec37
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          gh release download v0.9.11.1 -R dreamference/ragon --dir clients --pattern '*-x86_64-pc-windows-msvc.gz'
+          mkdir -p desktop/electron/resources
+          for name in ragon codex-code-mode-host codex-windows-sandbox-setup codex-command-runner; do
+            gunzip -c "clients/$name-x86_64-pc-windows-msvc.gz" > "desktop/electron/resources/$name.exe"
+          done
+          (cd desktop/ui && npm ci --no-audit --no-fund)
+          cd desktop/electron
+          npm ci --no-audit --no-fund
+          node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
+          npx vitest run src/windows-package.test.ts
+          npm run package
+          ls -l out/Ragon-win32-x64/resources | grep -i '\.exe'
+          test "$(ls out/Ragon-win32-x64/resources/*.exe | wc -l)" -ge 4
+      - name: Setup from the package
+        shell: powershell
+        working-directory: desktop/electron/out/Ragon-win32-x64/resources
+        run: |
+          $ErrorActionPreference = "Continue"
+          $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+          .\ragon.exe --version
+          $said = .\ragon.exe sandbox setup --elevated --user $user --codex-home "$env:USERPROFILE\.ragon" 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          $said; "setup exit $code"
+          $answer = .\ragon.exe sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
+          $second = $LASTEXITCODE
+          $answer; "command exit $second"
+          if ($code -or $said -match "orchestrator_helper_launch_failed" -or $second -or $answer -notmatch "(?m)^shared\s*$") { exit 1 }
+          exit 0
+      - name: Package without one of the programs
+        shell: bash
+        working-directory: desktop/electron
+        run: |
+          rm resources/codex-command-runner.exe
+          if npm run package > ../../package.log 2>&1; then echo "it packaged"; exit 1; fi
+          grep -o 'resources has no codex-command-runner.exe.*' ../../package.log | head -1 || { tail -30 ../../package.log; exit 1; }
